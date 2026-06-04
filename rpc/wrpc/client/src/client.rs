@@ -641,6 +641,7 @@ impl RpcApi for KaspaRpcClient {
             GetBlockTemplate,
             GetBlockViewTags,
             GetCurrentBlockColor,
+            GetBlockRewardInfo,
             GetCoinSupply,
             GetConnectedPeerInfo,
             GetConnections,

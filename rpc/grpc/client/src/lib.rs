@@ -278,6 +278,7 @@ impl RpcApi for GrpcClient {
     route!(get_fee_estimate_call, GetFeeEstimate);
     route!(get_fee_estimate_experimental_call, GetFeeEstimateExperimental);
     route!(get_current_block_color_call, GetCurrentBlockColor);
+    route!(get_block_reward_info_call, GetBlockRewardInfo);
     route!(get_utxo_return_address_call, GetUtxoReturnAddress);
     route!(register_mldsa_anchor_call, RegisterMldsaAnchor);
     route!(list_mldsa_delegations_call, ListMldsaDelegations);
