@@ -1,0 +1,99 @@
+name: Upstream Sync Package Trial
+
+on:
+  push:
+    branches: [sync/upstream-spin-0.9.9-masm-package]
+  pull_request:
+    branches: [master]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crypto/hashes/**'
+      - '.github/workflows/upstream-sync-package-trial.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hashes-package:
+    name: kaspa-hashes package and build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Python for portable package assertions
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify workspace dependency graph is locked
+        shell: python
+        run: |
+          import json
+          import subprocess
+
+          metadata = json.loads(subprocess.check_output(
+              ['cargo', 'metadata', '--format-version', '1', '--locked'], encoding='utf-8',
+          ))
+          spin = [package for package in metadata['packages'] if package['name'] == 'spin']
+          if len(spin) != 1 or spin[0]['version'] != '0.9.9':
+              raise SystemExit('The locked workspace must resolve exactly spin 0.9.9')
+          if spin[0]['id'] not in {node['id'] for node in metadata['resolve']['nodes']}:
+              raise SystemExit('spin 0.9.9 is absent from the resolved dependency graph')
+          print('Verified spin 0.9.9 in locked workspace metadata')
+
+      - name: Verify package file list
+        shell: python
+        run: |
+          import subprocess
+
+          files = subprocess.check_output(
+              ['cargo', 'package', '--list', '-p', 'kaspa-hashes', '--locked'], encoding='utf-8',
+          )
+          print(files)
+          normalized = {path.replace('\\', '/') for path in files.splitlines()}
+          if 'src/asm/keccakf1600_x86-64-msvc.asm' not in normalized:
+              raise SystemExit('MASM source is missing from the kaspa-hashes package list')
+
+      - name: Build and verify interdependent package archives
+        # Stage the unpublished workspace dependency in Cargo's temporary registry.
+        # Cargo verifies both archives without publishing or disabling verification.
+        run: cargo package -p kaspa-utils -p kaspa-hashes --locked
+
+      - name: Verify MASM archive content
+        shell: python
+        run: |
+          import json
+          import subprocess
+          import tarfile
+          from pathlib import Path
+
+          metadata = json.loads(subprocess.check_output(
+              ['cargo', 'metadata', '--format-version', '1', '--no-deps', '--locked'], encoding='utf-8',
+          ))
+          package = next(p for p in metadata['packages'] if p['name'] == 'kaspa-hashes')
+          prefix = f"{package['name']}-{package['version']}"
+          archive = Path(metadata['target_directory']) / 'package' / f'{prefix}.crate'
+          path = 'src/asm/keccakf1600_x86-64-msvc.asm'
+          with tarfile.open(archive) as packaged:
+              member = packaged.extractfile(f'{prefix}/{path}')
+              if member is None or member.read() != (Path(package['manifest_path']).parent / path).read_bytes():
+                  raise SystemExit('MASM archive content differs from the checked-out source')
+          print(f'Verified MASM bytes in {archive.name}')
+
+      - name: Compile and test hashes crate
+        run: cargo test -p kaspa-hashes --locked
