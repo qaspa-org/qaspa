@@ -15,7 +15,7 @@
 | [Accepted alternatives](OPEN_DECISIONS.md) | Scored options and already accepted engineering direction |
 | [Decision register](DECISION_REGISTER.md) | Exact remaining definitions, closure evidence and implementation versus qualification boundaries |
 | [Team execution and parallel work](TEAM_EXECUTION.md) | C/W/N/S responsibilities, H0–H7 handoffs, work for teams of two/three/four, shared-file ownership and copyable task brief |
-| [Critical risks and failure behavior](RISK_REGISTER.md) | 18 risk areas, minimum controls, stop/recovery boundaries and planning-review findings |
+| [Critical risks and failure behavior](RISK_REGISTER.md) | 20 risk areas, minimum controls, stop/recovery boundaries and planning-review findings |
 | [Phase 0 — protocol freeze](phases/PHASE_0_PROTOCOL_FREEZE.md) | Source baseline, security/address/network decisions, supported semantics and shared reference vectors |
 | [Phase 1 — PQ core and wallet](phases/PHASE_1_PQ_WALLET.md) | Output/verifier, real signer, fees, covered key storage, transparent payments and recovery |
 | [Phase 2 — mining and network](phases/PHASE_2_MINING_NETWORK.md) | Independent genesis, complete DAG rewards, Stratum/ASIC, multi-node/reorg/sync |

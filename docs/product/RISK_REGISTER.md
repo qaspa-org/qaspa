@@ -2,7 +2,7 @@
 
 **Status:** Planning controls and required evidence. Implementation and runtime qualification remain open unless a future entry cites actual evidence. A risk addressed in prose is not a fixed implementation or a completed audit.
 
-**Parent:** [Execution map](README.md). **Decisions:** [D01–D16](DECISION_REGISTER.md). **Execution/owners:** [Team handoffs](TEAM_EXECUTION.md). **Tests:** [Qualification plan](QUALIFICATION_PLAN.md).
+**Parent:** [Execution map](README.md). **Decisions:** [D01–D19](DECISION_REGISTER.md). **Execution/owners:** [Team handoffs](TEAM_EXECUTION.md). **Tests:** [Qualification plan](QUALIFICATION_PLAN.md).
 
 ## 1. How to use this register
 
@@ -35,6 +35,8 @@ The [contract-level details](README.md#contract-level-implementation-detail) ass
 | R15 / Critical | First A needs changed B validation/relay or destructive data migration | Actual released-B binary/config/data fixture; unchanged money semantics; minimal local migration only when needed. D16, P2-09, P3-09, P4-05/07. W + N + S | A01/A10 and full compatibility matrix; return incompatible feature to design, never silently add node rollout/sweep/reindex |
 | R16 / Critical | Test overrides reach public release, or rollback resets public money history | Profile-specific manifests, reproducible genesis/allocation, explicit point of no return and compatible recovery. D07/D13, P2-02, P3-06–08. S (release) with N | B02/B15/B16/A10; public genesis/history are not disposable recovery tools. Public launch requires the concrete release decision |
 | R17 / High | Stale branch, no-op fixture, skipped scenario or queued job is credited as qualification | Exact artifact/config/corpus provenance and required assertion counts; targeted change-impact review. D01/D13, P0-13–15, P3-05. Integration | B01/B13/B15 and all gate evidence; missing/skip/queue is not PASS; only affected evidence is invalidated |
+| R19 / Critical | External kHeavyHash hashrate reorganizes early Qaspa history or double-spends | Published confirmation policy derived from a stated attacker-hashrate assumption; wallets/explorer show confirmation state; no PQ claim implying protection against reorgs. D17, P1-05, P3-01, P3-08. N with product owner | B16 publication; B11 reorg handling; explorer/wallet confirmation display |
+| R20 / High | PQ witness size makes full-block bandwidth/storage exceed the declared node profile, or miners cannot consolidate rewards | Published capacity target and node profile; measured mass on the selected baseline; supported reward-consolidation path. D18, P0-10, P1-03, P2-04. C + N | B05/B06 measurements; B15 resource measurements; B09 consolidation of many reward outputs |
 | R18 / High | Agents duplicate foundation code, mutate shared files or create circular prerequisites | One owner per shared surface, H0–H7 receipts, early funding and candidate/final-freeze distinction. [Team execution](TEAM_EXECUTION.md) | Consumer review and integrated H4/H6/H7; no fake stubs counted as a completed join, no whole-team wait for an unrelated missing artifact |
 
 Every row has an implementation owner and an observable closure. The exact cryptographic design, measurements and runtime results remain to be produced; this register does not convert them into settled facts.
@@ -133,7 +135,7 @@ The four planning passes are source/contract scope, ordered failure behavior, in
 
 ## 7. Contract-detail refinement record
 
-**Starting plan:** `46c0c2b69d30b52dc9f604c33798a05a33b98aa8`. **Runtime source:** the same pinned master `66aef64f`; PR #18's later inventory-only change is recorded in the execution map. These findings refine the existing 49 packages, 16 D-items and 18 risk areas. Source inspection and logical examples are separate from runtime qualification.
+**Starting plan:** `46c0c2b69d30b52dc9f604c33798a05a33b98aa8`. **Runtime source:** the same pinned master `66aef64f`; PR #18's later inventory-only change is recorded in the execution map. These findings refine the existing 49 packages, 16 D-items and 18 risk areas (D17–D19 and R19–R20 were added by the later planning review). Source inspection and logical examples are separate from runtime qualification.
 
 | Deeper finding | Concrete correction / existing owner |
 |---|---|

@@ -181,6 +181,8 @@ Perform recovery in this order: validate the backup and chain interpretation →
 
 **Acceptance:** transaction bytes and public chain/RPC/explorer requests contain no new persistent owner/invoice field; legitimate private wallet metadata stays inside its authenticated local boundary. Tests cover fresh change, multi-input linkage disclosure and RPC behavior. Independent review evaluates the actual claim rather than inferring privacy from random-looking destinations.
 
+**Remote-scanning disclosure (P4-06):** discovery queries the full watch set, which never shrinks. Disclose before enabling invoices that a remote RPC operator can link every invoice of the wallet. Measure the scan cost of a large retained watch set (R07).
+
 ### P4-07 — Prove A against unchanged B binaries
 
 **Depends on:** P4-01–P4-06, required privacy review and populated B fixture.

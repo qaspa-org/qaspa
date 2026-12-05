@@ -198,6 +198,8 @@ Retaining a historical legacy bound does not enable that monetary class in publi
 | B — Slow-start emission / difficulty schedule | Use a consensus-reviewed ramp while preserving open participation | 8 | 7 | 8 | 250–700 |
 | C — Permissioned/whitelisted initial miners | Restrict initial block production to a known set of operators | 6 | 7 | 8 | 300–900 plus governance |
 
+**Security consequence (added by the planning review):** with the existing kHeavyHash fleet, an external miner can also reorganize early history, not only take a large issuance share. Option A therefore needs a published confirmation policy; see [D17](DECISION_REGISTER.md#d17--pow-security-and-confirmation-policy) and R19.
+
 **Recommendation: A as the default product principle, with B considered only if a quantitative simulation shows a clear benefit and the owner approves a consensus change.** A public fair launch does not guarantee decentralized hashrate or prevent a large external miner from participating. Do not claim that a slow start can reliably exclude large miners; it changes issuance/difficulty incentives, not identity. C changes the trust model and should not be smuggled into a PoW launch.
 
 ## 18. Stage A receiver discovery: ML-KEM vs invoice-only key hash
@@ -228,7 +230,13 @@ The owner has accepted the engineering direction; the remaining work is to speci
 4. Review and freeze the compact PQ output/commitment, address encoding, serialization, suite/version identifiers and opcode allocation against the selected upstream baseline.
 5. Qualify class-aware mempool bounds, mass/fees and real relay for that final compact output/witness; provisional sizes are not fixed parameters.
 6. Prove ordinary PQ wallet key persistence, backup/restore and reward maturity/spending.
-7. Specify upgrade/version allocation and activation rules that preserve B outputs and existing funds. Do not accept unknown validation semantics merely to reserve future extensibility.
+7. Specify upgrade/version allocation and activation rules that preserve B outputs and existing funds. Do not accept unknown validation semantics merely to reserve future extensibility. See [D19](DECISION_REGISTER.md#d19--pq-suite-versioning-and-future-migration-path).
+
+**Owner decisions still open before genesis** (engineering cannot close these alone):
+
+- [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths): supply, emission schedule, block rate, maturity and launch difficulty. Current code carries Kaspa's values.
+- [D17](DECISION_REGISTER.md#d17--pow-security-and-confirmation-policy): accept kHeavyHash reorg risk with a published confirmation policy, or scope a mitigation.
+- [D18](DECISION_REGISTER.md#d18--pq-throughput-bandwidth-and-reward-consolidation-budget): target throughput and node hardware/bandwidth profile for ~3.7 KB PQ inputs.
 
 ### Before Stage A enablement
 
