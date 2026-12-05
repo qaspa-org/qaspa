@@ -136,8 +136,8 @@ G0 has two boundaries: an **implementation-ready candidate** with exact determin
 | G1 — Independent chain | Chain identity, genesis, network defaults, seeds and address/signing binding | G0 candidate identity/construction; final evidence feeds G0 release freeze |
 | G2 — Consensus contract | PQ output class, spend opcode/template, chain-bound sighash, signing mode and versioning | G0 candidate semantics and G1 identity |
 | G3 — Relay and resource policy | Mempool class rules, size limits, mass/fees/dust/sigop calibration and DoS tests | G2 |
-| G4 — Wallet money path | PQ signer, UTXO selection, send/change, durable keys, covered backup and restore | G2, G3 and minimal valid dev reward funding from P2-03; no need to wait for physical-ASIC qualification |
-| G5 — Mining reward path | Compact PQ coinbase, maturity, reward spend and Stratum payout integration | G1, G2, G3 |
+| G4 — Wallet money path | PQ signer, UTXO selection, send/change, durable keys, covered backup and restore | G2, G3 and minimal valid dev reward funding from P2-03; no need to wait for physical-ASIC qualification. P2-03 itself needs P1-04's minimal covered payout-key creation, so P1-04 (not only P1-01/02) is on the critical path to the first funded payment |
+| G5 — Mining reward path | Compact PQ coinbase, maturity, reward spend and Stratum payout integration | G1, G2, G3 for construction; actual reward spend uses the G4 signer path (P1-02), so G5 PASS follows the G4 money path |
 | G6 — Stage A privacy lifecycle | One-time invoice issue, pay, scan, consume/warn, restore, spend and B-to-A migration | Released B artifacts/contract; reviewed A workflow and unchanged-node proof |
 | G7 — Multi-node qualification | Payment and reward scenarios across nodes, restart, reorg, wrong-network and negative tests | G1–G4 and local reward path; G5 hardware remains a separate B release requirement; repeat affected A scenarios |
 | G8 — Explorer/operator qualification | Indexer/API/Explorer reflect canonical node state and recover after reorg/restart | G1, G7 |

@@ -298,4 +298,4 @@ Map each case to its listed B/A IDs and changed code boundary. Record the exact 
 
 Run a focused case after its owning boundary changes, then the affected integrated join. Reuse the same public fixture ledger across wallet/node/services. Repeated green runs without a changed input or diagnosed intermittent condition add no new scope evidence. A deliberate outage test passing its safe-state assertions does not authorize omitting ordinary healthy-path qualification.
 
-Required closure is bounded: all release-applicable cases have real evidence or the affected release claim remains incomplete. A reviewer can request another composed case for a concrete uncovered interaction, but no exhaustive Cartesian product of every failure/platform/configuration is required.
+Required closure is bounded: these are assertions inside the existing B07/B08/B11/B14 and A02–A10 cases, not separate release gates. A release-applicable case without real evidence leaves its owning B/A case incomplete. A reviewer can request another composed case for a concrete uncovered interaction, but no exhaustive Cartesian product of every failure/platform/configuration is required.

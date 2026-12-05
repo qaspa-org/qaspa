@@ -87,7 +87,7 @@ Negative vectors:
 - legacy opcode/template bypass, malformed script and alternate serialization;
 - unsupported monetary output/script versions and arbitrary inherited spend paths, rejected at consensus boundaries rather than only wallet/mempool policy;
 - replayed transaction under another chain identity;
-- invalid or missing entropy/RNG path where applicable.
+- signer entropy/RNG failure is not observable by consensus and is not a G2 vector; it is asserted as a G4 signer failure (QUALIFICATION_PLAN B07).
 - authoritative populated-prevout/context binding and fresh-versus-cached validation agreement after relevant UTXO, maturity or acceptance changes; a transaction ID alone is not signature-validation evidence.
 
 **PASS:** every supported node build accepts the same valid vectors and rejects every prohibited vector. VM tests alone do not pass this gate.

@@ -214,6 +214,8 @@ For any separately approved future consensus activation, preserve a brief explic
 
 **Inputs:** released B artifacts, Phase 4 invoice implementation and [compatibility contract](../UPGRADE_COMPATIBILITY.md).
 
+**Boundary:** P4-07 owns the compatibility evidence and its unchanged-binary rule (released B node and core indexer/API/socket stay unchanged in the baseline run). P3-09 owns only the operator/service side of that run: service regression, the optional presentation update as a separate result, and the upgrade note. Its LOC is counted in Phase 4, not in this phase's envelope.
+
 1. Start from an already populated B network, existing wallets and service DBs. Keep the released B node binary and normal B relay/mining policy unchanged.
 2. Update only components that actually implement A's off-chain wallet/invoice behavior. Existing miner/bridge/indexer/API/explorer versions continue where their contracts suffice. There is no mandatory chain flag or network-wide rollout for invoices.
 3. Execute the ordinary wallet update and supported automatic local schema migration, preserving original keys and recoverable data. Phase 1/4 own pre-backed key batches and backup coverage; services do not introduce a second key-backup workflow.
@@ -288,7 +290,7 @@ The following subjective ranges cover incremental service/release work, handwrit
 | Product fixtures, release/recovery harness and manifests | 400–900 | 7 | 9 | 5 |
 | **Phase-specific envelope** | **1,450–3,250** | **8** | **9** | **5** |
 
-The service owner closes P3-01–P3-05; the release/operator owner assembles P3-06–P3-08; the wallet owner drives P3-09 with service regression support. These are responsibility labels, not new teams/services. Exact infrastructure cost, initial physical device, deployment date and security-review capacity are not derived from this LOC estimate.
+The service owner closes P3-01–P3-05; the release/operator owner assembles P3-06–P3-08; the service owner drives P3-09 with wallet support, consuming P4-07's evidence. These are responsibility labels, not new teams/services. Exact infrastructure cost, initial physical device, deployment date and security-review capacity are not derived from this LOC estimate.
 
 This review deepens existing correctness/recovery work inside the same estimate; it does not add separately billable implementations of shared fixtures, API contracts or PR #20 code. Re-estimate after the first live backfill/reorg slice shows the actual reuse and missing data. Source rechecks, documents and more precise acceptance steps are not runtime-completion credit.
 

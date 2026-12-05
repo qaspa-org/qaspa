@@ -126,7 +126,7 @@ Use the smallest local journal scope needed for safe retries. A restored/stale j
 3. Mark reuse as a privacy downgrade, retain history and issue a new destination for a new request. Do not enforce a global spent-key registry or refuse valid late/repeated funds.
 4. Treat expiry as an annotation. An expired unpaid invoice remains watched because someone can still pay it.
 5. Reorg/reconnect reverses payment observations as needed, without recycling a possibly disclosed destination or deleting its key.
-6. Report current funds independently from invoice business metadata. Missing old labels/requested amounts do not justify omitting recovered UTXOs or inventing invoice details. Derive received amount from current accepted observations; keep it separate from the remaining unspent balance so spending a receipt does not make the invoice appear unpaid.
+6. Report current funds independently from invoice business metadata. Missing old labels/requested amounts do not justify omitting recovered UTXOs or inventing invoice details. Derive received amount from accepted observations within the declared history coverage (not from current unspent state; after a keys-only restore, report history outside coverage as unavailable); keep it separate from the remaining unspent balance so spending a receipt does not make the invoice appear unpaid.
 7. Treat overpayment as a visible accounting condition, without automatic refund. If the user chooses to return funds, use a separate ordinary send with a separately verified recipient destination, amount and fee. Do not infer a safe refund destination from transaction inputs or untrusted invoice metadata, and do not add a refund engine to this release.
 
 | Observation | Invoice/accounting action | Key retention |
@@ -195,7 +195,7 @@ Perform recovery in this order: validate the backup and chain interpretation →
 4. Spend old B UTXOs, issue/pay/discover an A invoice and spend its output through the same B nodes and core services. Verify identical consensus/relay policy, script class, fees and accepted-state indexing; matching database schemas alone are not binary compatibility evidence.
 5. Restore a B backup with A software and spend B funds; restore an updated A backup and spend A funds. Include the stale-batch restore test from P4-05.
 6. Repeat restart, reconnect, controlled reorg, duplicate/late payments, backup failure, issuance retry and migration interruption. Include lost issuance response, changed-intent retry, publication followed by cancellation, background allocation races and a send timeout whose retry preserves P1's original bytes.
-7. Requalify affected G2–G5/G7–G9 plus G6, preserving B reward maturity and ordinary payments.
+7. Requalify affected G2–G4/G7–G9 plus G6, preserving B reward maturity and ordinary payments. G5 (physical ASIC) is requalified only if a mining/bridge component changed, which a wallet-only first A must not require.
 8. If released B nodes reject intended A transactions or require policy exceptions, this phase fails compatibility. Fix wallet behavior or re-plan a separate future protocol change; do not quietly update test nodes to obtain PASS.
 
 **Acceptance:** exact-SHA evidence proves old/new flows with unchanged B node/core-service binaries and normal policy. A new-genesis demo, VM result or run with every component updated is insufficient.

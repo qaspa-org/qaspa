@@ -16,6 +16,29 @@ The first A release is planned to reuse the released B transaction, verification
 
 Do not send the same alternatives back to the owner as unresolved. Engineers resolve ordinary implementation choices through source inspection, measurements and review. Escalate a concrete tradeoff only when evidence would change an accepted product/security property, such as a different security target, address format, monetary policy or public-launch commitment.
 
+## 1a. Decision-to-package map
+
+Phase files and task briefs cite packages, not D-items. Use this map to find which D-items a package must close. Owner lanes follow [Team execution](TEAM_EXECUTION.md); "needed by" is the latest point before dependent work is blocked.
+
+| D-item | Closing packages | Owner lane | Needed by |
+|---|---|---|---|
+| D01 | P0-01, P0-14, P0-15 | Integration | E0 candidate; recheck on baseline change |
+| D02 | P0-03, P0-09, P2-01, P2-02 | C, N review | E0 candidate |
+| D03 | P0-06, P0-09 | C | E0 candidate |
+| D04 | P0-04, P0-07, P1-01 | C | E0 candidate |
+| D05 | P0-05, P0-08, P1-02 | C, W for signer | E0 candidate; external review before final G0 |
+| D06 | P0-10, P1-03, P2-04, P0-15 | C formulas, N measurements | Formulas at E0; values at final G0 |
+| D07 | P0-03, P2-02, P2-03, P2-07 | N with product owner | Parameters before G1 genesis |
+| D08 | P0-11, P1-04, P1-05 | W | Before P1-04 implementation |
+| D09 | P0-11, P1-04, P1-06, P4-02, P4-05 | W | Before any receive/change/reward key is exposed |
+| D10 | P1-06, P2-08, P3-02, P4-04 | W, N, S | Before G4/G7 |
+| D11 | P0-12, P3-01, P3-03 | S | Before P3-01 freeze |
+| D12 | P3-02, P3-04 | S | Before G8 |
+| D13 | P0-02, P3-06, P3-07, P3-08 | S (release) with product owner | Before G9 |
+| D14 | P4-01, P4-03 | W | Before P4 implementation |
+| D15 | P4-02, P4-04, P4-05, P4-06 | W with privacy reviewer | Before G6 |
+| D16 | P2-09, P4-07 | Integration | After B release; closes G6 |
+
 ## 2. What closes a decision
 
 A resolved item needs a recorded choice, rationale, exact fields/bytes or behavior, rejected alternatives, affected code and tests, the selected implementation baseline, and review evidence appropriate to the risk. A document saying that a choice is required does not close it.
