@@ -105,7 +105,17 @@ The B release runs the B-relevant portions; invoice-only variations remain A req
 4. Reconcile the original transaction/outpoints under the current trusted view. If rebroadcast is appropriate, send the original bytes only; evaluate current eligibility again.
 5. Assert no automatic new payment, fee bump, input set or change key. Display unknown/conflicted/pending state until available evidence supports another state.
 
-Retry/reconfirm the retained request and require its original operation/bytes. Then confirm a replacement that shares an original input and submit it through RBF; move the controlled view so first the original, then (after a reorg) the replacement is accepted, and assert that the two are never accepted together. Separately confirm an explicitly marked separate payment with disjoint inputs and assert the both-may-land warning was shown. The pending original must not globally disable independent payments, and its uncertainty remains visible. Reorgs reopen the affected current-view reconciliation.
+Exercise the selected real CLI/API entry point at these client boundaries, using the same existing operation/snapshot and money-path harness:
+
+| Client boundary | Required result |
+|---|---|
+| Concurrent first confirmation while preparation response is delayed | One workflow shares one preparation and durable handle; at most one operation becomes eligible for submission. No second input selection or payment is created by the duplicate confirmation. |
+| Preparation/create acknowledgement is lost | Preparation does not broadcast. Resume a selected saved prepared/pending operation or report unresolved preparation; no automatic second creation or submission of an unidentified operation. |
+| Send acknowledgement is lost, then client closes/reopens and retries | Resume the same operation and original signed bytes/input/change associations. Repeated transmission is permitted; a second independent payment is not. |
+| Client loses its handle while the wallet journal remains intact | Present saved operations for selection; an unavailable retry handle never falls through to new-payment creation. |
+| Fresh send matches a saved unresolved destination and amount | Show that record and distinguish resume from an explicitly separate payment after the both-may-land warning; the match alone does not establish intent identity. |
+
+For the supported single-transaction payment fixture, repeat confirmation and resume after eventual acceptance and assert exactly one accepted payment effect at the current checkpoint, together with one operation and unchanged transaction bytes. This is not a promise that the network receives only one transmission or that every submitted payment eventually confirms. Exercise an explicitly separate payment with eligible unreserved inputs and verify the warning for a related unresolved attempt. Unrelated payments remain available. Reorgs reopen the affected current-view reconciliation. RBF/fee-bump replacement and on-chain abandon are outside B and are not required by this case; [CF-04](#cf-04--restore-keys-without-the-later-operation-journal) covers an actually missing wallet journal.
 
 If the selected profile supports generator intermediate transactions, repeat the cut at an individual step with an earlier step already accepted. Persist and reconcile the original bytes/identity and input/change associations per step; preserve accepted dependencies and report partial completion/fees. Do not restart the whole operation as a fresh sequence. An excluded intermediate flow instead proves refusal before its first broadcast; this case does not add that feature to B.
 
