@@ -999,7 +999,7 @@ opcode_list! {
                 let [idx]: [i32; 1] = vm.dstack.pop_items()?;
                 let output = usize::try_from(idx).ok()
                     .and_then(|idx| tx.outputs().get(idx))
-                    .ok_or_else(|| TxScriptError::InvalidOutputIndex(idx, tx.inputs().len()))?;
+                    .ok_or_else(|| TxScriptError::InvalidOutputIndex(idx, tx.outputs().len()))?;
                 push_number(output.value.try_into().map_err(|e: TryFromIntError| TxScriptError::NumberTooBig(e.to_string()))?, vm)
             },
             _ => Err(TxScriptError::InvalidSource("OpOutputAmount only applies to transaction inputs".to_string()))
@@ -1011,7 +1011,7 @@ opcode_list! {
                 let [idx]: [i32; 1] = vm.dstack.pop_items()?;
                 let output = usize::try_from(idx).ok()
                     .and_then(|idx| tx.outputs().get(idx))
-                    .ok_or_else(|| TxScriptError::InvalidOutputIndex(idx, tx.inputs().len()))?;
+                    .ok_or_else(|| TxScriptError::InvalidOutputIndex(idx, tx.outputs().len()))?;
                 vm.dstack.push(output.script_public_key.to_bytes());
                 Ok(())
             },
@@ -3595,6 +3595,50 @@ mod test {
 
             // Should succeed because both SPKs are identical
             assert_eq!(vm.execute(), Ok(()));
+        }
+
+        #[test]
+        fn test_output_index_error_reports_output_count() {
+            let sig_cache = Cache::new(10_000);
+            let reused_values = SigHashReusedValuesUnsync::new();
+
+            let output_count = 2;
+            let inputs = vec![
+                Kip10Mock { spk: create_mock_spk(10), amount: 100 },
+                Kip10Mock { spk: create_mock_spk(11), amount: 100 },
+                Kip10Mock { spk: create_mock_spk(12), amount: 100 },
+            ];
+            let outputs = vec![
+                Kip10Mock { spk: create_mock_spk(20), amount: 100 },
+                Kip10Mock { spk: create_mock_spk(21), amount: 100 },
+            ];
+
+            for opcode in [OpTxOutputAmount, OpTxOutputSpk] {
+                let redeem_script = ScriptBuilder::new()
+                    .add_i64(output_count as i64)
+                    .unwrap()
+                    .add_op(opcode)
+                    .unwrap()
+                    .drain();
+                let locking_script = pay_to_script_hash_script(&redeem_script);
+                let mut input_mocks = inputs.clone();
+                input_mocks[0].spk = locking_script;
+                let (tx, utxo_entries) = kip_10_tx_mock(input_mocks, outputs.clone());
+                let mut tx = MutableTransaction::with_entries(tx, utxo_entries);
+                tx.tx.inputs[0].signature_script = ScriptBuilder::new().add_data(&redeem_script).unwrap().drain();
+
+                let tx = tx.as_verifiable();
+                let mut vm = TxScriptEngine::from_transaction_input(
+                    &tx,
+                    &tx.inputs()[0],
+                    0,
+                    tx.utxo(0).unwrap(),
+                    &reused_values,
+                    &sig_cache,
+                );
+
+                assert_eq!(vm.execute(), Err(TxScriptError::InvalidOutputIndex(2, 2)));
+            }
         }
 
         #[test]
