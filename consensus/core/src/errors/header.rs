@@ -8,6 +8,8 @@ pub enum CompressedParentsError {
     LevelsNotStrictlyIncreasing,
     #[error("CompressedParents contains two runs with the same parents")]
     NotFullyCompressed,
+    #[error("The total uncompressed parent count exceeds the configured maximum")]
+    SizeExceeded,
 }
 
 pub type CompressedParentsResult<T> = std::result::Result<T, CompressedParentsError>;
