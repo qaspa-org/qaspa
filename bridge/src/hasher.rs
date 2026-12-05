@@ -1,6 +1,6 @@
 use kaspa_hashes::{BlockHash, HasherBase};
 use num_bigint::BigUint;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::{CheckedDiv, ToPrimitive, Zero};
 
 /// Maximum target value (2^224 - 1)
 /// This is 28 bytes = 56 hex characters = 224 bits = 2^224 - 1
@@ -70,8 +70,10 @@ pub fn diff_to_target_alternative(diff: f64) -> BigUint {
     let max_target_big = BigUint::from(KASPA_MAX_TARGET);
     let difficulty_big = BigUint::from((diff * 1000000.0) as u64);
 
-    // Calculate target = max_target * 1000000 / (difficulty * 1000000)
-    max_target_big * BigUint::from(1000000u64) / difficulty_big
+    // A tiny/NaN difficulty can scale to zero; avoid a division-by-zero panic.
+    (max_target_big * BigUint::from(1000000u64))
+        .checked_div(&difficulty_big)
+        .unwrap_or(<BigUint as Num>::from_str_radix(MAX_TARGET, 16).unwrap())
 }
 
 /// Stratum difficulty to target (IceRiver specific)
@@ -173,9 +175,10 @@ fn diff_to_target_standard(diff: f64) -> BigUint {
     let diff_scaled = (diff * 1_000_000_000_000_000_000.0) as u128;
     let diff_big = BigUint::from(diff_scaled);
 
-    // target = (maxTarget * 1e18) / (diff * 1e18)
-    // Uses big.Float division followed by Int() truncation
-    (max_target * BigUint::from(1_000_000_000_000_000_000u128)) / diff_big
+    // A tiny/NaN difficulty can scale to zero; avoid a division-by-zero panic.
+    (max_target * BigUint::from(1_000_000_000_000_000_000u128))
+        .checked_div(&diff_big)
+        .unwrap_or(<BigUint as Num>::from_str_radix(MAX_TARGET, 16).unwrap())
 }
 
 /// Convert difficulty to hash value
@@ -541,6 +544,18 @@ mod tests {
 
         // This should now be true!
         assert!(pow_value < target_padded, "After padding target to 32 bytes, pow_value should be less than target");
+    }
+
+    #[test]
+    fn diff_to_target_handles_scaled_zero_without_panicking() {
+        use num_traits::Num;
+
+        let max_target = <BigUint as Num>::from_str_radix(MAX_TARGET, 16).unwrap();
+
+        assert_eq!(diff_to_target_standard(1e-30), max_target);
+        assert_eq!(diff_to_target_standard(f64::NAN), max_target);
+        assert_eq!(diff_to_target_alternative(1e-12), max_target);
+        assert_eq!(diff_to_target_alternative(f64::NAN), max_target);
     }
 
     #[test]
