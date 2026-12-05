@@ -339,4 +339,4 @@ The inherited [Simpa framework](simpa/) supports network simulation and validati
 
 Qaspa builds on the engineering of [Rusty Kaspa](https://github.com/kaspanet/rusty-kaspa). GHOSTDAG, the inherited Rust node and upstream release history remain attributable to Kaspa; Qaspa's network configuration, cryptographic extensions and release qualification are maintained here.
 
-The root code is covered by the [ISC license](LICENSE). Restored service components retain their own licenses and notices, including GPL-3.0 for the indexer and MIT for the socket service. See the [monorepo provenance guide](docs/monorepo.md#source-preservation-and-provenance) and component license files before reuse.
+Qaspa is licensed under the [Apache License, Version 2.0](LICENSE). The original Kaspa copyright and ISC license notice are preserved in [NOTICE](NOTICE). Restored service components retain their own licenses and notices, including GPL-3.0 for the indexer and MIT for the socket service. See the [monorepo provenance guide](docs/monorepo.md#source-preservation-and-provenance) and component license files before reuse.

@@ -114,9 +114,11 @@ The restored baseline is intentionally a single import checkpoint: splitting the
 interdependent, previously ignored sources would leave incomplete snapshots.
 Explorer, indexer and socket upstream Git histories are retained in self-contained
 [Git bundles](source-history/README.md), with exact original commit identities. Their component licenses and notices remain in place; the indexer is
-GPL-3.0 and the socket server is MIT. The root ISC license does not relicense
-third-party components. No license grant is inferred where an upstream component
-does not provide one.
+GPL-3.0 and the socket server is MIT. Qaspa's root license is
+[Apache-2.0](../LICENSE); the original Kaspa copyright and ISC license notice are
+preserved in [NOTICE](../NOTICE). The root license does not relicense third-party
+components. No license grant is inferred where an upstream component does not
+provide one.
 
 Local `.env` files, build/dependency caches and compiled API binaries are excluded
 from publication. Recovery copies retain the original Git metadata, local-only
