@@ -141,7 +141,7 @@ where
 {
     fn ct_eq(&self, other: &Self) -> Choice {
         let mut key_a = self.to_bytes();
-        let mut key_b = self.to_bytes();
+        let mut key_b = other.to_bytes();
 
         let result = key_a.ct_eq(&key_b)
             & self.attrs.depth.ct_eq(&other.attrs.depth)
@@ -206,5 +206,25 @@ where
         } else {
             Err(Error::Crypto(secp256k1::Error::InvalidSecretKey))
         }
+    }
+}
+
+#[cfg(test)]
+mod constant_time_eq_tests {
+    use super::*;
+
+    #[test]
+    fn extended_private_key_equality_compares_private_key_bytes() {
+        let first = ExtendedPrivateKey::<secp256k1::SecretKey>::new([0u8; 16]).expect("valid BIP32 seed");
+        let same = first.clone();
+        assert_eq!(first, same);
+        assert!(bool::from(first.ct_eq(&same)));
+
+        // Keep every extended-key attribute identical while changing only
+        // the private key. Equality must compare the other key's secret bytes.
+        let mut different = first.clone();
+        different.private_key = secp256k1::SecretKey::from_slice(&[1u8; 32]).expect("valid secp256k1 secret");
+        assert_ne!(first, different);
+        assert!(!bool::from(first.ct_eq(&different)));
     }
 }
