@@ -106,6 +106,13 @@ impl TryFrom<Vec<Vec<Hash>>> for CompressedParents {
 impl TryFrom<Vec<(u8, Vec<Hash>)>> for CompressedParents {
     type Error = CompressedParentsError;
     fn try_from(parents: Vec<(u8, Vec<Hash>)>) -> Result<Self, Self::Error> {
+        // The first run covers levels [0, cumulative_level). A zero count would
+        // make expanded_iter() omit this run while get(0) still returns it.
+        // Reject it so the serialized/hash view and direct-parent view cannot diverge.
+        if parents.first().is_some_and(|(cumulative_level, _)| *cumulative_level == 0) {
+            return Err(CompressedParentsError::FirstCumulativeLevelMustBePositive);
+        }
+
         for ((last_cumulative_level, last_parents), (cumulative_level, parents)) in parents.iter().tuple_windows() {
             // Make sure any next cumulative_level is strictly greater than the last
             if cumulative_level <= last_cumulative_level {
@@ -417,6 +424,13 @@ mod tests {
     fn compressed_parents_accepts_maximum_uncompressed_parent_count() {
         let compressed_run = vec![(u8::MAX, vec![Hash::default(); 2048])];
         assert!(CompressedParents::try_from(compressed_run).is_ok());
+    }
+
+    #[test]
+    fn compressed_parents_reject_zero_first_cumulative_level() {
+        let malformed = vec![(0, vec_from(&[1])), (1, vec_from(&[2]))];
+
+        assert!(matches!(CompressedParents::try_from(malformed), Err(CompressedParentsError::FirstCumulativeLevelMustBePositive)));
     }
 
     #[test]
