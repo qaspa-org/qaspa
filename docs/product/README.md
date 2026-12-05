@@ -1,0 +1,166 @@
+# Qaspa Product Plan — Execution Map
+
+**Planning snapshot:** 5 December 2026.
+
+**Accepted direction:** Stage B first; Stage A later on the same chain. B includes the common compact PQ payment, change and reward format. The first A release adds invoice behavior over the unchanged released B consensus and relay rules.
+
+**Current result:** Detailed planning and source review. Implementation, runtime qualification and launch remain separate completion states.
+
+## 1. Where each decision and step lives
+
+| Document | Responsibility |
+|---|---|
+| [Product MVP](QASPA_MVP.md) | Product scope, stages, exclusions and G0–G9 gates |
+| [B-to-A compatibility](UPGRADE_COMPATIBILITY.md) | Shared invariants, immutable B behavior, component compatibility and minimal A migration |
+| [Accepted alternatives](OPEN_DECISIONS.md) | Scored options and already accepted engineering direction |
+| [Decision register](DECISION_REGISTER.md) | Exact remaining definitions, closure evidence and implementation versus qualification boundaries |
+| [Team execution and parallel work](TEAM_EXECUTION.md) | C/W/N/S responsibilities, H0–H7 handoffs, work for teams of two/three/four, shared-file ownership and copyable task brief |
+| [Critical risks and failure behavior](RISK_REGISTER.md) | 18 risk areas, minimum controls, stop/recovery boundaries and planning-review findings |
+| [Phase 0 — protocol freeze](phases/PHASE_0_PROTOCOL_FREEZE.md) | Source baseline, security/address/network decisions, supported semantics and shared reference vectors |
+| [Phase 1 — PQ core and wallet](phases/PHASE_1_PQ_WALLET.md) | Output/verifier, real signer, fees, covered key storage, transparent payments and recovery |
+| [Phase 2 — mining and network](phases/PHASE_2_MINING_NETWORK.md) | Independent genesis, complete DAG rewards, Stratum/ASIC, multi-node/reorg/sync |
+| [Phase 3 — services and release](phases/PHASE_3_SERVICES_RELEASE.md) | Indexer/API/socket/browser, real fixtures, packaging and release profiles |
+| [Phase 4 — private receiving](phases/PHASE_4_PRIVATE_RECEIVE.md) | Invoice lifecycle and backup-safe compatible update on unchanged B rules |
+| [MVP acceptance](MVP_ACCEPTANCE.md) | Product release conditions |
+| [Qualification plan](QUALIFICATION_PLAN.md) | Concrete environments, B/A scenarios, compatibility matrix and evidence |
+| [Implementation matrix](IMPLEMENTATION_MATRIX.md) | Current source status and missing/unverified behavior |
+
+These are complementary planning documents, not independent protocols with competing constants. The implementation should create one **planned** `docs/protocol/PQ_PAYMENT_V1.md` contract and a shared **planned** `testing/fixtures/pq_payment_v1.json` corpus with a small schema/README. Phase 0 defines their contents. This PR does not claim those implementation artifacts or their passing results already exist.
+
+Read the product scope and compatibility contract before a phase. Resolve its applicable decision-register items, then implement the numbered work packages and record qualification evidence. A phase cannot silently override the accepted product direction.
+
+For a teammate handoff, read the relevant phase plus its D-items/risk rows and copy the task brief from the team document. For a release review, read the risk/qualification documents and actual evidence. Do not require every contributor to reread the entire plan before a bounded task.
+
+### Contract-level implementation detail
+
+| Question to resolve | Detail document | Boundary |
+|---|---|---|
+| What exact data/context does each validation stage consume? | [Protocol boundaries](details/PROTOCOL_BOUNDARIES.md) | Source/rule/consumer mapping, logical interfaces, signing/hash/resource dependencies and assurance evidence |
+| Which state must survive a crash, stale restore or cancelled operation? | [Wallet recovery](details/WALLET_RECOVERY.md) | Minimal existing-storage records, atomic operation boundaries, writer/retry scope, backup/retention and key-versus-history guarantees |
+| Which accepted money effects and progress can services truthfully publish? | [Chain accounting](details/CHAIN_ACCOUNTING.md) | DAG reward ledger, canonical identities, durable update units, derived views, readiness, recovery and exact numeric representation |
+| What if failures happen together? | [Composed failures](details/COMPOSED_FAILURES.md) | 18 bounded combinations mapped to existing B/A cases, independent expected results and a worked integer-accounting example |
+| What should an agent deliver next, and who consumes it? | [Detailed handoffs](details/DELIVERY_HANDOFFS.md) | Ordered H0–H7 slices, explicit early joins and a complete map of all 49 packages |
+
+These notes are implementation proposals within the accepted scope. Logical record/operation names do not mandate a new service or type for each row. Exact wire constants still belong in the one planned protocol specification/corpus after their D-items close. The notes expose unresolved choices and knowledge limits rather than claiming that prose establishes runtime safety.
+
+## 2. Architecture and user journey
+
+The node validates the shared PQ money contract. The wallet owns keys, covered key inventory and optional invoice metadata. The indexer/explorer describes public chain data and its acceptance state. A does not create a second spending authority, asset or public invoice registry.
+
+Extend existing crypto/address/txscript/wallet modules and existing service adapters. Reuse pure serialization/formulas where practical, with common vectors across languages. No generic protocol plugin system, second wallet database, migration framework, event bus or parallel E2E platform is required.
+
+The intended first-A experience is updating/opening the same wallet, retaining existing funds and ordinary payments, then optionally enabling invoices when the necessary keys are safely covered. An actual local schema change gets a small recoverable migration. No mandatory coin conversion, UTXO sweep, bridge, replacement account, node/miner upgrade or routine full reindex is part of first A.
+
+**Recovery starts in B.** Independently generated receive, change and reward keys need the same bounded backed-up inventory/coverage primitive that A later reuses. Local durable storage alone is not independent backup coverage. A backed batch avoids a manual backup after every payment. On exhaustion, stop new-key exposure and sends requiring an uncovered change key; existing funds remain owned and recoverable.
+
+A restored snapshot can have keys but stale issuance state. Retain/scan those keys for unpaid and late payments and retire uncertain restored inventory from new issuance. Do not build distributed multi-device reservation to solve a single-writer wallet's initial requirements. Old backups cannot recover independent keys from later batches they never contained.
+
+Persist the original signed transaction before broadcast. Submission timeout means its outcome may be unknown, not permission to create a second payment. Recovering keys from an older backup is distinct from recovering a later outgoing-payment journal. A restored wallet must disclose that limit and never automatically reconstruct old sends.
+
+## 3. Dependency order
+
+```mermaid
+flowchart TD
+    C["P0: candidate contract and vectors"] --> W["P1: shared core and wallet"]
+    C --> R["P2: genesis and reward funding"]
+    C --> V["Required protocol review"]
+    W --> S["Real payment, spend and restore"]
+    R --> S
+    S --> N["P2: mining and network qualification"]
+    S --> E["P3: live services and release rehearsal"]
+    N --> B["B: final freeze and release qualification"]
+    E --> B
+    V --> B
+    B --> A["P4: invoices on unchanged B rules"]
+```
+
+Phase 0 separates an implementation-ready candidate from the final release freeze. Deterministic semantics are defined before dependent implementation; provisional resource values are measured/calibrated through that implementation and frozen before release. Required review can proceed alongside development.
+
+P1 and the early P2 packages join at the first real two-wallet path: valid dev PQ reward, maturity, payment, receive/spend, restart and backup restore/spend. P2-03 exposes usable funding before final downstream reward-spend qualification, avoiding a dependency cycle. Physical ASIC evidence is needed for its release gate, but not for writing and testing this initial software slice.
+
+P3 can develop parsers/adapters and fixture support in parallel; its full E2E depends on real money and network behavior. Packaging and a software-only demo profile need only their applicable prerequisites. Continue independent work while CI, hardware or review is pending; do not turn absent evidence into PASS or create repeated jobs because a runner is queued.
+
+[Team execution](TEAM_EXECUTION.md) turns this graph into work lanes and concrete H0–H7 receipts. Early funding does not wait for complete reward/ASIC qualification. Release-candidate artifacts are qualified first, then the same set is published and preserved as actual released B input to A. One integration owner assembles cross-lane evidence; each lane owns its own results.
+
+## 4. Completion map
+
+| Phase | Main deliverable | Completion boundary |
+|---|---|---|
+| P0 | Selected baseline; joint security/address/network contract; signing, resource and storage rules; vectors | Candidate unblocks implementation; final values/review close G0 |
+| P1 | Shared compact contract, signer/fees, covered key persistence, send/change/restore and simple CLI | G2–G4 plus mined-funding money-path proof |
+| P2 | Own genesis/identity, all DAG reward paths, mining, network and recovery | G1/G5/G7 and preserved released B compatibility artifacts |
+| P3 | Complete declared indexing, exact public state, real fixtures, reproducible bundle/runbook | G8/G9 under the declared local/demo/public profile |
+| P4 | Same-contract invoices, key reservations, lifecycle and existing-funds compatibility | G6 plus unchanged-B-binary matrix and affected regression gates |
+
+B requires G0–G5 and G7–G9. G6 is outside B scope, not a skipped test credited as PASS. First A must prove that unchanged released B nodes and public-data components still accept and account for its transactions.
+
+A feature needing changed output validation, witness interpretation, consensus or admission policy returns to design or enters a separately scoped future protocol upgrade. It is not an implicit extra step in P4.
+
+## 5. Critical closure map
+
+| Risk of later rework | Required resolution | Owner in this plan |
+|---|---|---|
+| Commitment does not fit the address codec/network layout | Joint digest/encoding/network freeze, with exact cross-language vectors | P0; D02–D03 |
+| Legacy/unsupported semantics escape the accepted authorization policy | Consensus monetary-type review, beyond mempool classification | P0/P1; D04–D06 |
+| A needs a new script or relay exception | Same B contract; actual released-B-binary compatibility proof | P0/P1/P4 |
+| Only the current miner's payout is tested | Merge-set blue/red reward branches, maturity and spend | P2; D07 |
+| Fresh B change key is absent from the user's recovery copy | Shared covered inventory before exposing receive/change/reward destinations | P1; D08–D09 |
+| Restored unpaid key is reissued as fresh | Retain/scan all covered keys; retire uncertain restored inventory | P1/P4; D09/D15 |
+| Timed-out submission becomes a duplicate payment | Durable original signed bytes/intent; reconcile pending outcome and reservations | P1; D08–D10 |
+| Cursor/live handoff outruns durable accounting | Explicit cutover, replay, derived-view progress, quiet-tail handling and checkpoint comparisons | P3; D11–D12 |
+| Recent-tip ingestion is presented as complete history | Explicit backfill/checkpoint, pruning and completeness guarantees | P2/P3; D10/D12 |
+| Amount/acceptance differs between languages or UI | Exact atomic values and authoritative reorg-aware state | P3; D11–D12 |
+| First A forces unnecessary migration/reindex | Conditional small local changes only; unchanged public representation | P3/P4; D12/D16 |
+| E2E succeeds without required fixtures | Real manifest, mandatory assertions and fail-closed prerequisites | P3 and qualification plan |
+| Upstream import changes frozen semantics | Selected-baseline reconciliation and affected-gate requalification | P0/P2; D01 |
+
+Exact definitions unblock implementation. Runtime measurements and required review close qualification before the relevant release. A date, hosting choice, hardware booking or review result can remain pending while independent work proceeds.
+
+The full [risk register](RISK_REGISTER.md) assigns critical failure behavior and evidence. After public monetary history exists, compatible software recovery preserves it; resetting genesis or losing later keys is not rollback. First A may stop new issuance while retaining recognition/spending of existing invoice funds.
+
+## 6. Estimates
+
+Scores and LOC in the phase files are subjective capacity judgments, not security proofs, deadlines or actual completed changes.
+
+| Phase | Estimate | Counting boundary |
+|---|---:|---|
+| P0 | 350–650 specification/decision lines + 150–350 corpus/schema/helper lines | 500–1,000 total; no production implementation counted here |
+| P1 | 3,500–7,000 LOC | All shared output/signer/relay/storage/covered-inventory code and its tests |
+| P2 | 1,650–3,750 incremental LOC | Distinct identity/reward/mining/network work and evidence |
+| P3 | 1,450–3,250 incremental LOC | Services/release work, reusing reconciled PR #20 code |
+| P4 | 1,860–4,050 incremental LOC | Invoice-specific behavior and A compatibility; shared P1 code excluded |
+
+P1–P3 sum to **6,600–14,000 changed handwritten implementation/test/configuration LOC**. P0's structured corpus/helpers add a separately identified 150–350 lines; its prose is not production LOC. P4 is the later increment. Overall estimate confidence remains about **5/10** until the first integrated slice and reuse review; the precise endpoints are arithmetic over rough ranges, not precise forecasts.
+
+Do not add this breakdown on top of the earlier broad 8–16.5k combined reference. It replaces that historical estimate. Copied upstream code, generated bindings, lockfile churn, broad formatting and these product-plan pages are excluded. Review, hardware and hosting time/cost are separate from LOC.
+
+Re-estimate after shared storage/coverage and signer prototypes, joint address/security resolution, the reward-funded payment path and reconciliation of existing work. A scope change must name which package gains work instead of silently counting the same foundation twice.
+
+## 7. Source snapshots and neighboring work
+
+| Source | Inspection snapshot | Use |
+|---|---|---|
+| Qaspa default branch | [66aef64f](https://github.com/qaspa-org/qaspa/tree/66aef64f3830a4b5bdc5431bdf27c54f59c43fca) | Current-code evidence and implementation gaps |
+| Product plan before expansion, PR #24 | [8227c418](https://github.com/qaspa-org/qaspa/commit/8227c4181dd5808430f064f5afc0001ba3a6d3e4) | Accepted staged scope and prior gates |
+| PR #18 upstream plan | [5d69f4dd](https://github.com/qaspa-org/qaspa/tree/5d69f4dda4e50a9b5aa02dc6814118d1461a4a5a) | Relevant opcode/resource/network reconciliation, not a blanket wait for all upstream work |
+| PR #18 latest inspection refresh | [637ac1dc](https://github.com/qaspa-org/qaspa/tree/637ac1dc971b67a5d8cc6205c9a091fc3aa175f2) | One subsequent inventory workflow/docs/scripts/test commit; inspected comparison adds no runtime protocol change |
+| PR #19 PQ proposal/PoC | [3696ea16](https://github.com/qaspa-org/qaspa/tree/3696ea1683149d370ec1a84a90e84235a77f0592) | Candidate compact contract; older Genesis-invoice timing needs alignment |
+| PR #20 implementation/security | [30b16d0f](https://github.com/qaspa-org/qaspa/tree/30b16d0f6f046d64e62fb3314b1798cad66faa85) | Reusable work and service E2E foundation, subject to actual integration/results |
+
+These are independent branch snapshots, not interchangeable baselines or proof that a change is merged. Re-read live heads/relevant differences before intake. Preserve existing workstream ownership and consume overlapping changes once.
+
+The contract-level refinement begins from product-plan commit [46c0c2b](https://github.com/qaspa-org/qaspa/commit/46c0c2b69d30b52dc9f604c33798a05a33b98aa8). Current inspected runtime master remains `66aef64f`; the updated PR #18 inventory does not itself freeze a new monetary protocol or complete a synchronization campaign.
+
+Do not mechanically create a PR per phase. Keep one coordinated implementation workstream for this product scope while the existing upstream/security workstreams retain their owners. This PR changes plans; it does not merge, deploy or launch those branches.
+
+## 8. Handoff and progress discipline
+
+Each numbered phase package records dependencies, touched source areas, ordered steps, artifacts, expected behavior, evidence and responsible role. On implementation, add its exact commit, relevant D-items and qualification cases. One package owner assembles evidence even when multiple contributors participate; role labels do not introduce new teams or services.
+
+Use four review passes: contract/scope, failure boundaries, independent consumer handoff, then combined integration/change impact. Resolve concrete findings and recheck the changed boundary; do not repeat expensive checks without a changed input or remaining risk. The team document supplies shared-file rules, task templates and team-size options without adding tooling or a reporting hierarchy.
+
+For the deeper implementation slices, also inspect logical data ownership and composed failure ordering explicitly. Use the detail documents to resolve a concrete ambiguity, then update the owning contract/phase and affected assertions. The provisional LOC envelopes are not revalidated by adding detail; re-estimate affected packages from actual storage, signing, indexing and recovery prototypes before a delivery commitment.
+
+Report Defined, Implemented and Qualified separately. A detailed plan does not raise implementation-completion percentage. A VM test, a restored source directory or service-only E2E retains its actual evidence boundary.
+
+The next concrete implementation checkpoint is P0's candidate plus the P1/P2 reward-funded two-wallet path. First A stays smaller because transaction semantics, key ownership, recovery and public-data compatibility are already part of B.

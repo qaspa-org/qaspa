@@ -10,7 +10,7 @@ The codebase already spans ML-DSA cryptography, transaction scripts and addresse
 
 **Stage:** active development and end-to-end qualification. [Explore the release milestones](#current-work-and-pull-requests).
 
-[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
+[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
 
 ## Why post-quantum, why now?
 
@@ -55,9 +55,11 @@ Library support for three ML-DSA parameter sets is distinct from the current dir
 | Monorepo and application stack | **Merged:** restored the explorer, API, indexer, socket, pool, faucet and shared tooling alongside the Rust core, with component workflows and source provenance | [PR #17](https://github.com/qaspa-org/qaspa/pull/17), [monorepo guide](docs/monorepo.md) |
 | Upstream synchronization | **Draft PR:** detailed Rusty Kaspa synchronization plan, source inventory and reconciliation of consensus, wallet, network and service changes | [PR #18](https://github.com/qaspa-org/qaspa/pull/18) |
 | Post-quantum private receiving | **Draft PR:** Genesis v1 one-time receive invoice proposal, script-VM proof of concept and supporting key-lifecycle work | [PR #19](https://github.com/qaspa-org/qaspa/pull/19) |
-| Security and full-stack integration | **Open PR:** API/readiness improvements, ML-DSA secret-handling hardening, and an automated live-devnet → indexer → database → API → Socket.IO → browser test pipeline | [PR #20](https://github.com/qaspa-org/qaspa/pull/20), [checks](https://github.com/qaspa-org/qaspa/pull/20/checks) |
+| Security and full-stack integration | **Draft PR:** API/readiness improvements, ML-DSA secret-handling hardening, and an automated live-devnet → indexer → database → API → Socket.IO → browser test pipeline | [PR #20](https://github.com/qaspa-org/qaspa/pull/20), [checks](https://github.com/qaspa-org/qaspa/pull/20/checks) |
 
 **Development phase: implementation and end-to-end qualification.** The next release milestones are independent network/genesis identity; post-quantum coinbase and normal wallet spending with recovery; compatible relay, fee and resource accounting; and independent review of the finalized security design.
+
+**Accepted release sequence:** first **Stage B — transparent PQ payments**, then **Stage A — optional one-time PQ receiver invoices** on the same chain. The [execution plan](docs/product/README.md) breaks the work into five phases with source evidence, dependencies and end-to-end qualification. B includes the common compact payment/reward contract and safe key recovery; first A reuses the released B transaction and relay rules. This is a delivery plan, not a claim that either release is ready.
 
 These milestones build on the code already present. An open PR or a test definition establishes engineering progress; successful release qualification requires completed results for the relevant commit. The current repository is intended for development and controlled test networks, not custody of real assets.
 
@@ -67,7 +69,7 @@ Optional privacy is part of Qaspa's product vision. The existing code already im
 
 [PR #19](https://github.com/qaspa-org/qaspa/pull/19) develops a separate post-quantum receiving design based on fresh, one-time payment invoices. Its privacy objective is to make a recipient's persistent identity harder to link to individual received outputs, with **transparent amounts**. This depends on private invoice delivery, no invoice reuse and careful wallet behavior; combining inputs can link separate received payments. Full transaction-graph anonymity, hidden amounts and network/IP privacy are separate properties. The invoice proposal and its VM proof of concept still require protocol integration and independent cryptographic review.
 
-The optional-privacy policy, supported output types and activation rules must be reconciled with the final Genesis configuration. Post-quantum authorization, usable recovery and clear privacy guarantees are evaluated together.
+Genesis v1's Stage B scope is transparent PQ payments; the invoice privacy workflow follows in Stage A. The [compatibility contract](docs/product/UPGRADE_COMPATIBILITY.md) requires the first A release to work with unchanged released B nodes and relay rules. Existing funds and declared history/recovery capabilities remain usable, with no mandatory coin conversion or full reindex. Features requiring different consensus are separate future scope. Later privacy does not erase earlier public links or hide transfers from old addresses to new ones.
 
 ## Open-source research and collaboration
 

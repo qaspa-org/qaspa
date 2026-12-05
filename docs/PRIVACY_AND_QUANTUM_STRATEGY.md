@@ -1,6 +1,11 @@
 # Privacy & Quantum Resistance Strategy
 
+> **Historical strategy document — not the normative Genesis v1 specification.** Some sections below describe classical ECC/Schnorr delegation and stealth spending, and the older "Privacy by Default" framing. These must not be treated as post-quantum-safe Genesis v1 behavior. The current product scope is defined in [Qaspa Genesis v1 MVP](product/QASPA_MVP.md); the one-time PQ receiver-invoice proposal is tracked in [PR #19](https://github.com/qaspa-org/qaspa/pull/19). On 5 December 2026 the owner accepted **Stage B first: transparent PQ payments**, followed by **Stage A: optional receiver unlinkability with transparent amounts on the same chain**. The shared PQ contract is required in B; invoice privacy is a later qualification gate. Remaining cryptographic details require review, and A cannot erase B-era public history. Do not enable or market legacy classical stealth as PQ-safe.
+
 ## Overview
+
+For the current implementation sequence, use the [execution map and phase plans](product/README.md) and [B-to-A compatibility contract](product/UPGRADE_COMPATIBILITY.md). The first A release must reuse B's shared payment/reward format, signing and relay rules; this historical document does not authorize a different consensus or recovery model.
+
 Our goal is to build a high-performance DAG (based on Kaspa) that offers **Quantum Resistance** and **Privacy by Default**, without sacrificing the high TPS and low latency characteristics of the protocol.
 
 ### MLDSA master plan reference
@@ -45,4 +50,3 @@ To achieve full anonymity (hiding Sender and Amounts), we plan to implement:
     *   Hides transaction amounts using Pedersen Commitments and Range Proofs.
 3.  **Performance Optimization:** **Batch Verification**.
     *   Verifying proofs in parallel (batches of 100-1000) to keep DAG sync speed high.
-
