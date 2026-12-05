@@ -31,6 +31,13 @@ platforms не становятся обязательными для перво
 См. [MVP acceptance](../../product/MVP_ACCEPTANCE.md) и
 [B-to-A compatibility](../../product/UPGRADE_COMPATIBILITY.md).
 
+**Уточнение владельца для первого B:** wallet RBF/fee-bump replacement и on-chain
+abandon исключены. Безопасный повтор той же сохранённой операции и её подписанных
+байтов обязателен; существующее node RBF admission не удалять. Уточнение клиентских
+границ подготовлено в [PR #28, 70eda007](https://github.com/qaspa-org/qaspa/pull/28)
+([точный документ](https://github.com/qaspa-org/qaspa/blob/70eda007e093b63418a0c9293527e5e73ea203ed/docs/product/details/WALLET_RECOVERY.md#52-scoped-handles-without-eternal-retry-logs)),
+Draft на момент привязки: это document handoff, а не merged implementation или PASS.
+
 | Что ещё закрыть | Кто и как |
 |---|---|
 | Exact identity construction, digest/output/address/witness bytes, opcode allocation, signing API/context/modes, dependency/RNG profile, storage/client contracts | Engineers и профильные reviewers по P0; один planned normative artifact docs/protocol/PQ_PAYMENT_V1.md и planned corpus testing/fixtures/pq_payment_v1.json с schema/README. Эти файлы ещё нужно создать; данный crosswalk их не заменяет. |

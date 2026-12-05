@@ -5,9 +5,19 @@ upstream-аудит при реализации принятого [плана �
 Сначала полный прозрачный PQ-релиз **B**, затем совместимое invoice-получение **A**
 на той же цепи и с неизменёнными выпущенными B node/core-service binaries.
 
-**Начинать реализацию можно.** Первый результат — воспроизводимый baseline,
-карта уже присутствующих исправлений и candidate contract Phase 0 с fixtures.
-Параллельно выполняй независимую [очередь синхронизации](./IMPLEMENTATION.md#2-первые-пять-пакетов-для-реализации).
+**Граница поручения.** Задание на синхронизацию охватывает назначенные WP/source
+slices, их compatibility work, регрессии и передачу результата продукту. Ссылки
+на P0–P4 задают требования и потребителей; они не назначают этому исполнителю
+весь MVP. Полный B и последующий A выполняют явно назначенные product lanes.
+Общий результат имеет одного владельца реализации и указывается одновременно
+под соответствующими WP и P IDs: не поручай двум командам независимо писать
+один кошелёк, reward path или service adapter. Граница каждого поручения фиксируется
+в существующей задаче/PR по [правилу назначения](./IMPLEMENTATION.md#связь-source-work-packages-с-product-lanes-и-h0h7).
+
+**Начинать реализацию можно.** Для sync первый результат — воспроизводимый baseline
+и карта уже присутствующих исправлений; назначенная product lane параллельно
+готовит candidate contract Phase 0 с fixtures. Выполняй свои независимые пакеты
+из [очереди синхронизации](./IMPLEMENTATION.md#2-первые-пять-пакетов-для-реализации).
 Пакеты, source SHA, действия, зависимости, команды и критерии приёмки описаны.
 Точные protocol bytes и измеряемые пределы закрываются инженерной работой до своих
 freeze gates; они не означают, что исполнитель должен заново придумывать продукт.
@@ -195,10 +205,12 @@ Inventory check подтверждает полноту и согласован�
 дважды, проверить остаток stream freshness/timeout/subscription contract.
 Подробности — в CURRENT_BASELINE. ML-DSA fee/newline repair уже есть в master.
 
-Параллельно выполняй [Phase 0](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md)
+Назначенные product lanes параллельно выполняют [Phase 0](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md)
 и [delivery handoffs](../../product/details/DELIVERY_HANDOFFS.md): общий contract
 и fixtures → покрытый backup адрес выплаты → реальное раннее reward funding →
 полный wallet money path. Раннее funding не ждёт готовности всего wallet/ASIC.
+Исполнитель sync-only потребляет нужный contract и передаёт свой результат владельцу
+этого пути; не создаёт второй вариант продукта ради закрытия собственной карточки.
 Все пять sync-пакетов не становятся общим prerequisite каждого product slice.
 Full plan H1–H4 служит историческим контекстом; точный текущий disposition и
 подтверждённый already-present fix имеют приоритет над ранним общим заголовком.
@@ -362,12 +374,20 @@ claude --model claude-sonnet-5-5 --effort high
 > Можно начинать. Точка входа — docs/plans/sync-inventory/START_HERE.md в PR #18.
 > Прочитай связанные product plan/Phase 0 и IMPLEMENTATION: там принятый полный
 > B→A, роли, передаваемые результаты, порядок пакетов, source SHA и критерии приёмки.
+> Зафиксируй в существующей задаче/PR назначенные WP/slices, связанные P IDs,
+> один ожидаемый результат, владельца, входной contract и consumer/acceptance.
+> При поручении только синхронизации выполняй эти slices и их передачу продукту;
+> ссылки на полный B→A не назначают тебе все его пакеты. Общий результат реализуется один раз.
 > Используй готовый ledger: 172 upstream + 225 Qaspa commits. У каждого upstream
 > SHA есть маршрут; DEFER имеет конкретное условие возврата и не требует начинать аудит заново.
 > Сначала зафиксируй baseline625f, проверь уже имеющиеся fixes и intake PR #20.
-> Делай P0 contract/fixtures и независимые sync-пакеты параллельно, затем реальные
-> reward→maturity→CLI spend→peers→restore, ASIC и services по product gates.
-> Принятый ML-DSA-44 квалифицируй; уже выбранный продукт не сокращай до demo.
+> Назначенные product lanes делают P0 contract/fixtures и money path параллельно
+> независимым sync-пакетам; полный B отдельно закрывает reward→maturity→CLI spend→peers→restore,
+> ASIC и services. Синхронизация одного slice не объявляет весь B готовым.
+> Сохраняй принятый условный ML-DSA-44 и полный B scope; qualification закрывают
+> владельцы соответствующих пакетов. Уже выбранный продукт не сокращай до demo.
+> Wallet RBF/fee-bump replacement и on-chain abandon вне B; безопасный повтор той же
+> сохранённой операции обязателен, inherited node RBF не удалять.
 > D07/D17/D18 вынеси владельцу с конкретными вариантами к их gates; остальное
 > инженерно доводи сам. PR #20 остаётся paused отдельным источником изменений.
 > Ведущий Claude Code: Opus 5.5/high, сложные protocol/recovery review — xhigh;

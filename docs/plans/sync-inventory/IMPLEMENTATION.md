@@ -106,9 +106,11 @@ Linux/Windows package checks. Компиляционное исправлени�
 в master `625fba69`; не переносить его повторно. Этот fixture остаётся ignored
 и не закрывает monetary product E2E.
 
-Параллельно с очередью 1–5 начинать independent P0 inspection/shared contracts,
-P1 wallet/storage, P2 identity/mining и service fixtures по конкретным входам
-H0–H3 ниже. Очередь maintenance не является общим барьером для этих работ.
+Назначенные product lanes параллельно с очередью 1–5 начинают independent P0
+inspection/shared contracts, P1 wallet/storage, P2 identity/mining и service fixtures
+по конкретным входам H0–H3 ниже. Sync-only исполнитель поставляет назначенные slices
+и потребляет эти contracts; ему не назначается весь product scope автоматически.
+Очередь maintenance не является общим барьером для этих работ.
 Готовить DEC-01/02/03 input contracts, signed PQ corpus, baseline fixtures,
 consumer map и WP-13 harness. Решение по Toccata не нужно для independent
 maintenance; его применимость к runtime baseline решается отдельно от B→A.
@@ -160,6 +162,15 @@ C отвечает за общий byte/semantic contract; W — wallet/recovery
 S — services/release. Integration responsibility может нести одна из этих lanes:
 это не требование пятого человека и не назначение конкретных людей. Один исполнитель
 владеет shared file/contract в момент правки, остальные передают review/fixture slice.
+Перед выдачей работы запиши в существующей задаче/PR: результат, WP и связанные P IDs,
+одного владельца реализации, входной contract, shared paths, consumer/handoff и
+критерии приёмки. Для одного общего результата используются одна реализация и её
+применимые evidence, на которые ссылаются оба ID; отдельно назначенные review/tests
+не создают второго владельца кода или второй бюджет. Sync-only поручение закрывает
+назначенные source slices и их регрессии/передачу; владелец соответствующей product lane
+закрывает общий продуктовый gate после интеграции. Неготовый вход другого владельца
+фиксируется явно, независимые slices продолжаются. Полный B не объявляется готовым
+по завершении только sync-среза, а полный WP-13 product campaign назначается явно.
 Receipt handoff фиксирует producer/consumer, source и contract revision, полученное
 поведение, evidence либо `NOT RUN`, недостающий вход и изменившиеся gates. Обычные
 совместимые engineering choices не требуют повторного owner approval; материальные
@@ -426,6 +437,7 @@ revalidation/reorg и fee/budget accounting согласованы. Провер
 - Verify an independently retained backup covers the exact immutable key set and account/chain/suite/output interpretation before fresh allocation. Export/readback-or-import verification and the user's custody acknowledgement are distinct facts. Consume an already covered batch without demanding a new manual backup for every payment; a configured mining destination may be reused without generating a fresh key per block.
 - On exhaustion or missing coverage, stop new-key operations while preserving existing funds, monitoring and recovery. For stale or uncertain restored journals, retain and scan all keys, including unpaid/zero-balance keys, and retire uncertain fresh allocation; chain silence does not prove a key was never exposed. An old seed/backup cannot recover independently random keys created later. Keep funds-key recovery, outgoing/invoice metadata and historical coverage evidence separate.
 - Persist the outgoing operation before RPC: final signed bytes, the contract's txid/full-hash distinction, selected inputs/change, intent/profile/session/revision and possibly-submitted state. Timeout is not confirmed failure; reconcile or rebroadcast the identical bytes without automatic hedged re-signing, new inputs, fee bump or refund. Fence late async results and serialize cancel against the first submission attempt; do not hold the state-writer boundary during network waits.
+- Bind one supported client send workflow to that same durable operation before submission, including concurrent first confirmation and a lost preparation response. Preparation alone does not broadcast. Resume saved operations after restart or a lost client handle; a deliberately separate payment requires its own action with related uncertainty disclosed. Keep preparation internal to ordinary send, without another manual step or client journal. First B excludes wallet RBF/fee-bump replacement and on-chain abandon; inherited node RBF admission is preserved. The owner-directed client clarification is [PR #28 at 70eda007](https://github.com/qaspa-org/qaspa/blob/70eda007e093b63418a0c9293527e5e73ea203ed/docs/product/details/WALLET_RECOVERY.md#52-scoped-handles-without-eternal-retry-logs), Draft when linked; consume its reviewed document revision once through the existing product intake, not as merged code or runtime evidence.
 - Preserve generic Schnorr/BIP32 signing/restore and master/delegation payload compatibility in their named supporting profiles. They neither qualify the new ordinary PQ account nor permit classical monetary fallback in accepted strict-PQ public B. The direct-node wallet must start and recover without requiring explorer availability.
 
 **Dependencies:** WP-03 identity/trusted network profile; WP-06.PQ_SPEND shared output/suite/preimage; WP-07 maturity; WP-08 mass/fee; recoverable UTXO discovery. P1-04/H2 storage/backup prototypes can start with synthetic test keys before funding. N consumes a covered payout destination to produce H3; only the later funded H4/restore qualification depends on that result, avoiding a wallet/mining cycle.
@@ -439,7 +451,7 @@ revalidation/reorg и fee/budget accounting согласованы. Провер
 - Persist/export/verified-backup/import into a clean profile preserves the exact keys, public identity, spend authority and chain/suite binding, including payload/cache serialization.
 - Every fresh receive/change/reward allocation is both durable and covered; crash/restart, stale snapshot, exhausted batch and failed verification cannot silently reuse an uncertain destination or lose retained keys.
 - Every supported PQ input uses the selected signer; unsupported classes or missing keys fail explicitly. Actual signed multi-input size/mass/fee agrees with node admission and covered change selection.
-- Ambiguous submission, delayed callback, profile switch and cancellation leave one recoverable outgoing record; retry retains the original signed bytes and cannot silently create a different payment.
+- Concurrent first confirmation, lost preparation/send replies, delayed callback, profile switch and cancellation leave one recoverable outgoing operation; retry retains the original signed bytes and cannot silently create a different payment. A lost client handle with an intact wallet journal is recovered through saved operations; a genuinely missing journal retains the product recovery limitation. Qualify the selected real CLI/API entry point, not button disabling alone.
 - H3 reward reaches maturity, is discovered by the real CLI, pays with change, is received/spent, and survives restart/clean restore/another spend on independent nodes. Missing explorer must not prevent the direct-node path.
 
 **Exit:** H2 operation/coverage proof and H4/WP-13 production wallet/CLI money path plus failure/recovery cases. Primitive, master-account, helper-wallet and mock tests are supporting evidence; none substitutes for the funded production path.
