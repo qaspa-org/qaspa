@@ -213,6 +213,7 @@ def normalize_script_type(script_type, version) -> str:
         "pubkey": "pubkey",
         "pubkeyecdsa": "pubkey_ecdsa",
         "pubkeymldsa": "pubkey_mldsa",
+        "pubkeymldsahash": "pubkey_mldsa_hash",
         "scripthash": "script_hash",
     }
 

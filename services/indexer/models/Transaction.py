@@ -6,7 +6,7 @@ from dbsession import Base
 
 # the script_type enum of the API migrations (services/api/db/migrations/001_init_schema.sql)
 ScriptType = ENUM('pubkey', 'pubkey_ecdsa', 'pubkey_mldsa', 'script_hash', 'stealth', 'non_standard',
-                  name='script_type')
+                  'pubkey_mldsa_hash', name='script_type')
 
 
 class Transaction(Base):

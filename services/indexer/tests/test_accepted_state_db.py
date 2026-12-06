@@ -41,10 +41,10 @@ def h(name):
     return name.encode().hex().ljust(64, "0")[:64]
 
 
-def out(amount, address, version=1, script="20" + "11" * 32 + "ac"):
+def out(amount, address, version=1, script="11" * 32):  # compact PQ commitment shape (corpus r1)
     return {"amount": str(amount),
             "scriptPublicKey": {"version": version, "scriptPublicKey": script},
-            "verboseData": {"scriptPublicKeyType": "pubkeymldsa", "scriptPublicKeyAddress": address}}
+            "verboseData": {"scriptPublicKeyType": "pubkeymldsahash", "scriptPublicKeyAddress": address}}
 
 
 def tx(name, outputs, inputs=(), coinbase=False):
@@ -329,3 +329,14 @@ def test_idle_tail_is_stored_without_later_blocks(monkeypatch):
     asyncio.run(run())
     with session_maker() as s:
         assert s.query(Transaction).filter(Transaction.transaction_id.in_([h("cb1"), h("pay")])).count() == 2
+
+
+def test_compact_pq_output_keeps_script_bytes_version_and_class():
+    """Real B outputs are script version 1 with a 32-byte commitment, class pubkeymldsahash (Core corpus r1)."""
+    store_blocks(*BLOCKS)
+    apply(accepted(("B2", ["cb1"])))
+    with session_maker() as s:
+        o = s.execute(select(TxOutput).where(TxOutput.transaction_id == h("cb1"))).scalar_one()
+        u = s.execute(select(Utxo).where(Utxo.transaction_id == h("cb1"))).scalar_one()
+    assert (o.script_version, o.script_type, bytes(o.script_public_key)) == (1, "pubkey_mldsa_hash", b"\x11" * 32)
+    assert (u.script_type, bytes(u.script_public_key)) == ("pubkey_mldsa_hash", b"\x11" * 32)
