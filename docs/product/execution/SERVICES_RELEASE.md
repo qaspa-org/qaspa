@@ -2,6 +2,8 @@
 
 **Status:** Ready for bounded assignments. Core #33 now provides an implementation-candidate H1 payment contract and public vectors for consumer development; live H3/H4 funding/restore and full service qualification remain pending. Candidate bytes are not a public-release freeze.
 
+**Executable agent goal:** [SERVICES_GOAL.md](SERVICES_GOAL.md). Start there, then follow this detailed assignment and the existing Phase 3/accounting evidence contracts.
+
 **Parent:** [Execution entry point](README.md). Read [Phase 3](../phases/PHASE_3_SERVICES_RELEASE.md), [chain accounting](../details/CHAIN_ACCOUNTING.md), [handoffs H1/H4/H5/H6](../details/DELIVERY_HANDOFFS.md), [team ownership](../TEAM_EXECUTION.md) and [qualification](../QUALIFICATION_PLAN.md).
 
 **Recorded references:** synchronization source `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`; product-plan reference `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`. These identify inspected inputs, not permission to consume a moving head without review.

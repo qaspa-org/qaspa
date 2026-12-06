@@ -762,3 +762,76 @@ source. Full preserved populated B data, H2-covered funding and H4 restored
 spend, actual ASIC, selected release parameters and unchanged H6 release
 artifacts remain open with their existing owners. Consumed nonoverlapping
 Core snapshot `392de506ef1d1e3f35845ff6b03b2ba1cf9e5a08` (consensus tests/logging and services handoff only).
+
+
+## 23. Current head and P2-05 reconciliation review (7 December 2026)
+
+Current Mining implementation checkpoint before Core intake:
+`25f5e2917a5ab367119c897369a3fbcf4e98050f`.
+The previous §21–22 Core references are historical checkpoints, not the
+current base. The latest Core candidate is `5bae279aa707a640c571639dec6fb08522171281`, based on Sync #29
+`84d7a2a1b3641e353fda9cdd9a243d7bc7e1c0e1`; its delta from the current Mining checkpoint is
+limited to three non-overlapping execution/CI files and is consumed below.
+
+A final bridge lifecycle review found three edge cases in the uncertain
+submission path. A local duplicate-guard rejection was previously stored as
+the same `Unconfirmed` state as a lost transport acknowledgement. If the
+first observation was unavailable, a later retry could misclassify that
+already-attempted duplicate as a newly accepted share. The state now preserves
+the actual submitted hash, duplicate origin, nonce and blue score. A confirmed
+duplicate becomes stale and is not credited; a confirmed lost acknowledgement
+credits share and block accounting exactly once.
+
+Reconciliation now atomically claims the `Unconfirmed` state as `InFlight`
+while querying the node. Concurrent retries cannot both credit the same
+accepted block. If observation remains unavailable, the exact original state
+is restored for a later retry. Refreshing a guard outcome also moves its key
+to the FIFO tail; otherwise a recent entry at the front could hide older
+expired entries behind it and defeat TTL pruning. The normal accepted path,
+immediate lost-ack recovery and delayed retry share the same block-confirmation
+and share-accounting helpers.
+
+Focused regression coverage was added for atomic claim/retry, duplicate-origin
+preservation, FIFO expiry, and worker/overall accepted-share accounting. The
+existing TCP fault-injection test still exercises a real accepted block with
+a lost adapter reply and an unavailable first observation. All these native
+tests remain **NOT RUN** on this source until the exact-head workflow executes.
+
+## 24. Twenty-pass implementation/review matrix
+
+| Pass | Boundary reviewed | Outcome |
+|---:|---|---|
+| 1 | Scope, ownership and changed-file boundary | 24 Mining-owned paths; no Core/Wallet ownership copied |
+| 2 | Sync #29 → Core #33 → Mining ancestry | Latest parent intake checked and updated |
+| 3 | PQ identity configuration and reconnect | Source-reviewed; trusted expected identity required |
+| 4 | Data-directory marker and reset ordering | Source-reviewed; mismatch preflight precedes reset |
+| 5 | Genesis bytes and independent reference | Existing reference script retained; no public D07 claim |
+| 6 | Blue reward output accounting | Independent integer ledger test retained |
+| 7 | Red reward aggregation and non-DAA exclusions | Covered by reward-ledger component cases |
+| 8 | Strict PQ output destinations | Shared compact script contract checked |
+| 9 | Reward ownership and actual UTXO indexing | Existing real-PoW node/index scenario retained |
+| 10 | Maturity context and DAA entry score | Recorded separately; spend maturity not claimed |
+| 11 | Sampled DAA threshold/slowdown/stall/recovery | Independent compact arithmetic plus component test candidate |
+| 12 | UTXO-index error versus successful empty result | Error-preservation regression added |
+| 13 | Three-node persistence and restart | Existing isolated-node scenario retained |
+| 14 | Partition and catch-up after restart | Exact old/new reward ledger comparison added |
+| 15 | Selected-chain history and missing checkpoint | RPC history/capability scenario added; pruning not claimed |
+| 16 | Competing-branch reward reorganization | Real PoW, normal RPC admission and maturity-context test candidate |
+| 17 | Stratum payout authorization and mode lifecycle | Compact address validation and subscription freeze added |
+| 18 | Wire pre-PoW identity, submit retry and duplicate classification | TCP fault-injection scenario plus atomic retry-state regressions |
+| 19 | Share/block metrics, duplicate TTL and resource sampling | Idempotent accounting/FIFO tests and bounded resource workflow |
+| 20 | Artifact integrity and release boundary | Exact test binaries/checksums/public evidence candidate; H6 not claimed |
+
+These are 20 distinct source/test/workflow review passes, not 20 runtime
+passes. Source and arithmetic checks do not replace compilation or execution.
+No CI result is inferred from a queued/pending state.
+
+### Remaining owner-gated evidence
+
+H2 covered wallet/backup/reservation remains W-owned. H3 funded reward and
+H4 signed spend/restore require the actual H2 destination and Core's common
+money path. A software Stratum client does not qualify a physical ASIC.
+Actual pruned-range recovery, signed P2P competing-branch spend, full-window
+live DAA/resource measurement, approved D07 economics and H6 publication
+remain unqualified. Preserve these as explicit NOT RUN rather than replacing
+them with synthetic keys, short test maturity or CLI version smoke.
