@@ -284,6 +284,34 @@ async fn run_profile_binding() {
     assert_eq!(reward_checkpoint(&client3, &addresses, advanced_hash, &advanced_rewards).await, advanced);
     eprintln!("software-only PQ partition recovered: old {outpoint:?}, new {next_outpoint:?}, sink {advanced_hash}");
 
+    // Current UTXOs and the historical selected-chain cursor are distinct.
+    // The advanced tip's own reward is present in the virtual UTXO set, but
+    // its coinbase will enter selected-chain acceptance history one block later.
+    for observer in [&client, &client2, &client3] {
+        let view = observer.get_block_dag_info().await.unwrap();
+        assert_eq!(view.sink, advanced_hash);
+        let history = observer.get_virtual_chain_from_block(producing_hash, true, None).await.unwrap();
+        assert!(history.removed_chain_block_hashes.is_empty());
+        assert_eq!(history.added_chain_block_hashes, vec![advanced_hash]);
+        assert_eq!(history.accepted_transaction_ids.len(), 1);
+        let accepted_in_block = &history.accepted_transaction_ids[0];
+        assert_eq!(accepted_in_block.accepting_block_hash, advanced_hash);
+        assert!(accepted_in_block.accepted_transaction_ids.contains(&outpoint.transaction_id));
+        assert!(!accepted_in_block.accepted_transaction_ids.contains(&next_outpoint.transaction_id));
+
+        // An unavailable checkpoint must be rejected, not returned as an
+        // apparently complete empty history. This is a missing-hash fixture,
+        // not a claim to have produced a pruned historical range.
+        let missing = Hash::from_bytes([0xA5; 32]);
+        assert!(observer.get_block(missing, true).await.is_err());
+        assert!(observer.get_virtual_chain_from_block(missing, true, None).await.is_err());
+        eprintln!("PQ history scope: pruning point {}, checkpoint {advanced_hash}; missing checkpoint rejected", view.pruning_point_hash);
+    }
+    let balances = api.get_balances_by_addresses(&[payout.clone(), payout_b.clone()]).await.unwrap();
+    assert_eq!(balances.len(), 2);
+    assert!(balances.contains(&(payout.clone(), expected_amount)));
+    assert!(balances.contains(&(payout_b.clone(), expected_amount)));
+
     client2.disconnect().await.unwrap();
     client3.disconnect().await.unwrap();
     node2.shutdown();

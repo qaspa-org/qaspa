@@ -62,14 +62,32 @@ async fn standalone_grpc_core_tls_roundtrip() {
     let rejected = endpoint.clone().tls_config(tls("wrong.invalid")).unwrap().connect().await;
     assert!(rejected.is_err(), "hostname mismatch must be rejected");
 
-    let channel = endpoint.tls_config(tls("localhost")).unwrap().connect().await.unwrap();
-    let mut client = RpcClient::new(channel);
-    let request = KaspadRequest { id: 42, payload: None };
-    let mut response = client.message_stream(tokio_stream::iter([request])).await.unwrap().into_inner();
-    assert_eq!(response.message().await.unwrap().unwrap().id, 42);
-    assert!(response.message().await.unwrap().is_none());
-    drop(response);
-    drop(client);
+    // The public roots must not trust this private, loopback-only test CA.
+    let rejected = endpoint
+        .clone()
+        .tls_config(ClientTlsConfig::new().with_webpki_roots().domain_name("localhost"))
+        .unwrap()
+        .connect()
+        .await;
+    assert!(rejected.is_err(), "a private CA must not be implicitly trusted");
+
+    let malformed = Certificate::from_pem("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----");
+    let invalid_config = ClientTlsConfig::new().ca_certificate(malformed).domain_name("localhost");
+    if let Ok(invalid_endpoint) = endpoint.clone().tls_config(invalid_config) {
+        assert!(invalid_endpoint.connect().await.is_err(), "a malformed CA must not establish a connection");
+    }
+
+    // Independently reconnect after dropping the first stream and client.
+    for id in [42, 43] {
+        let channel = endpoint.clone().tls_config(tls("localhost")).unwrap().connect().await.unwrap();
+        let mut client = RpcClient::new(channel);
+        let request = KaspadRequest { id, payload: None };
+        let mut response = client.message_stream(tokio_stream::iter([request])).await.unwrap().into_inner();
+        assert_eq!(response.message().await.unwrap().unwrap().id, id);
+        assert!(response.message().await.unwrap().is_none());
+        drop(response);
+        drop(client);
+    }
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
 }

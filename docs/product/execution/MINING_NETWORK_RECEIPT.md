@@ -562,3 +562,30 @@ recovery, not a competing-branch reorg, signed payment, covered H3/H4 or ASIC
 qualification. Integrate the nonoverlapping Core snapshot 2b65b2669a12c064a01aef3934eb73221bdc48be
 in the same commit (inherited CI and WASM example only), preserving both
 parents and avoiding a second CI restart for a parent-only merge.
+
+
+## 16. P2-08 authoritative read errors and history capability candidate
+
+The current node RPC read adapters used `unwrap_or_default()` on index
+`StoreResult` for address UTXO and balance queries. The existing index
+proxy can report a failed task/read as an error; swallowing it fabricated
+a successful empty view. Preserve the existing database-error mapping
+already used by the script-version query, with a single private result
+mapper reused by those three read paths. Successful empty maps retain
+their previous semantics. This changes failure reporting only, not
+index keys, persistence, monetary rules or consumer schemas. The scoped
+unit regression distinguishes returned errors from successful empty maps;
+it is not a live disk-fault injection.
+
+Extend the current PQ three-node fixture at the advanced checkpoint:
+compare selected-chain history from the previous known block, its
+accepting block/transaction IDs, and the distinct current virtual reward.
+The latter is not selected-chain acceptance history yet. Reject a
+deliberately absent history checkpoint and block hash on all three nodes.
+Record actual pruning point and compare bridge balances with the two
+independently expected reward amounts. The missing-hash case is not a
+pruned-range test; full archival coverage, real reorg and covered-wallet
+H3/H4 remain unqualified. No history service, extra index or wallet.
+The current tests are **NOT RUN** until the exact candidate executes.
+Consumed nonoverlapping Core snapshot `f31c43610b069f9cf5ad1223e83fef0e2ec21175`; root manifest, inherited
+CI, transport, connection and pruning/index tests remain parent-owned.
