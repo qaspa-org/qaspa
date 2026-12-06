@@ -236,6 +236,22 @@ jobs:
             find executables built-cli corpus -type f -print0 | sort -z | xargs -0 sha256sum
             sha256sum reward-checkpoints.jsonl genesis.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt
           ) > mining-network-logs/artifact-inputs.sha256
+      - name: Capture Cargo lock resolver delta after a failed locked gate
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          original="$RUNNER_TEMP/mining-Cargo.lock"
+          cp Cargo.lock "$original"
+          restore_lock() {
+            cp "$original" Cargo.lock
+          }
+          trap restore_lock EXIT
+          status=0
+          cargo metadata --format-version 1 >/dev/null 2> mining-network-logs/cargo-metadata.stderr || status=$?
+          diff -u "$original" Cargo.lock > mining-network-logs/cargo-lock-resolution.diff || true
+          printf 'cargo_metadata_exit_status=%s\\n' "$status" > mining-network-logs/cargo-lock-resolution.status
+
       - name: Preserve focused results
         if: always()
         uses: actions/upload-artifact@v4

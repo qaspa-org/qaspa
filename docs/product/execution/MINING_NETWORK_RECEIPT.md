@@ -835,3 +835,34 @@ Actual pruned-range recovery, signed P2P competing-branch spend, full-window
 live DAA/resource measurement, approved D07 economics and H6 publication
 remain unqualified. Preserve these as explicit NOT RUN rather than replacing
 them with synthetic keys, short test maturity or CLI version smoke.
+
+
+## 25. Latest Core intake and definitive submit-rejection precedence (7 December 2026)
+
+The Mining branch consumed the current Core #33 head `86d38e502fbdc12da425e5bf51f70f346c07b9a7` as a normal
+two-parent merge, preserving Mining's existing files and combining the two
+non-overlapping changes to `rpc/service/src/service.rs`. The Core delta from
+the previously consumed `5bae279a` contains 14 commits across seven paths.
+No cherry-pick, force-push, dependency deletion or ownership transfer was used.
+
+A final P2-05 review found that the error path queried DAG presence before
+classifying an explicit `SubmitBlockReport::Reject`. A block already present
+from an earlier attempt could therefore make a new `Reject(BlockInvalid)`
+look like a lost acknowledgement and credit a second share. Reconciliation
+now runs only for ambiguous transport errors and the local duplicate guard.
+Explicit `BlockInvalid`, `IsInIBD` and `RouteIsFull` reports are handled as
+authoritative node rejections and cannot be converted to accepted shares by
+a positive DAG lookup. A focused regression covers all three explicit
+rejections plus timeout and local-duplicate reconciliation eligibility.
+
+The previous exact-head Mining job failed before executing tests because
+Cargo wanted to update `Cargo.lock` while the workflow passed `--locked`.
+The committed lockfile has not been guessed at or weakened. The existing
+Mining workflow now captures Cargo's resolver diff and stderr after a failed
+locked gate, restores the original lockfile before artifact upload, and
+retains `--locked` on all qualification commands. The exact resolver delta
+and any resulting lockfile correction remain pending that diagnostic run.
+
+No new H2-covered payout, funded H3, mature H4 spend/restore, physical ASIC
+G5, approved D07 economics, pruned-history recovery or H6 release evidence
+is claimed. These remain owner-gated or NOT RUN under the existing plan.

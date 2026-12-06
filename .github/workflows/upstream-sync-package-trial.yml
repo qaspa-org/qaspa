@@ -9,6 +9,13 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'crypto/hashes/**'
+      - 'build-info/**'
+      - 'consensus/**'
+      - 'components/connectionmanager/**'
+      - 'rpc/grpc/core/**'
+      - 'rpc/wrpc/client/**'
+      - 'testing/integration/**'
+      - '.github/workflows/ci.yaml'
       - '.github/workflows/upstream-sync-package-trial.yml'
   workflow_dispatch:
 
@@ -142,6 +149,26 @@ jobs:
           # Independently qualify the explicit disable setting in a normal checkout.
           env['RUSTY_KASPA_NO_COMMIT_HASH'] = '1'
           assert_no_hash(['-p', 'kaspa-build-info'], Path.cwd(), env)
+
+  msrv-workspace:
+    name: Workspace MSRV (Rust 1.88.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install Protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "27.1"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the locked workspace and test targets at declared MSRV
+        run: cargo check --locked --workspace --tests
+      - name: Execute build metadata archive and ref tests at declared MSRV
+        run: cargo test --locked -p kaspa-build-info
 
   transport-platforms:
     name: Sync TLS transport (${{ matrix.os }})

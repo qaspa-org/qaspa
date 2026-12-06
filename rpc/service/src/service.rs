@@ -95,6 +95,14 @@ fn index_query_result<T, E: std::fmt::Display>(result: Result<T, E>) -> RpcResul
     result.map_err(|error| RpcError::General(format!("Database error: {error}")))
 }
 
+fn ensure_v2_acceptance_data_available(transitional_ibd: bool) -> RpcResult<()> {
+    if transitional_ibd {
+        Err(RpcError::ConsensusInTransitionalIbdState)
+    } else {
+        Ok(())
+    }
+}
+
 fn compute_mldsa_master_status(params: &Params, virtual_daa_score: u64) -> (bool, Option<u64>, bool) {
     match params.mldsa_master_activation {
         activation if activation == ForkActivation::always() => return (true, Some(0), false),
@@ -1624,9 +1632,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
     ) -> RpcResult<GetVirtualChainFromBlockV2Response> {
         let session = self.consensus_manager.consensus().session().await;
         // Accepted transaction bodies may be unavailable while IBD is transitional.
-        if session.async_is_consensus_in_transitional_ibd_state().await {
-            return Err(RpcError::ConsensusInTransitionalIbdState);
-        }
+        ensure_v2_acceptance_data_available(session.async_is_consensus_in_transitional_ibd_state().await)?;
         // sets to full by default
         let data_verbosity_level = request.data_verbosity_level.or(Some(RpcDataVerbosityLevel::Full));
         let verbosity: RpcAcceptanceDataVerbosity = data_verbosity_level.map(RpcAcceptanceDataVerbosity::from).unwrap_or_default();
@@ -1783,6 +1789,15 @@ mod tests {
         let balances = index_query_result(Ok::<_, &str>(BalanceByScriptPublicKey::new())).unwrap();
         assert!(utxos.is_empty());
         assert!(balances.is_empty());
+    }
+
+    #[test]
+    fn virtual_chain_v2_rejects_transitional_ibd_without_changing_synced_behavior() {
+        assert!(ensure_v2_acceptance_data_available(false).is_ok());
+        assert!(matches!(
+            ensure_v2_acceptance_data_available(true),
+            Err(RpcError::ConsensusInTransitionalIbdState)
+        ));
     }
 
     #[test]

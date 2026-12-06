@@ -184,6 +184,13 @@ fn classify_node_rejection(error: &str) -> Option<NodeRejection> {
     }
 }
 
+/// Only ambiguous/local duplicate outcomes may be reconciled against DAG state.
+/// An explicit node rejection must never be converted into acceptance by a
+/// positive observation of a block that was already present.
+fn submit_error_may_have_been_accepted(error: &str) -> bool {
+    classify_node_rejection(error).is_none()
+}
+
 /// Pool shares use the same inclusive target boundary as consensus PoW.
 /// Zero/uninitialized pool difficulty is never a valid acceptance target.
 fn meets_pool_share_target(pow: &BigUint, target: &BigUint) -> bool {
@@ -1038,12 +1045,13 @@ impl ShareHandler {
                         error!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::label("Blockhash:"), block_hash);
                         error!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::error("Error:"), error_str);
 
-                        // A lost submit acknowledgement is not proof of rejection.
-                        // Reconcile this exact block hash on a freshly identity-verified RPC
-                        // connection before classifying an uncertain outcome. A successful
-                        // query establishes selected-tip or merged-context presence,
-                        // not a mature reward; absence/error does not prove rejection.
-                        if matches!(kaspa_api.block_observed(&block_hash).await, Ok(true)) {
+                        // Reconcile only ambiguous transport errors and local duplicate
+                        // guard hits. An explicit SubmitBlockReport rejection is authoritative:
+                        // a positive lookup could merely find a block accepted by an earlier
+                        // attempt and must not turn this rejected submission into a new share.
+                        if submit_error_may_have_been_accepted(&error_str)
+                            && matches!(kaspa_api.block_observed(&block_hash).await, Ok(true))
+                        {
                             if error_str.contains("ErrDuplicateBlock") {
                                 // This is a second attempt at an already-known block.
                                 // Do not count it as another valid share or reward.
@@ -1931,6 +1939,19 @@ mod node_submit_outcome_tests {
         // Local duplicate protection is not an authoritative node-rejection
         // report; it must remain eligible for exact-hash reconciliation.
         assert_eq!(classify_node_rejection("PQ node identity mismatch"), None);
+
+        for explicit_rejection in [
+            "Block rejected by node: Reject(BlockInvalid)",
+            "Block rejected by node: Reject(IsInIBD)",
+            "Block rejected by node: Reject(RouteIsFull)",
+        ] {
+            assert!(
+                !submit_error_may_have_been_accepted(explicit_rejection),
+                "an explicit node rejection must not be reconciled as a lost acknowledgement"
+            );
+        }
+        assert!(submit_error_may_have_been_accepted("Failed to submit block: node operation timed out"));
+        assert!(submit_error_may_have_been_accepted("ErrDuplicateBlock: block already submitted"));
 
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 5);
         let now = Instant::now();
