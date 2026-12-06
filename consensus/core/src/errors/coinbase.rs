@@ -2,6 +2,9 @@ use thiserror::Error;
 
 #[derive(Error, Debug, Clone)]
 pub enum CoinbaseError {
+    #[error("coinbase destination is not a compact PQ payment on this profile")]
+    UnsupportedPqDestination,
+
     #[error("coinbase payload length is {0} while the minimum allowed length is {1}")]
     PayloadLenBelowMin(usize, usize),
 

@@ -2687,11 +2687,40 @@ pub struct GetServerInfoResponse {
     /// DAA height of the activation if set (None for `never`, Some(0) for `always`)
     #[serde(default)]
     pub mldsa_master_activation_daa: Option<u64>,
+    /// Explicit immutable PQ identity. Missing on a legacy server/profile.
+    #[serde(default)]
+    pub pq_chain_id: Option<RpcHash>,
+    /// Configured genesis, compared with trusted client configuration.
+    #[serde(default)]
+    pub genesis_hash: Option<RpcHash>,
+    /// The supported compact monetary contract, not a software version.
+    #[serde(default)]
+    pub pq_payment_version: Option<u16>,
+}
+
+impl GetServerInfoResponse {
+    /// Check the advertised identity against trusted configuration. The expected
+    /// values must not be learned from this same response. This establishes
+    /// configured agreement, not correctness of an untrusted server's chain view.
+    pub fn verify_pq_identity(&self, expected_chain: RpcHash, expected_genesis: RpcHash) -> crate::RpcResult<()> {
+        if self.network_id != RpcNetworkId::new(kaspa_consensus_core::network::NetworkType::Devnet)
+            || self.pq_chain_id != Some(expected_chain)
+            || self.genesis_hash != Some(expected_genesis)
+            || self.pq_payment_version != Some(1)
+        {
+            return Err(crate::RpcError::General("PQ payment identity, genesis or contract mismatch".into()));
+        }
+        if self.has_stealth_support || self.has_mldsa_master || self.mldsa_master_enabled || self.mldsa_master_activation_daa.is_some()
+        {
+            return Err(crate::RpcError::General("PQ profile advertises an unsupported legacy monetary capability".into()));
+        }
+        Ok(())
+    }
 }
 
 impl Serializer for GetServerInfoResponse {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        store!(u16, &4, writer)?; // Version 4: added mldsa_master_enabled + activation_daa
+        store!(u16, &5, writer)?; // Version 5: explicit PQ identity/genesis/contract
 
         store!(u16, &self.rpc_api_version, writer)?;
         store!(u16, &self.rpc_api_revision, writer)?;
@@ -2705,6 +2734,9 @@ impl Serializer for GetServerInfoResponse {
         store!(bool, &self.has_mldsa_master, writer)?; // v3
         store!(bool, &self.mldsa_master_enabled, writer)?; // v4
         store!(Option<u64>, &self.mldsa_master_activation_daa, writer)?; // v4
+        store!(Option<RpcHash>, &self.pq_chain_id, writer)?; // v5
+        store!(Option<RpcHash>, &self.genesis_hash, writer)?; // v5
+        store!(Option<u16>, &self.pq_payment_version, writer)?; // v5
 
         Ok(())
     }
@@ -2728,6 +2760,9 @@ impl Deserializer for GetServerInfoResponse {
         let has_mldsa_master = if version >= 3 { load!(bool, reader)? } else { false };
         let mldsa_master_enabled = if version >= 4 { load!(bool, reader)? } else { false };
         let mldsa_master_activation_daa = if version >= 4 { load!(Option<u64>, reader)? } else { None };
+        let pq_chain_id = if version >= 5 { load!(Option<RpcHash>, reader)? } else { None };
+        let genesis_hash = if version >= 5 { load!(Option<RpcHash>, reader)? } else { None };
+        let pq_payment_version = if version >= 5 { load!(Option<u16>, reader)? } else { None };
 
         Ok(Self {
             rpc_api_version,
@@ -2741,6 +2776,9 @@ impl Deserializer for GetServerInfoResponse {
             has_mldsa_master,
             mldsa_master_enabled,
             mldsa_master_activation_daa,
+            pq_chain_id,
+            genesis_hash,
+            pq_payment_version,
         })
     }
 }

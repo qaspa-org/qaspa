@@ -37,6 +37,7 @@ mod wasm;
 pub use self::wasm::*;
 
 mod bech32;
+mod payment;
 
 #[cfg(test)]
 mod qaspa_prefix_alias_tests {
@@ -107,6 +108,9 @@ pub enum Prefix {
     /// Stealth address testnet prefix
     #[serde(rename = "qstest")]
     StealthTestnet,
+    /// Disposable PQ qualification network, instance 1. Not a public release.
+    #[serde(rename = "qaspa-dev1")]
+    PqDevnet,
     #[cfg(test)]
     A,
     #[cfg(test)]
@@ -122,6 +126,7 @@ impl Prefix {
             Prefix::Devnet => "kaspadev",
             Prefix::StealthMainnet => "qs",
             Prefix::StealthTestnet => "qstest",
+            Prefix::PqDevnet => "qaspa-dev1",
             #[cfg(test)]
             Prefix::A => "a",
             #[cfg(test)]
@@ -184,6 +189,7 @@ impl TryFrom<&str> for Prefix {
             "qaspadev" => Ok(Prefix::Devnet),
             "qs" => Ok(Prefix::StealthMainnet),
             "qstest" => Ok(Prefix::StealthTestnet),
+            "qaspa-dev1" => Ok(Prefix::PqDevnet),
             #[cfg(test)]
             "a" => Ok(Prefix::A),
             #[cfg(test)]
@@ -209,6 +215,8 @@ pub enum Version {
     /// PubKey ML-DSA addresses always have the version byte set to 2
     /// Uses ML-DSA Level 2 (1312 bytes) for post-quantum security
     PubKeyMLDSA = 2,
+    /// Compact ML-DSA-44 payment commitment, with standard Bech32m encoding.
+    PubKeyMLDSAHash = 3,
     /// ScriptHash addresses always have the version byte set to 8
     ScriptHash = 8,
     /// Stealth addresses always have the version byte set to 16
@@ -224,6 +232,7 @@ impl TryFrom<&str> for Version {
             "PubKey" => Ok(Version::PubKey),
             "PubKeyECDSA" => Ok(Version::PubKeyECDSA),
             "PubKeyMLDSA" => Ok(Version::PubKeyMLDSA),
+            "PubKeyMLDSAHash" => Ok(Version::PubKeyMLDSAHash),
             "ScriptHash" => Ok(Version::ScriptHash),
             "Stealth" => Ok(Version::Stealth),
             _ => Err(AddressError::InvalidVersionString(value.to_string())),
@@ -237,6 +246,7 @@ impl Version {
             Version::PubKey => 32,
             Version::PubKeyECDSA => 33,
             Version::PubKeyMLDSA => 1312, // ML-DSA Level 2 public key size
+            Version::PubKeyMLDSAHash => 32,
             Version::ScriptHash => 32,
             Version::Stealth => 64, // [32 scan][32 spend]
         }
@@ -251,6 +261,7 @@ impl TryFrom<u8> for Version {
             0 => Ok(Version::PubKey),
             1 => Ok(Version::PubKeyECDSA),
             2 => Ok(Version::PubKeyMLDSA),
+            3 => Ok(Version::PubKeyMLDSAHash),
             8 => Ok(Version::ScriptHash),
             16 => Ok(Version::Stealth),
             _ => Err(AddressError::InvalidVersion(value)),
@@ -264,6 +275,7 @@ impl Display for Version {
             Version::PubKey => write!(f, "PubKey"),
             Version::PubKeyECDSA => write!(f, "PubKeyECDSA"),
             Version::PubKeyMLDSA => write!(f, "PubKeyMLDSA"),
+            Version::PubKeyMLDSAHash => write!(f, "PubKeyMLDSAHash"),
             Version::ScriptHash => write!(f, "ScriptHash"),
             Version::Stealth => write!(f, "Stealth"),
         }
@@ -305,6 +317,9 @@ impl fmt::Debug for Address {
 
 impl Address {
     pub fn new(prefix: Prefix, version: Version, payload: &[u8]) -> Self {
+        if prefix == Prefix::PqDevnet || version == Version::PubKeyMLDSAHash {
+            return Self::try_new(prefix, version, payload).expect("invalid compact PQ address");
+        }
         // Stealth prefixes must only be used with Stealth addresses (and vice versa).
         // This prevents ambiguous / misleading address strings such as `qs:` with a legacy version byte.
         debug_assert!(prefix.is_stealth() == (version == Version::Stealth), "invalid stealth prefix/version combination");
@@ -315,10 +330,25 @@ impl Address {
         Self { prefix, payload: PayloadVec::from_slice(payload), version }
     }
 
+    /// Constructs a validated address. Invalid lengths and profile/version pairs fail
+    /// identically in debug and release builds.
+    pub fn try_new(prefix: Prefix, version: Version, payload: &[u8]) -> Result<Self, AddressError> {
+        if prefix.is_stealth() != (version == Version::Stealth)
+            || (prefix == Prefix::PqDevnet) != (version == Version::PubKeyMLDSAHash)
+            || (!prefix.is_test() && payload.len() != version.public_key_len())
+        {
+            return Err(AddressError::BadPayload);
+        }
+        Ok(Self { prefix, payload: PayloadVec::from_slice(payload), version })
+    }
+
     /// Convert an address to a string, using `qaspa*` aliases for regular (non-stealth) prefixes.
     ///
     /// This does NOT affect parsing/validation and does not change the canonical `Display` output.
     pub fn to_string_qaspa(&self) -> String {
+        if self.prefix == Prefix::PqDevnet {
+            return self.to_string();
+        }
         let prefix = match self.prefix {
             Prefix::Mainnet => "qaspa",
             Prefix::Testnet => "qaspatest",
@@ -327,6 +357,7 @@ impl Address {
             // Stealth prefixes remain canonical: qs/qstest
             Prefix::StealthMainnet => "qs",
             Prefix::StealthTestnet => "qstest",
+            Prefix::PqDevnet => "qaspa-dev1",
             #[cfg(test)]
             Prefix::A => "a",
             #[cfg(test)]
@@ -338,11 +369,15 @@ impl Address {
     pub fn short(&self, n: usize) -> String {
         let payload = self.encode_payload();
         let n = cmp::min(n, payload.len() / 4);
-        format!("{}:{}....{}", self.prefix, &payload[0..n], &payload[payload.len() - n..])
+        let separator = if self.prefix == Prefix::PqDevnet { '1' } else { ':' };
+        format!("{}{separator}{}....{}", self.prefix, &payload[0..n], &payload[payload.len() - n..])
     }
 
     /// Short form, using `qaspa*` aliases for regular (non-stealth) prefixes.
     pub fn short_qaspa(&self, n: usize) -> String {
+        if self.prefix == Prefix::PqDevnet {
+            return self.short(n);
+        }
         let payload = self.encode_payload();
         let n = cmp::min(n, payload.len() / 4);
 
@@ -353,6 +388,7 @@ impl Address {
             Prefix::Devnet => "qaspadev",
             Prefix::StealthMainnet => "qs",
             Prefix::StealthTestnet => "qstest",
+            Prefix::PqDevnet => "qaspa-dev1",
             #[cfg(test)]
             Prefix::A => "a",
             #[cfg(test)]
@@ -376,6 +412,10 @@ impl Display for Address {
 
 impl BorshSerialize for Address {
     fn serialize<W: borsh::io::Write>(&self, writer: &mut W) -> borsh::io::Result<()> {
+        if self.prefix == Prefix::PqDevnet || self.version == Version::PubKeyMLDSAHash {
+            Self::try_new(self.prefix, self.version, &self.payload)
+                .map_err(|_| borsh::io::Error::new(borsh::io::ErrorKind::InvalidData, "invalid compact PQ address"))?;
+        }
         borsh::BorshSerialize::serialize(&self.prefix, writer)?;
         borsh::BorshSerialize::serialize(&self.version, writer)?;
         // Vectors and slices are all serialized internally the same way
@@ -389,7 +429,9 @@ impl BorshDeserialize for Address {
         let prefix: Prefix = borsh::BorshDeserialize::deserialize_reader(reader)?;
         let version: Version = borsh::BorshDeserialize::deserialize_reader(reader)?;
         let payload: Vec<u8> = borsh::BorshDeserialize::deserialize_reader(reader)?;
-        if prefix.is_stealth() != (version == Version::Stealth) {
+        if prefix.is_stealth() != (version == Version::Stealth)
+            || (prefix == Prefix::PqDevnet) != (version == Version::PubKeyMLDSAHash)
+        {
             return Err(borsh::io::Error::new(borsh::io::ErrorKind::InvalidData, "invalid stealth prefix/version combination"));
         }
         if (version == Version::PubKeyMLDSA || !prefix.is_test()) && payload.len() != version.public_key_len() {
@@ -410,6 +452,9 @@ impl From<Address> for String {
 
 impl From<&Address> for String {
     fn from(address: &Address) -> Self {
+        if address.prefix == Prefix::PqDevnet {
+            return payment::encode(address);
+        }
         format!("{}:{}", address.prefix, address.encode_payload())
     }
 }
@@ -427,7 +472,14 @@ impl TryFrom<&str> for Address {
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value.split_once(':') {
-            Some((prefix, payload)) => Self::decode_payload(prefix.try_into()?, payload),
+            Some((prefix, payload)) => {
+                let prefix = prefix.try_into()?;
+                if prefix == Prefix::PqDevnet {
+                    return Err(AddressError::BadPayload);
+                }
+                Self::decode_payload(prefix, payload)
+            }
+            None if value.contains('1') => payment::decode(value),
             None => Err(AddressError::MissingPrefix),
         }
     }

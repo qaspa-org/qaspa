@@ -87,6 +87,13 @@ pub fn get_app_dir() -> PathBuf {
 }
 
 pub fn validate_args(args: &Args) -> ConfigResult<()> {
+    if args.pq_devnet && (args.devnet || args.testnet || args.simnet || args.override_params_file.is_some()) {
+        return Err(ConfigError::InvalidPqProfile);
+    }
+    #[cfg(feature = "devnet-prealloc")]
+    if args.pq_devnet && (args.num_prealloc_utxos.is_some() || args.prealloc_address.is_some()) {
+        return Err(ConfigError::InvalidPqProfile);
+    }
     #[cfg(feature = "devnet-prealloc")]
     {
         if args.num_prealloc_utxos.is_some() && !(args.devnet || args.simnet) {
@@ -309,7 +316,7 @@ pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget:
     }
 
     let params = {
-        let params: Params = network.into();
+        let params: Params = if args.pq_devnet { kaspa_consensus_core::config::params::pq_devnet_params() } else { network.into() };
         match &args.override_params_file {
             Some(path) => {
                 if network.is_mainnet() {
@@ -336,7 +343,8 @@ pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget:
     );
 
     let app_dir = get_app_dir_from_args(args);
-    let db_dir = app_dir.join(network.to_prefixed()).join(DEFAULT_DATA_DIR);
+    let data_network = if args.pq_devnet { "qaspa-pq-devnet-1".to_owned() } else { network.to_prefixed() };
+    let db_dir = app_dir.join(data_network).join(DEFAULT_DATA_DIR);
 
     // Print package name and version
     info!("{} v{}", env!("CARGO_PKG_NAME"), git::with_short_hash(version()));
@@ -667,6 +675,7 @@ Do you confirm? (y/n)";
         false,
         config.max_block_mass,
         config.ram_scale,
+        config.pq_chain_id.is_some(),
         config.block_template_cache_lifetime,
         mining_counters.clone(),
     )));

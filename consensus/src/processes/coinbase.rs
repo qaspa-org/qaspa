@@ -32,6 +32,7 @@ pub struct CoinbaseManager {
     deflationary_phase_daa_score: u64,
     pre_deflationary_phase_base_subsidy: u64,
     bps_history: ForkedParam<u64>,
+    pq_chain_id: Option<[u8; 32]>,
 
     /// Precomputed subsidy by month tables (for before and after the Crescendo hardfork)
     subsidy_by_month_table_before: SubsidyByMonthTable,
@@ -62,6 +63,19 @@ impl<'a> PayloadParser<'a> {
 }
 
 impl CoinbaseManager {
+    pub fn with_pq_chain_id(mut self, chain_id: Option<[u8; 32]>) -> Self {
+        self.pq_chain_id = chain_id;
+        self
+    }
+
+    fn check_pq_destination(&self, script_public_key: &ScriptPublicKey) -> CoinbaseResult<()> {
+        use kaspa_txscript::script_class::ScriptClass;
+        if self.pq_chain_id.is_some() && ScriptClass::from_script(script_public_key) != ScriptClass::PubKeyMLDSAHash {
+            return Err(CoinbaseError::UnsupportedPqDestination);
+        }
+        Ok(())
+    }
+
     pub fn new(
         coinbase_payload_script_public_key_max_len: u8,
         max_coinbase_payload_len: usize,
@@ -82,6 +96,7 @@ impl CoinbaseManager {
             deflationary_phase_daa_score,
             pre_deflationary_phase_base_subsidy,
             bps_history,
+            pq_chain_id: None,
             subsidy_by_month_table_before,
             subsidy_by_month_table_after,
             crescendo_activation_daa_score: bps_history.activation().daa_score(),
@@ -134,6 +149,9 @@ impl CoinbaseManager {
         // Build the current block's payload
         let subsidy = self.calc_block_subsidy(daa_score);
         let payload = self.serialize_coinbase_payload(&CoinbaseData { blue_score: ghostdag_data.blue_score, subsidy, miner_data })?;
+        for output in &outputs {
+            self.check_pq_destination(&output.script_public_key)?;
+        }
 
         Ok(CoinbaseTransactionTemplate {
             tx: Transaction::new(constants::TX_VERSION, vec![], outputs, 0, subnets::SUBNETWORK_ID_COINBASE, 0, payload),
@@ -142,6 +160,7 @@ impl CoinbaseManager {
     }
 
     pub fn serialize_coinbase_payload<T: AsRef<[u8]>>(&self, data: &CoinbaseData<T>) -> CoinbaseResult<Vec<u8>> {
+        self.check_pq_destination(&data.miner_data.script_public_key)?;
         let script_pub_key_len = data.miner_data.script_public_key.script().len();
         if script_pub_key_len > self.coinbase_payload_script_public_key_max_len as usize {
             return Err(CoinbaseError::PayloadScriptPublicKeyLenAboveMax(
@@ -161,6 +180,7 @@ impl CoinbaseManager {
     }
 
     pub fn modify_coinbase_payload<T: AsRef<[u8]>>(&self, mut payload: Vec<u8>, miner_data: &MinerData<T>) -> CoinbaseResult<Vec<u8>> {
+        self.check_pq_destination(&miner_data.script_public_key)?;
         let script_pub_key_len = miner_data.script_public_key.script().len();
         if script_pub_key_len > self.coinbase_payload_script_public_key_max_len as usize {
             return Err(CoinbaseError::PayloadScriptPublicKeyLenAboveMax(
@@ -214,6 +234,7 @@ impl CoinbaseManager {
 
         let script_public_key =
             ScriptPublicKey::new(script_pub_key_version, ScriptVec::from_slice(parser.take(script_pub_key_len as usize)));
+        self.check_pq_destination(&script_public_key)?;
         let extra_data = parser.remaining;
 
         Ok(CoinbaseData { blue_score, subsidy, miner_data: MinerData { script_public_key, extra_data } })
@@ -587,6 +608,51 @@ mod tests {
         let deserialized_data = cbm.deserialize_coinbase_payload(&payload).unwrap();
 
         assert_eq!(data2, deserialized_data);
+    }
+
+    #[test]
+    fn strict_pq_payload_and_all_reward_destinations_share_one_contract() {
+        use kaspa_hashes::Hash;
+        use kaspa_txscript::pay_to_pq_commitment;
+        use std::sync::Arc;
+
+        let legacy = create_manager(&MAINNET_PARAMS);
+        let strict = legacy.clone().with_pq_chain_id(Some([0x42; 32]));
+        let valid = pay_to_pq_commitment(&[7; 32]);
+        let invalid = ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x51]));
+        let data = CoinbaseData { blue_score: 1, subsidy: 100, miner_data: MinerData::new(valid.clone(), vec![]) };
+        let payload = strict.serialize_coinbase_payload(&data).unwrap();
+        assert_eq!(strict.deserialize_coinbase_payload(&payload).unwrap().miner_data.script_public_key, valid);
+        let bad_data = CoinbaseData { blue_score: 1, subsidy: 100, miner_data: MinerData::new(invalid.clone(), vec![]) };
+        assert!(strict.serialize_coinbase_payload(&bad_data).is_err());
+        assert!(strict.modify_coinbase_payload(payload.clone(), &bad_data.miner_data).is_err());
+        let bad_payload = legacy.serialize_coinbase_payload(&bad_data).unwrap();
+        assert!(strict.deserialize_coinbase_payload(&bad_payload).is_err());
+        // Zero score is not a bypass for an unsupported payload destination.
+        let zero_score = CoinbaseData { blue_score: 0, subsidy: 0, miner_data: bad_data.miner_data };
+        assert!(strict.deserialize_coinbase_payload(&legacy.serialize_coinbase_payload(&zero_score).unwrap()).is_err());
+
+        let blue = Hash::from_bytes([1; 32]);
+        let red = Hash::from_bytes([2; 32]);
+        let mut ghostdag = GhostdagData::default();
+        ghostdag.mergeset_blues = Arc::new(vec![blue]);
+        ghostdag.mergeset_reds = Arc::new(vec![red]);
+        let mut rewards = BlockHashMap::default();
+        rewards.insert(blue, BlockRewardData::new(100, 2, valid.clone()));
+        rewards.insert(red, BlockRewardData::new(50, 3, valid.clone()));
+        let miner = MinerData::new(valid.clone(), vec![]);
+        let built = strict.expected_coinbase_transaction(1, miner.clone(), &ghostdag, &rewards, &BlockHashSet::default()).unwrap();
+        assert_eq!(built.tx.outputs.len(), 2);
+        assert_eq!((built.tx.outputs[0].value, built.tx.outputs[1].value), (102, 53));
+        assert!(built.tx.outputs.iter().all(|out| out.script_public_key == valid));
+        rewards.get_mut(&blue).unwrap().script_public_key = invalid.clone();
+        assert!(strict.expected_coinbase_transaction(1, miner.clone(), &ghostdag, &rewards, &BlockHashSet::default()).is_err());
+        rewards.get_mut(&blue).unwrap().script_public_key = valid;
+        assert!(
+            strict
+                .expected_coinbase_transaction(1, MinerData::new(invalid, vec![]), &ghostdag, &rewards, &BlockHashSet::default())
+                .is_err()
+        );
     }
 
     #[test]

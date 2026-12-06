@@ -265,6 +265,8 @@ pub struct Params {
     pub dns_seeders: &'static [&'static str],
     pub net: NetworkId,
     pub genesis: GenesisBlock,
+    /// Explicit compact-payment replay domain; None retains inherited profiles.
+    pub pq_chain_id: Option<[u8; 32]>,
 
     /// Timestamp deviation tolerance (in seconds)
     pub timestamp_deviation_tolerance: u64,
@@ -429,11 +431,14 @@ impl Params {
     }
 
     pub fn network_name(&self) -> String {
-        self.net.to_prefixed()
+        match self.pq_chain_id {
+            Some(id) => format!("qaspa-pq-v1-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash),
+            None => self.net.to_prefixed(),
+        }
     }
 
     pub fn prefix(&self) -> Prefix {
-        self.net.into()
+        if self.pq_chain_id.is_some() { Prefix::PqDevnet } else { self.net.into() }
     }
 
     pub fn default_p2p_port(&self) -> u16 {
@@ -449,6 +454,7 @@ impl Params {
             dns_seeders: self.dns_seeders,
             net: self.net,
             genesis: self.genesis.clone(),
+            pq_chain_id: self.pq_chain_id,
 
             timestamp_deviation_tolerance: overrides.timestamp_deviation_tolerance.unwrap_or(self.timestamp_deviation_tolerance),
 
@@ -563,6 +569,7 @@ pub const MAINNET_PARAMS: Params = Params {
     ],
     net: NetworkId::new(NetworkType::Mainnet),
     genesis: GENESIS,
+    pq_chain_id: None,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -625,6 +632,7 @@ pub const TESTNET_PARAMS: Params = Params {
     ],
     net: NetworkId::with_suffix(NetworkType::Testnet, 10),
     genesis: TESTNET_GENESIS,
+    pq_chain_id: None,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -679,6 +687,7 @@ pub const SIMNET_PARAMS: Params = Params {
     dns_seeders: &[],
     net: NetworkId::new(NetworkType::Simnet),
     genesis: SIMNET_GENESIS,
+    pq_chain_id: None,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -724,6 +733,7 @@ pub const DEVNET_PARAMS: Params = Params {
     dns_seeders: &[],
     net: NetworkId::new(NetworkType::Devnet),
     genesis: DEVNET_GENESIS,
+    pq_chain_id: None,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -761,6 +771,17 @@ pub const DEVNET_PARAMS: Params = Params {
     crescendo_activation: ForkActivation::always(),
     mldsa_master_activation: ForkActivation::always(),
 };
+
+/// Local controlled qualification only. Production parameters are not selected.
+pub fn pq_devnet_params() -> Params {
+    let mut params = DEVNET_PARAMS;
+    params.genesis = super::genesis::pq_devnet_genesis();
+    params.pq_chain_id = Some(super::genesis::PQ_DEVNET_CHAIN_ID);
+    params.skip_proof_of_work = false;
+    params.blockrate.coinbase_maturity = 10;
+    params.mldsa_master_activation = ForkActivation::never();
+    params
+}
 
 #[cfg(test)]
 mod tests {
