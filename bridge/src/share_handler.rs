@@ -471,7 +471,7 @@ impl ShareHandler {
         debug!("[SUBMIT] Nonce hex: {:016x}", nonce_val);
 
         let worker_id = ctx.effective_worker_name();
-        let submit_key = format!("{}|{}|{}", worker_id, job_id, final_nonce_str);
+        let submit_key = format!("{}|{}|{}|{}", worker_id, job_id, job.pre_pow_hash, final_nonce_str);
 
         let duplicate_outcome = {
             let now = Instant::now();
