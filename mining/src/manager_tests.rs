@@ -165,22 +165,43 @@ mod tests {
     #[test]
     fn test_reject_coinbase_transaction() {
         let consensus = ConsensusMock::new();
-        // Coinbase transactions must be rejected even when non-standard transactions are allowed.
-        let mining_manager =
-            MiningManager::new(TARGET_TIME_PER_BLOCK, true, MAX_BLOCK_MASS, None, Arc::new(MiningCounters::default()));
         let transaction = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_COINBASE, 0, vec![]);
         let transaction_id = transaction.id();
 
-        let result = into_mempool_result(mining_manager.validate_and_insert_transaction(
-            &consensus,
-            transaction,
-            Priority::Low,
-            Orphan::Allowed,
-            RbfPolicy::Allowed,
-        ));
+        // Both standardness policies and all local/RPC admission modes must use the same rule.
+        for accept_non_standard in [false, true] {
+            let mining_manager = MiningManager::new(
+                TARGET_TIME_PER_BLOCK,
+                accept_non_standard,
+                MAX_BLOCK_MASS,
+                None,
+                Arc::new(MiningCounters::default()),
+            );
+            for (priority, orphan, rbf_policy) in all_priority_orphan_rbf_policy_combinations() {
+                let result = into_mempool_result(mining_manager.validate_and_insert_transaction(
+                    &consensus,
+                    transaction.clone(),
+                    priority,
+                    orphan,
+                    rbf_policy,
+                ));
+                assert_eq!(result, Err(RuleError::RejectCoinbase(transaction_id)));
+                assert!(mining_manager.get_transaction(&transaction_id, TransactionQuery::All).is_none());
+            }
 
-        assert_eq!(result, Err(RuleError::RejectCoinbase(transaction_id)));
-        assert!(mining_manager.get_transaction(&transaction_id, TransactionQuery::All).is_none());
+            // The P2P transaction relay uses this batch admission path.
+            let mut results = mining_manager.validate_and_insert_transaction_batch(
+                &consensus,
+                vec![transaction.clone()],
+                Priority::Low,
+                Orphan::Allowed,
+                RbfPolicy::Allowed,
+            );
+            assert_eq!(results.len(), 1);
+            assert_eq!(into_mempool_result(results.pop().unwrap()), Err(RuleError::RejectCoinbase(transaction_id)));
+            assert!(mining_manager.get_transaction(&transaction_id, TransactionQuery::All).is_none());
+            assert_eq!(mining_manager.transaction_count(TransactionQuery::All), 0);
+        }
     }
 
     /// A child referencing an output index its in-mempool parent does not have is rejected with
