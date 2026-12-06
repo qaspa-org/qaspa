@@ -1,5 +1,5 @@
 use crate::{
-    STEALTH_OUTPUT_SIZE, STEALTH_SCRIPT_VERSION,
+    PQ_OUTPUT_SIZE, PQ_SCRIPT_VERSION, PQ_SIGNATURE_SCRIPT_SIZE, STEALTH_OUTPUT_SIZE, STEALTH_SCRIPT_VERSION,
     opcodes::codes::{OpBlake2b, OpCheckSig, OpCheckSigECDSA, OpCheckSigMLDSA, OpData32, OpData33, OpEqual, OpPushData2},
     script_builder::{ScriptBuilder, ScriptBuilderResult},
     script_class::ScriptClass,
@@ -73,14 +73,61 @@ fn pay_to_stealth_output(output: &EphemeralOutput) -> ScriptVec {
 /// Note: For stealth addresses (Version::Stealth), use `pay_to_stealth` instead,
 /// as stealth outputs require the ephemeral key data, not just the address payload.
 pub fn pay_to_address_script(address: &Address) -> Result<ScriptPublicKey, TxScriptError> {
+    if address.version == Version::PubKeyMLDSAHash || address.prefix == Prefix::PqDevnet {
+        Address::try_new(address.prefix, address.version, &address.payload).map_err(|_| TxScriptError::PubKeyFormat)?;
+    }
     let script = match address.version {
         Version::PubKey => pay_to_pub_key(address.payload.as_slice())?,
         Version::PubKeyECDSA => pay_to_pub_key_ecdsa(address.payload.as_slice())?,
         Version::PubKeyMLDSA => pay_to_pub_key_mldsa(address.payload.as_slice())?,
+        Version::PubKeyMLDSAHash => ScriptVec::from_slice(&address.payload),
         Version::ScriptHash => pay_to_script_hash(address.payload.as_slice())?,
         Version::Stealth => return Err(TxScriptError::PubKeyFormat),
     };
     Ok(ScriptPublicKey::new(ScriptClass::from(address.version).version(), script))
+}
+
+/// Shared compact output constructor for payment, change and rewards.
+pub fn pay_to_pq_commitment(commitment: &[u8; PQ_OUTPUT_SIZE]) -> ScriptPublicKey {
+    ScriptPublicKey::new(PQ_SCRIPT_VERSION, ScriptVec::from_slice(commitment))
+}
+
+pub fn extract_pq_commitment(script_public_key: &ScriptPublicKey) -> Result<[u8; PQ_OUTPUT_SIZE], TxScriptError> {
+    if ScriptClass::from_script(script_public_key) != ScriptClass::PubKeyMLDSAHash {
+        return Err(TxScriptError::PqPayment("unsupported output contract".into()));
+    }
+    script_public_key.script().try_into().map_err(|_| TxScriptError::PubKeyFormat)
+}
+
+/// Encode the only supported witness. Signing and submission remain the caller's responsibility.
+pub fn pq_signature_script(signature: &[u8], public_key: &[u8]) -> Result<Vec<u8>, TxScriptError> {
+    if signature.len() != 2420 {
+        return Err(TxScriptError::SigLength(signature.len()));
+    }
+    if public_key.len() != 1312 {
+        return Err(TxScriptError::InvalidPublicKeyLen(public_key.len()));
+    }
+    let mut witness = Vec::with_capacity(PQ_SIGNATURE_SCRIPT_SIZE);
+    witness.extend_from_slice(&[OpPushData2, 0x75, 0x09]); // 2421 bytes
+    witness.extend_from_slice(signature);
+    witness.push(1); // SIGHASH_ALL
+    witness.extend_from_slice(&[OpPushData2, 0x20, 0x05]); // 1312 bytes
+    witness.extend_from_slice(public_key);
+    Ok(witness)
+}
+
+/// Parse exactly two minimal data pushes and the sole accepted ALL mode.
+pub fn parse_pq_signature_script(witness: &[u8]) -> Result<(&[u8], &[u8]), TxScriptError> {
+    if witness.len() != PQ_SIGNATURE_SCRIPT_SIZE
+        || witness[..3] != [OpPushData2, 0x75, 0x09]
+        || witness[2424..2427] != [OpPushData2, 0x20, 0x05]
+    {
+        return Err(TxScriptError::PqPayment("noncanonical payment witness".into()));
+    }
+    if witness[2423] != 1 {
+        return Err(TxScriptError::InvalidSigHashType(witness[2423]));
+    }
+    Ok((&witness[3..2423], &witness[2427..]))
 }
 
 /// Creates a ScriptPublicKey for a stealth output.
@@ -149,6 +196,9 @@ pub fn extract_script_pub_key_address(script_public_key: &ScriptPublicKey, prefi
         return Err(TxScriptError::PubKeyFormat);
     }
     let class = ScriptClass::from_script(script_public_key);
+    if (prefix == Prefix::PqDevnet) != (class == ScriptClass::PubKeyMLDSAHash) {
+        return Err(TxScriptError::PubKeyFormat);
+    }
     if script_public_key.version() > class.version() {
         return Err(TxScriptError::PubKeyFormat);
     }
@@ -158,6 +208,9 @@ pub fn extract_script_pub_key_address(script_public_key: &ScriptPublicKey, prefi
         ScriptClass::PubKey => Ok(Address::new(prefix, Version::PubKey, &script[1..33])),
         ScriptClass::PubKeyECDSA => Ok(Address::new(prefix, Version::PubKeyECDSA, &script[1..34])),
         ScriptClass::PubKeyMLDSA => Ok(Address::new(prefix, Version::PubKeyMLDSA, &script[3..1315])), // Skip OpPushData2 + 2 length bytes
+        ScriptClass::PubKeyMLDSAHash => {
+            Address::try_new(prefix, Version::PubKeyMLDSAHash, script).map_err(|_| TxScriptError::PubKeyFormat)
+        }
         ScriptClass::ScriptHash => Ok(Address::new(prefix, Version::ScriptHash, &script[2..34])),
         ScriptClass::Stealth => {
             // Stealth ScriptPublicKeys don't directly map to an address - they contain
