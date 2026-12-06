@@ -303,6 +303,10 @@ async fn run_core_payment() {
     );
     let spend = recipient_signer.try_sign(spend, std::slice::from_ref(&recipient_address)).unwrap();
     let spend_id = spend.tx.id();
+    // Native relay batches announcements for 500 ms after block broadcasts.
+    // Both peers have accepted the preceding block; respect that cadence before
+    // the reverse submission, which must still reach the other real mempool.
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(peer_client.submit_transaction((&spend.tx).into(), false).await.unwrap(), spend_id);
     eventually(
         || async { client.get_mempool_entry(spend_id, false, false).await.is_ok() },
