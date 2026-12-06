@@ -374,6 +374,7 @@ async fn run_pq_stratum_wire() {
     send(&mut socket, "subscribe", "mining.subscribe", json!(["Bitmain software fixture"])).await;
     let reply = receive(&mut socket, |frame| frame["id"] == "subscribe").await;
     assert!(reply["error"].is_null());
+    let original_subscription = reply["result"].clone();
     send(&mut socket, "wrong", "mining.authorize", json!([legacy, "x"])).await;
     let reply = receive(&mut socket, |frame| frame["id"] == "wrong").await;
     assert_eq!(reply["error"][0], -32602);
@@ -383,6 +384,10 @@ async fn run_pq_stratum_wire() {
     assert_eq!(receive(&mut socket, |frame| frame["id"] == "auth-a").await["result"], true);
     let (job_a, solved_a) = wire_job(&mut socket, &api, &a).await;
     assert_eq!(solved_a.header.direct_parents(), &[params.genesis.hash]);
+    send(&mut socket, "resubscribe", "mining.subscribe", json!(["Bitmain software fixture"])).await;
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "resubscribe").await["result"], original_subscription);
+    send(&mut socket, "wrong-mode", "mining.subscribe", json!(["IceRiver software fixture"])).await;
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "wrong-mode").await["error"][0], -32602);
     let submit_a = json!([format!("{a}.wire"), job_a, format!("{:016x}", solved_a.header.nonce)]);
     send(&mut socket, "submit-a", "mining.submit", submit_a.clone()).await;
     assert_eq!(receive(&mut socket, |frame| frame["id"] == "submit-a").await["result"], true);

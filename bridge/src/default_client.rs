@@ -86,9 +86,18 @@ pub async fn handle_subscribe(
         event.params.len()
     );
 
-    // Extract remote app from params if present
+    // An active authorization binds its jobs to this connection's miner
+    // mode and extranonce. A mode change requires a fresh connection.
+    let authorized = !ctx.wallet_addr.lock().is_empty();
+    let previous_app = ctx.remote_app.lock().clone();
     if let Some(Value::String(app)) = event.params.first() {
-        *ctx.remote_app.lock() = app.clone();
+        if authorized && *app != previous_app {
+            ctx.reply(JsonRpcResponse::error(event.id.clone(), -32602, "miner mode change requires reconnect", None)).await?;
+            return Ok(());
+        }
+        if !authorized {
+            *ctx.remote_app.lock() = app.clone();
+        }
         tracing::debug!("[SUBSCRIBE] Extracted app from params[0]: '{}'", app);
     } else {
         tracing::warn!("[SUBSCRIBE] No app string in params[0], params: {:?}", event.params);
@@ -98,8 +107,9 @@ pub async fn handle_subscribe(
 
     tracing::info!("[HANDSHAKE] subscribe parsed app='{}' from {}:{}", remote_app, ctx.remote_addr, ctx.remote_port);
 
-    // Auto-detect miner type and assign appropriate extranonce
-    if let Some(handler) = client_handler {
+    // A repeated subscribe on an authorized connection must not rotate
+    // its extranonce while previously issued work is still live.
+    if !authorized && let Some(handler) = client_handler {
         handler.assign_extranonce_for_miner(&ctx, &remote_app);
     }
 

@@ -699,3 +699,12 @@ funding, validation override, new dependency or device claim. The software
 client selects the existing Bitmain-compatible legacy notification layout;
 physical ASIC firmware/username support remains NOT RUN. The new native test
 and runtime outcome are NOT RUN on this candidate.
+
+A follow-up source review found that repeated subscribe could rotate the
+extranonce or change miner mode while old jobs were still authorized. The
+existing subscription handler now preserves mode/extranonce after successful
+authorization. The same application can subscribe again with the existing
+subscription result; a different application must reconnect. This is a
+connection invariant shared by the retained Stratum formats, not a new mode
+or a new job/session store. The wire fixture checks both replies before
+submitting its original job. This follow-up remains NOT RUN.
