@@ -841,6 +841,22 @@ impl KaspaApi {
         Ok(balances)
     }
 
+    /// Reconcile an uncertain submission without confusing acceptance with reward
+    /// attribution. An unmerged selected tip has no BLUE/RED merger context yet.
+    pub async fn block_observed(&self, block_hash: &str) -> Result<bool> {
+        let client = self.verified_client().await?;
+        let hash = RpcHash::from_str(block_hash).context("Failed to parse block hash")?;
+        let dag = node_operation(&self.shutdown_rx, client.get_block_dag_info_call(None, GetBlockDagInfoRequest {})).await?;
+        if dag.sink == hash {
+            return Ok(true);
+        }
+        // Only a successful merged-context query establishes presence here.
+        // Header-only or merely stored side blocks do not suffice.
+        node_operation(&self.shutdown_rx, client.get_current_block_color_call(None, GetCurrentBlockColorRequest { hash }))
+            .await
+            .map(|_| true)
+    }
+
     pub async fn get_current_block_color(&self, block_hash: &str) -> Result<bool> {
         let client = self.verified_client().await?;
         let hash = RpcHash::from_str(block_hash).context("Failed to parse block hash")?;
@@ -951,6 +967,12 @@ impl KaspaApiTrait for KaspaApi {
         addresses: &[String],
     ) -> Result<Vec<(String, u64)>, Box<dyn std::error::Error + Send + Sync>> {
         KaspaApi::get_balances_by_addresses(self, addresses)
+            .await
+            .map_err(|e| Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send + Sync>)
+    }
+
+    async fn block_observed(&self, block_hash: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        KaspaApi::block_observed(self, block_hash)
             .await
             .map_err(|e| Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send + Sync>)
     }

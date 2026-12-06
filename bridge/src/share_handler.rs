@@ -557,12 +557,8 @@ impl ShareHandler {
                     // The ASIC compatibility path may have selected an earlier job.
                     // Reconcile the actual submitted block, never the requested job's hash.
                     let block_hash = actual_hash.to_string();
-                    if let Ok(is_blue) = kaspa_api.get_current_block_color(&block_hash).await {
-                        info!(
-                            "[BLOCK] reconciled previously unconfirmed {} block {}",
-                            if is_blue { "BLUE" } else { "RED" },
-                            block_hash
-                        );
+                    if matches!(kaspa_api.block_observed(&block_hash).await, Ok(true)) {
+                        info!("[BLOCK] reconciled previously unconfirmed block {block_hash}");
                         let now = Instant::now();
                         self.duplicate_submit_guard.lock().set_outcome(&submit_key, now, DuplicateSubmitOutcome::Accepted);
                         ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
@@ -1001,9 +997,9 @@ impl ShareHandler {
                         // A lost submit acknowledgement is not proof of rejection.
                         // Reconcile this exact block hash on a freshly identity-verified RPC
                         // connection before classifying an uncertain outcome. A successful
-                        // query establishes the block's current DAG presence, even if RED;
-                        // absence/error does not prove rejection.
-                        if let Ok(is_blue) = kaspa_api.get_current_block_color(&block_hash).await {
+                        // query establishes selected-tip or merged-context presence,
+                        // not a mature reward; absence/error does not prove rejection.
+                        if matches!(kaspa_api.block_observed(&block_hash).await, Ok(true)) {
                             if error_str.contains("ErrDuplicateBlock") {
                                 // This is a second attempt at an already-known block.
                                 // Do not count it as another valid share or reward.
@@ -1019,12 +1015,7 @@ impl ShareHandler {
                                 ctx.reply_stale_share(event.id.clone()).await?;
                                 return Ok(());
                             }
-                            info!(
-                                "{} [BLOCK] recovered accepted {} block {} after lost submit response",
-                                prefix,
-                                if is_blue { "BLUE" } else { "RED" },
-                                block_hash
-                            );
+                            info!("{} [BLOCK] reconciled observed block {} after lost submit response", prefix, block_hash);
                             invalid_share = false;
                             break;
                         }
@@ -1783,6 +1774,12 @@ pub trait KaspaApiTrait: Send + Sync {
         &self,
         addresses: &[String],
     ) -> Result<Vec<(String, u64)>, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Positive observation of an accepted selected tip or merged block,
+    /// distinct from its reward color. Older adapters can use merged context.
+    async fn block_observed(&self, block_hash: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        self.get_current_block_color(block_hash).await.map(|_| true)
+    }
 
     async fn get_current_block_color(&self, block_hash: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
 }

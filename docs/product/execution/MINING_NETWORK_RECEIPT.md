@@ -708,3 +708,28 @@ subscription result; a different application must reconnect. This is a
 connection invariant shared by the retained Stratum formats, not a new mode
 or a new job/session store. The wire fixture checks both replies before
 submitting its original job. This follow-up remains NOT RUN.
+
+
+## 21. P2-05 lost acknowledgement and unmerged-tip reconciliation candidate
+
+The selected tip is already accepted but `GetCurrentBlockColor` deliberately
+fails until a merging chain block exists. Do not confuse absence of a reward
+color with absence of the submitted block. Reuse the existing verified
+connection and DAG-info query: the exact current sink establishes observation;
+otherwise require the existing successful merged-context query. A header-only
+or merely stored side block does not establish that result. Reward color and
+maturity remain separate checks. Both immediate uncertainty and later retry
+use the same observation method.
+
+Extend the real TCP fixture with a test-only adapter that discards the first
+successful node submission reply, then makes the first reconciliation
+unavailable. The miner must receive an unconfirmed response, observe that
+the real unmerged tip has no color, retry successfully through the real
+production observation method, and receive the cached duplicate reply without
+another submission. The next distinct block proceeds normally and the
+existing indexed reward and independent color assertions still apply.
+The fault is injected at the bridge adapter boundary, not at TCP packet level.
+No production dependency, new service, monetary change or hardware claim.
+This candidate remains **NOT RUN** pending native execution.
+
+Incorporate the nonoverlapping Core snapshot `534bfe67a4b3914d7b74a689a89148b1f877252c` in the same commit.

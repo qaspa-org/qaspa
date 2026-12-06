@@ -253,12 +253,60 @@ async fn pq_stratum_wire_authorize_submit_and_reauthorize() {
 
 async fn run_pq_stratum_wire() {
     use kaspa_consensus_core::hashing::header::hash_override_nonce_time;
-    use kaspa_stratum_bridge::{StratumServerBridgeConfig, listen_and_serve_with_shutdown};
+    use kaspa_rpc_core::SubmitBlockResponse;
+    use kaspa_stratum_bridge::{KaspaApiTrait, StratumServerBridgeConfig, listen_and_serve_with_shutdown};
     use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::TcpStream,
     };
+
+    type WireResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    // Test-only fault at the existing bridge adapter boundary. The first
+    // successful submission reaches the real node; only its reply is lost.
+    struct LostAck {
+        api: Arc<KaspaApi>,
+        submits: AtomicUsize,
+        observations: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl KaspaApiTrait for LostAck {
+        fn requires_pq_payout(&self) -> bool {
+            true
+        }
+
+        async fn get_block_template(&self, address: &str, app: &str, extra: &str) -> WireResult<Block> {
+            KaspaApiTrait::get_block_template(self.api.as_ref(), address, app, extra).await
+        }
+
+        async fn submit_block(&self, block: Block) -> WireResult<SubmitBlockResponse> {
+            let attempt = self.submits.fetch_add(1, Ordering::SeqCst);
+            let response = KaspaApiTrait::submit_block(self.api.as_ref(), block).await?;
+            if attempt == 0 {
+                assert!(response.report.is_success());
+                return Err(std::io::Error::other("fixture: submit reply lost after real node acceptance").into());
+            }
+            Ok(response)
+        }
+
+        async fn get_balances_by_addresses(&self, addresses: &[String]) -> WireResult<Vec<(String, u64)>> {
+            KaspaApiTrait::get_balances_by_addresses(self.api.as_ref(), addresses).await
+        }
+
+        async fn block_observed(&self, hash: &str) -> WireResult<bool> {
+            if self.observations.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(std::io::Error::other("fixture: first reconciliation unavailable").into());
+            }
+            KaspaApiTrait::block_observed(self.api.as_ref(), hash).await
+        }
+
+        async fn get_current_block_color(&self, hash: &str) -> WireResult<bool> {
+            KaspaApiTrait::get_current_block_color(self.api.as_ref(), hash).await
+        }
+    }
 
     async fn send(socket: &mut BufReader<TcpStream>, id: &str, method: &str, params: Value) {
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -348,7 +396,8 @@ async fn run_pq_stratum_wire() {
         pow2_clamp: false,
         coinbase_tag_suffix: None,
     };
-    let server = tokio::spawn(listen_and_serve_with_shutdown(config, api.clone(), Some(api.clone()), rx));
+    let fault = Arc::new(LostAck { api: api.clone(), submits: AtomicUsize::new(0), observations: AtomicUsize::new(0) });
+    let server = tokio::spawn(listen_and_serve_with_shutdown(config, fault.clone(), Some(api.clone()), rx));
     let stream = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Ok(stream) = TcpStream::connect(endpoint).await {
@@ -390,10 +439,18 @@ async fn run_pq_stratum_wire() {
     assert_eq!(receive(&mut socket, |frame| frame["id"] == "wrong-mode").await["error"][0], -32602);
     let submit_a = json!([format!("{a}.wire"), job_a, format!("{:016x}", solved_a.header.nonce)]);
     send(&mut socket, "submit-a", "mining.submit", submit_a.clone()).await;
-    assert_eq!(receive(&mut socket, |frame| frame["id"] == "submit-a").await["result"], true);
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "submit-a").await["error"][0], -32001);
     await_sink(&client, solved_a.hash()).await;
+    let hash_a = solved_a.hash().to_string();
+    assert!(api.get_current_block_color(&hash_a).await.is_err(), "the unmerged tip has no merger context");
+    assert!(api.block_observed(&hash_a).await.unwrap());
+    assert!(!matches!(api.block_observed(&Hash::from_bytes([0xA5; 32]).to_string()).await, Ok(true)));
     send(&mut socket, "retry-a", "mining.submit", submit_a.clone()).await;
     assert_eq!(receive(&mut socket, |frame| frame["id"] == "retry-a").await["result"], true);
+    send(&mut socket, "duplicate-a", "mining.submit", submit_a.clone()).await;
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "duplicate-a").await["result"], true);
+    assert_eq!(fault.submits.load(Ordering::SeqCst), 1, "reconciliation must not send the block again");
+    assert_eq!(fault.observations.load(Ordering::SeqCst), 2);
     assert_eq!(client.get_block_dag_info().await.unwrap().sink, solved_a.hash());
 
     send(&mut socket, "auth-b", "mining.authorize", json!([format!("{b}.wire"), "x"])).await;
@@ -407,6 +464,8 @@ async fn run_pq_stratum_wire() {
     send(&mut socket, "submit-b", "mining.submit", submit_b).await;
     assert_eq!(receive(&mut socket, |frame| frame["id"] == "submit-b").await["result"], true);
     await_sink(&client, solved_b.hash()).await;
+    assert_eq!(fault.submits.load(Ordering::SeqCst), 2, "one submission per distinct accepted block");
+    assert!(api.get_current_block_color(&hash_a).await.unwrap(), "merged reward color remains independently observable");
 
     // A's reward is produced by B's block; authoritative UTXO ownership
     // must not switch to B simply because B is the current authorization.
