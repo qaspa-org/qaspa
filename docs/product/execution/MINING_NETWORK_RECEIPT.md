@@ -347,3 +347,36 @@ panic, correct compressed-header test access, isolated retained bridge test endp
 and the independently reviewed equivalent address-prefix lint correction.
 The scope audit separately checked manifest units, emission arithmetic and evidence limits.
 No H2/H3, H4, full P2-05, physical ASIC/G5 or public release claim is added by this receipt.
+
+## 9. Current stacked candidate / P2-05 follow-up (supersedes "final" language above)
+
+Section 8 is a **historical result at its named SHAs**, not the qualification of the
+current branch. After its 139-pass local run, Core #33 advanced to
+`6263acac201be29f470c534bce949ddff69f1d43`; Mining consumed that parent via
+normal merge `48d3ac5a4df0b6d302406d6aa07f5536211adf11`, with no force-push,
+replayed parent ownership or new monetary rules. The latest Mining code at that merge
+contains additional **unqualified** P2-05 corrections:
+
+| Code revision | Scoped correction | Executed evidence on that revision |
+|---|---|---|
+| `125b5e52` | Reject stale job IDs after the 300-slot ring reuses a slot; regression tests old/new IDs | **Not yet PASS on current head** |
+| `59211a8d` | Do not acknowledge an in-flight duplicate submit as accepted; regression of in-flight/accepted states | **Not yet PASS on current head** |
+| `941572ed` | Include original pre-PoW template hash in duplicate identity; regression for same worker/job/nonce with distinct templates | **Not yet PASS on current head** |
+| `0857b93a` | After lost `submit_block` response, reconcile the exact submitted block hash using existing identity-verified merged-block RPC: BLUE and RED both establish known DAG presence; absent/error remains `Unconfirmed`, never fabricated `Bad`/accepted reward. Duplicate retries do not receive early success | **Not yet PASS on current head** |
+
+The exact branch candidate before this receipt update is
+`48d3ac5a4df0b6d302406d6aa07f5536211adf11`.
+GitHub Actions PR runs [Mining 47675358469](https://github.com/qaspa-org/qaspa/actions/runs/47675358469),
+[Core 47675358415](https://github.com/qaspa-org/qaspa/actions/runs/47675358415)
+and [Tests 47675358378](https://github.com/qaspa-org/qaspa/actions/runs/47675358378)
+were **queued** when this section was written; a queued job is not PASS. Existing
+`Mining Network Baseline` runs the Stratum binary test target containing the added
+unit regressions and the separate real-node bridge profile integration. Final evidence
+must be linked against the final code SHA and actual completed jobs.
+
+Review: two source-review passes on PR #34 found no remaining critical/high *in the
+reviewed P2-05 edits*; this does not substitute for runtime qualification. Core #33
+and Sync #29 remain separate stacked draft owners; later parent changes must be consumed
+without duplicating their files. H2 covered key/backup/reserved payout is not delivered:
+funded H3, mature H4, physical ASIC/G5, D07 release economics, and public H6 remain
+**NOT RUN / OPEN**, not simulated or marked complete here.
