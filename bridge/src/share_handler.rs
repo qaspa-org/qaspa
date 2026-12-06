@@ -625,10 +625,10 @@ impl ShareHandler {
             use crate::hasher::calculate_target;
             let network_target = calculate_target(header_clone.bits as u64);
 
-            // Check if pow_value meets network target (lower hash is better)
+            // The BigUint target is diagnostic only: unlike consensus it does
+            // not reject compact values with a signed/negative mantissa.
             let meets_network_target = pow_value <= network_target;
-            // IMPORTANT: Use kaspa_pow's own compact-target handling as the source of truth.
-            // This avoids any potential mismatch in our BigUint conversion/comparison path.
+            // Only the canonical Uint256 compact-target decoder decides acceptance.
             pow_passed = check_passed;
 
             let pow_value_bytes = pow_value.to_bytes_be();
@@ -679,7 +679,7 @@ impl ShareHandler {
                     "{} {} {}",
                     LogColors::validation("[VALIDATION]"),
                     LogColors::block("*** NETWORK TARGET PASSED ***"),
-                    format!("pow_value={:x} <= network_target={:x}", pow_value, network_target)
+                    format!("canonical compact target passed, bits=0x{:08x}", header_clone.bits)
                 );
             } else if !network_target.is_zero() {
                 let ratio = if !pow_value.is_zero() {
@@ -699,12 +699,9 @@ impl ShareHandler {
                 warn!("{} {}", LogColors::validation("[VALIDATION]"), LogColors::error("Network target is ZERO - cannot validate!"));
             }
 
-            // Check network target (block)
-            // Use meets_network_target (not pow_passed) for network target validation
-            // Go code compares: powValue.Cmp(&powState.Target) <= 0 where Target is network target from header.bits
-            // We calculate network_target directly from current job's header.bits (not from stored state)
-            // This ensures we use the correct target for each job, as different jobs may have different header.bits
-            if meets_network_target {
+            // A block must pass the exact same compact-target rules as consensus.
+            // Do not use the legacy diagnostic BigUint comparison to accept work.
+            if pow_passed {
                 let wallet_addr = ctx.wallet_addr.lock().clone();
                 let worker_name = ctx.effective_worker_name();
                 let prefix = self.log_prefix();
@@ -720,7 +717,7 @@ impl ShareHandler {
                     prefix,
                     LogColors::block("[BLOCK]"),
                     LogColors::label("ACCEPTANCE REASON:"),
-                    format!("pow_value ({:x}) <= network_target ({:x})", pow_value, network_target)
+                    format!("kaspa_pow::State::check_pow passed (bits=0x{:08x})", header_bits)
                 );
                 debug!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::label("Pow Value:"), format!("{:x}", pow_value));
 
@@ -1756,6 +1753,23 @@ mod retention_tests {
 
         handler.get_create_stats(&ctx);
         assert_eq!(handler.stats.lock().len(), 1, "authorize/submit lifecycle may recreate stats");
+    }
+}
+
+#[cfg(test)]
+mod canonical_pow_tests {
+    use super::*;
+
+    #[test]
+    fn signed_compact_mantissa_is_not_an_accepted_network_target() {
+        let mut header = (*Block::from_precomputed_hash(Hash::from_bytes([5; 32]), vec![]).header).clone();
+        header.bits = 0x1e800001; // Sign bit set; canonical decoder returns zero.
+        let (accepted, _) = kaspa_pow::State::new(&header).check_pow(0);
+        assert!(!accepted, "consensus rejects negative compact targets");
+        assert!(
+            !crate::hasher::calculate_target(header.bits as u64).is_zero(),
+            "the legacy BigUint diagnostic does not enforce the sign bit"
+        );
     }
 }
 
