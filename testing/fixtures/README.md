@@ -47,8 +47,13 @@ complete witnesses, every signing preimage and its checksum, txID/full hash and
 resource values. Reject vectors cover network/context, address canonicality,
 excluded monetary classes and modes. Metered size is not network packet size.
 
-To intentionally regenerate, run `python3 testing/fixtures/pq_payment_v1.py
---regenerate`. Review the diff, run both Rust consumers and the reference check,
+To intentionally regenerate:
+
+```sh
+python3 testing/fixtures/pq_payment_v1.py --regenerate
+```
+
+Review the diff, run both Rust consumers and the reference check,
 and update the recorded digest before publishing. Never regenerate golden
 fixtures automatically to make a failing verification pass. Neither the corpus
 nor local VM timing establishes independent assurance or production limits.

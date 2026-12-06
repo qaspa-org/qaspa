@@ -24,6 +24,12 @@ RPC/dependency APIs. The old 0xc4 proposal conflicts with the recorded Toccata
 allocation despite this intermediate source still calling it unknown. A native
 script version resolves that conflict without allocating a version-0 opcode.
 
+Final read-only intake reconciliation observed `master` at
+`2af05d25779099581e729a35df1f8f6232241655`. The accepted `a306bbc0` snapshot is
+one commit ahead, adding only the 28-line `AGENTS.md`; there is no protocol or
+runtime delta to merge. Those instructions remain in this tree. Selected #29
+head / #33 base `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b` is unchanged.
+
 | Rule | Actual validation/call boundary | Receiver/assertion |
 |---|---|---|
 | Destination | addresses and txscript standard/class | W/N/S: canonical round trip and release-mode bounds |
@@ -177,6 +183,36 @@ into one unconditional bit-strength or NIST-category claim. Exposed public keys
 still depend on signature/key security; commitments do not promise permanent
 public-key secrecy.
 
+The selected development rationale is resistance to replacement of a fixed
+honest destination, with distinct collision and multiple-target cases retained
+for review. The following applies generic search/collision query models to an
+ideal 256-bit function; it is an assumption-based analysis, not a BLAKE2b
+benchmark or proof of the whole authorization construction.
+
+| Idealized problem | Generic classical scale | Generic quantum query scale |
+|---|---|---|
+| One fixed target/preimage | `2^256` | Approximately `2^128` |
+| Any of T distinct fixed targets | `2^256 / T` | Approximately `sqrt(2^256 / T)` |
+| Collision with both candidate keys chosen by the adversary | Approximately `2^128` | Approximately `2^(256/3)` in the collision query model |
+
+The search rows assume uniformly distributed admissible candidates and suitable
+oracle access; the multiple-target row additionally assumes coherent target-set
+membership with its setup/lookup costs accounted separately. Query counts omit
+reversible implementation costs, depth, memory, parallelism and practical
+limits. The collision row has different space/time assumptions and addresses
+binding when both keys are chosen before funding, not replacement of an already
+fixed honest destination. Primary models are
+[Boyer–Brassard–Høyer–Tapp quantum search bounds](https://arxiv.org/abs/quant-ph/9605034)
+and [Brassard–Høyer–Tapp collisions](https://arxiv.org/abs/quant-ph/9705002).
+
+The verifier does not prove honest key generation: it accepts any canonical
+public-key bytes only when the commitment matches and the signature is valid.
+The table therefore cannot replace analysis of arbitrary-key/signature attacks
+or reduce them automatically to honest seed search. No NIST category is assigned
+to the complete commitment-plus-signature construction. This candidate is
+selected for the disposable development review; independent approval, entropy
+qualification and production claims remain open.
+
 Seed storage size does not establish entropy. FIPS 204 section 3.6.1 describes
 the ML-DSA-44 category reduction when an approved key-generation RBG has at
 least 128 but less than 192 bits of strength. Functional Linux OS randomness is not that
@@ -211,7 +247,11 @@ in place. Larger shapes fail this contract instead of being silently split.
 
 `pq_payment_calibration` consumes the common corpus and times actual uncached
 VM verification, recording CPU, OS/architecture, toolchain, release mode,
-iteration count, shape and all mass components. A measurement applies to that
+iteration count, shape and all mass components. Each shape separately measures
+valid witnesses, a signature-byte mutation reaching the verifier, and malformed
+witness length rejected before cryptography; expected outcomes are asserted.
+Input and cryptographic verification attempts are counted separately.
+A measurement applies to that
 build and host; it does not qualify node throughput, network behavior,
 sustained load, public limits or independent cryptographic assurance.
 
@@ -226,6 +266,61 @@ All 16 frozen witnesses use the production hedged signer; no placeholder or
 funded secret is included. Python derives commitment/address/message/hash
 encodings independently; Rust consumers check cryptography and monetary APIs.
 Regenerating randomized signatures requires a reviewed corpus/digest update.
+
+### Public observation and integer transport
+
+`GetServerInfoResponse::verify_pq_identity` compares trusted expected chain ID,
+genesis and payment version 1 on the development profile, and rejects advertised
+legacy monetary capabilities. Native response version 5 carries these fields;
+older responses decode them as absent and cannot qualify. `isSynced` is separate
+readiness information. It neither supplies identity nor proves the currentness
+or correctness of an untrusted endpoint's UTXO view.
+
+| Value | Native type / range | Unit and obligation |
+|---|---|---|
+| UTXO amount / output value | u64; monetary sum at most 2,900,000,000,000,000,000 | Integer sompi, 100,000,000 per coin; apply nonzero/dust/resource checks |
+| DAA score | u64, 0 through 18,446,744,073,709,551,615 | Consensus score, not timestamp or confirmation count |
+| Outpoint index | u32, 0 through 4,294,967,295 | Zero-based output index paired with the full 32-byte txID |
+| Sequence, lock time, gas, mass | u64 | Exact protocol integers; B gas is zero; apply field-specific rules |
+| Transaction/script version | u16 | B transaction version 0, compact script version 1 |
+| Signature-operation count | u8 | Exactly 1 per B input |
+
+Native Rust models retain integer types. Their Serde JSON writes u64 as JSON
+numbers; this work does not turn RPC into a universally JavaScript-safe string
+API. Consumers must preserve integer precision or use native binary/protobuf
+adapters, and reject out-of-range values. Binary protobuf uses uint64 for
+amounts/DAA/sequence and uint32 for outpoint indices, versions and operation
+counts; conversion checks narrower native ranges. Protobuf output `amount`
+maps to native/Serde output `value`. Corpus u64 decimal strings are its explicit
+fixture transport and must not be confused with existing RPC JSON behavior.
+
+Human-readable `ScriptPublicKey` Serde is a hex string: two big-endian version
+bytes followed by raw script bytes, so compact output starts with `0001`.
+Protobuf carries separate version and hex raw script. Neither representation is
+the signing message's little-endian version/length encoding. Hashes and
+outpoints use the corresponding native adapter without display-byte reversal.
+
+Each selected input must resolve to its actual current outpoint, amount,
+authorization, coinbase status and DAA metadata in the caller's trusted view.
+An address label, cached txID, matching server advertisement or previously valid
+signature is insufficient. Node population/revalidation owns acceptance,
+maturity, conflicts and spendability. The local signer checks completeness,
+owned commitments, final resources and authorization before returning.
+
+### Writer/API boundary for W
+
+API revision is payment contract v1: owned `PaymentKey` records enter
+`PqPaymentSigner`; `SignerT::try_sign` returns a finalized complete transaction
+with recalculated fee/mass metadata. `MassCalculator::estimate_pq_transaction`
+accepts matching unsigned prevouts; `assess_pq_transaction` checks the signed
+shape. Neither submits nor establishes durable backup coverage.
+
+The initial `generator.rs` handoff source blob is
+`92b04f32a27627cb06dd35ddee83d66335698416`. After this core slice its next writer
+is W under the shared-file plan; signer/mass primitives remain C-owned. Later
+generator changes must update this revision. `pending.rs` is unchanged by this
+slice and stays W-owned. This records the interface and writer boundary, not
+consumer approval or completed H2/H3 joins.
 
 ## Evidence limits and remaining work
 
