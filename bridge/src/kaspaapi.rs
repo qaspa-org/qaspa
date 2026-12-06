@@ -107,6 +107,10 @@ impl BlockSubmitGuard {
     fn remove(&mut self, hash: &str, now: Instant) {
         self.prune(now);
         self.entries.remove(hash);
+        // A confirmed rejection permits re-submission. Remove the old FIFO
+        // slot too: otherwise a later insertion of this hash can be evicted
+        // ahead of older unrelated entries by a stale queue position.
+        self.order.retain(|entry| entry != hash);
     }
 }
 
@@ -951,6 +955,30 @@ impl KaspaApiTrait for KaspaApi {
         KaspaApi::get_current_block_color(self, block_hash)
             .await
             .map_err(|e| Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send + Sync>)
+    }
+}
+
+#[cfg(test)]
+mod submit_guard_tests {
+    use super::*;
+
+    #[test]
+    fn reinserted_hash_has_only_its_new_fifo_position() {
+        let now = Instant::now();
+        let mut guard = BlockSubmitGuard::new(Duration::from_secs(60), 2);
+        assert!(guard.try_mark("a", now));
+        assert!(guard.try_mark("b", now));
+        guard.remove("a", now);
+        assert!(guard.try_mark("a", now));
+        assert!(!guard.try_mark("a", now), "active hash remains guarded");
+        assert_eq!(guard.order.iter().map(String::as_str).collect::<Vec<_>>(), vec!["b", "a"]);
+
+        // Under pressure, the oldest unrelated hash must go first, not the
+        // freshly reinserted one.
+        assert!(guard.try_mark("c", now));
+        assert!(guard.try_mark("d", now));
+        assert!(guard.entries.contains_key("a"));
+        assert!(!guard.entries.contains_key("b"));
     }
 }
 
