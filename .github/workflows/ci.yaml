@@ -113,6 +113,18 @@ jobs:
       - name: Run cargo test regular features
         run: cargo nextest run --workspace
 
+      - name: Verify isolated gRPC TLS transport
+        run: cargo test --locked -p kaspa-grpc-core --test tls_transport
+
+      - name: Verify wallet version without default features
+        run: cargo test --locked -p kaspa-wallet-core --no-default-features version_with_git_hash_remains_available
+
+      - name: Repeat multi-node UTXO propagation and reward accounting
+        run: |
+          for attempt in 1 2 3; do
+            cargo nextest run --locked -p kaspa-testing-integration -E 'test(daemon_utxos_propagation_test)'
+          done
+
       - name: Run cargo doc tests
         run: cargo test --doc --workspace
 
@@ -322,6 +334,9 @@ jobs:
 
       - name: Install NodeJS dependencies
         run: npm install --global typedoc typescript
+
+      - name: Verify bridge chart period and lifetime accounting
+        run: node --test bridge/tests/dashboard-blocks.test.cjs
 
       # append here any new crates that contains wasm test suites (and aren't already covered)
       - name: Run wasm tests for consensus/core
