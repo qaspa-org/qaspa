@@ -105,3 +105,70 @@ extern "C" {
     #[wasm_bindgen(extends = js_sys::Array, typescript_type = "ISerializableTransaction")]
     pub type SerializableTransactionT;
 }
+
+#[cfg(test)]
+mod legacy_json_tests {
+    use super::{numeric, string};
+
+    const INPUT_NUMERIC: &str = r#"{"transactionId":"0101010101010101010101010101010101010101010101010101010101010101","index":0,"sequence":0,"sigOpCount":1,"signatureScript":"01","utxo":{"amount":1,"scriptPublicKey":"000001","blockDaaScore":0,"isCoinbase":false}}"#;
+    const INPUT_STRING: &str = r#"{"transactionId":"0101010101010101010101010101010101010101010101010101010101010101","index":0,"sequence":"0","sigOpCount":1,"signatureScript":"01","utxo":{"amount":"1","scriptPublicKey":"000001","blockDaaScore":"0","isCoinbase":false}}"#;
+    // Upstream tx-v1 style input carrying `computeBudget`; Qaspa has no compute budget and ignores it.
+    const INPUT_NUMERIC_UPSTREAM: &str = r#"{"transactionId":"0101010101010101010101010101010101010101010101010101010101010101","index":0,"sequence":0,"sigOpCount":1,"computeBudget":0,"signatureScript":"01","utxo":{"amount":1,"scriptPublicKey":"000001","blockDaaScore":0,"isCoinbase":false}}"#;
+
+    fn numeric_tx(input: &str, mass_field: &str) -> String {
+        format!(
+            r#"{{"id":"0000000000000000000000000000000000000000000000000000000000000000","version":0,"inputs":[{input}],"outputs":[],"subnetworkId":"0000000000000000000000000000000000000000","lockTime":0,"gas":0{mass_field},"payload":""}}"#
+        )
+    }
+
+    fn string_tx(mass_field: &str) -> String {
+        format!(
+            r#"{{"id":"0000000000000000000000000000000000000000000000000000000000000000","version":0,"inputs":[{INPUT_STRING}],"outputs":[],"subnetworkId":"0000000000000000000000000000000000000000","lockTime":"0","gas":"0"{mass_field},"payload":""}}"#
+        )
+    }
+
+    #[test]
+    fn numeric_json_accepts_canonical_mass_upstream_alias_and_missing_field() {
+        let canonical = numeric::SerializableTransaction::deserialize_from_json(&numeric_tx(INPUT_NUMERIC, r#","mass":7"#)).unwrap();
+        assert_eq!(canonical.mass, 7);
+
+        let upstream =
+            numeric::SerializableTransaction::deserialize_from_json(&numeric_tx(INPUT_NUMERIC_UPSTREAM, r#","storageMass":7"#))
+                .unwrap();
+        assert_eq!(upstream.mass, 7);
+
+        let missing = numeric::SerializableTransaction::deserialize_from_json(&numeric_tx(INPUT_NUMERIC, "")).unwrap();
+        assert_eq!(missing.mass, 0);
+
+        // Both names at once is ambiguous and rejected rather than silently choosing one.
+        assert!(
+            numeric::SerializableTransaction::deserialize_from_json(&numeric_tx(INPUT_NUMERIC, r#","mass":7,"storageMass":8"#))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn string_json_accepts_canonical_mass_upstream_alias_and_missing_field() {
+        assert_eq!(string::SerializableTransaction::deserialize_from_json(&string_tx(r#","mass":"7""#)).unwrap().mass, "7");
+        assert_eq!(string::SerializableTransaction::deserialize_from_json(&string_tx(r#","storageMass":"7""#)).unwrap().mass, "7");
+        assert_eq!(string::SerializableTransaction::deserialize_from_json(&string_tx("")).unwrap().mass, "");
+    }
+
+    #[test]
+    fn canonical_output_keeps_qaspa_mass_field_and_round_trips() {
+        let parsed =
+            numeric::SerializableTransaction::deserialize_from_json(&numeric_tx(INPUT_NUMERIC_UPSTREAM, r#","storageMass":7"#))
+                .unwrap();
+        let json = parsed.serialize_to_json().unwrap();
+        assert!(json.contains(r#""mass":7"#), "{json}");
+        assert!(!json.contains("storageMass") && !json.contains("computeBudget"), "{json}");
+        let reparsed = numeric::SerializableTransaction::deserialize_from_json(&json).unwrap();
+        assert_eq!(reparsed.mass, 7);
+        assert_eq!(reparsed.id, parsed.id);
+
+        let parsed = string::SerializableTransaction::deserialize_from_json(&string_tx(r#","storageMass":"7""#)).unwrap();
+        let json = parsed.serialize_to_json().unwrap();
+        assert!(json.contains(r#""mass":"7""#), "{json}");
+        assert!(!json.contains("storageMass"), "{json}");
+    }
+}
