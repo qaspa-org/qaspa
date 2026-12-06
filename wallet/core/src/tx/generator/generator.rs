@@ -67,11 +67,11 @@ use crate::tx::{
 use crate::utxo::{NetworkParams, UtxoContext, UtxoEntryReference};
 use kaspa_addresses::Version;
 use kaspa_consensus_client::UtxoEntry;
-use kaspa_consensus_core::constants::UNACCEPTED_DAA_SCORE;
+use kaspa_consensus_core::constants::{MAX_SOMPI, PQ_PAYMENT_MAX_INPUTS, PQ_PAYMENT_MAX_OUTPUTS, UNACCEPTED_DAA_SCORE};
 use kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE;
 use kaspa_consensus_core::tx::{Transaction, TransactionInput, TransactionOutpoint, TransactionOutput};
 use kaspa_stealth::StealthAddress;
-use kaspa_txscript::{pay_to_address_script, pay_to_stealth};
+use kaspa_txscript::{pay_to_address_script, pay_to_stealth, script_class::ScriptClass};
 use rand::{Rng, rngs::OsRng};
 use std::collections::VecDeque;
 
@@ -297,6 +297,8 @@ struct Inner {
     standard_change_output_compute_mass: u64,
     // signature mass per input
     signature_mass_per_input: u64,
+    // The bounded compact-PQ path cannot produce intermediate batch transactions.
+    pq_only: bool,
     // fee rate
     fee_rate: Option<f64>,
     // final transaction amount and fees
@@ -388,6 +390,25 @@ impl Generator {
         let network_type = NetworkType::from(network_id);
         let network_params = NetworkParams::from(network_id);
         let mass_calculator = MassCalculator::new(&network_id.into());
+        let pq_only = change_address.version == Version::PubKeyMLDSAHash;
+        if pq_only
+            && (network_type != NetworkType::Devnet
+                || change_address.prefix != kaspa_addresses::Prefix::PqDevnet
+                || sig_op_count != 1
+                || minimum_signatures != 1
+                || include_delegation_id
+                || random_fee_settings.is_active()
+                || matches!(
+                    final_transaction_priority_fee,
+                    Fees::SenderPays(value) | Fees::ReceiverPays(value) if value > MAX_SOMPI
+                )
+                || fee_rate.is_some_and(|rate| {
+                    !rate.is_finite() || rate < 0.0 || rate > MAX_SOMPI as f64 / MAXIMUM_STANDARD_TRANSACTION_MASS as f64
+                })
+                || final_transaction_payload.as_ref().is_some_and(|payload| !payload.is_empty()))
+        {
+            return Err(Error::Custom("unsupported PQ payment generator settings".into()));
+        }
 
         let (final_transaction_outputs, final_transaction_amount) = if let Some(outputs) = final_transaction_outputs_override {
             // sanity checks
@@ -401,7 +422,10 @@ impl Generator {
                 }
             }
 
-            let amount = outputs.iter().map(|output| output.value).sum();
+            let amount = outputs
+                .iter()
+                .try_fold(0u64, |sum, output| sum.checked_add(output.value))
+                .ok_or_else(|| Error::Custom("payment output amount overflow".into()))?;
             (outputs, Some(amount))
         } else {
             match final_transaction_destination {
@@ -450,10 +474,26 @@ impl Generator {
                         tx_outputs.push(TransactionOutput::new(output.amount, script));
                     }
 
-                    (tx_outputs, Some(outputs.outputs.iter().map(|output| output.amount).sum()))
+                    let amount = outputs
+                        .outputs
+                        .iter()
+                        .try_fold(0u64, |sum, output| sum.checked_add(output.amount))
+                        .ok_or_else(|| Error::Custom("payment output amount overflow".into()))?;
+                    (tx_outputs, Some(amount))
                 }
             }
         };
+
+        if final_transaction_outputs
+            .iter()
+            .any(|output| (ScriptClass::from_script(&output.script_public_key) == ScriptClass::PubKeyMLDSAHash) != pq_only)
+            || (pq_only
+                && (final_transaction_amount.is_some_and(|amount| amount > MAX_SOMPI)
+                    || final_transaction_outputs.len() > PQ_PAYMENT_MAX_OUTPUTS
+                    || final_transaction_outputs.iter().any(is_transaction_output_dust)))
+        {
+            return Err(Error::Custom("PQ payment/change outputs must use the same supported compact class".into()));
+        }
 
         let (final_transaction_priority_fee, random_fee_offset) =
             Self::randomize_priority_fee(&random_fee_settings, final_transaction_priority_fee)?;
@@ -489,7 +529,11 @@ impl Generator {
                 pay_to_address_script(&change_address).map_err(|e| Error::Custom(e.to_string()))?,
             ))
         };
-        let signature_mass_per_input = mass_calculator.calc_compute_mass_for_signature(minimum_signatures);
+        let signature_mass_per_input = if pq_only {
+            mass_calculator.calc_compute_mass_for_pq_signature()
+        } else {
+            mass_calculator.calc_compute_mass_for_signature(minimum_signatures)
+        };
         let final_transaction_outputs_compute_mass =
             mass_calculator.calc_compute_mass_for_client_transaction_outputs(&final_transaction_outputs);
         let final_transaction_payload = final_transaction_payload.unwrap_or_default();
@@ -498,10 +542,14 @@ impl Generator {
             mass_calculator.calc_storage_mass_output_harmonic(&final_transaction_outputs).ok_or(Error::MassCalculationError)?;
 
         // reject transactions where the payload and outputs are more than 2/3rds of the maximum tx mass
-        let final_transaction = final_transaction_amount.map(|amount| FinalTransaction {
-            value_no_fees: amount,
-            value_with_priority_fee: amount + final_transaction_priority_fee.additional(),
-        });
+        let final_transaction = final_transaction_amount
+            .map(|amount| {
+                let value_with_priority_fee = amount
+                    .checked_add(final_transaction_priority_fee.additional())
+                    .ok_or_else(|| Error::Custom("payment amount plus priority fee overflow".into()))?;
+                Ok::<_, Error>(FinalTransaction { value_no_fees: amount, value_with_priority_fee })
+            })
+            .transpose()?;
 
         let mass_sanity_check = standard_change_output_mass + final_transaction_outputs_compute_mass + final_transaction_payload_mass;
         if mass_sanity_check > MAXIMUM_STANDARD_TRANSACTION_MASS / 5 * 4 {
@@ -541,6 +589,7 @@ impl Generator {
             change_address,
             standard_change_output_compute_mass: standard_change_output_mass,
             signature_mass_per_input,
+            pq_only,
             fee_rate,
             final_transaction,
             final_transaction_priority_fee,
@@ -779,7 +828,19 @@ impl Generator {
                 }
             };
 
+            if self.inner.pq_only
+                && (data.inputs.len() == PQ_PAYMENT_MAX_INPUTS
+                    || ScriptClass::from_script(&utxo_entry_reference.utxo.script_public_key) != ScriptClass::PubKeyMLDSAHash
+                    || utxo_entry_reference.amount() == 0
+                    || data.aggregate_input_value.checked_add(utxo_entry_reference.amount()).is_none_or(|amount| amount > MAX_SOMPI))
+            {
+                return Err(Error::Custom("PQ payment requires 1..6 compact inputs; automatic splitting is unsupported".into()));
+            }
+
             if let Some(node) = self.aggregate_utxo(context, calc, stage, &mut data, utxo_entry_reference) {
+                if self.inner.pq_only {
+                    return Err(Error::GeneratorTransactionIsTooHeavy);
+                }
                 return Ok((node, data));
             }
 
@@ -861,7 +922,7 @@ impl Generator {
         stage.aggregate_fees += data.transaction_fees;
         context.aggregate_fees += data.transaction_fees;
 
-        if context.aggregated_utxos < 2 {
+        if context.aggregated_utxos < if self.inner.pq_only { 1 } else { 2 } {
             Ok((DataKind::NoOp, data))
         } else if stage.number_of_transactions > 0 {
             data.aggregate_mass += self.inner.standard_change_output_compute_mass;
@@ -872,7 +933,7 @@ impl Generator {
         } else {
             let change_output_value = data.aggregate_input_value - data.transaction_fees;
 
-            if self.inner.mass_calculator.is_dust(change_output_value) {
+            if self.is_change_dust(change_output_value) {
                 // sweep transaction resulting in dust output
                 Ok((DataKind::NoOp, data))
             } else {
@@ -892,6 +953,18 @@ impl Generator {
 
     fn calc_fee_rate(&self, mass: u64) -> u64 {
         self.inner.fee_rate.map(|fee_rate| (fee_rate * mass as f64) as u64).unwrap_or(0)
+    }
+
+    fn is_change_dust(&self, value: u64) -> bool {
+        if self.inner.pq_only {
+            // Construction was checked when the generator accepted its settings.
+            match pay_to_address_script(&self.inner.change_address) {
+                Ok(script) => is_transaction_output_dust(&TransactionOutput::new(value, script)),
+                Err(_) => true,
+            }
+        } else {
+            self.inner.mass_calculator.is_dust(value)
+        }
     }
 
     /// Check if the current state has sufficient funds for the final transaction,
@@ -934,7 +1007,8 @@ impl Generator {
             // this is of questionable value as this can result in both positive and negative impact,
             // also doing this can result in reduction of the wallet UTXO set, which later results
             // in additional fees for the user.
-            if storage_mass > 0
+            if !self.inner.pq_only
+                && storage_mass > 0
                 && data.inputs.len() < self.inner.final_transaction_outputs.len() * 2
                 && transaction_mass < TRANSACTION_MASS_BOUNDARY_FOR_ADDITIONAL_INPUT_ACCUMULATION
             {
@@ -975,7 +1049,6 @@ impl Generator {
 
                 data.aggregate_mass = calc.combine_mass(compute_mass, storage_mass);
 
-                transaction_fees += change_output_value;
                 data.transaction_fees = transaction_fees;
                 stage.aggregate_fees += transaction_fees;
                 context.aggregate_fees += transaction_fees;
@@ -1022,7 +1095,7 @@ impl Generator {
             // calculate for final transaction boundaries
             let change_value = data.aggregate_input_value - transaction_target_value;
 
-            if self.inner.mass_calculator.is_dust(change_value) {
+            if self.is_change_dust(change_value) {
                 absorb_change_to_fees = true;
                 self.calc_storage_mass(data, self.inner.final_transaction_outputs_harmonic)
             } else {
@@ -1068,6 +1141,9 @@ impl Generator {
     /// Generate an `Edge` transaction. This function is called when the transaction
     /// processing has aggregated sufficient inputs to match requested outputs.
     fn generate_edge_transaction(&self, context: &mut Context, stage: &mut Stage, data: &mut Data) -> Result<Option<DataKind>> {
+        if self.inner.pq_only {
+            return Err(Error::Custom("automatic PQ payment splitting is unsupported".into()));
+        }
         // Stealth change addresses cannot be used for batch transactions because:
         // 1. Each batch output requires a unique ephemeral key (R)
         // 2. The spending key must be saved for later signing
@@ -1128,8 +1204,12 @@ impl Generator {
         }
 
         let mut stage = context.stage.take().unwrap();
-        let (kind, data) = self.generate_transaction_data(&mut context, &mut stage)?;
+        let result = self.generate_transaction_data(&mut context, &mut stage);
         context.stage.replace(stage);
+        if self.inner.pq_only && result.is_err() {
+            context.is_done = true;
+        }
+        let (kind, data) = result?;
 
         match (kind, data) {
             (DataKind::NoOp, _) => {
@@ -1148,11 +1228,11 @@ impl Generator {
                     aggregate_input_value,
                     change_output_value,
                     aggregate_mass: _,
-                    transaction_fees,
+                    mut transaction_fees,
                     ..
                 } = data;
 
-                let change_output_value = change_output_value.unwrap_or(0);
+                let mut change_output_value = change_output_value.unwrap_or(0);
 
                 let mut final_outputs = self.inner.final_transaction_outputs.clone();
 
@@ -1169,7 +1249,7 @@ impl Generator {
                 }
 
                 // Create change output - special handling for Stealth addresses
-                let (change_output_index, pending_stealth_change) = if change_output_value > 0 {
+                let (mut change_output_index, pending_stealth_change) = if change_output_value > 0 {
                     let change_output_index = Some(final_outputs.len());
 
                     if self.inner.change_address.version == kaspa_addresses::Version::Stealth {
@@ -1202,7 +1282,7 @@ impl Generator {
                     });
                 }
 
-                let tx = Transaction::new(
+                let mut tx = Transaction::new(
                     0,
                     inputs,
                     final_outputs,
@@ -1212,16 +1292,71 @@ impl Generator {
                     self.inner.final_transaction_payload.clone(),
                 );
 
-                let transaction_mass = self.inner.mass_calculator.calc_overall_mass_for_unsigned_consensus_transaction(
-                    &tx,
-                    &utxo_entry_references,
-                    self.inner.minimum_signatures,
-                )?;
+                let (transaction_mass, committed_mass) = if self.inner.pq_only {
+                    let mut assessment = self.inner.mass_calculator.estimate_pq_transaction(&tx, &utxo_entry_references)?;
+                    if assessment.fee != transaction_fees {
+                        return Err(Error::Custom("PQ generated fee does not match final inputs and outputs".into()));
+                    }
+                    if let Some(rate) = self.inner.fee_rate {
+                        let priority = match self.inner.final_transaction_priority_fee {
+                            Fees::SenderPays(value) | Fees::ReceiverPays(value) => value,
+                            Fees::None => 0,
+                        };
+                        let required_fee = |assessment: &PqResourceAssessment| {
+                            ((rate * assessment.overall_mass() as f64).ceil() as u64)
+                                .max(assessment.minimum_relay_fee)
+                                .checked_add(priority)
+                                .filter(|fee| *fee <= MAX_SOMPI)
+                                .ok_or_else(|| Error::Custom("PQ fee rate exceeds monetary bounds".into()))
+                        };
+                        // Reducing an output also changes storage mass. Reassess
+                        // the actual final shape; never return an underpriced
+                        // transaction if this bounded adjustment cannot finish.
+                        for _ in 0..16 {
+                            let extra = required_fee(&assessment)?.saturating_sub(assessment.fee);
+                            if extra == 0 {
+                                break;
+                            }
+                            let payer = if self.inner.final_transaction_priority_fee.receiver_pays() {
+                                0
+                            } else {
+                                change_output_index
+                                    .ok_or(Error::InsufficientFunds { additional_needed: extra, origin: "pq-fee-rate" })?
+                            };
+                            let output = &mut tx.outputs[payer];
+                            output.value = output.value.checked_sub(extra).ok_or(Error::InsufficientFunds {
+                                additional_needed: extra.saturating_sub(output.value),
+                                origin: "pq-fee-rate",
+                            })?;
+                            if change_output_index == Some(payer) && is_transaction_output_dust(output) && tx.outputs.len() > 1 {
+                                tx.outputs.remove(payer);
+                                change_output_index = None;
+                            }
+                            assessment = self.inner.mass_calculator.estimate_pq_transaction(&tx, &utxo_entry_references)?;
+                        }
+                        if assessment.fee < required_fee(&assessment)? {
+                            return Err(Error::Custom("PQ fee rate cannot be satisfied within bounded finalization".into()));
+                        }
+                        context.aggregate_fees += assessment.fee - transaction_fees;
+                        transaction_fees = assessment.fee;
+                        change_output_value = change_output_index.map(|index| tx.outputs[index].value).unwrap_or(0);
+                        tx.finalize();
+                    }
+                    (assessment.overall_mass(), assessment.contextual_masses.storage_mass)
+                } else {
+                    let mass = self.inner.mass_calculator.calc_overall_mass_for_unsigned_consensus_transaction(
+                        &tx,
+                        &utxo_entry_references,
+                        self.inner.minimum_signatures,
+                    )?;
+                    (mass, mass)
+                };
                 if transaction_mass > MAXIMUM_STANDARD_TRANSACTION_MASS {
                     // this should never occur as we should not produce transactions higher than the mass limit
                     return Err(Error::MassCalculationError);
                 }
-                tx.set_mass(transaction_mass);
+                tx.set_mass(committed_mass);
+                let aggregate_output_value = tx.outputs.iter().map(|output| output.value).sum();
 
                 context.aggregate_mass += transaction_mass;
                 context.final_transaction_id = Some(tx.id());
@@ -1254,6 +1389,9 @@ impl Generator {
                 Ok(Some(pending_tx))
             }
             (kind, data) => {
+                if self.inner.pq_only {
+                    return Err(Error::Custom("automatic PQ payment splitting is unsupported".into()));
+                }
                 let Data {
                     inputs,
                     utxo_entry_references,
@@ -1378,6 +1516,126 @@ impl Generator {
             number_of_generated_transactions: context.number_of_transactions,
             number_of_generated_stages: context.number_of_stages,
             random_fee_offset: self.inner.random_fee_offset,
+        }
+    }
+}
+
+#[cfg(test)]
+mod pq_generator_tests {
+    use super::*;
+    use kaspa_addresses::Prefix;
+
+    fn settings(input_count: usize, payment: u64) -> GeneratorSettings {
+        let address = Address::new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[0x6a; 32]);
+        let script = pay_to_address_script(&address).unwrap();
+        let entries = (0..input_count)
+            .map(|index| UtxoEntryReference {
+                utxo: Arc::new(UtxoEntry {
+                    address: Some(address.clone()),
+                    outpoint: TransactionOutpoint::new(TransactionId::from_u64_word(index as u64 + 1), 0).into(),
+                    amount: 100_000_000,
+                    script_public_key: script.clone(),
+                    block_daa_score: 0,
+                    is_coinbase: false,
+                }),
+            })
+            .collect::<Vec<_>>();
+        GeneratorSettings {
+            network_id: NetworkId::new(NetworkType::Devnet),
+            multiplexer: None,
+            utxo_iterator: Box::new(entries.into_iter()),
+            source_utxo_context: None,
+            priority_utxo_entries: None,
+            sig_op_count: 1,
+            minimum_signatures: 1,
+            change_address: address,
+            fee_rate: None,
+            final_transaction_priority_fee: Fees::SenderPays(0),
+            final_transaction_destination: PaymentDestination::Change,
+            final_transaction_outputs: Some(vec![TransactionOutput::new(payment, script)]),
+            final_transaction_payload: None,
+            destination_utxo_context: None,
+            stealth_change_creator: None,
+            random_fee_settings: RandomFeeSettings::default(),
+            include_delegation_id: false,
+        }
+    }
+
+    #[test]
+    fn pq_generator_reports_node_masses_and_exact_final_fee() {
+        let generator = Generator::try_new(settings(1, 40_000_000), None, None).unwrap();
+        let pending = generator.generate_transaction().unwrap().unwrap();
+        let tx = pending.transaction();
+        let entries = pending.utxo_entries().values().cloned().collect::<Vec<_>>();
+        let estimate = generator.mass_calculator().estimate_pq_transaction(&tx, &entries).unwrap();
+        assert_eq!(tx.inputs.len(), 1);
+        assert_eq!(tx.outputs.len(), 2);
+        assert_eq!(pending.mass(), estimate.overall_mass());
+        assert_eq!(tx.mass(), estimate.contextual_masses.storage_mass);
+        assert_eq!(pending.fees(), estimate.fee);
+        assert_eq!(estimate.non_contextual_masses.transient_mass, 15_940);
+        assert!(generator.generate_transaction().unwrap().is_none());
+    }
+
+    #[test]
+    fn pq_generator_rejects_splitting_and_incompatible_settings() {
+        let generator = Generator::try_new(settings(7, 650_000_000), None, None).unwrap();
+        assert!(generator.generate_transaction().is_err());
+        assert_eq!(generator.summary().number_of_generated_transactions, 0);
+        assert!(generator.generate_transaction().unwrap().is_none());
+        let mut invalid = settings(1, 40_000_000);
+        invalid.minimum_signatures = 2;
+        assert!(Generator::try_new(invalid, None, None).is_err());
+        let mut invalid = settings(1, 40_000_000);
+        invalid.final_transaction_payload = Some(vec![1]);
+        assert!(Generator::try_new(invalid, None, None).is_err());
+        for fee in [Fees::SenderPays(u64::MAX), Fees::ReceiverPays(u64::MAX)] {
+            let mut invalid = settings(1, 40_000_000);
+            invalid.final_transaction_priority_fee = fee;
+            assert!(Generator::try_new(invalid, None, None).is_err());
+        }
+        for rate in [f64::NAN, f64::INFINITY, -1.0] {
+            let mut invalid = settings(1, 40_000_000);
+            invalid.fee_rate = Some(rate);
+            assert!(Generator::try_new(invalid, None, None).is_err());
+        }
+    }
+
+    #[test]
+    fn pq_generator_absorbs_dust_change_exactly_once() {
+        let generator = Generator::try_new(settings(1, 99_990_000), None, None).unwrap();
+        let pending = generator.generate_transaction().unwrap().unwrap();
+        assert_eq!(pending.transaction().outputs.len(), 1);
+        assert_eq!(pending.fees(), 10_000);
+        assert_eq!(generator.summary().aggregate_fees, 10_000);
+    }
+
+    #[test]
+    fn pq_generator_fee_rate_uses_final_mass_for_both_payers_and_dust_change() {
+        for (fees, payment, outputs) in [
+            (Fees::SenderPays(1_000), 40_000_000, 2),
+            (Fees::ReceiverPays(1_000), 40_000_000, 2),
+            (Fees::SenderPays(0), 99_967_000, 1),
+        ] {
+            let mut settings = settings(1, payment);
+            settings.fee_rate = Some(2.0);
+            settings.final_transaction_priority_fee = fees;
+            let generator = Generator::try_new(settings, None, None).unwrap();
+            let pending = generator.generate_transaction().unwrap().unwrap();
+            let tx = pending.transaction();
+            let entries = pending.utxo_entries().values().cloned().collect::<Vec<_>>();
+            let assessment = generator.mass_calculator().estimate_pq_transaction(&tx, &entries).unwrap();
+            assert_eq!(tx.outputs.len(), outputs);
+            assert!(assessment.fee >= 2 * assessment.overall_mass());
+            assert_eq!(pending.fees(), assessment.fee);
+            assert_eq!(generator.summary().aggregate_fees, assessment.fee);
+            assert_eq!(pending.mass(), assessment.overall_mass());
+            assert_eq!(tx.mass(), assessment.contextual_masses.storage_mass);
+            assert_eq!(pending.aggregate_output_value(), tx.outputs.iter().map(|output| output.value).sum::<u64>());
+            assert_eq!(pending.change_value(), pending.change_output_index().map(|index| tx.outputs[index].value).unwrap_or(0));
+            let mut finalized = tx.clone();
+            finalized.finalize();
+            assert_eq!(tx.id(), finalized.id());
         }
     }
 }

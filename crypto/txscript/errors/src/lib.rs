@@ -77,6 +77,8 @@ pub enum TxScriptError {
     Serialization(#[from] SerializationError),
     #[error("sig op count exceeds passed limit of {0}")]
     ExceededSigOpLimit(u8),
+    #[error("invalid PQ payment: {0}")]
+    PqPayment(String),
 }
 
 #[derive(Error, PartialEq, Eq, Debug, Clone, Copy)]

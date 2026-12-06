@@ -606,6 +606,9 @@ from!(item: RpcResult<&kaspa_rpc_core::GetServerInfoResponse>, protowire::GetSer
         has_mldsa_master: item.has_mldsa_master,
         mldsa_master_enabled: item.mldsa_master_enabled,
         mldsa_master_activation_daa: item.mldsa_master_activation_daa,
+        pq_chain_id: item.pq_chain_id.map(|hash| hash.to_string()),
+        genesis_hash: item.genesis_hash.map(|hash| hash.to_string()),
+        pq_payment_version: item.pq_payment_version.map(u32::from),
         error: None,
     }
 });
@@ -1248,6 +1251,9 @@ try_from!(item: &protowire::GetServerInfoResponseMessage, RpcResult<kaspa_rpc_co
         has_mldsa_master: item.has_mldsa_master,
         mldsa_master_enabled: item.mldsa_master_enabled,
         mldsa_master_activation_daa: item.mldsa_master_activation_daa,
+        pq_chain_id: item.pq_chain_id.as_ref().map(|hash| hash.parse()).transpose()?,
+        genesis_hash: item.genesis_hash.as_ref().map(|hash| hash.parse()).transpose()?,
+        pq_payment_version: item.pq_payment_version.map(u16::try_from).transpose()?,
     }
 });
 
@@ -1320,6 +1326,48 @@ try_from!(&protowire::NotifySinkBlueScoreChangedResponseMessage, RpcResult<kaspa
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pq_server_info_protobuf_roundtrip_and_invalid_fields() {
+        use kaspa_consensus_core::{Hash, network::NetworkId};
+        use kaspa_rpc_core::GetServerInfoResponse;
+        use prost::Message;
+        let chain = Hash::from_bytes([0x42; 32]);
+        let genesis = Hash::from_bytes([0x43; 32]);
+        let response = GetServerInfoResponse {
+            rpc_api_version: 1,
+            rpc_api_revision: 0,
+            server_version: "test-only".into(),
+            network_id: NetworkId::new(kaspa_consensus_core::network::NetworkType::Devnet),
+            has_utxo_index: true,
+            is_synced: false,
+            virtual_daa_score: 1,
+            has_stealth_support: false,
+            has_mldsa_master: false,
+            mldsa_master_enabled: false,
+            mldsa_master_activation_daa: None,
+            pq_chain_id: Some(chain),
+            genesis_hash: Some(genesis),
+            pq_payment_version: Some(1),
+        };
+        let proto: protowire::GetServerInfoResponseMessage = RpcResult::Ok(&response).into();
+        let bytes = proto.encode_to_vec();
+        let decoded = protowire::GetServerInfoResponseMessage::decode(bytes.as_slice()).unwrap();
+        let restored = GetServerInfoResponse::try_from(&decoded).unwrap();
+        restored.verify_pq_identity(chain, genesis).unwrap();
+        let mut invalid = proto.clone();
+        invalid.pq_payment_version = Some(65_537);
+        assert!(GetServerInfoResponse::try_from(&invalid).is_err());
+        invalid = proto.clone();
+        invalid.pq_chain_id = Some("not-a-hash".into());
+        assert!(GetServerInfoResponse::try_from(&invalid).is_err());
+        invalid = proto;
+        invalid.pq_chain_id = None;
+        invalid.genesis_hash = None;
+        invalid.pq_payment_version = None;
+        let legacy = GetServerInfoResponse::try_from(&invalid).unwrap();
+        assert!(legacy.verify_pq_identity(chain, genesis).is_err());
+    }
     use kaspa_rpc_core::{
         ListMldsaDelegationsResponse, RegisterMldsaAnchorRequest, RegisterMldsaAnchorResponse, RpcDelegationRecord, RpcError,
         RpcResult, SubmitBlockRejectReason, SubmitBlockReport, SubmitBlockResponse,

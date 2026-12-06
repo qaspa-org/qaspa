@@ -506,6 +506,9 @@ declare! {
         hasMldsaMaster : boolean;
         mldsaMasterEnabled : boolean;
         mldsaMasterActivationDaa? : bigint | null;
+        pqChainId? : string | null;
+        genesisHash? : string | null;
+        pqPaymentVersion? : number | null;
     }
     "#,
 }

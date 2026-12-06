@@ -1,0 +1,106 @@
+name: PQ core qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pq-core.yml'
+      - 'Cargo.*'
+      - 'crypto/**'
+      - 'consensus/**'
+      - 'mining/**'
+      - 'wallet/**'
+      - 'kaspad/**'
+      - 'rpc/**'
+      - 'testing/**'
+  workflow_dispatch:
+
+concurrency:
+  group: pq-core-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: '1'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: pq-core-native
+      - name: Validate independent canonical references
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 -m pip install --disable-pip-version-check 'jsonschema==4.26.0'
+          python3 -B testing/fixtures/pq_payment_v1.py | tee evidence/reference.log
+          python3 -B testing/fixtures/pq_genesis_reference.py | tee evidence/genesis.log
+          python3 - <<'PY' | tee evidence/schema.log
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+          fixtures = Path('testing/fixtures')
+          schema = json.loads((fixtures / 'pq_payment_v1.schema.json').read_text())
+          corpus = json.loads((fixtures / 'pq_payment_v1.json').read_text())
+          Draft202012Validator.check_schema(schema)
+          Draft202012Validator(schema).validate(corpus)
+          print('Canonical corpus JSON Schema: PASS')
+          PY
+      - name: Native contract and normal node qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          check() {
+            local label="$1"
+            shift
+            cargo test --locked "$@" -- --nocapture --test-threads=1 2>&1 | tee "evidence/$label.log"
+            python3 - "evidence/$label.log" <<'PY'
+          import pathlib, re, sys
+          text = pathlib.Path(sys.argv[1]).read_text()
+          results = re.findall(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;', text)
+          assert results and sum(int(p) for p, _, _ in results) > 0, 'zero executed assertions'
+          assert all(int(f) == 0 and int(i) == 0 for _, f, i in results), 'failed or ignored qualification'
+          PY
+          }
+          check crypto -p kaspa-mldsa --lib
+          check crypto-corpus -p kaspa-mldsa --test pq_payment_corpus
+          check addresses -p kaspa-addresses --lib
+          check message -p kaspa-consensus-core --lib pq_
+          check vm -p kaspa-txscript --lib pq_payment_tests::
+          check consensus -p kaspa-consensus --lib pq_
+          check rpc -p kaspa-rpc-core --lib pq_
+          check grpc -p kaspa-grpc-core --lib pq_
+          check resources -p kaspa-wallet-core --lib pq_
+          check signer -p kaspa-wallet-core --test pq_payment
+          check relay -p kaspa-mining --lib pq_
+          check node -p kaspa-testing-integration --lib pq_payment_tests::
+          check release-codec --release -p kaspa-addresses --lib payment::
+      - name: Record provisional release VM calibration
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version | tee evidence/calibration-host.log
+          lscpu >> evidence/calibration-host.log
+          cargo run --locked --release -p kaspa-txscript --example pq_payment_calibration -- 20 2>&1 | tee evidence/calibration.log
+      - name: Preserve actual qualification output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pq-core-native-${{ github.sha }}
+          path: evidence/*.log
+          if-no-files-found: error

@@ -67,6 +67,10 @@ The exact shared contract should be consolidated into one **planned new** file, 
 
 **Direction:** Consume an explicitly selected Qaspa/upstream baseline and preserve declared Qaspa invariants.
 
+**First-B starting point, reviewed 6 December 2026:** use the default-branch snapshot [`372ee33e`](https://github.com/qaspa-org/qaspa/tree/372ee33e3d70c7935d94542f2504191a6d6f4b62) as the intake anchor, then integrate the reviewed correctness, security and compatibility slices required by B. P0-01 records the resulting implementation commit/tree before dependent bytes are frozen; this planning snapshot is not a qualified release baseline. Reconcile newer default-branch changes at intake instead of reverting them to match this historical anchor.
+
+This sequencing does not reduce the separately assigned full synchronization scope in [PR #18](https://github.com/qaspa-org/qaspa/pull/18). Its selected implement/retain routes still require their own completion evidence. Product work consumes the relevant results once, and a change to the selected integration tree reopens only the affected contract/qualification rows. Do not launch two independent implementations of one shared result or treat completion of B's prerequisite subset as completion of the full synchronization assignment.
+
 1. Record exact repository and commit/tree IDs for the implementation branch and each imported PR component.
 2. Review the portions of PR #18 that change opcodes, signatures, serialization, resource accounting, database/P2P/RPC contracts and mining before freezing those fields.
 3. Reconcile overlapping PR #19 and PR #20 crypto/storage/service work once. A file appearing in two branches is not two independent fixes or two qualifications.
@@ -110,6 +114,20 @@ These choices must be resolved together:
 The current codec's filename does not prove it implements standard Bech32m. Standard Bech32/Bech32m has a 90-character limit; a raw 64-byte payload alone requires 103 base32 symbols, before other fields. A 32-byte Chain ID concatenated with a 32-byte digest has the same length issue. Do not truncate a commitment, silently extend the standard, or claim a prefix alone gives cryptographic network binding.
 
 **Recommended resolution process:** Evaluate the accepted compact 32-byte candidate against the reviewed security target. If qualified, preserve standard Bech32m and use a precisely defined network mapping with independent Chain ID checks/signing. If a different digest size is required, present that concrete security/encoding tradeoff before B, not after funds exist. Bitcoin witness-program rules are not Qaspa script-version rules merely because both use the generic checksum format.
+
+**Required security analysis:** review the complete authorization construction under these distinct cases; a digest length alone is not a security category.
+
+| Case | Required distinction / evidence |
+|---|---|
+| Independently fixed honest recipient destination | Spending requires an accepted public key and valid authorizing signature matching that commitment. An unrelated collision is insufficient. Known-secret key generation is one analysis domain, not proof that the verifier accepts only honestly generated keys. |
+| Adversarially chosen keys/destinations | Evaluate collision/binding properties actually relied upon by the application; do not equate them with substitution at an independently fixed honest destination or dismiss them without review. |
+| Many funded destinations | State distinct eligible commitments, exposure lifetime and quantum query/time/memory assumptions. A single-target estimate does not establish an arbitrary multi-target claim. |
+| Revealed or reused public key | Account for signature forgery and remaining funds using the key after a spend reveals it; commitment hiding is not permanent protection. |
+| Original secret/seed and implementation | Include actual entropy, any derivation and key/signing implementation. A larger digest cannot repair weaker key generation or raise the whole authorization claim by itself. |
+
+Generic quantum [search](https://arxiv.org/abs/quant-ph/9605034) and [collision](https://arxiv.org/abs/quant-ph/9705002) results have different models and resource assumptions. [NIST categories](https://csrc.nist.gov/Projects/Post-Quantum-Cryptography/Post-Quantum-Cryptography-Standardization/Evaluation-Criteria/Security-%28Evaluation-Criteria%29) do not assign a category to this assembled protocol from a hash exponent. [FIPS 204](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) uses a 32-byte key-generation seed; its actual entropy and the signature construction remain alternative limits regardless of commitment length. These observations guide review and do not qualify the candidate.
+
+Freeze the exact hash parameters and canonical input. [BLAKE2's digest-length parameter](https://www.rfc-editor.org/rfc/rfc7693.html#section-2.5) participates in initialization: BLAKE2b configured for 32 output bytes is not truncation of a separately computed 64-byte digest. The inspected [`OpBlake2b`](https://github.com/qaspa-org/qaspa/blob/372ee33e3d70c7935d94542f2504191a6d6f4b62/crypto/txscript/src/opcodes/mod.rs) hashes the raw stack element with `hash_length(32)`; it adds no Qaspa commitment prefix/personalization. Do not describe the historical 37-byte script as implementing a newly prefixed commitment without changing and requalifying its executable construction. Commitment separation, ML-DSA context and chain-bound signing are separate decisions.
 
 **Closure:** Exact address/output bytes and lengths, source-supported security rationale, cross-language encode/decode vectors and a successful real pay/spend round trip.
 
@@ -178,6 +196,8 @@ Do not copy a block-rate, launch difficulty or slow-start policy without recordi
 **Direction:** Extend the existing encrypted storage/account abstractions with the smallest data model needed for the shared PQ path.
 
 Freeze stable account/key/chain/suite/output identifiers. Keep ownership independent of whether a key is later used for an invoice. Treat optional purpose/label metadata as metadata, not a second account type or a different spending authority.
+
+Before storage implementation, C and W jointly freeze one new-B secret-material encoding and the supported legacy-import boundary under [wallet recovery §3.3](details/WALLET_RECOVERY.md#33-key-material-format-and-dependency-transition). Record material kind/version/suite/length and public-key reconstruction independently of library internals. Prefer a qualified independent per-key seed; it is not a master seed for future inventory. Any supported transition preserves the same public key, destination and spending authority, with import/backup continuity fixtures.
 
 Specify atomic durable writes, fsync/replace behavior per supported platform, single-writer/concurrency rules, interruption recovery, encryption/authentication and schema version handling. Local durable storage and a recoverable independent backup are different properties.
 

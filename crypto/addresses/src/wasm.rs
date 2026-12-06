@@ -57,6 +57,9 @@ impl Address {
         if candidate.is_stealth() != (self.version == Version::Stealth) {
             return Err(JsValue::from_str("invalid stealth prefix/version combination"));
         }
+        if (candidate == Prefix::PqDevnet) != (self.version == Version::PubKeyMLDSAHash) {
+            return Err(JsValue::from_str("invalid compact PQ profile/version combination"));
+        }
         self.prefix = candidate;
         Ok(())
     }
