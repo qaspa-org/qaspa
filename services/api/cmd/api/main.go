@@ -77,6 +77,13 @@ func main() {
 		log.Fatal("DATABASE_URL environment variable is required")
 	}
 
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		if err := runMigrations(cfg.Database.URL); err != nil {
+			log.Fatalf("migrate: %v", err)
+		}
+		return
+	}
+
 	// Initialize logger
 	logger, err := observability.NewLogger(cfg.LogLevel)
 	if err != nil {

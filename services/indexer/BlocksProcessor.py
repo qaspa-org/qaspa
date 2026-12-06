@@ -19,7 +19,7 @@ from utils.Event import Event
 _logger = logging.getLogger(__name__)
 
 # Coinbase subnetwork ID
-COINBASE_SUBNETWORK = "0000000000000000000000000000000000000001"
+COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
 
 CLUSTER_SIZE_INITIAL = 180 * 20
 CLUSTER_SIZE_SYNCED = 5
@@ -60,9 +60,12 @@ class BlocksProcessor(object):
         # go through each block added to DAG
         async for block_hash, block in self.blockiter(start_point):
             if block_hash is None:
-                # idle poll: store a partial cluster so the last blocks do not wait for later ones
+                # idle poll: store a partial cluster so the last blocks do not wait for later ones, and let the
+                # acceptance update retry a prefix that was incomplete
                 if self.blocks_to_add:
                     await self.commit_all()
+                else:
+                    await self.on_commited()
                 continue
 
             # prepare add block and tx to database
@@ -177,7 +180,7 @@ class BlocksProcessor(object):
                         amount=amount,
                         script_public_key=bytes.fromhex(script_hex) if script_hex else b'',
                         script_version=script_version,
-                        script_type=verbose_data.get("scriptPublicKeyType", script_type),
+                        script_type=script_type,
                         script_public_key_address=address))
 
                     # Process stealth outputs (script_version == 16)

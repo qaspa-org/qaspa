@@ -25,11 +25,11 @@ from sqlalchemy import select  # noqa: E402
 import BlocksProcessor as bp_module  # noqa: E402
 from BlocksProcessor import BlocksProcessor  # noqa: E402
 from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_response, CURSOR_KEY  # noqa: E402
-from dbsession import create_all, session_maker  # noqa: E402
+from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
 from models import Transaction, TxInput, TxOutput, Utxo  # noqa: E402
 
-COINBASE = "0000000000000000000000000000000000000001"
+COINBASE = "0100000000000000000000000000000000000000"
 NATIVE = "0000000000000000000000000000000000000000"
 ADDR_MINER = "qaspa-dev1synthetic-miner"
 ADDR_ALICE = "qaspa-dev1synthetic-alice"
@@ -90,9 +90,24 @@ class FakeClient:
         raise AssertionError(command)
 
 
+MIGRATIONS = os.path.join(os.path.dirname(__file__), "..", "..", "api", "db", "migrations")
+
+
+def reset_schema():
+    """Recreates the schema from the API goose migrations, the schema the deployed services share."""
+    from sqlalchemy import text
+    from dbsession import engine
+    with engine.begin() as c:
+        c.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+        for name in sorted(f for f in os.listdir(MIGRATIONS) if f.endswith(".sql")):
+            up = open(os.path.join(MIGRATIONS, name)).read().split("-- +goose Down")[0]
+            c.exec_driver_sql(up.replace("-- +goose Up", "").replace("-- +goose StatementBegin", "")
+                              .replace("-- +goose StatementEnd", ""))
+
+
 @pytest.fixture(autouse=True)
 def fresh_db():
-    create_all(drop=True)
+    reset_schema()
     yield
 
 
@@ -137,7 +152,7 @@ def state():
 
 
 # Synthetic chain: B1 mines cb1 (reward 50_000 to miner); B2 includes pay (miner -> alice 30_000, change 19_000,
-# fee 1_000) and is accepted by chain block B3. B2b is a competing chain block used for reorgs.
+# fee 1_000) and is accepted by chain block B3. B3b/B3c are competing chain blocks used for reorgs.
 CB1 = tx("cb1", [out(50_000, ADDR_MINER)], coinbase=True)
 PAY = tx("pay", [out(30_000, ADDR_ALICE), out(19_000, ADDR_MINER)], inputs=[("cb1", 0)])
 SPEND = tx("spend", [out(29_000, ADDR_BOB)], inputs=[("pay", 0)])
@@ -197,12 +212,42 @@ def test_reorg_reverts_and_reaccepts():
     assert st["utxos"] == {(h("pay"), 0): (ADDR_ALICE, 30_000, False, 3), (h("pay"), 1): (ADDR_MINER, 19_000, False, 3)}
     assert st["cursor"] == h("B3b")
 
-    # removing everything down to B2 restores the coinbase output with its original accepting DAA score
-    apply(accepted(removed=["B3b"]))
+    # B3b is replaced by B3c, which accepts nothing: the coinbase output is restored with its accepting DAA score
+    store_blocks(("B3c", block("B3c", 3, [], "B2")))
+    apply(accepted(("B3c", []), removed=["B3b"]))
     st = state()
     assert st["accepted"] == {h("cb1"): h("B2")}
     assert st["spent"] == {}
     assert st["utxos"] == {(h("cb1"), 0): (ADDR_MINER, 50_000, True, 2)}
+
+
+def test_reorg_to_unstored_blocks_applies_nothing_and_flip_back_matches_clean_replay():
+    """Removals without an applicable added block would leave the cursor on a removed block (review finding)."""
+    store_blocks(*BLOCKS)
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"])))
+    before = state()
+
+    # reorg to B3b, which is not stored yet: nothing may change
+    assert apply(accepted(("B3b", ["pay"]), removed=["B3"])) is None
+    assert state() == before
+
+    # the chain flips back; the response from the unchanged cursor B3 only adds B4
+    apply(accepted(("B4", ["spend"])))
+    flipped = state()
+
+    reset_schema()
+    store_blocks(*BLOCKS)
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
+    assert flipped == state()
+    assert sum(flipped["balances"].values()) == 48_000  # 50_000 reward minus two 1_000 fees
+
+
+def test_coinbase_subnetwork_matches_node_encoding():
+    """SUBNETWORK_ID_COINBASE = SubnetworkId::from_byte(1) sets byte 0; the RPC sends it as hex (consensus/core)."""
+    assert COINBASE == "01" + "00" * 19
+    store_blocks(*BLOCKS)
+    apply(accepted(("B2", ["cb1"])))
+    assert state()["utxos"] == {(h("cb1"), 0): (ADDR_MINER, 50_000, True, 2)}
 
 
 def test_incomplete_prefix_stops_and_resumes():
@@ -240,7 +285,7 @@ def test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_
     apply(response)
     replayed = state()
 
-    create_all(drop=True)
+    reset_schema()
     store_blocks(*BLOCKS)
     apply(response)
     assert replayed == state()

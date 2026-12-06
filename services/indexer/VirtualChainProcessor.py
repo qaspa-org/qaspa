@@ -9,7 +9,6 @@ from helper import KeyValueStore
 from models.Block import Block
 from models.Stealth import Utxo, SCRIPT_VERSION_STEALTH
 from models.Transaction import Transaction, TxInput, TxOutput
-from stealth_enricher import normalize_script_type
 
 _logger = logging.getLogger(__name__)
 
@@ -66,7 +65,7 @@ class VirtualChainProcessor(object):
         await self.__update_transactions_in_db()
 
 
-COINBASE_SUBNETWORK = "0000000000000000000000000000000000000001"
+COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
 CURSOR_KEY = "vspc_last_start_hash"
 MAX_ACCEPTED_BLOCKS_PER_BATCH = 5000
 
@@ -74,16 +73,31 @@ MAX_ACCEPTED_BLOCKS_PER_BATCH = 5000
 def apply_virtual_chain_response(s, response):
     """
     Applies a getVirtualSelectedParentChainFromBlock response inside the caller's transaction and returns the last
-    applied chain block (also stored as the cursor), or None when no added chain block could be applied.
+    applied chain block (also stored as the cursor), or None when no added chain block could be applied; then nothing
+    is written.
 
     Only accepted transactions spend or create outputs. A chain block is applied only when it and every transaction
     it accepts are already stored; the first block that is not stops the prefix so it is retried later. Repeating a
     response does not apply an effect twice.
     """
-    accepted = response.get('acceptedTransactionIds', [])
+    accepted = response.get('acceptedTransactionIds', [])[:MAX_ACCEPTED_BLOCKS_PER_BATCH]
     accepting_hashes = [x['acceptingBlockHash'] for x in accepted]
     blocks = {b.hash: b for b in s.execute(select(Block).where(Block.hash.in_(accepting_hashes))).scalars()} \
         if accepting_hashes else {}
+
+    # the stored prefix of added chain blocks: each block and every transaction it accepts must be stored
+    prefix = []
+    for item in accepted:
+        block = blocks.get(item['acceptingBlockHash'])
+        tx_ids = item.get('acceptedTransactionIds') or []
+        if block is None or not _all_transactions_stored(s, tx_ids):
+            break  # incomplete: keep it for the next round
+        prefix.append((block, tx_ids))
+
+    # Without an applicable added block the cursor cannot move past the removed blocks, so apply nothing, not even
+    # the removals: the same response is requested again from the same cursor.
+    if not prefix:
+        return None
 
     # 1. undo removed chain blocks
     removed = response.get('removedChainBlockHashes', [])
@@ -92,15 +106,9 @@ def apply_virtual_chain_response(s, response):
                                         .where(Transaction.accepting_block_hash.in_(removed))).scalars())
         _unaccept(s, removed_tx_ids)
 
-    # 2. accept the complete prefix of added chain blocks
-    last_known_chain_block = None
+    # 2. accept the prefix
     newly_accepted = []
-    for item in accepted[:MAX_ACCEPTED_BLOCKS_PER_BATCH]:
-        block = blocks.get(item['acceptingBlockHash'])
-        tx_ids = item.get('acceptedTransactionIds') or []
-        if block is None or not _all_transactions_stored(s, tx_ids):
-            break  # incomplete: keep it for the next round
-
+    for block, tx_ids in prefix:
         new_ids = list(s.execute(select(Transaction.transaction_id)
                                  .where(Transaction.transaction_id.in_(tx_ids),
                                         Transaction.is_accepted.is_not(True))).scalars()) if tx_ids else []
@@ -112,14 +120,13 @@ def apply_virtual_chain_response(s, response):
                 accepting_block_time=block.timestamp))
             _create_utxos(s, new_ids)
             newly_accepted.extend(new_ids)
-        last_known_chain_block = block.hash
+    last_known_chain_block = prefix[-1][0].hash
 
     # outputs created anywhere in this batch exist before the batch's spends are applied
     _spend_inputs_of(s, newly_accepted)
 
     # 3. cursor, in the same transaction
-    if last_known_chain_block:
-        KeyValueStore.set(CURSOR_KEY, last_known_chain_block, session=s)
+    KeyValueStore.set(CURSOR_KEY, last_known_chain_block, session=s)
 
     _logger.debug(f'Removed {len(removed)} chain blocks, accepted {len(newly_accepted)} transactions, '
                   f'cursor {last_known_chain_block}')
@@ -178,8 +185,8 @@ def _create_utxos(s, tx_ids, output_index=None):
                    output_index=out.output_index,
                    address=out.script_public_key_address,
                    amount=out.amount,
-                   script_public_key=(out.script_public_key or b'').hex(),
-                   script_type=normalize_script_type(out.script_type, out.script_version),
+                   script_public_key=out.script_public_key or b'',
+                   script_type=out.script_type or 'non_standard',
                    is_coinbase=subnetwork_id == COINBASE_SUBNETWORK,
                    block_daa_score=daa_score))
     s.flush()

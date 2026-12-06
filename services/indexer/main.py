@@ -7,7 +7,7 @@ import threading
 from BlocksProcessor import BlocksProcessor
 from TxAddrMappingUpdater import TxAddrMappingUpdater
 from VirtualChainProcessor import VirtualChainProcessor
-from dbsession import create_all
+from dbsession import require_schema
 from helper import KeyValueStore
 from kaspad.KaspadMultiClient import KaspadMultiClient
 
@@ -24,9 +24,8 @@ logging.getLogger('sqlalchemy').setLevel(logging.ERROR)
 # get file logger
 _logger = logging.getLogger(__name__)
 
-# create tables in database
-_logger.info('Creating DBs if not exist.')
-create_all(drop=False)
+# the schema comes from the API migrations; do not create a divergent one here
+_logger.info(f'Database schema version {require_schema()}.')
 
 kaspad_hosts = []
 
@@ -56,15 +55,18 @@ async def main():
     # find last acceptedTx's block hash, when restarting this tool
     start_hash = KeyValueStore.get("vspc_last_start_hash")
 
-    # empty database: backfill from the earliest block the node retains and record where history starts.
-    # Starting at the tip would silently drop all earlier history.
+    # empty database: backfill from the earliest block the node retains and record where history starts, once (a
+    # restart before the first cursor commit must not move it forward). Starting at the tip would silently drop all
+    # earlier history.
+    if not start_hash:
+        start_hash = KeyValueStore.get("history_start_hash")
     if not start_hash:
         daginfo = await client.request("getBlockDagInfoRequest", {})
         start_hash = daginfo["getBlockDagInfoResponse"]["pruningPointHash"]
         start_block = await client.request("getBlockRequest", {"hash": start_hash, "includeTransactions": False})
         from_genesis = not start_block["getBlockResponse"]["block"]["header"].get("parents")
-        KeyValueStore.set("history_start_hash", start_hash)
         KeyValueStore.set("history_from_genesis", "true" if from_genesis else "false")
+        KeyValueStore.set("history_start_hash", start_hash)
 
     _logger.info(f"Start hash: {start_hash}")
 

@@ -1,6 +1,7 @@
-from sqlalchemy import Column, String, Integer, BigInteger, Boolean, SmallInteger, Index
+from sqlalchemy import Column, String, Integer, BigInteger, Boolean, SmallInteger, Index, LargeBinary
 
 from dbsession import Base
+from models.Transaction import ScriptType
 
 
 # Stealth script version constant
@@ -70,8 +71,8 @@ class Utxo(Base):
     amount = Column(BigInteger, nullable=False)
 
     # Script info
-    script_public_key = Column(String, nullable=False)
-    script_type = Column(String(20), nullable=False)
+    script_public_key = Column(LargeBinary, nullable=False)
+    script_type = Column(ScriptType, nullable=False)
 
     # Is coinbase (for maturity check)?
     is_coinbase = Column(Boolean, nullable=False, default=False)
