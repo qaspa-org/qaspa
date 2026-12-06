@@ -244,6 +244,178 @@ async fn run_reward_reorg() {
     right.shutdown();
 }
 
+// Exercise the production TCP listener and JSON-RPC handlers, not just
+// direct KaspaApi submission. No device firmware or covered wallet is claimed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pq_stratum_wire_authorize_submit_and_reauthorize() {
+    tokio::time::timeout(Duration::from_secs(90), run_pq_stratum_wire()).await.expect("PQ Stratum wire scenario timed out");
+}
+
+async fn run_pq_stratum_wire() {
+    use kaspa_consensus_core::hashing::header::hash_override_nonce_time;
+    use kaspa_stratum_bridge::{StratumServerBridgeConfig, listen_and_serve_with_shutdown};
+    use serde_json::{Value, json};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpStream,
+    };
+
+    async fn send(socket: &mut BufReader<TcpStream>, id: &str, method: &str, params: Value) {
+        let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        socket.get_mut().write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+    }
+
+    async fn receive(socket: &mut BufReader<TcpStream>, predicate: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let mut line = String::new();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0, "Stratum closed before reply");
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                if predicate(&frame) {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .expect("expected Stratum reply/notification did not arrive")
+    }
+
+    async fn wire_job(socket: &mut BufReader<TcpStream>, api: &KaspaApi, address: &str) -> (String, Block) {
+        // The separately retrieved template is the oracle for the wire
+        // pre-PoW hash. Timestamp comes from the actual miner notification.
+        let oracle = api.get_block_template(address, "", "").await.unwrap();
+        let pre_pow_hash = hash_override_nonce_time(&oracle.header, 0, 0);
+        let bytes = pre_pow_hash.as_bytes();
+        let words: Vec<u64> = bytes.chunks_exact(8).map(|part| u64::from_le_bytes(part.try_into().unwrap())).collect();
+        let words = json!(words);
+        let notify = receive(socket, |frame| frame["method"] == "mining.notify" && frame["params"][1] == words).await;
+        let job_id = notify["params"][0].as_str().unwrap().to_string();
+        let mut header = (*oracle.header).clone();
+        header.timestamp = notify["params"][2].as_u64().unwrap();
+        let notified_work = Block::from_arcs(Arc::new(header), oracle.transactions.clone());
+        (job_id, solve_local_pow(&notified_work))
+    }
+
+    async fn await_sink(client: &impl RpcApi, hash: Hash) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while client.get_block_dag_info().await.unwrap().sink != hash {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("Stratum submission {hash} did not become sink"));
+    }
+
+    kaspa_alloc::init_allocator_with_default_settings();
+    kaspa_core::log::try_init_logger("warn");
+    kaspa_stratum_bridge::prom::init_metrics();
+    let params = pq_devnet_params();
+    assert!(!params.skip_proof_of_work);
+    let args = Args {
+        pq_devnet: true,
+        utxoindex: true,
+        unsafe_rpc: true,
+        enable_unsynced_mining: true,
+        disable_dns_seeding: true,
+        disable_upnp: true,
+        outbound_target: 0,
+        block_template_cache_lifetime: Some(0),
+        ..Default::default()
+    };
+    let mut node = Daemon::new_random_with_args(args, 32);
+    let client = node.start().await;
+    let rpc_address = format!("127.0.0.1:{}", node.rpc_port);
+    let expected = ExpectedPqIdentity { chain_id: Hash::from_bytes(params.pq_chain_id.unwrap()), genesis_hash: params.genesis.hash };
+    let (shutdown, rx) = watch::channel(false);
+    let api = KaspaApi::new_with_identity(rpc_address.clone(), None, Some(expected), rx.clone()).await.unwrap();
+    let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = reserved.local_addr().unwrap();
+    drop(reserved);
+    let config = StratumServerBridgeConfig {
+        instance_id: "pq-wire-fixture".into(),
+        stratum_port: endpoint.to_string(),
+        kaspad_address: rpc_address,
+        prom_port: String::new(),
+        print_stats: false,
+        log_to_file: false,
+        health_check_port: String::new(),
+        block_wait_time: Duration::from_secs(1),
+        min_share_diff: 1,
+        var_diff: false,
+        shares_per_min: 20,
+        var_diff_stats: false,
+        extranonce_size: 0,
+        pow2_clamp: false,
+        coinbase_tag_suffix: None,
+    };
+    let server = tokio::spawn(listen_and_serve_with_shutdown(config, api.clone(), Some(api.clone()), rx));
+    let stream = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(stream) = TcpStream::connect(endpoint).await {
+                break stream;
+            }
+            assert!(!server.is_finished(), "Stratum listener stopped before binding");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Stratum listener did not bind");
+    let mut socket = BufReader::new(stream);
+    let addresses = [
+        Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap(),
+        Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[8; 32]).unwrap(),
+    ];
+    let a = addresses[0].to_string();
+    let b = addresses[1].to_string();
+    let legacy = Address::new(Prefix::Devnet, Version::PubKey, &[7; 32]).to_string();
+
+    // Exercise the existing Bitmain-compatible legacy notification layout;
+    // this is a software protocol client, not a physical miner certification.
+    send(&mut socket, "subscribe", "mining.subscribe", json!(["Bitmain software fixture"])).await;
+    let reply = receive(&mut socket, |frame| frame["id"] == "subscribe").await;
+    assert!(reply["error"].is_null());
+    send(&mut socket, "wrong", "mining.authorize", json!([legacy, "x"])).await;
+    let reply = receive(&mut socket, |frame| frame["id"] == "wrong").await;
+    assert_eq!(reply["error"][0], -32602);
+    assert!(reply["result"].is_null());
+
+    send(&mut socket, "auth-a", "mining.authorize", json!([format!("{a}.wire"), "x"])).await;
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "auth-a").await["result"], true);
+    let (job_a, solved_a) = wire_job(&mut socket, &api, &a).await;
+    assert_eq!(solved_a.header.direct_parents(), &[params.genesis.hash]);
+    let submit_a = json!([format!("{a}.wire"), job_a, format!("{:016x}", solved_a.header.nonce)]);
+    send(&mut socket, "submit-a", "mining.submit", submit_a.clone()).await;
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "submit-a").await["result"], true);
+    await_sink(&client, solved_a.hash()).await;
+    send(&mut socket, "retry-a", "mining.submit", submit_a.clone()).await;
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "retry-a").await["result"], true);
+    assert_eq!(client.get_block_dag_info().await.unwrap().sink, solved_a.hash());
+
+    send(&mut socket, "auth-b", "mining.authorize", json!([format!("{b}.wire"), "x"])).await;
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "auth-b").await["result"], true);
+    let (job_b, solved_b) = wire_job(&mut socket, &api, &b).await;
+    assert_ne!(job_a, job_b);
+    send(&mut socket, "stale-a", "mining.submit", submit_a).await;
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "stale-a").await["error"][0], 21);
+    assert_eq!(solved_b.header.direct_parents(), &[solved_a.hash()]);
+    let submit_b = json!([format!("{b}.wire"), job_b, format!("{:016x}", solved_b.header.nonce)]);
+    send(&mut socket, "submit-b", "mining.submit", submit_b).await;
+    assert_eq!(receive(&mut socket, |frame| frame["id"] == "submit-b").await["result"], true);
+    await_sink(&client, solved_b.hash()).await;
+
+    // A's reward is produced by B's block; authoritative UTXO ownership
+    // must not switch to B simply because B is the current authorization.
+    let outpoint = single_reward(&solved_b, &[7; 32]);
+    let (_, rewards) = reward_checkpoint(&client, &addresses, solved_b.hash(), &[(outpoint, &addresses[0])]).await;
+    assert_eq!(rewards[0].amount, 4_400_000_000);
+    assert!(rewards[0].is_coinbase);
+    drop(socket);
+    shutdown.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap().unwrap();
+    client.disconnect().await.unwrap();
+    node.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pq_profile_bridge_reopen_and_replacement() {
     tokio::time::timeout(Duration::from_secs(90), run_profile_binding()).await.expect("profile-binding scenario timed out");

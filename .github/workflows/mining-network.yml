@@ -119,6 +119,11 @@ jobs:
           set -o pipefail
           cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- pq_reward_reorg_recalculates_virtual_entry_score --exact --nocapture 2>&1 | tee mining-network-logs/reorg.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/reorg.log
+      - name: Real Stratum TCP authorization and PoW submit
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- pq_stratum_wire_authorize_submit_and_reauthorize --exact --nocapture 2>&1 | tee mining-network-logs/stratum-wire.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/stratum-wire.log
       - name: Measure existing signed PQ relay workload (excluding compilation)
         shell: bash
         run: |

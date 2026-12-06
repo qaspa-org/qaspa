@@ -921,6 +921,10 @@ impl KaspaApi {
 
 #[async_trait::async_trait]
 impl KaspaApiTrait for KaspaApi {
+    fn requires_pq_payout(&self) -> bool {
+        self.expected_identity.is_some()
+    }
+
     async fn get_block_template(
         &self,
         wallet_addr: &str,

@@ -676,3 +676,26 @@ Mining Baseline artifact. No new runtime dependency or test framework.
 Current measurements and new reorg runtime checks remain **NOT RUN**
 until their actual results are available. H2, H3/H4, physical ASIC,
 approved D07 and H6 remain external joins.
+
+
+## 20. P2-05 actual Stratum wire candidate and strict payout authorization
+
+The production bridge previously acknowledged any parseable legacy payout in
+the authorization handler even when configured for the PQ profile. The later
+node template request rejected it. Make the configured PQ requirement
+available through the existing API trait, and validate the raw destination
+with the canonical address codec before successful authorization or mutation
+of the job generation. A wrong class, prefix or malformed compact address
+gets an explicit JSON-RPC error; legacy bridge behavior is unchanged. A
+rejected request leaves an existing valid authorization unchanged.
+
+The additional exact-test scenario uses the actual loopback TCP listener,
+JSON-RPC subscribe/authorize/notify/submit handlers and verified node
+connection. It checks legacy-payout rejection, the wire pre-PoW hash and
+timestamp against a separate node template, real canonical PoW submission,
+idempotent same-job retry, stale-job rejection after changing payout A to B,
+and the actual reward outpoint paid to A by B's accepted block. No synthetic
+funding, validation override, new dependency or device claim. The software
+client selects the existing Bitmain-compatible legacy notification layout;
+physical ASIC firmware/username support remains NOT RUN. The new native test
+and runtime outcome are NOT RUN on this candidate.

@@ -1760,6 +1760,11 @@ fn format_hashrate(ghs: f64) -> String {
 // Trait for kaspa API operations
 #[async_trait::async_trait]
 pub trait KaspaApiTrait: Send + Sync {
+    /// Whether this instance is bound to the explicitly configured PQ profile.
+    fn requires_pq_payout(&self) -> bool {
+        false
+    }
+
     async fn get_block_template(
         &self,
         wallet_addr: &str,
