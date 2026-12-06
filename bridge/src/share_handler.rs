@@ -717,7 +717,7 @@ impl ShareHandler {
                     prefix,
                     LogColors::block("[BLOCK]"),
                     LogColors::label("ACCEPTANCE REASON:"),
-                    format!("kaspa_pow::State::check_pow passed (bits=0x{:08x})", header_bits)
+                    format!("kaspa_pow::State::check_pow passed (bits=0x{:08x})", header_clone.bits)
                 );
                 debug!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::label("Pow Value:"), format!("{:x}", pow_value));
 
