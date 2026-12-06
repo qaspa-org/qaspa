@@ -36,6 +36,7 @@ mod error;
 mod keypair;
 mod master;
 mod params;
+mod payment;
 mod sign;
 mod verify;
 
@@ -43,6 +44,9 @@ pub use error::{MlDsaError, Result};
 pub use keypair::{MlDsaKeypair, PrivateKey, PublicKey, SecretKey, generate_keypair, try_generate_keypair};
 pub use master::{MASTER_SEED_LEN, MasterSeed, derive_keypair_from_master_seed, derive_keypair_from_seed};
 pub use params::{MASTER_SIGN_DOMAIN_DELEGATION, MlDsaLevel};
+pub use payment::{
+    PAYMENT_CONTEXT, PAYMENT_SEED_LEN, PAYMENT_SEED_VERSION, PAYMENT_SUITE, PaymentKey, payment_commitment, verify_payment,
+};
 pub use sign::{Signature, sign, try_sign};
 pub use verify::verify;
 
