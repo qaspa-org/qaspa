@@ -4,6 +4,8 @@
 
 **Start:** [Execution map](README.md). **Risks:** [Risk register](RISK_REGISTER.md). **Evidence:** [Qualification plan](QUALIFICATION_PLAN.md).
 
+**Current execution arrangement:** [Foundation and assignment cards](execution/README.md) select the sync → MVP → sibling-contribution stack and its start/wait boundaries. The owner keeps C + N + integration; W and S are separately assignable. The initial implementation profile is native Linux x86_64 on a controlled local/development network. Exact protocol fields and runtime results remain outstanding implementation inputs, not facts established by these cards.
+
 For implementation-level input/output ordering, use [detailed H0–H7 handoffs](details/DELIVERY_HANDOFFS.md). Its full package map covers the same 49 tasks, with logical data/validation/accounting contracts and composed-failure checks linked by responsibility. It is not another backlog or an instruction to create a PR per handoff.
 
 ## 1. Scope and starting a package
@@ -37,7 +39,7 @@ P1-03 implements resource/policy primitives; P2-04 exercises them through relay/
 | Team size | Practical split | Serial seams remain |
 |---|---|---|
 | Two | C + N; W + S; alternate cross-boundary review | Bytes/sighash, baseline intake, first money-path join |
-| Three | C + integration; W; N + S, with service work during hardware waits | Canonical contract edits and final evidence integration |
+| Three, current owner-led arrangement | Owner: C + N + integration; teammate W; teammate S | Canonical contract edits, early H2/H3 and final evidence integration |
 | Four or more | C, W, N, S; extras take review or a named test/platform slice | No parallel competing authors of consensus/storage semantics |
 
 Split by responsibility, not language alone. Rust/Go/Python/JavaScript implementations consume one address/amount/state contract and shared vectors.
@@ -94,7 +96,9 @@ Other work continues around these seams. A missing artifact is a scoped dependen
 | Index schema/cursor and API/socket state contract | S with N/W review | Supply assertions; do not invent a separate meaning of paid |
 | Shared manifests/lockfiles/CI/release configuration | Integration or one delegated lane | Batch intentional changes; avoid unrelated churn |
 
-Use separate worktrees/branches or explicit nonoverlapping file ownership in a shared workspace. Never concurrently write the same file or modify, reset or overwrite another contributor's uncommitted work. Shared workspaces are supported when ownership is respected. Planning remains in PR #24. PR #18/#19/#20 retain their owners; citation is not authorization to mutate them.
+Use separate worktrees/branches or explicit nonoverlapping file ownership in a shared workspace. Never concurrently write the same file or modify, reset or overwrite another contributor's uncommitted work. Shared workspaces are supported when ownership is respected. Accepted product planning is on master; the [current foundation](execution/README.md) carries it into the selected sync-based execution branch. PR #18/#19/#20 and synchronization #29 retain their owners; citation is not authorization to mutate them.
+
+The first MVP foundation PR has a bounded core completion claim. Wallet/services are reviewed as sibling contributions based on it, then retargeted to master after their parents merge; they are not merged back into core to turn its scope into the entire MVP. Their early independent slices can finish before live H4/H5, while all outstanding funded/recovery/service assertions remain attached to the original packages. The shared final B qualification still consumes the actual combined result.
 
 Integrate in dependency order: contract/corpus → primitives/covered storage → funding/money path → network/services → final release freeze → later invoices. Small contribution branches may implement this order within one coordinated workstream; no new PR per phase is mandated.
 

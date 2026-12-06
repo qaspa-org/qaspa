@@ -6,6 +6,8 @@
 
 **Current result:** Detailed planning and source review. Implementation, runtime qualification and launch remain separate completion states.
 
+**Execution start, 6 December 2026:** use the [selected foundation and parallel assignments](execution/README.md) for the actual sync → MVP → contribution bases, current source intake, first Linux x86_64 profile and precise start/wait boundaries. The owner keeps core/mining/integration; wallet and services have separate task briefs. Earlier inspection SHAs below remain historical evidence.
+
 ## 1. Where each decision and step lives
 
 | Document | Responsibility |
@@ -15,6 +17,7 @@
 | [Accepted alternatives](OPEN_DECISIONS.md) | Scored options and already accepted engineering direction |
 | [Decision register](DECISION_REGISTER.md) | Exact remaining definitions, closure evidence and implementation versus qualification boundaries |
 | [Team execution and parallel work](TEAM_EXECUTION.md) | C/W/N/S responsibilities, H0–H7 handoffs, work for teams of two/three/four, shared-file ownership and copyable task brief |
+| [Current foundation and assignment cards](execution/README.md) | Selected baseline; bounded core PR; separate wallet, mining/network and services/release tasks; exact missing inputs and independent starts |
 | [Critical risks and failure behavior](RISK_REGISTER.md) | 20 risk areas, minimum controls, stop/recovery boundaries and planning-review findings |
 | [Phase 0 — protocol freeze](phases/PHASE_0_PROTOCOL_FREEZE.md) | Source baseline, security/address/network decisions, supported semantics and shared reference vectors |
 | [Phase 1 — PQ core and wallet](phases/PHASE_1_PQ_WALLET.md) | Output/verifier, real signer, fees, covered key storage, transparent payments and recovery |
@@ -137,6 +140,8 @@ Do not add this breakdown on top of the earlier broad 8–16.5k combined referen
 Re-estimate after shared storage/coverage and signer prototypes, joint address/security resolution, the reward-funded payment path and reconciliation of existing work. A scope change must name which package gains work instead of silently counting the same foundation twice.
 
 ## 7. Source snapshots and neighboring work
+
+The table below records earlier inspections. The [execution start](execution/README.md#1-selected-source-and-what-is-still-open) selects the later implementation source; do not create a new implementation branch from an old inspection SHA merely because it appears here.
 
 | Source | Inspection snapshot | Use |
 |---|---|---|
