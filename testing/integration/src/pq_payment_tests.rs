@@ -1,7 +1,7 @@
 //! Controlled Linux core qualification with disposable keys, real PoW, two
 //! nodes, gRPC, mempool relay and accepted UTXOs. No wallet storage/H3 claim.
 
-use crate::common::daemon::Daemon;
+use crate::common::daemon::{ClientManager, Daemon};
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
     config::params::{Params, pq_devnet_params},
@@ -17,9 +17,28 @@ use kaspa_hashes::Hash;
 use kaspa_mldsa::{PaymentKey, payment_commitment};
 use kaspa_rpc_core::{RpcUtxosByAddressesEntry, api::rpc::RpcApi};
 use kaspa_txscript::{pay_to_address_script, pq_signature_script, script_class::ScriptClass};
+use kaspa_utils::networking::ContextualNetAddress;
 use kaspa_wallet_core::tx::{MassCalculator, PqPaymentSigner, SignerT};
+use kaspa_wrpc_server::address::WrpcNetAddress;
 use kaspad_lib::args::Args;
-use std::{future::Future, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
+
+fn isolated_daemon(mut args: Args) -> Daemon {
+    Daemon::fill_args_with_random_ports(&mut args);
+    // The common harness binds wildcard interfaces. Keep this qualification
+    // pair's unsafe RPC and P2P listeners on loopback, preserving random ports.
+    for listener in [&mut args.rpclisten, &mut args.listen] {
+        let address = listener.as_mut().expect("the harness must allocate an explicit listener");
+        *address = ContextualNetAddress::loopback().with_port(address.normalize(0).port);
+    }
+    for listener in [&mut args.rpclisten_json, &mut args.rpclisten_borsh] {
+        let Some(WrpcNetAddress::Custom(address)) = listener.as_mut() else {
+            panic!("the harness must allocate an explicit WRPC listener");
+        };
+        *address = ContextualNetAddress::loopback().with_port(address.normalize(0).port);
+    }
+    Daemon::with_manager(Arc::new(ClientManager::new(args)), 32)
+}
 
 async fn eventually<F, Fut>(mut check: F, explanation: &str)
 where
@@ -137,8 +156,8 @@ async fn run_core_payment() {
     };
     // Daemon creates separate TempDirs and ephemeral ports. Missing node setup
     // is an error; this scenario has no executable-absent or ignored fallback.
-    let mut node = Daemon::new_random_with_args(args.clone(), 32);
-    let mut peer = Daemon::new_random_with_args(args, 32);
+    let mut node = isolated_daemon(args.clone());
+    let mut peer = isolated_daemon(args);
     let client = node.start().await;
     let peer_client = peer.start().await;
     for rpc in [&client, &peer_client] {
