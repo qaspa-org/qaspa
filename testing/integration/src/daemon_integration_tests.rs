@@ -542,7 +542,9 @@ async fn daemon_utxos_propagation_test() {
 async fn daemon_cleaning_test() {
     init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("info,kaspa_grpc_core=trace,kaspa_grpc_server=trace,kaspa_grpc_client=trace,kaspa_core=trace");
-    let args = Args { devnet: true, ..Default::default() };
+    // This test measures gRPC/core shutdown, not external port mapping. Avoid
+    // UPnP retries between ephemeral port allocation and the node's bind.
+    let args = Args { devnet: true, disable_upnp: true, ..Default::default() };
     let consensus_manager;
     let async_runtime;
     let core;

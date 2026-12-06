@@ -170,11 +170,9 @@ fn transaction_json_payload_none() {
 fn optional_transaction_bytes_accept_legacy_and_hex_inputs() {
     use serde_json::{Value, json};
 
-    for (array, hex, expected) in [
-        (Value::Null, Value::Null, None),
-        (json!([]), json!(""), Some(vec![])),
-        (json!([0, 255]), json!("00ff"), Some(vec![0, 255])),
-    ] {
+    for (array, hex, expected) in
+        [(Value::Null, Value::Null, None), (json!([]), json!(""), Some(vec![])), (json!([0, 255]), json!("00ff"), Some(vec![0, 255]))]
+    {
         let mut tx = serde_json::to_value(transaction_some()).unwrap();
         let mut input = serde_json::to_value(input_some()).unwrap();
         for value in [&array, &hex] {
@@ -190,10 +188,7 @@ fn optional_transaction_bytes_accept_legacy_and_hex_inputs() {
             assert_eq!(canonical_input["signatureScript"], array);
             // An old plain Option<Vec<u8>> consumer can decode the canonical bytes.
             assert_eq!(serde_json::from_value::<Option<Vec<u8>>>(canonical["payload"].clone()).unwrap(), expected);
-            assert_eq!(
-                serde_json::from_value::<Option<Vec<u8>>>(canonical_input["signatureScript"].clone()).unwrap(),
-                expected
-            );
+            assert_eq!(serde_json::from_value::<Option<Vec<u8>>>(canonical_input["signatureScript"].clone()).unwrap(), expected);
         }
     }
 }
