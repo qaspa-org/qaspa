@@ -517,3 +517,25 @@ immature rejection or mature spend, and cannot qualify ASIC, D07 or release.
 Run the existing profile-binding CI entry against this exact code; record
 actual observations only after success. No new production code or wallet
 logic is introduced.
+
+
+## 14. P2-07 attribution consumer and P2-08 compact reward recovery candidate
+
+The existing profile-binding scenario now additionally compares the node's
+reward-attribution RPC against the independently derived amount and actual
+merging block, reopens the populated PQ directory before connecting any peers,
+and compares the exact same UTXO entry (script, amount, coinbase flag and
+accepting DAA) on two additional fresh, independent local PQ nodes. Both fresh
+nodes are verified against the compiled identity and initially empty current
+UTXO index. Mining pauses while all three converge to the recorded sink and
+stable virtual score. The single existing condition-wait helper is reused for
+all four observations; every wait retains its 10-second bound and diagnostic
+state, and the 90-second scenario bound is unchanged. Template cache lifetime
+is set to zero as in the existing three-node baseline, not a PoW or monetary
+validation override. No new network framework, database, wallet or dependency.
+
+This is test-only candidate evidence, **NOT RUN on the new SHA**. The test
+covers one isolated blue reward, persisted restart and fresh synchronization;
+it is not an ordinary signed payment, controlled reorg, pruned-history recovery,
+full DAA stall/recovery measurement, H2/H3/H4 or actual ASIC qualification.
+The previous receipt sections and their exact-source runtime limits still apply.
