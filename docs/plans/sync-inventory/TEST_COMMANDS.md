@@ -1,0 +1,527 @@
+# Команды и границы проверок
+
+Каталог первоначально проверен по исходникам на Qaspa baseline
+`66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Текущий baseline —
+`625fba6976268fe26ec49806ab3f97ab8fdecd85`: [полный post-pin intake](./CURRENT_BASELINE.md)
+подтвердил неизменность production/manifests/workflows и существующих target names;
+изменились два test files, их исправления уже учтены. **Ни одна запись каталога
+не является заявлением о новом выполненном PASS.** Уже полученный CI evidence находится в
+[VALIDATION](./VALIDATION.md) и соответствующем PR на exact source SHA.
+
+## Правила запуска
+
+1. Выполнять команду из указанного `cwd` относительно repository root. Использовать
+   reviewed lockfiles, toolchain/features и prerequisite setup из соответствующего
+   manifest/CI/Makefile. Root Rust workflow не охватывает автоматически Go/Python/
+   Node/faucet/Flutter проверки.
+2. Сначала baseline, затем новый selected patch и необходимые регрессии. Для
+   filters проверить discovery и ожидаемое ненулевое количество нужных tests.
+   Ноль совпадений и skipped обязательный сценарий не являются подтверждением.
+3. Для integration/service tests подготовить disposable data и реально требуемые
+   backend processes. Не запускать старые setup/cleanup targets, удаляющие volumes
+   или использующие stale paths, пока их scope и адреса не исправлены.
+4. Разделять unit/mock, compilation, Node/browser, real-node, hardware и monetary
+   evidence. Сохранять commands, exit codes, source/base/tree, fixture versions и
+   passed/failed/ignored/skipped counts. Не отключать assertions/verification.
+5. Новые acceptance scenarios перечислены в [IMPLEMENTATION](./IMPLEMENTATION.md).
+   Исполнитель добавляет tests и их реальные selectors/commands к карточке при
+   реализации. Не выдавать предложенное имя будущего test за существующий target.
+
+Root gates и setup заданы в [ci.yaml](../../../.github/workflows/ci.yaml), inventory —
+в [upstream-sync-inventory.yml](../../../.github/workflows/upstream-sync-inventory.yml).
+Полные native/WASM/lint/build checks выполнять на final integration tree. Изменённый
+consumer требует своего targeted gate, даже если общий Rust workflow зелёный.
+
+## Существующие targets
+
+### math-u128
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-math --locked test_u128
+~~~
+
+**Source:** `math/Cargo.toml` and `math/src/uint.rs::tests::test_u128`.
+
+**Coverage limit:** existing integer target. Add the selected overflowing-right-shift regression from `da2a3d13`; do not count an unchanged left-shift-only assertion as that regression. Require the expected nonzero matched test count.
+
+### core-network
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-consensus-core --locked network_id
+~~~
+
+**Source:** consensus/core/src/network.rs; current parse/roundtrip tests
+
+**Coverage limit:** Current network representation only; add new identity consumer vectors.
+
+### core
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-consensus-core --locked
+~~~
+
+**Source:** consensus/core/Cargo.toml
+
+**Coverage limit:** Legacy/core tests do not qualify a future tx/header/activation contract.
+
+### consensus
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-consensus --locked
+~~~
+
+**Source:** consensus/Cargo.toml
+
+**Coverage limit:** Record passed/ignored counts; new differential/recovery fixtures are separate.
+
+### txscript
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-txscript --locked
+~~~
+
+**Source:** crypto/txscript/Cargo.toml
+
+**Coverage limit:** Existing ignored ML-DSA scenarios and absent ZK cannot be counted as executed.
+
+### database
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-database --locked
+~~~
+
+**Source:** database/Cargo.toml
+
+**Coverage limit:** New Qaspa legacy/rebuild/write-failure fixtures still need implementation.
+
+### p2p
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-p2p-lib --locked
+~~~
+
+**Source:** protocol/p2p/Cargo.toml
+
+**Coverage limit:** Current handshake and codecs only, not future v10/v11 peer compatibility.
+
+### p2p-flows
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-p2p-flows --locked
+~~~
+
+**Source:** protocol/flows/Cargo.toml
+
+**Coverage limit:** Future UA/streaming/SMT consumers are absent at the pinned baseline.
+
+### utxoindex
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-utxoindex --locked
+~~~
+
+**Source:** indexes/utxoindex/Cargo.toml
+
+**Coverage limit:** Old/new key migration and paginated reorg corpus are additional gates.
+
+### utxo-viewtag
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-testing-integration --locked test_utxo_index_view_tag_query
+~~~
+
+**Source:** testing/integration/src/rpc_tests.rs
+
+**Coverage limit:** Current Qaspa view-tag behavior only; require expected nonzero matches.
+
+### kip10
+
+**cwd:** `.`
+
+~~~bash
+cargo run -p kaspa-txscript --example kip-10 --locked
+~~~
+
+**Source:** crypto/txscript/examples/kip-10.rs
+
+**Coverage limit:** Current example scenarios do not establish PQ reward/spend or future covenant/ZK acceptance.
+
+### consensus-difficulty-test
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-testing-integration --locked difficulty_test
+~~~
+
+**Source:** testing/integration/src/consensus_integration_tests.rs and consensus_pipeline_tests.rs
+
+**Coverage limit:** Existing filter; inspect actual matched tests and fixtures. Future protocol state vectors need new tests.
+
+### consensus-median-time-test
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-testing-integration --locked median_time_test
+~~~
+
+**Source:** testing/integration/src/consensus_integration_tests.rs and consensus_pipeline_tests.rs
+
+**Coverage limit:** Existing filter; inspect actual matched tests and fixtures. Future protocol state vectors need new tests.
+
+### consensus-selected-chain-test
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-testing-integration --locked selected_chain_test
+~~~
+
+**Source:** testing/integration/src/consensus_integration_tests.rs and consensus_pipeline_tests.rs
+
+**Coverage limit:** Existing filter; inspect actual matched tests and fixtures. Future protocol state vectors need new tests.
+
+### consensus-pruning-test
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-testing-integration --locked pruning_test
+~~~
+
+**Source:** testing/integration/src/consensus_integration_tests.rs and consensus_pipeline_tests.rs
+
+**Coverage limit:** Existing filter; inspect actual matched tests and fixtures. Future protocol state vectors need new tests.
+
+### consensus-staging-consensus-test
+
+**cwd:** `.`
+
+~~~bash
+cargo test -p kaspa-testing-integration --locked staging_consensus_test
+~~~
+
+**Source:** testing/integration/src/consensus_integration_tests.rs and consensus_pipeline_tests.rs
+
+**Coverage limit:** Existing filter; inspect actual matched tests and fixtures. Future protocol state vectors need new tests.
+
+### wallet-unit
+
+**cwd:** `.`
+
+~~~bash
+cargo test --locked -p kaspa-wallet-core --lib
+~~~
+
+**Source:** wallet/core/Cargo.toml and src/tests/mod.rs; existing master/delegation/storage/payload tests
+
+**Coverage limit:** No new ordinary PQ spend account or monetary E2E is established by existing tests.
+
+### bip32
+
+**cwd:** `.`
+
+~~~bash
+cargo test --locked -p kaspa-bip32
+~~~
+
+**Source:** wallet/bip32/Cargo.toml
+
+**Coverage limit:** Add the different-key/same-metadata equality regression before treating this as proof of the one-line correction.
+
+### wallet-integration
+
+**cwd:** `.`
+
+~~~bash
+cargo nextest run --locked -p kaspa-testing-integration -E 'test(airgap_mldsa::) | test(mldsa_master::) | test(stealth_flow::)'
+~~~
+
+**Source:** testing/integration/src/lib.rs exposes all three test modules
+
+**Coverage limit:** Existing daemon-backed integration; does not prove the future CLI mining-reward/restore flow.
+
+### rpc-unit
+
+**cwd:** `.`
+
+~~~bash
+cargo test --locked -p kaspa-rpc-core -p kaspa-grpc-core -p kaspa-wrpc-client
+~~~
+
+**Source:** Package names verified in respective Cargo.toml files
+
+**Coverage limit:** Add missing converter/version/lifecycle assertions; inspect actual test discovery per package.
+
+### rpc-integration
+
+**cwd:** `.`
+
+~~~bash
+cargo nextest run --locked -p kaspa-testing-integration -E 'test(rpc_tests::)'
+~~~
+
+**Source:** testing/integration/src/rpc_tests.rs contains sanity and template/stealth/index tests
+
+**Coverage limit:** Baseline has no deferred v2 pagination/covenant RPC implementation.
+
+### client-unit
+
+**cwd:** `.`
+
+~~~bash
+cargo test --locked -p kaspa-consensus-client --lib
+~~~
+
+**Source:** consensus/client/Cargo.toml
+
+**Coverage limit:** Native baseline checks do not replace browser/Node JSON ABI vectors.
+
+### pskt-native
+
+**cwd:** `.`
+
+~~~bash
+cargo test --locked -p kaspa-wallet-pskt
+~~~
+
+**Source:** wallet/pskt/Cargo.toml
+
+**Coverage limit:** Non-SIGHASH_ALL approval is a separate wallet policy decision.
+
+### wasm-existing
+
+**cwd:** `.`
+
+~~~bash
+wasm-pack test --node wallet/pskt
+~~~
+
+**Source:** .github/workflows/ci.yaml executes this existing target
+
+**Coverage limit:** Add corresponding cases to native and WASM suites; root current workflow is Node-only, not browser proof.
+
+### sdk-build
+
+**cwd:** `.`
+
+~~~bash
+bash wasm/build-release
+~~~
+
+**Source:** .github/workflows/ci.yaml and wasm/build-release
+
+**Coverage limit:** Build/upload evidence is not live TLS/reconnect/serialization qualification.
+
+### bridge
+
+**cwd:** `.`
+
+~~~bash
+cargo test --locked -p kaspa-stratum-bridge
+~~~
+
+**Source:** bridge/Cargo.toml, bridge/src/tests.rs, bridge/src/hasher.rs and prom.rs tests
+
+**Coverage limit:** Two diagnostic difficulty tests are already ignored; distinguish them from the new deterministic checked-division regressions.
+
+### mining
+
+**cwd:** `.`
+
+~~~bash
+cargo test --locked -p kaspa-mining
+~~~
+
+**Source:** mining/Cargo.toml and manager/mempool test sources
+
+**Coverage limit:** Add explicit ingress/admission and resource-policy vectors; do not infer hardware or reward-spend qualification.
+
+### controller-miner
+
+**cwd:** `.`
+
+~~~bash
+cargo test --locked -p testnet-controller -p miner-agent
+~~~
+
+**Source:** Root workspace entries and both package manifests
+
+**Coverage limit:** A binary test harness may discover few/no tests; it is only baseline compilation until lifecycle/operational assertions are added.
+
+### api
+
+**cwd:** `services/api`
+
+~~~bash
+go test -short -race ./...
+~~~
+
+**Source:** services/api/Makefile test-unit target
+
+**Coverage limit:** Database/Kaspad readiness and real gRPC interruption require integration fixtures; short tests are not live-service proof.
+
+### api-integration
+
+**cwd:** `services/api`
+
+~~~bash
+go test -run Integration ./...
+~~~
+
+**Source:** services/api/Makefile test-integration target
+
+**Coverage limit:** Require expected nonzero matches and explicit isolated backend fixture setup.
+
+### indexer
+
+**cwd:** `services/indexer`
+
+~~~bash
+python3 -m pytest tests/test_models.py tests/test_stealth_enricher.py
+~~~
+
+**Source:** Both existing test files
+
+**Coverage limit:** Model/enrichment tests do not prove full reorg/resync or migrated protobuf compatibility.
+
+### explorer-unit
+
+**cwd:** `services/explorer`
+
+~~~bash
+npm test
+~~~
+
+**Source:** package.json -> vitest run
+
+**Coverage limit:** Use the checked-in lock; any generated data/fixtures need source SHA.
+
+### explorer-types
+
+**cwd:** `services/explorer`
+
+~~~bash
+npm run typecheck
+~~~
+
+**Source:** package.json -> react-router typegen && tsc
+
+**Coverage limit:** Static check only.
+
+### explorer-browser
+
+**cwd:** `services/explorer`
+
+~~~bash
+npm run test:e2e
+~~~
+
+**Source:** package.json -> playwright test; playwright.config.ts uses TEST_BASE_URL and Chromium
+
+**Coverage limit:** Provide live isolated API/socket/indexer/node stack in CI; no fallback to mocks or empty backend assertions. Existing retry count must be reported.
+
+### service-e2e
+
+**cwd:** `services/e2e-tests/explorer`
+
+~~~bash
+python3 -m pytest -v --tb=short tests/
+~~~
+
+**Source:** Existing Makefile test-only target and conftest.py
+
+**Coverage limit:** Needs explicitly prepared API/controller/Postgres/devnet. Do not blindly use old setup/cleanup targets: some testnet Makefile paths point to repos/qaspa-pool, and targets can remove volumes.
+
+### pool-unit
+
+**cwd:** `services/pool`
+
+~~~bash
+npm test
+~~~
+
+**Source:** package.json -> vitest run
+
+**Coverage limit:** Local kaspa-wasm file dependency must be built from the integration SHA.
+
+### pool-integration
+
+**cwd:** `services/pool`
+
+~~~bash
+npm run test:e2e:integration
+~~~
+
+**Source:** package.json selects test/e2e/devnet/integration/
+
+**Coverage limit:** Prepare a dedicated devnet/pool backend. Software miner results are not hardware claims or PQ payout-spend proof.
+
+### faucet-http
+
+**cwd:** `services/faucet`
+
+~~~bash
+cargo test --locked --test e2e_tests
+~~~
+
+**Source:** Standalone faucet workspace and tests/e2e_tests.rs
+
+**Coverage limit:** The standalone faucet workspace has a tracked Cargo.lock (verified Git blob 1c630701615cde785b703c2c9261a6f2d8041249). Common TestServer mocks claim/status/rate-limit/health services; container integration is separate and full live payout requires an additional gate.
+
+### flutter-existing
+
+**cwd:** `wallet/flutter/packages/core/wallet_rust_bridge`
+
+~~~bash
+flutter test test/mock_wallet_bridge_test.dart
+~~~
+
+**Source:** Existing mock_wallet_bridge_test.dart
+
+**Coverage limit:** Mock bridge proof only. No claim that the native/web bridge is implemented.
+
+### flutter-app
+
+**cwd:** `wallet/flutter/apps/mobile`
+
+~~~bash
+flutter test test/module/app_module_test.dart
+~~~
+
+**Source:** Existing module test
+
+**Coverage limit:** Real bridge initialization, backup binding, amount precision and async account lifecycle assertions still need implementation.
+
+### core-wasm-existing
+
+**cwd:** `.`
+
+~~~bash
+wasm-pack test --node consensus/core
+~~~
+
+**Source:** .github/workflows/ci.yaml executes this existing target; consensus/core/Cargo.toml has wasm-bindgen-test
+
+**Coverage limit:** Add the six-value WASM sighash regression to the appropriate test target; current tests do not imply that new assertion already exists.

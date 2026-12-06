@@ -1,0 +1,61 @@
+name: Upstream Sync Inventory
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'docs/plans/sync-inventory/**'
+      - 'docs/plans/RUSTY_KASPA_FULL_SYNC_PLAN.md'
+      - 'docs/plans/RUSTY_KASPA_SYNC_RECONCILIATION.md'
+      - 'scripts/upstream-sync/**'
+      - '.github/workflows/upstream-sync-inventory.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full Qaspa history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Run inventory unit and CLI integration tests
+        run: |
+          git rev-parse HEAD
+          python3 -m unittest discover -s scripts/upstream-sync/tests -v
+
+      - name: Fetch pinned Rusty Kaspa history
+        run: |
+          git fetch --no-tags https://github.com/kaspanet/rusty-kaspa.git \
+            68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1:refs/remotes/upstream/pinned
+
+      - name: Validate commit and path ledgers
+        id: validate
+        run: |
+          python3 scripts/upstream-sync/refresh_inventory.py \
+            --base 3be6630fea6eccc87c906b632f3cd1ec2152907a \
+            --upstream refs/remotes/upstream/pinned \
+            --qaspa 625fba6976268fe26ec49806ab3f97ab8fdecd85 \
+            --ledger docs/plans/sync-inventory/commit-review-ledger.tsv \
+            --overlap-ledger docs/plans/sync-inventory/overlap-paths.tsv \
+            --non-overlap-ledger docs/plans/sync-inventory/non-overlap-source-review.tsv \
+            --dependency-review docs/plans/sync-inventory/dependency-refresh-review.tsv \
+            --out-dir "$RUNNER_TEMP/qaspa-sync-inventory" \
+            --check \
+            --verify-path-manifests
+
+      - name: Validate implementation routing
+        run: python3 scripts/upstream-sync/check_implementation_map.py
+
+      - name: Upload generated inventory
+        if: ${{ always() && steps.validate.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: qaspa-upstream-sync-inventory
+          path: ${{ runner.temp }}/qaspa-sync-inventory/
+          if-no-files-found: error
