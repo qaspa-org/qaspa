@@ -343,7 +343,9 @@ impl ClientHandler {
 
             debug!("[DIFFICULTY] ===== SENDING DIFFICULTY TO {} =====", client_clone.remote_addr);
             debug!("[DIFFICULTY] Difficulty value: {} (from state: {})", current_diff, state.stratum_diff().is_some());
-            if !send_client_diff(&instance_id, &client_clone, &state, current_diff).await { return; }
+            if !send_client_diff(&instance_id, &client_clone, &state, current_diff).await {
+                return;
+            }
             share_handler.set_client_vardiff(&client_clone, min_diff);
             debug!("[DIFFICULTY] ===== DIFFICULTY SENT TO {} =====", client_clone.remote_addr);
 
@@ -648,7 +650,9 @@ impl ClientHandler {
                         target_bytes.len(),
                         target_bytes.len() * 8
                     );
-                    if !send_client_diff(&instance_id, &client_clone, &state, min_diff).await { return; }
+                    if !send_client_diff(&instance_id, &client_clone, &state, min_diff).await {
+                        return;
+                    }
                     share_handler.set_client_vardiff(&client_clone, min_diff);
                 } else {
                     // Check for vardiff update
@@ -673,7 +677,9 @@ impl ClientHandler {
 
                             update_worker_difficulty(&WorkerContext::from_stratum(&instance_id, &client_clone, &remote_app), var_diff);
 
-                            if !send_client_diff(&instance_id, &client_clone, &state, var_diff).await { return; }
+                            if !send_client_diff(&instance_id, &client_clone, &state, var_diff).await {
+                                return;
+                            }
                             share_handler.start_client_vardiff(&client_clone);
                         }
                     }
