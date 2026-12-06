@@ -168,14 +168,14 @@ enum DuplicateSubmitOutcome {
     Bad,
 }
 
-fn duplicate_submission_key(worker: &str, job_id: u64, template: &Hash, nonce: &str) -> String {
-    format!("{worker}|{job_id}|{template}|{nonce}")
+fn duplicate_submission_key(worker: &str, job_id: u64, submitted_hash: &Hash) -> String {
+    format!("{worker}|{job_id}|{submitted_hash}")
 }
 
-fn submitted_block_hash(block: &Block, nonce: u64) -> String {
+fn submitted_block_hash(block: &Block, nonce: u64) -> Hash {
     let mut header = (*block.header).clone();
     header.nonce = nonce;
-    kaspa_consensus_core::hashing::header::hash(&header).to_string()
+    kaspa_consensus_core::hashing::header::hash(&header)
 }
 
 struct DuplicateSubmitEntry {
@@ -483,7 +483,9 @@ impl ShareHandler {
         debug!("[SUBMIT] Nonce hex: {:016x}", nonce_val);
 
         let worker_id = ctx.effective_worker_name();
-        let submit_key = duplicate_submission_key(&worker_id, job_id, &job.pre_pow_hash, &final_nonce_str);
+        // Pre-PoW hash omits timestamp and nonce; full submitted-header hash does not.
+        let submitted_hash = submitted_block_hash(&job.block, nonce_val);
+        let submit_key = duplicate_submission_key(&worker_id, job_id, &submitted_hash);
 
         let duplicate_outcome = {
             let now = Instant::now();
@@ -511,7 +513,7 @@ impl ShareHandler {
                 DuplicateSubmitOutcome::Unconfirmed => {
                     // A retry is the opportunity to reconcile an earlier lost response.
                     // Recreate the original hash, never submit the block a second time.
-                    let block_hash = submitted_block_hash(&job.block, nonce_val);
+                    let block_hash = submitted_hash.to_string();
                     if let Ok(is_blue) = kaspa_api.get_current_block_color(&block_hash).await {
                         info!("[BLOCK] reconciled previously unconfirmed {} block {}", if is_blue { "BLUE" } else { "RED" }, block_hash);
                         let now = Instant::now();
@@ -1745,14 +1747,24 @@ mod duplicate_guard_tests {
         let first = submitted_block_hash(&block, 17);
         assert_eq!(first, submitted_block_hash(&block, 17));
         assert_ne!(first, submitted_block_hash(&block, 18));
+
+        // The pre-PoW hash excludes timestamp; the submitted block identity must not.
+        let mut later_header = (*block.header).clone();
+        later_header.timestamp += 1;
+        let later = Block::from_header(later_header);
+        assert_ne!(first, submitted_block_hash(&later, 17));
+        assert_ne!(
+            duplicate_submission_key("worker", 1, &first),
+            duplicate_submission_key("worker", 1, &submitted_block_hash(&later, 17))
+        );
     }
 
     #[test]
     fn distinct_templates_never_collide_on_worker_job_id_and_nonce() {
-        let a = duplicate_submission_key("worker", 1, &Hash::from_bytes([1; 32]), "0001");
-        let b = duplicate_submission_key("worker", 1, &Hash::from_bytes([2; 32]), "0001");
+        let a = duplicate_submission_key("worker", 1, &Hash::from_bytes([1; 32]));
+        let b = duplicate_submission_key("worker", 1, &Hash::from_bytes([2; 32]));
         assert_ne!(a, b);
-        assert_eq!(a, duplicate_submission_key("worker", 1, &Hash::from_bytes([1; 32]), "0001"));
+        assert_eq!(a, duplicate_submission_key("worker", 1, &Hash::from_bytes([1; 32])));
     }
 
     #[test]
