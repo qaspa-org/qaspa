@@ -398,6 +398,9 @@ impl Generator {
                 || minimum_signatures != 1
                 || include_delegation_id
                 || random_fee_settings.is_active()
+                || fee_rate.is_some_and(|rate| {
+                    !rate.is_finite() || rate < 0.0 || rate > MAX_SOMPI as f64 / MAXIMUM_STANDARD_TRANSACTION_MASS as f64
+                })
                 || final_transaction_payload.as_ref().is_some_and(|payload| !payload.is_empty()))
         {
             return Err(Error::Custom("unsupported PQ payment generator settings".into()));
@@ -481,7 +484,8 @@ impl Generator {
             .iter()
             .any(|output| (ScriptClass::from_script(&output.script_public_key) == ScriptClass::PubKeyMLDSAHash) != pq_only)
             || (pq_only
-                && (final_transaction_outputs.len() > PQ_PAYMENT_MAX_OUTPUTS
+                && (final_transaction_amount.is_some_and(|amount| amount > MAX_SOMPI)
+                    || final_transaction_outputs.len() > PQ_PAYMENT_MAX_OUTPUTS
                     || final_transaction_outputs.iter().any(is_transaction_output_dust)))
         {
             return Err(Error::Custom("PQ payment/change outputs must use the same supported compact class".into()));

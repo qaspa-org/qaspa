@@ -355,7 +355,7 @@ impl MassCalculator {
         // mass; transient and storage still independently constrain admission.
         let minimum_relay_fee = calc_minimum_required_transaction_relay_fee(non_contextual_masses.compute_mass);
         if fee < minimum_relay_fee {
-            return Err(Error::TransactionFeesAreTooHigh);
+            return Err(Error::Custom("PQ payment fee is below the node minimum relay fee".into()));
         }
         Ok(PqResourceAssessment {
             estimated_serialized_size: consensus_mass::transaction_estimated_serialized_size(tx),
@@ -369,12 +369,13 @@ impl MassCalculator {
     /// Exact size-only estimate for an unsigned transaction. Placeholder witness
     /// bytes never leave this function and never establish signature validity.
     pub fn estimate_pq_transaction(&self, tx: &Transaction, utxos: &[UtxoEntryReference]) -> Result<PqResourceAssessment> {
-        if tx.inputs.len() != utxos.len()
-            || tx
-                .inputs
-                .iter()
-                .zip(utxos)
-                .any(|(input, utxo)| !input.signature_script.is_empty() || input.previous_outpoint != utxo.id())
+        if !(1..=PQ_PAYMENT_MAX_INPUTS).contains(&tx.inputs.len())
+            || !(1..=PQ_PAYMENT_MAX_OUTPUTS).contains(&tx.outputs.len())
+            || !tx.payload.is_empty()
+            || tx.inputs.len() != utxos.len()
+            || tx.inputs.iter().zip(utxos).any(|(input, utxo)| {
+                !input.signature_script.is_empty() || input.previous_outpoint != utxo.utxo.outpoint.clone().into()
+            })
         {
             return Err(Error::Custom("PQ estimate requires unsigned inputs and matching prevouts".into()));
         }
