@@ -41,6 +41,7 @@ if not kaspad_hosts:
 # create Kaspad client
 client = KaspadMultiClient(kaspad_hosts)
 task_runner = None
+shutdown_event = threading.Event()
 
 
 async def main():
@@ -95,19 +96,35 @@ async def main():
     # set up event to fire after adding new blocks
     bp.on_commited += handle_blocks_commited
 
+    # SIGTERM/SIGINT: stop polling, store the queued partial cluster and apply acceptance once more, then exit.
+    # (signal.signal handlers alone only set the thread's event; the asyncio loop never stopped.)
+    main_task = asyncio.current_task()
+    loop = asyncio.get_running_loop()
+
+    def request_shutdown(sig):
+        _logger.info(f'Received {sig.name}, shutting down after storing queued blocks.')
+        shutdown_event.set()
+        main_task.cancel()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, request_shutdown, sig)
+
     # start blocks processor working concurrent
-    while True:
-        try:
-            await bp.loop(start_hash)
-        except Exception:
-            _logger.exception('Exception occured and script crashed..')
-            raise
+    try:
+        await bp.loop(start_hash)
+    except asyncio.CancelledError:
+        if bp.blocks_to_add:
+            await bp.commit_all()
+        if task_runner and not task_runner.done():
+            await task_runner
+        await vcp.yield_to_database()
+        _logger.info('Shutdown complete.')
+    except Exception:
+        _logger.exception('Exception occured and script crashed..')
+        raise
 
 
 if __name__ == '__main__':
-    # Graceful shutdown flag
-    shutdown_event = threading.Event()
-
     def signal_handler(signum, frame):
         _logger.info(f'Received signal {signum}, initiating graceful shutdown...')
         shutdown_event.set()
