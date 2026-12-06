@@ -394,3 +394,19 @@ async fn send_extranonce(ctx: Arc<StratumContext>) -> Result<(), Box<dyn std::er
     tracing::debug!("[EXTRANONCE] ===== EXTRANONCE SENT TO {} =====", ctx.remote_addr);
     Ok(())
 }
+
+#[cfg(test)]
+mod pq_authorize_tests {
+    use super::*;
+    use kaspa_addresses::{Prefix, Version};
+
+    #[test]
+    fn canonical_pq_payout_is_preserved_without_legacy_prefix_or_truncation() {
+        let address = Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string();
+        assert_eq!(address.len(), 70);
+        assert!(address.starts_with("qaspa-dev11"));
+        assert_eq!(clean_wallet(&address).unwrap(), address);
+        assert!(clean_wallet(&format!("kaspa:{address}")).is_err());
+        assert!(clean_wallet(&address[..address.len() - 1]).is_err());
+    }
+}
