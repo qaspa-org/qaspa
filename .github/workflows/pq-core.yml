@@ -1,8 +1,6 @@
 name: PQ core qualification
 
 on:
-  push:
-    branches: [mvp/core]
   pull_request:
     paths:
       - '.github/workflows/pq-core.yml'
@@ -43,6 +41,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: pq-core-native
+      - name: Validate independent canonical references
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 -m pip install --disable-pip-version-check 'jsonschema==4.26.0'
+          python3 -B testing/fixtures/pq_payment_v1.py | tee evidence/reference.log
+          python3 -B testing/fixtures/pq_genesis_reference.py | tee evidence/genesis.log
+          python3 - <<'PY' | tee evidence/schema.log
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+          fixtures = Path('testing/fixtures')
+          schema = json.loads((fixtures / 'pq_payment_v1.schema.json').read_text())
+          corpus = json.loads((fixtures / 'pq_payment_v1.json').read_text())
+          Draft202012Validator.check_schema(schema)
+          Draft202012Validator(schema).validate(corpus)
+          print('Canonical corpus JSON Schema: PASS')
+          PY
       - name: Native contract and normal node qualification
         shell: bash
         run: |
@@ -61,6 +78,7 @@ jobs:
           PY
           }
           check crypto -p kaspa-mldsa --lib
+          check crypto-corpus -p kaspa-mldsa --test pq_payment_corpus
           check addresses -p kaspa-addresses --lib
           check message -p kaspa-consensus-core --lib pq_
           check vm -p kaspa-txscript --lib pq_payment_tests::
@@ -72,6 +90,13 @@ jobs:
           check relay -p kaspa-mining --lib pq_
           check node -p kaspa-testing-integration --lib pq_payment_tests::
           check release-codec --release -p kaspa-addresses --lib payment::
+      - name: Record provisional release VM calibration
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version | tee evidence/calibration-host.log
+          lscpu >> evidence/calibration-host.log
+          cargo run --locked --release -p kaspa-txscript --example pq_payment_calibration -- 20 2>&1 | tee evidence/calibration.log
       - name: Preserve actual qualification output
         if: always()
         uses: actions/upload-artifact@v4
