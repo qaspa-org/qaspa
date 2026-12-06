@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
     tx::{MutableTransaction, PopulatedTransaction, TransactionOutput},
 };
 use kaspa_consensus_core::{hashing::sighash::SigHashReusedValuesUnsync, mass::NonContextualMasses};
-use kaspa_txscript::{get_sig_op_count_upper_bound, is_unspendable, script_class::ScriptClass};
+use kaspa_txscript::{PQ_SIGNATURE_SCRIPT_SIZE, get_sig_op_count_upper_bound, is_unspendable, script_class::ScriptClass};
 
 /// MAX_STANDARD_P2SH_SIG_OPS is the maximum number of signature operations
 /// that are considered standard in a pay-to-script-hash script.
@@ -61,13 +61,9 @@ impl Mempool {
             // Each transaction input signature script must not exceed the
             // maximum size allowed for a standard transaction.
             let signature_script_len = input.signature_script.len() as u64;
-            if signature_script_len > MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE {
-                return Err(NonStandardError::RejectSignatureScriptSize(
-                    transaction_id,
-                    i,
-                    signature_script_len,
-                    MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE,
-                ));
+            let maximum = if self.config.pq_only { PQ_SIGNATURE_SCRIPT_SIZE as u64 } else { MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE };
+            if signature_script_len > maximum {
+                return Err(NonStandardError::RejectSignatureScriptSize(transaction_id, i, signature_script_len, maximum));
             }
         }
 
@@ -77,21 +73,21 @@ impl Mempool {
                 return Err(NonStandardError::RejectScriptPublicKeyVersion(transaction_id, i));
             }
 
-            if self.config.stealth_only_outputs {
-                match ScriptClass::from_script(&output.script_public_key) {
+            let class = ScriptClass::from_script(&output.script_public_key);
+            if self.config.pq_only {
+                if class != ScriptClass::PubKeyMLDSAHash {
+                    return Err(NonStandardError::RejectOutputScriptClass(transaction_id, i));
+                }
+            } else if class == ScriptClass::PubKeyMLDSAHash {
+                return Err(NonStandardError::RejectOutputScriptClass(transaction_id, i));
+            } else if self.config.stealth_only_outputs {
+                match class {
                     ScriptClass::Stealth => {}
                     _ => return Err(NonStandardError::RejectNonStealthOutput(transaction_id, i)),
                 }
             }
 
-            if self.config.stealth_only_outputs {
-                match ScriptClass::from_script(&output.script_public_key) {
-                    ScriptClass::Stealth => {}
-                    _ => return Err(NonStandardError::RejectNonStealthOutput(transaction_id, i)),
-                }
-            }
-
-            if ScriptClass::from_script(&output.script_public_key) == ScriptClass::NonStandard {
+            if class == ScriptClass::NonStandard {
                 return Err(NonStandardError::RejectOutputScriptClass(transaction_id, i));
             }
 
@@ -115,10 +111,12 @@ impl Mempool {
     pub(crate) fn is_transaction_output_dust(&self, transaction_output: &TransactionOutput) -> bool {
         // Stealth outputs (version 16) have raw data instead of opcodes,
         // so they would incorrectly fail is_unspendable check. Skip that check for stealth.
-        let is_stealth = transaction_output.script_public_key.version() == MAX_SCRIPT_PUBLIC_KEY_VERSION;
+        let class = ScriptClass::from_script(&transaction_output.script_public_key);
+        let is_raw_output =
+            transaction_output.script_public_key.version() == MAX_SCRIPT_PUBLIC_KEY_VERSION || class == ScriptClass::PubKeyMLDSAHash;
 
         // Unspendable outputs are considered dust (but skip for stealth scripts).
-        if !is_stealth
+        if !is_raw_output
             && is_unspendable::<PopulatedTransaction, SigHashReusedValuesUnsync>(transaction_output.script_public_key.script())
         {
             return true;
@@ -128,7 +126,8 @@ impl Mempool {
         // input script to redeem it. Since there is no input script yet, we estimate
         // its size based on the script class. ML-DSA signatures are ~2424 bytes, so
         // their spend cost is much higher than Schnorr/ECDSA.
-        let input_estimate = match ScriptClass::from_script(&transaction_output.script_public_key) {
+        let input_estimate = match class {
+            ScriptClass::PubKeyMLDSAHash => 36 + 8 + PQ_SIGNATURE_SCRIPT_SIZE as u64 + 8,
             ScriptClass::PubKeyMLDSA => {
                 // 36 prevout + 1 script len + (2424 sig + 1 push opcode) + 4 sequence
                 // = 36 + 1 + 2425 + 4 = 2466 bytes
@@ -181,21 +180,42 @@ impl Mempool {
             // they have already been checked prior to calling this
             // function.
             let entry = transaction.entries[i].as_ref().unwrap();
-
-            if self.config.stealth_only_inputs {
-                match ScriptClass::from_script(&entry.script_public_key) {
+            let class = ScriptClass::from_script(&entry.script_public_key);
+            if self.config.pq_only {
+                if class != ScriptClass::PubKeyMLDSAHash {
+                    return Err(NonStandardError::RejectInputScriptClass(transaction_id, i));
+                }
+            } else if class == ScriptClass::PubKeyMLDSAHash {
+                return Err(NonStandardError::RejectInputScriptClass(transaction_id, i));
+            } else if self.config.stealth_only_inputs {
+                match class {
                     ScriptClass::Stealth => {}
                     _ => return Err(NonStandardError::RejectNonStealthInput(transaction_id, i)),
                 }
             }
 
-            match ScriptClass::from_script(&entry.script_public_key) {
+            let maximum = if class == ScriptClass::PubKeyMLDSAHash {
+                PQ_SIGNATURE_SCRIPT_SIZE as u64
+            } else {
+                MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE
+            };
+            if input.signature_script.len() as u64 > maximum {
+                return Err(NonStandardError::RejectSignatureScriptSize(
+                    transaction_id,
+                    i,
+                    input.signature_script.len() as u64,
+                    maximum,
+                ));
+            }
+
+            match class {
                 ScriptClass::NonStandard => {
                     return Err(NonStandardError::RejectInputScriptClass(transaction_id, i));
                 }
                 ScriptClass::PubKey => {}
                 ScriptClass::PubKeyECDSA => {}
                 ScriptClass::PubKeyMLDSA => {}
+                ScriptClass::PubKeyMLDSAHash => {}
                 ScriptClass::Stealth => {} // Native SegWit: 1 Schnorr signature, same as PubKey
                 ScriptClass::ScriptHash => {
                     // todo relax due to on fly calculation
@@ -265,6 +285,80 @@ mod tests {
     };
     use smallvec::smallvec;
     use std::sync::Arc;
+
+    fn pq_policy_pool(pq_only: bool) -> Mempool {
+        let params: Params = NetworkType::Devnet.into();
+        let mut config = Config::build_default(params.target_time_per_block(), false, params.max_block_mass);
+        config.pq_only = pq_only;
+        config.stealth_only_inputs = false;
+        config.stealth_only_outputs = false;
+        Mempool::new(Arc::new(config), Arc::new(MiningCounters::default()))
+    }
+
+    fn pq_policy_candidate(signature_size: usize, script: ScriptPublicKey) -> MutableTransaction {
+        let input =
+            TransactionInput::new(TransactionOutpoint::new(kaspa_hashes::Hash::from_u64_word(13), 0), vec![0; signature_size], 0, 1);
+        let tx = Arc::new(Transaction::new(
+            TX_VERSION,
+            vec![input],
+            vec![TransactionOutput::new(1_000_000, script.clone())],
+            0,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        ));
+        let calculator = mass::MassCalculator::new_with_consensus_params(&NetworkType::Devnet.into());
+        let masses = calculator.calc_non_contextual_masses(&tx);
+        let mut populated = MutableTransaction::with_entries(tx, vec![UtxoEntry::new(2_000_000, script, 0, false)]);
+        populated.calculated_non_contextual_masses = Some(masses);
+        populated.calculated_fee = Some(1_000_000);
+        populated
+    }
+
+    #[test]
+    fn pq_relay_caps_remain_class_and_profile_specific() {
+        let compact = ScriptPublicKey::from_vec(kaspa_txscript::PQ_SCRIPT_VERSION, vec![OpReturn; 32]);
+        let legacy = pay_to_address_script(&Address::new(Prefix::Devnet, Version::PubKey, &[1; 32])).unwrap();
+        let pq = pq_policy_pool(true);
+        let ordinary = pq_policy_candidate(PQ_SIGNATURE_SCRIPT_SIZE, compact.clone());
+        // These assertions cover standardness, not signature validity.
+        assert!(pq.check_transaction_standard_in_isolation(&ordinary).is_ok());
+        assert!(pq.check_transaction_standard_in_context(&ordinary).is_ok());
+        assert!(matches!(
+            pq.check_transaction_standard_in_isolation(&pq_policy_candidate(PQ_SIGNATURE_SCRIPT_SIZE + 1, compact.clone())),
+            Err(NonStandardError::RejectSignatureScriptSize(..))
+        ));
+        assert!(matches!(
+            pq.check_transaction_standard_in_context(&pq_policy_candidate(66, legacy.clone())),
+            Err(NonStandardError::RejectInputScriptClass(..))
+        ));
+        assert!(matches!(
+            pq.check_transaction_standard_in_isolation(&pq_policy_candidate(66, legacy.clone())),
+            Err(NonStandardError::RejectOutputScriptClass(..))
+        ));
+        let inherited = pq_policy_pool(false);
+        assert!(matches!(
+            inherited.check_transaction_standard_in_isolation(&pq_policy_candidate(2501, legacy.clone())),
+            Err(NonStandardError::RejectSignatureScriptSize(..))
+        ));
+        assert!(matches!(
+            inherited.check_transaction_standard_in_context(&pq_policy_candidate(2501, legacy)),
+            Err(NonStandardError::RejectSignatureScriptSize(..))
+        ));
+        assert!(matches!(
+            inherited.check_transaction_standard_in_isolation(&pq_policy_candidate(66, compact)),
+            Err(NonStandardError::RejectOutputScriptClass(..))
+        ));
+    }
+
+    #[test]
+    fn pq_dust_uses_the_full_compact_witness_cost() {
+        let mempool = pq_policy_pool(true);
+        // 18+32 output bytes and 52+3739 input bytes: exactly 11,523 sompi.
+        let script = ScriptPublicKey::from_vec(kaspa_txscript::PQ_SCRIPT_VERSION, vec![OpReturn; 32]);
+        assert!(mempool.is_transaction_output_dust(&TransactionOutput::new(11_522, script.clone())));
+        assert!(!mempool.is_transaction_output_dust(&TransactionOutput::new(11_523, script)));
+    }
 
     #[test]
     fn test_calc_min_required_tx_relay_fee() {
