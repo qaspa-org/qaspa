@@ -512,16 +512,9 @@ impl KaspaApi {
             .await
             .context("Failed to submit block");
 
-        if let Err(e) = &result {
-            let error_str = e.to_string();
-            let is_duplicate = error_str.contains("ErrDuplicateBlock") || error_str.contains("duplicate");
-            if !is_duplicate {
-                let now = Instant::now();
-                let mut guard = BLOCK_SUBMIT_GUARD.lock();
-                guard.remove(&block_hash, now);
-            }
-        }
-
+        // A transport error is not a confirmed rejection: the node may have
+        // accepted the block before its RPC reply was lost. Retain the existing
+        // hash guard until its bounded TTL; a definitive Reject below clears it.
         match &result {
             Ok(response) => {
                 // IMPORTANT: The RPC call can succeed while the node still rejects the block.

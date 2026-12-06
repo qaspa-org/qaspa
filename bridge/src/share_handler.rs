@@ -1029,43 +1029,18 @@ impl ShareHandler {
                             return Ok(());
                         }
 
-                        if error_str.contains("ErrDuplicateBlock") {
-                            // Block rejected, stale
-                            warn!("{} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::error("block rejected, stale"));
-                            warn!(
-                                "{} {} {} {}",
-                                prefix,
-                                LogColors::block("[BLOCK]"),
-                                LogColors::label("REJECTION REASON:"),
-                                "Block was already submitted to the network (stale/duplicate)"
-                            );
-
-                            {
-                                let now = Instant::now();
-                                let mut guard = self.duplicate_submit_guard.lock();
-                                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Stale);
-                            }
-
-                            let stats = self.get_create_stats(&ctx);
-                            *stats.stale_shares.lock() += 1;
-                            *self.overall.stale_shares.lock() += 1;
-
-                            record_stale_share(&self.worker_prom_context(&ctx, ""));
-                            ctx.reply_stale_share(event.id.clone()).await?;
-                            return Ok(());
-                        } else {
-                            // An RPC/transport error and a missing merged-block context cannot
-                            // distinguish a rejected block from a lost acknowledgement.
-                            // Retain its identity without crediting or marking money invalid.
-                            warn!("{} [BLOCK] submission outcome unconfirmed for {}: {}", prefix, block_hash, error_str);
-                            {
-                                let now = Instant::now();
-                                let mut guard = self.duplicate_submit_guard.lock();
-                                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Unconfirmed(actual_hash));
-                            }
-                            ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission unconfirmed", None)).await?;
-                            return Ok(());
+                        // ErrDuplicateBlock from the local submit guard means
+                        // this exact hash was attempted before. If the DAG query
+                        // above is unavailable, that is NOT proof of a stale or
+                        // rejected block; keep it available for reconciliation.
+                        warn!("{} [BLOCK] submission remains unconfirmed for {}: {}", prefix, block_hash, error_str);
+                        {
+                            let now = Instant::now();
+                            let mut guard = self.duplicate_submit_guard.lock();
+                            guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Unconfirmed(actual_hash));
                         }
+                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission unconfirmed", None)).await?;
+                        return Ok(());
                     }
                 }
             }
@@ -1864,6 +1839,8 @@ mod node_submit_outcome_tests {
         );
         assert_eq!(classify_node_rejection("Failed to submit block: node operation timed out"), None);
         assert_eq!(classify_node_rejection("ErrDuplicateBlock: block already submitted"), None);
+        // Local duplicate protection is not an authoritative node-rejection
+        // report; it must remain eligible for exact-hash reconciliation.
         assert_eq!(classify_node_rejection("PQ node identity mismatch"), None);
 
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 5);
