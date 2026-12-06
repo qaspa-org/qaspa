@@ -85,6 +85,11 @@ impl StratumContext {
         (current.clone(), self.authorization_epoch.load(Ordering::Acquire))
     }
 
+    /// Read while holding wallet_addr when an atomic payout/job decision is needed.
+    pub fn authorization_epoch(&self) -> u64 {
+        self.authorization_epoch.load(Ordering::Acquire)
+    }
+
     /// Check if client is connected
     pub fn connected(&self) -> bool {
         !self.disconnecting.load(Ordering::Acquire)
