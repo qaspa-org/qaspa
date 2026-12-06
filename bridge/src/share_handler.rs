@@ -435,6 +435,13 @@ impl ShareHandler {
             }
         };
 
+        // Jobs are bound to the payout used to create their node template.
+        // A reauthorization cannot retroactively change an old job's receiver.
+        if !job.matches_payout(&ctx.wallet_addr.lock().clone()) {
+            ctx.reply_stale_share(event.id.clone()).await?;
+            return Ok(());
+        }
+
         // Choose nonce param index based on miner param layout.
         // - 3 params: nonce is params[2]
         // - 5+ params: nonce is params[4] for EthereumStratum-style miners (and generally last param)
@@ -552,6 +559,11 @@ impl ShareHandler {
         debug!("[SUBMIT] Starting PoW validation for job_id: {} (max_jobs: {})", current_job_id, max_jobs);
 
         loop {
+            // The ASIC fallback may select an older job: check that job's payout as well.
+            if !current_job.matches_payout(&ctx.wallet_addr.lock().clone()) {
+                ctx.reply_stale_share(event.id.clone()).await?;
+                return Ok(());
+            }
             // DIAGNOSTIC: Run full diagnostic on first share
             static DIAGNOSTIC_RUN: std::sync::Once = std::sync::Once::new();
             let header = &current_job.block.header;
@@ -816,6 +828,12 @@ impl ShareHandler {
                 );
                 debug!("{} {} {}", LogColors::block("[BLOCK]"), LogColors::label("Block Hash:"), block_hash);
                 debug!("{} {}", LogColors::block("[BLOCK]"), "Calling kaspa_api.submit_block()...");
+
+                // Reauthorization while PoW validation ran invalidates this payout.
+                if !current_job.matches_payout(&ctx.wallet_addr.lock().clone()) {
+                    ctx.reply_stale_share(event.id.clone()).await?;
+                    return Ok(());
+                }
 
                 // Submit block to node
                 let block_submit_result = kaspa_api.submit_block(block.clone()).await;
@@ -1094,6 +1112,11 @@ impl ShareHandler {
                 let mut guard = self.duplicate_submit_guard.lock();
                 guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::LowDiff);
             }
+            return Ok(());
+        }
+
+        if !current_job.matches_payout(&ctx.wallet_addr.lock().clone()) {
+            ctx.reply_stale_share(event.id.clone()).await?;
             return Ok(());
         }
 
