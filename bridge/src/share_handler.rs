@@ -891,8 +891,8 @@ impl ShareHandler {
                                 == Some(NodeRejection::TemporarilyUnavailable)
                             {
                                 self.duplicate_submit_guard.lock().forget(&submit_key);
-                                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None))
-                                    .await?;
+                                let response = JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None);
+                                ctx.reply(response).await?;
                                 return Ok(());
                             }
                             let stats = self.get_create_stats(&ctx);
@@ -1014,8 +1014,8 @@ impl ShareHandler {
                                 // The node adapter also releases its own submit guard
                                 // on that response, so a fresh submit is safe.
                                 self.duplicate_submit_guard.lock().forget(&submit_key);
-                                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None))
-                                    .await?;
+                                let response = JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None);
+                                ctx.reply(response).await?;
                                 return Ok(());
                             }
                             // BlockInvalid is an actual validation refusal, not a
