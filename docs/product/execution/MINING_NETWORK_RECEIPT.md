@@ -406,3 +406,35 @@ remain historical-only. The full-header code must complete the bridge binary
 test target plus the current profile, core and standard checks before any
 new PASS claim. No wallet H2, accepted funded H3, mature H4, physical ASIC or
 public D07/H6 evidence is added here.
+
+## 10. P2-05 payout-binding follow-up — unqualified candidate
+
+The next source review found a concrete stale-payout window in the inherited
+Stratum lifecycle: a miner could reauthorize with a new destination while an
+older template was stored or still being fetched. A work ID is not a recipient
+authorization. The bounded fix uses the existing `Job` and per-client
+`MiningState` only, with no new runtime/service:
+
+- `73a4a5bd`: each job retains its exact template-request `payout_address`
+  and checks it against the current authorization; the core ring regression
+  includes a matching/mismatching payout assertion.
+- `af4f71f7`: both immediate and notification-driven template paths hold the
+  existing client payout mutex when checking and storing a job. A late response
+  for an older authorization is discarded before its ID is published.
+- `13e35522`: the submit handler rejects mismatched jobs as stale at initial
+  lookup, on the ASIC previous-job fallback, immediately before submission
+  and before recording a valid share. An older template is not relabeled
+  with a newer receiver. The original `Job` ID/PoW/wire format remains
+  unchanged.
+- `c5c64f29`: the retained test fixtures now carry an explicit payout;
+  `252aedf8` adds a focused canonical 70-character `qaspa-dev1` address
+  acceptance test, including no prefix substitution or truncation.
+  Follow-up formatting commits affect no runtime behavior.
+
+These are source-reviewed **candidate changes**, not a funded block or actual
+ASIC authorization result. The remaining full P2-05 binding of physical device
+mode/firmware, actual device username limits and covered payout is still
+`NOT RUN`. No preallocated funds or classical substitute has been credited.
+Rustfmt, Clippy and the Stratum binary regression at the eventual final head
+must be observed as completed jobs before promotion of this slice. Historical
+native 139 PASS / 2 ignored and earlier Actions never qualify these new changes.
