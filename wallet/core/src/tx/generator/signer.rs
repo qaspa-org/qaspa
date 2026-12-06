@@ -147,8 +147,7 @@ impl PqPaymentSigner {
         }
         let mut owned = HashMap::new();
         for key in keys {
-            let commitment =
-                kaspa_mldsa::payment_commitment(key.public_key().as_bytes()).map_err(|e| Error::Custom(e.to_string()))?;
+            let commitment = kaspa_mldsa::payment_commitment(key.public_key().as_bytes()).map_err(|e| Error::Custom(e.to_string()))?;
             if owned.insert(commitment, key).is_some() {
                 return Err(Error::Custom("duplicate PQ payment key".into()));
             }
@@ -164,9 +163,7 @@ impl SignerT for PqPaymentSigner {
 
         if transaction.entries.len() != transaction.tx.inputs.len()
             || transaction.entries.iter().any(Option::is_none)
-            || addresses.iter().any(|a| {
-                a.prefix != Prefix::PqDevnet || a.version != Version::PubKeyMLDSAHash || a.payload.len() != 32
-            })
+            || addresses.iter().any(|a| a.prefix != Prefix::PqDevnet || a.version != Version::PubKeyMLDSAHash || a.payload.len() != 32)
         {
             return Err(Error::Custom("missing or inconsistent PQ input context".into()));
         }

@@ -1303,6 +1303,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Err(RpcError::UnavailableInSafeMode);
         }
         let peer_address = request.peer_address.normalize(self.config.net.default_p2p_port());
+        if self.config.pq_chain_id.is_some() && !peer_address.ip.is_loopback() {
+            return Err(RpcError::General("PQ development profile only permits explicit loopback peers".into()));
+        }
         if let Some(connection_manager) = self.flow_context.connection_manager() {
             connection_manager.add_connection_request(peer_address.into(), request.is_permanent).await;
         } else {

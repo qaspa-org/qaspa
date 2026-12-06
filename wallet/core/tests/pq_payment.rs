@@ -54,17 +54,10 @@ fn verify(transaction: &SignableTransaction, chain: [u8; 32]) -> bool {
     let reused = SigHashReusedValuesUnsync::new();
     let cache = Cache::new(0);
     transaction.tx.inputs.iter().enumerate().all(|(index, input)| {
-        TxScriptEngine::from_transaction_input(
-            &populated,
-            input,
-            index,
-            transaction.entries[index].as_ref().unwrap(),
-            &reused,
-            &cache,
-        )
-        .with_pq_chain_id(Some(chain))
-        .execute()
-        .is_ok()
+        TxScriptEngine::from_transaction_input(&populated, input, index, transaction.entries[index].as_ref().unwrap(), &reused, &cache)
+            .with_pq_chain_id(Some(chain))
+            .execute()
+            .is_ok()
     })
 }
 

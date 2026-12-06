@@ -3985,6 +3985,7 @@ dependencies = [
  "kaspa-pow",
  "kaspa-rpc-core",
  "kaspa-rpc-service",
+ "kaspa-testing-integration",
  "kaspa-utils",
  "kaspad",
  "mimalloc",

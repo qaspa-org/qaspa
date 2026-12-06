@@ -5,21 +5,35 @@ on:
     branches: [mvp/mining-network]
     paths:
       - 'consensus/src/processes/coinbase.rs'
+      - 'consensus/core/**'
+      - 'kaspad/**'
+      - 'rpc/**'
+      - 'bridge/**'
+      - 'Cargo.*'
       - 'testing/integration/**'
       - '.github/workflows/mining-network.yml'
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'
+      - 'consensus/core/**'
+      - 'kaspad/**'
+      - 'rpc/**'
+      - 'bridge/**'
+      - 'Cargo.*'
       - 'testing/integration/**'
       - '.github/workflows/mining-network.yml'
   workflow_dispatch:
+
+concurrency:
+  group: mining-network-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   local-network:
-    name: Local three-node persistence and reward ledger
+    name: Local profile, bridge, persistence and reward ledger
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -65,6 +79,30 @@ jobs:
           set -o pipefail
           cargo test --release --locked -p kaspa-testing-integration --lib daemon_integration_tests::daemon_mining_test -- --exact --nocapture 2>&1 | tee mining-network-logs/template.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/template.log
+      - name: Shared genesis and profile contract
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-consensus-core --lib config::genesis::pq_profile_tests -- --nocapture 2>&1 | tee mining-network-logs/profile-contract.log
+          grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored;' mining-network-logs/profile-contract.log
+      - name: Immutable directory and local network guards
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspad --lib profile::tests -- --nocapture 2>&1 | tee mining-network-logs/profile-directory.log
+          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/profile-directory.log
+          cargo test --release --locked -p kaspad --lib pq_ -- --nocapture 2>&1 | tee mining-network-logs/profile-startup.log
+          grep -F 'test result: ok. 5 passed; 0 failed; 0 ignored;' mining-network-logs/profile-startup.log
+      - name: Bridge identity and retained component regressions
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-stratum-bridge --lib --bin stratum-bridge -- --nocapture 2>&1 | tee mining-network-logs/bridge-components.log
+          grep -F 'test kaspaapi::identity_tests::trusted_pq_binding_uses_the_core_identity_contract ... ok' mining-network-logs/bridge-components.log
+          grep -F 'test kaspaapi::identity_tests::node_operation_observes_shutdown_before_polling_work ... ok' mining-network-logs/bridge-components.log
+          grep -F 'test kaspaapi::identity_tests::retired_connection_releases_notification_forwarder ... ok' mining-network-logs/bridge-components.log
+      - name: Real node and bridge profile reopen and replacement
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- --nocapture 2>&1 | tee mining-network-logs/profile-binding.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/profile-binding.log
       - name: Preserve focused results
         if: always()
         uses: actions/upload-artifact@v4

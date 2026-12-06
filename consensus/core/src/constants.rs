@@ -46,4 +46,3 @@ pub const PQ_PAYMENT_COMMITMENT_SIZE: usize = 32;
 pub const PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE: usize = 3739;
 pub const PQ_PAYMENT_MAX_INPUTS: usize = 6;
 pub const PQ_PAYMENT_MAX_OUTPUTS: usize = 2;
-

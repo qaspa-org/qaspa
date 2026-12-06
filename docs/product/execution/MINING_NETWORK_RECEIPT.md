@@ -3,7 +3,8 @@
 **Date:** 6 December 2026. **Owner:** N / project implementer; C owns the shared
 contract and integration owns parent updates. **Status:** bounded harness and reward
 tests implemented in [draft PR #34](https://github.com/qaspa-org/qaspa/pull/34);
-runtime qualification is pending and remains **NOT RUN** below.
+the first baseline is runtime-qualified at `2a18fa649c9afdd31743271b6c710da4edfc0e62`.
+The later H1 profile-binding slice is implemented; its new runtime checks are pending.
 
 This receipt implements the first bounded assignment in [MINING_NETWORK](MINING_NETWORK.md)
 and follows [execution coordination](README.md). It belongs to P2-01/P2-02 preparation
@@ -51,7 +52,7 @@ expected reliability **8/10 after the stated checks**; estimate confidence **7/1
 These are planning judgments, not measured reliability or completed work. Record actual
 diff size after implementation. Hardware, full B inputs and release work are separate.
 
-## 2. Inspected consumer and authority map
+## 2. Consumer and authority map at initial intake
 
 | Boundary / source | Present trusted input and check | Configuration / storage | Missing B input; owner |
 |---|---|---|---|
@@ -152,16 +153,16 @@ wipe failed state or extend deadlines merely to hide a failed assertion.
 
 ## 5. Checks and results
 
-| Exact command / target | Result at initial receipt | Evidence limit |
+| Exact command / target | Result on baseline `2a18fa64` | Evidence limit |
 |---|---|---|
-| `cargo test -p kaspa-consensus --lib processes::coinbase::tests` | **NOT RUN** | Existing subsidy/payload plus added reward-construction assertions; no live H3 |
-| `cargo test --release -p kaspa-testing-integration --lib daemon_integration_tests::daemon_mining_test -- --exact` | **NOT RUN** | Inherited simnet/classical template/notification regression, skipped PoW |
+| `cargo test --release --locked -p kaspa-consensus --lib processes::coinbase::tests -- --nocapture` | **PASS: 7 passed, 1 historical ignored** | Existing subsidy/payload plus added reward-construction assertions; no live H3 |
+| `cargo test --release --locked -p kaspa-testing-integration --lib daemon_integration_tests::daemon_mining_test -- --exact --nocapture` | **PASS: 1 passed, 3.09 s** | Inherited simnet/classical template/notification regression, skipped PoW |
 | `cargo test --release -p kaspa-testing-integration --lib daemon_integration_tests::daemon_utxos_propagation_test -- --exact` | **NOT RUN** | Inherited classical payment and test-policy override; not normal B relay |
-| `cargo test --release --locked -p kaspa-testing-integration --lib daemon_integration_tests::daemon_local_three_node_reopen_test -- --exact --nocapture` | **NOT RUN** | Seven sequential legacy simnet blocks, explicit peers, full indexed reward maps, late third-node sync, original-directory reopen before reconnect, then catch-up; no spend or policy override |
-| `cargo test --release --locked -p kaspa-testing-integration --lib common::daemon::tests::directory_cleanup_preserves_failure -- --exact --nocapture` | **NOT RUN** | Existing marker bytes survive initialization unwinding; successful disposable-directory cleanup remains enabled |
+| `cargo test --release --locked -p kaspa-testing-integration --lib daemon_integration_tests::daemon_local_three_node_reopen_test -- --exact --nocapture` | **PASS: 1 passed, 2.22 s** | Seven sequential legacy simnet blocks, explicit peers, full indexed reward maps, late third-node sync, original-directory reopen before reconnect, then catch-up; no spend or policy override |
+| `cargo test --release --locked -p kaspa-testing-integration --lib common::daemon::tests::directory_cleanup_preserves_failure -- --exact --nocapture` | **PASS: 1 passed** | Existing marker bytes survive initialization unwinding; successful disposable-directory cleanup remains enabled |
 | `cargo test -p kaspa-stratum-bridge --bin stratum-bridge` | **NOT RUN; only needed if bridge boundary changes** | Existing component/lifecycle evidence, no physical ASIC |
 | Rust 1.93.0 formatting, whitespace, Cargo metadata and CI YAML parsing | **PASS locally** | Syntax/format/configuration checks only; not compilation/runtime qualification |
-| Affected compilation and independent diff review | **PENDING** | Record actual source and outcomes; compile-only is not runtime acceptance |
+| Baseline compilation and independent diff review | **PASS** | Workspace check, Clippy, release build and WASM jobs passed; two source-review rounds had no remaining critical/high/medium finding. Whole workspace Test Suite still running at this receipt update |
 
 The new construction tests are
 `processes::coinbase::tests::reward_ledger_filters_blues_and_preserves_red_contributions`
@@ -181,7 +182,7 @@ Before marking any row qualified, record source SHA, toolchain/features, exact c
 nonzero executed counts, failures/skips, expected/actual observations and logs. A successful
 zero-match filter, ignored case or setup skip is not PASS. Parent CI qualifies its own SHA.
 
-## 6. Open inputs and next handoff
+## 6. Input ownership at initial intake (updated by section 7)
 
 | Producer / package | Exact missing input | Dependent result |
 |---|---|---|
@@ -199,3 +200,82 @@ zero-match filter, ignored case or setup skip is not PASS. Parent CI qualifies i
 harness/construction changes, material review findings resolved, each remaining input with
 its producer. Then consume the specific H1 profile fields for the next N slice. Full P2,
 H3/H4, hardware and public release remain open until their actual evidence exists.
+
+
+## 7. H1 intake and profile-binding implementation
+
+The H1 producer published the actual profile, genesis, compact output and RPC contract
+in `78e159460b9807d3d495193ff0e9c9242ef5555a`. N merged it at
+`db1082ec5a6137448046cced8dd52c9d05cdec6a`, then consumed signer/harness updates
+through `2f93b664f89291878d8b31e0260aadc53877c9ca` at
+`6e345235da4ae9b36002de3f946e17c14411f233`. This supersedes the H1-absent rows
+above for the specific implemented APIs. The shared specification remains
+[`PQ_PAYMENT_V1`](../../protocol/PQ_PAYMENT_V1.md); its candidate status is unchanged.
+
+### Bound consumers and local storage
+
+| Consumer | Trusted expected identity | Check and storage |
+|---|---|---|
+| Node CLI and embedded daemon | Compiled `pq_devnet_params()` ChainID, genesis, payment v1 | Read-only preflight before logs/reset/writable DB; exclusive `qaspa-pq-devnet-1/datadir/pq-profile` creation only on a fresh empty directory |
+| Reopened node | Same compiled values | Exact marker bytes; mismatch, malformed marker or populated unmarked directory rejected unchanged, including `--yes --reset-db` |
+| Node discovery and RPC AddPeer | The selected PQ config | Loopback listeners/explicit peers only, DNS and UPnP disabled, automatic outbound target zero; dynamic non-loopback peer requests rejected before queueing |
+| Bridge | `expected_pq_identity: {chain_id: <64 hex>, genesis_hash: <64 hex>}` from the operator's trusted candidate | Core `verify_pq_identity` on the same non-reconnecting transport used by each protected operation; fresh replacements checked before publication |
+| Template/reward destination | Core's compact address/output implementation | Unsupported legacy payout rejected without substitution; placeholder commitment fixture only requests templates |
+
+The marker is a small local binding, not a migration or configuration registry. Existing
+unmarked populated PQ candidate directories are preserved and require an explicitly fresh
+appdir; they are never automatically adopted or rewritten. Retained legacy directories without
+a PQ marker keep their prior rules. Public economics and automatic data migrations are not selected.
+
+The bridge retains its existing sync policy. Direct API template qualification with the
+node's explicit `enable_unsynced_mining` does not prove a fresh unsynced node is Stratum-ready.
+Endpoint/profile configuration is immutable for an API instance. A replacement process must
+pass configured identity before templates, submissions, balances or block-color queries resume.
+Full payout/mode job invalidation and lost-acknowledgement qualification remain P2-05 follow-on.
+
+### Provisional manifest: `pq-devnet-1`
+
+| Value | Unit and provenance |
+|---|---|
+| Chain ID | SHA-256 of ASCII `Qaspa/pq-devnet-1/2026-12-06`: `3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d`; supplied by C and independently recalculated |
+| Genesis | C's `pq_devnet_genesis()`; version 0, timestamp 1796515200000 ms, bits `0x207fffff`, nonce/DAA/blue score/work 0, no parents, one input-free/output-free coinbase; no funded premine |
+| Genesis identity | Computed by the common constructor; the real profile-binding test prints the compiled expected hash and checks node/RPC/bridge against it. Record the observed value only after that run succeeds |
+| Proof of work | Enforced (`skip_proof_of_work=false`); inherited kHeavyHash; easy provisional target, not simnet bypass |
+| Timing | Nominal 10 blocks/s, 100 ms target; inherited development blockrate, not a measured throughput or confirmation guarantee |
+| Maturity | 10 DAA-score units, explicit C development override; eligibility remains actual entry score plus maturity under the validator's score |
+| Emission | Deflation starts at DAA 0; inherited 426-entry monthly table, per-block reward `ceil(table[month]/10)`; first reward 4,400,000,000 atomic units; stored 50,000,000,000 pre-deflation value is unreachable before start 0 |
+| Month/terminal boundary | 2,629,800 nominal seconds × 10 = 26,298,000 DAA units per schedule month; month 424 last positive, month 425 and later zero, starting DAA 11,176,650,000 |
+| Independent integer schedule sum | 2,061,644,244,967,998,000 atomic units for the complete nominal table-slot sum; ceiling adjustment is 5,172,816,600 atoms relative to 1-BPS table scaling. This is arithmetic over inherited table slots, not accepted/spendable supply or a selected public cap |
+| DAA | Minimum 150 samples; 661-sample window; sampled every 40 blocks; retained development algorithm. Low-hashrate/stall/recovery observations remain NOT RUN |
+| History/depth | Finality 432,000, merge 36,000, pruning 1,080,000 block-depth parameters; these are not interchangeable with arbitrary DAA-score differences |
+| Activation | Crescendo active from start; legacy ML-DSA master disabled permanently; compact payment v1 rules active for this profile |
+| Resource bounds | Script metadata 150 bytes / coinbase payload 204 bytes; inherited mass coefficients 1 per tx byte, 2 per script byte, 800 per sigop, block mass maximum 2,000,000; common P0 contract owns class-specific rules |
+
+The independent integer calculation parses only the literal subsidy table as input, uses
+`(value + 9) // 10`, sums those values times 26,298,000 and locates the first zero entry.
+It never calls `calc_block_subsidy` as its own oracle. DAG eligibility and actual accepted
+rewards still require the separate contribution/UTXO ledger. No public D07 decision is inferred.
+
+### New checks, review and limits
+
+The focused workflow now includes the shared genesis/profile tests, eight node directory/
+network tests, six bridge config/identity/cancellation/retirement tests, the retained bridge component
+suite and `bridge/tests/profile_binding.rs::pq_profile_bridge_reopen_and_replacement`.
+The real-daemon scenario covers missing/wrong trust, clean identity, compact template request,
+actual verbose fee RPC, unsupported payout, non-loopback AddPeer refusal, same-directory
+reopen, and a different network replacing the same endpoint. It then requires identity-specific
+rejection of template, balance and old-work submission calls, followed by shutdown cancellation.
+**New-slice runtime result: PENDING.** Formatting, whitespace and Cargo metadata checks pass;
+these do not substitute for compilation or runtime evidence.
+
+Review found an inherited candidate bug in the verbose fee-estimate template builder:
+constructing a classical dummy address with the PQ prefix panicked, and normal CLI panic
+handling terminates the process. The narrow correction uses C's existing compact-output
+builder for that prefix; the real RPC regression exercises the full consumer path. No protocol
+rule or fee policy changes. Inherited formatting errors exposed by combined CI are also fixed.
+
+Baseline evidence: [push run 47664775000](https://github.com/qaspa-org/qaspa/actions/runs/47664775000)
+and [PR run 47664780115](https://github.com/qaspa-org/qaspa/actions/runs/47664780115),
+both successful at exact baseline `2a18fa64`. Later parent and binding changes reopen the
+affected checks. H2 remains absent, so covered H3, H4, hardware G5 and released-B evidence
+remain open. No secret, backup, payout reservation or funded-wallet claim is manufactured.
