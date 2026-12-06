@@ -11,7 +11,8 @@ struct GitHead {
 fn main() {
     println!("cargo:rerun-if-env-changed=RUSTY_KASPA_NO_COMMIT_HASH");
     let success = if env::var("RUSTY_KASPA_NO_COMMIT_HASH").is_err() {
-        if let Some(GitHead { watch_paths, full_hash, short_hash }) = try_git_head() {
+        let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        if let Some(GitHead { watch_paths, full_hash, short_hash }) = try_git_head_at(&manifest_dir) {
             for path in watch_paths {
                 println!("cargo::rerun-if-changed={}", path.display());
             }
