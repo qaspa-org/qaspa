@@ -46,14 +46,14 @@ async fn submit_local_pow(api: &KaspaApi, work: &Block) -> Hash {
     hash
 }
 
-/// Observe one exact reward at a stable, isolated virtual checkpoint. The
-/// fixture has two distinct payout addresses and no other monetary effects.
+/// Read the exact expected rewards at a stable virtual checkpoint, preserving
+/// their outpoint order independently of the order returned by the index.
 async fn reward_checkpoint(
     client: &impl RpcApi,
     addresses: &[Address; 2],
     sink: Hash,
-    outpoint: RpcTransactionOutpoint,
-) -> RpcUtxoEntry {
+    expected: &[(RpcTransactionOutpoint, &Address)],
+) -> (u64, Vec<RpcUtxoEntry>) {
     let mut last_view = None;
     let mut last_entries = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -63,12 +63,15 @@ async fn reward_checkpoint(
                 let entries = client.get_utxos_by_addresses(addresses.to_vec()).await.unwrap();
                 let after = client.get_block_dag_info().await.unwrap();
                 let stable = after.sink == sink && before.virtual_daa_score == after.virtual_daa_score;
-                if stable && entries.iter().any(|entry| entry.outpoint == outpoint) {
-                    assert_eq!(entries.len(), 1, "only source A receives the single reward, not merging miner B");
-                    let entry = &entries[0];
-                    assert_eq!(entry.address.as_ref(), Some(&addresses[0]));
-                    assert_eq!(entry.utxo_entry.block_daa_score, after.virtual_daa_score);
-                    return entry.utxo_entry.clone();
+                if stable && expected.iter().all(|(outpoint, _)| entries.iter().any(|entry| entry.outpoint == *outpoint)) {
+                    assert_eq!(entries.len(), expected.len(), "unexpected or duplicate indexed reward");
+                    let mut observed = Vec::with_capacity(expected.len());
+                    for (outpoint, address) in expected {
+                        let entry = entries.iter().find(|entry| entry.outpoint == *outpoint).unwrap();
+                        assert_eq!(entry.address.as_ref(), Some(*address));
+                        observed.push(entry.utxo_entry.clone());
+                    }
+                    return (after.virtual_daa_score, observed);
                 }
                 last_view = Some(after);
                 last_entries = entries;
@@ -79,7 +82,7 @@ async fn reward_checkpoint(
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("reward {outpoint:?} at {sink} not indexed: last view {last_view:?}, entries {last_entries:?}"))
+    .unwrap_or_else(|_| panic!("rewards at {sink} not indexed: expected {expected:?}, last view {last_view:?}, entries {last_entries:?}"))
 }
 
 fn identity_rejection<T>(result: anyhow::Result<T>) {
@@ -186,7 +189,10 @@ async fn run_profile_binding() {
 
     let producing_hash = submit_local_pow(&api, &reward_work).await;
     let addresses = [address_a, address_b];
-    let accepted = reward_checkpoint(&client, &addresses, producing_hash, outpoint).await;
+    let initial_rewards = [(outpoint, &addresses[0])];
+    let initial = reward_checkpoint(&client, &addresses, producing_hash, &initial_rewards).await;
+    let accepted = &initial.1[0];
+    assert_eq!(accepted.block_daa_score, initial.0);
     assert_eq!(accepted.amount, expected_amount);
     assert_eq!(accepted.script_public_key, output.script_public_key);
     assert!(accepted.is_coinbase);
@@ -213,7 +219,7 @@ async fn run_profile_binding() {
     assert_eq!(node.args.read().appdir.as_deref(), Some(directory.as_str()));
     client.get_server_info().await.unwrap().verify_pq_identity(expected.chain_id, expected.genesis_hash).unwrap();
     assert!(client.get_connected_peer_info().await.unwrap().peer_info.is_empty());
-    assert_eq!(reward_checkpoint(&client, &addresses, producing_hash, outpoint).await, accepted);
+    assert_eq!(reward_checkpoint(&client, &addresses, producing_hash, &initial_rewards).await, initial);
     assert_eq!(template_after_reconnect(&api, &payout_b).await.header.direct_parents(), &[producing_hash]);
 
     // Fresh independent nodes must converge to the same compact reward and
@@ -234,9 +240,52 @@ async fn run_profile_binding() {
         other.add_peer(peer.clone().try_into().unwrap(), false).await.unwrap();
     }
     for other in [&client2, &client3] {
-        assert_eq!(reward_checkpoint(other, &addresses, producing_hash, outpoint).await, accepted);
-        other.disconnect().await.unwrap();
+        assert_eq!(reward_checkpoint(other, &addresses, producing_hash, &initial_rewards).await, initial);
     }
+
+    // Partition node 3 by stopping its existing daemon. Advance the other
+    // nodes with a real third block, paying B for the previous blue block.
+    let directory3 = node3.args.read().appdir.clone();
+    client3.disconnect().await.unwrap();
+    drop(client3);
+    node3.shutdown();
+    let advance_work = api.get_block_template(&payout_b, "", "").await.unwrap();
+    assert_eq!(advance_work.header.direct_parents(), &[producing_hash]);
+    assert_eq!(advance_work.transactions.len(), 1);
+    let next_coinbase = &advance_work.transactions[0];
+    assert_eq!(next_coinbase.outputs.len(), 1);
+    let next_output = &next_coinbase.outputs[0];
+    assert_eq!(next_output.value, expected_amount);
+    assert_eq!(next_output.script_public_key.version(), 1);
+    assert_eq!(next_output.script_public_key.script(), &[8; 32]);
+    let next_outpoint = RpcTransactionOutpoint { transaction_id: next_coinbase.id(), index: 0 };
+    assert_ne!(next_outpoint, outpoint);
+    let advanced_hash = submit_local_pow(&api, &advance_work).await;
+    let advanced_rewards = [(outpoint, &addresses[0]), (next_outpoint, &addresses[1])];
+    let advanced = reward_checkpoint(&client, &addresses, advanced_hash, &advanced_rewards).await;
+    assert!(advanced.0 > initial.0);
+    assert_eq!(advanced.1[0], *accepted, "prior reward must not be recreated at a new entry score");
+    assert_eq!(advanced.1[1].amount, expected_amount);
+    assert_eq!(advanced.1[1].script_public_key, next_output.script_public_key);
+    assert!(advanced.1[1].is_coinbase);
+    assert_eq!(advanced.1[1].block_daa_score, advanced.0);
+    assert!(advanced.0 > advance_work.header.daa_score);
+    assert_eq!(reward_checkpoint(&client2, &addresses, advanced_hash, &advanced_rewards).await, advanced);
+
+    // Reopen exactly the old directory while still isolated. Its old UTXO
+    // view must survive; only an explicit reconnect may advance the view.
+    node3 = node3.reopen(10);
+    assert_eq!(node3.args.read().appdir, directory3);
+    let client3 = node3.start().await;
+    client3.get_server_info().await.unwrap().verify_pq_identity(expected.chain_id, expected.genesis_hash).unwrap();
+    assert!(client3.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+    assert_eq!(reward_checkpoint(&client3, &addresses, producing_hash, &initial_rewards).await, initial);
+    client3.add_peer(peer.try_into().unwrap(), false).await.unwrap();
+    assert_eq!(reward_checkpoint(&client3, &addresses, advanced_hash, &advanced_rewards).await, advanced);
+    eprintln!("software-only PQ partition recovered: old {outpoint:?}, new {next_outpoint:?}, sink {advanced_hash}");
+
+    client2.disconnect().await.unwrap();
+    client3.disconnect().await.unwrap();
     node2.shutdown();
     node3.shutdown();
     drop(node2);

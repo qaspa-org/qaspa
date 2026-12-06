@@ -539,3 +539,26 @@ covers one isolated blue reward, persisted restart and fresh synchronization;
 it is not an ordinary signed payment, controlled reorg, pruned-history recovery,
 full DAA stall/recovery measurement, H2/H3/H4 or actual ASIC qualification.
 The previous receipt sections and their exact-source runtime limits still apply.
+
+
+## 15. P2-08 bounded partition and catch-up candidate
+
+Extend the existing real-PoW PQ fixture, with no new production path or
+dependencies. At the first shared checkpoint all three independent nodes have
+the exact A reward. Stop node 3, retaining its directory; mine one additional
+real kHeavyHash block on node 1 with the previously specified B payout. The
+new coinbase must contain exactly the B reward of 4,400,000,000 sompi (version
+1, commitment 0x08 repeated 32 times). Compare both exact outpoints on nodes
+1 and 2 at the advanced sink, including the original entry's unchanged DAA
+score and the new entry's actual accepting score. Reopen node 3 in isolation
+and require its old checkpoint before reconnecting. Explicitly reconnect and
+require exact equality of the advanced two-entry ledger and virtual score.
+The existing condition wait now returns the expected entries in declared
+outpoint order; it does not treat index ordering or equal tips as money state.
+No added time allowance, validation override, synthetic UTXO or separate harness.
+
+This remains **NOT RUN** on the new candidate and is software-only partition
+recovery, not a competing-branch reorg, signed payment, covered H3/H4 or ASIC
+qualification. Integrate the nonoverlapping Core snapshot 2b65b2669a12c064a01aef3934eb73221bdc48be
+in the same commit (inherited CI and WASM example only), preserving both
+parents and avoiding a second CI restart for a parent-only merge.
