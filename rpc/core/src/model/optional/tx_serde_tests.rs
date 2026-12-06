@@ -132,16 +132,12 @@ fn verbose_data_json_none() {
     assert_eq!(json, r#"{"transactionId":null,"hash":null,"computeMass":null,"blockHash":null,"blockTime":null}"#);
 }
 
-// `Option<Vec<u8>>` fields use `kaspa_utils::serde_bytes_optional`, matching
-// the non-optional `RpcTransaction` (`payload`, `signature_script`) which
-// serialize as hex strings. The previous `serde_nested_with` annotation was
-// a silent no-op and produced JSON arrays of bytes — that was wrong; the
-// expected shape on the wire is hex.
+// The existing Qaspa optional RPC fields use byte arrays; hex is accepted on input.
 
 #[test]
 fn input_json_signature_script_some() {
     let json = serde_json::to_string(&input_some()).unwrap();
-    assert!(json.contains(r#""signatureScript":"000102ff""#), "got: {json}");
+    assert!(json.contains(r#""signatureScript":[0,1,2,255]"#), "got: {json}");
     let back: RpcOptionalTransactionInput = serde_json::from_str(&json).unwrap();
     assert_eq!(back.signature_script, Some(vec![0x00, 0x01, 0x02, 0xff]));
 }
@@ -157,7 +153,7 @@ fn input_json_signature_script_none() {
 #[test]
 fn transaction_json_payload_some() {
     let json = serde_json::to_string(&transaction_some()).unwrap();
-    assert!(json.contains(r#""payload":"deadbeef""#), "got: {json}");
+    assert!(json.contains(r#""payload":[222,173,190,239]"#), "got: {json}");
     let back: RpcOptionalTransaction = serde_json::from_str(&json).unwrap();
     assert_eq!(back.payload, Some(vec![0xde, 0xad, 0xbe, 0xef]));
 }
@@ -168,4 +164,53 @@ fn transaction_json_payload_none() {
     assert!(json.contains(r#""payload":null"#), "got: {json}");
     let back: RpcOptionalTransaction = serde_json::from_str(&json).unwrap();
     assert_eq!(back.payload, None);
+}
+
+#[test]
+fn optional_transaction_bytes_accept_legacy_and_hex_inputs() {
+    use serde_json::{Value, json};
+
+    for (array, hex, expected) in [
+        (Value::Null, Value::Null, None),
+        (json!([]), json!(""), Some(vec![])),
+        (json!([0, 255]), json!("00ff"), Some(vec![0, 255])),
+    ] {
+        let mut tx = serde_json::to_value(transaction_some()).unwrap();
+        let mut input = serde_json::to_value(input_some()).unwrap();
+        for value in [&array, &hex] {
+            tx["payload"] = value.clone();
+            input["signatureScript"] = value.clone();
+            let parsed: RpcOptionalTransaction = serde_json::from_value(tx.clone()).unwrap();
+            let parsed_input: RpcOptionalTransactionInput = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(parsed.payload, expected);
+            assert_eq!(parsed_input.signature_script, expected);
+            let canonical = serde_json::to_value(parsed).unwrap();
+            let canonical_input = serde_json::to_value(parsed_input).unwrap();
+            assert_eq!(canonical["payload"], array);
+            assert_eq!(canonical_input["signatureScript"], array);
+            // An old plain Option<Vec<u8>> consumer can decode the canonical bytes.
+            assert_eq!(serde_json::from_value::<Option<Vec<u8>>>(canonical["payload"].clone()).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_value::<Option<Vec<u8>>>(canonical_input["signatureScript"].clone()).unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn missing_optional_fields_and_invalid_byte_strings() {
+    use serde_json::json;
+
+    let tx: RpcOptionalTransaction = serde_json::from_value(json!({"inputs": [], "outputs": []})).unwrap();
+    let input: RpcOptionalTransactionInput = serde_json::from_value(json!({})).unwrap();
+    let outpoint: RpcOptionalTransactionOutpoint = serde_json::from_value(json!({})).unwrap();
+    let verbose: RpcOptionalTransactionVerboseData = serde_json::from_value(json!({})).unwrap();
+    assert!(tx.payload.is_none());
+    assert!(input.signature_script.is_none());
+    assert_eq!(outpoint, outpoint_none());
+    assert!(verbose.is_empty());
+
+    assert!(serde_json::from_value::<RpcOptionalTransactionInput>(json!({"signatureScript": "xx"})).is_err());
+    assert!(serde_json::from_value::<RpcOptionalTransactionInput>(json!({"signatureScript": [256]})).is_err());
 }
