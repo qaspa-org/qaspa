@@ -324,7 +324,8 @@ the signing message's little-endian version/length encoding. Hashes and
 outpoints use the corresponding native adapter without display-byte reversal.
 Optional RPC transaction models serialize `signatureScript` and `payload` as
 JSON byte arrays and accept either byte arrays or hex strings on input; omitted
-optional fields remain absent. Consumers must use that model's actual adapter.
+optional fields deserialize to `None`, and absent byte values serialize as `null`.
+Consumers must use that model's actual adapter.
 
 Each selected input must resolve to its actual current outpoint, amount,
 authorization, coinbase status and DAA metadata in the caller's trusted view.
