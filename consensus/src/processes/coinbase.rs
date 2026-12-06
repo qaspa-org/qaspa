@@ -634,9 +634,7 @@ mod tests {
 
         let blue = Hash::from_bytes([1; 32]);
         let red = Hash::from_bytes([2; 32]);
-        let mut ghostdag = GhostdagData::default();
-        ghostdag.mergeset_blues = Arc::new(vec![blue]);
-        ghostdag.mergeset_reds = Arc::new(vec![red]);
+        let ghostdag = GhostdagData { mergeset_blues: Arc::new(vec![blue]), mergeset_reds: Arc::new(vec![red]), ..Default::default() };
         let mut rewards = BlockHashMap::default();
         rewards.insert(blue, BlockRewardData::new(100, 2, valid.clone()));
         rewards.insert(red, BlockRewardData::new(50, 3, valid.clone()));
