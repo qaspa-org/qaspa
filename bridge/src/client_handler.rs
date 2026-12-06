@@ -840,3 +840,33 @@ async fn send_client_diff(instance_id: &str, client: &StratumContext, _state: &M
     debug!("[DIFFICULTY] Successfully sent difficulty {} to {}", diff, client.remote_addr);
     true
 }
+
+#[cfg(test)]
+mod difficulty_order_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn difficulty_arrives_before_subsequent_mining_notify() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let miner = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let state = Arc::new(MiningState::new());
+        let ctx = StratumContext::new("127.0.0.1".into(), addr.port(), stream, Arc::clone(&state), tx);
+
+        assert!(send_client_diff("test", &ctx, &state, 8192.0).await);
+        ctx.send_notification("mining.notify", vec![serde_json::Value::String("job".into())]).await.unwrap();
+
+        let mut reader = BufReader::new(miner);
+        let mut first = String::new();
+        let mut second = String::new();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut first)).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut second)).await.unwrap().unwrap();
+
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&first).unwrap()["method"], "mining.set_difficulty");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&second).unwrap()["method"], "mining.notify");
+    }
+}
