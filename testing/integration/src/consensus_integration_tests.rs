@@ -1968,6 +1968,9 @@ async fn pruning_test() {
     consensus.add_empty_utxo_valid_block_with_parents(genesis_child_child, vec![*selected_chain.last().unwrap()]).await.unwrap();
     selected_chain.push(genesis_child_child);
     let genesis_child_child_block = consensus.get_block(genesis_child_child).unwrap();
+    let retained_context = consensus.get_merged_block_context(genesis_child).unwrap().unwrap();
+    assert!(retained_context.is_blue);
+    assert_eq!(retained_context.merging_chain_block_hash, genesis_child_child);
 
     for i in 3..config.pruning_depth() + config.finality_depth() + 100 {
         let hash: Hash = i.into();
@@ -1984,6 +1987,15 @@ async fn pruning_test() {
 
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+
+    // Reward queries must not report a stale color or reward for the pruned context.
+    assert!(consensus.get_merged_block_context(genesis_child).is_err());
+    assert!(consensus.get_current_block_color(genesis_child).is_none());
+    assert!(consensus.get_merged_blue_reward(genesis_child, retained_context.merging_chain_block_hash).is_err());
+
+    // The same node can still serve trusted data for its current, non-genesis pruning point.
+    assert_ne!(consensus.pruning_point(), config.genesis.hash);
+    assert!(consensus.get_pruning_point_anticone_and_trusted_data().is_ok());
 
     // Since pruning happens topologically from older to later blocks, we expect both blocks to be pruned at this point
     assert_match!(
