@@ -343,7 +343,7 @@ impl ClientHandler {
 
             debug!("[DIFFICULTY] ===== SENDING DIFFICULTY TO {} =====", client_clone.remote_addr);
             debug!("[DIFFICULTY] Difficulty value: {} (from state: {})", current_diff, state.stratum_diff().is_some());
-            send_client_diff(&instance_id, &client_clone, &state, current_diff);
+            if !send_client_diff(&instance_id, &client_clone, &state, current_diff).await { return; }
             share_handler.set_client_vardiff(&client_clone, min_diff);
             debug!("[DIFFICULTY] ===== DIFFICULTY SENT TO {} =====", client_clone.remote_addr);
 
@@ -648,7 +648,7 @@ impl ClientHandler {
                         target_bytes.len(),
                         target_bytes.len() * 8
                     );
-                    send_client_diff(&instance_id, &client_clone, &state, min_diff);
+                    if !send_client_diff(&instance_id, &client_clone, &state, min_diff).await { return; }
                     share_handler.set_client_vardiff(&client_clone, min_diff);
                 } else {
                     // Check for vardiff update
@@ -673,7 +673,7 @@ impl ClientHandler {
 
                             update_worker_difficulty(&WorkerContext::from_stratum(&instance_id, &client_clone, &remote_app), var_diff);
 
-                            send_client_diff(&instance_id, &client_clone, &state, var_diff);
+                            if !send_client_diff(&instance_id, &client_clone, &state, var_diff).await { return; }
                             share_handler.start_client_vardiff(&client_clone);
                         }
                     }
@@ -811,36 +811,26 @@ impl ClientHandler {
     }
 }
 
-// Send difficulty update to client
-fn send_client_diff(instance_id: &str, client: &StratumContext, _state: &MiningState, diff: f64) {
+// Send difficulty before the associated job notification, never on a
+// racing detached task. This retains the existing Stratum wire shape.
+async fn send_client_diff(instance_id: &str, client: &StratumContext, _state: &MiningState, diff: f64) -> bool {
     debug!("[DIFFICULTY] Building difficulty message for {}", client.remote_addr);
 
-    let instance_id = instance_id.to_string();
-
-    // Send diffValue directly as a number
     let diff_value =
         serde_json::Value::Number(serde_json::Number::from_f64(diff).unwrap_or_else(|| serde_json::Number::from(diff as u64)));
+    let diff_event = JsonRpcEvent {
+        jsonrpc: "2.0".to_string(),
+        method: "mining.set_difficulty".to_string(),
+        id: None,
+        params: vec![diff_value],
+    };
 
-    let client_clone = client.clone();
-    tokio::spawn(async move {
-        debug!("[DIFFICULTY] Sending mining.set_difficulty to {}", client_clone.remote_addr);
-
-        // Always use standard JSON-RPC format
-        let diff_event = JsonRpcEvent {
-            jsonrpc: "2.0".to_string(),
-            method: "mining.set_difficulty".to_string(),
-            id: None, // Go doesn't send ID for set_difficulty
-            params: vec![diff_value],
-        };
-
-        let send_result = client_clone.send(diff_event).await;
-
-        if let Err(e) = send_result {
-            let wallet_addr = client_clone.wallet_addr.lock().clone();
-            record_worker_error(&instance_id, &wallet_addr, crate::errors::ErrorShortCode::FailedSetDiff.as_str());
-            error!("[DIFFICULTY] ERROR: Failed sending difficulty: {}", e);
-            return;
-        }
-        debug!("[DIFFICULTY] Successfully sent difficulty {} to {}", diff, client_clone.remote_addr);
-    });
+    if let Err(e) = client.send(diff_event).await {
+        let wallet_addr = client.wallet_addr.lock().clone();
+        record_worker_error(instance_id, &wallet_addr, crate::errors::ErrorShortCode::FailedSetDiff.as_str());
+        error!("[DIFFICULTY] ERROR: Failed sending difficulty: {}", e);
+        return false;
+    }
+    debug!("[DIFFICULTY] Successfully sent difficulty {} to {}", diff, client.remote_addr);
+    true
 }
