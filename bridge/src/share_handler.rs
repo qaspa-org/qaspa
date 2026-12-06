@@ -1722,9 +1722,9 @@ mod duplicate_guard_tests {
         let now = Instant::now();
         let key = "worker|3|0001".to_string();
         guard.insert_inflight(key.clone(), now);
-        assert_eq!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight));
+        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight)));
         guard.set_outcome(&key, now, DuplicateSubmitOutcome::Accepted);
-        assert_eq!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Accepted));
-        assert_eq!(guard.get("worker|3|0002", now), None);
+        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Accepted)));
+        assert!(guard.get("worker|3|0002", now).is_none());
     }
 }
