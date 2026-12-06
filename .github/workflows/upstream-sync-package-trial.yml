@@ -142,3 +142,25 @@ jobs:
           # Independently qualify the explicit disable setting in a normal checkout.
           env['RUSTY_KASPA_NO_COMMIT_HASH'] = '1'
           assert_no_hash(['-p', 'kaspa-build-info'], Path.cwd(), env)
+
+  transport-platforms:
+    name: Sync TLS transport (${{ matrix.os }})
+    # Linux runs the same fixture in the main Test Suite. Keep the additional
+    # selected dependency qualification here instead of duplicating the full workspace matrix.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "27.1"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Exercise real loopback TLS and HTTP2 transport
+        run: cargo test --locked -p kaspa-grpc-core --test tls_transport
