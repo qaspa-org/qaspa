@@ -153,6 +153,12 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Reward paid to a blue block in the specified merging-chain context.
+    /// Missing retained accounting data is an error, not an estimated reward.
+    fn get_merged_blue_reward(&self, hash: Hash, merging_block: Hash) -> ConsensusResult<u64> {
+        unimplemented!()
+    }
+
     fn get_virtual_state_approx_id(&self) -> VirtualStateApproxId {
         unimplemented!()
     }
