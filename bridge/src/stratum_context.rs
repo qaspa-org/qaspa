@@ -31,12 +31,14 @@ impl Drop for PendingWrite<'_> {
             // some bytes. Disconnect rather than append another JSON frame.
             self.ctx.disconnect();
         }
-        if !self.ctx.disconnecting.load(Ordering::Acquire) {
-            if let Some(half) = self.half.take() {
-                *self.slot.lock() = Some(half);
+        if let Some(half) = self.half.take() {
+            // Serialize restoration with disconnect's removal of the socket.
+            let mut slot = self.slot.lock();
+            if !self.ctx.disconnecting.load(Ordering::Acquire) {
+                *slot = Some(half);
             }
         }
-        // Drop a disconnected socket half before releasing the lock.
+        // A disconnected socket half has been dropped before releasing the lock.
         self.busy.store(false, Ordering::Release);
     }
 }
@@ -729,6 +731,31 @@ mod cancelled_write_tests {
         assert_eq!(event.id(), Some(7));
         ctx.disconnect();
         assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)), "disconnect must emit once");
+    }
+
+    #[tokio::test]
+    async fn completed_write_cannot_restore_socket_after_disconnect() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 1, stream, Arc::new(MiningState::new()), tx);
+
+        ctx.write_lock.store(true, Ordering::Release);
+        let pending = PendingWrite {
+            busy: &ctx.write_lock,
+            ctx: &ctx,
+            slot: &ctx.write_half,
+            half: ctx.write_half.lock().take(),
+            completed: true,
+        };
+        assert!(pending.half.is_some());
+        ctx.disconnect();
+        drop(pending);
+
+        assert!(!ctx.connected());
+        assert!(ctx.write_half.lock().is_none(), "disconnect must not restore a completed write half");
+        assert!(!ctx.write_lock.load(Ordering::Acquire));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
