@@ -1,5 +1,6 @@
 // Compile against the actual Node SDK declarations and run against a fresh local simnet.
 import assert = require("node:assert/strict");
+import { execFileSync } from "node:child_process";
 
 globalThis.WebSocket = require("websocket").w3cwebsocket;
 const { RpcClient, Encoding }: typeof import("../../../../nodejs/kaspa") =
@@ -34,6 +35,22 @@ async function main() {
         const reward = await rpc.getBlockRewardInfo({ hash: sink });
         assert.equal(reward.blockColor, "unknown");
         assert.equal(reward.rewardAmount, undefined);
+        // Smoke the shipped JavaScript example against this same local node,
+        // using its own canonical sink hash, not a public Kaspa resolver.
+        const exampleOutput = execFileSync(
+            process.execPath,
+            [
+                require.resolve("../../javascript/general/get-block-reward.js"),
+                "ws://127.0.0.1:19520",
+                "simnet",
+                sink,
+            ],
+            { encoding: "utf8", timeout: 15_000 },
+        );
+        assert.match(exampleOutput, /Connected to/);
+        assert.match(exampleOutput, /unknown/);
+        assert.match(exampleOutput, /bye!/);
+
         console.log("SDK mempool and reward contracts passed on local simnet");
     } finally {
         await rpc.disconnect();
