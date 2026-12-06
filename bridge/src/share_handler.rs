@@ -558,12 +558,18 @@ impl ShareHandler {
                     // Reconcile the actual submitted block, never the requested job's hash.
                     let block_hash = actual_hash.to_string();
                     if let Ok(is_blue) = kaspa_api.get_current_block_color(&block_hash).await {
-                        info!("[BLOCK] reconciled previously unconfirmed {} block {}", if is_blue { "BLUE" } else { "RED" }, block_hash);
+                        info!(
+                            "[BLOCK] reconciled previously unconfirmed {} block {}",
+                            if is_blue { "BLUE" } else { "RED" },
+                            block_hash
+                        );
                         let now = Instant::now();
                         self.duplicate_submit_guard.lock().set_outcome(&submit_key, now, DuplicateSubmitOutcome::Accepted);
-                        ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None }).await?;
+                        ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
+                            .await?;
                     } else {
-                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
+                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None))
+                            .await?;
                     }
                     return Ok(());
                 }
