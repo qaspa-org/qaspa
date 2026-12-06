@@ -188,13 +188,12 @@ async fn daemon_utxos_propagation_test() {
     // Some dummy non-monitored address
     let blank_address = Address::new(kaspad1.network.into(), kaspa_addresses::Version::PubKey, &[0; 32]);
 
-    // Create a multi-listener RPC client on each node...
+    // Create a multi-listener RPC client on each node and subscribe to the streams used by mine_block
+    // before the long initial mining run: multi-listener subscriptions propagate asynchronously, and the
+    // initial run below doubles as their readiness barrier.
     let mut clients = vec![ListeningClient::connect(&kaspad2).await, ListeningClient::connect(&kaspad1).await];
-
-    // ...and subscribe each to some notifications
     for x in clients.iter_mut() {
         x.start_notify(BlockAddedScope::default().into()).await.unwrap();
-        x.start_notify(UtxosChangedScope::new(vec![miner_address.clone(), user_address.clone()]).into()).await.unwrap();
         x.start_notify(VirtualDaaScoreChangedScope {}.into()).await.unwrap();
     }
 
@@ -281,6 +280,16 @@ async fn daemon_utxos_propagation_test() {
         })
         .await
         .expect("initial block notifications did not reach every subscribed client");
+
+        // Consume the remaining warm-up history so the following mine_block calls observe only fresh notifications.
+        block_listener.drain();
+        daa_listener.drain();
+    }
+
+    // Subscribe to address-filtered UTXO notifications only after the initial maturity mining, so the
+    // UTXO listener does not accumulate the initial coinbase notifications.
+    for x in clients.iter_mut() {
+        x.start_notify(UtxosChangedScope::new(vec![miner_address.clone(), user_address.clone()]).into()).await.unwrap();
     }
 
     // Mine some extra blocks so the latest miner reward is added to its balance and some UTXOs reach maturity
@@ -397,8 +406,8 @@ async fn daemon_cleaning_test() {
         let mut kaspad1 = Daemon::new_random_with_args(args, total_fd_limit);
         let dyn_consensus_manager = kaspad1.core.find(ConsensusManager::IDENT).unwrap();
         let dyn_async_runtime = kaspad1.core.find(AsyncRuntime::IDENT).unwrap();
-        consensus_manager = Arc::downgrade(&Arc::downcast::<ConsensusManager>(dyn_consensus_manager.arc_any()).unwrap());
-        async_runtime = Arc::downgrade(&Arc::downcast::<AsyncRuntime>(dyn_async_runtime.arc_any()).unwrap());
+        consensus_manager = Arc::downgrade(&Arc::downcast::<ConsensusManager>(dyn_consensus_manager.into_any_arc()).unwrap());
+        async_runtime = Arc::downgrade(&Arc::downcast::<AsyncRuntime>(dyn_async_runtime.into_any_arc()).unwrap());
         core = Arc::downgrade(&kaspad1.core);
 
         let rpc_client1 = kaspad1.start().await;
@@ -411,4 +420,58 @@ async fn daemon_cleaning_test() {
     assert_eq!(consensus_manager.strong_count(), 0);
     assert_eq!(async_runtime.strong_count(), 0);
     assert_eq!(core.strong_count(), 0);
+}
+
+/// Block reward RPC (upstream 770e3e9d) on a real simnet chain: a merged blue block reports the
+/// reward paid for it by its merging chain block, and a block not yet merged reports Unknown.
+///
+/// `cargo test --release --package kaspa-testing-integration --lib -- daemon_integration_tests::daemon_block_reward_info_test`
+#[tokio::test]
+async fn daemon_block_reward_info_test() {
+    use kaspa_rpc_core::RpcBlockColor;
+
+    init_allocator_with_default_settings();
+    kaspa_core::log::try_init_logger("INFO");
+
+    let args = Args { simnet: true, unsafe_rpc: true, enable_unsynced_mining: true, disable_upnp: true, ..Default::default() };
+    let mut kaspad = Daemon::new_random_with_args(args, 10);
+    let rpc_client = kaspad.start().await;
+
+    let (sender, event_receiver) = async_channel::unbounded();
+    rpc_client.start(Some(Arc::new(ChannelNotify::new(sender)))).await;
+    rpc_client.start_notify(Default::default(), VirtualDaaScoreChangedScope {}.into()).await.unwrap();
+
+    // Mine a short chain, one block at a time.
+    let miner_address = Address::new(kaspad.network.into(), kaspa_addresses::Version::PubKey, &[7; 32]);
+    let mut hashes = vec![];
+    for i in 0..3u64 {
+        let template = rpc_client.get_block_template(miner_address.clone(), vec![]).await.unwrap();
+        let header: Header = (&template.block.header).try_into().unwrap();
+        hashes.push(header.hash);
+        rpc_client.submit_block(template.block, false).await.unwrap();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), event_receiver.recv()).await.expect("virtual DAA event").unwrap() {
+                Notification::VirtualDaaScoreChanged(msg) if msg.virtual_daa_score == i + 1 => break,
+                _ => {}
+            }
+        }
+    }
+
+    // Block 1 is merged (as blue) by block 2, whose coinbase pays block 1's reward in its first output.
+    let info = rpc_client.get_block_reward_info(hashes[0]).await.unwrap();
+    assert_eq!(info.block_color, RpcBlockColor::Blue);
+    assert_eq!(info.merging_chain_block_hash, Some(hashes[1]));
+    let merging_block = rpc_client.get_block(hashes[1], true).await.unwrap();
+    let expected_reward = merging_block.transactions[0].outputs[0].value;
+    assert!(expected_reward > 0);
+    assert_eq!(info.reward_amount, Some(expected_reward));
+    assert!(info.confirmation_count.is_some());
+
+    // The sink has not been merged by any chain block yet.
+    let info = rpc_client.get_block_reward_info(hashes[2]).await.unwrap();
+    assert_eq!(info.block_color, RpcBlockColor::Unknown);
+    assert_eq!(info.reward_amount, None);
+
+    rpc_client.disconnect().await.unwrap();
+    kaspad.shutdown();
 }

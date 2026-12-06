@@ -58,8 +58,8 @@ If the file cannot be read or parsed, `kaspad` prints the error and exits.
 ```
 
 All high level (non-nested) fields are optional, and if omitted, their default values in the respective network will be used. 
-The `blockrate` field must either be absent or provided in full with all subfields (missing subfields will default to zero and not to default network params). This is
-because they have logical relations and should be modified as a unit.  
+Unknown field names are rejected, so misspelled or obsolete keys make startup fail instead of being ignored.
+The `blockrate` field must either be absent or provided in full with all subfields. This is because they have logical relations and should be modified as a unit.
 
 ## Available parameters
 | Field                                       | Description                |

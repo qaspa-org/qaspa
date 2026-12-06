@@ -1,6 +1,6 @@
 use duct::cmd;
 use std::env;
-use std::path::*;
+use std::path::{Path, PathBuf};
 
 struct GitHead {
     head_path: String,
@@ -10,6 +10,7 @@ struct GitHead {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTY_KASPA_NO_COMMIT_HASH");
     let success = if env::var("RUSTY_KASPA_NO_COMMIT_HASH").is_err() {
         if let Some(GitHead { head_path, head_ref_path, full_hash, short_hash }) = try_git_head() {
             println!("cargo::rerun-if-changed={head_path}");
@@ -30,13 +31,31 @@ fn main() {
     }
 }
 
+fn find_repo_root(start: &Path) -> Option<PathBuf> {
+    let mut current = Some(start);
+    while let Some(dir) = current {
+        if dir.join(".git").is_dir() {
+            return Some(dir.to_path_buf());
+        }
+        current = dir.parent();
+    }
+    None
+}
+
 fn try_git_head() -> Option<GitHead> {
     let cargo_manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let path = cargo_manifest_dir.as_path().parent()?;
+    // Ask git first: this also covers detached HEAD (as in CI checkouts), packed refs and linked
+    // worktrees, which the loose-file reading below cannot resolve.
+    if let Some(head) = try_git_head_via_cli(&cargo_manifest_dir) {
+        return Some(head);
+    }
+    // Fallback when no git binary is available: read the loose ref files of a normal clone.
+    let path = find_repo_root(&cargo_manifest_dir)?;
 
-    let full_hash = cmd!("git", "rev-parse", "HEAD").dir(path).read().ok().map(|full_hash| full_hash.trim().to_string());
+    let full_hash = cmd!("git", "rev-parse", "HEAD").dir(&path).read().ok().map(|full_hash| full_hash.trim().to_string());
 
-    let short_hash = cmd!("git", "rev-parse", "--short", "HEAD").dir(path).read().ok().map(|short_hash| short_hash.trim().to_string());
+    let short_hash =
+        cmd!("git", "rev-parse", "--short", "HEAD").dir(&path).read().ok().map(|short_hash| short_hash.trim().to_string());
 
     let git_folder = path.join(".git");
     if git_folder.is_dir() {
@@ -79,4 +98,31 @@ fn try_git_head() -> Option<GitHead> {
     }
 
     None
+}
+
+/// Resolves HEAD with the git CLI. Returns None unless the manifest's parent directory is the
+/// repository top level, so a crate built from inside some unrelated repository (e.g. vendored)
+/// does not pick up that repository's hash.
+fn try_git_head_via_cli(manifest_dir: &Path) -> Option<GitHead> {
+    let git = |args: &[&str]| -> Option<String> {
+        cmd("git", args).dir(manifest_dir).stderr_null().read().ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+    let top_level = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?).canonicalize().ok()?;
+    if manifest_dir.parent()?.canonicalize().ok()? != top_level {
+        return None;
+    }
+    let full_hash = git(&["rev-parse", "HEAD"])?;
+    let short_hash = git(&["rev-parse", "--short", "HEAD"])?;
+    let git_path = |name: &str| git(&["rev-parse", "--path-format=absolute", "--git-path", name]);
+    let head_path = git_path("HEAD")?;
+    // Rebuild when the branch HEAD points to moves: watch its loose ref file, or packed-refs when
+    // the ref is packed. A detached HEAD stores the commit in HEAD itself.
+    let head_ref_path = match git(&["symbolic-ref", "-q", "HEAD"]) {
+        Some(head_ref) => [git_path(&head_ref)?, git_path("packed-refs")?]
+            .into_iter()
+            .find(|candidate| Path::new(candidate).is_file())
+            .unwrap_or_else(|| head_path.clone()),
+        None => head_path.clone(),
+    };
+    Some(GitHead { head_path, head_ref_path, full_hash, short_hash })
 }

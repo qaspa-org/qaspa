@@ -110,8 +110,8 @@ impl Inner {
             rpc_ctl,
             service_ctl: DuplexChannel::unbounded(),
             background_services_running: Arc::new(AtomicBool::new(false)),
-            connect_guard: async_std::sync::Mutex::new(()),
-            disconnect_guard: async_std::sync::Mutex::new(()),
+            connect_guard: async_lock::Mutex::new(()),
+            disconnect_guard: async_lock::Mutex::new(()),
             // ---
             ctor_url: Mutex::new(url.map(|s| s.to_string())),
             default_url: Mutex::new(None),
@@ -641,6 +641,7 @@ impl RpcApi for KaspaRpcClient {
             GetBlockTemplate,
             GetBlockViewTags,
             GetCurrentBlockColor,
+            GetBlockRewardInfo,
             GetCoinSupply,
             GetConnectedPeerInfo,
             GetConnections,

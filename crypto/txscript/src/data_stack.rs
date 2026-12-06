@@ -110,7 +110,7 @@ fn check_minimal_data_encoding(v: &[u8]) -> Result<(), TxScriptError> {
 }
 
 #[inline]
-fn serialize_i64(from: &i64) -> Vec<u8> {
+pub fn serialize_i64(from: &i64) -> Vec<u8> {
     let sign = from.signum();
     let mut positive = from.unsigned_abs();
     let mut last_saturated = false;
@@ -139,7 +139,7 @@ fn serialize_i64(from: &i64) -> Vec<u8> {
     number_vec
 }
 
-fn deserialize_i64(v: &[u8]) -> Result<i64, TxScriptError> {
+pub fn deserialize_i64(v: &[u8]) -> Result<i64, TxScriptError> {
     match v.len() {
         l if l > size_of::<i64>() => {
             Err(TxScriptError::NotMinimalData(format!("numeric value encoded as {v:x?} is longer than 8 bytes")))
@@ -334,6 +334,34 @@ impl DataStack for Stack {
 
 #[cfg(test)]
 mod tests {
+
+    /// The exported helpers (upstream c6819f3b) keep the existing script number encoding.
+    #[test]
+    fn exported_i64_serialization_vectors() {
+        let vectors: &[(i64, &[u8])] = &[
+            (0, &[]),
+            (1, &[0x01]),
+            (-1, &[0x81]),
+            (127, &[0x7f]),
+            (128, &[0x80, 0x00]),
+            (-128, &[0x80, 0x80]),
+            (255, &[0xff, 0x00]),
+            (-255, &[0xff, 0x80]),
+            (i64::MAX, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]),
+            (i64::MIN + 1, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
+        ];
+        for (value, bytes) in vectors {
+            assert_eq!(crate::serialize_i64(value), bytes.to_vec(), "serialize {value}");
+            assert_eq!(crate::deserialize_i64(bytes).unwrap(), *value, "deserialize {bytes:x?}");
+        }
+        // i64::MIN needs 9 bytes and is outside the 8-byte deserialization range.
+        assert_eq!(crate::serialize_i64(&i64::MIN).len(), 9);
+        assert!(crate::deserialize_i64(&crate::serialize_i64(&i64::MIN)).is_err());
+        // Non-minimal encodings are rejected.
+        for bytes in [&[0x00][..], &[0x80], &[0x01, 0x00], &[0x01, 0x80]] {
+            assert!(crate::deserialize_i64(bytes).is_err(), "{bytes:x?}");
+        }
+    }
     use super::OpcodeData;
     use crate::data_stack::SizedEncodeInt;
     use kaspa_txscript_errors::{SerializationError, TxScriptError};
