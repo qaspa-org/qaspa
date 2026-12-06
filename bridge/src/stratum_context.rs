@@ -14,24 +14,29 @@ use tokio::sync::mpsc;
 #[error("disconnecting")]
 pub struct ErrorDisconnected;
 
-/// Restore the socket half and release the write lock even if an async
-/// send future is cancelled while awaiting a blocked TCP write.
+/// Release the write lock on cancellation, and close sockets that may contain
+/// a partially written JSON frame instead of reusing them.
 struct PendingWrite<'a> {
     busy: &'a AtomicBool,
-    disconnecting: &'a AtomicBool,
+    ctx: &'a StratumContext,
     slot: &'a Mutex<Option<tokio::io::WriteHalf<TcpStream>>>,
     half: Option<tokio::io::WriteHalf<TcpStream>>,
+    completed: bool,
 }
 
 impl Drop for PendingWrite<'_> {
     fn drop(&mut self) {
-        if !self.disconnecting.load(Ordering::Acquire) {
+        if !self.completed {
+            // write_all is not cancellation-safe: it may already have emitted
+            // some bytes. Disconnect rather than append another JSON frame.
+            self.ctx.disconnect();
+        }
+        if !self.ctx.disconnecting.load(Ordering::Acquire) {
             if let Some(half) = self.half.take() {
                 *self.slot.lock() = Some(half);
             }
         }
-        // If disconnected, dropping the half closes it instead of restoring
-        // an orphaned socket after disconnect() tried to take the slot.
+        // Drop a disconnected socket half before releasing the lock.
         self.busy.store(false, Ordering::Release);
     }
 }
@@ -540,9 +545,10 @@ impl StratumContext {
             if self.write_lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
                 let mut pending = PendingWrite {
                     busy: &self.write_lock,
-                    disconnecting: &self.disconnecting,
+                    ctx: self,
                     slot: &self.write_half,
                     half: self.write_half.lock().take(),
+                    completed: false,
                 };
 
                 let result = if let Some(half) = pending.half.as_mut() {
@@ -551,7 +557,8 @@ impl StratumContext {
                 } else {
                     return Err(ErrorDisconnected);
                 };
-                // Cancellation also drops PendingWrite and releases ownership.
+                pending.completed = matches!(&result, Ok(Ok(())));
+                // Cancellation or a partial/failed write closes the stream.
                 drop(pending);
 
                 match result {
@@ -703,7 +710,7 @@ mod cancelled_write_tests {
     use crate::mining_state::MiningState;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelling_a_blocked_write_restores_socket_and_releases_lock() {
+    async fn cancelling_a_blocked_write_disconnects_without_leaking_lock() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
@@ -728,6 +735,7 @@ mod cancelled_write_tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         assert!(!ctx.write_lock.load(Ordering::Acquire), "cancelled write leaked its lock");
-        assert!(ctx.write_half.lock().is_some(), "cancelled write lost the socket");
+        assert!(!ctx.connected(), "partial frame must never be reused after cancellation");
+        assert!(ctx.write_half.lock().is_none(), "cancelled socket must be closed");
     }
 }
