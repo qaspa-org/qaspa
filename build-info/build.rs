@@ -31,11 +31,6 @@ fn main() {
     }
 }
 
-fn try_git_head() -> Option<GitHead> {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    try_git_head_at(&manifest_dir)
-}
-
 fn try_git_head_at(manifest_dir: &Path) -> Option<GitHead> {
     if let Some(head) = try_git_head_via_cli(manifest_dir) {
         return Some(head);
