@@ -463,3 +463,32 @@ the updated decision branch, including log consistency.
 not yet obtained a completed final-SHA CI run, so no PASS or hardware claim
 is attached to this section. The existing historical 139-pass run predates
 the fix. The current draft PR and parent stacks remain unmerged.
+
+## 12. Software-only real kHeavyHash block submission (awaiting CI)
+
+Commit `68067eb0516a9385ba8675f755158429f2989c5d` expands the **existing**
+`bridge/tests/profile_binding.rs::pq_profile_bridge_reopen_and_replacement`
+scenario, rather than introducing a launcher, wallet or new work package.
+After verifying trusted profile and actual persisted node reopening, it:
+
+1. Takes a real node-generated PQ block template for the provisional
+   `pq-devnet-1` and a **disposable, non-covered** 70-character destination.
+2. Solves the template's actual `kaspa_pow::State::check_pow` (kHeavyHash)
+   with a bounded nonce search, without `skip_proof_of_work`, preallocation
+   or manually inserted UTXOs.
+3. Finalizes the modified header's cached hash, submits the block with
+   the existing identity-verified `KaspaApi::submit_block`, requires the
+   node's **successful** submit report, and waits conditionally for the
+   exact accepted hash in the authoritative DAG tip set.
+4. Then continues the existing wrong-profile endpoint-replacement tests
+   to verify protected operations still reject an incompatible node.
+
+The test runs inside the existing
+`cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding`
+CI step. It is a narrow **software-only actual-PoW/accepted-block smoke**;
+it does **not** establish paid hashrate, ASIC share submission, H2 secret
+coverage or payout reservation, H3 accepted funded reward outpoints or
+maturity, H4 spending/restore, B release economics or hardware G5.
+The 100,000-nonce bound and 10-second DAG-view deadline are explicit.
+The new code and CI step are **not yet PASS**; only a completed run of
+the latest code tree can qualify this additional assertion.
