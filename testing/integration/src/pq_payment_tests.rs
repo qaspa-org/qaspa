@@ -194,7 +194,7 @@ async fn run_core_payment() {
         client.get_block_template(legacy_address.clone(), vec![]).await.is_err(),
         "PQ rewards must reject a legacy payout destination"
     );
-    for _ in 0..params.coinbase_maturity() + 4 {
+    for _ in 0..params.coinbase_maturity() + 6 {
         mine(&client, &peer_client, &miner_address, None).await;
     }
     let score = client.get_block_dag_info().await.unwrap().virtual_daa_score;
@@ -270,6 +270,9 @@ async fn run_core_payment() {
     let txid = signed.tx.id();
     let full_hash = kaspa_consensus_core::hashing::tx::hash(&signed.tx);
     assert_ne!(txid, full_hash);
+    // Respect the native 500 ms announcement cadence after reward blocks,
+    // independently of how quickly this host signs the payment.
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(client.submit_transaction((&signed.tx).into(), false).await.unwrap(), txid);
     for rpc in [&client, &peer_client] {
         eventually(
@@ -329,6 +332,54 @@ async fn run_core_payment() {
         "spent recipient output remained in the peer UTXO view",
     )
     .await;
+
+    // Qualify the largest supported shape with six distinct mature rewards.
+    let score = client.get_block_dag_info().await.unwrap().virtual_daa_score;
+    let funding = client
+        .get_utxos_by_addresses(vec![miner_address.clone()])
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.utxo_entry.is_coinbase && entry.utxo_entry.block_daa_score + params.coinbase_maturity() <= score)
+        .take(6)
+        .collect::<Vec<_>>();
+    assert_eq!(funding.len(), 6, "six unspent mature real rewards are required");
+    let total: u64 = funding.iter().map(|entry| entry.utxo_entry.amount).sum();
+    let maximum = unsigned_payment(
+        &funding,
+        vec![
+            TransactionOutput::new(total / 2, pay_to_address_script(&recipient_address).unwrap()),
+            TransactionOutput::new(total - total / 2 - FEE, pay_to_address_script(&miner_address).unwrap()),
+        ],
+        &params,
+    );
+    let maximum = miner_signer.try_sign(maximum, std::slice::from_ref(&miner_address)).unwrap();
+    let resources = MassCalculator::new(&params).assess_pq_transaction(&maximum.as_verifiable()).unwrap();
+    assert_eq!(resources.estimated_serialized_size, 22_940);
+    assert_eq!(resources.non_contextual_masses.compute_mass, 27_876);
+    assert_eq!(resources.non_contextual_masses.transient_mass, 91_760);
+    assert_eq!(resources.fee, FEE);
+    let maximum_id = maximum.tx.id();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(client.submit_transaction((&maximum.tx).into(), false).await.unwrap(), maximum_id);
+    for rpc in [&client, &peer_client] {
+        eventually(
+            || async { rpc.get_mempool_entry(maximum_id, false, false).await.is_ok() },
+            "six-input payment did not reach both real mempools",
+        )
+        .await;
+        let entry = rpc.get_mempool_entry(maximum_id, false, false).await.unwrap();
+        assert_eq!(entry.fee, resources.fee);
+        assert_eq!(entry.transaction.mass, resources.contextual_masses.storage_mass);
+        assert_eq!(entry.transaction.verbose_data.unwrap().compute_mass, resources.non_contextual_masses.compute_mass);
+    }
+    mine(&client, &peer_client, &miner_address, Some(maximum_id)).await;
+    mine(&client, &peer_client, &miner_address, None).await;
+    assert_eq!(wait_for_utxo(&peer_client, &recipient_address, maximum_id).await.utxo_entry.amount, total / 2);
+    assert_eq!(wait_for_utxo(&peer_client, &miner_address, maximum_id).await.utxo_entry.amount, total - total / 2 - FEE);
+    let remaining = peer_client.get_utxos_by_addresses(vec![miner_address.clone()]).await.unwrap();
+    assert!(funding.iter().all(|spent| remaining.iter().all(|entry| entry.outpoint != spent.outpoint)));
+
     client.disconnect().await.unwrap();
     peer_client.disconnect().await.unwrap();
     drop(client);
