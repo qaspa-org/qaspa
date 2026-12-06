@@ -203,11 +203,11 @@ impl ClientHandler {
             let state = GetMiningState(&client_clone);
 
             // Get client info
-            let (wallet_addr, remote_app, canxium_addr) = {
-                let wallet = client_clone.wallet_addr.lock().clone();
+            let (wallet_addr, remote_app, canxium_addr, authorization_epoch) = {
+                let (wallet, epoch) = client_clone.authorization_snapshot();
                 let app = client_clone.remote_app.lock().clone();
                 let canx = client_clone.canxium_addr.lock().clone();
-                (wallet, app, canx)
+                (wallet, app, canx, epoch)
             };
 
             debug!("send_immediate_job: fetching block template for client {} (wallet: {})", client_clone.remote_addr, wallet_addr);
@@ -286,14 +286,14 @@ impl ClientHandler {
             };
 
             // Store the exact payout used for this template alongside the job
-            let job = Job { block: block.clone(), pre_pow_hash, payout_address: wallet_addr.clone() };
+            let job = Job { block: block.clone(), pre_pow_hash, payout_address: wallet_addr.clone(), authorization_epoch };
 
             // Add job
             let job_id = {
                 // A slow template response from the previous authorization must
                 // never publish new work after the miner changes payout.
                 let current = client_clone.wallet_addr.lock();
-                if *current != job.payout_address {
+                if *current != job.payout_address || client_clone.authorization_epoch() != job.authorization_epoch {
                     debug!("Discarding job for superseded payout on {}", client_clone.remote_addr);
                     return;
                 }
@@ -540,11 +540,11 @@ impl ClientHandler {
                 );
 
                 // Get block template
-                let (wallet_addr, remote_app, canxium_addr) = {
-                    let wallet = client_clone.wallet_addr.lock().clone();
+                let (wallet_addr, remote_app, canxium_addr, authorization_epoch) = {
+                    let (wallet, epoch) = client_clone.authorization_snapshot();
                     let app = client_clone.remote_app.lock().clone();
                     let canx = client_clone.canxium_addr.lock().clone();
-                    (wallet, app, canx)
+                    (wallet, app, canx, epoch)
                 };
 
                 let template_result = kaspa_api_clone.get_block_template(&wallet_addr, &remote_app, &canxium_addr).await;
@@ -596,14 +596,14 @@ impl ClientHandler {
                 };
 
                 // Store the exact payout used for this template alongside the job
-                let job = Job { block: block.clone(), pre_pow_hash, payout_address: wallet_addr.clone() };
+                let job = Job { block: block.clone(), pre_pow_hash, payout_address: wallet_addr.clone(), authorization_epoch };
 
                 // Add job
                 let job_id = {
                     // A slow template response from the previous authorization must
                     // never publish new work after the miner changes payout.
                     let current = client_clone.wallet_addr.lock();
-                    if *current != job.payout_address {
+                    if *current != job.payout_address || client_clone.authorization_epoch() != job.authorization_epoch {
                         debug!("Discarding job for superseded payout on {}", client_clone.remote_addr);
                         return;
                     }
