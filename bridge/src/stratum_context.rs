@@ -661,6 +661,11 @@ impl StratumContext {
                 let mut read_guard = self.read_half.lock();
                 read_guard.take()
             };
+
+            // The existing listener owns on_disconnect cleanup and removes
+            // this client from ClientHandler. The atomic swap above guarantees
+            // that this event is emitted once, even for concurrent teardown.
+            let _ = self.on_disconnect.send(Arc::new(self.clone()));
         }
     }
 
@@ -708,6 +713,23 @@ use serde_json::Value;
 mod cancelled_write_tests {
     use super::*;
     use crate::mining_state::MiningState;
+
+    #[tokio::test]
+    async fn disconnect_emits_one_listener_cleanup_event() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 42, stream, Arc::new(MiningState::new()), tx);
+        ctx.set_id(7);
+
+        ctx.disconnect();
+        let event = rx.try_recv().expect("disconnect must notify the existing listener");
+        assert!(!event.connected());
+        assert_eq!(event.id(), Some(7));
+        ctx.disconnect();
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)), "disconnect must emit once");
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelling_a_blocked_write_disconnects_without_leaking_lock() {
