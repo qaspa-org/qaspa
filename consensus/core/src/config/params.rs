@@ -775,7 +775,7 @@ mod tests {
         let err = serde_json::from_str::<OverrideParams>(r#"{"max_blok_mass": 1000}"#).unwrap_err();
         assert!(err.to_string().contains("unknown field `max_blok_mass`"), "{err}");
 
-        let mut blockrate = serde_json::to_value(&OverrideParams::from(DEVNET_PARAMS)).unwrap();
+        let mut blockrate = serde_json::to_value(OverrideParams::from(DEVNET_PARAMS)).unwrap();
         blockrate["blockrate"]["ghostdag_kk"] = serde_json::json!(18);
         let err = serde_json::from_value::<OverrideParams>(blockrate).unwrap_err();
         assert!(err.to_string().contains("unknown field `ghostdag_kk`"), "{err}");
