@@ -33,6 +33,9 @@ pub enum PruningImportError {
     #[error("the pruning proof selected tip {0} at level {1} blue score {2} < 2M and root is not genesis")]
     PruningProofSelectedTipNotEnoughBlueScore(Hash, BlockLevel, u64),
 
+    #[error("the pruning proof last header {0} at level {2} is not the computed selected tip {1}")]
+    PruningProofSelectedTipNotLast(Hash, Hash, BlockLevel),
+
     #[error("provided pruning proof is weaker than local: {0}")]
     ProofWeaknessError(#[from] ProofWeakness),
 
