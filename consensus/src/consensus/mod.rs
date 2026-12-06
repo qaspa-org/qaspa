@@ -706,7 +706,7 @@ impl ConsensusApi for Consensus {
             return Err(ConsensusError::General("the queried hash does not have retention root in its past"));
         }
         let sink = self.get_sink();
-        if !self.services.reachability_service.is_dag_ancestor_of(hash, sink) {
+        if hash == sink || !self.services.reachability_service.is_dag_ancestor_of(hash, sink) {
             return Ok(None);
         }
 
