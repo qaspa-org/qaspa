@@ -1495,18 +1495,14 @@ mod comprehensive_tests {
             assert_eq!(job_id, i as u64, "Job ID should match counter");
         }
 
-        // Add one more job - should wrap around to slot 0
+        // Job 301 reuses slot 1 (301 % 300), replacing job 1.
         let job_id_301 = state.add_job(job.clone());
         assert_eq!(job_id_301, 301, "Job ID should be 301");
         assert_eq!(state.current_job_counter(), 301, "Counter should be 301");
 
-        // Job 1 should be overwritten (slot 0 now has job 301)
-        // But get_job(1) will still return what's at slot 1 (which is job 2)
-        let slot_0_job = state.get_job(301);
-        assert!(slot_0_job.is_some(), "Job 301 should be at slot 0");
-
-        // Job 1 is now at slot 1%300 = slot 1, but slot 1 has job 2
-        // This demonstrates the circular buffer behavior
+        assert!(state.get_job(301).is_some(), "Current job must be retrievable");
+        assert!(state.get_job(1).is_none(), "Overwritten job ID must be stale, not alias job 301");
+        assert!(state.get_job(2).is_some(), "Unrelated slots remain valid");
     }
 
     #[test]
