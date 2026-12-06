@@ -223,7 +223,7 @@ pub async fn handle_authorize(
 
     tracing::debug!("[AUTHORIZE] Final parsed - address: '{}', worker: '{}', canxium: '{}'", address, worker_name, canxium_address);
 
-    *ctx.wallet_addr.lock() = address.clone();
+    ctx.set_authorized_address(address.clone());
     *ctx.worker_name.lock() = worker_name;
     ctx.ensure_default_worker_name();
     let worker_name = ctx.effective_worker_name();
