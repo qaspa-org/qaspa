@@ -306,9 +306,9 @@ impl ClientHandler {
                 job_id, client_clone.remote_addr, counter_after, stored_ids
             );
 
-            // Initialize state if first time
+            // Initialize state if first time. Do not publish "initialized"
+            // until a difficulty message actually reaches this connection.
             if !state.is_initialized() {
-                state.set_initialized(true);
                 let use_big_job = BIG_JOB_REGEX.is_match(&remote_app);
                 state.set_use_big_job(use_big_job);
 
@@ -346,6 +346,7 @@ impl ClientHandler {
             if !send_client_diff(&instance_id, &client_clone, &state, current_diff).await {
                 return;
             }
+            state.set_initialized(true);
             share_handler.set_client_vardiff(&client_clone, min_diff);
             debug!("[DIFFICULTY] ===== DIFFICULTY SENT TO {} =====", client_clone.remote_addr);
 
@@ -625,9 +626,9 @@ impl ClientHandler {
                     job_id, client_clone.remote_addr, counter_after, stored_ids
                 );
 
-                // Initialize state if first time (per-client state initialization)
+                // Do not publish "initialized" before sending difficulty:
+                // a parallel immediate-job task could otherwise skip it.
                 if !state.is_initialized() {
-                    state.set_initialized(true);
                     let use_big_job = BIG_JOB_REGEX.is_match(&remote_app);
                     state.set_use_big_job(use_big_job);
 
@@ -653,6 +654,7 @@ impl ClientHandler {
                     if !send_client_diff(&instance_id, &client_clone, &state, min_diff).await {
                         return;
                     }
+                    state.set_initialized(true);
                     share_handler.set_client_vardiff(&client_clone, min_diff);
                 } else {
                     // Check for vardiff update
