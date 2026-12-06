@@ -1329,6 +1329,7 @@ mod tests {
 
     #[test]
     fn pq_server_info_protobuf_roundtrip_and_invalid_fields() {
+        use kaspa_consensus_core::{Hash, network::NetworkId};
         use kaspa_rpc_core::GetServerInfoResponse;
         use prost::Message;
         let chain = Hash::from_bytes([0x42; 32]);
@@ -1352,19 +1353,19 @@ mod tests {
         let proto: protowire::GetServerInfoResponseMessage = RpcResult::Ok(&response).into();
         let bytes = proto.encode_to_vec();
         let decoded = protowire::GetServerInfoResponseMessage::decode(bytes.as_slice()).unwrap();
-        let restored = RpcResult::<GetServerInfoResponse>::try_from(&decoded).unwrap();
+        let restored = GetServerInfoResponse::try_from(&decoded).unwrap();
         restored.verify_pq_identity(chain, genesis).unwrap();
         let mut invalid = proto.clone();
         invalid.pq_payment_version = Some(65_537);
-        assert!(RpcResult::<GetServerInfoResponse>::try_from(&invalid).is_err());
+        assert!(GetServerInfoResponse::try_from(&invalid).is_err());
         invalid = proto.clone();
         invalid.pq_chain_id = Some("not-a-hash".into());
-        assert!(RpcResult::<GetServerInfoResponse>::try_from(&invalid).is_err());
+        assert!(GetServerInfoResponse::try_from(&invalid).is_err());
         invalid = proto;
         invalid.pq_chain_id = None;
         invalid.genesis_hash = None;
         invalid.pq_payment_version = None;
-        let legacy = RpcResult::<GetServerInfoResponse>::try_from(&invalid).unwrap();
+        let legacy = GetServerInfoResponse::try_from(&invalid).unwrap();
         assert!(legacy.verify_pq_identity(chain, genesis).is_err());
     }
     use kaspa_rpc_core::{
