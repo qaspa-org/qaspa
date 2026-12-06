@@ -486,9 +486,15 @@ impl ShareHandler {
 
         if let Some(outcome) = duplicate_outcome {
             match outcome {
-                DuplicateSubmitOutcome::Accepted | DuplicateSubmitOutcome::InFlight => {
+                DuplicateSubmitOutcome::Accepted => {
                     ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
                         .await?;
+                    return Ok(());
+                }
+                DuplicateSubmitOutcome::InFlight => {
+                    // The original request has not been accepted or rejected yet.
+                    // Never turn a concurrent retry into a false success acknowledgement.
+                    ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
                     return Ok(());
                 }
                 DuplicateSubmitOutcome::Stale => {
@@ -1703,5 +1709,22 @@ mod retention_tests {
 
         handler.get_create_stats(&ctx);
         assert_eq!(handler.stats.lock().len(), 1, "authorize/submit lifecycle may recreate stats");
+    }
+}
+
+#[cfg(test)]
+mod duplicate_guard_tests {
+    use super::*;
+
+    #[test]
+    fn retry_stays_in_flight_until_result_is_recorded() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
+        let now = Instant::now();
+        let key = "worker|3|0001".to_string();
+        guard.insert_inflight(key.clone(), now);
+        assert_eq!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight));
+        guard.set_outcome(&key, now, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.get("worker|3|0002", now), None);
     }
 }
