@@ -42,7 +42,8 @@ impl ClientHandler {
 
         Self {
             clients: Arc::new(Mutex::new(HashMap::new())),
-            client_counter: AtomicI32::new(0),
+            // 0 is reserved for "not assigned" in StratumContext::id().
+            client_counter: AtomicI32::new(1),
             min_share_diff,
             _extranonce_size: extranonce_size,
             _max_extranonce: max_extranonce,
@@ -848,6 +849,26 @@ mod difficulty_order_tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn first_connected_client_is_removed_by_existing_disconnect_callback() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 1, stream, Arc::new(MiningState::new()), tx);
+        let shares = Arc::new(ShareHandler::new("test".into()));
+        let handler = ClientHandler::new(shares, 8192.0, 2, "test".into());
+
+        handler.on_connect(Arc::clone(&ctx));
+        assert_eq!(ctx.id(), Some(1), "first client must not use reserved ID 0");
+        assert_eq!(handler.clients.lock().len(), 1);
+
+        ctx.disconnect();
+        let event = rx.try_recv().expect("the listener must receive disconnect");
+        handler.on_disconnect(&event);
+        assert!(handler.clients.lock().is_empty(), "first client must be removed");
+    }
 
     #[tokio::test]
     async fn difficulty_arrives_before_subsequent_mining_notify() {
