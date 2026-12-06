@@ -1808,6 +1808,24 @@ mod retention_tests {
     }
 
     #[test]
+    fn payout_a_b_a_does_not_revive_an_older_job() {
+        let ctx = test_ctx();
+        ctx.set_authorized_address("authorized-A".into());
+        let (address, epoch) = ctx.authorization_snapshot();
+        let job = Job {
+            block: Block::from_precomputed_hash(Hash::from_bytes([9; 32]), vec![]),
+            pre_pow_hash: Hash::default(),
+            payout_address: address,
+            authorization_epoch: epoch,
+        };
+        assert!(job_matches_authorization(&ctx, &job));
+        ctx.set_authorized_address("authorized-B".into());
+        assert!(!job_matches_authorization(&ctx, &job));
+        ctx.set_authorized_address("authorized-A".into());
+        assert!(!job_matches_authorization(&ctx, &job), "returning to the same payout must not revive old work");
+    }
+
+    #[test]
     fn set_client_vardiff_does_not_recreate_pruned_stats() {
         let handler = ShareHandler::new("test-instance".to_string());
         let ctx = test_ctx();
