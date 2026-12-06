@@ -796,7 +796,7 @@ fn test_mining_state_job_management() {
     // Create a dummy job using Block::from_precomputed_hash (test helper)
     let hash1 = Hash::from_bytes([1; 32]);
     let block1 = Block::from_precomputed_hash(hash1, vec![]);
-    let job1 = Job { block: block1, pre_pow_hash: Hash::default() };
+    let job1 = Job { block: block1, pre_pow_hash: Hash::default(), payout_address: "test-payout".into() };
 
     // Add job
     let job_id = state.add_job(job1);
@@ -810,7 +810,7 @@ fn test_mining_state_job_management() {
     // Test adding another job
     let hash2 = Hash::from_bytes([2; 32]);
     let block2 = Block::from_precomputed_hash(hash2, vec![]);
-    let job2 = Job { block: block2, pre_pow_hash: Hash::default() };
+    let job2 = Job { block: block2, pre_pow_hash: Hash::default(), payout_address: "test-payout".into() };
     let job_id_2 = state.add_job(job2);
     assert_eq!(job_id_2, 2, "Second job should have ID 2");
     let retrieved2 = state.get_job(2);
@@ -1458,7 +1458,7 @@ mod comprehensive_tests {
         let state = MiningState::new();
         let block = create_test_block(1000, 0x1e7fffff, 0);
         let pre_pow_hash = Hash::default();
-        let job = Job { block, pre_pow_hash };
+        let job = Job { block, pre_pow_hash, payout_address: "test-payout".into() };
 
         // Add first job
         let job_id1 = state.add_job(job.clone());
@@ -1487,7 +1487,7 @@ mod comprehensive_tests {
         let state = MiningState::new();
         let block = create_test_block(1000, 0x1e7fffff, 0);
         let pre_pow_hash = Hash::default();
-        let job = Job { block, pre_pow_hash };
+        let job = Job { block, pre_pow_hash, payout_address: "test-payout".into() };
 
         // Add jobs up to MAX_JOBS
         for i in 1..=300 {
@@ -1516,8 +1516,8 @@ mod comprehensive_tests {
         let pre_pow_hash = Hash::default();
 
         // Add two jobs
-        let job_id1 = state.add_job(Job { block: block1, pre_pow_hash });
-        let job_id2 = state.add_job(Job { block: block2, pre_pow_hash });
+        let job_id1 = state.add_job(Job { block: block1, pre_pow_hash, payout_address: "test-payout".into() });
+        let job_id2 = state.add_job(Job { block: block2, pre_pow_hash, payout_address: "test-payout".into() });
 
         assert_eq!(job_id1, 1);
         assert_eq!(job_id2, 2);
@@ -1931,7 +1931,7 @@ mod comprehensive_tests {
         // 7. Add a job
         let block = create_test_block(1000, 0x1e7fffff, 0);
         let pre_pow_hash = Hash::default();
-        let job = Job { block, pre_pow_hash };
+        let job = Job { block, pre_pow_hash, payout_address: "test-payout".into() };
         let job_id = state.add_job(job);
 
         assert!(job_id > 0, "Job should be added");
@@ -2869,15 +2869,15 @@ mod comprehensive_tests {
         // Create multiple jobs
         let hash1 = Hash::from_bytes([1; 32]);
         let block1 = Block::from_precomputed_hash(hash1, vec![]);
-        let job1 = Job { block: block1, pre_pow_hash: Hash::default() };
+        let job1 = Job { block: block1, pre_pow_hash: Hash::default(), payout_address: "test-payout".into() };
 
         let hash2 = Hash::from_bytes([2; 32]);
         let block2 = Block::from_precomputed_hash(hash2, vec![]);
-        let job2 = Job { block: block2, pre_pow_hash: Hash::default() };
+        let job2 = Job { block: block2, pre_pow_hash: Hash::default(), payout_address: "test-payout".into() };
 
         let hash3 = Hash::from_bytes([3; 32]);
         let block3 = Block::from_precomputed_hash(hash3, vec![]);
-        let job3 = Job { block: block3, pre_pow_hash: Hash::default() };
+        let job3 = Job { block: block3, pre_pow_hash: Hash::default(), payout_address: "test-payout".into() };
 
         // Add jobs and verify IDs are sequential
         let id1 = state.add_job(job1);
