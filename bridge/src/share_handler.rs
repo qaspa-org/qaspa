@@ -158,6 +158,12 @@ impl WorkStats {
     }
 }
 
+/// Pool shares use the same inclusive target boundary as consensus PoW.
+/// Zero/uninitialized pool difficulty is never a valid acceptance target.
+fn meets_pool_share_target(pow: &BigUint, target: &BigUint) -> bool {
+    !target.is_zero() && pow <= target
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DuplicateSubmitOutcome {
     InFlight,
@@ -1028,10 +1034,8 @@ impl ShareHandler {
                 );
             }
 
-            // Check pool difficulty (stratum target)
-            // If pow_value >= pool_target, share doesn't meet pool difficulty
-            // Higher hash value means worse share
-            if pow_value >= pool_target {
+            // Pool targets are inclusive, matching consensus, and zero is invalid.
+            if !meets_pool_share_target(&pow_value, &pool_target) {
                 // Share doesn't meet pool difficulty - might be wrong job ID (moved to debug to keep terminal clean)
                 let worker_name = ctx.worker_name.lock().clone();
                 debug!(
@@ -1039,7 +1043,7 @@ impl ShareHandler {
                     LogColors::validation("INVALID SHARE (too high)"),
                     LogColors::label("worker:"),
                     format!(
-                        "{}, nonce: {:x}, pow_value: {:x}, pool_target: {:x}, pow_ge_pool_target: true",
+                        "{}, nonce: {:x}, pow_value: {:x}, pool_target: {:x}, pow_above_or_unset_pool_target: true",
                         worker_name, nonce_val, pow_value, pool_target
                     )
                 );
@@ -1071,14 +1075,14 @@ impl ShareHandler {
                     }
                 }
             } else {
-                // Valid share (pow_value < pool_target) - moved to debug to keep terminal clean
+                // Valid share (pow_value <= pool_target) - moved to debug to keep terminal clean
                 let worker_name = ctx.worker_name.lock().clone();
                 debug!(
                     "{} {} {}",
                     LogColors::validation("VALID SHARE"),
                     LogColors::label("worker:"),
                     format!(
-                        "{}, nonce: {:x}, pow_value: {:x}, pool_target: {:x}, pow_lt_pool_target: true",
+                        "{}, nonce: {:x}, pow_value: {:x}, pool_target: {:x}, pow_at_or_below_pool_target: true",
                         worker_name, nonce_val, pow_value, pool_target
                     )
                 );
@@ -1753,6 +1757,21 @@ mod retention_tests {
 
         handler.get_create_stats(&ctx);
         assert_eq!(handler.stats.lock().len(), 1, "authorize/submit lifecycle may recreate stats");
+    }
+}
+
+#[cfg(test)]
+mod share_target_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn pool_target_is_inclusive_and_zero_is_never_accepted() {
+        let target = BigUint::from(7u8);
+        assert!(meets_pool_share_target(&BigUint::from(6u8), &target));
+        assert!(meets_pool_share_target(&target, &target));
+        assert!(!meets_pool_share_target(&BigUint::from(8u8), &target));
+        assert!(!meets_pool_share_target(&BigUint::zero(), &BigUint::zero()));
+        assert!(!meets_pool_share_target(&target, &BigUint::zero()));
     }
 }
 
