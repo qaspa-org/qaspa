@@ -4,7 +4,8 @@
 contract and integration owns parent updates. **Status:** bounded harness and reward
 tests implemented in [draft PR #34](https://github.com/qaspa-org/qaspa/pull/34);
 the first baseline is runtime-qualified at `2a18fa649c9afdd31743271b6c710da4edfc0e62`.
-The later H1 profile-binding slice is implemented; its new runtime checks are pending.
+The later H1 profile-binding slice is implemented and runtime-qualified locally.
+Exact source, native results and CI limits are recorded in section 8.
 
 This receipt implements the first bounded assignment in [MINING_NETWORK](MINING_NETWORK.md)
 and follows [execution coordination](README.md). It belongs to P2-01/P2-02 preparation
@@ -161,9 +162,9 @@ wipe failed state or extend deadlines merely to hide a failed assertion.
 | `cargo test --release -p kaspa-testing-integration --lib daemon_integration_tests::daemon_utxos_propagation_test -- --exact` | **NOT RUN** | Inherited classical payment and test-policy override; not normal B relay |
 | `cargo test --release --locked -p kaspa-testing-integration --lib daemon_integration_tests::daemon_local_three_node_reopen_test -- --exact --nocapture` | **PASS: 1 passed, 2.22 s** | Seven sequential legacy simnet blocks, explicit peers, full indexed reward maps, late third-node sync, original-directory reopen before reconnect, then catch-up; no spend or policy override |
 | `cargo test --release --locked -p kaspa-testing-integration --lib common::daemon::tests::directory_cleanup_preserves_failure -- --exact --nocapture` | **PASS: 1 passed** | Existing marker bytes survive initialization unwinding; successful disposable-directory cleanup remains enabled |
-| `cargo test -p kaspa-stratum-bridge --bin stratum-bridge` | **NOT RUN; only needed if bridge boundary changes** | Existing component/lifecycle evidence, no physical ASIC |
+| `cargo test -p kaspa-stratum-bridge --bin stratum-bridge` | **NOT RUN on this baseline** | The subsequent H1 bridge results are recorded separately in section 8; no physical ASIC |
 | Rust 1.93.0 formatting, whitespace, Cargo metadata and CI YAML parsing | **PASS locally** | Syntax/format/configuration checks only; not compilation/runtime qualification |
-| Baseline compilation and independent diff review | **PASS** | Workspace check, Clippy, release build and WASM jobs passed; two source-review rounds had no remaining critical/high/medium finding. Whole-workspace job completion is not credited by this receipt update |
+| Baseline compilation and independent diff review | **PASS** | All eight standard jobs passed in [run 47664774925](https://github.com/qaspa-org/qaspa/actions/runs/47664774925), including the Test Suite, workspace check, Clippy, release build, no_std and WASM jobs. Two source-review rounds had no remaining critical/high/medium finding. This qualifies the named baseline SHA only |
 
 The new construction tests are
 `processes::coinbase::tests::reward_ledger_filters_blues_and_preserves_red_contributions`
@@ -209,7 +210,12 @@ The H1 producer published the actual profile, genesis, compact output and RPC co
 in `78e159460b9807d3d495193ff0e9c9242ef5555a`. N merged it at
 `db1082ec5a6137448046cced8dd52c9d05cdec6a`, then consumed signer/harness updates
 through `2f93b664f89291878d8b31e0260aadc53877c9ca` at
-`6e345235da4ae9b36002de3f946e17c14411f233`. This supersedes the H1-absent rows
+`6e345235da4ae9b36002de3f946e17c14411f233`. Later normal parent merges consumed
+`9e07c084504b0356122eff34f00182cda1838acf` at `9373f9aa4fd1aa1b13222f0d06d47ce2fdb54d55`
+and `c5ac28028a3bf7a09ca030297b450ce8922c3e74` at
+`529b6c7a21812f1a4d899a9a9e052f1e41b5d1fc`. No independent synchronization replay.
+The last parent adds corpus/golden checks and a wallet fee-rate correction; it does not
+change the profile identity, parameters, node or RPC contracts. This supersedes the H1-absent rows
 above for the specific implemented APIs. The shared specification remains
 [`PQ_PAYMENT_V1`](../../protocol/PQ_PAYMENT_V1.md); its candidate status is unchanged.
 
@@ -240,7 +246,7 @@ Full payout/mode job invalidation and lost-acknowledgement qualification remain 
 |---|---|
 | Chain ID | SHA-256 of ASCII `Qaspa/pq-devnet-1/2026-12-06`: `3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d`; supplied by C and independently recalculated |
 | Genesis | C's `pq_devnet_genesis()`; version 0, timestamp 1796515200000 ms, bits `0x207fffff`, nonce/DAA/blue score/work 0, no parents, one input-free/output-free coinbase; no funded premine |
-| Genesis identity | Computed by the common constructor; the real profile-binding test prints the compiled expected hash and checks node/RPC/bridge against it. Record the observed value only after that run succeeds |
+| Genesis identity | `1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8`; observed in the passing real-daemon profile test and reproduced independently by `testing/fixtures/pq_genesis_reference.py` |
 | Proof of work | Enforced (`skip_proof_of_work=false`); inherited kHeavyHash; easy provisional target, not simnet bypass |
 | Timing | Nominal 10 blocks/s, 100 ms target; inherited development blockrate, not a measured throughput or confirmation guarantee |
 | Maturity | 10 DAA-score units, explicit C development override; eligibility remains actual entry score plus maturity under the validator's score |
@@ -268,17 +274,76 @@ reopen, and a different network replacing the same endpoint. It then requires id
 rejection of template, balance and old-work submission calls, followed by shutdown cancellation.
 Wrong-directory byte preservation is covered separately by the marker/startup fixtures; the live
 scenario does not claim a byte snapshot of a closed production database.
-**New-slice runtime result: PENDING.** Formatting, whitespace and Cargo metadata checks pass;
-these do not substitute for compilation or runtime evidence.
+**New-slice runtime result: PASS locally**, with exact source/commands and nonzero counts
+in section 8. The native development/test build is not presented as a release-CI result.
 
 Review found an inherited candidate bug in the verbose fee-estimate template builder:
 constructing a classical dummy address with the PQ prefix panicked, and normal CLI panic
 handling terminates the process. The narrow correction uses C's existing compact-output
 builder for that prefix; the real RPC regression exercises the full consumer path. No protocol
-rule or fee policy changes. Inherited formatting errors exposed by combined CI are also fixed.
+rule or fee policy changes. The retained bridge in-process-node regression now explicitly binds
+P2P/Stratum to loopback and disables DNS/UPnP/outbound discovery; the passing rerun has no DNS
+discovery messages. Inherited formatting errors exposed by combined CI are also fixed.
 
 Baseline evidence: [push run 47664775000](https://github.com/qaspa-org/qaspa/actions/runs/47664775000)
 and [PR run 47664780115](https://github.com/qaspa-org/qaspa/actions/runs/47664780115),
 both successful at exact baseline `2a18fa64`. Later parent and binding changes reopen the
 affected checks. H2 remains absent, so covered H3, H4, hardware G5 and released-B evidence
 remain open. No secret, backup, payout reservation or funded-wallet claim is manufactured.
+
+## 8. Final qualification receipt
+
+**Final code candidate:** `e4855ddf55ac7f9614f3c02dd163eadbdc069d70`, tree
+`e9cfd031db3fd628cb9fa302d3e6856d1a4d43a8`, stacked on Core
+`c5ac28028a3bf7a09ca030297b450ce8922c3e74`. The complete affected native rerun is
+at `529b6c7a21812f1a4d899a9a9e052f1e41b5d1fc`, tree
+`bc8f19a72efb10134d61688770c090ccca3bf4f3`; the only subsequent code change is the
+equivalent ASCII prefix comparison described below. Receipt-only commits do not
+change code. Native environment: Linux x86_64, Rust 1.93.0, protoc 27.1,
+default package features, Cargo.lock enforced, development/test profile with debug
+information and incremental compilation disabled; workspace package optimization
+overrides are retained. This is not a release build or hardware result.
+
+| Check / exact command | Executed result and source | Qualification boundary |
+|---|---|---|
+| `cargo check --locked -p kaspa-stratum-bridge --tests` | **PASS** at `6e476336` | Production and test type checking; exposed and fixed the test's compressed-header parent accessor before runtime |
+| `cargo test --locked -p kaspa-stratum-bridge --test profile_binding -- --nocapture` | **PASS: 1 passed, 0 failed, 0 ignored; 2.31 s** at `6e476336` | Real clean node, template/fee RPC, same-directory reopen, replacement identity and stale submission rejection; no mined funding |
+| `cargo test --locked -p kaspa-stratum-bridge --lib identity -- --nocapture` | **PASS: 6 passed, 0 failed, 0 ignored** at `6e476336` | Trusted config, identity contract, shutdown and retired-client lifecycle |
+| `cargo test --locked -p kaspa-stratum-bridge -p kaspad --lib --bin stratum-bridge -- --nocapture` | **PASS** at `7cf7a40d`: bridge library **10 passed, 2 historical ignored**; bridge binary **119 passed**; node library **9 passed**; zero failed | Includes eight new node guards plus the retained database-version check. The ignored hasher cases qualify no target/difficulty or hardware behavior |
+| `cargo test --locked -p kaspa-stratum-bridge -p kaspad --lib --bin stratum-bridge --test profile_binding -- --nocapture` | **PASS** at `529b6c7a`: bridge library **10 passed / 2 historical ignored**, bridge binary **119 passed**, node library **9 passed**, real profile scenario **1 passed (2.36 s)**; zero failed | Final parent-integration rerun on the same affected native feature graph; **139 passed / 2 ignored** across these four targets, with no DNS discovery messages |
+| `python3 -B testing/fixtures/pq_genesis_reference.py` | **PASS** at `529b6c7a` | Independent header/coinbase encoding and BLAKE2b calculation agree with the observed genesis; single-coinbase full hash / Merkle root `c2d6bda9f3051c4cfa51f0b83f59aa1782e6f7413a0b010ccbd399fbbf7cfa7e` |
+| `python3 -B testing/fixtures/pq_payment_v1.py` | **PASS: 6 keys, 5 shapes, 16 witnesses** at `529b6c7a` | Encoding/commitment/resource checks only; Python does not verify ML-DSA and no corpus regeneration was performed |
+| `cargo clippy --locked -p kaspa-stratum-bridge -p kaspad --tests --benches --examples -- -D warnings` | **PASS** on the `e4855ddf` code tree | Strict native lint check of the selected node/bridge targets and their dependencies; not the entire workspace's test/example targets |
+| `cargo test --locked -p kaspa-addresses --lib payment:: -- --nocapture` | **PASS: 5 passed, 0 failed, 0 ignored** at `e4855ddf` | Existing codec regression after the equivalent prefix comparison change; native development/test profile |
+| `cargo fmt --all -- --check`; `git diff --check` | **PASS** at `e4855ddf` | Source formatting and whitespace only; no runtime claim |
+
+The imported `pq-payment-v1-r1` corpus has SHA-256
+`cb1d258df7d0ef05d2182e21b7bc8494078bfaecc9120e0bdfda1256df71edef`.
+Its outpoints and public disposable seeds do not establish H2/H3. At this consumed
+parent, the actual wallet generator blob is `3322f047efd73ad2efc7f805b63b4c5cf8fd5480`;
+the producer document's older `92b04f32a27627cb06dd35ddee83d66335698416` handoff
+reference still requires C/W provenance reconciliation. N binds the exact parent
+above and makes no new wallet qualification claim.
+
+The strict local Clippy run found the inherited `manual_ignore_case_cmp` warning in
+`crypto/addresses/src/payment.rs`. Commit `e4855ddf` changes only the HRP check from
+lowercasing and comparing with `qaspa-dev1` to `eq_ignore_ascii_case` against that
+same value. The existing ASCII bound and Bech32m checks already precede it. Independent
+review confirmed identical accepted/rejected addresses and no format/protocol change;
+the existing five `payment::` cases cover the affected boundary.
+
+The original harness/reward checks also passed after Core integration at `6e345235`
+in [run 47667268538](https://github.com/qaspa-org/qaspa/actions/runs/47667268538):
+coinbase **8 passed / 1 historical ignored**, three-node **1 passed**, original-directory
+preservation **1 passed**, inherited template/notification **1 passed**. Release CI for
+the final profile-binding candidate is tracked in [PR #34](https://github.com/qaspa-org/qaspa/pull/34).
+Queued, running, superseded/cancelled or earlier-SHA jobs are not final-candidate PASS.
+
+Independent source review of the final code candidate and parent merge found **no
+remaining critical/high/medium findings**. Resolved findings include constructor-unwind
+directory preservation, identity verification on the actual operation transport,
+bounded shutdown-aware connection replacement and retirement, the verbose PQ fee-RPC
+panic, correct compressed-header test access, isolated retained bridge test endpoints
+and the independently reviewed equivalent address-prefix lint correction.
+The scope audit separately checked manifest units, emission arithmetic and evidence limits.
+No H2/H3, H4, full P2-05, physical ASIC/G5 or public release claim is added by this receipt.
