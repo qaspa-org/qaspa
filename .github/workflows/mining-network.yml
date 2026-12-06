@@ -6,6 +6,7 @@ on:
     paths:
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/core/**'
+      - 'mining/**'
       - 'kaspad/**'
       - 'rpc/**'
       - 'bridge/**'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/core/**'
+      - 'mining/**'
       - 'kaspad/**'
       - 'rpc/**'
       - 'bridge/**'

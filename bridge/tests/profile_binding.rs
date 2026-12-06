@@ -79,7 +79,7 @@ async fn run_profile_binding() {
     let api = KaspaApi::new_with_identity(endpoint, None, Some(expected), shutdown_rx).await.unwrap();
     let payout = Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string();
     let original = api.get_block_template(&payout, "", "").await.unwrap();
-    assert_eq!(original.header.parents_by_level[0], vec![params.genesis.hash]);
+    assert_eq!(original.header.direct_parents(), &[params.genesis.hash]);
     let legacy = Address::new(Prefix::Devnet, Version::PubKey, &[7; 32]).to_string();
     assert!(api.get_block_template(&legacy, "", "").await.is_err(), "unsupported payout must not be substituted");
     assert!(api.get_balances_by_addresses(std::slice::from_ref(&payout)).await.unwrap().is_empty());
@@ -95,7 +95,7 @@ async fn run_profile_binding() {
     assert_eq!(node.args.read().appdir.as_deref(), Some(directory.as_str()));
     client.get_server_info().await.unwrap().verify_pq_identity(expected.chain_id, expected.genesis_hash).unwrap();
     let old_work = template_after_reconnect(&api, &payout).await;
-    assert_eq!(old_work.header.parents_by_level[0], vec![params.genesis.hash]);
+    assert_eq!(old_work.header.direct_parents(), &[params.genesis.hash]);
 
     let mut replacement_args = node.args.read().clone();
     replacement_args.pq_devnet = false;
