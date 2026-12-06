@@ -285,20 +285,20 @@ impl ClientHandler {
                 }
             };
 
-            // Create Job struct with both block and pre_pow_hash
+            // Store the exact payout used for this template alongside the job
             let job = Job { block: block.clone(), pre_pow_hash, payout_address: wallet_addr.clone() };
 
             // Add job
             let job_id = {
-                    // A slow template response from the previous authorization must
-                    // never publish new work after the miner changes payout.
-                    let current = client_clone.wallet_addr.lock();
-                    if *current != job.payout_address {
-                        debug!("Discarding job for superseded payout on {}", client_clone.remote_addr);
-                        return;
-                    }
-                    state.add_job(job)
-                };
+                // A slow template response from the previous authorization must
+                // never publish new work after the miner changes payout.
+                let current = client_clone.wallet_addr.lock();
+                if *current != job.payout_address {
+                    debug!("Discarding job for superseded payout on {}", client_clone.remote_addr);
+                    return;
+                }
+                state.add_job(job)
+            };
             let counter_after = state.current_job_counter();
             let stored_ids = state.get_stored_job_ids();
             debug!(
@@ -595,7 +595,7 @@ impl ClientHandler {
                     }
                 };
 
-                // Create Job struct with both block and pre_pow_hash
+                // Store the exact payout used for this template alongside the job
                 let job = Job { block: block.clone(), pre_pow_hash, payout_address: wallet_addr.clone() };
 
                 // Add job
