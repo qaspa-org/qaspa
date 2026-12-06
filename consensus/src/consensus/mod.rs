@@ -760,10 +760,8 @@ impl ConsensusApi for Consensus {
         // revalidating transactions or changing consensus issuance.
         let accepted_reward =
             |accepting: Hash, rewarded: Hash, acceptance: &AcceptanceData, include_subsidy: bool| -> ConsensusResult<u64> {
-                let data = acceptance
-                    .iter()
-                    .find(|entry| entry.block_hash == rewarded)
-                    .ok_or(ConsensusError::MissingData(rewarded))?;
+                let data =
+                    acceptance.iter().find(|entry| entry.block_hash == rewarded).ok_or(ConsensusError::MissingData(rewarded))?;
                 let subsidy = if include_subsidy {
                     let block = self.get_block(rewarded)?;
                     let coinbase = block.transactions.first().ok_or(ConsensusError::MissingData(rewarded))?;
@@ -778,11 +776,7 @@ impl ConsensusApi for Consensus {
                 if data.accepted_transactions.iter().all(|tx| tx.index_within_block == 0) {
                     return Ok(subsidy);
                 }
-                let txs = self.virtual_processor.get_populated_transactions_by_block_acceptance_data(
-                    None,
-                    data.clone(),
-                    accepting,
-                )?;
+                let txs = self.virtual_processor.get_populated_transactions_by_block_acceptance_data(None, data.clone(), accepting)?;
                 txs.iter().filter(|tx| !tx.tx.is_coinbase()).try_fold(subsidy, |total, tx| {
                     let input = tx.entries.iter().try_fold(0u64, |sum, entry| sum.checked_add(entry.as_ref()?.amount));
                     let output = tx.tx.outputs.iter().try_fold(0u64, |sum, output| sum.checked_add(output.value));
@@ -794,10 +788,8 @@ impl ConsensusApi for Consensus {
                 })
             };
 
-        let non_daa = self
-            .daa_excluded_store
-            .get_mergeset_non_daa(merging_block)
-            .map_err(|_| ConsensusError::MissingData(merging_block))?;
+        let non_daa =
+            self.daa_excluded_store.get_mergeset_non_daa(merging_block).map_err(|_| ConsensusError::MissingData(merging_block))?;
         // Non-DAA blues do not get their own output. A zero-reward blue also
         // gets no output, so its reported reward is zero.
         let mut reward = if non_daa.contains(&hash) {
@@ -813,10 +805,7 @@ impl ConsensusApi for Consensus {
             let own = self.get_ghostdag_data(hash)?;
             if !own.mergeset_reds.is_empty() {
                 let acceptance = self.get_block_acceptance_data(hash)?;
-                let non_daa = self
-                    .daa_excluded_store
-                    .get_mergeset_non_daa(hash)
-                    .map_err(|_| ConsensusError::MissingData(hash))?;
+                let non_daa = self.daa_excluded_store.get_mergeset_non_daa(hash).map_err(|_| ConsensusError::MissingData(hash))?;
                 for red in own.mergeset_reds {
                     let amount = accepted_reward(hash, red, &acceptance, !non_daa.contains(&red))?;
                     reward = reward.checked_add(amount).ok_or(ConsensusError::General("reward amount overflow"))?;
