@@ -188,13 +188,12 @@ async fn daemon_utxos_propagation_test() {
     // Some dummy non-monitored address
     let blank_address = Address::new(kaspad1.network.into(), kaspa_addresses::Version::PubKey, &[0; 32]);
 
-    // Create a multi-listener RPC client on each node...
+    // Create a multi-listener RPC client on each node and subscribe to the streams used by mine_block
+    // before the long initial mining run: multi-listener subscriptions propagate asynchronously, and the
+    // initial run below doubles as their readiness barrier.
     let mut clients = vec![ListeningClient::connect(&kaspad2).await, ListeningClient::connect(&kaspad1).await];
-
-    // ...and subscribe each to some notifications
     for x in clients.iter_mut() {
         x.start_notify(BlockAddedScope::default().into()).await.unwrap();
-        x.start_notify(UtxosChangedScope::new(vec![miner_address.clone(), user_address.clone()]).into()).await.unwrap();
         x.start_notify(VirtualDaaScoreChangedScope {}.into()).await.unwrap();
     }
 
@@ -281,6 +280,16 @@ async fn daemon_utxos_propagation_test() {
         })
         .await
         .expect("initial block notifications did not reach every subscribed client");
+
+        // Consume the remaining warm-up history so the following mine_block calls observe only fresh notifications.
+        block_listener.drain();
+        daa_listener.drain();
+    }
+
+    // Subscribe to address-filtered UTXO notifications only after the initial maturity mining, so the
+    // UTXO listener does not accumulate the initial coinbase notifications.
+    for x in clients.iter_mut() {
+        x.start_notify(UtxosChangedScope::new(vec![miner_address.clone(), user_address.clone()]).into()).await.unwrap();
     }
 
     // Mine some extra blocks so the latest miner reward is added to its balance and some UTXOs reach maturity
