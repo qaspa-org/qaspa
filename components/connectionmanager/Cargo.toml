@@ -22,5 +22,11 @@ parking_lot.workspace = true
 rand.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+async-trait.workspace = true
+kaspa-consensus-core.workspace = true
+kaspa-database.workspace = true
+tokio = { workspace = true, features = ["macros", "time"] }
+
 [lints]
 workspace = true
