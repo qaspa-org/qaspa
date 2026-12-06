@@ -283,11 +283,13 @@ async fn merged_reward_queries_use_actual_coinbase_accounting() {
 
         ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
         let accepting = ctx.consensus.get_sink();
+        let captured_context = ctx.consensus.get_merged_block_context(merger).unwrap().unwrap();
+        assert_eq!(captured_context.merging_chain_block_hash, accepting);
         let accepting_block = ctx.consensus.get_block(accepting).unwrap();
         let blue_reward = accepting_block.transactions[0].outputs.first().map_or(0, |out| out.value);
         let expected = blue_reward + own_red;
         assert_eq!(ctx.consensus.get_merged_blue_reward(merger, accepting).unwrap(), expected);
-        assert_eq!(ctx.consensus.get_merged_block_context(merger).unwrap().unwrap().merging_chain_block_hash, accepting);
+        assert_eq!(captured_context.merging_chain_block_hash, accepting);
 
         if subsidy > 0 {
             // Retain the old merge context while a longer valid competing chain becomes selected.
@@ -300,7 +302,15 @@ async fn merged_reward_queries_use_actual_coinbase_accounting() {
             }
             assert_eq!(ctx.consensus.get_sink(), tip);
             assert!(!ctx.consensus.is_chain_block(merger).unwrap());
-            assert_eq!(ctx.consensus.get_merged_blue_reward(merger, accepting).unwrap(), expected);
+            assert!(
+                ctx.consensus.get_merged_block_context(merger).unwrap().is_none(),
+                "the current chain must no longer expose the captured merger context"
+            );
+            assert_eq!(
+                ctx.consensus.get_merged_blue_reward(merger, captured_context.merging_chain_block_hash).unwrap(),
+                expected,
+                "reward calculation must use the merger captured before the reorg"
+            );
         }
     }
 }
