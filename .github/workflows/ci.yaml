@@ -527,7 +527,7 @@ jobs:
       - name: Compile the SDK consumer contract
         run: |
           npm install --prefix wasm/examples
-          npm exec --prefix wasm/examples --package typescript@5.7.3 -- tsc --strict --skipLibCheck --target ES2022 --module commonjs --noEmitOnError wasm/examples/nodejs/typescript/src/sync-rpc-contract.ts
+          npm exec --prefix wasm/examples --package typescript@5.7.3 -- tsc --strict --skipLibCheck --target ES2022 --module commonjs --noEmitOnError --typeRoots wasm/examples/node_modules/@types wasm/examples/nodejs/typescript/src/sync-rpc-contract.ts
       - name: Exercise the exact SDK and daemon on local simnet
         shell: bash
         run: |
