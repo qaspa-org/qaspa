@@ -27,6 +27,7 @@ kaspa-perf-monitor.workspace = true
 kaspa-rpc-core.workspace = true
 kaspa-stealth.workspace = true
 kaspa-index-processor.workspace = true
+kaspa-system-info.workspace = true
 kaspa-txscript.workspace = true
 kaspa-utils.workspace = true
 kaspa-utils-tower.workspace = true

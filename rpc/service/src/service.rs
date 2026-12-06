@@ -70,10 +70,10 @@ use kaspa_rpc_core::{
     notify::connection::ChannelConnection,
 };
 use kaspa_stealth::{StealthAddress, try_create_stealth_output};
+use kaspa_system_info::SystemInfo;
 use kaspa_txscript::{
     STEALTH_SCRIPT_VERSION, extract_script_pub_key_address, extract_stealth_output, pay_to_address_script, pay_to_stealth,
 };
-use kaspa_utils::sysinfo::SystemInfo;
 use kaspa_utils::{channel::Channel, triggers::SingleTrigger};
 use kaspa_utils::{expiring_cache::ExpiringCache, hex::ToHex};
 use kaspa_utils_tower::counters::TowerConnectionCounters;

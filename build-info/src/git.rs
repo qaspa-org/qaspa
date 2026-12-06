@@ -1,4 +1,3 @@
-use crate::hex::FromHex;
 use std::fmt::Display;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -7,14 +6,23 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FULL_HASH: &str = env!("RUSTY_KASPA_GIT_FULL_COMMIT_HASH");
 const SHORT_HASH: &str = env!("RUSTY_KASPA_GIT_SHORT_COMMIT_HASH");
 
+fn decode_hex(hex_str: &str) -> Option<Vec<u8>> {
+    if hex_str.is_empty() {
+        return None;
+    }
+    let mut bytes = vec![0u8; hex_str.len() / 2];
+    faster_hex::hex_decode(hex_str.as_bytes(), bytes.as_mut_slice()).ok()?;
+    Some(bytes)
+}
+
 /// Check if the codebase is built under a Git repository
 /// and return the hash of the current commit as `Vec<u8>`.
 pub fn hash() -> Option<Vec<u8>> {
-    FromHex::from_hex(FULL_HASH).ok()
+    decode_hex(FULL_HASH)
 }
 
 pub fn short_hash() -> Option<Vec<u8>> {
-    FromHex::from_hex(SHORT_HASH).ok()
+    decode_hex(SHORT_HASH)
 }
 
 pub fn hash_str() -> Option<&'static str> {
