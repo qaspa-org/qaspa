@@ -1,5 +1,5 @@
 //! Profile qualification through real local daemons and the production bridge API.
-//! The placeholder commitment only requests templates: this is not funded H3.
+//! The disposable receiver supports a software-only real-PoW block smoke; it is not covered H3 or an ASIC test.
 
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
