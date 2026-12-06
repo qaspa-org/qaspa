@@ -20,7 +20,7 @@ transparent strict-PQ **B**, затем совместимый invoice-only **A*
 unlinkability. B включает wallet/recovery, настоящие mining rewards, сеть,
 физический ASIC, explorer/operator services и release rehearsal. CLI-only и
 software-miner devnet — промежуточные milestones, не замена полного B. A остаётся
-в общем scope; ни B, ни A не обещают скрытие amounts, sender, graph или network.
+в полном продуктовом scope; ни B, ни A не обещают скрытие amounts, sender, graph или network.
 Accepted direction не означает frozen bytes/parameters, qualification или
 разрешение публичного запуска. Sync `DEC-01…10` и product `D01…D19` — разные
 пространства решений; crosswalk находится в [DECISIONS](./DECISIONS.md).
@@ -83,9 +83,63 @@ choice требуется для публичного контракта/scope/a
 Для результата нужны source/base SHA, integration commit, фактические проверки,
 артефакты и ограничения. `QUALIFIED` относится только к перечисленным scenarios.
 
-## 2. Первые пять пакетов для реализации
+### Граница полного поручения на синхронизацию
+
+Для поручения «вся согласованная синхронизация по PR #18» фиксируется upstream
+pin из §1 и все **55 PORT/ADAPT rows** execution map: **34 implement и 21 retain**.
+Для mixed patch входят только выбранные primary/secondary implement/retain slices;
+retain требует доказательства эквивалента в целевом integration tree. Merge и
+его constituents учитываются один раз. Это не требование 55 новых коммитов/PR.
+225 Qaspa-side rows задают preservation и intake; они не назначают самостоятельную
+реализацию всех Qaspa/product направлений.
+
+- **Полнота:** очередь 0–5 ниже задаёт старт. После неё закрыть оставшиеся выбранные
+  routes всех 55 rows. Название WP не назначает всю широкую карточку: обязательны
+  конкретные disposition/scope_note, выбранные routes и относящиеся к ним acceptance.
+- **Исключения:** 23 REJECT, 94 DEFER и conditional/exclude subroutes не включаются
+  автоматически. Выполненный prerequisite/trigger сам по себе не расширяет
+  поручение. Зафиксированный scope/decision нельзя самовольно сузить или перевести
+  незаконченный selected slice в DEFER/REJECT ради завершения цели.
+- **Сопутствующие правки:** допускаются минимальные изменения существующих callers,
+  типов, errors, dependency edges или fixtures, необходимые для выбранного slice,
+  сохранения его контракта и обязательной проверки integration tree. В том же PR
+  указать связь с конкретным slice и проверкой. Использовать текущую архитектуру
+  и тестовую инфраструктуру; обычные совместимые engineering choices решать локально.
+  Прямо выбранные API/transport, dependency, config и build-info изменения входят
+  в работу по своим точным routes и acceptance.
+- **Без попутного расширения:** общая чистка warnings/кода, dependency update вне
+  выбранной матрицы, wholesale lockfile replacement,
+  новый notification/RPC/test framework, observability platform, новые универсальные
+  abstractions/configuration и поддержка гипотетических consumers не входят в поручение.
+  Независимое улучшение записать в существующих заметках/PR и продолжать selected work.
+- **Продукт отдельно:** новые genesis/Chain ID/PQ output/encoding, P0 corpus/freeze,
+  activation/economic upgrades, новый wallet/recovery/UI, deployment services и
+  physical-ASIC campaign относятся к отдельно назначенным product packages.
+  Их описания здесь — requirements/consumer context. Не создавать второй продукт
+  ради sync-карточки; при действительно отсутствующем внешнем contract назвать
+  требуемый вход, продолжать независимые slices и сохранять незаконченный статус.
+- **Уже выбранная maintenance:** bb738ee0 входит в эти 55 rows только как narrow
+  write-only bookkeeping adaptation после проверки consumers и сохранности spender
+  index. Это не основание переписывать mempool или объявлять доказанную уязвимость.
+  TOTAL SPM 34b6c3fe остаётся DEFER; mixed arithmetic/guards не разрешают общий
+  lint replay, mass/activation/IBD protocol changes или чужую release metadata.
+  Слова optional/cleanup не отменяют назначенный implement route, включая
+  c6819f3b. Если исходная предпосылка противоречит текущим consumers, зафиксировать
+  source evidence и оставить строку открытой до явного решения об изменении scope;
+  не удалять нужное состояние и не исключать назначенную работу молча.
+
+**Готовность всего поручения:** для всех 55 rows выбранные implement slices
+реализованы и проверены либо доказан уже присутствующий эквивалент; retain bindings
+подтверждены; implementation/evidence ссылки обновлены; обязательные проверки
+окончательного integration source и фактического test-merge успешны. Необработанный
+selected slice или WAITING_FOR_NAMED_CONTRACT не является выполненной работой.
+Будущие gates широких WP и полный B→A этим результатом не закрываются.
+
+## 2. Начальная очередь полного объёма синхронизации
 
 Это конкретный старт, а не предложение исполнителю заново придумать backlog.
+Для полного поручения после этой очереди продолжить остальные выбранные routes
+по [границе scope](#граница-полного-поручения-на-синхронизацию).
 Каждый пакет может состоять из нескольких логических коммитов в **одной основной
 integration ветке/PR**. Перед replay сверить master и paused PR #20: готовый
 эквивалент интегрировать один раз с сохранением provenance и регрессий.
@@ -96,7 +150,7 @@ integration ветке/PR**. Перед replay сверить master и paused P
 | 1 | WP-02: PR #23, `91888a4a`, `24854ef8` | Сохранить проверенный spin/MASM slice; сверить его фактический diff и parent с integration baseline | Package archive + Windows/Linux и root checks на integration SHA |
 | 2 | WP-10.A: `c7d73f25`, `3563f06b`, `580fa8b5`, `cfafeb4c` | xprv equality, native/WASM sighash, request types и совместимый JSON slice | Focused regression + сохранённые клиентские контракты |
 | 3 | WP-11.A: `3cef6ada`, `d7f9b159`, `a07d8b38`, `78fc1c16`, `7de0d4ac`, `2a47b249` | Bounded Stratum input/lifecycle/metrics и selected arithmetic, без общего activation/lint replay | Обычный miner protocol, детерминированные bounds/lifecycle assertions |
-| 4 | WP-07 + WP-11.B: `eb0a856d`, `778b21e2`, `bb738ee0` | Coinbase admission invariant, defensive index subset и optional write-only cleanup | RPC/P2P ingress parity, active-spender/reorg invariants |
+| 4 | WP-07 + WP-11.B: `eb0a856d`, `778b21e2`, `bb738ee0` | Coinbase admission invariant, defensive index subset и selected narrow write-only maintenance | RPC/P2P ingress parity, active-spender/reorg invariants |
 | 5 | WP-05.BASELINE: `d2901794`, `1fe3697b`, `530402be`, `ecb9b1f5`, `da2a3d13` | Узкие guard/shutdown/notification/error/test corrections по точному ledger; для частично имеющегося `530402be` проверить только residual delta | Целевые тесты, unchanged baseline hashes/rewards/PQ behavior |
 
 Исторический package slice PR #23 квалифицирован на зафиксированных в его evidence
@@ -111,10 +165,12 @@ inspection/shared contracts, P1 wallet/storage, P2 identity/mining и service fi
 по конкретным входам H0–H3 ниже. Sync-only исполнитель поставляет назначенные slices
 и потребляет эти contracts; ему не назначается весь product scope автоматически.
 Очередь maintenance не является общим барьером для этих работ.
-Готовить DEC-01/02/03 input contracts, signed PQ corpus, baseline fixtures,
-consumer map и WP-13 harness. Решение по Toccata не нужно для independent
+DEC-01/02/03 product input contracts, signed PQ corpus и полный WP-13 harness
+готовят отдельно назначенные product lanes. Sync выполняет baseline fixtures и
+consumer checks своих selected slices. Решение по Toccata не нужно для independent
 maintenance; его применимость к runtime baseline решается отдельно от B→A.
-SECURITY.md/advisory/dependency изменения маршрутизируются через WP-02;
+SECURITY.md/advisory/dependency изменения выполняются по выбранным rows WP-02,
+без автоматического обновления остальных crates или всей широкой карточки;
 уже имеющиеся UTF-8 fixes повторно не переносить.
 
 ## 3. Порядок полного выполнения
