@@ -1,7 +1,11 @@
 // Loopback-only transport fixture. The checked-in private key is deliberately
 // public test material; never use these certificates outside this test.
 use futures::{Stream, StreamExt};
-use kaspa_grpc_core::protowire::{KaspadRequest, KaspadResponse, rpc_client::RpcClient, rpc_server::{Rpc, RpcServer}};
+use kaspa_grpc_core::protowire::{
+    KaspadRequest, KaspadResponse,
+    rpc_client::RpcClient,
+    rpc_server::{Rpc, RpcServer},
+};
 use std::{net::Ipv4Addr, pin::Pin, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot};
 use tonic::{
@@ -32,10 +36,9 @@ impl Rpc for Echo {
 async fn standalone_grpc_core_tls_roundtrip() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    let incoming = async_stream::try_stream! {
+    let incoming = async_stream::stream! {
         loop {
-            let (socket, _) = listener.accept().await?;
-            yield socket;
+            yield listener.accept().await.map(|(socket, _)| socket);
         }
     };
     let (stop, stopped) = oneshot::channel::<()>();
@@ -44,7 +47,9 @@ async fn standalone_grpc_core_tls_roundtrip() {
             .tls_config(ServerTlsConfig::new().identity(Identity::from_pem(CERT, KEY)))
             .unwrap()
             .add_service(RpcServer::new(Echo))
-            .serve_with_incoming_shutdown(incoming, async { let _ = stopped.await; })
+            .serve_with_incoming_shutdown(incoming, async {
+                let _ = stopped.await;
+            })
             .await
             .unwrap();
     });
