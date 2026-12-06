@@ -1808,4 +1808,3 @@ mod tests {
         assert_eq!(activation2, None);
     }
 }
-
