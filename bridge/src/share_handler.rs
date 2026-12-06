@@ -158,10 +158,24 @@ impl WorkStats {
     }
 }
 
-// Our production node adapter emits this prefix only after it received a
-// definitive non-success SubmitBlockReport; timeouts have no such evidence.
-fn is_explicit_node_rejection(error: &str) -> bool {
-    error.starts_with("Block rejected by node: ")
+// The production adapter preserves the explicit SubmitBlockReport reason in
+// this prefix. Transport errors do not contain a completed node report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeRejection {
+    Invalid,
+    TemporarilyUnavailable,
+}
+
+fn classify_node_rejection(error: &str) -> Option<NodeRejection> {
+    if error.starts_with("Block rejected by node: Reject(BlockInvalid)") {
+        Some(NodeRejection::Invalid)
+    } else if error.starts_with("Block rejected by node: Reject(IsInIBD)")
+        || error.starts_with("Block rejected by node: Reject(RouteIsFull)")
+    {
+        Some(NodeRejection::TemporarilyUnavailable)
+    } else {
+        None
+    }
 }
 
 /// Pool shares use the same inclusive target boundary as consensus PoW.
@@ -249,6 +263,12 @@ impl DuplicateSubmitGuard {
             e.ts = now;
             e.outcome = outcome;
         }
+    }
+
+    /// A node-confirmed temporary refusal has no monetary effect; allow retry.
+    fn forget(&mut self, key: &str) {
+        self.entries.remove(key);
+        self.order.retain(|entry| entry != key);
     }
 }
 
@@ -859,6 +879,14 @@ impl ShareHandler {
                                 LogColors::label("REJECTION REASON:"),
                                 format!("{:?}", response.report)
                             );
+                            if classify_node_rejection(&format!("Block rejected by node: {:?}", response.report))
+                                == Some(NodeRejection::TemporarilyUnavailable)
+                            {
+                                self.duplicate_submit_guard.lock().forget(&submit_key);
+                                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None))
+                                    .await?;
+                                return Ok(());
+                            }
                             let stats = self.get_create_stats(&ctx);
                             *stats.invalid_shares.lock() += 1;
                             *self.overall.invalid_shares.lock() += 1;
@@ -972,10 +1000,18 @@ impl ShareHandler {
                             break;
                         }
 
-                        if is_explicit_node_rejection(&error_str) {
-                            // The node returned a definitive failed validation report,
-                            // not a missing RPC acknowledgement. Never classify it as
-                            // an uncertain or merely low-difficulty pool share.
+                        if let Some(rejection) = classify_node_rejection(&error_str) {
+                            if rejection == NodeRejection::TemporarilyUnavailable {
+                                // IsInIBD/RouteIsFull explicitly rejected the block.
+                                // The node adapter also releases its own submit guard
+                                // on that response, so a fresh submit is safe.
+                                self.duplicate_submit_guard.lock().forget(&submit_key);
+                                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None))
+                                    .await?;
+                                return Ok(());
+                            }
+                            // BlockInvalid is an actual validation refusal, not a
+                            // timeout or a weak pool share.
                             let stats = self.get_create_stats(&ctx);
                             *stats.invalid_shares.lock() += 1;
                             *self.overall.invalid_shares.lock() += 1;
@@ -1790,10 +1826,26 @@ mod node_submit_outcome_tests {
 
     #[test]
     fn definitive_node_rejection_is_distinct_from_unknown_submit_outcome() {
-        assert!(is_explicit_node_rejection("Block rejected by node: InvalidPoW"));
-        assert!(!is_explicit_node_rejection("Failed to submit block: node operation timed out"));
-        assert!(!is_explicit_node_rejection("ErrDuplicateBlock: block already submitted"));
-        assert!(!is_explicit_node_rejection("PQ node identity mismatch"));
+        assert_eq!(classify_node_rejection("Block rejected by node: Reject(BlockInvalid)"), Some(NodeRejection::Invalid));
+        assert_eq!(
+            classify_node_rejection("Block rejected by node: Reject(IsInIBD)"),
+            Some(NodeRejection::TemporarilyUnavailable)
+        );
+        assert_eq!(
+            classify_node_rejection("Block rejected by node: Reject(RouteIsFull)"),
+            Some(NodeRejection::TemporarilyUnavailable)
+        );
+        assert_eq!(classify_node_rejection("Failed to submit block: node operation timed out"), None);
+        assert_eq!(classify_node_rejection("ErrDuplicateBlock: block already submitted"), None);
+        assert_eq!(classify_node_rejection("PQ node identity mismatch"), None);
+
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 5);
+        let now = Instant::now();
+        guard.insert_inflight("retry-after-ibd".into(), now);
+        guard.forget("retry-after-ibd");
+        assert!(guard.get("retry-after-ibd", now).is_none());
+        guard.insert_inflight("retry-after-ibd".into(), now);
+        assert!(matches!(guard.get("retry-after-ibd", now), Some(DuplicateSubmitOutcome::InFlight)));
     }
 }
 
