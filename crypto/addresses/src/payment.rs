@@ -23,7 +23,7 @@ pub(crate) fn decode(text: &str) -> Result<Address, AddressError> {
         return Err(AddressError::BadPayload);
     }
     let checked = CheckedHrpstring::new::<Bech32m>(text).map_err(|_| AddressError::BadChecksum)?;
-    if checked.hrp().to_string().to_ascii_lowercase() != "qaspa-dev1" {
+    if !checked.hrp().to_string().eq_ignore_ascii_case("qaspa-dev1") {
         return Err(AddressError::InvalidPrefix(checked.hrp().to_string()));
     }
     let bytes: Vec<u8> = checked.byte_iter().collect();
