@@ -539,16 +539,19 @@ jobs:
           fixture="$(mktemp -d)"
           daemon="$RUNNER_TEMP/sync-daemon/kaspad"
           chmod +x "$daemon"
-          "$daemon" --simnet --enable-unsynced-mining --appdir="$fixture/data" --nologfiles --nodnsseed --disable-upnp --listen=127.0.0.1:19511 --rpclisten=127.0.0.1:19510 --rpclisten-borsh=127.0.0.1:19520 --outpeers=0 >"$fixture/daemon.log" 2>&1 &
+          "$daemon" --simnet --enable-unsynced-mining --appdir="$fixture/data" --nologfiles --nodnsseed --disable-upnp --listen=127.0.0.1:19511 --rpclisten=127.0.0.1:19510 --rpclisten-borsh=127.0.0.1:19520 --rpclisten-json=127.0.0.1:19521 --outpeers=0 >"$fixture/daemon.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$fixture/daemon.log"; rm -rf "$fixture"' EXIT
+          ready=0
           for attempt in $(seq 1 60); do
             kill -0 "$pid"
-            if (echo >/dev/tcp/127.0.0.1/19520) 2>/dev/null; then
+            if (echo >/dev/tcp/127.0.0.1/19520) 2>/dev/null && (echo >/dev/tcp/127.0.0.1/19521) 2>/dev/null; then
+              ready=1
               break
             fi
             sleep 1
           done
+          test "$ready" -eq 1
           timeout 60s node wasm/examples/nodejs/typescript/src/sync-rpc-contract.js
       - name: Type-check the pool against the exact generated SDK
         working-directory: services/pool

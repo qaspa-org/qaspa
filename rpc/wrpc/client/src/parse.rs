@@ -359,4 +359,36 @@ mod tests {
         assert_eq!(output.host, Host::Domain("alpha-123.beta.gamma.com"));
         assert_eq!(output.port, None);
     }
+
+    #[test]
+    fn selected_url_stack_roundtrips_rpc_endpoint() {
+        use crate::{KaspaRpcClient, WrpcEncoding, node::NodeDescriptor};
+        use kaspa_consensus_core::network::NetworkType;
+        use url::Url;
+
+        let mut url = Url::parse("wss://example.invalid:19520/rpc/%E2%98%83").unwrap();
+        let pairs = [("label", "a b"), ("literal", "x+y"), ("empty", "")];
+        url.query_pairs_mut().extend_pairs(pairs);
+        let expected = "wss://example.invalid:19520/rpc/%E2%98%83?label=a+b&literal=x%2By&empty=";
+        assert_eq!(url.as_str(), expected);
+
+        let json = serde_json::to_string(&url).unwrap();
+        let decoded: Url = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, url);
+        let actual_pairs: Vec<_> = decoded.query_pairs().into_owned().collect();
+        assert_eq!(actual_pairs.len(), pairs.len());
+        for ((key, value), (expected_key, expected_value)) in actual_pairs.iter().zip(pairs) {
+            assert_eq!(key, expected_key);
+            assert_eq!(value, expected_value);
+        }
+
+        // The resolver and wallet's wRPC client must preserve the same endpoint.
+        let node = NodeDescriptor { uid: "local-fixture".to_string(), url: decoded.to_string() };
+        let node_json = serde_json::to_string(&node).unwrap();
+        let restored: NodeDescriptor = serde_json::from_str(&node_json).unwrap();
+        assert_eq!(restored.uid, node.uid);
+        assert_eq!(restored.url, expected);
+        let parsed = KaspaRpcClient::parse_url(restored.url, WrpcEncoding::Borsh, NetworkType::Simnet).unwrap();
+        assert_eq!(parsed, expected);
+    }
 }
