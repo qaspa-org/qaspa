@@ -2,7 +2,7 @@
 
 **Owner:** product owner / C; also responsible for N and integration, with separate [N scope](MINING_NETWORK.md). **Branch:** mvp/core, initially based on sync/rusty-kaspa-integration. **Stage:** B, native Linux x86_64 controlled qualification. **Current state:** execution brief and source intake; production changes and exact H1 contract are not delivered by this document.
 
-Read [execution start](README.md), [Phase 0](../phases/PHASE_0_PROTOCOL_FREEZE.md), [P1-01–P1-03](../phases/PHASE_1_PQ_WALLET.md), [protocol boundaries](../details/PROTOCOL_BOUNDARIES.md), [decisions](../DECISION_REGISTER.md) and the repository [agent instructions](../../../AGENTS.md). The one future byte-level authority is docs/protocol/PQ_PAYMENT_V1.md with its common corpus. This brief does not allocate competing constants.
+Read [execution start](README.md), [Phase 0](../phases/PHASE_0_PROTOCOL_FREEZE.md), [P1-01–P1-03](../phases/PHASE_1_PQ_WALLET.md), [protocol boundaries](../details/PROTOCOL_BOUNDARIES.md), [decisions](../DECISION_REGISTER.md) and the repository [agent instructions](../../../AGENTS.md). The byte-level authority is [PQ_PAYMENT_V1.md](../../protocol/PQ_PAYMENT_V1.md) with its [common corpus](../../../testing/fixtures/README.md). The implementation candidate and qualification limits are recorded there; this brief does not allocate competing constants.
 
 ## 1. Observable result and bounded first PR
 

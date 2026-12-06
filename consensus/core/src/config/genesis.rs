@@ -315,6 +315,9 @@ mod pq_profile_tests {
     #[test]
     fn pq_genesis_is_reproducible_independent_and_unfunded() {
         let genesis = pq_devnet_genesis();
+        // Independently encoded coinbase/header goldens: testing/fixtures/pq_genesis_reference.py.
+        assert_eq!(genesis.hash.to_string(), "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8");
+        assert_eq!(genesis.hash_merkle_root.to_string(), "c2d6bda9f3051c4cfa51f0b83f59aa1782e6f7413a0b010ccbd399fbbf7cfa7e");
         assert_eq!(genesis.hash, pq_devnet_genesis().hash);
         assert_ne!(genesis.hash, DEVNET_GENESIS.hash);
         assert_eq!(&genesis.coinbase_payload[68..], &PQ_DEVNET_CHAIN_ID);

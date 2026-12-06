@@ -1,5 +1,10 @@
 //! Actual owned-key signer and VM boundary. All seeds here are public test data.
 
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+#[path = "../../../testing/fixtures/pq_payment.rs"]
+mod fixture;
+
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
     config::{genesis::PQ_DEVNET_CHAIN_ID, params::pq_devnet_params},
@@ -185,4 +190,58 @@ fn pq_txid_full_hash_and_resource_commitment_have_distinct_lifetimes() {
     let changed = signer.try_sign(new_intent, &[]).unwrap();
     assert_ne!(changed.id(), first.id());
     assert!(verify(&changed, PQ_DEVNET_CHAIN_ID));
+}
+
+#[test]
+fn common_corpus_agrees_with_wallet_message_codec_vm_ids_and_resources() {
+    use kaspa_consensus_core::hashing::sighash::pq_payment_signing_message;
+    use kaspa_txscript::{extract_pq_commitment, pay_to_address_script};
+    use sha2::{Digest, Sha256};
+    let corpus = fixture::corpus();
+    let chain: [u8; 32] = fixture::bytes(&corpus["chain_id_hex"]).try_into().unwrap();
+    assert_eq!(chain, PQ_DEVNET_CHAIN_ID);
+    for key in corpus["keys"].as_array().unwrap() {
+        let address = Address::try_from(key["address"].as_str().unwrap()).unwrap();
+        assert_eq!(address.prefix, Prefix::PqDevnet);
+        assert_eq!(pay_to_address_script(&address).unwrap(), fixture::script(key));
+    }
+    let calculator = MassCalculator::new(&pq_devnet_params());
+    for case in corpus["cases"].as_array().unwrap() {
+        let signed = fixture::transaction(case);
+        assert!(verify(&signed, chain), "{}", case["name"]);
+        let expected = &case["expected"];
+        assert_eq!(signed.id().to_string(), expected["transaction_id_hex"].as_str().unwrap());
+        assert_eq!(hash(&signed.tx).to_string(), expected["full_hash_hex"].as_str().unwrap());
+        let assessment = calculator.assess_pq_transaction(&signed.as_verifiable()).unwrap();
+        assert_eq!(assessment.estimated_serialized_size, fixture::number(&expected["estimated_serialized_size"]));
+        assert_eq!(assessment.non_contextual_masses.compute_mass, fixture::number(&expected["compute_mass"]));
+        assert_eq!(assessment.non_contextual_masses.transient_mass, fixture::number(&expected["transient_mass"]));
+        assert_eq!(assessment.contextual_masses.storage_mass, fixture::number(&expected["storage_mass"]));
+        assert_eq!(assessment.fee, fixture::number(&expected["fee"]));
+        assert_eq!(assessment.minimum_relay_fee, fixture::number(&expected["minimum_relay_fee"]));
+        for record in case["signing"].as_array().unwrap() {
+            let index = record["input_index"].as_u64().unwrap() as usize;
+            let message = pq_payment_signing_message(&signed.as_verifiable(), index, chain).unwrap();
+            assert_eq!(message, fixture::bytes(&record["message_hex"]));
+            assert_eq!(format!("{:x}", Sha256::digest(&message)), record["message_sha256"].as_str().unwrap());
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&signed.tx.inputs[index].signature_script)),
+                record["witness_sha256"].as_str().unwrap()
+            );
+        }
+        for chain in corpus["reject"]["chain_ids_hex"].as_array().unwrap() {
+            assert!(!verify(&signed, fixture::bytes(chain).try_into().unwrap()));
+        }
+    }
+    for address in corpus["reject"]["addresses"].as_array().unwrap() {
+        assert!(Address::try_from(address["text"].as_str().unwrap()).is_err());
+    }
+    for output in corpus["reject"]["outputs"].as_array().unwrap() {
+        assert!(extract_pq_commitment(&fixture::script(output)).is_err());
+    }
+    for mode in corpus["reject"]["sighash_modes"].as_array().unwrap() {
+        let mut unsupported = fixture::transaction(&corpus["cases"][0]);
+        unsupported.tx.inputs[0].signature_script[2423] = mode.as_u64().unwrap() as u8;
+        assert!(!verify(&unsupported, chain));
+    }
 }
