@@ -31,7 +31,7 @@ regex.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
 tokio-stream.workspace = true
-tonic = { workspace = true, features = ["gzip"] }
+tonic = { workspace = true, features = ["gzip", "tls-ring"] }
 tonic-prost.workspace = true
 triggered.workspace = true
 workflow-core.workspace = true

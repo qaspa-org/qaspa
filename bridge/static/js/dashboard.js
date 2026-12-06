@@ -740,13 +740,11 @@ function initCollapsibles() {
   }
 }
 
-function updateBlocksChartFromWorkers(workers, walletFilter, allWorkers) {
+function updateBlocksChart(stats, blocks, walletFilter, days) {
   const blockBuckets = new Map();
-  for (const w of (workers || [])) {
-    const count = Number(w.blocks) || 0;
-    if (count <= 0) continue;
+  for (const w of collectBlockChartCounts(stats, blocks, walletFilter, days === 0)) {
     const label = `${w.instance || '-'} / ${displayWorkerName(w.worker)}`;
-    blockBuckets.set(label, (blockBuckets.get(label) || 0) + count);
+    blockBuckets.set(label, (blockBuckets.get(label) || 0) + w.blocks);
   }
 
   const items = Array.from(blockBuckets.entries())
@@ -754,16 +752,12 @@ function updateBlocksChartFromWorkers(workers, walletFilter, allWorkers) {
     .sort((a, b) => (b.value || 0) - (a.value || 0));
 
   const top = items.slice(0, 7);
-  const rest = items.slice(7);
-  const restTotal = rest.reduce((a, b) => a + (Number(b.value) || 0), 0);
+  const restTotal = items.slice(7).reduce((a, b) => a + (Number(b.value) || 0), 0);
   if (restTotal > 0) top.push({ label: 'Other', value: restTotal });
 
-  const filter = normalizeWalletFilter(walletFilter);
-  const anyBlocks = (allWorkers || []).some(w => (Number(w.blocks) || 0) > 0);
-  const emptyMessage = filter && anyBlocks
-    ? 'No blocks match the current wallet filter. Clear the filter to see all blocks.'
-    : 'No blocks mined data to chart yet.';
-
+  const emptyMessage = normalizeWalletFilter(walletFilter)
+    ? 'No blocks match the current wallet and period filters.'
+    : 'No blocks mined data in the selected period.';
   renderDonutChart('blocksPie', 'blocksPieLegend', top, emptyMessage);
 }
 
@@ -974,7 +968,7 @@ async function refresh() {
       workersBody.appendChild(tr);
     });
 
-    updateBlocksChartFromWorkers(workers, filter, allWorkers);
+    updateBlocksChart(mergedStats, blocks, filter, dayFilter);
 
     // raw view is on /raw.html
   } catch (e) {
@@ -1149,7 +1143,7 @@ async function refresh() {
         workersBody.appendChild(tr);
       });
 
-      updateBlocksChartFromWorkers(workers, filter, allWorkers);
+      updateBlocksChart(cached.stats, blocks, filter, dayFilter);
 
       return;
     }
@@ -1493,7 +1487,7 @@ setInterval(() => {
     workersBody.appendChild(tr);
   });
 
-  updateBlocksChartFromWorkers(workers, filter, allWorkers);
+  updateBlocksChart(cached.stats, blocks, filter, dayFilter);
 })();
 initCollapsibles();
 refresh();

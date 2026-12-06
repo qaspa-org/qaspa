@@ -11,6 +11,7 @@ use kaspa_consensus_core::header::Header;
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::{task::runtime::AsyncRuntime, trace};
 use kaspa_grpc_client::GrpcClient;
+use kaspa_hashes::Hash;
 use kaspa_notify::scope::{BlockAddedScope, UtxosChangedScope, VirtualDaaScoreChangedScope};
 use kaspa_rpc_core::{Notification, RpcTransactionId, api::rpc::RpcApi};
 use kaspa_txscript::pay_to_address_script;
@@ -481,6 +482,7 @@ async fn daemon_utxos_propagation_test() {
     .await;
 
     mine_block(blank_address.clone(), &rpc_client1, &clients).await;
+    let fee_block = rpc_client1.get_sink().await.unwrap().sink;
 
     // Check UTXOs changed notifications
     for x in clients.iter() {
@@ -511,6 +513,10 @@ async fn daemon_utxos_propagation_test() {
     // Mine another block to accept the transactions from the previous block
     // The tx above is sending from miner address to user address
     mine_block(blank_address.clone(), &rpc_client1, &clients).await;
+    let reward = rpc_client1.get_block_reward_info(fee_block).await.unwrap();
+    let fees = SIMNET_PARAMS.pre_deflationary_phase_base_subsidy * NUMBER_INPUTS - TX_AMOUNT;
+    assert_eq!(reward.reward_amount, Some(SIMNET_PARAMS.pre_deflationary_phase_base_subsidy + fees));
+    assert_eq!(reward.merging_chain_block_hash, Some(rpc_client1.get_sink().await.unwrap().sink));
     let new_utxos = rpc_client1.get_utxos_by_addresses(vec![user_address]).await.unwrap();
     let new_utxo = new_utxos
         .iter()
@@ -605,11 +611,14 @@ async fn daemon_block_reward_info_test() {
     assert!(expected_reward > 0);
     assert_eq!(info.reward_amount, Some(expected_reward));
     assert!(info.confirmation_count.is_some());
+    assert!(rpc_client.get_current_block_color(hashes[0]).await.unwrap().blue);
 
     // The sink has not been merged by any chain block yet.
     let info = rpc_client.get_block_reward_info(hashes[2]).await.unwrap();
     assert_eq!(info.block_color, RpcBlockColor::Unknown);
     assert_eq!(info.reward_amount, None);
+    assert!(rpc_client.get_current_block_color(hashes[2]).await.is_err());
+    assert!(rpc_client.get_block_reward_info(Hash::from_bytes([0xAB; 32])).await.is_err());
 
     rpc_client.disconnect().await.unwrap();
     kaspad.shutdown();

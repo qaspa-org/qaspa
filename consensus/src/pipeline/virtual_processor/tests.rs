@@ -197,6 +197,60 @@ async fn antichain_merge_test() {
 }
 
 #[tokio::test]
+async fn merged_reward_queries_use_actual_coinbase_accounting() {
+    // Exercise the same payout script across several blue/red siblings, both
+    // with a positive subsidy and with zero subsidy (no coinbase output).
+    for subsidy in [0, MAINNET_PARAMS.pre_deflationary_phase_base_subsidy] {
+        let config = ConfigBuilder::new(MAINNET_PARAMS)
+            .skip_proof_of_work()
+            .edit_consensus_params(|p| {
+                p.blockrate.ghostdag_k = 1;
+                p.blockrate.max_block_parents = 4;
+                p.blockrate.mergeset_size_limit = 10;
+                p.pre_deflationary_phase_base_subsidy = subsidy;
+            })
+            .build();
+        let mut ctx = TestContext::new(TestConsensus::new(&config));
+        ctx.build_block_template_row(0..3).validate_and_insert_row().await.assert_tips();
+        let siblings = ctx.current_tips.clone();
+
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+        let merger = ctx.consensus.get_sink();
+        let ghostdag = ctx.consensus.get_ghostdag_data(merger).unwrap();
+        assert!(!ghostdag.mergeset_reds.is_empty(), "fixture must contain a red block");
+        let block = ctx.consensus.get_block(merger).unwrap();
+        let own_red = if subsidy == 0 {
+            assert!(block.transactions[0].outputs.is_empty());
+            0
+        } else {
+            block.transactions[0].outputs.last().unwrap().value
+        };
+
+        let mut blue_total = 0u64;
+        for sibling in siblings {
+            let merged = ctx.consensus.get_merged_block_context(sibling).unwrap().unwrap();
+            assert_eq!(merged.merging_chain_block_hash, merger);
+            assert_eq!(ctx.consensus.get_current_block_color(sibling), Some(merged.is_blue));
+            if merged.is_blue {
+                blue_total += ctx.consensus.get_merged_blue_reward(sibling, merger).unwrap();
+            } else {
+                assert!(ctx.consensus.get_merged_blue_reward(sibling, merger).is_err());
+            }
+        }
+        assert_eq!(blue_total + own_red, block.transactions[0].outputs.iter().map(|out| out.value).sum::<u64>());
+        assert!(ctx.consensus.get_merged_block_context(merger).unwrap().is_none());
+
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+        let accepting = ctx.consensus.get_sink();
+        let accepting_block = ctx.consensus.get_block(accepting).unwrap();
+        let blue_reward = accepting_block.transactions[0].outputs.first().map_or(0, |out| out.value);
+        let expected = blue_reward + own_red;
+        assert_eq!(ctx.consensus.get_merged_blue_reward(merger, accepting).unwrap(), expected);
+        assert_eq!(ctx.consensus.get_merged_block_context(merger).unwrap().unwrap().merging_chain_block_hash, accepting);
+    }
+}
+
+#[tokio::test]
 async fn basic_utxo_disqualified_test() {
     kaspa_core::log::try_init_logger("info");
     let config = ConfigBuilder::new(MAINNET_PARAMS)

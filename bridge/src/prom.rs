@@ -953,8 +953,19 @@ struct StatsResponse {
     internalCpu: Option<InternalCpuStats>,
     blocks: Vec<BlockInfo>,
     workers: Vec<WorkerInfo>,
+    /// Lifetime block counters, independent of the active-worker table.
+    #[serde(default)]
+    blockTotals: Vec<WorkerBlockTotal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bridgeUptime: Option<u64>, // Bridge uptime in seconds
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct WorkerBlockTotal {
+    instance: String,
+    worker: String,
+    wallet: String,
+    blocks: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1044,6 +1055,7 @@ async fn get_stats_json_filtered(instance_id: Option<&str>) -> StatsResponse {
         internalCpu: None,
         blocks: Vec::new(),
         workers: Vec::new(),
+        blockTotals: Vec::new(),
         bridgeUptime: None,
     };
 
@@ -1350,6 +1362,14 @@ async fn get_stats_json_filtered(instance_id: Option<&str>) -> StatsResponse {
     {
         let mut activity = activity_map.lock();
         for (key, mut worker) in worker_stats.into_iter() {
+            if worker.blocks > 0 {
+                stats.blockTotals.push(WorkerBlockTotal {
+                    instance: worker.instance.clone(),
+                    worker: worker.worker.clone(),
+                    wallet: worker.wallet.clone(),
+                    blocks: worker.blocks,
+                });
+            }
             // Populate difficulty and session uptime from collected metrics
             if let Some(&difficulty) = worker_difficulties.get(&key)
                 && difficulty > 0.0
@@ -1429,6 +1449,14 @@ async fn get_stats_json_filtered(instance_id: Option<&str>) -> StatsResponse {
     // internal mining even when no ASICs are connected.
     if let Some(icpu) = stats.internalCpu.as_ref() {
         stats.totalBlocks = stats.totalBlocks.saturating_add(icpu.blocksAccepted);
+        if icpu.blocksAccepted > 0 {
+            stats.blockTotals.push(WorkerBlockTotal {
+                instance: "-".to_string(),
+                worker: "InternalCPU".to_string(),
+                wallet: icpu.wallet.clone(),
+                blocks: icpu.blocksAccepted,
+            });
+        }
         // Internal CPU mining doesn't produce shares in the Stratum sense; however, blocks are
         // "shares too" operationally (they represent successful work). Counting accepted blocks
         // here prevents the Total Shares card from staying at 0 for CPU-only runs.
@@ -1661,6 +1689,26 @@ mod tests {
     fn temp_config_path() -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         std::env::temp_dir().join(format!("rkstratum_config_test_{}_{}.yaml", std::process::id(), nanos))
+    }
+
+    #[tokio::test]
+    async fn disconnected_worker_block_totals_remain_available() {
+        init_metrics();
+        let worker = WorkerContext {
+            instance_id: "block-totals-test".to_string(),
+            worker_name: "offline-miner".to_string(),
+            miner: "test".to_string(),
+            wallet: "test-wallet".to_string(),
+            ip: "127.0.0.1".to_string(),
+        };
+        record_block_found(&worker, 1, 1, "block-totals-test-hash".to_string());
+        record_disconnect(&worker);
+
+        let stats = get_stats_json(&worker.instance_id).await;
+        assert!(!stats.workers.iter().any(|w| w.worker == worker.worker_name));
+        let total = stats.blockTotals.iter().find(|w| w.worker == worker.worker_name).unwrap();
+        assert_eq!(total.wallet, worker.wallet);
+        assert_eq!(total.blocks, 1);
     }
 
     #[tokio::test]

@@ -15,5 +15,8 @@ duct = "0.13.7"
 [dependencies]
 faster-hex.workspace = true
 
+[dev-dependencies]
+duct = "0.13.7"
+
 [lints]
 workspace = true

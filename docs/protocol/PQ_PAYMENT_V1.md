@@ -14,7 +14,8 @@ review implementation. They are not an independent assurance provider. Root
 | Input | Exact commit / tree | Use |
 |---|---|---|
 | Requested foundation | ddde778a08f3bafda30444ae8eb3cefa36050f65 / 031c8ab020f7c8ab27cc8bf88aeb6adda169efb7 | Continue existing draft #33 |
-| Sync parent #29 | f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b / b1b231c2889c500b0a9ec8f77776ea7d20731769 | Preserve selected APIs and synchronization ownership |
+| Initial sync parent #29 | f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b / b1b231c2889c500b0a9ec8f77776ea7d20731769 | Original source intake |
+| Reconciled sync parent #29 | ff6b949707a34070f3a23abaa3900a5e705718ee / 694918d26c92f3413cb8f82ee177fd46eb908914 | Preserve selected review fixes and synchronization ownership |
 | Accepted product snapshot | a306bbc0cf11716c99c99d6bceb938d136a7d2e0 / 68caea97dc4a3bf1a4e9d2bbf2cdefca49be6581 | Product instructions already carried |
 | #18 ledger | 84297986a9921ccee03f4c43b63e17163b10506a | Retain existing inventory |
 | #20 intake | 30b16d0f6f046d64e62fb3314b1798cad66faa85 | Adapt crypto buffer/feature hygiene once; no wholesale service import |
@@ -24,11 +25,22 @@ RPC/dependency APIs. The old 0xc4 proposal conflicts with the recorded Toccata
 allocation despite this intermediate source still calling it unknown. A native
 script version resolves that conflict without allocating a version-0 opcode.
 
-Final read-only intake reconciliation observed `master` at
+Read-only intake reconciliation observed `master` at
 `2af05d25779099581e729a35df1f8f6232241655`. The accepted `a306bbc0` snapshot is
 one commit ahead, adding only the 28-line `AGENTS.md`; there is no protocol or
-runtime delta to merge. Those instructions remain in this tree. Selected #29
-head / #33 base `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b` is unchanged.
+runtime delta to merge. Those instructions remain in this tree.
+
+The subsequent #29 intake incorporates its eleven review-fix commits through
+`ff6b9497` in a two-parent merge. The reward RPC now derives attribution from
+retained acceptance data and actual fees in the captured merger context,
+matching the existing blue/red/non-DAA issuance rules. Wallet public-version and
+build-metadata APIs, optional RPC byte-array compatibility and the standalone
+gRPC TLS provider are preserved. The parent's P2P/pruning guards, bridge fixes
+and qualification additions retain their synchronization ownership; this is
+not a second synchronization inventory. Review found no change to PQ key,
+address, message, witness, genesis or resource bytes, so corpus r1 remains
+unchanged. The merged source requires its own RPC/reward, PQ node and shared
+check results in the PR receipt; pre-merge results do not qualify that source.
 
 | Rule | Actual validation/call boundary | Receiver/assertion |
 |---|---|---|
@@ -310,6 +322,10 @@ bytes followed by raw script bytes, so compact output starts with `0001`.
 Protobuf carries separate version and hex raw script. Neither representation is
 the signing message's little-endian version/length encoding. Hashes and
 outpoints use the corresponding native adapter without display-byte reversal.
+Optional RPC transaction models serialize `signatureScript` and `payload` as
+JSON byte arrays and accept either byte arrays or hex strings on input; omitted
+optional fields deserialize to `None`, and absent byte values serialize as `null`.
+Consumers must use that model's actual adapter.
 
 Each selected input must resolve to its actual current outpoint, amount,
 authorization, coinbase status and DAA metadata in the caller's trusted view.

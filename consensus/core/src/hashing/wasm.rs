@@ -31,7 +31,8 @@ mod tests {
     use super::*;
     use crate::hashing::sighash_type::{SIG_HASH_ALL, SIG_HASH_ANY_ONE_CAN_PAY, SIG_HASH_NONE, SIG_HASH_SINGLE};
 
-    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn wasm_sighash_mapping_preserves_all_six_consensus_values() {
         let cases = [
             (SighashType::All, SIG_HASH_ALL),

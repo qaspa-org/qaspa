@@ -17,6 +17,7 @@ use crate::{
             DB,
             acceptance_data::AcceptanceDataStoreReader,
             block_transactions::BlockTransactionsStoreReader,
+            daa::DaaStoreReader,
             ghostdag::{GhostdagData, GhostdagStoreReader},
             headers::{CompactHeaderData, HeaderStoreReader},
             headers_selected_tip::HeadersSelectedTipStoreReader,
@@ -693,116 +694,136 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_current_block_color(&self, hash: Hash) -> Option<bool> {
-        let _guard = self.pruning_lock.blocking_read();
-
-        // Verify the block exists and can be assumed to have relations and reachability data
-        self.validate_block_exists(hash).ok()?;
-
-        // Verify that the block is in future(retention root), where Ghostdag data is complete
-        self.services.reachability_service.is_dag_ancestor_of(self.get_retention_period_root(), hash).then_some(())?;
-
-        let sink = self.get_sink();
-
-        // Optimization: verify that the block is in past(sink), otherwise the search will fail anyway
-        // (means the block was not merged yet by a virtual chain block)
-        self.services.reachability_service.is_dag_ancestor_of(hash, sink).then_some(())?;
-
-        let mut heap: BinaryHeap<Reverse<SortableBlock>> = BinaryHeap::new();
-        let mut visited = BlockHashSet::new();
-
-        let initial_children = self.get_block_children(hash).unwrap();
-
-        for child in initial_children {
-            if visited.insert(child) {
-                let blue_work = self.ghostdag_store.get_blue_work(child).unwrap();
-                heap.push(Reverse(SortableBlock::new(child, blue_work)));
-            }
-        }
-
-        while let Some(Reverse(SortableBlock { hash: descendent, .. })) = heap.pop() {
-            if self.services.reachability_service.is_chain_ancestor_of(descendent, sink) {
-                let decedent_data = self.get_ghostdag_data(descendent).unwrap();
-
-                if decedent_data.mergeset_blues.contains(&hash) {
-                    return Some(true);
-                } else if decedent_data.mergeset_reds.contains(&hash) {
-                    return Some(false);
-                }
-
-                // Note: because we are doing a topological BFS up (from `hash` towards virtual), the first chain block
-                // found must also be our merging block, so hash will be either in blues or in reds, rendering this line
-                // unreachable.
-                kaspa_core::warn!("DAG topology inconsistency: {descendent} is expected to be a merging block of {hash}");
-                // TODO: we should consider the option of returning Result<Option<bool>> from this method
-                return None;
-            }
-
-            let children = self.get_block_children(descendent).unwrap();
-
-            for child in children {
-                if visited.insert(child) {
-                    let blue_work = self.headers_store.get_header(child).unwrap().blue_work;
-                    heap.push(Reverse(SortableBlock::new(child, blue_work)));
-                }
-            }
-        }
-
-        None
+        self.get_merged_block_context(hash).ok().flatten().map(|context| context.is_blue)
     }
 
-    /// If block hash doesn't exist, returns Err
-    ///
-    /// For a given block hash, try to find its `MergedBlockContext`
+    /// Find the merging chain block relative to one captured sink.
     fn get_merged_block_context(&self, hash: Hash) -> ConsensusResult<Option<MergedBlockContext>> {
         let _guard = self.pruning_lock.blocking_read();
-
         self.validate_block_exists(hash)?;
 
         if !self.services.reachability_service.is_dag_ancestor_of(self.get_retention_period_root(), hash) {
             return Err(ConsensusError::General("the queried hash does not have retention root in its past"));
         }
-
         let sink = self.get_sink();
-        if !self.services.reachability_service.is_dag_ancestor_of(hash, sink) {
+        if hash == sink || !self.services.reachability_service.is_dag_ancestor_of(hash, sink) {
             return Ok(None);
         }
 
+        let sink_blue_score = self.get_header(sink)?.blue_score;
         let mut heap: BinaryHeap<Reverse<SortableBlock>> = BinaryHeap::new();
         let mut visited = BlockHashSet::new();
-
-        for child in self.get_block_children(hash).unwrap() {
+        for child in self.get_block_children(hash).ok_or(ConsensusError::MissingData(hash))? {
             if visited.insert(child) {
-                let blue_work = self.ghostdag_store.get_blue_work(child).unwrap();
+                let blue_work = self.get_header(child)?.blue_work;
                 heap.push(Reverse(SortableBlock::new(child, blue_work)));
             }
         }
 
-        while let Some(Reverse(SortableBlock { hash: decedent, .. })) = heap.pop() {
-            if self.services.reachability_service.is_chain_ancestor_of(decedent, sink) {
-                let decedent_data = self.get_ghostdag_data(decedent).unwrap();
-
-                return Ok(if decedent_data.mergeset_blues.contains(&hash) {
-                    Some(MergedBlockContext { merging_chain_block_hash: decedent, is_blue: true })
-                } else if decedent_data.mergeset_reds.contains(&hash) {
-                    Some(MergedBlockContext { merging_chain_block_hash: decedent, is_blue: false })
+        while let Some(Reverse(SortableBlock { hash: descendant, .. })) = heap.pop() {
+            if self.services.reachability_service.is_chain_ancestor_of(descendant, sink) {
+                let data = self.get_ghostdag_data(descendant)?;
+                let is_blue = if data.mergeset_blues.contains(&hash) {
+                    true
+                } else if data.mergeset_reds.contains(&hash) {
+                    false
                 } else {
-                    // Note: because we are doing a topological BFS up (from `hash` towards virtual), the first chain block
-                    // found must also be our merging block, so hash will be either in blues or in reds, rendering this line
-                    // unreachable.
-                    kaspa_core::warn!("DAG topology inconsistency: {decedent} is expected to be a merging block of {hash}");
-                    None
-                });
+                    kaspa_core::warn!("DAG topology inconsistency: {descendant} is expected to be a merging block of {hash}");
+                    return Ok(None);
+                };
+                return Ok(Some(MergedBlockContext {
+                    merging_chain_block_hash: descendant,
+                    is_blue,
+                    confirmation_count: sink_blue_score.saturating_sub(data.blue_score),
+                }));
             }
-
-            for child in self.get_block_children(decedent).unwrap() {
+            for child in self.get_block_children(descendant).ok_or(ConsensusError::MissingData(descendant))? {
                 if visited.insert(child) {
-                    let blue_work = self.ghostdag_store.get_blue_work(child).unwrap();
+                    let blue_work = self.get_header(child)?.blue_work;
                     heap.push(Reverse(SortableBlock::new(child, blue_work)));
                 }
             }
         }
-
         Ok(None)
+    }
+
+    fn get_merged_blue_reward(&self, hash: Hash, merging_block: Hash) -> ConsensusResult<u64> {
+        let _guard = self.pruning_lock.blocking_read();
+        let merger = self.get_ghostdag_data(merging_block)?;
+        if !merger.mergeset_blues.contains(&hash) {
+            return Err(ConsensusError::General("the block is not blue in the specified merging context"));
+        }
+
+        // Reuse the retained acceptance data and UTXO inquirer. Compute the actual
+        // fees in this accepting context, not output positions or payout-script equality.
+        // This follows CoinbaseManager::expected_coinbase_transaction without
+        // revalidating transactions or changing consensus issuance.
+        let accepted_reward =
+            |accepting: Hash, rewarded: Hash, acceptance: &AcceptanceData, include_subsidy: bool| -> ConsensusResult<u64> {
+                let data = acceptance
+                    .iter()
+                    .find(|entry| entry.block_hash == rewarded)
+                    .ok_or(ConsensusError::MissingData(rewarded))?;
+                let subsidy = if include_subsidy {
+                    let block = self.get_block(rewarded)?;
+                    let coinbase = block.transactions.first().ok_or(ConsensusError::MissingData(rewarded))?;
+                    self.services
+                        .coinbase_manager
+                        .deserialize_coinbase_payload(&coinbase.payload)
+                        .map_err(|err| ConsensusError::GeneralOwned(err.to_string()))?
+                        .subsidy
+                } else {
+                    0
+                };
+                if data.accepted_transactions.iter().all(|tx| tx.index_within_block == 0) {
+                    return Ok(subsidy);
+                }
+                let txs = self.virtual_processor.get_populated_transactions_by_block_acceptance_data(
+                    None,
+                    data.clone(),
+                    accepting,
+                )?;
+                txs.iter().filter(|tx| !tx.tx.is_coinbase()).try_fold(subsidy, |total, tx| {
+                    let input = tx.entries.iter().try_fold(0u64, |sum, entry| sum.checked_add(entry.as_ref()?.amount));
+                    let output = tx.tx.outputs.iter().try_fold(0u64, |sum, output| sum.checked_add(output.value));
+                    input
+                        .zip(output)
+                        .and_then(|(input, output)| input.checked_sub(output))
+                        .and_then(|fee| total.checked_add(fee))
+                        .ok_or(ConsensusError::General("incomplete or invalid retained reward accounting"))
+                })
+            };
+
+        let non_daa = self
+            .daa_excluded_store
+            .get_mergeset_non_daa(merging_block)
+            .map_err(|_| ConsensusError::MissingData(merging_block))?;
+        // Non-DAA blues do not get their own output. A zero-reward blue also
+        // gets no output, so its reported reward is zero.
+        let mut reward = if non_daa.contains(&hash) {
+            0
+        } else {
+            let acceptance = self.get_block_acceptance_data(merging_block)?;
+            accepted_reward(merging_block, hash, &acceptance, true)?
+        };
+
+        // Only the selected parent in the captured merger gets its own red
+        // aggregate. Never read the current sink again after finding the merger.
+        if merger.selected_parent == hash {
+            let own = self.get_ghostdag_data(hash)?;
+            if !own.mergeset_reds.is_empty() {
+                let acceptance = self.get_block_acceptance_data(hash)?;
+                let non_daa = self
+                    .daa_excluded_store
+                    .get_mergeset_non_daa(hash)
+                    .map_err(|_| ConsensusError::MissingData(hash))?;
+                for red in own.mergeset_reds {
+                    let amount = accepted_reward(hash, red, &acceptance, !non_daa.contains(&red))?;
+                    reward = reward.checked_add(amount).ok_or(ConsensusError::General("reward amount overflow"))?;
+                }
+            }
+        }
+        Ok(reward)
     }
 
     fn get_virtual_state_approx_id(&self) -> VirtualStateApproxId {
