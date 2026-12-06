@@ -434,6 +434,13 @@ impl ClientHandler {
                 job_params.len()
             );
 
+            // An earlier template can finish formatting after reauthorization;
+            // never notify a miner about a job issued for a superseded payout.
+            if client_clone.authorization_snapshot() != (wallet_addr.clone(), authorization_epoch) {
+                debug!("Discarding obsolete job {} before notify", job_id);
+                return;
+            }
+
             // IceRiver expects minimal notification format (method + params only, no id or jsonrpc)
             // Send job ID in mining.notify
             let send_result = if is_iceriver {
@@ -739,6 +746,11 @@ impl ClientHandler {
                     is_iceriver_client,
                     is_bitmain_client
                 );
+
+                if client_clone.authorization_snapshot() != (wallet_addr.clone(), authorization_epoch) {
+                    debug!("Discarding obsolete job {} before notify", job_id);
+                    return;
+                }
 
                 // Send job ID in mining.notify
                 // })
