@@ -172,6 +172,12 @@ fn duplicate_submission_key(worker: &str, job_id: u64, template: &Hash, nonce: &
     format!("{worker}|{job_id}|{template}|{nonce}")
 }
 
+fn submitted_block_hash(block: &Block, nonce: u64) -> String {
+    let mut header = (*block.header).clone();
+    header.nonce = nonce;
+    kaspa_consensus_core::hashing::header::hash(&header).to_string()
+}
+
 struct DuplicateSubmitEntry {
     ts: Instant,
     outcome: DuplicateSubmitOutcome,
@@ -505,9 +511,7 @@ impl ShareHandler {
                 DuplicateSubmitOutcome::Unconfirmed => {
                     // A retry is the opportunity to reconcile an earlier lost response.
                     // Recreate the original hash, never submit the block a second time.
-                    let mut header = (*job.block.header).clone();
-                    header.nonce = nonce_val;
-                    let block_hash = kaspa_consensus_core::hashing::header::hash(&header).to_string();
+                    let block_hash = submitted_block_hash(&job.block, nonce_val);
                     if let Ok(is_blue) = kaspa_api.get_current_block_color(&block_hash).await {
                         info!("[BLOCK] reconciled previously unconfirmed {} block {}", if is_blue { "BLUE" } else { "RED" }, block_hash);
                         let now = Instant::now();
@@ -1734,6 +1738,14 @@ mod retention_tests {
 #[cfg(test)]
 mod duplicate_guard_tests {
     use super::*;
+
+    #[test]
+    fn lost_acknowledgement_reuses_exact_original_header_and_nonce() {
+        let block = Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]);
+        let first = submitted_block_hash(&block, 17);
+        assert_eq!(first, submitted_block_hash(&block, 17));
+        assert_ne!(first, submitted_block_hash(&block, 18));
+    }
 
     #[test]
     fn distinct_templates_never_collide_on_worker_job_id_and_nonce() {
