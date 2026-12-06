@@ -83,7 +83,8 @@ async fn run_profile_binding() {
     let legacy = Address::new(Prefix::Devnet, Version::PubKey, &[7; 32]).to_string();
     assert!(api.get_block_template(&legacy, "", "").await.is_err(), "unsupported payout must not be substituted");
     assert!(api.get_balances_by_addresses(std::slice::from_ref(&payout)).await.unwrap().is_empty());
-    assert!(client.add_peer("192.0.2.1:16511".try_into().unwrap(), true).await.is_err());
+    let peer_error = client.add_peer("192.0.2.1:16511".try_into().unwrap(), true).await.unwrap_err();
+    assert!(peer_error.to_string().contains("loopback"), "unexpected peer refusal: {peer_error}");
     assert!(client.get_connected_peer_info().await.unwrap().peer_info.is_empty());
 
     // Keep both the original directory and endpoint. The bridge must establish

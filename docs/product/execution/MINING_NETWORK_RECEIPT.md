@@ -11,7 +11,7 @@ and follows [execution coordination](README.md). It belongs to P2-01/P2-02 prepa
 and P2-03/P2-07 reward-source qualification. It does not close those full packages,
 H3/H4, D07, G1/G5/G7 or public B. Keep publication inside `qaspa-org/qaspa`.
 
-## 1. Source, scope and ordered implementation
+## 1. Initial intake: source, scope and ordered implementation
 
 | Input | Selected revision / disposition |
 |---|---|
@@ -40,7 +40,7 @@ The first implementation uses existing modules, with this order:
 6. Advance to B profile binding only when C/N supplies the concrete H1 identity and
    trusted configuration inputs below. H2 is not required for that next slice.
 
-**Allowed production/test surfaces:** the existing daemon helper and directly related
+**Initial-baseline production/test surfaces (extended only by the H1 slice in section 7):** the existing daemon helper and directly related
 integration tests; coinbase module tests; a focused CI entry only if needed to execute
 those actual tests. Root manifests, protocol bytes, wallet storage/signing, service
 projections, public economics and selected synchronization fixes retain their owners.
@@ -50,7 +50,8 @@ No second launcher, funding service, configuration registry or generic reward fr
 Phase 2's existing envelope, not an additional package budget. Complexity **5/10**;
 expected reliability **8/10 after the stated checks**; estimate confidence **7/10**.
 These are planning judgments, not measured reliability or completed work. Record actual
-diff size after implementation. Hardware, full B inputs and release work are separate.
+diff size after implementation. Baseline actual: 324 changed code/test lines, 74 CI lines
+and 201 receipt lines. Hardware, full B inputs and release work are separate.
 
 ## 2. Consumer and authority map at initial intake
 
@@ -88,7 +89,7 @@ consumer needs an integration-owner disposition/fix before reward-RPC attributio
 qualified. N supplies independent ledger cases and consumes the agreed parent fix;
 this contribution does not implement a second RPC correction or use that RPC as oracle.
 
-## 3. Development profile: retained values and pending B selection
+## 3. Initial baseline profile (available H1 fields superseded by section 7)
 
 The immediate harness baseline retains **simnet component-test semantics**. It is not
 the future controlled B money profile. The table records source values so that regression
@@ -162,7 +163,7 @@ wipe failed state or extend deadlines merely to hide a failed assertion.
 | `cargo test --release --locked -p kaspa-testing-integration --lib common::daemon::tests::directory_cleanup_preserves_failure -- --exact --nocapture` | **PASS: 1 passed** | Existing marker bytes survive initialization unwinding; successful disposable-directory cleanup remains enabled |
 | `cargo test -p kaspa-stratum-bridge --bin stratum-bridge` | **NOT RUN; only needed if bridge boundary changes** | Existing component/lifecycle evidence, no physical ASIC |
 | Rust 1.93.0 formatting, whitespace, Cargo metadata and CI YAML parsing | **PASS locally** | Syntax/format/configuration checks only; not compilation/runtime qualification |
-| Baseline compilation and independent diff review | **PASS** | Workspace check, Clippy, release build and WASM jobs passed; two source-review rounds had no remaining critical/high/medium finding. Whole workspace Test Suite still running at this receipt update |
+| Baseline compilation and independent diff review | **PASS** | Workspace check, Clippy, release build and WASM jobs passed; two source-review rounds had no remaining critical/high/medium finding. Whole-workspace job completion is not credited by this receipt update |
 
 The new construction tests are
 `processes::coinbase::tests::reward_ledger_filters_blues_and_preserves_red_contributions`
@@ -246,8 +247,8 @@ Full payout/mode job invalidation and lost-acknowledgement qualification remain 
 | Emission | Deflation starts at DAA 0; inherited 426-entry monthly table, per-block reward `ceil(table[month]/10)`; first reward 4,400,000,000 atomic units; stored 50,000,000,000 pre-deflation value is unreachable before start 0 |
 | Month/terminal boundary | 2,629,800 nominal seconds × 10 = 26,298,000 DAA units per schedule month; month 424 last positive, month 425 and later zero, starting DAA 11,176,650,000 |
 | Independent integer schedule sum | 2,061,644,244,967,998,000 atomic units for the complete nominal table-slot sum; ceiling adjustment is 5,172,816,600 atoms relative to 1-BPS table scaling. This is arithmetic over inherited table slots, not accepted/spendable supply or a selected public cap |
-| DAA | Minimum 150 samples; 661-sample window; sampled every 40 blocks; retained development algorithm. Low-hashrate/stall/recovery observations remain NOT RUN |
-| History/depth | Finality 432,000, merge 36,000, pruning 1,080,000 block-depth parameters; these are not interchangeable with arbitrary DAA-score differences |
+| DAA | Minimum 150 samples; 661-sample window; sampling uses the eligible DAA index modulo 40; retained development algorithm. Low-hashrate/stall/recovery observations remain NOT RUN |
+| History/depth | Finality 432,000, merge 36,000, pruning 1,080,000 blue-score depth parameters; these are not interchangeable with arbitrary DAA-score differences |
 | Activation | Crescendo active from start; legacy ML-DSA master disabled permanently; compact payment v1 rules active for this profile |
 | Resource bounds | Script metadata 150 bytes / coinbase payload 204 bytes; inherited mass coefficients 1 per tx byte, 2 per script byte, 800 per sigop, block mass maximum 2,000,000; common P0 contract owns class-specific rules |
 
@@ -262,9 +263,11 @@ The focused workflow now includes the shared genesis/profile tests, eight node d
 network tests, six bridge config/identity/cancellation/retirement tests, the retained bridge component
 suite and `bridge/tests/profile_binding.rs::pq_profile_bridge_reopen_and_replacement`.
 The real-daemon scenario covers missing/wrong trust, clean identity, compact template request,
-actual verbose fee RPC, unsupported payout, non-loopback AddPeer refusal, same-directory
+actual verbose fee RPC, unsupported payout, an explicit loopback-only AddPeer error, same-directory
 reopen, and a different network replacing the same endpoint. It then requires identity-specific
 rejection of template, balance and old-work submission calls, followed by shutdown cancellation.
+Wrong-directory byte preservation is covered separately by the marker/startup fixtures; the live
+scenario does not claim a byte snapshot of a closed production database.
 **New-slice runtime result: PENDING.** Formatting, whitespace and Cargo metadata checks pass;
 these do not substitute for compilation or runtime evidence.
 
