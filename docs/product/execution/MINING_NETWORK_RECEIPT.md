@@ -733,3 +733,32 @@ No production dependency, new service, monetary change or hardware claim.
 This candidate remains **NOT RUN** pending native execution.
 
 Incorporate the nonoverlapping Core snapshot `534bfe67a4b3914d7b74a689a89148b1f877252c` in the same commit.
+
+
+## 22. P2-09 development evidence preservation candidate
+
+Preserve the exact profile integration executable that runs all three named
+checks (fresh sync/restart, reward reorg, Stratum wire), plus the exact signed
+relay test and VM calibration executables already used by the focused
+workflow. The tests execute the retained copies, rather than rebuilding them
+later for upload. Keep the actual checkout SHA/tree, toolchain, host,
+Cargo.lock/protocol/corpus digests and independent genesis JSON.
+The artifact name now uses the checked-out PR head, not its merge-ref SHA.
+
+Every successful reward checkpoint records public JSONL: sink, virtual DAA,
+canonical outpoint, receiver, script version/bytes, integer amount and actual
+entry/maturity context. Atomic values/scores are decimal strings. These
+observations are not wallet ownership, backup or full history. Preserve
+only the public frozen corpus (explicitly synthetic test keys, never fund)
+and public ledger observations; no runtime wallet seeds, backups or
+database dump. Retain same-source Linux release node/bridge binaries with
+CLI version smoke and a checksum manifest. Their separate `built-cli`
+label is intentional: the in-process qualification harness does not prove
+external-process equivalence. The existing CI artifact is the only delivery
+mechanism; no new release/backup service or publication.
+
+These changes are a development evidence candidate, **NOT RUN** on this
+source. Full preserved populated B data, H2-covered funding and H4 restored
+spend, actual ASIC, selected release parameters and unchanged H6 release
+artifacts remain open with their existing owners. Consumed nonoverlapping
+Core snapshot `392de506ef1d1e3f35845ff6b03b2ba1cf9e5a08` (consensus tests/logging and services handoff only).

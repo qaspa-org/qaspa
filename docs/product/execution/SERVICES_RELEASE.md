@@ -1,12 +1,26 @@
 # B services and release contribution
 
-**Status:** Ready for bounded assignments; implementation and runtime qualification are pending. Exact public protocol fields and the live money fixture remain producer-owned inputs.
+**Status:** Ready for bounded assignments. Core #33 now provides an implementation-candidate H1 payment contract and public vectors for consumer development; live H3/H4 funding/restore and full service qualification remain pending. Candidate bytes are not a public-release freeze.
 
 **Parent:** [Execution entry point](README.md). Read [Phase 3](../phases/PHASE_3_SERVICES_RELEASE.md), [chain accounting](../details/CHAIN_ACCOUNTING.md), [handoffs H1/H4/H5/H6](../details/DELIVERY_HANDOFFS.md), [team ownership](../TEAM_EXECUTION.md) and [qualification](../QUALIFICATION_PLAN.md).
 
 **Recorded references:** synchronization source `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`; product-plan reference `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`. These identify inspected inputs, not permission to consume a moving head without review.
 
 **Initial profile:** native Linux x86_64, a controlled local/development network and the existing service deployment. Additional platforms and public launch are not implied.
+
+### Current stacked intake — 7 December 2026 (snapshot, refresh before dispatch)
+
+The historical `f9e14aa` intake above remains provenance, **not** the active implementation base. Verify each live head before creating the first service commit and record the actual consumed revision. At this snapshot, all three PRs are Draft; no pending branch is a released build.
+
+| Producer | Checked head and scope | What Services may consume now |
+|---|---|---|
+| [Sync #29](https://github.com/qaspa-org/qaspa/pull/29) | `84d7a2a1`: selected upstream RPC/dependency/node fixes; Core is still catching up with recent Sync commits | Do **not** cherry-pick or directly merge sync patches in S. The Core integration owner reconciles them, then S updates from the agreed Core revision. |
+| [Core #33](https://github.com/qaspa-org/qaspa/pull/33) | `534bfe67`: shared compact PQ payment implementation candidate, `docs/protocol/PQ_PAYMENT_V1.md` and `testing/fixtures/pq_payment_v1.json` (`pq-payment-v1-r1`) | **Use as the S branch base.** Consume actual candidate vectors and the native RPC/model behavior: `pq-devnet-1`, Bech32m `qaspa-dev1...`, compact script version 1 and raw 32-byte commitment. Verify against the exact checked source; do not copy the old `kaspa:`/`qaspa:` alias or invent an S-only codec. |
+| [Mining/network #34](https://github.com/qaspa-org/qaspa/pull/34) | `c48300bb`: sibling child of Core, profile/node/bridge binding and reward/network test work | **Not the S branch base.** Inspect its identity/profile behavior and public accepted-state/reward tests as a producer contract. H3 covered-wallet funding and final physical ASIC evidence are **not** established merely by its profile tests. Wait for the exact qualified reward/outpoint/DAA receipt only for live money E2E. |
+
+Create the first Services Draft PR from an exact current `mvp/core` commit with `base=mvp/core` (sibling of #34). The first independent P3-02 PostgreSQL checkpoint/replay fix does not depend on merging #34 or finishing H3/H4. For the later live integration, combine accepted Core/Mining/Wallet artifacts in an isolated integration checkout at recorded SHAs, then run the same node → SQL → API/socket → browser fixture; do not silently merge #34 into S or copy reward logic. The integration owner handles retargeting after parent merges/squashes.
+
+**H1 consumer contract now available for development:** the Core candidate includes canonical address/script vectors and public identity/amount/transaction fields. Native Serde RPC still exposes `u64` as JSON numbers; **S must preserve exact monetary and DAA integers across Go, SQL and browser** (for example, explicit decimal-string DTOs at a reviewed service API boundary), not assume JavaScript `number` safely covers the protocol range. Do not change node wire encoding independently. `GetServerInfoResponse` identity advertising does not turn an untrusted RPC view into a trustworthy one. Use the recorded Core corpus digest and actual consumer test results; future Core changes trigger only affected contract checks. This is an implementation input, **not** S accepting H1 as final cryptographic/security qualification.
 
 ## 1. Goal, owner and boundary
 
@@ -35,7 +49,7 @@ Follow [repository instructions](../../../AGENTS.md), including when delegating:
 
 ## 2. Branch and integration contract
 
-The proposed services branch is `mvp/services`, reviewed against `mvp/core`; the foundation is based on `sync/rusty-kaspa-integration`. Only the foundation PR is being created now. Wallet and services are planned siblings. Do not stack services on the complete wallet branch or merge contribution branches into the foundation to make its PR depend on them.
+The proposed services branch is `mvp/services`, reviewed against `mvp/core`; the foundation is based on `sync/rusty-kaspa-integration`. The Core #33 and Mining #34 Draft PRs already exist; this card does not create the Services PR. Wallet, Mining and Services are sibling branches. Do not stack Services on Mining or Wallet, or merge contribution branches into the foundation to make its PR depend on them.
 
 Pin the actual foundation commit, selected service intake and contract/corpus revision in the contribution receipt. After the parent PRs merge, reconcile the contribution with actual `master`, retarget its PR and rerun affected checks. The integration owner controls this order and shared-file arbitration; a clean textual merge does not prove compatible money semantics.
 
@@ -53,7 +67,7 @@ Before implementation, fill this small assignment header in the contribution PR;
 
 ## 3. Required input table
 
-The following fields must have explicit values or an explicit pending status. A method name, inherited prefix or nonempty JSON response is insufficient. Final measurements and public-release evidence need not block implementation of already settled fields. At this foundation stage, exact H1 public wire fields remain **WAIT**; do not treat the plan as an implemented compact output or ordinary PQ signer.
+The following fields must have explicit values or an explicit pending status. A method name, inherited prefix or nonempty JSON response is insufficient. Final measurements and public-release evidence need not block implementation of already settled fields. Core #33 now has an **implementation-candidate** H1 contract and corpus for the fields it specifies. Mark those candidate fields **AVAILABLE FOR CONSUMER IMPLEMENTATION, NOT RELEASE QUALIFIED** after checking the exact source/corpus revision; keep absent or changing fields **WAIT** with their C/N producer. Do not treat the candidate as released binaries or as proof of live service behavior.
 
 | Input | Authoritative producer and minimum receipt | Dependent work waits for | Work that can continue |
 |---|---|---|---|
@@ -157,7 +171,7 @@ Only the explicitly supported predecessor schema needs a compatibility path. Do 
 
 ## 6. After H4/H5: close P3-05 with real money evidence
 
-P3-05 joins the existing wallet/mining and service results. H3 may provide early valid funding; full reward-edge qualification remains N-owned. Do not wait for physical ASIC evidence to run software-mined local integration, and do not present that run as hardware qualification.
+P3-05 joins the existing wallet/mining and service results. Mining #34 provides candidate profile/bridge/reward-network behavior as a **sibling** of this work; it does not by itself supply the H3 covered-wallet payout or H4 paid/restore fixture. H3 may provide early valid funding after W's H2; full reward-edge qualification remains N-owned. Do not wait for physical ASIC evidence to run software-mined local integration, and do not present that run as hardware qualification.
 
 The H5 input here is the agreed acceptance/checkpoint/coverage interface. This integration produces H5's final live evidence; it does not wait for that same evidence to exist already.
 

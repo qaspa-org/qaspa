@@ -60,8 +60,11 @@ jobs:
         run: |
           mkdir -p mining-network-logs
           git rev-parse HEAD | tee mining-network-logs/source.txt
+          git rev-parse 'HEAD^{tree}' > mining-network-logs/source-tree.txt
           rustc --version --verbose | tee mining-network-logs/toolchain.txt
           uname -a | tee mining-network-logs/host.txt
+          sha256sum Cargo.lock docs/protocol/PQ_PAYMENT_V1.md testing/fixtures/pq_payment_v1.json > mining-network-logs/source-inputs.sha256
+          python3 testing/fixtures/pq_genesis_reference.py > mining-network-logs/genesis.json
       - name: Independent reward ledger and inherited coinbase regression
         run: |
           set -o pipefail
@@ -109,21 +112,39 @@ jobs:
           grep -F 'test kaspaapi::identity_tests::trusted_pq_binding_uses_the_core_identity_contract ... ok' mining-network-logs/bridge-components.log
           grep -F 'test kaspaapi::identity_tests::node_operation_observes_shutdown_before_polling_work ... ok' mining-network-logs/bridge-components.log
           grep -F 'test kaspaapi::identity_tests::retired_connection_releases_notification_forwarder ... ok' mining-network-logs/bridge-components.log
-      - name: Real node and bridge profile reopen and replacement
+      - name: Build and execute exact preserved profile qualification binary
+        shell: bash
         run: |
-          set -o pipefail
-          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- pq_profile_bridge_reopen_and_replacement --exact --nocapture 2>&1 | tee mining-network-logs/profile-binding.log
-          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/profile-binding.log
-      - name: Real PoW competing-branch reward reorganization
-        run: |
-          set -o pipefail
-          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- pq_reward_reorg_recalculates_virtual_entry_score --exact --nocapture 2>&1 | tee mining-network-logs/reorg.log
-          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/reorg.log
-      - name: Real Stratum TCP authorization and PoW submit
-        run: |
-          set -o pipefail
-          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- pq_stratum_wire_authorize_submit_and_reauthorize --exact --nocapture 2>&1 | tee mining-network-logs/stratum-wire.log
-          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/stratum-wire.log
+          set -euo pipefail
+          mkdir -p mining-network-logs/executables
+          build_json="$(mktemp)"
+          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding --no-run --message-format=json > "$build_json"
+          binary="$(python3 - "$build_json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              messages = [json.loads(line) for line in stream]
+          binaries = [msg["executable"] for msg in messages
+                      if msg.get("reason") == "compiler-artifact"
+                      and msg.get("target", {}).get("name") == "profile_binding"
+                      and "test" in msg.get("target", {}).get("kind", [])
+                      and msg.get("executable")]
+          assert len(binaries) == 1, binaries
+          print(binaries[0])
+          PY
+          )"
+          rm "$build_json"
+          install -m 755 "$binary" mining-network-logs/executables/profile_binding
+          cd bridge
+          evidence="$GITHUB_WORKSPACE/mining-network-logs"
+          check() {
+            "$evidence/executables/profile_binding" "$1" --exact --nocapture --test-threads=1 2>&1 | tee "$evidence/$2.log"
+            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$evidence/$2.log"
+          }
+          check pq_profile_bridge_reopen_and_replacement profile-binding
+          check pq_reward_reorg_recalculates_virtual_entry_score reorg
+          check pq_stratum_wire_authorize_submit_and_reauthorize stratum-wire
+          grep -h '^PQ_REWARD_CHECKPOINT ' "$evidence"/{profile-binding,reorg,stratum-wire}.log |
+            sed 's/^PQ_REWARD_CHECKPOINT //' > "$evidence/reward-checkpoints.jsonl"
       - name: Measure existing signed PQ relay workload (excluding compilation)
         shell: bash
         run: |
@@ -146,6 +167,8 @@ jobs:
           PY
           )"
           rm "$build_json"
+          install -m 755 "$binary" mining-network-logs/executables/signed-relay
+          binary="$GITHUB_WORKSPACE/mining-network-logs/executables/signed-relay"
           sha256sum "$binary" testing/fixtures/pq_payment_v1.json > mining-network-logs/relay-inputs.sha256
           rx_before="$(cat /sys/class/net/lo/statistics/rx_bytes)"
           tx_before="$(cat /sys/class/net/lo/statistics/tx_bytes)"
@@ -165,7 +188,8 @@ jobs:
           set -euo pipefail
           cargo build --release --locked -p kaspa-txscript --example pq_payment_calibration
           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
-          binary="$target_dir/release/examples/pq_payment_calibration"
+          install -m 755 "$target_dir/release/examples/pq_payment_calibration" mining-network-logs/executables/pq_payment_calibration
+          binary="$GITHUB_WORKSPACE/mining-network-logs/executables/pq_payment_calibration"
           sha256sum "$binary" >> mining-network-logs/relay-inputs.sha256
           : > mining-network-logs/vm-samples.jsonl
           for sample in $(seq 1 20); do
@@ -190,10 +214,32 @@ jobs:
                              "p95_ns": values[math.ceil(len(values)*0.95)-1], "max_ns": values[-1]})
           print(json.dumps(result, indent=2))
           PY
+      - name: Retain same-source development binaries and public corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p kaspad -p kaspa-stratum-bridge --bin kaspad --bin stratum-bridge
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          mkdir -p mining-network-logs/built-cli mining-network-logs/corpus
+          install -m 755 "$target_dir/release/kaspad" mining-network-logs/built-cli/kaspad
+          install -m 755 "$target_dir/release/stratum-bridge" mining-network-logs/built-cli/stratum-bridge
+          mining-network-logs/built-cli/kaspad --version > mining-network-logs/kaspad-version.txt
+          mining-network-logs/built-cli/stratum-bridge --version > mining-network-logs/stratum-bridge-version.txt
+          cp testing/fixtures/{pq_payment_v1.json,pq_payment_v1.schema.json,README.md} mining-network-logs/corpus/
+          printf '%s\n' 'executables/: exact executed test/calibration binaries' \
+            'built-cli/: same-source builds, version smoke only; not external-process qualified' \
+            'corpus/: public synthetic contract vectors; never fund these keys' \
+            'reward-checkpoints.jsonl: observed software-only public outpoints, not H2/H3 or a backup' \
+            'Development evidence only; no H6/public-release claim' > mining-network-logs/artifact-scope.txt
+          (
+            cd mining-network-logs
+            find executables built-cli corpus -type f -print0 | sort -z | xargs -0 sha256sum
+            sha256sum reward-checkpoints.jsonl genesis.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt
+          ) > mining-network-logs/artifact-inputs.sha256
       - name: Preserve focused results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mining-network-${{ github.sha }}
+          name: mining-network-${{ github.event.pull_request.head.sha || github.sha }}
           path: mining-network-logs
           if-no-files-found: error

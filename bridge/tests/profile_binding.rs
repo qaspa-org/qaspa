@@ -120,6 +120,34 @@ async fn reward_checkpoint(
                         assert_eq!(entry.address.as_ref(), Some(*address));
                         observed.push(entry.utxo_entry.clone());
                     }
+                    // Preserve public, actual node-indexed evidence only. No
+                    // wallet secret, backup or artificial credit is exported.
+                    let maturity = pq_devnet_params().coinbase_maturity();
+                    let entries: Vec<_> = expected
+                        .iter()
+                        .zip(&observed)
+                        .map(|((outpoint, address), entry)| {
+                            serde_json::json!({
+                                "transaction_id": outpoint.transaction_id.to_string(),
+                                "output_index": outpoint.index,
+                                "address": address.to_string(),
+                                "amount_sompi": entry.amount.to_string(),
+                                "script_version": entry.script_public_key.version(),
+                                "script_hex": hex::encode(entry.script_public_key.script()),
+                                "is_coinbase": entry.is_coinbase,
+                                "entry_daa": entry.block_daa_score.to_string(),
+                                "maturity_daa": entry.block_daa_score.checked_add(maturity).unwrap().to_string(),
+                            })
+                        })
+                        .collect();
+                    eprintln!(
+                        "PQ_REWARD_CHECKPOINT {}",
+                        serde_json::json!({
+                            "sink": sink.to_string(),
+                            "virtual_daa": after.virtual_daa_score.to_string(),
+                            "entries": entries,
+                        })
+                    );
                     return (after.virtual_daa_score, observed);
                 }
                 last_view = Some(after);
