@@ -438,3 +438,28 @@ mode/firmware, actual device username limits and covered payout is still
 Rustfmt, Clippy and the Stratum binary regression at the eventual final head
 must be observed as completed jobs before promotion of this slice. Historical
 native 139 PASS / 2 ignored and earlier Actions never qualify these new changes.
+
+## 11. P2-05 canonical PoW decision correction — pending CI
+
+Source audit on the inherited bridge identified a consensus mismatch. Although
+`share_handler` already invoked `kaspa_pow::State::check_pow` and assigned
+its result to `pow_passed`, block submission still branched on its **separate**
+`BigUint` calculation from `bridge/src/hasher.rs::calculate_target`. That
+diagnostic decoder lacks the sign-bit rule enforced by
+`math/src/lib.rs::Uint256::from_compact_target_bits`, which
+`consensus/pow/src/lib.rs::State::new` uses. For example, compact
+`0x1e800001` has a negative/signed mantissa: consensus uses target zero,
+while the diagnostic BigUint shift is nonzero.
+
+Commits `7282f2f5` and `c19d3cb6` make **only the canonical
+`check_pow` boolean** authorize a block submission. The BigUint result
+remains diagnostic; no new target algorithm, mining protocol, PoW variant or
+consensus rule is introduced. The new deterministic unit test
+`share_handler::canonical_pow_tests::signed_compact_mantissa_is_not_an_accepted_network_target`
+pins the mismatch. Local source review checked both the real decoder and
+the updated decision branch, including log consistency.
+
+**Evidence limit:** the corrected bridge source and new regression have
+not yet obtained a completed final-SHA CI run, so no PASS or hardware claim
+is attached to this section. The existing historical 139-pass run predates
+the fix. The current draft PR and parent stacks remain unmerged.
