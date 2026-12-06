@@ -1,4 +1,14 @@
-use crate::{consensus::test_consensus::TestConsensus, model::services::reachability::ReachabilityService};
+use crate::{
+    consensus::test_consensus::TestConsensus,
+    model::{
+        services::reachability::ReachabilityService,
+        stores::{
+            utxo_multisets::{UtxoMultisetsStore, UtxoMultisetsStoreReader},
+            utxo_set::UtxoSetStore,
+            virtual_state::{VirtualStateStore, VirtualStateStoreReader},
+        },
+    },
+};
 use kaspa_consensus_core::{
     BlockHashSet,
     api::ConsensusApi,
@@ -7,10 +17,13 @@ use kaspa_consensus_core::{
     blockstatus::BlockStatus,
     coinbase::MinerData,
     config::{ConfigBuilder, params::MAINNET_PARAMS},
-    tx::{ScriptPublicKey, ScriptVec, Transaction},
+    constants::{MAX_TX_IN_SEQUENCE_NUM, TX_VERSION},
+    muhash::MuHashExtensions,
+    subnets::SUBNETWORK_ID_NATIVE,
+    tx::{ScriptPublicKey, ScriptVec, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
 };
 use kaspa_hashes::Hash;
-use std::{collections::VecDeque, thread::JoinHandle};
+use std::{collections::VecDeque, sync::Arc, thread::JoinHandle};
 
 struct OnetimeTxSelector {
     txs: Option<Vec<Transaction>>,
@@ -89,6 +102,34 @@ impl TestContext {
         }
         self
     }
+    pub async fn build_and_insert_row_with_transactions(&mut self, transactions: Vec<Vec<Transaction>>) -> Vec<Hash> {
+        let parents = self.current_tips.iter().copied().collect::<Vec<_>>();
+        let mut blocks = Vec::with_capacity(transactions.len());
+        for (nonce, txs) in transactions.into_iter().enumerate() {
+            self.simulated_time += self.consensus.params().target_time_per_block();
+            let mut block = self.consensus.build_utxo_valid_block_with_parents(
+                blockhash::NONE,
+                parents.clone(),
+                self.miner_data.clone(),
+                txs,
+            );
+            block.header.timestamp = self.simulated_time;
+            block.header.nonce = nonce as u64;
+            block.header.finalize();
+            blocks.push(block);
+        }
+
+        self.current_tips.clear();
+        let mut hashes = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            let hash = block.header.hash;
+            self.validate_and_insert_block(block.to_immutable()).await;
+            self.current_tips.insert(hash);
+            hashes.push(hash);
+        }
+        hashes
+    }
+
 
     pub async fn build_and_insert_disqualified_chain(&mut self, mut parents: Vec<Hash>, len: usize) -> Hash {
         // The chain will be disqualified since build_block_with_parents builds utxo-invalid blocks
@@ -242,11 +283,13 @@ async fn merged_reward_queries_use_actual_coinbase_accounting() {
 
         ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
         let accepting = ctx.consensus.get_sink();
+        let captured_context = ctx.consensus.get_merged_block_context(merger).unwrap().unwrap();
+        assert_eq!(captured_context.merging_chain_block_hash, accepting);
         let accepting_block = ctx.consensus.get_block(accepting).unwrap();
         let blue_reward = accepting_block.transactions[0].outputs.first().map_or(0, |out| out.value);
         let expected = blue_reward + own_red;
         assert_eq!(ctx.consensus.get_merged_blue_reward(merger, accepting).unwrap(), expected);
-        assert_eq!(ctx.consensus.get_merged_block_context(merger).unwrap().unwrap().merging_chain_block_hash, accepting);
+        assert_eq!(captured_context.merging_chain_block_hash, accepting);
 
         if subsidy > 0 {
             // Retain the old merge context while a longer valid competing chain becomes selected.
@@ -259,8 +302,142 @@ async fn merged_reward_queries_use_actual_coinbase_accounting() {
             }
             assert_eq!(ctx.consensus.get_sink(), tip);
             assert!(!ctx.consensus.is_chain_block(merger).unwrap());
-            assert_eq!(ctx.consensus.get_merged_blue_reward(merger, accepting).unwrap(), expected);
+            assert!(
+                ctx.consensus.get_merged_block_context(merger).unwrap().is_none(),
+                "the current chain must no longer expose the captured merger context"
+            );
+            assert_eq!(
+                ctx.consensus.get_merged_blue_reward(merger, captured_context.merging_chain_block_hash).unwrap(),
+                expected,
+                "reward calculation must use the merger captured before the reorg"
+            );
         }
+    }
+}
+
+#[tokio::test]
+async fn merged_reward_queries_preserve_omitted_blue_output_positions_and_distinct_fees() {
+    let config = ConfigBuilder::new(MAINNET_PARAMS)
+        .skip_proof_of_work()
+        .edit_consensus_params(|p| {
+            p.blockrate.ghostdag_k = 3;
+            p.blockrate.max_block_parents = 4;
+            p.blockrate.mergeset_size_limit = 10;
+            p.blockrate.coinbase_maturity = 0;
+            p.pre_deflationary_phase_base_subsidy = 0;
+        })
+        .build();
+    let mut ctx = TestContext::new(TestConsensus::new(&config));
+    let payout_script = ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x51]));
+    ctx.miner_data = MinerData::new(payout_script.clone(), vec![]);
+
+    let funding = (1..=2u8)
+        .map(|tag| {
+            let outpoint = TransactionOutpoint::new(Hash::from_bytes([tag; 32]), 0);
+            let entry = UtxoEntry::new(1_000, payout_script.clone(), config.genesis.daa_score, false);
+            (outpoint, entry)
+        })
+        .collect::<Vec<_>>();
+    seed_test_utxos(&ctx.consensus, &funding);
+
+    let siblings = ctx
+        .build_and_insert_row_with_transactions(vec![
+            vec![],
+            vec![fee_transaction(funding[0].0, 1_000, 17, &payout_script)],
+            vec![fee_transaction(funding[1].0, 1_000, 31, &payout_script)],
+        ])
+        .await;
+    ctx.assert_tips_num(3);
+    ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+
+    let merger = ctx.consensus.get_sink();
+    let ghostdag = ctx.consensus.get_ghostdag_data(merger).unwrap();
+    assert_eq!(ghostdag.mergeset_blues.len(), siblings.len());
+    assert!(siblings.iter().all(|hash| ghostdag.mergeset_blues.contains(hash)));
+    assert!(ghostdag.mergeset_reds.is_empty());
+
+    let coinbase = &ctx.consensus.get_block(merger).unwrap().transactions[0];
+    assert_eq!(coinbase.outputs.len(), 2, "the zero-reward first blue must have no output");
+    assert!(coinbase.outputs.iter().all(|output| output.script_public_key == payout_script));
+    let mut output_values = coinbase.outputs.iter().map(|output| output.value).collect::<Vec<_>>();
+    output_values.sort_unstable();
+    assert_eq!(output_values, vec![17u64, 31]);
+
+    let mut queried_total = 0;
+    for (hash, expected) in siblings.iter().zip([0u64, 17, 31]) {
+        let context = ctx.consensus.get_merged_block_context(*hash).unwrap().unwrap();
+        assert!(context.is_blue);
+        assert_eq!(context.merging_chain_block_hash, merger);
+        let actual = ctx.consensus.get_merged_blue_reward(*hash, merger).unwrap();
+        assert_eq!(actual, expected);
+        queried_total += actual;
+    }
+    assert_eq!(queried_total, coinbase.outputs.iter().map(|output| output.value).sum::<u64>());
+}
+
+#[tokio::test]
+async fn merged_reward_queries_include_zero_and_positive_selected_parent_red_aggregates() {
+    for with_fees in [false, true] {
+        let config = ConfigBuilder::new(MAINNET_PARAMS)
+            .skip_proof_of_work()
+            .edit_consensus_params(|p| {
+                p.blockrate.ghostdag_k = 1;
+                p.blockrate.max_block_parents = 4;
+                p.blockrate.mergeset_size_limit = 10;
+                p.blockrate.coinbase_maturity = 0;
+                p.pre_deflationary_phase_base_subsidy = 0;
+            })
+            .build();
+        let mut ctx = TestContext::new(TestConsensus::new(&config));
+        let payout_script = ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x51]));
+        ctx.miner_data = MinerData::new(payout_script.clone(), vec![]);
+
+        let funding = (1..=3u8)
+            .map(|tag| {
+                let outpoint = TransactionOutpoint::new(Hash::from_bytes([tag; 32]), 0);
+                let entry = UtxoEntry::new(1_000, payout_script.clone(), config.genesis.daa_score, false);
+                (outpoint, entry)
+            })
+            .collect::<Vec<_>>();
+        if with_fees {
+            seed_test_utxos(&ctx.consensus, &funding);
+        }
+
+        let transactions = if with_fees {
+            vec![
+                vec![fee_transaction(funding[0].0, 1_000, 11, &payout_script)],
+                vec![fee_transaction(funding[1].0, 1_000, 23, &payout_script)],
+                vec![fee_transaction(funding[2].0, 1_000, 37, &payout_script)],
+            ]
+        } else {
+            vec![vec![], vec![], vec![]]
+        };
+        let siblings = ctx.build_and_insert_row_with_transactions(transactions).await;
+        ctx.assert_tips_num(3);
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+
+        let merger = ctx.consensus.get_sink();
+        let ghostdag = ctx.consensus.get_ghostdag_data(merger).unwrap();
+        assert!(!ghostdag.mergeset_reds.is_empty(), "fixture must contain red blocks");
+        let fees: [u64; 3] = if with_fees { [11, 23, 37] } else { [0, 0, 0] };
+        let fee_by_hash = siblings.iter().copied().zip(fees).collect::<std::collections::HashMap<_, _>>();
+        let expected_red = ghostdag.mergeset_reds.iter().map(|hash| fee_by_hash[hash]).sum::<u64>();
+        let merging_coinbase = &ctx.consensus.get_block(merger).unwrap().transactions[0];
+        let actual_red = if expected_red == 0 { 0 } else { merging_coinbase.outputs.last().unwrap().value };
+        assert_eq!(actual_red, expected_red);
+        if expected_red == 0 {
+            assert!(merging_coinbase.outputs.is_empty());
+        } else {
+            assert!(merging_coinbase.outputs.iter().all(|output| output.script_public_key == payout_script));
+        }
+
+        // Capture the merger context, then query it after a child block accepts the selected parent.
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+        let accepting = ctx.consensus.get_sink();
+        let captured = ctx.consensus.get_merged_block_context(merger).unwrap().unwrap();
+        assert!(captured.is_blue);
+        assert_eq!(captured.merging_chain_block_hash, accepting);
+        assert_eq!(ctx.consensus.get_merged_blue_reward(merger, accepting).unwrap(), expected_red);
     }
 }
 
@@ -362,6 +539,39 @@ async fn double_search_disqualified_test() {
         ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
     }
     ctx.assert_tips_num(1);
+}
+
+fn seed_test_utxos(consensus: &TestConsensus, utxos: &[(TransactionOutpoint, UtxoEntry)]) {
+    let genesis = consensus.params().genesis.hash;
+    let mut multiset = consensus.utxo_multisets_store.get(genesis).unwrap();
+    for (outpoint, entry) in utxos {
+        multiset.add_utxo(outpoint, entry);
+    }
+
+    {
+        let stores = consensus.virtual_stores();
+        let mut stores = stores.write();
+        stores.utxo_set.write_many(utxos).unwrap();
+        let mut virtual_state = (*stores.state.get().unwrap()).clone();
+        virtual_state.multiset = multiset.clone();
+        stores.state.set(Arc::new(virtual_state)).unwrap();
+    }
+
+    consensus.utxo_multisets_store.delete(genesis).unwrap();
+    consensus.utxo_multisets_store.insert(genesis, multiset).unwrap();
+}
+
+fn fee_transaction(outpoint: TransactionOutpoint, amount: u64, fee: u64, script: &ScriptPublicKey) -> Transaction {
+    assert!(fee > 0 && fee < amount);
+    Transaction::new(
+        TX_VERSION,
+        vec![TransactionInput::new(outpoint, vec![], MAX_TX_IN_SEQUENCE_NUM, 0)],
+        vec![TransactionOutput::new(amount - fee, script.clone())],
+        0,
+        SUBNETWORK_ID_NATIVE,
+        0,
+        vec![],
+    )
 }
 
 fn new_miner_data() -> MinerData {
