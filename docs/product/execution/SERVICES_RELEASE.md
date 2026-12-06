@@ -72,15 +72,35 @@ Where reward attribution needs a new RPC, N must establish its mapping to accept
 
 ## 4. Start now: inspect and complete independent slices
 
+### First assignable task: one durable acceptance/checkpoint update
+
+For a full S owner, begin with the existing **P3-02 accepted-effect/checkpoint boundary**, using the actual PostgreSQL test database and existing transaction/block representations. This is more useful than trying to finish every service concurrently. A frontend-only contributor uses section 7 instead.
+
+| Source seam verified at the recorded revision | First inspection/change |
+|---|---|
+| `services/indexer/VirtualChainProcessor.py`, `__update_transactions_in_db` | Trace removal and acceptance effects, their separate commits, the last complete prefix and in-memory start point |
+| `services/indexer/helper/KeyValueStore.py`, `set` | It creates its own session and commits the cursor independently; include the required cursor change in the selected recovery unit instead of relying on that success alone |
+| `services/indexer/main.py` and `dbsession.py` | Check saved-cursor startup and the actual session lifecycle; an empty database/latest-parent fallback does not establish coverage |
+
+1. Write the expected rows and checkpoint for one small disposable batch before invoking the updater. Cover a previously accepted transaction removed from the view, an accepted addition and repetition of the same response, using valid existing representations. Keep raw observations distinct from accepted effects.
+2. Select one coherent SQL transaction or demonstrate the existing recoverable unit for effects plus checkpoint. A small session-aware change to the existing helper is sufficient when applicable; do not introduce a transaction framework or a second cursor store.
+3. Prove that required transaction/input/output data and mappings are available before advertising the relevant prefix. If a prerequisite is absent, retain the incomplete batch for retry and leave the affected view incomplete. Presence of an accepting-block row alone is insufficient.
+4. Interrupt at the actual commit boundary, restart from the persisted checkpoint, replay and compare with the independently declared clean result. Update the in-memory cursor only after the corresponding durable result; duplicated responses must not count money twice.
+5. Deliver the changed boundary, real-DB command/results, defined view/coverage and retained limitations. This closes only the tested P3-02 slice. It does not qualify B's future address bytes, all balance projections or P3-05 live payments.
+
+Use an isolated test database with an explicit disposable identity; refuse destructive setup against an unmarked database. Existing node semantics and clearly labeled synthetic rows are enough for this component result. Final B field semantics still come from the relevant C/N handoff. No new node endpoint, event bus or production deployment is needed for this first task.
+
 ### P3-01 — Choose the actual service surfaces and reuse
 
 1. Read the pinned implementation and relevant PR #20 diff before modifying it. Record selected changes, already present behavior and remaining B-specific gaps. Wholesale import or completion of PR #20 is not required for independent work.
 2. Enumerate current address/script/amount/score/ID consumers across indexer, API, socket and browser. Record each wire and storage representation; retain actual script version/bytes separately from a script-class label.
-3. Identify the supported topology and history claim: authoritative current funds, bounded history or full retained history. Name required node/source capabilities. Leave unavailable capabilities explicit.
+3. Record the selected topology and separate claims for current funds and history, using the decision boundary below. Name required node/source capabilities. Do not select a smaller history claim just to make an unavailable source pass.
 4. Create or extend the expected-data fixture consumer in existing tests. Use one shared fixture identity and agreed transitions; synthetic data stays labeled synthetic until a producer supplies real H3/H4 evidence.
 5. Audit PR #20 harness reuse. At the inspected synchronization source, the explorer E2E Makefile still has a fixed readiness sleep and a `seed` target that only prints success. Neither establishes fixtures or B readiness; consume the relevant qualified correction or repair the bounded gap.
 
 **Independent receipt:** consumer map, selected intake, missing exact fields, runnable focused fixture/component checks and the next producer input. A reviewable contract/test slice may finish before live PQ payment support.
+
+**History decision for the first controlled join:** use a fresh isolated development chain/database and a local source able to serve the complete genesis-to-target fixture history. N supplies the actual start/target and source capability; S proves replay before claiming coverage. If the range is unavailable, keep that live check open and continue independent component work. A separately selected bounded-history profile needs an explicit start, supported starting ledger and owner-approved claim; current UTXO availability alone cannot establish historical acceptance coverage. S must not turn a missing archive or invalid cursor into an implicit latest-tip reset or a smaller public-history promise.
 
 ### P3-02 — Inspect and correct durable processing
 
@@ -132,6 +152,8 @@ These corrections can be reviewed independently if expected state is explicit an
 2. Use existing migration facilities and the smallest explicit version transition. Record supported readers/writers, retry point and unsupported old-reader behavior.
 3. Test actual old data, interruption/retry and consistent backup restore in a separate test instance. Withhold affected readiness during partial migration.
 4. Require a semantic reason and an available recovery source before a full reindex. Record an explicit no-migration result where appropriate; later A does not require reindexing unchanged B chain data.
+
+Only the explicitly supported predecessor schema needs a compatibility path. Do not build migration support for every historical experiment. A documented reset/rebuild of disposable development fixtures may be the selected setup procedure; it is not an upgrade or rollback procedure for an existing durable public chain.
 
 ## 6. After H4/H5: close P3-05 with real money evidence
 

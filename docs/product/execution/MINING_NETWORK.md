@@ -25,7 +25,7 @@ Follow the parent-update and retarget rules in the execution README.
 |---|---|---|
 | H0 / integration | Editing shared node/bridge contracts | Intake: sync #29 at `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`; master `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`. Recheck the selected branch before coding. |
 | H1 / C | Identity/output/signing-dependent implementation | Pending: exact candidate profile, output/address/verifier, resource formulas, API fields and corpus. |
-| D07 / owner with N | Qualifying genesis/economics | Fresh genesis/no premine accepted; numerical release values still require decision and derivation. |
+| D07 / owner with N | Qualifying release genesis/economics | Fresh genesis/no premine accepted; numerical release values still require decision and derivation. An explicitly provisional, isolated development profile may be prepared earlier under the settled identity and monetary rules. |
 | H2 / W, P1-04 | Covered-wallet H3 funding receipt | Pending: actual durable key, verified independent backup coverage, reserved payout destination and non-secret fixture reference. |
 | P1-01 / C with N | Early H3 reward construction and node acceptance | Pending: actual common output builder/class and applicable reward validation. Full wallet signing is not an H3 prerequisite. |
 | P1-01–03 / C | Ordinary spend/relay and the H4 money path | Pending: actual signer/witness/resource implementation in addition to the common output; no private mining copy. |
@@ -59,13 +59,30 @@ availability. S owns DB projections, cursors/checkpoints and browser presentatio
 node reward/acceptance facts, profile/reward fixtures and jobs. One implementation may
 satisfy both a P-package and a source route; do not duplicate its code or evidence budget.
 
-## 3. Work that can start now
+## 3. First assignment and independent work
 
-- Inspect selected sources and relevant sync changes; record shared-file ownership.
-- Prepare independent integer supply/reward calculations and the expected-ledger schema.
-- Prepare finite local topology, restart/reorg fixtures and resource measurement setup.
-- Inventory authorized hardware, firmware limits, bridge mode and operator settings.
-- Draft profile/capability checks with unresolved fields visibly marked.
+Start with the P2-01/P2-02 **profile and harness intake**, not a command to complete all of P2.
+This is a bounded slice of the existing packages, with no new task ID or coordination service.
+
+1. Read the selected parameter/genesis, daemon, RPC and bridge paths in section 4 and the
+   relevant #29 changes. Record the exact source and assign each shared edit to C or N.
+2. In the existing profile/PR receipt, map each chain-sensitive consumer to the immutable
+   identity it checks, its trusted expected value, configuration entry point and data directory.
+   Name missing fields for C rather than filling them from a display prefix or inherited network enum.
+3. Record each development-profile value with its unit and provenance: explicitly retained,
+   explicit local override or pending producer decision. Separate this from the public D07 manifest.
+   Unresolved public supply/block-rate values do not block the configuration map or test harness.
+4. Reuse the existing daemon/client helpers for isolated node directories, loopback endpoints,
+   explicit peers, condition-based waits and cleanup. Name the actual baseline tests from section 7
+   and their limits; do not create a second node launcher or funding service.
+5. Prepare an independent integer reward ledger and the three-node scenario rows below. Record
+   available ASIC model/firmware and operator configuration only if that access already exists.
+
+**First delivery:** a source/consumer map, a clearly provisional development-profile receipt,
+the selected existing test targets and the missing H1 fields. If a concrete inherited-boundary
+correction is implemented, include its real focused result; a source map alone remains Defined.
+Stop this slice when its receipt is reproducible and every missing input has an owner. The next
+code slice is profile binding once its required H1 fields arrive; H2 is not needed for that work.
 
 Do not freeze byte-dependent parsers, payout destinations or public parameters before H1.
 Do not expose payout keys before H2 or claim database-inserted/preallocated funds as H3.
@@ -93,6 +110,13 @@ The inspected coinbase builder separates eligible blue outputs and a red aggrega
 Maturity uses the actual UTXO entry and validator point of view. Preserve these distinctions;
 the current miner's username alone does not establish every reward's recipient.
 
+The existing reusable daemon/RPC harness lives in
+`testing/integration/src/common/{daemon,client,args,utils}.rs`; its cases are in
+`testing/integration/src/{daemon_integration_tests,rpc_tests,consensus_integration_tests}.rs`.
+Follow their actual setup/teardown and source configuration before extending them. Several
+inherited tests deliberately use simnet, skipped proof of work, classical destinations or
+test-policy overrides. Their regression success is not a B funding/relay qualification.
+
 ## 5. Ordered implementation and joins
 
 ### 5.1 Profile and genesis — P2-01/P2-02
@@ -112,6 +136,18 @@ the current miner's username alone does not establish every reward's recipient.
 7. Record development overrides. Changing a prelaunch genesis changes its profile and
    invalidates dependent evidence; a durable public chain cannot be reset as routine rollback.
 
+For the local profile, select only the values needed by its next assertion and label their
+scope. Lower test difficulty or shorter declared maturity can make controlled tests practical;
+they never select mainnet economics or weaken PQ authorization. H3 still mines valid work
+through the actual selected kHeavyHash/template path with applicable PoW and normal B
+monetary validation enabled. Inherited simnet `skip_proof_of_work` or direct preallocation
+can support narrowly labeled component tests, not H3 or the ordinary B money-path receipt.
+
+**Profile-binding acceptance:** on clean and reopened directories, node information and
+bridge configuration resolve to the same expected immutable identity; a deliberately wrong
+profile is rejected without changing its existing directory. Keep pending public parameters
+explicit. Do not mark B02/G1 or D07 closed from this earlier development-profile result.
+
 ### 5.2 Common reward output and early funding — P2-03 / H3
 
 1. Consume C's canonical builder and W's H2 payout destination. Check chain, class, script
@@ -126,6 +162,12 @@ the current miner's username alone does not establish every reward's recipient.
    complete wallet UI/restore, every P2 edge case or a physical ASIC.
 6. W consumes H3 for H4. Later append immature rejection, mature spend, peer confirmation
    and restored-wallet spending to the same fixture receipt instead of replacing its IDs.
+
+Wait for the chosen reward to appear in the declared authoritative accepted/UTXO view;
+the freshly constructed coinbase in a raw block is not sufficient. Use a bounded condition
+wait with the observed identity/score/outpoint in failure diagnostics, not a fixed sleep or
+assumed number of seconds. H3 may report an immature accepted output and its exact future
+eligibility condition; a spend PASS is appended only after that spend actually succeeds.
 
 The receipt includes profile/genesis/config/corpus/source revisions; destination and covered-key
 reference; source/producing blocks; coinbase ID/output index/atomic amount; accepting or explicit
@@ -168,6 +210,12 @@ Software funding unblocks development. Missing hardware is `NOT RUN` for P2-06/G
 it does not stop unrelated code/local tests and cannot be credited as physical-device PASS.
 This card authorizes no hardware purchase, paid hashrate or public-network publication.
 
+Before the physical run, confirm only its concrete prerequisites: named model/firmware,
+supported job mode, actual address length/username parsing, controlled endpoint/ports,
+the candidate node/bridge artifacts and a covered payout. Capture share, block and reward
+identifiers separately. Stop an incompatible device path with its exact mismatch; do not
+silently shorten an address, substitute a classical payout or change the PoW for a green test.
+
 ### 5.5 Reward ownership and maturity — P2-07
 
 1. Build a small deterministic DAG with distinct covered test destinations. Calculate expected
@@ -188,6 +236,24 @@ This card authorizes no hardware purchase, paid hashrate or public-network publi
 7. Give W/S one ledger revision with source contributions, actual outpoints, acceptance,
    maturity and expected present/spent/removed/reaccepted transitions; never include secrets.
 
+Use the following minimum branches within the existing B09 fixture. Expected arithmetic
+is written independently from the production reward function; compare it with the actual
+constructed transaction and then its accepted effects. These rows add no new reward rule.
+
+| Controlled input at the selected source | Expected construction/attribution check |
+|---|---|
+| Eligible blue with subsidy S and accepted fees F | Its recorded source destination receives S + F when positive |
+| Excluded non-DAA blue, or eligible blue with zero total | No output for that blue; later output positions must not be inferred from its unfiltered source position |
+| Eligible red | S + F contributes to the single current-merging-miner aggregate |
+| Non-DAA red | Accepted fees F alone contribute to that aggregate |
+| No positive red aggregate | No red output; do not manufacture a zero-valued receiver record |
+| Distinct sources sharing a payout script, including an earlier zero/excluded source | Preserve source contributions and actual output identities; matching an address or raw array index alone cannot prove attribution |
+| A transaction observed repeatedly but accepted only in the relevant context | Count its fee/effect according to the acceptance ledger once, not once per raw appearance |
+
+A reward-attribution RPC is a consumer to check against this independent ledger. Its returned
+amount is not its own oracle. Keep source block, constructed output, accepting context and
+current UTXO entry distinct, particularly after reacceptance or a changed view.
+
 ### 5.6 Network convergence and recovery — P2-08
 
 1. Run at least three independent node instances with separate storage and the same profile.
@@ -202,6 +268,25 @@ This card authorizes no hardware purchase, paid hashrate or public-network publi
    recovery sources/checkpoints without wiping data or silently replacing genesis.
 6. Preserve selected database-version/profile rules from sync; no independent storage
    migration redesign or duplicate upstream fixes belong here.
+
+Use three independently persisted instances on the local host; three hosts or a new cluster
+framework are not required. Assign their ports/directories through the existing harness and
+record the expected chain. Compare specific transaction/outpoint states at an agreed view;
+equal tips alone do not prove equality. A bounded pause of controlled mining while draining
+notifications, or detected view change followed by reconciliation, is enough for the fixture.
+
+| Existing B11/B12 scenario | Action and observable completion |
+|---|---|
+| Relay and persisted restart | Submit one real supported payment through node 1; observe acceptance and the same relevant outpoints on nodes 2/3. Restart one node with its existing directory and recover the same declared state |
+| Bounded partition/reconnect | Disconnect one instance, advance the controlled network and reconnect it; converge to the actual accepted state, with no duplicate monetary effect |
+| Controlled reorganization | Produce the selected fixture's competing branches through normal candidate rules; after reconnection assert removed/reaccepted transactions, spent/unspent state and recalculated maturity context rather than assuming all states are monotonic |
+| Fresh synchronization | Add a clean instance with the intended identity and declared source capabilities; reach the defined checkpoint and validate current funds independently of historical completeness |
+| Pruned or unavailable history | Request a declared historical range/cursor the source cannot provide; report the missing capability and supported recovery source, without resetting history or reporting an empty complete result |
+
+Retain failure state and diagnostics before cleanup. Do not replace the assertion with an
+unconditional retry, extend a deadline only to hide non-convergence, or wipe/reseed the nodes
+between the failure and its recovery assertion. New test names are chosen only when the
+actual test is added to the existing harness and recorded in its package receipt.
 
 ### 5.7 Preserve qualified artifacts — P2-09 / H6
 
@@ -233,6 +318,32 @@ Queued/skipped/missing components are not PASS. Changes reopen affected consumer
 outstanding material review and release parameters remain attached to their gates.
 A foundation merge closes its advertised core acceptance only. Full P2/H4/H5/public B stays
 open until the applicable wallet, services, network, hardware and review evidence joins.
+
+## 7. Verified test entry points and their limits
+
+The commands below refer to existing packages/targets inspected at the recorded source.
+They were not executed by this planning change. Run from the repository root on the actual
+implementation revision, with the recorded toolchain/features. Select the affected baseline;
+the list is not a requirement to rerun every suite after every document or unrelated edit.
+
+| Existing command | Useful evidence and important limit |
+|---|---|
+| `cargo test -p kaspa-consensus --lib processes::coinbase::tests` | Existing subsidy and payload regression baseline; it does not select D07 values or cover the new compact B reward by itself |
+| `cargo test --release -p kaspa-testing-integration --lib daemon_integration_tests::daemon_mining_test -- --exact` | Existing daemon/template/notification baseline. At the inspected source it uses simnet and a classical public-key payout; it is not H3 |
+| `cargo test --release -p kaspa-testing-integration --lib daemon_integration_tests::daemon_utxos_propagation_test -- --exact` | Existing UTXO/peer regression baseline. It includes classical keys and a test-policy override; it is not normal B relay or wallet qualification |
+| `cargo test -p kaspa-stratum-bridge --bin stratum-bridge` | Existing bridge component/lifecycle tests; no physical ASIC evidence |
+| `cargo test -p kaspa-stratum-bridge --features rkstratum_cpu_miner --bin stratum-bridge` | Existing optional CPU-miner feature tests if that route is selected; running this command alone is not accepted-block/reward evidence |
+
+The actual B H3/H4, reward matrix and three-node assertions must be added/adapted to the
+selected existing harness with real B inputs. Record their exact test names, feature/profile
+settings, invocation, executed-test count and relevant assertion results when implemented. A successful filter
+matching zero tests, a compile-only result or a skipped case cannot close the assigned result.
+
+Relevant source manifests are `consensus/Cargo.toml`, `testing/integration/Cargo.toml` and
+`bridge/Cargo.toml`. The existing ignored emission verification is historical-regression
+material; do not treat an ignored/default-not-run case as a fresh-chain supply audit.
+
+## 8. Scope, estimates and next handoff
 
 Reuse Phase 2's 1,650–3,750 changed-LOC planning envelope, estimate confidence 5/10.
 This card partitions existing work and adds no budget. Hardware access/time is separate.

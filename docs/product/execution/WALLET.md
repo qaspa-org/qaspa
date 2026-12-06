@@ -73,6 +73,20 @@ P0-11 explicitly permits independent atomic-write work before the key-material c
 Prefer the qualified library's agreed independent per-key representation; do not derive the persisted format from an internal Rust object or installed crate version.
 Supporting an experimental predecessor representation is an explicit input, not a requirement to support every historical format.
 
+## First assignable task now: the existing native commit boundary
+
+Assign the **writer-only part of P1-04** first. It consumes the selected Linux profile and existing wallet records; it does not require a new PQ schema. Work only in disposable profiles under isolated test directories. Record filesystem/locking assumptions and preserve the original fixture; loss/corruption scenarios never target a user's wallet.
+
+1. Trace the selected `LocalStore::commit` → inner `store` → `WalletStorage::try_store` path, including batching and cache publication. At the inspected source, a batch-mode `commit` may return without writing, while native `try_store` creates/truncates the destination file. Identify the actual durable acknowledgement before changing callers.
+2. Implement the smallest native replacement/locking correction within this path. Preserve the declared encrypted representation and ordinary create/open/export behavior; do not add payment-key fields, a second state store or cross-platform support in this slice.
+3. Exercise a known existing record A, a replacement B and restart at each meaningful write/acknowledgement boundary. A durably acknowledged B must reopen as B. An interrupted unacknowledged update must preserve recoverable data and report uncertainty where necessary; it cannot silently authorize a fresh payment action from an assumed older generation.
+4. Test a second writer, failed synchronization/replacement, lost acknowledgement and stale cache completion through the real native boundary. An injected process interruption tests that boundary; describe the filesystem primitives separately rather than claiming that process termination simulates every power-loss condition.
+5. Deliver the patch, the exact supported write/return/reopen behavior and reproducible focused results. This can complete an independent P1-04 slice after the parent merges. **H2 remains open** until real PQ keys, covered export/import and allocation are connected below.
+
+Source-verified starting points on the recorded sync revision are `wallet/core/src/storage/local/interface.rs` (`commit`, `flush`, its existing test module) and `wallet/core/src/storage/local/wallet.rs` (`WalletStorage::try_store`). From repository root, `cargo test -p kaspa-wallet-core --lib storage::local::interface::tests:: -- --list` enumerates that existing module; the same command without `-- --list` runs it. Check that the intended cases actually ran, and add the narrowly required native durability regressions in the owning tests. These commands were inspected, not executed by this planning change, and the existing two interface tests alone do not qualify durability.
+
+W may choose the smallest suitable lock/temp-file helpers and local test seams without reopening product decisions. C owns the new key-material/crypto contract. For the first client, use the existing encrypted file-export/import path and an explicitly recorded independent-copy custody acknowledgement; no new backup provider is implied. Verification of file contents and the user's declared storage custody remain separate facts.
+
 ## First slice: durable ownership and early H2 — P1-04
 
 **Start now:** source inspection and native durable-writer work. **Start typed PQ records after:** the exact P0-05/P0-11 tuple, APIs and interpretation are received.

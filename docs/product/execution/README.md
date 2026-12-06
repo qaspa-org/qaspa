@@ -11,7 +11,7 @@ Read the repository [agent instructions](../../../AGENTS.md), [product scope](..
 | Input | Exact snapshot | Use |
 |---|---|---|
 | Code foundation, PR #29 | f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b; tree b1b231c2889c500b0a9ec8f77776ea7d20731769 | Starting code for mvp/core; selected synchronization remains owned by its current workstream |
-| Accepted product requirements and repository instructions | master a306bbc0cf11716c99c99d6bceb938d136a7d2e0; tree 68caea97dc4a3bf1a4e9d2bbf2cdefca49be6581 | Bring the eight newer product documents and AGENTS.md into the foundation branch; do not use older plan copies from the sync branch |
+| Accepted product requirements and repository instructions | master a306bbc0cf11716c99c99d6bceb938d136a7d2e0; tree 68caea97dc4a3bf1a4e9d2bbf2cdefca49be6581 | The eight newer product documents and AGENTS.md are already carried by foundation commit 58323105566f9f0d5ffd53353d35e126438e88a3; compare later changes instead of importing them again |
 | Synchronization ledger, PR #18 | 84297986a9921ccee03f4c43b63e17163b10506a | Consume the selected 55 PORT/ADAPT rows and their actual integration disposition once; this MVP does not reduce the full sync assignment |
 | Separate source intake, PR #20 | 30b16d0f6f046d64e62fb3314b1798cad66faa85 | Inspect relevant security/service changes not already adopted by #29; no wholesale import or takeover |
 | Later invoice proposal, PR #19 | 3696ea1683149d370ec1a84a90e84235a77f0592 | Reference only; B first and unchanged released-B compatibility take precedence over older Genesis-invoice wording |
@@ -40,7 +40,7 @@ The mapping covers the existing 40 B and 9 later-A packages. Shared results, tes
 | Work | Start now | Exact input needed before dependent code | Later qualification dependency |
 |---|---|---|---|
 | C foundation | Source/intake mapping, claims, coupled contract research, fixture schema | Settle identity, suite/key material, output/address/witness and supported types before byte-dependent implementations | Actual measurements, consumer joins and required review before release freeze |
-| W storage | Existing storage/cache/export inspection; native writer/atomic replacement and interruption checks using existing test records | P0-05/P0-11 key kind/version/suite/length, reconstruction/import API and chain/account interpretation before persisting new B keys | H2 uses synthetic keys; actual funded restore remains H4 |
+| W storage | Existing storage/cache/export inspection; native writer/atomic replacement and interruption checks using existing test records | P0-05/P0-11 key kind/version/suite/length, reconstruction/import API and chain/account interpretation before persisting new B keys | H2 uses real disposable keys before funding; actual funded restore remains H4 |
 | W payments | Existing operation/UTXO/RPC flow analysis and timeout/restart scenario design | Real C signer, key lookup, mass/preflight and transaction-ID/prevout contract before integrating payment execution | H3 funding and H4 real send/restore/spend |
 | S pipeline | Existing DB/checkpoint inspection, exact-number handling, fixture structure and unavailable/stale UI behavior | Defined public identity/address/script/amount/state/capability fields before final parsers and node adapters | H4 real ledger plus H5 reconciliation; mocks do not close live E2E |
 | N mining/network | Source/profile inventory, harness preparation and hardware availability planning | H1 output/identity/resource contract; H2 covered payout key for H3 | H4 spend/restore and separate DAG/network/physical ASIC qualification |
@@ -48,7 +48,28 @@ The mapping covers the existing 40 B and 9 later-A packages. Shared results, tes
 
 **Wait for the specific consumed input, not the whole upstream PR or a completed MVP.** Do not invent protocol bytes, key serialization or money state to keep a dependent step moving. Continue a listed independent step, and name the missing field and its producer in the existing task/PR.
 
-The first dispatch is three parallel starts: C selects and settles the common contracts; W prepares the existing storage boundary; S prepares the existing service boundary. A frontend-only contributor receives the narrower P3-03 consumer slice described in the S brief. N work remains with the owner and advances as its particular inputs arrive.
+### First bounded assignment in each lane
+
+Assign the first result below, then the next slice in its card. A lane is the full area of responsibility; it is not one indivisible task that must be finished before review or handoff.
+
+| Lane | First assignment using existing packages | Checkable result before advancing | Does not close |
+|---|---|---|---|
+| C / owner | P0-01/02: inspect the selected tree, map monetary/validation callers and relevant reuse; prepare the ordered decision closure in the core card | Exact source/reuse/caller map, declared B/profile boundary and named owner/input/output for every unresolved contract slice; no guessed bytes | P0-03–P0-14, production primitives or cryptographic assurance |
+| W / teammate | P1-04's existing-record native writer portion | A focused actual storage change with repeatable interruption/reopen/concurrency evidence on Linux; original records and recovery artifacts preserved | New PQ key schema, coverage/allocation H2 or funded restore |
+| S / teammate | P3-01 intake plus one bounded P3-02 accepted-effect/checkpoint correction, using the existing DB/process | Explicit source-view assumption and real-DB replay/interruption comparison against clean expected state; any already-correct boundary has recorded evidence rather than a redundant rewrite | Final B wire adapters, full declared history or live P3-05 |
+| N / owner | P2-01/02 preparation and P2-03/07 reward-source mapping | Explicit isolated development-profile proposal/manifest and independently specified reward/acceptance cases; inherited test limits recorded | Approved public D07 values, H3 funding, full P2 or ASIC qualification |
+
+C, W and S can start those independent assignments together. N remains with the owner and advances as its specific inputs arrive. A frontend-only contributor receives the narrower P3-03 consumer slice, with a separate full S owner retained. The concrete steps, file boundaries and focused checks live in the linked cards; do not create a second task list from this table.
+
+### Closing a missing input without guessing or repeated permission requests
+
+1. The producing lane resolves ordinary implementation choices within the accepted scope: existing method placement, minimal record/API changes, the selected platform's persistence primitives and bounded test setup. It records the choice and evidence in the existing PR/spec. Routine choices do not need another product-owner approval.
+2. A consumer names the exact missing field/operation and the assertion it prevents, then requests it from C/N or its designated producer. For example, W requests material kind/version/length plus reconstruction errors, not a vague declaration that all H1 is finished. Continue the independent work listed above.
+3. The producer's usable handoff states the concrete representation/semantics, selected source and contract revision, callable boundary or field mapping, relevant failure behavior and a reproducible example/check. The consumer verifies the first assertion using that same revision. A bare API name, TODO value or self-declared READY flag is insufficient.
+4. An unresolved decision that is itself assigned to C/N is work to investigate and close, not an instruction to wait indefinitely for the owner to supply an implementation. Escalate only a concrete material change to the accepted product/security claim, monetary rules, release scope or paid/public action, with the smallest researched alternatives.
+5. If a settled value changes, the producer names affected consumers and checks before they adopt it. Update the existing normative definition and corpus once; retain unchanged evidence. Do not copy a private variant into each lane or add adapters for hypothetical future formats.
+
+Fixed deterministic fields can become implementation-ready before the complete release freeze. Measured limits, physical hardware and independent review keep their own later gates. That separation does not permit a weaker signature mode, validation bypass or a different monetary meaning in the controlled B scenario.
 
 ## 4. Early results that prevent circular waiting
 
@@ -72,7 +93,7 @@ The output builder goes to N before the full wallet UI. H2 does not wait for fun
 | Services contribution / mvp/services | mvp/core | First bounded existing-pipeline slice; live P3-05 closes only with real shared evidence |
 | Optional N contribution / mvp/mining-network | mvp/core | Remaining N implementation when a separate reviewable change exists; no empty branch/PR is required |
 
-Only the foundation PR is created by this preparation. Child names describe the intended bases when an implementation assignment starts. Create no empty PRs, automated reviewer assignments or new issues just to mirror every package.
+The foundation is [PR #33](https://github.com/qaspa-org/qaspa/pull/33). Child names describe the intended bases when an implementation assignment starts. Create no empty PRs, automated reviewer assignments or new issues just to mirror every package.
 
 1. Read root and applicable nested agent instructions, then create each contribution from the recorded foundation revision in a separate worktree/checkout. A shared worktree requires explicit nonoverlapping ownership.
 2. Keep wallet and services as sibling contributions. Neither imports the other's unreviewed implementation as a shortcut to a missing public interface.
@@ -99,10 +120,14 @@ If #29 merges before a child starts, use the equivalent updated foundation over 
 
 Use existing modules and storage. No new event bus, wallet database, generic crypto/provider registry, distributed wallet coordinator, invoice registry or extra explorer. First B does not add wallet RBF/fee-bump/on-chain abandon; keep safe original-operation retry. A compatibility requirements remain in the shared B foundation, while invoice behavior stays deferred.
 
+Preserve clear responsibilities and one owner per capability within those modules. Do not reorganize unrelated folders, introduce an interface without a present consumer, or copy a calculation solely to make a contribution appear independent. A shared primitive stays with its producer. Refactor only the concrete seam necessary for the assigned behavior, and include its affected consumers in that change.
+
 ## 7. Execution receipt and current limits
 
 Use the existing [task brief](../TEAM_EXECUTION.md#6-copyable-task-brief) and handoff receipt. At dispatch, fill owner/reviewer, exact source and contract/corpus revision, allowed paths, first result, actual checks, missing inputs and next consumer. Logical operation names in the briefs are requirements, not an instruction to introduce new interfaces or a task-tracking service.
 
 Record **Defined**, **Implemented** and **Qualified** separately. Accepting an early H2 or component slice does not mark its full parent package complete. Retain the later funded restoration, live service, network/ASIC and release assertions in the owning package until evidence exists. Use NOT RUN for an unexecuted check; pending/skipped CI is not PASS.
+
+For a filtered test invocation, verify that the intended tests actually ran; zero matching tests, disabled assertions or successful cleanup do not establish acceptance. Existing regression tests retain their actual input profile and guarantee. In particular, simulation, classical payout or skipped proof-of-work cannot stand in for the normal B funding/relay result; see the core and mining cards for source-checked entry points and their limits.
 
 The next core result is H0/H1 plus real primitives; the next W result is H2; the next S result is an authoritative component path ready to consume the shared ledger. All final protocol values, measured limits and full MVP runtime claims remain subject to the existing [qualification plan](../QUALIFICATION_PLAN.md).

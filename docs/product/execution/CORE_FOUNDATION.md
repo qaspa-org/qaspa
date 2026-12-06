@@ -14,6 +14,17 @@ Core is independently mergeable only when its actual supported paths build and i
 
 **Outside this first PR's completion claim:** full wallet storage/send/restore, H3 covered reward funding before W/H2 exists, H4/H5 product E2E, physical ASIC qualification, all network/reorg/pruning cases, public deployment and P0-15's final release freeze. Those requirements remain assigned, not waived.
 
+### First assignment and its stopping point
+
+Assign **P0-01/P0-02 intake first**, rather than an unbounded instruction to implement all of core. The implementer reads the selected source and returns one short source/rule/consumer map in the existing PR or planned normative document:
+
+1. Record the actual parent/foundation refs, applicable instructions and relevant source changes since this card's snapshot. For each consumed #18/#20 change, identify its current implementation or the exact remaining difference; do not redo the synchronization inventory.
+2. Name the initial profile, ordinary payment/change/reward paths, inherited monetary classes requiring disposition, and declared native client surface. Separate supported B behavior from inherited code that is only retained for other profiles/tests.
+3. Map each new rule to the actual caller listed in section 5, its responsible C/N/W/S producer and its required assertion. An unchanged caller can be recorded as unchanged with the reason; the map is not a demand to edit every file.
+4. List the specific still-open fields from section 3, the next closure action and the first consumer they block. Send W the independent storage assignment and S the independent service assignment immediately; neither waits for this list to become empty.
+
+**Intake is done** when a reviewer can trace every declared monetary path to a rule owner and validation location, identify relevant inherited fixes, and name the next concrete decision without choosing protocol bytes implicitly. This is H0/P0-02 evidence, not H1 freeze or production completion. The next assignment closes the coupled identity/crypto/key/output fields and tests their actual APIs; it is a bounded follow-on within the same P0 packages.
+
 ## 2. Rechecked source seams on the selected #29 revision
 
 The code snapshot is f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b. Recheck changed files when the parent advances.
@@ -47,11 +58,30 @@ The initial platform is selected in the execution start; it need not block W's n
 
 The accepted investigation direction remains the existing plan: compact commitment, conditional ML-DSA-44 and the stable API candidate described in P0, B first with later invoices. Close the coupled commitment/address/security argument explicitly; preserve the distinction between a fixed honest destination, chosen collisions, multiple targets, seed strength and signature claims. Do not silently change a security target, suite or released-format compatibility promise.
 
+### How to close the open fields
+
+Use one decision section in the planned normative document, with candidate, evidence, chosen value or exact unresolved point, and affected consumers. The following closes existing tasks; it does not introduce another approval workflow or specification.
+
+| Existing decision | Next concrete action | Evidence before dependent implementation |
+|---|---|---|
+| P0-03 identity and profile | Trace genesis/network inputs and the signed replay domain; remove any circular construction dependency | Reproducible construction example, different-profile example and exact trusted input mapping for N/W/S |
+| P0-05/P0-11 library and key material | Evaluate the already preferred API candidate; compile a small actual key-generation/import/reconstruction/sign/verify exercise on the declared host/features | Exact dependency/lock/features, material tuple and API/error/secret-ownership record; recovered public key and authorization must match the original |
+| P0-06/P0-07/P0-09 commitment, output and address | Resolve these together against the selected opcode/version map and declared security claim | Exact construction and encoding, supported lengths, canonical valid/reject vectors, consumer agreement; no private wallet/service variant |
+| P0-08 signing and modes | Reconcile the current sighash/hash fields and selected consumers; begin from the existing narrow ordinary-B ALL proposal | Exact verifier-accepted versus wallet-produced mode sets, field-binding/omission table, context/preimage/witness and mutation vectors; inherited modes are not accepted accidentally |
+| P0-10 resource model | Derive size/accounting from the settled representation, then implement the means to measure actual verification/admission cost | Exact formula and candidate shape table; measured release constants remain visibly pending until P0-15 |
+| P0-12 public/native API | Trace the existing native client and RPC consumers and classify any additional surface as included or deferred | Required identity/amount/ID/prevout/capability fields and errors; no new WASM/offline/hardware-wallet product promise merely because a crate exposes bindings |
+
+A successful library round trip establishes that API exercise, not the whole security claim or monetary contract. If the preferred candidate cannot satisfy an accepted requirement, return the concrete incompatibility and smallest alternative with its effect on callers. Routine module placement, fixture organization and implementation choices remain with C; a materially changed security/product claim follows the existing owner decision boundary. Unaffected work continues.
+
+**Ordinary key authority must be explicit.** Existing master/delegation accounts are not an alternate signer for ordinary B UTXOs. The C→W contract distinguishes payment-key material, account association and storage encryption/backup authority. Fresh independently generated payment keys are not implied recoverable from a master mnemonic; W's covered inventory supplies that guarantee. Do not add a new key hierarchy or derivation scheme here. C supplies canonical reconstruction and authorization checks; W owns persistence, coverage and the real key-lookup adapter.
+
+For the callable boundary, record semantic inputs, result and failures before editing consumers. Use existing function shapes when possible: destination decode/build consumes bounded text plus expected profile; signing consumes the confirmed immutable transaction, selected input, required populated entries and an owned validated key; final assessment returns exact bytes/identities and applicable resource/fee results. Signing never broadcasts. Missing keys, unsupported modes, inconsistent prevouts, randomness failure or invalid final shape return an explicit failure before W can treat the transaction as successfully prepared or submit it. API names in this paragraph are not new required Rust abstractions.
+
 ## 4. Ordered implementation slices
 
 ### Baseline and contract preparation — P0-01–P0-12
 
-1. Record actual sync/master/neighboring refs and their trees. Carry the accepted product-plan updates and AGENTS.md into mvp/core. Inspect the selected opcode/version map, transaction/resource model, wallet serialization, RPC/P2P shapes and reward consumers.
+1. Record actual sync/master/neighboring refs and their trees. Verify the accepted product-plan updates and AGENTS.md already carried by the initial mvp/core commit 58323105566f9f0d5ffd53353d35e126438e88a3; reconcile only subsequent relevant differences. Inspect the selected opcode/version map, transaction/resource model, wallet serialization, RPC/P2P shapes and reward consumers.
 2. Map each relevant #18/#20 change as already integrated, adopted here, deferred or irrelevant. Keep the existing ledger; do not create a second upstream inventory. Selected synchronization bugs remain with #29's owner.
 3. State B's exact supported monetary claim and initial qualification profile. Enumerate every creation, spend and reward path, including legacy/classical/delegation/unknown-version paths, before defining strict-PQ eligibility.
 4. Resolve identity construction and the crypto API/key-material boundary together with their consumers. The ordinary pure ML-DSA/context/randomness choice must be checked against the actual library API and import representation. Distinguish implementation support from independent assurance.
@@ -94,6 +124,23 @@ The accepted investigation direction remains the existing plan: compact commitme
 
 C owns crypto/mldsa, crypto/addresses, crypto/txscript, signing hashes and relevant validation adapters, the signer/mass adapters and normative corpus. N owns identity/genesis/reward implementation under the separate brief. W owns wallet storage and operation persistence; S owns its DB and projections. The owner coordinates shared Cargo files, generated-source changes and CI.
 
+### Concrete caller map to inspect and update where required
+
+Paths and named entry points below were checked at the selected #29 source. Use them to place existing responsibilities; do not introduce a generic validation-policy layer.
+
+| Existing surface | Rule/consumer responsibility | Assertion that prevents an incomplete integration |
+|---|---|---|
+| crypto/addresses/src/lib.rs; crypto/txscript/src/standard.rs, script_class.rs and opcodes | Canonical destination/output, class recognition and the actual verifier | Builder/extractor/parser agree on the same bytes; constructor checks remain effective in release builds |
+| consensus/src/processes/transaction_validator/tx_validation_in_isolation.rs — validate_tx_in_isolation | Structure and applicable context-free monetary type/version/value rules | Valid B output succeeds; an excluded monetary class fails in consensus, not only relay; preserve the explicit no-output genesis distinction |
+| tx_validation_in_header_context.rs in that directory — validate_tx_in_header_context | Finality and any selected context-dependent rule | Evaluate the actual header/virtual context; do not move contextual eligibility into an unconditional cache or add speculative activation machinery |
+| tx_validation_in_utxo_context.rs — validate_populated_transaction_and_get_fee / check_scripts | Populated script/amount authority, maturity, sums, resource commitment and authorization | Missing/conflicting inputs or wrong authorization cannot be made valid by a displayed address or prior txID |
+| consensus/core/src/hashing/{sighash,tx}.rs; consensus/core/src/tx.rs | Message construction, identity/full-hash and cached finalization | Changed covered fields invalidate the relevant result; unchanged normal txID does not certify unchanged witness or resource use |
+| consensus/src/pipeline/virtual_processor/{processor,utxo_validation}.rs; mining/src/manager.rs | Real mempool, template and accepted-block callers, population and revalidation lifetimes | Follow actual full/populate-only/SkipMassCheck/SkipScriptChecks routes and prove their prerequisites remain valid for PQ; preserve justified optimizations |
+| mining/src/mempool/check_transaction_standard.rs — isolation/context checks | Class-aware normal admission, dust/fee and witness/resource bounds | Consensus-valid and relay-standard outcomes are checked separately on the intended B profile |
+| consensus/src/processes/coinbase.rs; relevant node/RPC consumers | N uses the common output contract for actual reward construction; public fields reflect qualified node meaning | No reward-only output interpretation, duplicated signer or unexplained current-miner ownership shortcut |
+
+The detailed [validation and reuse contract](../details/PROTOCOL_BOUNDARIES.md#4-validation-context-and-cache-boundaries) remains authoritative. Inspect ordinary submission, known mempool parents, template selection and accepted-block paths. Repair only a demonstrated invalid prerequisite; do not remove optimizations or add a PQ signature cache without a measured reason.
+
 For wallet/core/src/tx/generator/generator.rs, record the source/API revision and writer transfer from C to W when the initial resource slice is handed off. Include pending.rs in that transfer only if C changes it; otherwise its operation work belongs to W. The signer.rs and tx/mass.rs primitives stay C-owned. A consumer can propose a minimal shared change; it must not independently edit the same file or duplicate the signer/mass calculation.
 
 Excluded: first-A invoice lifecycle, on-chain KEM or other new privacy construction, fee-bump/RBF/on-chain abandon UX, a new VM/consensus framework, generic multi-suite registry, new storage/service platforms, pool/faucet implementation and public deployment. Exclusion does not remove B's compatibility, recovery or strict-PQ requirements.
@@ -108,7 +155,35 @@ Excluded: first-A invoice lifecycle, on-chain KEM or other new privacy construct
 | Resource/relay | Real supported candidate admission, exact size accounting and reproducible calibration input/results | Final public limits and all N network/hardware cases |
 | Independent core merge | Self-contained real implementation, applicable regression/build checks, required repository review/checks and working declared target | H2–H6 full product and public-release readiness |
 
-The selected source declares packages kaspa-wallet-core, kaspa-txscript, kaspa-consensus and kaspa-mining. Use their existing test targets and the changed contract's focused regression tests; record the exact invocation/features/result. The current shared CI includes cargo check --tests --workspace --benches, existing regular-feature tests and doc tests. A command listed here has not been run by this planning delivery.
+### Focused assertions and evidence limits
+
+These are slices of existing B03–B06/B07/B09/B11, not new acceptance IDs. Name the actual test/scenario in the handoff; keep the owning full B case open until all its required layers run.
+
+| Boundary under change | Minimum focused assertion | Claim retained for the later join |
+|---|---|---|
+| Key material/API | Real generate → export representation → import/reconstruct → sign/verify, with identical recovered public authorization; unsupported material and entropy errors are explicit | W's durable encrypted backup, coverage and funded recovery |
+| Output/address | One canonical round trip and agreed reject cases across included consumers, including release-mode constructor behavior | Live ordinary receive/change/reward flows |
+| Signed data | Chosen modes bind exactly the declared fields/context; actual signature verification succeeds/fails accordingly | No requirement for hedged signing to emit identical signature bytes |
+| Population and reuse | Current owned prevouts are required; altered bytes/entries/context invalidate only dependent cached facts, with fresh/reused decisions agreeing | Full N reorg/network qualification |
+| Finalization and retry handoff | Final bytes, txID/full hash, inputs/outputs and resource result correspond to one finalized transaction; signer performs no network submission | W persists those exact original bytes and qualifies timeout/cancellation/retry |
+| Resources/admission | Supported input/output shapes agree between wallet estimate, actual signed transaction and node; distinguish size meters, dust and applicable mass components | N's sustained measurements, actual mining/network evidence and P0-15 release constants |
+| Output to N | Shared builder and applicable node reward checks accept the settled shape | H3 awaits W/H2 covered payout; H4 awaits actual wallet spend/restore |
+
+### Verified test entry points
+
+The manifests and entry points below were inspected at the selected source; none was executed by this planning change. Run from the repository root with the recorded toolchain, lockfile and prerequisites from the current CI, including protoc where required. Preserve the declared feature set; native Linux execution does not mean silently removing manifest-default SDK features, or claiming a separate WASM runtime qualified.
+
+| Changed area | Available focused starting command | Scope of evidence |
+|---|---|---|
+| Key wrapper | cargo test -p kaspa-mldsa --lib | Actual wrapper tests; add the chosen import/context/RNG cases in this package |
+| Address/script | cargo test -p kaspa-addresses --lib; cargo test -p kaspa-txscript --lib | Existing codec/VM regression; final B vectors still require their executable consumers |
+| Hashing/transaction identity | cargo test -p kaspa-consensus-core --lib | Existing hash/type tests plus the changed field/mode/finalization cases |
+| Integration compilation | cargo check -p kaspa-wallet-core -p kaspa-consensus -p kaspa-mining --tests | Caller/type compatibility; this is not a runtime money-path result |
+| Real daemon integration | Existing kaspa-testing-integration package, especially daemon_integration_tests and rpc_tests | Select and record a real included scenario after inspecting its setup; inspect -- --list before using a filter and verify nonzero executed assertions |
+
+The inherited crypto/txscript/tests/mldsa_transactions_e2e.rs is **harness intake, not B evidence**: tests are ignored by default, absent kaspad can print a skip and return success, one mixed-transaction case is a TODO, and the harness uses legacy direct-ML-DSA/devnet assumptions. Reuse only applicable setup and correct the chosen B scenario within existing test ownership. Required binaries, methods, fixtures or assertions being absent must not produce a qualified B PASS. Do not start an ignored process-spawning scenario before its isolated directories, peers, ports and actual profile are controlled.
+
+For each selected test/filter record the actual executed count, failures and skips. A zero-match, ignored or setup-skipped invocation does not establish the promised assertion. The current shared CI also includes cargo check --tests --workspace --benches, regular-feature tests and doc tests; run required shared checks after the affected focused boundary is verified. Full product H4 is still separate from these core checks.
 
 Run the smallest real checks for the changed boundary first, then the required shared checks. A green parent or a passing fixture parser does not qualify a signer, payment path or release. Queued/running work is not PASS; continue independent tasks while it completes.
 
