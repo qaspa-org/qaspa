@@ -11,6 +11,7 @@ use crate::{
 #[cfg(feature = "rkstratum_cpu_miner")]
 use crate::rkstratum_cpu_miner::InternalMinerMetrics;
 use kaspa_consensus_core::block::Block;
+use kaspa_hashes::Hash;
 // kaspa_pow used inline for PoW validation
 use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
@@ -164,6 +165,10 @@ enum DuplicateSubmitOutcome {
     Stale,
     LowDiff,
     Bad,
+}
+
+fn duplicate_submission_key(worker: &str, job_id: u64, template: &Hash, nonce: &str) -> String {
+    format!("{worker}|{job_id}|{template}|{nonce}")
 }
 
 struct DuplicateSubmitEntry {
@@ -471,7 +476,7 @@ impl ShareHandler {
         debug!("[SUBMIT] Nonce hex: {:016x}", nonce_val);
 
         let worker_id = ctx.effective_worker_name();
-        let submit_key = format!("{}|{}|{}|{}", worker_id, job_id, job.pre_pow_hash, final_nonce_str);
+        let submit_key = duplicate_submission_key(&worker_id, job_id, &job.pre_pow_hash, &final_nonce_str);
 
         let duplicate_outcome = {
             let now = Instant::now();
@@ -1715,6 +1720,14 @@ mod retention_tests {
 #[cfg(test)]
 mod duplicate_guard_tests {
     use super::*;
+
+    #[test]
+    fn distinct_templates_never_collide_on_worker_job_id_and_nonce() {
+        let a = duplicate_submission_key("worker", 1, &Hash::from_bytes([1; 32]), "0001");
+        let b = duplicate_submission_key("worker", 1, &Hash::from_bytes([2; 32]), "0001");
+        assert_ne!(a, b);
+        assert_eq!(a, duplicate_submission_key("worker", 1, &Hash::from_bytes([1; 32]), "0001"));
+    }
 
     #[test]
     fn retry_stays_in_flight_until_result_is_recorded() {
