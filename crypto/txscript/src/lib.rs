@@ -798,6 +798,30 @@ mod tests {
         MutableTransaction, PopulatedTransaction, ScriptPublicKey, Transaction, TransactionId, TransactionOutpoint, TransactionOutput,
     };
     use kaspa_utils::hex::FromHex;
+
+    /// Retain proof for upstream 4e8f3135: an unknown (future) script public key version is accepted
+    /// without execution, and the final stack check is not applied to the unexecuted scripts.
+    #[test]
+    fn test_unknown_script_public_key_version_skips_final_stack_check() {
+        let sig_cache = Cache::new(10_000);
+        let reused_values = SigHashReusedValuesUnsync::new();
+
+        let input = TransactionInput {
+            previous_outpoint: TransactionOutpoint { transaction_id: TransactionId::from_bytes([1u8; 32]), index: 0 },
+            signature_script: vec![],
+            sequence: 0,
+            sig_op_count: 0,
+        };
+        let output = TransactionOutput { value: 1, script_public_key: ScriptPublicKey::new(0, vec![OpTrue].into()) };
+        let tx = Transaction::new(1, vec![input.clone()], vec![output], 0, Default::default(), 0, vec![]);
+        // An OpFalse script would fail the final stack check if it were executed.
+        let unknown_version_spk = ScriptPublicKey::new(MAX_SCRIPT_PUBLIC_KEY_VERSION + 1, vec![OpFalse].into());
+        let utxo_entry = UtxoEntry::new(1, unknown_version_spk, 0, false);
+        let populated_tx = PopulatedTransaction::new(&tx, vec![utxo_entry.clone()]);
+
+        let mut vm = TxScriptEngine::from_transaction_input(&populated_tx, &input, 0, &utxo_entry, &reused_values, &sig_cache);
+        assert_eq!(vm.execute(), Ok(()));
+    }
     use smallvec::SmallVec;
 
     struct ScriptTestCase {
