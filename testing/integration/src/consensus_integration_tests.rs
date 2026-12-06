@@ -2006,7 +2006,8 @@ async fn merged_reward_omits_zero_blue_without_shifting_fee_attribution() {
 
     let merger: Hash = 4u64.into();
     let block = consensus.build_utxo_valid_block_with_parents(merger, siblings.to_vec(), miner, vec![]);
-    assert_eq!(consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await.unwrap(), BlockStatus::StatusUTXOValid);
+    let status = consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await.unwrap();
+    assert_eq!(status, BlockStatus::StatusUTXOValid);
     let data = consensus.get_ghostdag_data(merger).unwrap();
     assert_eq!(data.selected_parent, siblings[2]);
     assert_eq!(data.mergeset_blues.len(), 3);
