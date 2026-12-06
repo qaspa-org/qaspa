@@ -646,3 +646,33 @@ P2P competing-branch delivery nor signed payment reorg/spend, wallet H2/H3/H4,
 pruned-range recovery, physical ASIC, D07 or public release. The existing
 Core two-node signed-payment and VM-calibration tests remain the single
 producer of their respective component evidence; do not duplicate them here.
+
+
+## 19. P2-04 bounded resource evidence candidate
+
+Reuse C's existing `pq_payment_two_node_relay_and_spend` scenario for
+Mining's resource observation; do not add a competing wallet signer or
+mempool test. The focused Linux workflow resolves the exact release test
+binary from Cargo's build output, hashes it and the canonical corpus,
+then runs the single named test under GNU time. Compilation is excluded.
+Record elapsed time, user/system CPU time, maximum resident memory, host
+CPU/memory information and the runner's loopback RX/TX byte deltas. Both
+traffic directions are recorded separately and include all activity on
+the runner's loopback interface, not just one daemon or the P2P protocol.
+The existing test includes actual mining, normal admission, peer relay,
+template selection, change and spend. No fabricated bandwidth/TPS target.
+
+Run the existing uncached VM calibration binary twenty times with one
+iteration per case. Preserve raw JSON samples and per-case/scenario
+min, nearest-rank p50/p95 and max elapsed nanoseconds, including its
+existing valid, invalid-signature and malformed-length scenarios.
+This is VM transaction-case time, not network latency; malformed
+witnesses need not execute signature verification. These samples and
+process-level measurements are provisional development-host observations,
+not per-node RAM estimates, a long-running stress result, or a release
+resource-policy selection. All outputs are preserved in the existing
+Mining Baseline artifact. No new runtime dependency or test framework.
+
+Current measurements and new reorg runtime checks remain **NOT RUN**
+until their actual results are available. H2, H3/H4, physical ASIC,
+approved D07 and H6 remain external joins.

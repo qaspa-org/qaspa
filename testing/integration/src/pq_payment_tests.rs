@@ -284,6 +284,30 @@ async fn run_core_payment() {
     );
 
     let signed = miner_signer.try_sign(unsigned, std::slice::from_ref(&miner_address)).unwrap();
+    // Qualify real node-side rejection separately from the signer unit tests.
+    // Distinct output values give every malformed candidate a different txID,
+    // so an invalid submission cannot poison the later valid transaction's ID.
+    for (offset, bad_signature) in [(2u64, true), (3, false)] {
+        let mut invalid_outputs = signed.tx.outputs.clone();
+        invalid_outputs[0].value += offset;
+        invalid_outputs[1].value -= offset;
+        let mut invalid = miner_signer.try_sign(unsigned_payment(&funding, invalid_outputs, &params), &[]).unwrap();
+        if bad_signature {
+            // The first signature byte follows the 3-byte pushdata prefix.
+            invalid.tx.inputs[0].signature_script[3] ^= 1;
+        } else {
+            // Storage mass is checked by consensus even with a valid signature.
+            let incorrect_mass = invalid.tx.mass().checked_add(1).unwrap();
+            invalid.tx.set_mass(incorrect_mass);
+        }
+        invalid.tx.finalize();
+        assert_ne!(invalid.tx.id(), signed.tx.id());
+        assert!(
+            client.submit_transaction((&invalid.tx).into(), false).await.is_err(),
+            "a malformed PQ witness or contextual mass was accepted by the node"
+        );
+        assert!(peer_client.get_mempool_entry(invalid.tx.id(), false, false).await.is_err());
+    }
     assert_eq!(signed.tx.inputs.len(), 2);
     assert!(signed.tx.inputs.iter().all(|input| input.signature_script.len() == PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE));
     let resources = MassCalculator::new(&params).assess_pq_transaction(&signed.as_verifiable()).unwrap();

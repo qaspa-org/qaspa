@@ -84,7 +84,33 @@ async function main() {
         assert.match(mergedOutput, /blockColor: 'blue'/);
         assert.ok(mergedOutput.includes(`rewardAmount: ${expectedReward}n`));
 
-        console.log("SDK mempool and reward contracts passed on local simnet");
+        // Query the same immutable block through the JSON transport, then
+        // reconnect the same client and verify that no reward context is lost.
+        const jsonRpc = new RpcClient({
+            url: "ws://127.0.0.1:19521",
+            encoding: Encoding.SerdeJson,
+            networkId: "simnet",
+        });
+        for (let connection = 0; connection < 2; connection++) {
+            await jsonRpc.connect();
+            try {
+                const jsonReward = await jsonRpc.getBlockRewardInfo({ hash: first.hash });
+                assert.equal(jsonReward.header.hash, first.hash);
+                assert.equal(jsonReward.blockColor, merged.blockColor);
+                assert.equal(jsonReward.mergingChainBlockHash, merged.mergingChainBlockHash);
+                assert.equal(jsonReward.confirmationCount, merged.confirmationCount);
+                assert.equal(jsonReward.rewardAmount, merged.rewardAmount);
+                const jsonUnmerged = await jsonRpc.getBlockRewardInfo({ hash: second.hash });
+                assert.equal(jsonUnmerged.blockColor, "unknown");
+                assert.equal(jsonUnmerged.rewardAmount, undefined);
+                assert.deepEqual((await jsonRpc.getMempoolEntries(flags)).mempoolEntries, []);
+                assert.deepEqual((await jsonRpc.getMempoolEntriesByAddresses({ addresses: [], ...flags })).entries, []);
+            } finally {
+                await jsonRpc.disconnect();
+            }
+        }
+
+        console.log("SDK Borsh/JSON mempool and reward contracts passed on local simnet");
     } finally {
         await rpc.disconnect();
     }

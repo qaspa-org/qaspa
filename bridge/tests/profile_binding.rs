@@ -216,9 +216,7 @@ async fn run_reward_reorg() {
     assert!(chain.accepted_transaction_ids.iter().any(|entry| {
         entry.accepting_block_hash == winner.hash() && entry.accepted_transaction_ids.contains(&replacement_outpoint.transaction_id)
     }));
-    assert!(chain.accepted_transaction_ids.iter().all(|entry| {
-        !entry.accepted_transaction_ids.contains(&old_outpoint.transaction_id)
-    }));
+    assert!(chain.accepted_transaction_ids.iter().all(|entry| !entry.accepted_transaction_ids.contains(&old_outpoint.transaction_id)));
 
     // The old branch's coinbase is absent from the exact ledger. The common
     // source reward is now represented by replacement's ID; winner's own

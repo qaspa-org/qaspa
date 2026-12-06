@@ -119,6 +119,72 @@ jobs:
           set -o pipefail
           cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- pq_reward_reorg_recalculates_virtual_entry_score --exact --nocapture 2>&1 | tee mining-network-logs/reorg.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/reorg.log
+      - name: Measure existing signed PQ relay workload (excluding compilation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          lscpu > mining-network-logs/cpu.txt
+          cat /proc/meminfo > mining-network-logs/memory-host.txt
+          build_json="$(mktemp)"
+          cargo test --release --locked -p kaspa-testing-integration --lib --no-run --message-format=json > "$build_json"
+          binary="$(python3 - "$build_json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              messages = [json.loads(line) for line in stream]
+          binaries = [msg["executable"] for msg in messages
+                      if msg.get("reason") == "compiler-artifact"
+                      and msg.get("target", {}).get("name") == "kaspa_testing_integration"
+                      and msg.get("profile", {}).get("test")
+                      and msg.get("executable")]
+          assert len(binaries) == 1, binaries
+          print(binaries[0])
+          PY
+          )"
+          rm "$build_json"
+          sha256sum "$binary" testing/fixtures/pq_payment_v1.json > mining-network-logs/relay-inputs.sha256
+          rx_before="$(cat /sys/class/net/lo/statistics/rx_bytes)"
+          tx_before="$(cat /sys/class/net/lo/statistics/tx_bytes)"
+          status=0
+          LC_ALL=C /usr/bin/time -v -o mining-network-logs/relay-resource.txt "$binary" \
+            pq_payment_tests::pq_payment_two_node_relay_and_spend --exact --nocapture --test-threads=1 \
+            2>&1 | tee mining-network-logs/signed-relay.log || status=$?
+          rx_after="$(cat /sys/class/net/lo/statistics/rx_bytes)"
+          tx_after="$(cat /sys/class/net/lo/statistics/tx_bytes)"
+          printf 'scope=runner_loopback_not_per_node\nrx_bytes=%s\ntx_bytes=%s\nexit_status=%s\n' \
+            "$((rx_after - rx_before))" "$((tx_after - tx_before))" "$status" > mining-network-logs/relay-network.txt
+          test "$status" -eq 0
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/signed-relay.log
+      - name: Sample existing uncached PQ VM calibration
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p kaspa-txscript --example pq_payment_calibration
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          binary="$target_dir/release/examples/pq_payment_calibration"
+          sha256sum "$binary" >> mining-network-logs/relay-inputs.sha256
+          : > mining-network-logs/vm-samples.jsonl
+          for sample in $(seq 1 20); do
+            "$binary" 1 >> mining-network-logs/vm-samples.jsonl
+          done
+          python3 - <<'PY' | tee mining-network-logs/vm-distribution.json
+          import collections, json, math
+          samples = collections.defaultdict(list)
+          with open("mining-network-logs/vm-samples.jsonl") as stream:
+              for line in stream:
+                  row = json.loads(line)
+                  if row.get("kind") == "vm_measurement":
+                      assert row["iterations"] == 1
+                      samples[(row["case"], row["scenario"])].append(int(row["elapsed_ns"]))
+          assert samples
+          result = []
+          for (case, scenario), values in sorted(samples.items()):
+              assert len(values) == 20, (case, scenario, len(values))
+              values.sort()
+              result.append({"case": case, "scenario": scenario, "samples": len(values),
+                             "min_ns": values[0], "p50_ns": values[math.ceil(len(values)*0.5)-1],
+                             "p95_ns": values[math.ceil(len(values)*0.95)-1], "max_ns": values[-1]})
+          print(json.dumps(result, indent=2))
+          PY
       - name: Preserve focused results
         if: always()
         uses: actions/upload-artifact@v4
