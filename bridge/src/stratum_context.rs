@@ -3,7 +3,7 @@ use crate::log_colors::LogColors;
 use hex;
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -29,6 +29,7 @@ pub struct StratumContext {
     pub remote_addr: String,
     pub remote_port: u16,
     pub wallet_addr: Arc<Mutex<String>>,
+    authorization_epoch: Arc<AtomicU64>,
     pub worker_name: Arc<Mutex<String>>,
     pub canxium_addr: Arc<Mutex<String>>,
     pub remote_app: Arc<Mutex<String>>,
@@ -55,6 +56,7 @@ impl StratumContext {
             remote_addr,
             remote_port,
             wallet_addr: Arc::new(Mutex::new(String::new())),
+            authorization_epoch: Arc::new(AtomicU64::new(0)),
             worker_name: Arc::new(Mutex::new(String::new())),
             canxium_addr: Arc::new(Mutex::new(String::new())),
             remote_app: Arc::new(Mutex::new(String::new())),
@@ -67,6 +69,20 @@ impl StratumContext {
             write_half: Arc::new(Mutex::new(Some(write_half))),
             on_disconnect,
         })
+    }
+
+    /// Invalidate previously issued work on every successful authorization,
+    /// including A -> B -> A where the receiver string returns to its old value.
+    pub fn set_authorized_address(&self, address: String) {
+        let mut current = self.wallet_addr.lock();
+        *current = address;
+        self.authorization_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Read the payout and its generation under the same existing mutex.
+    pub fn authorization_snapshot(&self) -> (String, u64) {
+        let current = self.wallet_addr.lock();
+        (current.clone(), self.authorization_epoch.load(Ordering::Acquire))
     }
 
     /// Check if client is connected
@@ -650,6 +666,7 @@ impl Clone for StratumContext {
             remote_addr: self.remote_addr.clone(),
             remote_port: self.remote_port,
             wallet_addr: self.wallet_addr.clone(),
+            authorization_epoch: self.authorization_epoch.clone(),
             worker_name: self.worker_name.clone(),
             canxium_addr: self.canxium_addr.clone(),
             remote_app: self.remote_app.clone(),
