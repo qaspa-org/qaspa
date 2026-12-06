@@ -66,7 +66,7 @@ Public network constants are not assigned by this development profile.
 
 Trusted development genesis:
 `1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8`.
-Its single coinbase transaction/merkle root is
+Its Merkle root, equal to the full hash of its single coinbase transaction, is
 `c2d6bda9f3051c4cfa51f0b83f59aa1782e6f7413a0b010ccbd399fbbf7cfa7e`.
 Construction uses timestamp 1796515200000, bits `0x207fffff`, nonce zero,
 empty UTXO commitment and the defined no-output payload containing the chain ID.
