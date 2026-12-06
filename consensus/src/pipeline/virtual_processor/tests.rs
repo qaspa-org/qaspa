@@ -247,6 +247,20 @@ async fn merged_reward_queries_use_actual_coinbase_accounting() {
         let expected = blue_reward + own_red;
         assert_eq!(ctx.consensus.get_merged_blue_reward(merger, accepting).unwrap(), expected);
         assert_eq!(ctx.consensus.get_merged_block_context(merger).unwrap().unwrap().merging_chain_block_hash, accepting);
+
+        if subsidy > 0 {
+            // Retain the old merge context while a longer valid competing chain becomes selected.
+            let mut tip = ctx.consensus.params().genesis.hash;
+            for tag in 1..=12u8 {
+                let next = Hash::from_bytes([tag; 32]);
+                let status = ctx.consensus.add_empty_utxo_valid_block_with_parents(next, vec![tip]).await.unwrap();
+                assert!(status.has_block_body());
+                tip = next;
+            }
+            assert_eq!(ctx.consensus.get_sink(), tip);
+            assert!(!ctx.consensus.is_chain_block(merger).unwrap());
+            assert_eq!(ctx.consensus.get_merged_blue_reward(merger, accepting).unwrap(), expected);
+        }
     }
 }
 
