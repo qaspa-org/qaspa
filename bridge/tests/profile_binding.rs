@@ -97,6 +97,33 @@ async fn run_profile_binding() {
     let old_work = template_after_reconnect(&api, &payout).await;
     assert_eq!(old_work.header.direct_parents(), &[params.genesis.hash]);
 
+    // Software-only P2-05 smoke: solve the *real* kHeavyHash target on the
+    // disposable PQ profile and submit using the production bridge API.
+    // This is not H3: the destination has no H2 covered key/backup.
+    let pow = kaspa_pow::State::new(&old_work.header);
+    let solved_nonce = (0..100_000u64)
+        .find(|nonce| pow.check_pow(*nonce).0)
+        .expect("local PQ profile must yield real PoW within the bounded nonce search");
+    let mut header = (*old_work.header).clone();
+    header.nonce = solved_nonce;
+    header.finalize(); // Keep the cached hash consistent with the modified header.
+    let accepted_hash = header.hash;
+    let solved_block = Block::from_arcs(Arc::new(header), old_work.transactions.clone());
+    let response = api.submit_block(solved_block).await.expect("real PQ block submit via verified bridge");
+    assert!(response.report.is_success(), "node rejected actual kHeavyHash solution: {:?}", response.report);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let dag = client.get_block_dag_info().await.expect("query authoritative DAG tips");
+            if dag.tip_hashes.contains(&accepted_hash) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("accepted local PoW block did not reach the node DAG");
+    eprintln!("software-only PQ PoW: accepted block {accepted_hash}, nonce {solved_nonce}; NOT H3/ASIC");
+
     let mut replacement_args = node.args.read().clone();
     replacement_args.pq_devnet = false;
     replacement_args.simnet = true;
