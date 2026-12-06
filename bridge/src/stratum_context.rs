@@ -14,6 +14,28 @@ use tokio::sync::mpsc;
 #[error("disconnecting")]
 pub struct ErrorDisconnected;
 
+/// Restore the socket half and release the write lock even if an async
+/// send future is cancelled while awaiting a blocked TCP write.
+struct PendingWrite<'a> {
+    busy: &'a AtomicBool,
+    disconnecting: &'a AtomicBool,
+    slot: &'a Mutex<Option<tokio::io::WriteHalf<TcpStream>>>,
+    half: Option<tokio::io::WriteHalf<TcpStream>>,
+}
+
+impl Drop for PendingWrite<'_> {
+    fn drop(&mut self) {
+        if !self.disconnecting.load(Ordering::Acquire) {
+            if let Some(half) = self.half.take() {
+                *self.slot.lock() = Some(half);
+            }
+        }
+        // If disconnected, dropping the half closes it instead of restoring
+        // an orphaned socket after disconnect() tried to take the slot.
+        self.busy.store(false, Ordering::Release);
+    }
+}
+
 /// Context summary for logging
 #[derive(Debug, Clone)]
 pub struct ContextSummary {
@@ -516,31 +538,21 @@ impl StratumContext {
 
         for attempt in 0..3 {
             if self.write_lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-                // Extract write half (drop guard before await)
-                let write_half_opt = {
-                    let mut write_guard = self.write_half.lock();
-                    write_guard.take()
+                let mut pending = PendingWrite {
+                    busy: &self.write_lock,
+                    disconnecting: &self.disconnecting,
+                    slot: &self.write_half,
+                    half: self.write_half.lock().take(),
                 };
 
-                let result = if let Some(mut write_half) = write_half_opt {
+                let result = if let Some(half) = pending.half.as_mut() {
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-
-                    // Try to write directly (no need to wait for writable)
-                    let write_result = tokio::time::timeout_at(deadline, write_half.write_all(data)).await;
-
-                    // Put write half back regardless of result
-                    {
-                        let mut write_guard = self.write_half.lock();
-                        *write_guard = Some(write_half);
-                    }
-
-                    write_result
+                    tokio::time::timeout_at(deadline, half.write_all(data)).await
                 } else {
-                    self.write_lock.store(false, Ordering::Release);
                     return Err(ErrorDisconnected);
                 };
-
-                self.write_lock.store(false, Ordering::Release);
+                // Cancellation also drops PendingWrite and releases ownership.
+                drop(pending);
 
                 match result {
                     Ok(Ok(_)) => return Ok(()),
@@ -550,14 +562,10 @@ impl StratumContext {
                         return Err(ErrorDisconnected);
                     }
                     Err(_) => {
-                        // Timeout on write - try again if we have attempts left
-                        if attempt < 2 {
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                            continue;
-                        } else {
-                            self.check_disconnect();
-                            return Err(ErrorDisconnected);
-                        }
+                        // write_all may have sent part of a JSON frame already.
+                        // Retrying from byte zero would corrupt the stream.
+                        self.check_disconnect();
+                        return Err(ErrorDisconnected);
                     }
                 }
             } else {
@@ -688,3 +696,38 @@ impl Clone for StratumContext {
 }
 
 use serde_json::Value;
+
+#[cfg(test)]
+mod cancelled_write_tests {
+    use super::*;
+    use crate::mining_state::MiningState;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_a_blocked_write_restores_socket_and_releases_lock() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 1, stream, Arc::new(MiningState::new()), tx);
+
+        let writer = Arc::clone(&ctx);
+        let task = tokio::spawn(async move {
+            // The peer deliberately does not read. This write must suspend.
+            let payload = vec![b'x'; 16 * 1024 * 1024];
+            writer.write_data(&payload).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !ctx.write_lock.load(Ordering::Acquire) || ctx.write_half.lock().is_some() {
+                assert!(!task.is_finished(), "large blocked TCP write completed unexpectedly");
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("blocked write did not acquire its socket half");
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!ctx.write_lock.load(Ordering::Acquire), "cancelled write leaked its lock");
+        assert!(ctx.write_half.lock().is_some(), "cancelled write lost the socket");
+    }
+}
