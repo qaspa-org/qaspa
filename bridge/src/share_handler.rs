@@ -998,6 +998,21 @@ impl ShareHandler {
                         // query establishes the block's current DAG presence, even if RED;
                         // absence/error does not prove rejection.
                         if let Ok(is_blue) = kaspa_api.get_current_block_color(&block_hash).await {
+                            if error_str.contains("ErrDuplicateBlock") {
+                                // This is a second attempt at an already-known block.
+                                // Do not count it as another valid share or reward.
+                                self.duplicate_submit_guard.lock().set_outcome(
+                                    &submit_key,
+                                    Instant::now(),
+                                    DuplicateSubmitOutcome::Stale,
+                                );
+                                let stats = self.get_create_stats(&ctx);
+                                *stats.stale_shares.lock() += 1;
+                                *self.overall.stale_shares.lock() += 1;
+                                record_stale_share(&self.worker_prom_context(&ctx, ""));
+                                ctx.reply_stale_share(event.id.clone()).await?;
+                                return Ok(());
+                            }
                             info!(
                                 "{} [BLOCK] recovered accepted {} block {} after lost submit response",
                                 prefix,
