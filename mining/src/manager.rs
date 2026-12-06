@@ -63,11 +63,18 @@ impl MiningManager {
         relay_non_std_transactions: bool,
         max_block_mass: u64,
         ram_scale: f64,
+        pq_only: bool,
         cache_lifetime: Option<u64>,
         counters: Arc<MiningCounters>,
     ) -> Self {
-        let config =
+        let mut config =
             Config::build_default(target_time_per_block, relay_non_std_transactions, max_block_mass).apply_ram_scale(ram_scale);
+        config.pq_only = pq_only;
+        if pq_only {
+            config.stealth_only_inputs = false;
+            config.stealth_only_outputs = false;
+            config.accept_non_standard = false;
+        }
         Self::with_config(config, cache_lifetime, counters)
     }
 

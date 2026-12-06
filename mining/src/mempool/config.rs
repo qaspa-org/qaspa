@@ -47,6 +47,7 @@ pub struct Config {
     pub minimum_standard_transaction_version: u16,
     pub maximum_standard_transaction_version: u16,
     pub network_blocks_per_second: u64,
+    pub pq_only: bool,
     pub stealth_only_inputs: bool,
     pub stealth_only_outputs: bool,
 }
@@ -94,6 +95,7 @@ impl Config {
             minimum_standard_transaction_version,
             maximum_standard_transaction_version,
             network_blocks_per_second,
+            pq_only: false,
             stealth_only_inputs: false,
             stealth_only_outputs: false,
         }
@@ -127,6 +129,7 @@ impl Config {
             minimum_standard_transaction_version: DEFAULT_MINIMUM_STANDARD_TRANSACTION_VERSION,
             maximum_standard_transaction_version: DEFAULT_MAXIMUM_STANDARD_TRANSACTION_VERSION,
             network_blocks_per_second: 1000 / target_milliseconds_per_block,
+            pq_only: false,
             stealth_only_inputs: !disable_stealth_policy,
             stealth_only_outputs: !disable_stealth_policy,
         }
