@@ -66,6 +66,13 @@ jobs:
           cargo test --release --locked -p kaspa-consensus --lib processes::coinbase::tests -- --nocapture 2>&1 | tee mining-network-logs/coinbase.log
           grep -F 'test processes::coinbase::tests::reward_ledger_filters_blues_and_preserves_red_contributions ... ok' mining-network-logs/coinbase.log
           grep -F 'test processes::coinbase::tests::reward_ledger_omits_zero_red_aggregate ... ok' mining-network-logs/coinbase.log
+      - name: Selected-profile sampled DAA and index failure contract
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-consensus --lib processes::difficulty::tests::pq_sampled_daa_stall_and_recovery -- --exact --nocapture 2>&1 | tee mining-network-logs/daa.log
+          grep -F 'test processes::difficulty::tests::pq_sampled_daa_stall_and_recovery ... ok' mining-network-logs/daa.log
+          cargo test --release --locked -p kaspa-rpc-service --lib service::tests::index_query_failure_is_not_a_successful_empty_view -- --exact --nocapture 2>&1 | tee mining-network-logs/index-failure.log
+          grep -F 'test service::tests::index_query_failure_is_not_a_successful_empty_view ... ok' mining-network-logs/index-failure.log
       - name: Three-node indexed-state and persisted reopen regression
         run: |
           set -o pipefail

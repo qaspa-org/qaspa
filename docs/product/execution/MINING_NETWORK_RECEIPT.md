@@ -589,3 +589,30 @@ H3/H4 remain unqualified. No history service, extra index or wallet.
 The current tests are **NOT RUN** until the exact candidate executes.
 Consumed nonoverlapping Core snapshot `f31c43610b069f9cf5ad1223e83fef0e2ec21175`; root manifest, inherited
 CI, transport, connection and pruning/index tests remain parent-owned.
+
+
+## 17. P2-02 selected-profile DAA component qualification candidate
+
+Use the existing `SampledDifficultyManager` and existing temporary
+header/ghostdag stores; no changes to consensus production code, profile
+constants, proof of work or monetary rules. The actual selected sample
+interval is 4,000 ms (40 × 100 ms), minimum window 150, full window 661.
+Test the below-minimum parent/genesis fallback and independent compact-target
+expectations for equal bits across controlled timestamp windows:
+
+| Case | Samples | Input bits | Sample spacing / extra gap | Expected bits |
+|---|---:|---|---|---|
+| Nominal | 150 | 0x20080000 | 4,000 ms | 0x20080000 |
+| Low hashrate | 150 | 0x20080000 | 16,000 ms | 0x20200000 |
+| Stall | 150 | 0x20080000 | 4,000 ms plus 31 nominal window durations | 0x207fffff (profile maximum) |
+| Recovery | 661 | 0x20200000 | 1,000 ms | 0x20080000 |
+
+All inputs use the same compact exponent; expected mantissas follow the
+independent interval ratios, including the profile maximum 2^255−1.
+The test prints actual synthetic window spans and returned bits. This is
+deterministic algorithm coverage, not a measured network hashrate,
+actual stall/recovery runtime, or a proposed public difficulty parameter.
+The existing Mining Baseline workflow now executes the exact new DAA
+case and the index-error regression, with nonzero named-test checks.
+Both are **NOT RUN on this candidate**. Runtime DAA, ordinary spend,
+actual ASIC, covered H3/H4 and public D07/H6 are still separate gates.
