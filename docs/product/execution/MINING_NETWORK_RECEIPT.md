@@ -492,3 +492,28 @@ maturity, H4 spending/restore, B release economics or hardware G5.
 The 100,000-nonce bound and 10-second DAG-view deadline are explicit.
 The new code and CI step are **not yet PASS**; only a completed run of
 the latest code tree can qualify this additional assertion.
+
+
+## 13. Software-only compact reward ownership / accepted-index assertion
+
+Extend the existing profile-binding test (no new harness or dependencies): use the
+real bridge template/submit path to mine source A, wait for its actual virtual
+sink, then request and mine a child whose payout is a distinct compact B.
+The two disposable commitments are deliberately non-covered. Independently
+expect a single blue reward to A: version 1, 32 bytes of 0x07, amount
+4,400,000,000 sompi (month-zero literal 44,000,000,000 divided by 10,
+receipt §7), no fee or red aggregate. Require the exact constructed coinbase
+transaction ID/output index in the node's authoritative UTXO index at a stable
+virtual sink/score; assert recipient, amount, script, coinbase flag, entry DAA,
+and the computed maturity threshold (entry DAA + development maturity).
+Containing-header DAA is logged separately. No reward for B is expected at
+this checkpoint. The new candidate preserves the real PoW, reconnect and
+wrong-chain replacement assertions. Existing 90 s outer bound, 100,000
+nonces per block and 10 s condition deadlines remain explicit.
+
+This is a P2-03/P2-07 **candidate test, not a completed runtime result**. It
+uses no H2 backup or reservation, cannot qualify H3/H4, does not test an actual
+immature rejection or mature spend, and cannot qualify ASIC, D07 or release.
+Run the existing profile-binding CI entry against this exact code; record
+actual observations only after success. No new production code or wallet
+logic is introduced.

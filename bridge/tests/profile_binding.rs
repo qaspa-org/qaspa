@@ -29,6 +29,23 @@ async fn template_after_reconnect(api: &KaspaApi, payout: &str) -> Block {
     .unwrap_or_else(|_| panic!("same-profile bridge reconnect failed: {last_error:?}"))
 }
 
+/// Submit real work using the selected consensus PoW and the existing bridge transport.
+async fn submit_local_pow(api: &KaspaApi, work: &Block) -> Hash {
+    let pow = kaspa_pow::State::new(&work.header);
+    let nonce = (0..100_000u64)
+        .find(|nonce| pow.check_pow(*nonce).0)
+        .expect("local PQ profile must yield real PoW within the bounded nonce search");
+    let mut header = (*work.header).clone();
+    header.nonce = nonce;
+    header.finalize();
+    let hash = header.hash;
+    let block = Block::from_arcs(Arc::new(header), work.transactions.clone());
+    let response = api.submit_block(block).await.expect("real PQ block submit via verified bridge");
+    assert!(response.report.is_success(), "node rejected actual kHeavyHash solution: {:?}", response.report);
+    eprintln!("software-only PQ PoW: accepted block {hash}, nonce {nonce}; NOT H3/ASIC");
+    hash
+}
+
 fn identity_rejection<T>(result: anyhow::Result<T>) {
     let error = result.err().expect("an untrusted PQ identity must be rejected");
     assert!(error.to_string().contains("PQ node identity"), "unexpected rejection: {error:#}");
@@ -97,32 +114,76 @@ async fn run_profile_binding() {
     let old_work = template_after_reconnect(&api, &payout).await;
     assert_eq!(old_work.header.direct_parents(), &[params.genesis.hash]);
 
-    // Software-only P2-05 smoke: solve the *real* kHeavyHash target on the
-    // disposable PQ profile and submit using the production bridge API.
-    // This is not H3: the destination has no H2 covered key/backup.
-    let pow = kaspa_pow::State::new(&old_work.header);
-    let solved_nonce = (0..100_000u64)
-        .find(|nonce| pow.check_pow(*nonce).0)
-        .expect("local PQ profile must yield real PoW within the bounded nonce search");
-    let mut header = (*old_work.header).clone();
-    header.nonce = solved_nonce;
-    header.finalize(); // Keep the cached hash consistent with the modified header.
-    let accepted_hash = header.hash;
-    let solved_block = Block::from_arcs(Arc::new(header), old_work.transactions.clone());
-    let response = api.submit_block(solved_block).await.expect("real PQ block submit via verified bridge");
-    assert!(response.report.is_success(), "node rejected actual kHeavyHash solution: {:?}", response.report);
-    tokio::time::timeout(Duration::from_secs(10), async {
+    // Software-only P2-05/P2-07: a block's acceptance is not a reward credit.
+    // Mine A, then merge it in a block requesting a DIFFERENT payout B.
+    // Neither destination has an H2 covered key/backup.
+    let source_hash = submit_local_pow(&api, &old_work).await;
+    let address_a = Address::try_from(payout.as_str()).unwrap();
+    let address_b = Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[8; 32]).unwrap();
+    let payout_b = address_b.to_string();
+    let reward_work = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let dag = client.get_block_dag_info().await.expect("query authoritative DAG tips");
-            if dag.tip_hashes.contains(&accepted_hash) {
-                break;
+            let view = client.get_block_dag_info().await.unwrap();
+            if view.sink == source_hash && view.virtual_daa_score > old_work.header.daa_score {
+                let work = api.get_block_template(&payout_b, "", "").await.unwrap();
+                if work.header.direct_parents() == &[source_hash] {
+                    break work;
+                }
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .expect("accepted local PoW block did not reach the node DAG");
-    eprintln!("software-only PQ PoW: accepted block {accepted_hash}, nonce {solved_nonce}; NOT H3/ASIC");
+    .unwrap_or_else(|_| panic!("source {source_hash} did not become the parent of a fresh reward template"));
+    assert_eq!(reward_work.transactions.len(), 1, "isolated chain must contain only coinbase");
+    let coinbase = &reward_work.transactions[0];
+    assert_eq!(coinbase.outputs.len(), 1, "one eligible blue, no fees or reds");
+    let output = &coinbase.outputs[0];
+    // Independent expectations from PQ_PAYMENT_V1 and receipt §7:
+    // month-zero subsidy 44_000_000_000 / 10; compact version 1, commitment A.
+    let expected_amount = 4_400_000_000u64;
+    assert_eq!(output.value, expected_amount);
+    assert_eq!(output.script_public_key.version(), 1);
+    assert_eq!(output.script_public_key.script(), &[7; 32]);
+    let outpoint = kaspa_rpc_core::RpcTransactionOutpoint { transaction_id: coinbase.id(), index: 0 };
+
+    let producing_hash = submit_local_pow(&api, &reward_work).await;
+    let mut last_view = None;
+    let mut last_entries = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let before = client.get_block_dag_info().await.unwrap();
+            let entries = client.get_utxos_by_addresses(vec![address_a.clone(), address_b.clone()]).await.unwrap();
+            let after = client.get_block_dag_info().await.unwrap();
+            let stable = before.sink == producing_hash
+                && after.sink == producing_hash
+                && before.virtual_daa_score == after.virtual_daa_score
+                && after.virtual_daa_score > reward_work.header.daa_score;
+            if stable && entries.iter().any(|entry| entry.outpoint == outpoint) {
+                assert_eq!(entries.len(), 1, "only source A receives the single reward, not merging miner B");
+                let entry = &entries[0];
+                assert_eq!(entry.address.as_ref(), Some(&address_a));
+                assert_eq!(entry.utxo_entry.amount, expected_amount);
+                assert_eq!(entry.utxo_entry.script_public_key, output.script_public_key);
+                assert!(entry.utxo_entry.is_coinbase);
+                assert_eq!(entry.utxo_entry.block_daa_score, after.virtual_daa_score);
+                let eligible_at = entry.utxo_entry.block_daa_score.checked_add(params.coinbase_maturity()).unwrap();
+                assert!(after.virtual_daa_score < eligible_at, "fresh reward must be immature at this view");
+                eprintln!(
+                    "software-only reward: source {source_hash}, producing {producing_hash}, outpoint {outpoint:?}, amount {expected_amount}, entry DAA {}, containing DAA {}, eligible at {eligible_at}; NOT H3/H4",
+                    entry.utxo_entry.block_daa_score, reward_work.header.daa_score
+                );
+                return;
+            }
+            last_view = Some(after);
+            last_entries = entries;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("reward {outpoint:?} from {producing_hash} not indexed: last view {last_view:?}, entries {last_entries:?}")
+    });
 
     let mut replacement_args = node.args.read().clone();
     replacement_args.pq_devnet = false;
