@@ -1,0 +1,54 @@
+# Shared PQ payment v1 corpus
+
+`pq_payment_v1.json` is the common byte corpus for
+[`PQ_PAYMENT_V1.md`](../../docs/protocol/PQ_PAYMENT_V1.md), revision
+`pq-payment-v1-r1`. Its SHA-256 digest is recorded in the normative document.
+The JSON Schema describes transport shape; executable consumers additionally
+enforce numeric bounds, field relationships and cryptographic validity.
+
+**The six seeds are public disposable test data: 32 repetitions of 01 through
+06. Never fund these keys.** Outpoint hashes are synthetic identifiers, not
+accepted UTXOs or evidence of wallet coverage, maturity, H2 recovery or H3 funding.
+
+## Provenance
+
+`crypto/mldsa/examples/pq_payment_fixture.rs` reconstructs those seeds through
+`PaymentKey` and signs through the production fallible hedged API pinned to
+`ml-dsa =0.1.2`. Frozen signatures are verifier fixtures. Regeneration changes
+witnesses, full hashes and corpus digest; production signing has no fixture mode.
+
+The standard-library Python reference independently computes BLAKE2b commitments,
+generic Bech32m, full messages field by field, txID/full-hash encodings and
+resource values. The codec follows [BIP 350](https://bips.dev/350/) and
+[BIP 173](https://bips.dev/173/); it uses a whole version byte, not Bitcoin's
+witness-version symbol. Hash parameterization follows
+[RFC 7693](https://www.rfc-editor.org/rfc/rfc7693.html).
+
+Python does not verify ML-DSA. Rust consumers reconstruct the six keys, verify
+all 16 frozen signatures and context/key/message failures, and check the actual
+message helper, address/script codec, VM, signer, hashes and resource calculator.
+The small Rust loader is shared with calibration and is not a production import
+API. Values corresponding to u64 are unsigned decimal strings, at most
+18446744073709551615; never convert them through floating point. Small indices
+and versions are JSON integers. Hex is lowercase, with no prefix or reversal.
+
+## Run from repository root
+
+```sh
+python3 testing/fixtures/pq_payment_v1.py
+cargo test --locked -p kaspa-mldsa --test pq_payment_corpus
+cargo test --locked -p kaspa-wallet-core --test pq_payment
+cargo run --locked --release -p kaspa-txscript --example pq_payment_calibration -- 20
+```
+
+Signing tests target Linux x86_64; portable verification needs no RNG. Shapes
+are 1→1, 1→2, 2→2, 6→1 and 6→2. Each contains public key/commitment/address/script,
+complete witnesses, every signing preimage and its checksum, txID/full hash and
+resource values. Reject vectors cover network/context, address canonicality,
+excluded monetary classes and modes. Metered size is not network packet size.
+
+To intentionally regenerate, run `python3 testing/fixtures/pq_payment_v1.py
+--regenerate`. Review the diff, run both Rust consumers and the reference check,
+and update the recorded digest before publishing. Never regenerate golden
+fixtures automatically to make a failing verification pass. Neither the corpus
+nor local VM timing establishes independent assurance or production limits.
