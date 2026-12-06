@@ -245,6 +245,17 @@ compact output dust boundary is 11,523 sompi. These are current code results,
 not final production fee policy. The normal 100,000 mass admission bound remains
 in place. Larger shapes fail this contract instead of being silently split.
 
+An explicit finite, nonnegative generator `fee_rate` is sompi per overall mass
+unit: `max(ceil(rate * max(compute, transient, storage)), minimum_relay_fee)`,
+plus the selected priority fee. Without a rate, the existing compute-based
+minimum relay policy remains applicable. The generator assesses the actual
+outputs before ending input selection, can add another owned input within the
+six-input bound, and reassesses storage after paying the fee. A bounded
+16-iteration adjustment fails explicitly if it cannot satisfy the rate.
+Absorbed dust change contributes to the fee once, including `ReceiverPays`;
+pending amount/fee/mass/change metadata and the finalized ID describe the same
+transaction. This accounting is not a new network fee-policy setting.
+
 `pq_payment_calibration` consumes the common corpus and times actual uncached
 VM verification, recording CPU, OS/architecture, toolchain, release mode,
 iteration count, shape and all mass components. Each shape separately measures
@@ -316,7 +327,7 @@ accepts matching unsigned prevouts; `assess_pq_transaction` checks the signed
 shape. Neither submits nor establishes durable backup coverage.
 
 The initial `generator.rs` handoff source blob is
-`92b04f32a27627cb06dd35ddee83d66335698416`. After this core slice its next writer
+`522ebbaf5e06f2defb5b91092115d655c37b167b`. After this core slice its next writer
 is W under the shared-file plan; signer/mass primitives remain C-owned. Later
 generator changes must update this revision. `pending.rs` is unchanged by this
 slice and stays W-owned. This records the interface and writer boundary, not
@@ -340,6 +351,14 @@ tests, strict consensus/rewards, resource agreement and normal node relay.
 Record executed counts; skipped/ignored/zero-match tests are not PASS. Preserve
 native default features. H2 covered storage, H3 covered funding, H4 wallet restore,
 H5 services and final release measurements remain separate joins.
+
+The current execution receipt, review corrections and remaining check status are
+recorded in [draft PR #33](https://github.com/qaspa-org/qaspa/pull/33). Its
+`.github/workflows/pq-core.yml` records the exact focused commands and preserves
+their logs with the provisional release calibration. The inherited shared
+workflow additionally checks the workspace, regular-feature tests, documentation,
+lint and retained build targets. A previous commit's passing job is not evidence
+that a later source change was executed.
 
 Existing estimate: P0 500–1,000 handwritten lines; P1-01–03 1,300–2,550 changed
 implementation/test lines. Necessary identity adapters stay in Phase 2's envelope.

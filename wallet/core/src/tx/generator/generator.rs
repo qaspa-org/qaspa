@@ -1034,6 +1034,42 @@ impl Generator {
                 Fees::None => unreachable!("Fees::None is not allowed for final transactions"),
             };
 
+            if self.inner.pq_only && self.inner.fee_rate.is_some() {
+                let mut outputs = self.inner.final_transaction_outputs.clone();
+                if self.inner.final_transaction_priority_fee.receiver_pays() {
+                    let output = outputs.first_mut().ok_or_else(|| Error::Custom("missing PQ payment output".into()))?;
+                    // The recipient pays the fee before any sender change is absorbed.
+                    output.value = output.value.checked_sub(transaction_fees).ok_or(Error::InsufficientFunds {
+                        additional_needed: transaction_fees.saturating_sub(output.value),
+                        origin: "pq-fee-rate",
+                    })?;
+                }
+                let mut change_index = None;
+                if !absorb_change_to_fees && change_output_value > 0 {
+                    change_index = Some(outputs.len());
+                    outputs.push(TransactionOutput::new(
+                        change_output_value,
+                        pay_to_address_script(&self.inner.change_address).map_err(|e| Error::Custom(e.to_string()))?,
+                    ));
+                }
+                let mut candidate = Transaction::new(0, data.inputs.clone(), outputs, 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+                let assessment = calc.estimate_pq_transaction(&candidate, &data.utxo_entry_references)?;
+                let assessment = match self.adjust_pq_fee(&mut candidate, &data.utxo_entry_references, &mut change_index, assessment) {
+                    Ok(assessment) => assessment,
+                    Err(Error::InsufficientFunds { .. }) if self.inner.final_transaction_priority_fee.sender_pays() => {
+                        // Preserve the accumulator so another real input can fund the exact fee.
+                        return Ok(None);
+                    }
+                    Err(err) => return Err(err),
+                };
+                data.aggregate_mass = assessment.overall_mass();
+                data.transaction_fees = assessment.fee;
+                data.change_output_value = change_index.map(|index| candidate.outputs[index].value);
+                stage.aggregate_fees += assessment.fee;
+                context.aggregate_fees += assessment.fee;
+                return Ok(Some(DataKind::Final));
+            }
+
             // checks output dust threshold in network params
             // if is_dust(&self.inner.network_params, change_output_value) {
             if absorb_change_to_fees || change_output_value == 0 {
@@ -1064,6 +1100,54 @@ impl Generator {
                 Ok(Some(DataKind::Final))
             }
         }
+    }
+
+    fn adjust_pq_fee(
+        &self,
+        tx: &mut Transaction,
+        utxos: &[UtxoEntryReference],
+        change_index: &mut Option<usize>,
+        mut assessment: PqResourceAssessment,
+    ) -> Result<PqResourceAssessment> {
+        let Some(rate) = self.inner.fee_rate else { return Ok(assessment) };
+        let priority = match self.inner.final_transaction_priority_fee {
+            Fees::SenderPays(value) | Fees::ReceiverPays(value) => value,
+            Fees::None => 0,
+        };
+        let required_fee = |assessment: &PqResourceAssessment| {
+            ((rate * assessment.overall_mass() as f64).ceil() as u64)
+                .max(assessment.minimum_relay_fee)
+                .checked_add(priority)
+                .filter(|fee| *fee <= MAX_SOMPI)
+                .ok_or_else(|| Error::Custom("PQ fee rate exceeds monetary bounds".into()))
+        };
+        // Reducing an output changes storage mass. Reassess the actual shape,
+        // with a fixed bound and no underpriced result on nonconvergence.
+        for _ in 0..16 {
+            let extra = required_fee(&assessment)?.saturating_sub(assessment.fee);
+            if extra == 0 {
+                return Ok(assessment);
+            }
+            let payer = if self.inner.final_transaction_priority_fee.receiver_pays() {
+                0
+            } else {
+                (*change_index).ok_or(Error::InsufficientFunds { additional_needed: extra, origin: "pq-fee-rate" })?
+            };
+            let output = &mut tx.outputs[payer];
+            output.value = output
+                .value
+                .checked_sub(extra)
+                .ok_or(Error::InsufficientFunds { additional_needed: extra.saturating_sub(output.value), origin: "pq-fee-rate" })?;
+            if *change_index == Some(payer) && is_transaction_output_dust(output) && tx.outputs.len() > 1 {
+                tx.outputs.remove(payer);
+                *change_index = None;
+            }
+            assessment = self.inner.mass_calculator.estimate_pq_transaction(tx, utxos)?;
+        }
+        if assessment.fee < required_fee(&assessment)? {
+            return Err(Error::Custom("PQ fee rate cannot be satisfied within bounded finalization".into()));
+        }
+        Ok(assessment)
     }
 
     fn calculate_mass(&self, stage: &Stage, data: &Data, transaction_target_value: u64) -> Result<MassDisposition> {
@@ -1241,9 +1325,17 @@ impl Generator {
                         .get_mut(0)
                         .ok_or_else(|| Error::InvalidArgument("ReceiverPays fee policy requires at least one output".to_string()))?;
 
+                    let absorbed_change = if self.inner.pq_only && change_output_value == 0 {
+                        aggregate_input_value.saturating_sub(self.final_transaction_value_no_fees().unwrap_or(aggregate_input_value))
+                    } else {
+                        0
+                    };
+                    let receiver_fee = transaction_fees
+                        .checked_sub(absorbed_change)
+                        .ok_or_else(|| Error::Custom("absorbed PQ change exceeds the final fee".into()))?;
                     let base_value = aggregate_input_value.min(output.value);
-                    output.value = base_value.checked_sub(transaction_fees).ok_or(Error::InsufficientFunds {
-                        additional_needed: transaction_fees.saturating_sub(base_value),
+                    output.value = base_value.checked_sub(receiver_fee).ok_or(Error::InsufficientFunds {
+                        additional_needed: receiver_fee.saturating_sub(base_value),
                         origin: "final",
                     })?;
                 }
@@ -1297,46 +1389,8 @@ impl Generator {
                     if assessment.fee != transaction_fees {
                         return Err(Error::Custom("PQ generated fee does not match final inputs and outputs".into()));
                     }
-                    if let Some(rate) = self.inner.fee_rate {
-                        let priority = match self.inner.final_transaction_priority_fee {
-                            Fees::SenderPays(value) | Fees::ReceiverPays(value) => value,
-                            Fees::None => 0,
-                        };
-                        let required_fee = |assessment: &PqResourceAssessment| {
-                            ((rate * assessment.overall_mass() as f64).ceil() as u64)
-                                .max(assessment.minimum_relay_fee)
-                                .checked_add(priority)
-                                .filter(|fee| *fee <= MAX_SOMPI)
-                                .ok_or_else(|| Error::Custom("PQ fee rate exceeds monetary bounds".into()))
-                        };
-                        // Reducing an output also changes storage mass. Reassess
-                        // the actual final shape; never return an underpriced
-                        // transaction if this bounded adjustment cannot finish.
-                        for _ in 0..16 {
-                            let extra = required_fee(&assessment)?.saturating_sub(assessment.fee);
-                            if extra == 0 {
-                                break;
-                            }
-                            let payer = if self.inner.final_transaction_priority_fee.receiver_pays() {
-                                0
-                            } else {
-                                change_output_index
-                                    .ok_or(Error::InsufficientFunds { additional_needed: extra, origin: "pq-fee-rate" })?
-                            };
-                            let output = &mut tx.outputs[payer];
-                            output.value = output.value.checked_sub(extra).ok_or(Error::InsufficientFunds {
-                                additional_needed: extra.saturating_sub(output.value),
-                                origin: "pq-fee-rate",
-                            })?;
-                            if change_output_index == Some(payer) && is_transaction_output_dust(output) && tx.outputs.len() > 1 {
-                                tx.outputs.remove(payer);
-                                change_output_index = None;
-                            }
-                            assessment = self.inner.mass_calculator.estimate_pq_transaction(&tx, &utxo_entry_references)?;
-                        }
-                        if assessment.fee < required_fee(&assessment)? {
-                            return Err(Error::Custom("PQ fee rate cannot be satisfied within bounded finalization".into()));
-                        }
+                    if self.inner.fee_rate.is_some() {
+                        assessment = self.adjust_pq_fee(&mut tx, &utxo_entry_references, &mut change_output_index, assessment)?;
                         context.aggregate_fees += assessment.fee - transaction_fees;
                         transaction_fees = assessment.fee;
                         change_output_value = change_output_index.map(|index| tx.outputs[index].value).unwrap_or(0);
@@ -1617,6 +1671,10 @@ mod pq_generator_tests {
             (Fees::ReceiverPays(1_000), 40_000_000, 2),
             (Fees::SenderPays(0), 99_967_000, 1),
         ] {
+            let priority = match fees {
+                Fees::SenderPays(value) | Fees::ReceiverPays(value) => value,
+                Fees::None => 0,
+            };
             let mut settings = settings(1, payment);
             settings.fee_rate = Some(2.0);
             settings.final_transaction_priority_fee = fees;
@@ -1626,7 +1684,7 @@ mod pq_generator_tests {
             let entries = pending.utxo_entries().values().cloned().collect::<Vec<_>>();
             let assessment = generator.mass_calculator().estimate_pq_transaction(&tx, &entries).unwrap();
             assert_eq!(tx.outputs.len(), outputs);
-            assert!(assessment.fee >= 2 * assessment.overall_mass());
+            assert!(assessment.fee >= 2 * assessment.overall_mass() + priority);
             assert_eq!(pending.fees(), assessment.fee);
             assert_eq!(generator.summary().aggregate_fees, assessment.fee);
             assert_eq!(pending.mass(), assessment.overall_mass());
@@ -1637,5 +1695,66 @@ mod pq_generator_tests {
             finalized.finalize();
             assert_eq!(tx.id(), finalized.id());
         }
+    }
+
+    #[test]
+    fn pq_generator_accumulates_inputs_for_exact_custom_fee() {
+        let mut candidate_settings = settings(2, 99_980_000);
+        candidate_settings.fee_rate = Some(2.0);
+        let generator = Generator::try_new(candidate_settings, None, None).unwrap();
+        let pending = generator.generate_transaction().unwrap().unwrap();
+        let tx = pending.transaction();
+        assert_eq!((tx.inputs.len(), tx.outputs.len()), (2, 2));
+        assert_eq!(tx.outputs[0].value, 99_980_000);
+        assert_eq!(pending.change_value(), 99_957_792);
+        let entries = tx
+            .inputs
+            .iter()
+            .map(|input| {
+                pending
+                    .utxo_entries()
+                    .values()
+                    .find(|entry| input.previous_outpoint == entry.utxo.outpoint.clone().into())
+                    .unwrap()
+                    .clone()
+            })
+            .collect::<Vec<_>>();
+        let assessment = generator.mass_calculator().estimate_pq_transaction(&tx, &entries).unwrap();
+        assert_eq!(assessment.overall_mass(), 31_104);
+        assert_eq!(assessment.fee, 62_208);
+        assert_eq!(pending.fees(), assessment.fee);
+        assert_eq!(generator.summary().aggregate_fees, assessment.fee);
+        assert_eq!(pending.mass(), assessment.overall_mass());
+        assert_eq!(tx.mass(), assessment.contextual_masses.storage_mass);
+        assert_eq!(pending.aggregate_output_value(), 200_000_000 - assessment.fee);
+        let mut finalized = tx.clone();
+        finalized.finalize();
+        assert_eq!(tx.id(), finalized.id());
+        assert!(generator.generate_transaction().unwrap().is_none());
+
+        let mut insufficient = settings(1, 99_980_000);
+        insufficient.fee_rate = Some(2.0);
+        let generator = Generator::try_new(insufficient, None, None).unwrap();
+        assert!(generator.generate_transaction().is_err());
+        assert_eq!(generator.summary().number_of_generated_transactions, 0);
+        assert!(generator.generate_transaction().unwrap().is_none());
+    }
+
+    #[test]
+    fn pq_generator_receiver_pays_excludes_absorbed_change() {
+        let mut settings = settings(1, 99_995_000);
+        settings.fee_rate = Some(2.0);
+        settings.final_transaction_priority_fee = Fees::ReceiverPays(0);
+        let generator = Generator::try_new(settings, None, None).unwrap();
+        let pending = generator.generate_transaction().unwrap().unwrap();
+        let tx = pending.transaction();
+        assert_eq!(tx.outputs.len(), 1);
+        assert_eq!(tx.outputs[0].value, 99_968_520);
+        assert_eq!(pending.fees(), 31_480);
+        assert_eq!(pending.mass(), 15_740);
+        assert_eq!(generator.summary().aggregate_fees, pending.fees());
+        assert_eq!(pending.aggregate_output_value(), 100_000_000 - pending.fees());
+        assert_eq!(pending.change_output_index(), None);
+        assert_eq!(pending.change_value(), 0);
     }
 }
