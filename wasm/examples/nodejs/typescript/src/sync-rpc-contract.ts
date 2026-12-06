@@ -1,5 +1,5 @@
 // Compile against the actual Node SDK declarations and run against a fresh local simnet.
-import assert from "node:assert/strict";
+import assert = require("node:assert/strict");
 
 globalThis.WebSocket = require("websocket").w3cwebsocket;
 const { RpcClient, Encoding }: typeof import("../../../../nodejs/kaspa") =
