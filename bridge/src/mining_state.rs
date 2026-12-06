@@ -17,6 +17,14 @@ const MAX_JOBS: u64 = 300;
 pub struct Job {
     pub block: Block,
     pub pre_pow_hash: Hash,
+    /// Exact authorized address used when the node built this template.
+    pub payout_address: String,
+}
+
+impl Job {
+    pub fn matches_payout(&self, current_address: &str) -> bool {
+        !self.payout_address.is_empty() && self.payout_address == current_address
+    }
 }
 
 /// Mining state for a client connection
@@ -176,9 +184,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_job_cannot_be_reused_after_payout_reauthorization() {
+        let job = Job {
+            block: Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]),
+            pre_pow_hash: Hash::default(),
+            payout_address: "authorized-A".into(),
+        };
+        assert!(job.matches_payout("authorized-A"));
+        assert!(!job.matches_payout("authorized-B"));
+        assert!(!job.matches_payout(""));
+    }
+
+    #[test]
     fn stale_ids_cannot_alias_jobs_after_ring_wraparound() {
         let state = MiningState::new();
-        let job = Job { block: Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]), pre_pow_hash: Hash::default() };
+        let job = Job { block: Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]), pre_pow_hash: Hash::default(), payout_address: "test:payout".into() };
         let first_id = state.add_job(job.clone());
         assert!(state.get_job(first_id).is_some());
         for _ in 1..MAX_JOBS {
