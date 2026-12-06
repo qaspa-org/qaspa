@@ -380,3 +380,29 @@ and Sync #29 remain separate stacked draft owners; later parent changes must be 
 without duplicating their files. H2 covered key/backup/reserved payout is not delivered:
 funded H3, mature H4, physical ASIC/G5, D07 release economics, and public H6 remain
 **NOT RUN / OPEN**, not simulated or marked complete here.
+
+### Reconciliation follow-up and full-header identity
+
+After the first receipt of this candidate, the review found a remaining P2-05 lost-
+acknowledgement corner case. Commit `54656983` rechecks the original submitted block
+hash when an operator/miner retries an `Unconfirmed` submission. If the existing
+identity-verified RPC returns a known merged BLUE/RED block, the existing duplicate
+guard changes to `Accepted`; if the RPC returns an error, the outcome remains
+`Unconfirmed`. **No second `submit_block` call or new background worker is made.**
+The helper and nonce regression were added at `6656c8b8`.
+
+Review of existing `bridge/src/hasher.rs` then established that the *pre-PoW hash
+excludes both timestamp and nonce*. Thus a duplicate key built solely from
+pre-PoW hash, worker and job ID could alias different timestamped templates.
+Commit `cf3bba03cd1d734fb22b9a1ff81d567294705f04` fixes the identity
+to use the **full header hash with the actual submitted nonce**, computed using
+the existing canonical header hasher; the regression asserts differing nonce
+or timestamp changes the submitted block identity and duplicate key. The
+Stratum wire protocol, PoW, payout and consensus rules are unchanged.
+
+**CI boundary:** all of these follow-ups are currently unqualified on the
+latest exact SHA. The earlier 139-pass native run and earlier-SHA GitHub Actions
+remain historical-only. The full-header code must complete the bridge binary
+test target plus the current profile, core and standard checks before any
+new PASS claim. No wallet H2, accepted funded H3, mature H4, physical ASIC or
+public D07/H6 evidence is added here.
