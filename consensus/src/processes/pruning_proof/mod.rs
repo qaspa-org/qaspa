@@ -448,9 +448,7 @@ mod tests {
         // This isolates the existing error contract, not a valid pruning transition.
         consensus.pruning_point_store.write().set(child, 1).unwrap();
         assert_eq!(consensus.pruning_point(), child);
-        assert!(matches!(
-            consensus.get_pruning_point_anticone_and_trusted_data(),
-            Err(ConsensusError::PruningPointInsufficientDepth)
-        ));
+        let result = consensus.get_pruning_point_anticone_and_trusted_data();
+        assert!(matches!(result, Err(ConsensusError::PruningPointInsufficientDepth)));
     }
 }

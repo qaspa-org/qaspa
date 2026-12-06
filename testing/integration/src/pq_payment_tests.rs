@@ -292,6 +292,9 @@ async fn run_core_payment() {
         invalid_outputs[0].value += offset;
         invalid_outputs[1].value -= offset;
         let mut invalid = miner_signer.try_sign(unsigned_payment(&funding, invalid_outputs, &params), &[]).unwrap();
+        let valid_resources = MassCalculator::new(&params).assess_pq_transaction(&invalid.as_verifiable()).unwrap();
+        assert_eq!(valid_resources.fee, FEE);
+        assert_eq!(invalid.tx.mass(), valid_resources.contextual_masses.storage_mass);
         if bad_signature {
             // The first signature byte follows the 3-byte pushdata prefix.
             invalid.tx.inputs[0].signature_script[3] ^= 1;
@@ -299,6 +302,7 @@ async fn run_core_payment() {
             // Storage mass is checked by consensus even with a valid signature.
             let incorrect_mass = invalid.tx.mass().checked_add(1).unwrap();
             invalid.tx.set_mass(incorrect_mass);
+            assert_ne!(invalid.tx.mass(), valid_resources.contextual_masses.storage_mass);
         }
         invalid.tx.finalize();
         assert_ne!(invalid.tx.id(), signed.tx.id());

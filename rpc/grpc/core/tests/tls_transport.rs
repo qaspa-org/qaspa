@@ -23,10 +23,7 @@ struct Echo;
 impl Rpc for Echo {
     type MessageStreamStream = Pin<Box<dyn Stream<Item = Result<KaspadResponse, Status>> + Send + 'static>>;
 
-    async fn message_stream(
-        &self,
-        request: Request<Streaming<KaspadRequest>>,
-    ) -> Result<Response<Self::MessageStreamStream>, Status> {
+    async fn message_stream(&self, request: Request<Streaming<KaspadRequest>>) -> Result<Response<Self::MessageStreamStream>, Status> {
         let stream = request.into_inner().map(|result| result.map(|request| KaspadResponse { id: request.id, payload: None }));
         Ok(Response::new(Box::pin(stream)))
     }
