@@ -68,6 +68,7 @@ jobs:
           check rpc -p kaspa-rpc-core --lib pq_
           check grpc -p kaspa-grpc-core --lib pq_
           check resources -p kaspa-wallet-core --lib pq_
+          check signer -p kaspa-wallet-core --test pq_payment
           check relay -p kaspa-mining --lib pq_
           check node -p kaspa-testing-integration --lib pq_payment_tests::
           check release-codec --release -p kaspa-addresses --lib payment::
