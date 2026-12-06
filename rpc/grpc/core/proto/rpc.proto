@@ -928,6 +928,9 @@ message GetServerInfoResponseMessage {
   bool hasMldsaMaster = 9;
   bool mldsaMasterEnabled = 10;
   optional uint64 mldsaMasterActivationDaa = 11;
+  optional string pqChainId = 12;
+  optional string genesisHash = 13;
+  optional uint32 pqPaymentVersion = 14;
   RPCError error = 1000;
 }
 
