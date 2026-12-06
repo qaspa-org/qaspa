@@ -3,7 +3,7 @@ use kaspa_addresses::Address;
 use kaspa_consensus_core::tx::{
     ScriptPublicKey, TransactionId, TransactionIndexType, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry,
 };
-use kaspa_utils::{hex::ToHex, serde_bytes_fixed_ref, serde_bytes_fixed_ref_optional, serde_bytes_optional};
+use kaspa_utils::{hex::ToHex, serde_bytes_fixed_ref, serde_bytes_fixed_ref_optional};
 use serde::{Deserialize, Serialize};
 use workflow_serializer::prelude::*;
 
@@ -146,7 +146,7 @@ impl Deserializer for RpcOptionalUtxoEntryVerboseData {
 #[derive(Eq, Hash, PartialEq, Debug, Copy, Clone, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcOptionalTransactionOutpoint {
-    #[serde(with = "serde_bytes_fixed_ref_optional")]
+    #[serde(default, with = "serde_bytes_fixed_ref_optional")]
     pub transaction_id: Option<TransactionId>,
     pub index: Option<TransactionIndexType>,
 }
@@ -204,13 +204,37 @@ impl Deserializer for RpcOptionalTransactionOutpoint {
     }
 }
 
+// Preserve the existing optional-transaction byte-array output. Accept hex strings
+// as well on input, without changing the non-human-readable or workflow formats.
+fn deserialize_optional_bytes<'de, D>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    if !deserializer.is_human_readable() {
+        return <Option<Vec<u8>> as serde::Deserialize>::deserialize(deserializer);
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Bytes {
+        Array(Vec<u8>),
+        Hex(String),
+    }
+
+    match <Option<Bytes> as serde::Deserialize>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Bytes::Array(bytes)) => Ok(Some(bytes)),
+        Some(Bytes::Hex(hex)) => hex::decode(hex).map(Some).map_err(serde::de::Error::custom),
+    }
+}
+
 /// Represents a Kaspa transaction input
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcOptionalTransactionInput {
     /// Level: High
     pub previous_outpoint: Option<RpcOptionalTransactionOutpoint>,
-    #[serde(with = "serde_bytes_optional")]
+    #[serde(default, deserialize_with = "deserialize_optional_bytes")]
     /// Level: Low
     pub signature_script: Option<Vec<u8>>,
     /// Level: High
@@ -414,7 +438,7 @@ pub struct RpcOptionalTransaction {
     pub subnetwork_id: Option<RpcSubnetworkId>,
     /// Level: Full
     pub gas: Option<u64>,
-    #[serde(with = "serde_bytes_optional")]
+    #[serde(default, deserialize_with = "deserialize_optional_bytes")]
     /// Level: High
     pub payload: Option<Vec<u8>>,
     /// Level: High
@@ -491,15 +515,15 @@ impl Deserializer for RpcOptionalTransaction {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcOptionalTransactionVerboseData {
-    #[serde(with = "serde_bytes_fixed_ref_optional")]
+    #[serde(default, with = "serde_bytes_fixed_ref_optional")]
     /// Level: Low
     pub transaction_id: Option<RpcTransactionId>,
-    #[serde(with = "serde_bytes_fixed_ref_optional")]
+    #[serde(default, with = "serde_bytes_fixed_ref_optional")]
     /// Level: Low
     pub hash: Option<RpcHash>,
     /// Level: High
     pub compute_mass: Option<u64>,
-    #[serde(with = "serde_bytes_fixed_ref_optional")]
+    #[serde(default, with = "serde_bytes_fixed_ref_optional")]
     /// Level: Low
     pub block_hash: Option<RpcHash>,
     /// Level: Low

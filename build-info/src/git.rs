@@ -8,7 +8,7 @@ const SHORT_HASH: &str = env!("RUSTY_KASPA_GIT_SHORT_COMMIT_HASH");
 
 fn decode_hex(hex_str: &str) -> Option<Vec<u8>> {
     if hex_str.is_empty() {
-        return None;
+        return Some(Vec::new());
     }
     let mut bytes = vec![0u8; hex_str.len() / 2];
     faster_hex::hex_decode(hex_str.as_bytes(), bytes.as_mut_slice()).ok()?;
@@ -50,4 +50,12 @@ where
 fn test_git_hash() {
     println!("FULL_HASH: {:?}", hash_str());
     println!("SHORT_HASH: {:?}", short_hash_str());
+}
+
+#[test]
+fn decode_hex_preserves_legacy_optional_bytes() {
+    assert_eq!(decode_hex(""), Some(vec![]));
+    assert_eq!(decode_hex("ab01"), Some(vec![0xab, 0x01]));
+    assert_eq!(decode_hex("ab0"), None);
+    assert_eq!(decode_hex("zz"), None);
 }

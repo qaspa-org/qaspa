@@ -2,22 +2,25 @@
 globalThis.WebSocket = require("websocket").w3cwebsocket; // W3C WebSocket module shim
 
 const kaspa = require("../../../../nodejs/kaspa");
-const { RpcClient, Encoding, Resolver } = kaspa;
+const { RpcClient, Encoding } = kaspa;
 
 kaspa.initConsolePanicHook();
 
-const BLOCK_HASH =
-  "ab36f709e83bf6ba66e9516cbf02b9a9848a1b913e7c59cd5010e90928a27e22";
+// Use a Qaspa node and a block from that node, never a public Kaspa resolver.
+const [url, networkId, BLOCK_HASH] = process.argv.slice(2);
+if (!url || !networkId || !BLOCK_HASH || !/^[a-fA-F0-9]{64}$/.test(BLOCK_HASH)) {
+  console.error("Usage: node get-block-reward.js <qaspa-wrpc-url> <network-id> <block-hash>");
+  process.exit(1);
+}
 
 (async () => {
   const rpc = new RpcClient({
-    url: undefined,
+    url,
     encoding: Encoding.Borsh,
-    resolver: new Resolver(),
-    networkId: "mainnet",
+    networkId,
   });
 
-  console.log("Resolving RPC endpoint...");
+  console.log("Connecting to Qaspa RPC endpoint...");
   await rpc.connect();
   console.log(`Connected to ${rpc.url}`);
 

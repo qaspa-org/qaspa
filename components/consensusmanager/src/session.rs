@@ -265,6 +265,10 @@ impl ConsensusSessionOwned {
         self.clone().spawn_blocking(move |c| c.get_merged_block_context(hash)).await
     }
 
+    pub async fn async_get_merged_blue_reward(&self, hash: Hash, merging_block: Hash) -> ConsensusResult<u64> {
+        self.clone().spawn_blocking(move |c| c.get_merged_blue_reward(hash, merging_block)).await
+    }
+
     /// retention period root refers to the earliest block from which the current node has full header & block data
     pub async fn async_get_retention_period_root(&self) -> Hash {
         self.clone().spawn_blocking(|c| c.get_retention_period_root()).await

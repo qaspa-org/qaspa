@@ -3,8 +3,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 struct GitHead {
-    head_path: String,
-    head_ref_path: String,
+    watch_paths: Vec<PathBuf>,
     full_hash: String,
     short_hash: String,
 }
@@ -12,9 +11,10 @@ struct GitHead {
 fn main() {
     println!("cargo:rerun-if-env-changed=RUSTY_KASPA_NO_COMMIT_HASH");
     let success = if env::var("RUSTY_KASPA_NO_COMMIT_HASH").is_err() {
-        if let Some(GitHead { head_path, head_ref_path, full_hash, short_hash }) = try_git_head() {
-            println!("cargo::rerun-if-changed={head_path}");
-            println!("cargo::rerun-if-changed={head_ref_path}");
+        if let Some(GitHead { watch_paths, full_hash, short_hash }) = try_git_head() {
+            for path in watch_paths {
+                println!("cargo::rerun-if-changed={}", path.display());
+            }
             println!("cargo:rustc-env=RUSTY_KASPA_GIT_FULL_COMMIT_HASH={full_hash}");
             println!("cargo:rustc-env=RUSTY_KASPA_GIT_SHORT_COMMIT_HASH={short_hash}");
             true
@@ -31,73 +31,31 @@ fn main() {
     }
 }
 
-fn find_repo_root(start: &Path) -> Option<PathBuf> {
-    let mut current = Some(start);
-    while let Some(dir) = current {
-        if dir.join(".git").is_dir() {
-            return Some(dir.to_path_buf());
-        }
-        current = dir.parent();
-    }
-    None
-}
-
 fn try_git_head() -> Option<GitHead> {
-    let cargo_manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    // Ask git first: this also covers detached HEAD (as in CI checkouts), packed refs and linked
-    // worktrees, which the loose-file reading below cannot resolve.
-    if let Some(head) = try_git_head_via_cli(&cargo_manifest_dir) {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    if let Some(head) = try_git_head_via_cli(&manifest_dir) {
         return Some(head);
     }
-    // Fallback when no git binary is available: read the loose ref files of a normal clone.
-    let path = find_repo_root(&cargo_manifest_dir)?;
 
-    let full_hash = cmd!("git", "rev-parse", "HEAD").dir(&path).read().ok().map(|full_hash| full_hash.trim().to_string());
-
-    let short_hash =
-        cmd!("git", "rev-parse", "--short", "HEAD").dir(&path).read().ok().map(|short_hash| short_hash.trim().to_string());
-
-    let git_folder = path.join(".git");
-    if git_folder.is_dir() {
-        let head_path = git_folder.join("HEAD");
-        if head_path.is_file() {
-            let head = std::fs::read_to_string(&head_path).ok()?;
-            if head.starts_with("ref: ") {
-                let head_ref_path = head.trim_start_matches("ref: ");
-                let head_ref_path = git_folder.join(head_ref_path.trim());
-                if head_ref_path.is_file() {
-                    if let (Some(full_hash), Some(short_hash)) = (full_hash, short_hash) {
-                        return Some(GitHead {
-                            head_path: head_path.to_str().unwrap().to_string(),
-                            head_ref_path: head_ref_path.to_str().unwrap().to_string(),
-                            full_hash,
-                            short_hash,
-                        });
-                    } else if let Ok(full_hash) = std::fs::read_to_string(&head_ref_path) {
-                        let full_hash = full_hash.trim().to_string();
-                        let short_hash = if full_hash.len() >= 7 {
-                            // this is not actually correct as short hash has a variable
-                            // length based on commit short hash collisions (which is)
-                            // why we attempt to use `git rev-parse` above. But since this
-                            // is for reference purposes only, we can live with it.
-                            full_hash[0..7].to_string()
-                        } else {
-                            full_hash.to_string()
-                        };
-
-                        return Some(GitHead {
-                            head_path: head_path.to_str().unwrap().to_string(),
-                            head_ref_path: head_ref_path.to_str().unwrap().to_string(),
-                            full_hash,
-                            short_hash,
-                        });
-                    }
-                }
-            }
-        }
+    // Only consider the immediate repository, never an unrelated enclosing
+    // checkout when a published crate is built from an archive or vendored.
+    let git_dir = manifest_dir.parent()?.join(".git");
+    let head_path = git_dir.join("HEAD");
+    let head = std::fs::read_to_string(&head_path).ok()?;
+    let mut watch_paths = vec![head_path];
+    let full_hash = if let Some(reference) = head.trim().strip_prefix("ref: ") {
+        let path = git_dir.join(reference);
+        let hash = std::fs::read_to_string(&path).ok()?;
+        watch_paths.push(path);
+        hash.trim().to_string()
+    } else {
+        head.trim().to_string()
+    };
+    if full_hash.len() != 40 || !full_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
-
-    None
+    let short_hash = full_hash[..7].to_string();
+    Some(GitHead { watch_paths, full_hash, short_hash })
 }
 
 /// Resolves HEAD with the git CLI. Returns None unless the manifest's parent directory is the
@@ -114,15 +72,82 @@ fn try_git_head_via_cli(manifest_dir: &Path) -> Option<GitHead> {
     let full_hash = git(&["rev-parse", "HEAD"])?;
     let short_hash = git(&["rev-parse", "--short", "HEAD"])?;
     let git_path = |name: &str| git(&["rev-parse", "--path-format=absolute", "--git-path", name]);
-    let head_path = git_path("HEAD")?;
-    // Rebuild when the branch HEAD points to moves: watch its loose ref file, or packed-refs when
-    // the ref is packed. A detached HEAD stores the commit in HEAD itself.
-    let head_ref_path = match git(&["symbolic-ref", "-q", "HEAD"]) {
-        Some(head_ref) => [git_path(&head_ref)?, git_path("packed-refs")?]
-            .into_iter()
-            .find(|candidate| Path::new(candidate).is_file())
-            .unwrap_or_else(|| head_path.clone()),
-        None => head_path.clone(),
-    };
-    Some(GitHead { head_path, head_ref_path, full_hash, short_hash })
+    let mut watch_paths = vec![PathBuf::from(git_path("HEAD")?)];
+    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        let loose = PathBuf::from(git_path(&reference)?);
+        if loose.is_file() {
+            watch_paths.push(loose);
+        } else {
+            let packed = PathBuf::from(git_path("packed-refs")?);
+            if packed.is_file() {
+                watch_paths.push(packed);
+            }
+            // A commit on a packed branch creates a new loose ref without
+            // touching HEAD or packed-refs. Watch the nearest existing ref
+            // directory, not a missing file (which would rebuild every time).
+            let parent = loose.parent()?.ancestors().find(|path| path.is_dir())?;
+            watch_paths.push(parent.to_path_buf());
+        }
+    }
+    Some(GitHead { watch_paths, full_hash, short_hash })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        cmd("git", args).dir(dir).read().unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn packed_branch_watches_loose_ref_creation_and_detached_head() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("qaspa-build-info-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(root.join("build-info")).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        git(&root, &["init", "-b", "fixture"]);
+        git(&root, &["config", "user.name", "Build metadata test"]);
+        git(&root, &["config", "user.email", "fixture@example.invalid"]);
+        git(&root, &["config", "commit.gpgsign", "false"]);
+        git(&root, &["commit", "--allow-empty", "-m", "initial"]);
+        git(&root, &["pack-refs", "--all", "--prune"]);
+
+        let manifest = root.join("build-info");
+        let packed = try_git_head_via_cli(&manifest).unwrap();
+        let loose = PathBuf::from(git(&root, &["rev-parse", "--path-format=absolute", "--git-path", "refs/heads/fixture"]));
+        assert!(!loose.exists());
+        assert!(packed.watch_paths.iter().any(|p| p.ends_with("packed-refs")));
+        assert!(packed.watch_paths.iter().any(|p| p.is_dir() && loose.starts_with(p)));
+
+        git(&root, &["commit", "--allow-empty", "-m", "next"]);
+        let updated = try_git_head_via_cli(&manifest).unwrap();
+        assert_ne!(packed.full_hash, updated.full_hash);
+        assert!(updated.watch_paths.contains(&loose));
+
+        git(&root, &["checkout", "--detach"]);
+        let detached = try_git_head_via_cli(&manifest).unwrap();
+        assert_eq!(detached.full_hash, updated.full_hash);
+        assert_eq!(detached.watch_paths.len(), 1);
+        assert!(detached.watch_paths[0].ends_with("HEAD"));
+
+        let worktree = root.join("linked");
+        git(&root, &["worktree", "add", "--detach", worktree.to_str().unwrap()]);
+        let linked_manifest = worktree.join("build-info");
+        std::fs::create_dir_all(&linked_manifest).unwrap();
+        let linked = try_git_head_via_cli(&linked_manifest).unwrap();
+        assert_eq!(linked.full_hash, updated.full_hash);
+        assert!(linked.watch_paths.iter().all(|path| path.exists()));
+        git(&root, &["worktree", "remove", "--force", worktree.to_str().unwrap()]);
+
+        let nested = manifest.join("vendored");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(try_git_head_via_cli(&nested).is_none());
+    }
 }

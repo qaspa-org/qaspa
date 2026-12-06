@@ -24,4 +24,6 @@ pub struct AcceptedTxEntry {
 pub struct MergedBlockContext {
     pub merging_chain_block_hash: Hash,
     pub is_blue: bool,
+    /// Distance to the same sink used to find the merging chain block.
+    pub confirmation_count: u64,
 }
