@@ -150,11 +150,11 @@ Specify the supported monetary output/script versions at consensus creation and 
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
 |---|---|---:|---:|---:|---:|
-| A — 32-byte digest | Compact BLAKE2b-256 commitment with documented quantum second-preimage analysis and domain separation | 8.5 | 7 | 4 | 100–250 |
-| B — 64-byte digest | Larger BLAKE2b-512 commitment to increase generic quantum second-preimage margin | 9 | 7.5 | 5 | 120–300 |
-| C — Reviewed alternative commitment | Select a construction after formal threat analysis and independent cryptographic review | 9.5 | 6 | 9 | 250–700 |
+| A — 32-byte digest | Preferred compact candidate with reviewed authorization model, exact BLAKE2b parameters/input and domain treatment | Pending D03 | Pending D03 | 4 | 100–250 |
+| B — 64-byte digest | Larger BLAKE2b digest increases some bare-hash margins; signature, seed/derivation and accepted-key assumptions still limit complete authorization. Requires a compatible different destination encoding | Pending D03 | Pending D03 | 5 | 120–300 |
+| C — Reviewed alternative commitment | Select another construction only if the candidate review establishes a concrete need | Pending D03 | Pending D03 | 9 | 250–700 |
 
-**Recommendation: C as the review process; A or B only after the reviewer signs off.** Do not assign a NIST security category to BLAKE2b-256/512 or equate digest length directly with ML-DSA's category. The trade-off affects script size, address format, mass, wallet and indexer compatibility; freeze it before genesis.
+**Recommendation: review A first; retain the independent review process before freezing any candidate.** No finding here justifies a blanket upgrade to 64 bytes. Reliability/confidence remain unqualified; the complexity/LOC entries are planning estimates, not cryptographic evidence. Do not assign a NIST security category to BLAKE2b-256/512 or equate digest length directly with ML-DSA's category. The trade-off affects script size, address format, mass, wallet and indexer compatibility; freeze it before genesis.
 
 The digest and address choices are coupled: the 64-byte option does not fit an ordinary standard-length Bech32m address as a raw payload. Evaluate the compact candidate against the reviewed security target and the complete encoding; if the target needs a different length/format, document that concrete tradeoff before B. This plan does not choose a digest unilaterally, compress away security assumptions or introduce another cryptographic algorithm. [Decision D03](DECISION_REGISTER.md#d03--commitment-security-address-encoding-and-length) records the closure work and common vectors.
 
@@ -180,6 +180,8 @@ Retaining a historical legacy bound does not enable that monetary class in publi
 
 **Recommendation: A for a Category 2 claim; B is an acceptable engineering fallback only if the public security claim is reduced.** C must not be a silent fallback. PR #19 records that FIPS 204/NIST IR 8547 require an approved RBG of at least 192-bit strength for the ML-DSA-44 Category 2 claim; an ordinary OS RNG call alone does not establish that qualification.
 
+The strength condition here concerns key generation for the intended claim. Qualify hedged-signature randomness and its failure behavior separately; a 32-byte buffer alone establishes neither source entropy nor approved-generator assurance. [Protocol assurance](details/PROTOCOL_BOUNDARIES.md#6-crypto-dependency-and-platform-assurance) owns these distinct evidence requirements.
+
 ## 16. ML-DSA dependency line and secret-key lifecycle
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
@@ -189,6 +191,8 @@ Retaining a historical legacy bound does not enable that monetary class in publi
 | C — Replace implementation | Evaluate another maintained implementation with compatible FIPS vectors and review evidence | 8.5 | 5.5 | 10 | 700–2,000 |
 
 **Recommendation: A.** Do not perform a blind version bump. The PR #19 source audit identifies prerelease API and raw-seed/zeroization questions; verify the exact dependency source, stable API behavior, test vectors and secret lifetime. A dependency version alone is not an audit.
+
+The 6 December intake identified stable `ml-dsa 0.1.2` as the first API candidate to qualify, not an automatic production pin. Freeze the [new-key representation and supported import transition](details/WALLET_RECOVERY.md#33-key-material-format-and-dependency-transition) before wallet storage implementation: the current expanded secret cannot be assumed convertible back to its original generation seed. Reuse the same payment authority through any supported transition.
 
 ## 17. Early PoW security and miner concentration
 
