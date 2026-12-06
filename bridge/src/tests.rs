@@ -1095,7 +1095,11 @@ mod integration {
             "--utxoindex".into(),
         ];
 
-        let node_args = kaspad_args::Args::parse(argv).unwrap();
+        let mut node_args = kaspad_args::Args::parse(argv).unwrap();
+        node_args.listen = Some("127.0.0.1:0".parse().unwrap());
+        node_args.disable_upnp = true;
+        node_args.disable_dns_seeding = true;
+        node_args.outbound_target = 0;
         let inprocess_node = crate::inprocess_node::InProcessNode::start_from_args(node_args).unwrap();
 
         // Wait a bit for the node to start
@@ -1108,7 +1112,7 @@ mod integration {
         // Create bridge config
         let bridge_config = StratumBridgeConfig {
             instance_id: "test-instance".to_string(),
-            stratum_port: ":0".to_string(), // Use port 0 for testing
+            stratum_port: "127.0.0.1:0".to_string(), // Local ephemeral port
             kaspad_address: rpc_address.clone(),
             prom_port: String::new(),
             print_stats: false,
