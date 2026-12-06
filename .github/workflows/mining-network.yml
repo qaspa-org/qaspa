@@ -1,0 +1,74 @@
+name: Mining Network Baseline
+
+on:
+  push:
+    branches: [mvp/mining-network]
+    paths:
+      - 'consensus/src/processes/coinbase.rs'
+      - 'testing/integration/**'
+      - '.github/workflows/mining-network.yml'
+  pull_request:
+    paths:
+      - 'consensus/src/processes/coinbase.rs'
+      - 'testing/integration/**'
+      - '.github/workflows/mining-network.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-network:
+    name: Local three-node persistence and reward ledger
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mining-network-release
+      - name: Record exact source and environment
+        run: |
+          mkdir -p mining-network-logs
+          git rev-parse HEAD | tee mining-network-logs/source.txt
+          rustc --version --verbose | tee mining-network-logs/toolchain.txt
+          uname -a | tee mining-network-logs/host.txt
+      - name: Independent reward ledger and inherited coinbase regression
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-consensus --lib processes::coinbase::tests -- --nocapture 2>&1 | tee mining-network-logs/coinbase.log
+          grep -F 'test processes::coinbase::tests::reward_ledger_filters_blues_and_preserves_red_contributions ... ok' mining-network-logs/coinbase.log
+          grep -F 'test processes::coinbase::tests::reward_ledger_omits_zero_red_aggregate ... ok' mining-network-logs/coinbase.log
+      - name: Three-node indexed-state and persisted reopen regression
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-testing-integration --lib daemon_integration_tests::daemon_local_three_node_reopen_test -- --exact --nocapture 2>&1 | tee mining-network-logs/three-node.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/three-node.log
+      - name: Preserve original data if initialization panics
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-testing-integration --lib common::daemon::tests::directory_cleanup_preserves_failure -- --exact --nocapture 2>&1 | tee mining-network-logs/directory.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/directory.log
+      - name: Existing template and notification regression
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-testing-integration --lib daemon_integration_tests::daemon_mining_test -- --exact --nocapture 2>&1 | tee mining-network-logs/template.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/template.log
+      - name: Preserve focused results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mining-network-${{ github.sha }}
+          path: mining-network-logs
+          if-no-files-found: error
