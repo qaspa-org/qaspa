@@ -112,8 +112,13 @@ jobs:
       - name: Real node and bridge profile reopen and replacement
         run: |
           set -o pipefail
-          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- --nocapture 2>&1 | tee mining-network-logs/profile-binding.log
+          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- pq_profile_bridge_reopen_and_replacement --exact --nocapture 2>&1 | tee mining-network-logs/profile-binding.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/profile-binding.log
+      - name: Real PoW competing-branch reward reorganization
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding -- pq_reward_reorg_recalculates_virtual_entry_score --exact --nocapture 2>&1 | tee mining-network-logs/reorg.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/reorg.log
       - name: Preserve focused results
         if: always()
         uses: actions/upload-artifact@v4

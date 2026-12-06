@@ -29,8 +29,8 @@ async fn template_after_reconnect(api: &KaspaApi, payout: &str) -> Block {
     .unwrap_or_else(|_| panic!("same-profile bridge reconnect failed: {last_error:?}"))
 }
 
-/// Submit real work using the selected consensus PoW and the existing bridge transport.
-async fn submit_local_pow(api: &KaspaApi, work: &Block) -> Hash {
+/// Solve the selected consensus PoW without changing the template's transactions.
+fn solve_local_pow(work: &Block) -> Block {
     let pow = kaspa_pow::State::new(&work.header);
     let nonce = (0..100_000u64)
         .find(|nonce| pow.check_pow(*nonce).0)
@@ -38,16 +38,59 @@ async fn submit_local_pow(api: &KaspaApi, work: &Block) -> Hash {
     let mut header = (*work.header).clone();
     header.nonce = nonce;
     header.finalize();
-    let hash = header.hash;
-    let block = Block::from_arcs(Arc::new(header), work.transactions.clone());
+    Block::from_arcs(Arc::new(header), work.transactions.clone())
+}
+
+/// Submit real work using the production bridge transport.
+async fn submit_local_pow(api: &KaspaApi, work: &Block) -> Hash {
+    let block = solve_local_pow(work);
+    let hash = block.hash();
+    let nonce = block.header.nonce;
     let response = api.submit_block(block).await.expect("real PQ block submit via verified bridge");
     assert!(response.report.is_success(), "node rejected actual kHeavyHash solution: {:?}", response.report);
     eprintln!("software-only PQ PoW: accepted block {hash}, nonce {nonce}; NOT H3/ASIC");
     hash
 }
 
+/// Deterministic branch fixture: all blocks enter via normal native RPC
+/// admission. Explicit body delivery separates reorg correctness from P2P timing.
+async fn admit_local_block(client: &impl RpcApi, block: &Block) {
+    let report = client.submit_block(block.into(), false).await.unwrap().report;
+    assert!(report.is_success(), "normal admission rejected {}: {report:?}", block.hash());
+}
+
+async fn mine_branch_block(client: &impl RpcApi, payout: &Address, parent: Hash) -> Block {
+    let candidate = client.get_block_template(payout.clone(), vec![]).await.unwrap().block;
+    let work = Block::try_from(candidate).unwrap();
+    assert_eq!(work.header.direct_parents(), &[parent]);
+    assert_eq!(work.transactions.len(), 1, "isolated reward fixture has no ordinary payments");
+    let solved = solve_local_pow(&work);
+    admit_local_block(client, &solved).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while client.get_block_dag_info().await.unwrap().sink != solved.hash() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("mined block {} did not become isolated sink", solved.hash()));
+    solved
+}
+
+fn single_reward(block: &Block, commitment: &[u8; 32]) -> RpcTransactionOutpoint {
+    let coinbase = &block.transactions[0];
+    assert!(coinbase.is_coinbase());
+    assert_eq!(coinbase.outputs.len(), 1);
+    let output = &coinbase.outputs[0];
+    assert_eq!(output.value, 4_400_000_000);
+    assert_eq!(output.script_public_key.version(), 1);
+    assert_eq!(output.script_public_key.script(), commitment);
+    RpcTransactionOutpoint { transaction_id: coinbase.id(), index: 0 }
+}
+
 /// Read the exact expected rewards at a stable virtual checkpoint, preserving
 /// their outpoint order independently of the order returned by the index.
+/// The last expected entry is the selected parent's coinbase, accepted at the
+/// current virtual DAA score; wait for that metadata as well as membership.
 async fn reward_checkpoint(
     client: &impl RpcApi,
     addresses: &[Address; 2],
@@ -63,7 +106,13 @@ async fn reward_checkpoint(
                 let entries = client.get_utxos_by_addresses(addresses.to_vec()).await.unwrap();
                 let after = client.get_block_dag_info().await.unwrap();
                 let stable = after.sink == sink && before.virtual_daa_score == after.virtual_daa_score;
-                if stable && expected.iter().all(|(outpoint, _)| entries.iter().any(|entry| entry.outpoint == *outpoint)) {
+                let current_tip_reward = expected.last().is_some_and(|(outpoint, _)| {
+                    entries.iter().any(|entry| entry.outpoint == *outpoint && entry.utxo_entry.block_daa_score == after.virtual_daa_score)
+                });
+                if stable
+                    && current_tip_reward
+                    && expected.iter().all(|(outpoint, _)| entries.iter().any(|entry| entry.outpoint == *outpoint))
+                {
                     assert_eq!(entries.len(), expected.len(), "unexpected or duplicate indexed reward");
                     let mut observed = Vec::with_capacity(expected.len());
                     for (outpoint, address) in expected {
@@ -88,6 +137,113 @@ async fn reward_checkpoint(
 fn identity_rejection<T>(result: anyhow::Result<T>) {
     let error = result.err().expect("an untrusted PQ identity must be rejected");
     assert!(error.to_string().contains("PQ node identity"), "unexpected rejection: {error:#}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pq_reward_reorg_recalculates_virtual_entry_score() {
+    tokio::time::timeout(Duration::from_secs(90), run_reward_reorg()).await.expect("PQ reward reorg scenario timed out");
+}
+
+async fn run_reward_reorg() {
+    kaspa_alloc::init_allocator_with_default_settings();
+    kaspa_core::log::try_init_logger("warn");
+    let params = pq_devnet_params();
+    assert!(!params.skip_proof_of_work);
+    let args = Args {
+        pq_devnet: true,
+        utxoindex: true,
+        unsafe_rpc: true,
+        enable_unsynced_mining: true,
+        disable_upnp: true,
+        disable_dns_seeding: true,
+        outbound_target: 0,
+        block_template_cache_lifetime: Some(0),
+        ..Default::default()
+    };
+    let mut left = Daemon::new_random_with_args(args.clone(), 32);
+    let mut right = Daemon::new_random_with_args(args, 32);
+    assert_ne!(left.args.read().appdir, right.args.read().appdir);
+    let l = left.start().await;
+    let r = right.start().await;
+    for rpc in [&l, &r] {
+        let info = rpc.get_server_info().await.unwrap();
+        info.verify_pq_identity(Hash::from_bytes(params.pq_chain_id.unwrap()), params.genesis.hash).unwrap();
+        assert!(info.has_utxo_index);
+        assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+    }
+
+    // Disposable compact commitments: no H2-covered wallet or spend claim.
+    let addresses = [
+        Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap(),
+        Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[8; 32]).unwrap(),
+    ];
+    let common = mine_branch_block(&l, &addresses[0], params.genesis.hash).await;
+    assert!(common.transactions[0].outputs.is_empty(), "genesis supplies no premine");
+    admit_local_block(&r, &common).await;
+
+    // Two blocks share the same parent and reward the same common miner, but
+    // carry different current payout commitments, hence different coinbase IDs.
+    let old = mine_branch_block(&l, &addresses[0], common.hash()).await;
+    let replacement = mine_branch_block(&r, &addresses[1], common.hash()).await;
+    let old_outpoint = single_reward(&old, &[7; 32]);
+    let replacement_outpoint = single_reward(&replacement, &[7; 32]);
+    assert_ne!(old.hash(), replacement.hash());
+    assert_ne!(old_outpoint, replacement_outpoint);
+    let old_view = reward_checkpoint(&l, &addresses, old.hash(), &[(old_outpoint, &addresses[0])]).await;
+    assert_eq!(old_view.1[0].amount, 4_400_000_000);
+    assert!(old_view.1[0].is_coinbase);
+
+    // Extend the competing branch before delivering its bodies to the left.
+    // Strictly greater blue work avoids relying on hash-order tie breaking.
+    let winner = mine_branch_block(&r, &addresses[1], replacement.hash()).await;
+    assert!(winner.header.blue_work > old.header.blue_work);
+    let winner_outpoint = single_reward(&winner, &[8; 32]);
+    let expected = [(replacement_outpoint, &addresses[0]), (winner_outpoint, &addresses[1])];
+    let isolated = reward_checkpoint(&r, &addresses, winner.hash(), &expected).await;
+
+    admit_local_block(&l, &replacement).await;
+    admit_local_block(&l, &winner).await;
+    let reconciled = reward_checkpoint(&l, &addresses, winner.hash(), &expected).await;
+    let view = l.get_block_dag_info().await.unwrap();
+    assert!(view.tip_hashes.contains(&old.hash()));
+    assert!(view.tip_hashes.contains(&winner.hash()));
+    assert_eq!(view.sink, winner.hash());
+    assert_eq!(view.virtual_daa_score, reconciled.0);
+    assert!(l.get_block(old.hash(), true).await.is_ok(), "removed selected-chain block still exists in the DAG");
+    let chain = l.get_virtual_chain_from_block(old.hash(), true, None).await.unwrap();
+    assert_eq!(chain.removed_chain_block_hashes, vec![old.hash()]);
+    assert_eq!(chain.added_chain_block_hashes, vec![replacement.hash(), winner.hash()]);
+    assert!(chain.accepted_transaction_ids.iter().any(|entry| {
+        entry.accepting_block_hash == winner.hash() && entry.accepted_transaction_ids.contains(&replacement_outpoint.transaction_id)
+    }));
+    assert!(chain.accepted_transaction_ids.iter().all(|entry| {
+        !entry.accepted_transaction_ids.contains(&old_outpoint.transaction_id)
+    }));
+
+    // The old branch's coinbase is absent from the exact ledger. The common
+    // source reward is now represented by replacement's ID; winner's own
+    // coinbase remains virtual, with the accepting score recalculated for
+    // the extra eligible blue block in the merged DAG.
+    assert_eq!(reconciled.1[0], isolated.1[0]);
+    assert_eq!(reconciled.1[1].amount, isolated.1[1].amount);
+    assert_eq!(reconciled.1[1].script_public_key, isolated.1[1].script_public_key);
+    assert!(reconciled.1.iter().all(|entry| entry.is_coinbase));
+    assert_eq!(reconciled.0, isolated.0 + 1);
+    assert_eq!(reconciled.1[1].block_daa_score, reconciled.0);
+    let old_maturity = isolated.1[1].block_daa_score.checked_add(params.coinbase_maturity()).unwrap();
+    let new_maturity = reconciled.1[1].block_daa_score.checked_add(params.coinbase_maturity()).unwrap();
+    assert_eq!(new_maturity, old_maturity + 1);
+    admit_local_block(&r, &old).await;
+    assert_eq!(reward_checkpoint(&r, &addresses, winner.hash(), &expected).await, reconciled);
+    eprintln!(
+        "PQ reorg: removed {old_outpoint:?}, replacement {replacement_outpoint:?}, retained {winner_outpoint:?}, virtual DAA {} -> {}, maturity {old_maturity} -> {new_maturity}",
+        isolated.0, reconciled.0
+    );
+
+    l.disconnect().await.unwrap();
+    r.disconnect().await.unwrap();
+    left.shutdown();
+    right.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

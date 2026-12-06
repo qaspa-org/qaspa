@@ -616,3 +616,33 @@ The existing Mining Baseline workflow now executes the exact new DAA
 case and the index-error regression, with nonzero named-test checks.
 Both are **NOT RUN on this candidate**. Runtime DAA, ordinary spend,
 actual ASIC, covered H3/H4 and public D07/H6 are still separate gates.
+
+
+## 18. P2-07/P2-08 real-PoW reward reorganization candidate
+
+The existing profile-binding integration target gains one separately filtered
+scenario, `pq_reward_reorg_recalculates_virtual_entry_score`. Two isolated
+PQ nodes share one normally admitted block, mine distinct sibling blocks
+with different payout commitments, then extend the competing branch to
+strictly greater blue work. Every block uses the existing real kHeavyHash
+solver and ordinary RPC admission; no synthetic UTXO, validation bypass,
+new production dependency or network framework. Explicit delivery of the
+valid branch bodies makes the consensus reorganization deterministic and
+separates this assertion from the existing P2P/reconnect scenario.
+
+The old selected-chain coinbase outpoint must disappear even though its
+block remains retrievable. The replacement coinbase rewards the same common
+source, with a different transaction ID. The winning tip's coinbase retains
+its amount/script but is reaccepted in the virtual view with the additional
+blue block's DAA contribution. Require the actual removed/added chain path,
+exact indexed reward entries, matching reacceptance score on both nodes and
+recomputed maturity threshold. The checkpoint helper additionally waits for
+the selected-parent coinbase's current entry score so a stale index cannot
+satisfy a same-sink assertion. Each profile test runs separately with exact
+nonzero test-count checks in Mining Baseline.
+
+This candidate is **NOT RUN** on this source. It qualifies neither actual
+P2P competing-branch delivery nor signed payment reorg/spend, wallet H2/H3/H4,
+pruned-range recovery, physical ASIC, D07 or public release. The existing
+Core two-node signed-payment and VM-calibration tests remain the single
+producer of their respective component evidence; do not duplicate them here.
