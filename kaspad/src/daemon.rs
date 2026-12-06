@@ -118,9 +118,23 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
 
 fn request_database_deletion_approval(approve: bool) -> bool {
     let msg = "Node database is from a different Kaspad *DB* version and needs to be fully deleted, do you confirm the delete? (y/n)";
-    get_user_approval_or_exit(msg, approve);
-    info!("Deleting databases from previous Kaspad version");
-    true // if consensus not exited, always return true
+    request_database_deletion_approval_with_message(msg, approve)
+}
+
+fn request_database_deletion_approval_with_message(message: &str, approve: bool) -> bool {
+    get_user_approval_or_exit(message, approve);
+    info!("Deleting databases due to incompatible Kaspad DB version");
+    true // Approval was granted; rejection exits the process above, before anything is deleted.
+}
+
+/// A database written by a newer node cannot be opened or upgraded by this one. Returns the
+/// deletion prompt for such a database, or `None` when this node can open or upgrade it.
+fn newer_db_version_message(version: u32) -> Option<String> {
+    (version > LATEST_DB_VERSION).then(|| {
+        format!(
+            "Node database is from a newer Kaspad DB version ({version}) than this node supports ({LATEST_DB_VERSION}). Downgrading requires deleting the database, do you confirm the delete? (y/n)"
+        )
+    })
 }
 fn get_user_approval_or_exit(message: &str, approve: bool) {
     if approve {
@@ -438,6 +452,11 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     {
         let mut mcms = MultiConsensusManagementStore::new(meta_db.clone());
         let version = mcms.version().unwrap();
+
+        if let Some(msg) = newer_db_version_message(version) {
+            is_db_reset_needed = request_database_deletion_approval_with_message(&msg, args.yes);
+            continue 'db_upgrade;
+        }
 
         if version <= 3 {
             is_db_reset_needed = request_database_deletion_approval(args.yes);
@@ -770,4 +789,20 @@ Do you confirm? (y/n)";
     core.bind(async_runtime);
 
     (core, rpc_core_service)
+}
+
+#[cfg(test)]
+mod db_version_tests {
+    use super::*;
+
+    /// Upstream 6dea2bd7: a newer DB version is refused (deletion prompt) instead of being shown the
+    /// older-version upgrade prompt and then tripping the version assert.
+    #[test]
+    fn newer_db_version_is_refused_and_older_versions_are_not() {
+        let msg = newer_db_version_message(LATEST_DB_VERSION + 1).expect("newer DB must be refused");
+        assert!(msg.contains(&format!("({})", LATEST_DB_VERSION + 1)) && msg.contains(&format!("({LATEST_DB_VERSION})")));
+        assert!(newer_db_version_message(LATEST_DB_VERSION).is_none());
+        assert!(newer_db_version_message(LATEST_DB_VERSION - 1).is_none());
+        assert!(newer_db_version_message(0).is_none());
+    }
 }
