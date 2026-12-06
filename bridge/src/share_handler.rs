@@ -161,6 +161,7 @@ impl WorkStats {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DuplicateSubmitOutcome {
     InFlight,
+    Unconfirmed,
     Accepted,
     Stale,
     LowDiff,
@@ -496,10 +497,9 @@ impl ShareHandler {
                         .await?;
                     return Ok(());
                 }
-                DuplicateSubmitOutcome::InFlight => {
-                    // The original request has not been accepted or rejected yet.
-                    // Never turn a concurrent retry into a false success acknowledgement.
-                    ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
+                DuplicateSubmitOutcome::InFlight | DuplicateSubmitOutcome::Unconfirmed => {
+                    // The original result is pending or uncertain, not confirmed accepted.
+                    ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission pending or unconfirmed", None)).await?;
                     return Ok(());
                 }
                 DuplicateSubmitOutcome::Stale => {
@@ -905,10 +905,16 @@ impl ShareHandler {
 
                         // A lost submit acknowledgement is not proof of rejection.
                         // Reconcile this exact block hash on a freshly identity-verified RPC
-                        // connection before classifying an uncertain outcome. A positive
-                        // blue result is authoritative; false/error proves nothing.
-                        if matches!(kaspa_api.get_current_block_color(&block_hash).await, Ok(true)) {
-                            info!("{} [BLOCK] recovered accepted BLUE block {} after lost submit response", prefix, block_hash);
+                        // connection before classifying an uncertain outcome. A successful
+                        // query establishes the block's current DAG presence, even if RED;
+                        // absence/error does not prove rejection.
+                        if let Ok(is_blue) = kaspa_api.get_current_block_color(&block_hash).await {
+                            info!(
+                                "{} [BLOCK] recovered accepted {} block {} after lost submit response",
+                                prefix,
+                                if is_blue { "BLUE" } else { "RED" },
+                                block_hash
+                            );
                             invalid_share = false;
                             break;
                         }
@@ -938,34 +944,16 @@ impl ShareHandler {
                             ctx.reply_stale_share(event.id.clone()).await?;
                             return Ok(());
                         } else {
-                            // Block rejected, unknown issue (probably bad pow)
-                            warn!(
-                                "{} {} {}",
-                                prefix,
-                                LogColors::block("[BLOCK]"),
-                                LogColors::error("block rejected, unknown issue (probably bad pow)")
-                            );
-                            error!(
-                                "{} {} {} {}",
-                                prefix,
-                                LogColors::block("[BLOCK]"),
-                                LogColors::label("REJECTION REASON:"),
-                                "Block failed node validation (probably bad pow)"
-                            );
-                            error!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::error("Error:"), error_str);
-
-                            let stats = self.get_create_stats(&ctx);
-                            *stats.invalid_shares.lock() += 1;
-                            *self.overall.invalid_shares.lock() += 1;
-
-                            record_invalid_share(&self.worker_prom_context(&ctx, ""));
-
+                            // An RPC/transport error and a missing merged-block context cannot
+                            // distinguish a rejected block from a lost acknowledgement.
+                            // Retain its identity without crediting or marking money invalid.
+                            warn!("{} [BLOCK] submission outcome unconfirmed for {}: {}", prefix, block_hash, error_str);
                             {
                                 let now = Instant::now();
                                 let mut guard = self.duplicate_submit_guard.lock();
-                                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Bad);
+                                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Unconfirmed);
                             }
-                            ctx.reply_bad_share(event.id.clone()).await?;
+                            ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission unconfirmed", None)).await?;
                             return Ok(());
                         }
                     }
@@ -1746,6 +1734,8 @@ mod duplicate_guard_tests {
         let key = "worker|3|0001".to_string();
         guard.insert_inflight(key.clone(), now);
         assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight)));
+        guard.set_outcome(&key, now, DuplicateSubmitOutcome::Unconfirmed);
+        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Unconfirmed)));
         guard.set_outcome(&key, now, DuplicateSubmitOutcome::Accepted);
         assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Accepted)));
         assert!(guard.get("worker|3|0002", now).is_none());
