@@ -261,7 +261,7 @@ async fn run_core_payment() {
         "legacy monetary output was accepted in strict PQ profile"
     );
 
-    let signed = miner_signer.try_sign(unsigned, &[miner_address.clone()]).unwrap();
+    let signed = miner_signer.try_sign(unsigned, std::slice::from_ref(&miner_address)).unwrap();
     assert_eq!(signed.tx.inputs.len(), 2);
     assert!(signed.tx.inputs.iter().all(|input| input.signature_script.len() == PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE));
     let resources = MassCalculator::new(&params).assess_pq_transaction(&signed.as_verifiable()).unwrap();
@@ -297,11 +297,11 @@ async fn run_core_payment() {
 
     // Spend the actual received output using its independent payment key.
     let spend = unsigned_payment(
-        &[received.clone()],
+        std::slice::from_ref(&received),
         vec![TransactionOutput::new(payment_value - FEE, pay_to_address_script(&miner_address).unwrap())],
         &params,
     );
-    let spend = recipient_signer.try_sign(spend, &[recipient_address.clone()]).unwrap();
+    let spend = recipient_signer.try_sign(spend, std::slice::from_ref(&recipient_address)).unwrap();
     let spend_id = spend.tx.id();
     assert_eq!(peer_client.submit_transaction((&spend.tx).into(), false).await.unwrap(), spend_id);
     eventually(
