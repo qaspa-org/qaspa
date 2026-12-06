@@ -183,6 +183,44 @@ mod tests {
         assert!(mining_manager.get_transaction(&transaction_id, TransactionQuery::All).is_none());
     }
 
+    /// A child referencing an output index its in-mempool parent does not have is rejected with
+    /// RejectImpossibleOutpoint instead of panicking on an out-of-bounds index (WP-05.BASELINE, upstream 778b21e2).
+    #[test]
+    fn test_reject_impossible_outpoint_of_mempool_parent() {
+        let consensus = Arc::new(ConsensusMock::new());
+        let mining_manager = new_manager(Arc::new(MiningCounters::default()));
+
+        let parent = create_transaction_with_utxo_entry(0, 0);
+        let parent_id = parent.id();
+        assert_eq!(parent.tx.outputs.len(), 1);
+        into_mempool_result(mining_manager.validate_and_insert_mutable_transaction(
+            consensus.as_ref(),
+            parent,
+            Priority::Low,
+            Orphan::Allowed,
+            RbfPolicy::Forbidden,
+        ))
+        .expect("parent is a valid transaction");
+
+        let (script_public_key, redeem_script) = op_true_script();
+        let signature_script = pay_to_script_hash_signature_script(redeem_script, vec![]).expect("the redeem script is canonical");
+        let input = TransactionInput::new(TransactionOutpoint::new(parent_id, 5), signature_script, MAX_TX_IN_SEQUENCE_NUM, 1);
+        let output = TransactionOutput::new(SOMPI_PER_KASPA / 2, script_public_key);
+        let child = Transaction::new(TX_VERSION, vec![input], vec![output], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+        let child_id = child.id();
+
+        let result = into_mempool_result(mining_manager.validate_and_insert_transaction(
+            consensus.as_ref(),
+            child,
+            Priority::Low,
+            Orphan::Allowed,
+            RbfPolicy::Forbidden,
+        ));
+        assert_eq!(result, Err(RuleError::RejectImpossibleOutpoint));
+        assert!(mining_manager.get_transaction(&child_id, TransactionQuery::All).is_none());
+        assert!(mining_manager.get_transaction(&parent_id, TransactionQuery::TransactionsOnly).is_some());
+    }
+
     /// test_simulated_error_in_consensus verifies that a predefined result is actually
     /// returned by the consensus mock as expected when the mempool tries to validate and
     /// insert a transaction.
