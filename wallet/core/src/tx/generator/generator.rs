@@ -398,6 +398,13 @@ impl Generator {
                 || minimum_signatures != 1
                 || include_delegation_id
                 || random_fee_settings.is_active()
+                || matches!(
+                    final_transaction_priority_fee,
+                    Fees::SenderPays(value) | Fees::ReceiverPays(value) if value > MAX_SOMPI
+                )
+                || fee_rate.is_some_and(|rate| {
+                    !rate.is_finite() || rate < 0.0 || rate > MAX_SOMPI as f64 / MAXIMUM_STANDARD_TRANSACTION_MASS as f64
+                })
                 || final_transaction_payload.as_ref().is_some_and(|payload| !payload.is_empty()))
         {
             return Err(Error::Custom("unsupported PQ payment generator settings".into()));
@@ -481,7 +488,8 @@ impl Generator {
             .iter()
             .any(|output| (ScriptClass::from_script(&output.script_public_key) == ScriptClass::PubKeyMLDSAHash) != pq_only)
             || (pq_only
-                && (final_transaction_outputs.len() > PQ_PAYMENT_MAX_OUTPUTS
+                && (final_transaction_amount.is_some_and(|amount| amount > MAX_SOMPI)
+                    || final_transaction_outputs.len() > PQ_PAYMENT_MAX_OUTPUTS
                     || final_transaction_outputs.iter().any(is_transaction_output_dust)))
         {
             return Err(Error::Custom("PQ payment/change outputs must use the same supported compact class".into()));
@@ -1535,6 +1543,16 @@ mod pq_generator_tests {
         let mut invalid = settings(1, 40_000_000);
         invalid.final_transaction_payload = Some(vec![1]);
         assert!(Generator::try_new(invalid, None, None).is_err());
+        for fee in [Fees::SenderPays(u64::MAX), Fees::ReceiverPays(u64::MAX)] {
+            let mut invalid = settings(1, 40_000_000);
+            invalid.final_transaction_priority_fee = fee;
+            assert!(Generator::try_new(invalid, None, None).is_err());
+        }
+        for rate in [f64::NAN, f64::INFINITY, -1.0] {
+            let mut invalid = settings(1, 40_000_000);
+            invalid.fee_rate = Some(rate);
+            assert!(Generator::try_new(invalid, None, None).is_err());
+        }
     }
 
     #[test]
