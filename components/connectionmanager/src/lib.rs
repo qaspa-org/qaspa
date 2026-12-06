@@ -360,7 +360,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn add_peer_request_after_connection_loop_shutdown() {
         let (_db_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
         let mut config = Config::new(SIMNET_PARAMS);
@@ -373,7 +373,9 @@ mod tests {
         let address = SocketAddr::from(([127, 0, 0, 1], 1));
         // Start an AddPeer request before shutdown and hold it at the existing
         // request mutex, without opening a network connection.
-        let requests = manager.connection_requests.lock().await;
+        // The current-thread runtime and non-yielding lock acquisition ensure
+        // the loop cannot already be waiting on this mutex when we stop it.
+        let requests = manager.connection_requests.try_lock().unwrap();
         let pending = manager.add_connection_request(address, true);
         tokio::pin!(pending);
         std::future::poll_fn(|cx| {
