@@ -97,3 +97,48 @@ jobs:
 
       - name: Compile and test hashes crate
         run: cargo test -p kaspa-hashes --locked
+
+      - name: Package and verify build metadata crate
+        run: cargo package -p kaspa-build-info --locked
+
+      - name: Verify archive and explicitly disabled Git metadata
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          import tarfile
+          import tempfile
+          from pathlib import Path
+
+          metadata = json.loads(subprocess.check_output(
+              ['cargo', 'metadata', '--format-version', '1', '--no-deps', '--locked'],
+              encoding='utf-8',
+          ))
+          package = next(p for p in metadata['packages'] if p['name'] == 'kaspa-build-info')
+          prefix = f"{package['name']}-{package['version']}"
+          archive = Path(metadata['target_directory']) / 'package' / f'{prefix}.crate'
+
+          def assert_no_hash(args, cwd, env):
+              output = subprocess.check_output(
+                  ['cargo', 'test', '--locked', '--lib', *args, '--',
+                   '--exact', 'git::test_git_hash', '--nocapture'],
+                  cwd=cwd, env=env, encoding='utf-8',
+              )
+              print(output)
+              if not all(marker in output for marker in (
+                  'FULL_HASH: None', 'SHORT_HASH: None', '1 passed; 0 failed',
+              )):
+                  raise SystemExit('The real build must execute the metadata test without a Git hash')
+
+          # Test the actual Cargo archive outside the checkout, without a disable override.
+          env = os.environ.copy()
+          env.pop('RUSTY_KASPA_NO_COMMIT_HASH', None)
+          with tempfile.TemporaryDirectory(prefix='qaspa-build-info-') as directory:
+              with tarfile.open(archive) as packaged:
+                  packaged.extractall(directory, filter='data')
+              assert_no_hash([], Path(directory) / prefix, env)
+
+          # Independently qualify the explicit disable setting in a normal checkout.
+          env['RUSTY_KASPA_NO_COMMIT_HASH'] = '1'
+          assert_no_hash(['-p', 'kaspa-build-info'], Path.cwd(), env)
