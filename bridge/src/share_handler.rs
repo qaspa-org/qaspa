@@ -161,7 +161,7 @@ impl WorkStats {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DuplicateSubmitOutcome {
     InFlight,
-    Unconfirmed,
+    Unconfirmed(Hash),
     Accepted,
     Stale,
     LowDiff,
@@ -173,9 +173,7 @@ fn duplicate_submission_key(worker: &str, job_id: u64, submitted_hash: &Hash) ->
 }
 
 fn submitted_block_hash(block: &Block, nonce: u64) -> Hash {
-    let mut header = (*block.header).clone();
-    header.nonce = nonce;
-    kaspa_consensus_core::hashing::header::hash(&header)
+    kaspa_consensus_core::hashing::header::hash_override_nonce_time(&block.header, nonce, block.header.timestamp)
 }
 
 struct DuplicateSubmitEntry {
@@ -411,7 +409,7 @@ impl ShareHandler {
 
         // Fail immediately if job doesn't exist
         //          if !exists { return nil, fmt.Errorf("job does not exist. stale?") }
-        // GetJob returns job at slot (id % maxJobs) without verifying ID matches
+        // get_job verifies the stored ID as well as the ring slot.
         let job = state.get_job(job_id);
         let current_counter = state.current_job_counter();
         let prefix = self.log_prefix();
@@ -510,10 +508,10 @@ impl ShareHandler {
                     ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
                     return Ok(());
                 }
-                DuplicateSubmitOutcome::Unconfirmed => {
-                    // A retry is the opportunity to reconcile an earlier lost response.
-                    // Recreate the original hash, never submit the block a second time.
-                    let block_hash = submitted_hash.to_string();
+                DuplicateSubmitOutcome::Unconfirmed(actual_hash) => {
+                    // The ASIC compatibility path may have selected an earlier job.
+                    // Reconcile the actual submitted block, never the requested job's hash.
+                    let block_hash = actual_hash.to_string();
                     if let Ok(is_blue) = kaspa_api.get_current_block_color(&block_hash).await {
                         info!("[BLOCK] reconciled previously unconfirmed {} block {}", if is_blue { "BLUE" } else { "RED" }, block_hash);
                         let now = Instant::now();
@@ -780,7 +778,8 @@ impl ShareHandler {
                 // Use kaspa_consensus_core::hashing::header::hash() for block hash calculation
                 // In Kaspa, the block hash is the header hash (transactions are represented by hash_merkle_root in header)
                 use kaspa_consensus_core::hashing::header;
-                let block_hash = header::hash(&block.header).to_string();
+                let actual_hash = header::hash(&block.header);
+                let block_hash = actual_hash.to_string();
 
                 // Log prominent "Block Found" message with hash
                 info!("{} {} {}", prefix, LogColors::block("BLOCK FOUND!"), format!("Hash: {}", block_hash));
@@ -973,7 +972,7 @@ impl ShareHandler {
                             {
                                 let now = Instant::now();
                                 let mut guard = self.duplicate_submit_guard.lock();
-                                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Unconfirmed);
+                                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Unconfirmed(actual_hash));
                             }
                             ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission unconfirmed", None)).await?;
                             return Ok(());
@@ -1768,14 +1767,32 @@ mod duplicate_guard_tests {
     }
 
     #[test]
+    fn unconfirmed_fallback_retains_actual_submitted_hash() {
+        let requested = Block::from_precomputed_hash(Hash::from_bytes([1; 32]), vec![]);
+        let mut earlier_header = (*requested.header).clone();
+        earlier_header.timestamp += 1;
+        let earlier = Block::from_header(earlier_header);
+        let requested_hash = submitted_block_hash(&requested, 17);
+        let actual_hash = submitted_block_hash(&earlier, 17);
+        assert_ne!(requested_hash, actual_hash);
+        let key = duplicate_submission_key("worker", 3, &requested_hash);
+        let now = Instant::now();
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
+        guard.insert_inflight(key.clone(), now);
+        guard.set_outcome(&key, now, DuplicateSubmitOutcome::Unconfirmed(actual_hash));
+        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Unconfirmed(hash)) if hash == actual_hash));
+    }
+
+    #[test]
     fn retry_stays_in_flight_until_result_is_recorded() {
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
         let now = Instant::now();
         let key = "worker|3|0001".to_string();
         guard.insert_inflight(key.clone(), now);
         assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight)));
-        guard.set_outcome(&key, now, DuplicateSubmitOutcome::Unconfirmed);
-        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Unconfirmed)));
+        let actual_hash = Hash::from_bytes([3; 32]);
+        guard.set_outcome(&key, now, DuplicateSubmitOutcome::Unconfirmed(actual_hash));
+        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Unconfirmed(hash)) if hash == actual_hash));
         guard.set_outcome(&key, now, DuplicateSubmitOutcome::Accepted);
         assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Accepted)));
         assert!(guard.get("worker|3|0002", now).is_none());
