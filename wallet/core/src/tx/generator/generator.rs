@@ -398,6 +398,10 @@ impl Generator {
                 || minimum_signatures != 1
                 || include_delegation_id
                 || random_fee_settings.is_active()
+                || matches!(
+                    final_transaction_priority_fee,
+                    Fees::SenderPays(value) | Fees::ReceiverPays(value) if value > MAX_SOMPI
+                )
                 || fee_rate.is_some_and(|rate| {
                     !rate.is_finite() || rate < 0.0 || rate > MAX_SOMPI as f64 / MAXIMUM_STANDARD_TRANSACTION_MASS as f64
                 })
@@ -1539,6 +1543,16 @@ mod pq_generator_tests {
         let mut invalid = settings(1, 40_000_000);
         invalid.final_transaction_payload = Some(vec![1]);
         assert!(Generator::try_new(invalid, None, None).is_err());
+        for fee in [Fees::SenderPays(u64::MAX), Fees::ReceiverPays(u64::MAX)] {
+            let mut invalid = settings(1, 40_000_000);
+            invalid.final_transaction_priority_fee = fee;
+            assert!(Generator::try_new(invalid, None, None).is_err());
+        }
+        for rate in [f64::NAN, f64::INFINITY, -1.0] {
+            let mut invalid = settings(1, 40_000_000);
+            invalid.fee_rate = Some(rate);
+            assert!(Generator::try_new(invalid, None, None).is_err());
+        }
     }
 
     #[test]
