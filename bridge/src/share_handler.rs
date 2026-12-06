@@ -903,6 +903,16 @@ impl ShareHandler {
                         error!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::label("Blockhash:"), block_hash);
                         error!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::error("Error:"), error_str);
 
+                        // A lost submit acknowledgement is not proof of rejection.
+                        // Reconcile this exact block hash on a freshly identity-verified RPC
+                        // connection before classifying an uncertain outcome. A positive
+                        // blue result is authoritative; false/error proves nothing.
+                        if matches!(kaspa_api.get_current_block_color(&block_hash).await, Ok(true)) {
+                            info!("{} [BLOCK] recovered accepted BLUE block {} after lost submit response", prefix, block_hash);
+                            invalid_share = false;
+                            break;
+                        }
+
                         if error_str.contains("ErrDuplicateBlock") {
                             // Block rejected, stale
                             warn!("{} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::error("block rejected, stale"));
