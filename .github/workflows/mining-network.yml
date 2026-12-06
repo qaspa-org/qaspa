@@ -5,6 +5,7 @@ on:
     branches: [mvp/mining-network]
     paths:
       - 'consensus/src/processes/coinbase.rs'
+      - 'consensus/src/processes/difficulty.rs'
       - 'consensus/core/**'
       - 'mining/**'
       - 'kaspad/**'
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'
+      - 'consensus/src/processes/difficulty.rs'
       - 'consensus/core/**'
       - 'mining/**'
       - 'kaspad/**'
