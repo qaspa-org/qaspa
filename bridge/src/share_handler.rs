@@ -1060,6 +1060,8 @@ impl ShareHandler {
                                 return Ok(());
                             }
                             info!("{} [BLOCK] reconciled observed block {} after lost submit response", prefix, block_hash);
+                            let stats = self.get_create_stats(&ctx);
+                            self.record_block_accepted(&ctx, stats, Arc::clone(&kaspa_api), block_hash.clone(), nonce_val, blue_score);
                             invalid_share = false;
                             break;
                         }
