@@ -4043,6 +4043,7 @@ dependencies = [
  "kaspa-utxoindex",
  "kaspa-wallet-core",
  "kaspa-wallet-keys",
+ "kaspa-wrpc-client",
  "kaspa-wrpc-server",
  "kaspad",
  "log",

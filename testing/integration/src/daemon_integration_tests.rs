@@ -437,6 +437,11 @@ async fn daemon_cleaning_test() {
 #[tokio::test]
 async fn daemon_block_reward_info_test() {
     use kaspa_rpc_core::RpcBlockColor;
+    use kaspa_wrpc_client::{
+        KaspaRpcClient, WrpcEncoding,
+        client::{ConnectOptions, ConnectStrategy},
+    };
+    use kaspa_wrpc_server::address::WrpcNetAddress;
 
     init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("INFO");
@@ -466,22 +471,54 @@ async fn daemon_block_reward_info_test() {
     }
 
     // Block 1 is merged (as blue) by block 2, whose coinbase pays block 1's reward in its first output.
-    let info = rpc_client.get_block_reward_info(hashes[0]).await.unwrap();
-    assert_eq!(info.block_color, RpcBlockColor::Blue);
-    assert_eq!(info.merging_chain_block_hash, Some(hashes[1]));
+    let merged = rpc_client.get_block_reward_info(hashes[0]).await.unwrap();
+    assert_eq!(merged.block_color, RpcBlockColor::Blue);
+    assert_eq!(merged.merging_chain_block_hash, Some(hashes[1]));
     let merging_block = rpc_client.get_block(hashes[1], true).await.unwrap();
     let expected_reward = merging_block.transactions[0].outputs[0].value;
     assert!(expected_reward > 0);
-    assert_eq!(info.reward_amount, Some(expected_reward));
-    assert!(info.confirmation_count.is_some());
+    assert_eq!(merged.reward_amount, Some(expected_reward));
+    assert!(merged.confirmation_count.is_some());
     assert!(rpc_client.get_current_block_color(hashes[0]).await.unwrap().blue);
 
     // The sink has not been merged by any chain block yet.
-    let info = rpc_client.get_block_reward_info(hashes[2]).await.unwrap();
-    assert_eq!(info.block_color, RpcBlockColor::Unknown);
-    assert_eq!(info.reward_amount, None);
+    let unmerged = rpc_client.get_block_reward_info(hashes[2]).await.unwrap();
+    assert_eq!(unmerged.block_color, RpcBlockColor::Unknown);
+    assert_eq!(unmerged.reward_amount, None);
     assert!(rpc_client.get_current_block_color(hashes[2]).await.is_err());
     assert!(rpc_client.get_block_reward_info(Hash::from_bytes([0xAB; 32])).await.is_err());
+
+    // Compare all native RPC transports against exactly the same locally mined
+    // blocks, using the ports selected by the existing daemon fixture.
+    let ports = {
+        let args = kaspad.args.read();
+        [&args.rpclisten_borsh, &args.rpclisten_json].map(|address| match address.as_ref().unwrap() {
+            WrpcNetAddress::Custom(address) => address.normalize(0).port,
+            _ => panic!("daemon fixture must use an allocated port"),
+        })
+    };
+    for (encoding, port) in [WrpcEncoding::Borsh, WrpcEncoding::SerdeJson].into_iter().zip(ports) {
+        let url = format!("ws://127.0.0.1:{port}");
+        let wrpc = KaspaRpcClient::new(encoding, Some(&url), None, Some(kaspad.network), None).unwrap();
+        let options = ConnectOptions {
+            block_async_connect: true,
+            connect_timeout: Some(Duration::from_secs(5)),
+            strategy: ConnectStrategy::Fallback,
+            ..Default::default()
+        };
+        tokio::time::timeout(Duration::from_secs(10), wrpc.connect(Some(options))).await.unwrap().unwrap();
+
+        for (hash, expected) in [(hashes[0], &merged), (hashes[2], &unmerged)] {
+            let actual = wrpc.get_block_reward_info(hash).await.unwrap();
+            assert_eq!(actual.header.hash, expected.header.hash);
+            assert_eq!(actual.block_color, expected.block_color);
+            assert_eq!(actual.confirmation_count, expected.confirmation_count);
+            assert_eq!(actual.merging_chain_block_hash, expected.merging_chain_block_hash);
+            assert_eq!(actual.reward_amount, expected.reward_amount);
+        }
+        assert!(wrpc.get_block_reward_info(Hash::from_bytes([0xAB; 32])).await.is_err());
+        tokio::time::timeout(Duration::from_secs(10), wrpc.disconnect()).await.unwrap().unwrap();
+    }
 
     rpc_client.disconnect().await.unwrap();
     kaspad.shutdown();
