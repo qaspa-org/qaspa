@@ -139,6 +139,7 @@ impl<T: Copy + Ord> ForkedParam<T> {
 /// in order to easily support **future BPS acceleration hardforks** (by simply adding
 /// a forked instance of blockrate params to the main [`Params`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockrateParams {
     pub target_time_per_block: u64, // (milliseconds)
     pub ghostdag_k: KType,
@@ -177,6 +178,7 @@ impl BlockrateParams {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OverrideParams {
     /// Timestamp deviation tolerance (in seconds)
     pub timestamp_deviation_tolerance: Option<u64>,
@@ -762,6 +764,23 @@ pub const DEVNET_PARAMS: Params = Params {
 
 #[cfg(test)]
 mod tests {
+    /// Override files reject unknown keys so a misspelled or obsolete field fails startup instead
+    /// of being silently ignored (upstream 439bbf54, WP-05.BASELINE).
+    #[test]
+    fn override_params_reject_unknown_fields() {
+        let valid = serde_json::to_string(&OverrideParams::from(DEVNET_PARAMS)).unwrap();
+        serde_json::from_str::<OverrideParams>(&valid).expect("a full override file parses");
+        serde_json::from_str::<OverrideParams>(r#"{"max_block_mass": 1000}"#).expect("a partial override file parses");
+
+        let err = serde_json::from_str::<OverrideParams>(r#"{"max_blok_mass": 1000}"#).unwrap_err();
+        assert!(err.to_string().contains("unknown field `max_blok_mass`"), "{err}");
+
+        let mut blockrate = serde_json::to_value(&OverrideParams::from(DEVNET_PARAMS)).unwrap();
+        blockrate["blockrate"]["ghostdag_kk"] = serde_json::json!(18);
+        let err = serde_json::from_value::<OverrideParams>(blockrate).unwrap_err();
+        assert!(err.to_string().contains("unknown field `ghostdag_kk`"), "{err}");
+    }
+
     use super::*;
 
     #[test]
