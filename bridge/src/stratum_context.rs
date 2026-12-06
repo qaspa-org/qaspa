@@ -541,7 +541,7 @@ impl StratumContext {
             return Err(ErrorDisconnected);
         }
 
-        for attempt in 0..3 {
+        for _ in 0..3 {
             if self.write_lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
                 let mut pending = PendingWrite {
                     busy: &self.write_lock,
