@@ -306,9 +306,15 @@ async fn run_core_payment() {
         }
         invalid.tx.finalize();
         assert_ne!(invalid.tx.id(), signed.tx.id());
+        let rejected = client.submit_transaction((&invalid.tx).into(), false).await.unwrap_err();
+        let expected_reason = if bad_signature {
+            "failed to verify the signature script"
+        } else {
+            "calculated contextual mass"
+        };
         assert!(
-            client.submit_transaction((&invalid.tx).into(), false).await.is_err(),
-            "a malformed PQ witness or contextual mass was accepted by the node"
+            rejected.to_string().contains(expected_reason),
+            "expected {expected_reason} rejection from the real node, got {rejected}"
         );
         assert!(peer_client.get_mempool_entry(invalid.tx.id(), false, false).await.is_err());
     }
