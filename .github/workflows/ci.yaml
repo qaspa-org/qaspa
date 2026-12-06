@@ -407,6 +407,13 @@ jobs:
         with:
           name: kaspa-wasm32-sdk-${{ env.SHORT_SHA }}
           path: wasm/release/
+      - name: Upload Node SDK for sync contract tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: sync-node-sdk
+          path: wasm/nodejs/kaspa/
+          if-no-files-found: error
+          retention-days: 1
   build-release:
     name: Build Linux Release
     runs-on: ubuntu-latest
@@ -488,3 +495,63 @@ jobs:
 
           # Build other binaries first (without the allow-multiple-definition flag)
           cargo build --bin kaspad --bin rothschild --bin kaspa-wallet --bin stratum-bridge --release --target x86_64-unknown-linux-musl
+
+      - name: Upload daemon for sync contract tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: sync-daemon
+          path: target/x86_64-unknown-linux-musl/release/kaspad
+          if-no-files-found: error
+          retention-days: 1
+
+  sync-sdk-contract:
+    name: Sync SDK and pool contracts
+    needs: [build-wasm32, build-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: services/pool/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: sync-node-sdk
+          path: wasm/nodejs/kaspa
+      - uses: actions/download-artifact@v4
+        with:
+          name: sync-daemon
+          path: ${{ runner.temp }}/sync-daemon
+      - name: Compile the SDK consumer contract
+        run: |
+          npm install --prefix wasm/examples
+          npm exec --prefix wasm/examples --package typescript@5.7.3 -- tsc --strict --skipLibCheck --target ES2022 --module commonjs --noEmitOnError wasm/examples/nodejs/typescript/src/sync-rpc-contract.ts
+      - name: Exercise the exact SDK and daemon on local simnet
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          daemon="$RUNNER_TEMP/sync-daemon/kaspad"
+          chmod +x "$daemon"
+          "$daemon" --simnet --appdir="$fixture/data" --nologfiles --nodnsseed --disable-upnp --listen=127.0.0.1:19511 --rpclisten=127.0.0.1:19510 --rpclisten-borsh=127.0.0.1:19520 --outpeers=0 >"$fixture/daemon.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$fixture/daemon.log"; rm -rf "$fixture"' EXIT
+          for attempt in $(seq 1 60); do
+            kill -0 "$pid"
+            if (echo >/dev/tcp/127.0.0.1/19520) 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          timeout 60s node wasm/examples/nodejs/typescript/src/sync-rpc-contract.js
+      - name: Type-check the pool against the exact generated SDK
+        working-directory: services/pool
+        env:
+          DATABASE_URL: postgresql://qaspa_pool:local_test_only@localhost:5435/qaspa_pool
+          HUSKY: '0'
+        run: |
+          npm ci
+          npm run db:generate
+          npm run type-check
