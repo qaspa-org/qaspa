@@ -855,6 +855,12 @@ authoritative node rejections and cannot be converted to accepted shares by
 a positive DAG lookup. A focused regression covers all three explicit
 rejections plus timeout and local-duplicate reconciliation eligibility.
 
+The production share path also finalizes the cached in-memory header hash after
+setting the submitted nonce. The raw RPC header intentionally omits this cache
+and the node recomputes it on ingress, so this is an internal `Block::hash()`
+invariant correction, not a claimed cause of the earlier RPC failure. A
+regression now verifies the cached hash matches the canonical header hash.
+
 The previous exact-head Mining job failed before executing tests because
 Cargo wanted to update `Cargo.lock` while the workflow passed `--locked`.
 The committed lockfile has not been guessed at or weakened. The existing

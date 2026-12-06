@@ -869,6 +869,9 @@ impl ShareHandler {
                 // The header comes directly from the Kaspa node via get_block_template_call()
                 // We preserve: version, bits, timestamp, all hash fields, parents, scores, etc.
                 header_clone.nonce = nonce_val;
+                // Keep the cached in-memory Block::hash consistent with the submitted nonce.
+                // The RPC raw-header conversion omits this cache and the node rehashes on ingress.
+                header_clone.finalize();
 
                 // Verify timestamp is still valid (not too old)
                 // Kaspa typically accepts blocks with timestamps within a reasonable window
@@ -926,6 +929,7 @@ impl ShareHandler {
                 // In Kaspa, the block hash is the header hash (transactions are represented by hash_merkle_root in header)
                 use kaspa_consensus_core::hashing::header;
                 let actual_hash = header::hash(&block.header);
+                debug_assert_eq!(block.hash(), actual_hash, "submitted block header cache must be finalized");
                 let block_hash = actual_hash.to_string();
 
                 // Log prominent "Block Found" message with hash
@@ -1981,6 +1985,18 @@ mod share_target_boundary_tests {
 #[cfg(test)]
 mod canonical_pow_tests {
     use super::*;
+
+    #[test]
+    fn changing_submitted_nonce_recomputes_the_cached_block_hash() {
+        let mut header = (*Block::from_precomputed_hash(Hash::from_bytes([6; 32]), vec![]).header).clone();
+        let previous_hash = header.hash;
+        header.nonce = 17;
+        header.finalize();
+
+        let block = Block::from_header(header);
+        assert_ne!(block.hash(), previous_hash);
+        assert_eq!(block.hash(), kaspa_consensus_core::hashing::header::hash(&block.header));
+    }
 
     #[test]
     fn signed_compact_mantissa_is_not_an_accepted_network_target() {
