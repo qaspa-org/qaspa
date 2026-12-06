@@ -12,6 +12,7 @@ import (
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/domain"
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/httpserver"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // Handler handles HTTP requests for addresses.
@@ -94,7 +95,7 @@ func (h *Handler) GetDistribution(w http.ResponseWriter, r *http.Request) {
 		tiers[i] = map[string]interface{}{
 			"tier":   tier.Tier,
 			"count":  tier.Count,
-			"amount": tier.Amount,
+			"amount": types.Sompi(tier.Amount),
 		}
 	}
 

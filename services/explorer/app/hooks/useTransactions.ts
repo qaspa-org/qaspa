@@ -54,7 +54,7 @@ export const useTransactions = (
 export interface PreviousOutpointResolved {
   transaction_id: string;
   index: number;
-  amount: number;
+  amount: string; // sompi, canonical decimal string
   script_public_key: string;
   script_public_key_address: string;
   script_public_key_type: string;
@@ -68,7 +68,7 @@ export interface Input {
   previous_outpoint_index: string;
   previous_outpoint_resolved?: PreviousOutpointResolved;
   previous_outpoint_address?: string;
-  previous_outpoint_amount?: number;
+  previous_outpoint_amount?: string; // sompi, canonical decimal string
   signature_script: string;
   sig_op_count: string;
 }
@@ -76,7 +76,7 @@ export interface Input {
 export interface Output {
   transaction_id: string;
   index: number;
-  amount: number;
+  amount: string; // sompi, canonical decimal string
   script_public_key: string;
   script_public_key_address: string;
   script_public_key_type: string;

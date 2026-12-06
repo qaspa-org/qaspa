@@ -1,20 +1,21 @@
 package http
 
 import (
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/domain"
 )
 
 // BalanceDTO represents balance response.
 type BalanceDTO struct {
 	Address string `json:"address"`
-	Balance uint64 `json:"balance"`
+	Balance types.Sompi `json:"balance"`
 }
 
 // BalanceToDTO converts domain Balance to DTO.
 func BalanceToDTO(b *domain.Balance) *BalanceDTO {
 	return &BalanceDTO{
 		Address: b.Address,
-		Balance: b.Balance,
+		Balance: types.Sompi(b.Balance),
 	}
 }
 
@@ -32,7 +33,7 @@ type OutpointDTO struct {
 
 // UTXOEntryDTO represents UTXO entry data.
 type UTXOEntryDTO struct {
-	Amount          uint64 `json:"amount"`
+	Amount          types.Sompi `json:"amount"`
 	ScriptPublicKey string `json:"scriptPublicKey"`
 	BlockDAAScore   uint64 `json:"blockDaaScore"`
 	IsCoinbase      bool   `json:"isCoinbase"`
@@ -54,7 +55,7 @@ func UTXOsToDTO(utxos []domain.UTXO) []UTXODTO {
 				Index:         u.Index,
 			},
 			UTXOEntry: UTXOEntryDTO{
-				Amount:          u.Amount,
+				Amount:          types.Sompi(u.Amount),
 				ScriptPublicKey: u.ScriptType,
 				BlockDAAScore:   u.BlockDAAScore,
 				IsCoinbase:      u.IsCoinbase,
@@ -70,7 +71,7 @@ type AddressTxDTO struct {
 	BlockDAAScore uint64 `json:"blockDaaScore"`
 	BlockTime     int64  `json:"blockTime"`
 	IsInput       bool   `json:"isInput"`
-	Amount        uint64 `json:"amount"`
+	Amount        types.Sompi `json:"amount"`
 }
 
 // AddressTxListDTO represents list of address transactions.
@@ -88,7 +89,7 @@ func AddressTxsToDTO(txs []domain.AddressTransaction) []AddressTxDTO {
 			BlockDAAScore: t.BlockDAAScore,
 			BlockTime:     t.BlockTime,
 			IsInput:       t.IsInput,
-			Amount:        t.Amount,
+			Amount:        types.Sompi(t.Amount),
 		}
 	}
 	return dtos

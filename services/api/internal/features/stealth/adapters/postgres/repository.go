@@ -14,6 +14,7 @@ import (
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/stealth/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/stealth/domain"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // Repository implements StealthRepository using sqlc.
@@ -242,11 +243,20 @@ func (r *Repository) GetStats(ctx context.Context) (*app.StatsResult, error) {
 		return nil, err
 	}
 
+	totalAmount, err := types.SompiFromInt64(row.TotalAmount)
+	if err != nil {
+		return nil, fmt.Errorf("stealth total amount: %w", err)
+	}
+	unspentAmount, err := types.SompiFromInt64(row.UnspentAmount)
+	if err != nil {
+		return nil, fmt.Errorf("stealth unspent amount: %w", err)
+	}
+
 	return &app.StatsResult{
 		TotalOutputs:       row.TotalOutputs,
 		TotalUnspent:       row.TotalUnspent,
-		TotalAmountSompi:   uint64(row.TotalAmount),
-		UnspentAmountSompi: uint64(row.UnspentAmount),
+		TotalAmountSompi:   uint64(totalAmount),
+		UnspentAmountSompi: uint64(unspentAmount),
 	}, nil
 }
 

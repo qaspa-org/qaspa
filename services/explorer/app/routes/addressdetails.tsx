@@ -29,6 +29,7 @@ import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
 import React, { useContext, useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router";
+import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 
 dayjs().locale("en");
 dayjs.extend(relativeTime);
@@ -120,7 +121,8 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
     return params.get("tab") === tab;
   };
 
-  const balance = numeral((data?.balance || 0) / 1_0000_0000).format("0,0.00[000000]");
+  const balanceSompi = parseSompi(data?.balance ?? "0");
+  const balance = formatSompi(balanceSompi, { group: true, minDecimals: 2 });
   const LoadingSpinner = () => <Spinner className="h-5 w-5" />;
 
   return (
@@ -143,7 +145,7 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
         )}
         {!isLoadingAddressBalance ? (
           <span className="ml-1 text-gray-500 dark:text-gray-400">
-            {numeral(((data?.balance || 0) / 1_0000_0000) * (marketData?.price || 0)).format("$0,0.00")}
+            {numeral(sompiToApproxKas(balanceSompi) * (marketData?.price || 0)).format("$0,0.00")}
           </span>
         ) : (
           <LoadingSpinner />
@@ -267,22 +269,25 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
                       ))}
                     </ul>,
                     <>
-                      {numeral(
-                        ((transaction.inputs || []).reduce(
+                      {formatSompi(
+                        (transaction.inputs || []).reduce(
                           (acc, input) =>
                             acc -
                             (loaderData.address === (input.previous_outpoint_address || "")
-                              ? input.previous_outpoint_amount || 0
-                              : 0),
-                          0,
+                              ? parseSompi(input.previous_outpoint_amount ?? "0")
+                              : 0n),
+                          0n,
                         ) +
                           (transaction.outputs || []).reduce(
                             (acc, output) =>
-                              acc + (loaderData.address === output.script_public_key_address ? output.amount : 0),
-                            0,
-                          )) /
-                          1_0000_0000,
-                      ).format("+0,0.00[000000]")}
+                              acc +
+                              (loaderData.address === output.script_public_key_address
+                                ? parseSompi(output.amount)
+                                : 0n),
+                            0n,
+                          ),
+                        { group: true, minDecimals: 2, signed: true },
+                      )}
                       <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
                     </>,
                     <span className="text-sm">{transaction.is_accepted ? <Accepted /> : <NotAccepted />}</span>,
@@ -317,7 +322,7 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
                     utxo.utxoEntry.blockDaaScore,
                     <KasLink linkType="transaction" to={utxo.outpoint.transactionId} link />,
                     utxo.outpoint.index,
-                    numeral((utxo.utxoEntry.amount || 0) / 1_0000_0000).format("0,0.00[000000]") + " KAS",
+                    formatSompi(parseSompi(utxo.utxoEntry.amount ?? "0"), { group: true, minDecimals: 2 }) + " KAS",
                   ])}
                   headers={["Block DAA Score", "Transaction ID", "Index", "Amount"]}
                 />

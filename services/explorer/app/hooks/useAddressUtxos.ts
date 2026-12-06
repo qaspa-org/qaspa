@@ -22,7 +22,7 @@ export interface Utxo {
     index: number;
   };
   utxoEntry: {
-    amount: number;
+    amount: string; // sompi, canonical decimal string
     scriptPublicKey: string;
     blockDaaScore: number;
     isCoinbase: boolean;

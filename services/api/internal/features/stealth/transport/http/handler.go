@@ -10,6 +10,7 @@ import (
 	"github.com/qaspa-org/qaspa/services/api/internal/features/stealth/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/stealth/domain"
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/httpserver"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // Handler handles HTTP requests for stealth.
@@ -134,7 +135,7 @@ func (h *Handler) ScanOutputs(w http.ResponseWriter, r *http.Request) {
 			ViewTag:           o.ViewTag,
 			EphemeralPubkey:   o.EphemeralPubkey,
 			DestinationPubkey: o.DestinationPubkey,
-			Amount:            o.Amount,
+			Amount:            types.Sompi(o.Amount),
 			BlockHash:         o.BlockHash,
 			BlockDAAScore:     o.BlockDAAScore,
 			BlockTime:         o.BlockTime,
@@ -201,7 +202,7 @@ func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
 	httpserver.JSON(w, http.StatusOK, StatsDTO{
 		TotalOutputs:       result.TotalOutputs,
 		TotalUnspent:       result.TotalUnspent,
-		TotalAmountSompi:   result.TotalAmountSompi,
-		UnspentAmountSompi: result.UnspentAmountSompi,
+		TotalAmountSompi:   types.Sompi(result.TotalAmountSompi),
+		UnspentAmountSompi: types.Sompi(result.UnspentAmountSompi),
 	})
 }
