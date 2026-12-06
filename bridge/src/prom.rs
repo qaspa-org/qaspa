@@ -1701,14 +1701,58 @@ mod tests {
             wallet: "test-wallet".to_string(),
             ip: "127.0.0.1".to_string(),
         };
-        record_block_found(&worker, 1, 1, "block-totals-test-hash".to_string());
+        let recorded = BLOCK_GAUGE_HISTORY_LIMIT + 2;
+        for index in 0..recorded {
+            record_block_found(&worker, index as u64, index as u64, format!("{index:064x}"));
+        }
         record_disconnect(&worker);
 
         let stats = get_stats_json(&worker.instance_id).await;
         assert!(!stats.workers.iter().any(|w| w.worker == worker.worker_name));
         let total = stats.blockTotals.iter().find(|w| w.worker == worker.worker_name).unwrap();
         assert_eq!(total.wallet, worker.wallet);
-        assert_eq!(total.blocks, 1);
+        assert_eq!(total.blocks, recorded as u64);
+
+        let retained: Vec<_> = stats.blocks.iter().filter(|b| b.worker == worker.worker_name && b.wallet == worker.wallet).collect();
+        assert!(retained.len() <= BLOCK_GAUGE_HISTORY_LIMIT);
+        assert!(!retained.iter().any(|b| b.hash == format!("{:064x}", 0)));
+        let latest_hash = format!("{:064x}", recorded - 1);
+        assert!(retained.iter().any(|b| b.hash == latest_hash));
+    }
+
+    #[test]
+    fn worker_session_metric_reinitialization_preserves_accounting() {
+        init_metrics();
+        let worker = WorkerContext {
+            instance_id: "session-accounting-test".to_string(),
+            worker_name: "reconnecting-miner".to_string(),
+            miner: "test".to_string(),
+            wallet: "test-wallet".to_string(),
+            ip: "127.0.0.1".to_string(),
+        };
+        let labels = worker.labels();
+        let start = WORKER_START_TIME.get().unwrap().with_label_values(&labels);
+        let difficulty = WORKER_CURRENT_DIFFICULTY.get().unwrap().with_label_values(&labels);
+        let shares = SHARE_COUNTER.get().unwrap().with_label_values(&labels);
+
+        ensure_worker_session_metrics(&worker, 100.0);
+        update_worker_difficulty(&worker, 8192.0);
+        record_share_found(&worker, 8192.0);
+        record_disconnect(&worker);
+
+        let key = format!("{}:{}:{}", worker.instance_id, worker.worker_name, worker.wallet);
+        let activity = WORKER_LAST_ACTIVITY.get().unwrap();
+        assert!(!activity.lock().contains_key(&key));
+        record_new_job(&worker);
+        update_worker_difficulty(&worker, 8192.0);
+        assert!(!activity.lock().contains_key(&key));
+
+        ensure_worker_session_metrics(&worker, 200.0);
+        assert_eq!(start.get(), 100.0);
+        assert_eq!(difficulty.get(), 8192.0);
+        assert_eq!(shares.get(), 1.0);
+        assert!(activity.lock().contains_key(&key));
+        record_disconnect(&worker);
     }
 
     #[tokio::test]

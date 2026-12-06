@@ -50,6 +50,12 @@ where
 fn test_git_hash() {
     println!("FULL_HASH: {:?}", hash_str());
     println!("SHORT_HASH: {:?}", short_hash_str());
+    if hash_str().is_none() {
+        assert_eq!(hash(), Some(vec![]));
+    }
+    if short_hash_str().is_none() {
+        assert_eq!(short_hash(), Some(vec![]));
+    }
 }
 
 #[test]
