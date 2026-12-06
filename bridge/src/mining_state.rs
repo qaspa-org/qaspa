@@ -198,7 +198,11 @@ mod tests {
     #[test]
     fn stale_ids_cannot_alias_jobs_after_ring_wraparound() {
         let state = MiningState::new();
-        let job = Job { block: Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]), pre_pow_hash: Hash::default(), payout_address: "test:payout".into() };
+        let job = Job {
+            block: Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]),
+            pre_pow_hash: Hash::default(),
+            payout_address: "test:payout".into(),
+        };
         let first_id = state.add_job(job.clone());
         assert!(state.get_job(first_id).is_some());
         for _ in 1..MAX_JOBS {
