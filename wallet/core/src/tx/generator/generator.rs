@@ -1228,11 +1228,11 @@ impl Generator {
                     aggregate_input_value,
                     change_output_value,
                     aggregate_mass: _,
-                    transaction_fees,
+                    mut transaction_fees,
                     ..
                 } = data;
 
-                let change_output_value = change_output_value.unwrap_or(0);
+                let mut change_output_value = change_output_value.unwrap_or(0);
 
                 let mut final_outputs = self.inner.final_transaction_outputs.clone();
 
@@ -1249,7 +1249,7 @@ impl Generator {
                 }
 
                 // Create change output - special handling for Stealth addresses
-                let (change_output_index, pending_stealth_change) = if change_output_value > 0 {
+                let (mut change_output_index, pending_stealth_change) = if change_output_value > 0 {
                     let change_output_index = Some(final_outputs.len());
 
                     if self.inner.change_address.version == kaspa_addresses::Version::Stealth {
@@ -1282,7 +1282,7 @@ impl Generator {
                     });
                 }
 
-                let tx = Transaction::new(
+                let mut tx = Transaction::new(
                     0,
                     inputs,
                     final_outputs,
@@ -1293,9 +1293,54 @@ impl Generator {
                 );
 
                 let (transaction_mass, committed_mass) = if self.inner.pq_only {
-                    let assessment = self.inner.mass_calculator.estimate_pq_transaction(&tx, &utxo_entry_references)?;
+                    let mut assessment = self.inner.mass_calculator.estimate_pq_transaction(&tx, &utxo_entry_references)?;
                     if assessment.fee != transaction_fees {
                         return Err(Error::Custom("PQ generated fee does not match final inputs and outputs".into()));
+                    }
+                    if let Some(rate) = self.inner.fee_rate {
+                        let priority = match self.inner.final_transaction_priority_fee {
+                            Fees::SenderPays(value) | Fees::ReceiverPays(value) => value,
+                            Fees::None => 0,
+                        };
+                        let required_fee = |assessment: &PqResourceAssessment| {
+                            ((rate * assessment.overall_mass() as f64).ceil() as u64)
+                                .max(assessment.minimum_relay_fee)
+                                .checked_add(priority)
+                                .filter(|fee| *fee <= MAX_SOMPI)
+                                .ok_or_else(|| Error::Custom("PQ fee rate exceeds monetary bounds".into()))
+                        };
+                        // Reducing an output also changes storage mass. Reassess
+                        // the actual final shape; never return an underpriced
+                        // transaction if this bounded adjustment cannot finish.
+                        for _ in 0..16 {
+                            let extra = required_fee(&assessment)?.saturating_sub(assessment.fee);
+                            if extra == 0 {
+                                break;
+                            }
+                            let payer = if self.inner.final_transaction_priority_fee.receiver_pays() {
+                                0
+                            } else {
+                                change_output_index
+                                    .ok_or(Error::InsufficientFunds { additional_needed: extra, origin: "pq-fee-rate" })?
+                            };
+                            let output = &mut tx.outputs[payer];
+                            output.value = output.value.checked_sub(extra).ok_or(Error::InsufficientFunds {
+                                additional_needed: extra.saturating_sub(output.value),
+                                origin: "pq-fee-rate",
+                            })?;
+                            if change_output_index == Some(payer) && is_transaction_output_dust(output) && tx.outputs.len() > 1 {
+                                tx.outputs.remove(payer);
+                                change_output_index = None;
+                            }
+                            assessment = self.inner.mass_calculator.estimate_pq_transaction(&tx, &utxo_entry_references)?;
+                        }
+                        if assessment.fee < required_fee(&assessment)? {
+                            return Err(Error::Custom("PQ fee rate cannot be satisfied within bounded finalization".into()));
+                        }
+                        context.aggregate_fees += assessment.fee - transaction_fees;
+                        transaction_fees = assessment.fee;
+                        change_output_value = change_output_index.map(|index| tx.outputs[index].value).unwrap_or(0);
+                        tx.finalize();
                     }
                     (assessment.overall_mass(), assessment.contextual_masses.storage_mass)
                 } else {
@@ -1311,6 +1356,7 @@ impl Generator {
                     return Err(Error::MassCalculationError);
                 }
                 tx.set_mass(committed_mass);
+                let aggregate_output_value = tx.outputs.iter().map(|output| output.value).sum();
 
                 context.aggregate_mass += transaction_mass;
                 context.final_transaction_id = Some(tx.id());
@@ -1562,5 +1608,34 @@ mod pq_generator_tests {
         assert_eq!(pending.transaction().outputs.len(), 1);
         assert_eq!(pending.fees(), 10_000);
         assert_eq!(generator.summary().aggregate_fees, 10_000);
+    }
+
+    #[test]
+    fn pq_generator_fee_rate_uses_final_mass_for_both_payers_and_dust_change() {
+        for (fees, payment, outputs) in [
+            (Fees::SenderPays(1_000), 40_000_000, 2),
+            (Fees::ReceiverPays(1_000), 40_000_000, 2),
+            (Fees::SenderPays(0), 99_967_000, 1),
+        ] {
+            let mut settings = settings(1, payment);
+            settings.fee_rate = Some(2.0);
+            settings.final_transaction_priority_fee = fees;
+            let generator = Generator::try_new(settings, None, None).unwrap();
+            let pending = generator.generate_transaction().unwrap().unwrap();
+            let tx = pending.transaction();
+            let entries = pending.utxo_entries().values().cloned().collect::<Vec<_>>();
+            let assessment = generator.mass_calculator().estimate_pq_transaction(&tx, &entries).unwrap();
+            assert_eq!(tx.outputs.len(), outputs);
+            assert!(assessment.fee >= 2 * assessment.overall_mass());
+            assert_eq!(pending.fees(), assessment.fee);
+            assert_eq!(generator.summary().aggregate_fees, assessment.fee);
+            assert_eq!(pending.mass(), assessment.overall_mass());
+            assert_eq!(tx.mass(), assessment.contextual_masses.storage_mass);
+            assert_eq!(pending.aggregate_output_value(), tx.outputs.iter().map(|output| output.value).sum::<u64>());
+            assert_eq!(pending.change_value(), pending.change_output_index().map(|index| tx.outputs[index].value).unwrap_or(0));
+            let mut finalized = tx.clone();
+            finalized.finalize();
+            assert_eq!(tx.id(), finalized.id());
+        }
     }
 }
