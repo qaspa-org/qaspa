@@ -190,9 +190,12 @@ mod tests {
             pre_pow_hash: Hash::default(),
             payout_address: "authorized-A".into(),
         };
-        assert!(job.matches_payout("authorized-A"));
-        assert!(!job.matches_payout("authorized-B"));
-        assert!(!job.matches_payout(""));
+        let state = MiningState::new();
+        let id = state.add_job(job);
+        let stored = state.get_job(id).unwrap();
+        assert!(stored.matches_payout("authorized-A"));
+        assert!(!stored.matches_payout("authorized-B"));
+        assert!(!stored.matches_payout(""));
     }
 
     #[test]
