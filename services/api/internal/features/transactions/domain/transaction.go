@@ -58,7 +58,7 @@ type StealthData struct {
 
 // IsCoinbase returns true if transaction is a coinbase.
 func (t *Transaction) IsCoinbase() bool {
-	return t.SubnetworkID == "0000000000000000000000000000000000000001"
+	return t.SubnetworkID == "0100000000000000000000000000000000000000"
 }
 
 // TotalInputAmount returns sum of all input amounts (if resolved).

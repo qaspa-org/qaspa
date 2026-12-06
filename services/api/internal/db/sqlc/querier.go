@@ -96,7 +96,7 @@ type Querier interface {
 	// STATS QUERIES
 	// =============================================================================
 	// Константа для исключения coinbase
-	// coinbaseSubnetworkID = "0000000000000000000000000000000000000001"
+	// coinbaseSubnetworkID = "0100000000000000000000000000000000000000"
 	// Количество транзакций за период (исключая coinbase)
 	GetTransactionCountInRange(ctx context.Context, arg GetTransactionCountInRangeParams) (int64, error)
 	// Количество regular и coinbase транзакций

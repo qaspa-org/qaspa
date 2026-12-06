@@ -9,7 +9,7 @@ import (
 )
 
 // coinbaseSubnetworkID is excluded from regular transaction counts.
-const coinbaseSubnetworkID = "0000000000000000000000000000000000000001"
+const coinbaseSubnetworkID = "0100000000000000000000000000000000000000"
 
 // Repository provides stats data access using sqlc.
 type Repository struct {
