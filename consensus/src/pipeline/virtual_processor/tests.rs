@@ -351,10 +351,10 @@ async fn merged_reward_queries_preserve_omitted_blue_output_positions_and_distin
     assert!(coinbase.outputs.iter().all(|output| output.script_public_key == payout_script));
     let mut output_values = coinbase.outputs.iter().map(|output| output.value).collect::<Vec<_>>();
     output_values.sort_unstable();
-    assert_eq!(output_values, vec![17, 31]);
+    assert_eq!(output_values, vec![17u64, 31]);
 
     let mut queried_total = 0;
-    for (hash, expected) in siblings.iter().zip([0, 17, 31]) {
+    for (hash, expected) in siblings.iter().zip([0u64, 17, 31]) {
         let context = ctx.consensus.get_merged_block_context(*hash).unwrap().unwrap();
         assert!(context.is_blue);
         assert_eq!(context.merging_chain_block_hash, merger);
@@ -409,11 +409,8 @@ async fn merged_reward_queries_include_zero_and_positive_selected_parent_red_agg
         let merger = ctx.consensus.get_sink();
         let ghostdag = ctx.consensus.get_ghostdag_data(merger).unwrap();
         assert!(!ghostdag.mergeset_reds.is_empty(), "fixture must contain red blocks");
-        let fee_by_hash = siblings
-            .iter()
-            .copied()
-            .zip(if with_fees { [11, 23, 37] } else { [0, 0, 0] })
-            .collect::<std::collections::HashMap<_, _>>();
+        let fees: [u64; 3] = if with_fees { [11, 23, 37] } else { [0, 0, 0] };
+        let fee_by_hash = siblings.iter().copied().zip(fees).collect::<std::collections::HashMap<_, _>>();
         let expected_red = ghostdag.mergeset_reds.iter().map(|hash| fee_by_hash[hash]).sum::<u64>();
         let merging_coinbase = &ctx.consensus.get_block(merger).unwrap().transactions[0];
         let actual_red = if expected_red == 0 { 0 } else { merging_coinbase.outputs.last().unwrap().value };
