@@ -19,11 +19,12 @@ pub struct Job {
     pub pre_pow_hash: Hash,
     /// Exact authorized address used when the node built this template.
     pub payout_address: String,
+    pub authorization_epoch: u64,
 }
 
 impl Job {
-    pub fn matches_payout(&self, current_address: &str) -> bool {
-        !self.payout_address.is_empty() && self.payout_address == current_address
+    pub fn matches_authorization(&self, current_address: &str, current_epoch: u64) -> bool {
+        !self.payout_address.is_empty() && self.payout_address == current_address && self.authorization_epoch == current_epoch
     }
 }
 
@@ -189,13 +190,15 @@ mod tests {
             block: Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]),
             pre_pow_hash: Hash::default(),
             payout_address: "authorized-A".into(),
+            authorization_epoch: 1,
         };
         let state = MiningState::new();
         let id = state.add_job(job);
         let stored = state.get_job(id).unwrap();
-        assert!(stored.matches_payout("authorized-A"));
-        assert!(!stored.matches_payout("authorized-B"));
-        assert!(!stored.matches_payout(""));
+        assert!(stored.matches_authorization("authorized-A", 1));
+        assert!(!stored.matches_authorization("authorized-B", 2));
+        assert!(!stored.matches_authorization("authorized-A", 3), "A -> B -> A must not revive old work");
+        assert!(!stored.matches_authorization("", 1));
     }
 
     #[test]
@@ -205,6 +208,7 @@ mod tests {
             block: Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]),
             pre_pow_hash: Hash::default(),
             payout_address: "test:payout".into(),
+            authorization_epoch: 0,
         };
         let first_id = state.add_job(job.clone());
         assert!(state.get_job(first_id).is_some());
