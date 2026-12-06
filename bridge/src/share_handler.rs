@@ -497,9 +497,25 @@ impl ShareHandler {
                         .await?;
                     return Ok(());
                 }
-                DuplicateSubmitOutcome::InFlight | DuplicateSubmitOutcome::Unconfirmed => {
-                    // The original result is pending or uncertain, not confirmed accepted.
-                    ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission pending or unconfirmed", None)).await?;
+                DuplicateSubmitOutcome::InFlight => {
+                    // The first attempt is still processing. No second block submission.
+                    ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
+                    return Ok(());
+                }
+                DuplicateSubmitOutcome::Unconfirmed => {
+                    // A retry is the opportunity to reconcile an earlier lost response.
+                    // Recreate the original hash, never submit the block a second time.
+                    let mut header = (*job.block.header).clone();
+                    header.nonce = nonce_val;
+                    let block_hash = kaspa_consensus_core::hashing::header::hash(&header).to_string();
+                    if let Ok(is_blue) = kaspa_api.get_current_block_color(&block_hash).await {
+                        info!("[BLOCK] reconciled previously unconfirmed {} block {}", if is_blue { "BLUE" } else { "RED" }, block_hash);
+                        let now = Instant::now();
+                        self.duplicate_submit_guard.lock().set_outcome(&submit_key, now, DuplicateSubmitOutcome::Accepted);
+                        ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None }).await?;
+                    } else {
+                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
+                    }
                     return Ok(());
                 }
                 DuplicateSubmitOutcome::Stale => {
