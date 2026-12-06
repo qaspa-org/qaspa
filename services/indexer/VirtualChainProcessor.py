@@ -1,106 +1,44 @@
 # encoding: utf-8
-import asyncio
 import logging
 
+from sqlalchemy import select, update, delete
+
+from config import config
 from dbsession import session_maker
 from helper import KeyValueStore
 from models.Block import Block
-from models.Transaction import Transaction
+from models.Stealth import Utxo, SCRIPT_VERSION_STEALTH
+from models.Transaction import Transaction, TxInput, TxOutput
+from stealth_enricher import normalize_script_type
 
 _logger = logging.getLogger(__name__)
 
 
 class VirtualChainProcessor(object):
     """
-    VirtualChainProcessor polls the command getVirtualSelectedParentChainFromBlockRequest and updates transactions
-    with is_accepted False or True.
-
-    To make sure all blocks are already in database, the VirtualChain processor has a prepare function, which is
-    basically a temporary storage. This buffer should be processed AFTER the blocks and transactions are added.
+    VirtualChainProcessor polls getVirtualSelectedParentChainFromBlockRequest and applies the accepted monetary
+    effects: is_accepted, spent outputs and the UTXO table. It runs after blocks and transactions are stored and
+    applies only the prefix of chain blocks whose data is already in the database.
     """
 
     def __init__(self, client, start_point):
         self.virtual_chain_response = None
         self.start_point = start_point
         self.client = client
-        self._update_task = None  # Track the running update task
 
     async def __update_transactions_in_db(self):
         """
-        goes through one parentChainResponse and updates the is_accepted field in the database.
+        Applies one virtual chain response. Removals, accepted additions, the derived spend/UTXO state and the
+        cursor are written in one SQL transaction; the in-memory start point moves only after that commit.
         """
-        accepted_ids = []
-        rejected_blocks = []
-        last_known_chain_block = None
-
         if self.virtual_chain_response is None:
             return
 
-        parent_chain_response = self.virtual_chain_response
-        parent_chain_blocks = [x['acceptingBlockHash'] for x in parent_chain_response['acceptedTransactionIds']]
-
-        # find intersection of database blocks and virtual parent chain
         with session_maker() as s:
-            parent_chain_blocks_in_db = s.query(Block) \
-                .filter(Block.hash.in_(parent_chain_blocks)) \
-                .with_entities(Block.hash).all()
-            parent_chain_blocks_in_db = [x[0] for x in parent_chain_blocks_in_db]
-
-        # parent_chain_blocks_in_db = parent_chain_blocks_in_db[:200]
-
-        # go through all acceptedTransactionIds and stop if a block hash is not in database
-        for tx_accept_dict in parent_chain_response['acceptedTransactionIds']:
-            accepting_block_hash = tx_accept_dict['acceptingBlockHash']
-
-            if accepting_block_hash not in parent_chain_blocks_in_db:
-                break  # Stop once we reached a non-existing block
-
-            last_known_chain_block = accepting_block_hash
-            accepted_ids.append((tx_accept_dict['acceptingBlockHash'], tx_accept_dict["acceptedTransactionIds"]))
-
-            if len(accepted_ids) >= 5000:
-                break
-
-        # add rejected blocks if needed
-        rejected_blocks.extend(parent_chain_response.get('removedChainBlockHashes', []))
-
-        with session_maker() as s:
-            # set is_accepted to False, when blocks were removed from virtual parent chain
-            if rejected_blocks:
-                count = s.query(Transaction).filter(Transaction.accepting_block_hash.in_(rejected_blocks)) \
-                    .update({
-                        'is_accepted': False,
-                        'accepting_block_hash': None,
-                        'accepting_block_blue_score': None,
-                        'accepting_block_time': None
-                    })
-                _logger.debug(f'Set is_accepted=False for {count} TXs')
-                s.commit()
-
-            count_tx = 0
-
-            # set is_accepted to True and add accepting_block_hash, blue_score and timestamp
-            for accepting_block_hash, accepted_tx_ids in accepted_ids:
-                # Get block info for blue_score and timestamp
-                block = s.query(Block).filter(Block.hash == accepting_block_hash).first()
-                update_data = {
-                    'is_accepted': True,
-                    'accepting_block_hash': accepting_block_hash
-                }
-                if block:
-                    update_data['accepting_block_blue_score'] = block.blue_score
-                    update_data['accepting_block_time'] = block.timestamp
-
-                s.query(Transaction).filter(Transaction.transaction_id.in_(accepted_tx_ids)) \
-                    .update(update_data)
-                count_tx += len(accepted_tx_ids)
-
-            _logger.debug(f'Set is_accepted=True for {count_tx} transactions.')
+            last_known_chain_block = apply_virtual_chain_response(s, self.virtual_chain_response)
             s.commit()
 
-        # Mark last known/processed as start point for the next query
         if last_known_chain_block:
-            KeyValueStore.set("vspc_last_start_hash", last_known_chain_block)
             self.start_point = last_known_chain_block
 
         # Clear the current response
@@ -125,22 +63,138 @@ class VirtualChainProcessor(object):
             _logger.debug('Empty response.')
             self.virtual_chain_response = None
 
-        async def run_update_with_error_handling():
-            try:
-                await self.__update_transactions_in_db()
-            except Exception as ex:
-                _logger.exception(f'Error updating transactions in DB: {ex}')
+        await self.__update_transactions_in_db()
 
-        # Check if previous task failed
-        if self._update_task is not None and self._update_task.done():
-            try:
-                # This will re-raise any exception from the task
-                self._update_task.result()
-            except Exception as ex:
-                _logger.warning(f'Previous update task had failed: {ex}')
 
-        self._update_task = asyncio.create_task(run_update_with_error_handling())
+COINBASE_SUBNETWORK = "0000000000000000000000000000000000000001"
+CURSOR_KEY = "vspc_last_start_hash"
+MAX_ACCEPTED_BLOCKS_PER_BATCH = 5000
 
-    def get_update_task(self):
-        """Returns the current update task for external monitoring"""
-        return self._update_task
+
+def apply_virtual_chain_response(s, response):
+    """
+    Applies a getVirtualSelectedParentChainFromBlock response inside the caller's transaction and returns the last
+    applied chain block (also stored as the cursor), or None when no added chain block could be applied.
+
+    Only accepted transactions spend or create outputs. A chain block is applied only when it and every transaction
+    it accepts are already stored; the first block that is not stops the prefix so it is retried later. Repeating a
+    response does not apply an effect twice.
+    """
+    accepted = response.get('acceptedTransactionIds', [])
+    accepting_hashes = [x['acceptingBlockHash'] for x in accepted]
+    blocks = {b.hash: b for b in s.execute(select(Block).where(Block.hash.in_(accepting_hashes))).scalars()} \
+        if accepting_hashes else {}
+
+    # 1. undo removed chain blocks
+    removed = response.get('removedChainBlockHashes', [])
+    if removed:
+        removed_tx_ids = list(s.execute(select(Transaction.transaction_id)
+                                        .where(Transaction.accepting_block_hash.in_(removed))).scalars())
+        _unaccept(s, removed_tx_ids)
+
+    # 2. accept the complete prefix of added chain blocks
+    last_known_chain_block = None
+    newly_accepted = []
+    for item in accepted[:MAX_ACCEPTED_BLOCKS_PER_BATCH]:
+        block = blocks.get(item['acceptingBlockHash'])
+        tx_ids = item.get('acceptedTransactionIds') or []
+        if block is None or not _all_transactions_stored(s, tx_ids):
+            break  # incomplete: keep it for the next round
+
+        new_ids = list(s.execute(select(Transaction.transaction_id)
+                                 .where(Transaction.transaction_id.in_(tx_ids),
+                                        Transaction.is_accepted.is_not(True))).scalars()) if tx_ids else []
+        if new_ids:
+            s.execute(update(Transaction).where(Transaction.transaction_id.in_(new_ids)).values(
+                is_accepted=True,
+                accepting_block_hash=block.hash,
+                accepting_block_blue_score=block.blue_score,
+                accepting_block_time=block.timestamp))
+            _create_utxos(s, new_ids)
+            newly_accepted.extend(new_ids)
+        last_known_chain_block = block.hash
+
+    # outputs created anywhere in this batch exist before the batch's spends are applied
+    _spend_inputs_of(s, newly_accepted)
+
+    # 3. cursor, in the same transaction
+    if last_known_chain_block:
+        KeyValueStore.set(CURSOR_KEY, last_known_chain_block, session=s)
+
+    _logger.debug(f'Removed {len(removed)} chain blocks, accepted {len(newly_accepted)} transactions, '
+                  f'cursor {last_known_chain_block}')
+    return last_known_chain_block
+
+
+def _all_transactions_stored(s, tx_ids):
+    if not tx_ids:
+        return True
+    stored = s.execute(select(Transaction.transaction_id).where(Transaction.transaction_id.in_(tx_ids))).scalars()
+    return len(set(stored)) == len(set(tx_ids))
+
+
+def _unaccept(s, tx_ids):
+    if not tx_ids:
+        return
+    s.execute(update(Transaction).where(Transaction.transaction_id.in_(tx_ids)).values(
+        is_accepted=False,
+        accepting_block_hash=None,
+        accepting_block_blue_score=None,
+        accepting_block_time=None))
+
+    # outputs they created are no longer unspent
+    s.execute(delete(Utxo).where(Utxo.transaction_id.in_(tx_ids)))
+
+    # outputs they spent become unspent again
+    restored = list(s.execute(select(TxOutput.transaction_id, TxOutput.output_index)
+                              .where(TxOutput.spending_tx_id.in_(tx_ids))))
+    s.execute(update(TxOutput).where(TxOutput.spending_tx_id.in_(tx_ids)).values(
+        is_spent=False, spending_tx_id=None, spending_input_index=None))
+    for creating_tx_id, output_index in restored:
+        _create_utxos(s, [creating_tx_id], output_index=output_index)
+
+
+def _create_utxos(s, tx_ids, output_index=None):
+    """Adds unspent addressable outputs of accepted transactions to the derived UTXO table."""
+    if not config.ENABLE_UTXO_TABLE or not tx_ids:
+        return
+    query = select(TxOutput, Transaction.subnetwork_id, Block.daa_score) \
+        .join(Transaction, Transaction.transaction_id == TxOutput.transaction_id) \
+        .join(Block, Block.hash == Transaction.accepting_block_hash) \
+        .where(TxOutput.transaction_id.in_(tx_ids),
+               Transaction.is_accepted.is_(True),
+               TxOutput.is_spent.is_not(True),
+               TxOutput.script_public_key_address.is_not(None),
+               TxOutput.script_version != SCRIPT_VERSION_STEALTH)
+    if output_index is not None:
+        query = query.where(TxOutput.output_index == output_index)
+
+    for out, subnetwork_id, daa_score in s.execute(query):
+        exists = s.execute(select(Utxo.id).where(Utxo.transaction_id == out.transaction_id,
+                                                 Utxo.output_index == out.output_index)).first()
+        if exists:
+            continue
+        s.add(Utxo(transaction_id=out.transaction_id,
+                   output_index=out.output_index,
+                   address=out.script_public_key_address,
+                   amount=out.amount,
+                   script_public_key=(out.script_public_key or b'').hex(),
+                   script_type=normalize_script_type(out.script_type, out.script_version),
+                   is_coinbase=subnetwork_id == COINBASE_SUBNETWORK,
+                   block_daa_score=daa_score))
+    s.flush()
+
+
+def _spend_inputs_of(s, tx_ids):
+    """Marks the outputs referenced by accepted transactions as spent and removes them from the UTXO table."""
+    if not tx_ids:
+        return
+    inputs = s.execute(select(TxInput.transaction_id, TxInput.input_index,
+                              TxInput.previous_outpoint_hash, TxInput.previous_outpoint_index)
+                       .where(TxInput.transaction_id.in_(tx_ids))).all()
+    for tx_id, input_index, prev_hash, prev_index in inputs:
+        # an output created before the indexed history has no row; there is nothing to mark
+        s.execute(update(TxOutput).where(TxOutput.transaction_id == prev_hash,
+                                         TxOutput.output_index == prev_index).values(
+            is_spent=True, spending_tx_id=tx_id, spending_input_index=input_index))
+        s.execute(delete(Utxo).where(Utxo.transaction_id == prev_hash, Utxo.output_index == prev_index))

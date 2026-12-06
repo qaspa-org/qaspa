@@ -11,7 +11,7 @@ from models.Block import Block
 from models.BlockParent import BlockParent
 from models.Transaction import Transaction, TxOutput, TxInput
 from models.TransactionBlock import TransactionBlock
-from models.Stealth import StealthOutput, Utxo, AddressTx, SCRIPT_VERSION_STEALTH
+from models.Stealth import StealthOutput, AddressTx, SCRIPT_VERSION_STEALTH
 from stealth_enricher import StealthEnricher, is_stealth_output, get_script_type
 from config import config
 from utils.Event import Event
@@ -43,9 +43,8 @@ class BlocksProcessor(object):
         self.txs_input = []
         self.tx_blocks_to_add = []
 
-        # Stealth/UTXO/AddressTx queues
+        # Stealth/AddressTx queues
         self.stealth_outputs = []
-        self.utxos = []
         self.address_txs = []
 
         # Stealth enricher for RPC calls
@@ -60,20 +59,28 @@ class BlocksProcessor(object):
     async def loop(self, start_point):
         # go through each block added to DAG
         async for block_hash, block in self.blockiter(start_point):
+            if block_hash is None:
+                # idle poll: store a partial cluster so the last blocks do not wait for later ones
+                if self.blocks_to_add:
+                    await self.commit_all()
+                continue
+
             # prepare add block and tx to database
             await self.__add_block_to_queue(block_hash, block)
             await self.__add_tx_to_queue(block_hash, block)
 
             # if cluster size is reached, insert to database
             if len(self.blocks_to_add) >= (CLUSTER_SIZE_INITIAL if not self.synced else CLUSTER_SIZE_SYNCED):
-                await self.commit_blocks()
-                await self.commit_block_parents()
-                await self.commit_txs()
-                await self.commit_transaction_blocks()
-                await self.commit_stealth_outputs()
-                await self.commit_utxos()
-                await self.commit_address_txs()
-                await self.on_commited()
+                await self.commit_all()
+
+    async def commit_all(self):
+        await self.commit_blocks()
+        await self.commit_block_parents()
+        await self.commit_txs()
+        await self.commit_transaction_blocks()
+        await self.commit_stealth_outputs()
+        await self.commit_address_txs()
+        await self.on_commited()
 
     async def blockiter(self, start_point):
         """
@@ -113,7 +120,8 @@ class BlocksProcessor(object):
             if len(resp["getBlocksResponse"].get("blockHashes", [])) > 1:
                 low_hash = resp["getBlocksResponse"]["blockHashes"][-1]
             else:
-                _logger.debug('')
+                if self.synced:
+                    yield None, None  # nothing new: lets the caller flush a partial cluster
                 await asyncio.sleep(2)
 
             # if synced, poll blocks after 1s
@@ -181,19 +189,9 @@ class BlocksProcessor(object):
                         if stealth_data:
                             self.stealth_outputs.append(stealth_data)
 
-                    # Process UTXO for non-stealth addressable outputs
+                    # Non-stealth addressable outputs. The UTXO table is derived from accepted transactions by
+                    # VirtualChainProcessor, not from observed ones.
                     elif config.ENABLE_UTXO_TABLE and address:
-                        self.utxos.append(Utxo(
-                            transaction_id=tx_id,
-                            output_index=index,
-                            address=address,
-                            amount=amount,
-                            script_public_key=script_hex,
-                            script_type=script_type,
-                            is_coinbase=is_coinbase,
-                            block_daa_score=block_daa_score
-                        ))
-
                         # Track for address_tx (received)
                         if config.ENABLE_ADDRESS_TX:
                             key = (address, False)
@@ -285,17 +283,7 @@ class BlocksProcessor(object):
                 if tx_input.transaction_id in self.txs:
                     session.add(tx_input)
 
-            # Mark spent outputs based on inputs
-            for tx_input in self.txs_input:
-                if tx_input.transaction_id in self.txs:
-                    session.query(TxOutput).filter(
-                        TxOutput.transaction_id == tx_input.previous_outpoint_hash,
-                        TxOutput.output_index == tx_input.previous_outpoint_index
-                    ).update({
-                        "is_spent": True,
-                        "spending_tx_id": tx_input.transaction_id,
-                        "spending_input_index": tx_input.input_index
-                    })
+            # Spent outputs are marked by VirtualChainProcessor once the spending transaction is accepted.
 
             try:
                 session.commit()
@@ -492,52 +480,6 @@ class BlocksProcessor(object):
             except IntegrityError:
                 session.rollback()
                 _logger.error('Error adding stealth outputs to database')
-                raise
-
-    async def commit_utxos(self):
-        """
-        Insert queued UTXOs to database.
-        Also marks spent UTXOs based on transaction inputs.
-        """
-        if not config.ENABLE_UTXO_TABLE:
-            return
-
-        with session_maker() as session:
-            # First, mark spent UTXOs from inputs
-            for tx_input in self.txs_input:
-                if tx_input.transaction_id in self.txs:
-                    # Delete UTXO that was spent
-                    session.query(Utxo).filter(
-                        Utxo.transaction_id == tx_input.previous_outpoint_hash,
-                        Utxo.output_index == tx_input.previous_outpoint_index
-                    ).delete()
-
-            # Add new UTXOs (check for duplicates)
-            existing = set()
-            for utxo in self.utxos:
-                key = (utxo.transaction_id, utxo.output_index)
-                if key in existing:
-                    continue
-                existing.add(key)
-
-                # Check if already in DB
-                exists = session.query(Utxo).filter(
-                    Utxo.transaction_id == utxo.transaction_id,
-                    Utxo.output_index == utxo.output_index
-                ).first()
-
-                if not exists:
-                    session.add(utxo)
-
-            try:
-                session.commit()
-                count = len(self.utxos)
-                if count > 0:
-                    _logger.debug(f'Added {count} UTXOs to database')
-                self.utxos = []
-            except IntegrityError:
-                session.rollback()
-                _logger.error('Error adding UTXOs to database')
                 raise
 
     async def commit_address_txs(self):

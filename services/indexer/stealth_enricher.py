@@ -198,12 +198,13 @@ def get_script_type(output: dict) -> str:
         Script type string (pubkey, pubkey_ecdsa, pubkey_mldsa, script_hash, stealth, non_standard)
     """
     verbose_data = output.get("verboseData", {})
-    script_type = verbose_data.get("scriptPublicKeyType", "non_standard")
-
-    # Check for stealth
     script_public_key = output.get("scriptPublicKey", {})
-    version = script_public_key.get("version", 0)
+    return normalize_script_type(verbose_data.get("scriptPublicKeyType", "non_standard"),
+                                 script_public_key.get("version", 0))
 
+
+def normalize_script_type(script_type, version) -> str:
+    """Map a node script class label and script version to the stored script_type enum."""
     if version == SCRIPT_VERSION_STEALTH:
         return "stealth"
 
@@ -215,4 +216,4 @@ def get_script_type(output: dict) -> str:
         "scripthash": "script_hash",
     }
 
-    return type_map.get(script_type.lower(), "non_standard")
+    return type_map.get((script_type or "").lower(), "non_standard")

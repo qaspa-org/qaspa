@@ -56,10 +56,15 @@ async def main():
     # find last acceptedTx's block hash, when restarting this tool
     start_hash = KeyValueStore.get("vspc_last_start_hash")
 
-    # if there is nothing in the db, just get latest block.
+    # empty database: backfill from the earliest block the node retains and record where history starts.
+    # Starting at the tip would silently drop all earlier history.
     if not start_hash:
         daginfo = await client.request("getBlockDagInfoRequest", {})
-        start_hash = daginfo["getBlockDagInfoResponse"]["virtualParentHashes"][0]
+        start_hash = daginfo["getBlockDagInfoResponse"]["pruningPointHash"]
+        start_block = await client.request("getBlockRequest", {"hash": start_hash, "includeTransactions": False})
+        from_genesis = not start_block["getBlockResponse"]["block"]["header"].get("parents")
+        KeyValueStore.set("history_start_hash", start_hash)
+        KeyValueStore.set("history_from_genesis", "true" if from_genesis else "false")
 
     _logger.info(f"Start hash: {start_hash}")
 

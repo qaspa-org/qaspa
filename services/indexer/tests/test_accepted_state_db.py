@@ -1,0 +1,286 @@
+"""
+Accepted-state tests against a real, disposable PostgreSQL database.
+
+Set INDEXER_TEST_DATABASE_URL to a database whose name ends in "_test"; every table in it is dropped and recreated.
+Without it the whole module is skipped (and a skip is not a pass).
+
+All chain data here is synthetic: hashes, ids and amounts are labelled fixtures, not B network data.
+"""
+import asyncio
+import os
+import re
+
+import pytest
+
+TEST_URL = os.getenv("INDEXER_TEST_DATABASE_URL")
+if not TEST_URL:
+    pytest.skip("INDEXER_TEST_DATABASE_URL not set", allow_module_level=True)
+if not re.search(r"/[A-Za-z0-9_]+_test(\?|$)", TEST_URL):
+    raise RuntimeError("refusing to drop tables: INDEXER_TEST_DATABASE_URL database name must end in _test")
+
+os.environ["SQL_URI"] = TEST_URL
+
+from sqlalchemy import select  # noqa: E402
+
+import BlocksProcessor as bp_module  # noqa: E402
+from BlocksProcessor import BlocksProcessor  # noqa: E402
+from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_response, CURSOR_KEY  # noqa: E402
+from dbsession import create_all, session_maker  # noqa: E402
+from helper import KeyValueStore  # noqa: E402
+from models import Transaction, TxInput, TxOutput, Utxo  # noqa: E402
+
+COINBASE = "0000000000000000000000000000000000000001"
+NATIVE = "0000000000000000000000000000000000000000"
+ADDR_MINER = "qaspa-dev1synthetic-miner"
+ADDR_ALICE = "qaspa-dev1synthetic-alice"
+ADDR_BOB = "qaspa-dev1synthetic-bob"
+
+
+def h(name):
+    """Deterministic synthetic 64-hex id."""
+    return name.encode().hex().ljust(64, "0")[:64]
+
+
+def out(amount, address, version=1, script="20" + "11" * 32 + "ac"):
+    return {"amount": str(amount),
+            "scriptPublicKey": {"version": version, "scriptPublicKey": script},
+            "verboseData": {"scriptPublicKeyType": "pubkeymldsa", "scriptPublicKeyAddress": address}}
+
+
+def tx(name, outputs, inputs=(), coinbase=False):
+    return {"subnetworkId": COINBASE if coinbase else NATIVE,
+            "inputs": [{"previousOutpoint": {"transactionId": h(p), "index": i}, "signatureScript": "", "sequence": 0,
+                        "sigOpCount": 1} for p, i in inputs],
+            "outputs": outputs,
+            "verboseData": {"transactionId": h(name), "hash": h(name + "-hash"), "mass": "1000",
+                            "blockTime": "1700000000000"}}
+
+
+def block(name, daa, txs, selected_parent="genesis"):
+    return {"header": {"daaScore": str(daa), "blueScore": str(daa), "timestamp": str(1700000000000 + daa),
+                       "parents": [{"parentHashes": [h(selected_parent)]}], "acceptedIdMerkleRoot": h("amr"),
+                       "bits": 1, "blueWork": "1", "hashMerkleRoot": h("hmr"), "nonce": "0",
+                       "pruningPoint": h("genesis"), "utxoCommitment": h("uc"), "version": 1},
+            "verboseData": {"difficulty": 1.0, "selectedParentHash": h(selected_parent)},
+            "transactions": txs}
+
+
+def accepted(*items, removed=()):
+    return {"removedChainBlockHashes": [h(r) for r in removed],
+            "addedChainBlockHashes": [h(b) for b, _ in items],
+            "acceptedTransactionIds": [{"acceptingBlockHash": h(b), "acceptedTransactionIds": [h(t) for t in ts]}
+                                       for b, ts in items]}
+
+
+class FakeClient:
+    def __init__(self, blocks=(), chain=None):
+        self.blocks = list(blocks)
+        self.chain = chain
+
+    async def request(self, command, params=None, timeout=60):
+        if command == "getBlocksRequest":
+            hashes = [h(n) for n, _ in self.blocks]
+            low = params["lowHash"]
+            start = hashes.index(low) if low in hashes else 0
+            return {"getBlocksResponse": {"blockHashes": hashes[start:], "blocks": [b for _, b in self.blocks][start:]}}
+        if command == "getBlockDagInfoRequest":
+            return {"getBlockDagInfoResponse": {"tipHashes": [h(self.blocks[-1][0])]}}
+        if command == "getVirtualSelectedParentChainFromBlockRequest":
+            return {"getVirtualSelectedParentChainFromBlockResponse": self.chain}
+        raise AssertionError(command)
+
+
+@pytest.fixture(autouse=True)
+def fresh_db():
+    create_all(drop=True)
+    yield
+
+
+def store_blocks(*named_blocks):
+    """Stores blocks through the real observation path (BlocksProcessor queues and commits)."""
+    processor = BlocksProcessor(FakeClient())
+
+    async def run():
+        for name, b in named_blocks:
+            await processor._BlocksProcessor__add_block_to_queue(h(name), b)
+            await processor._BlocksProcessor__add_tx_to_queue(h(name), b)
+        await processor.commit_blocks()
+        await processor.commit_block_parents()
+        await processor.commit_txs()
+        await processor.commit_transaction_blocks()
+        await processor.commit_address_txs()
+
+    asyncio.run(run())
+
+
+def apply(response):
+    with session_maker() as s:
+        cursor = apply_virtual_chain_response(s, response)
+        s.commit()
+    return cursor
+
+
+def state():
+    """Monetary state as plain values: utxo set, spent map, accepted map, balances, cursor."""
+    with session_maker() as s:
+        utxos = {(u.transaction_id, u.output_index): (u.address, u.amount, u.is_coinbase, u.block_daa_score)
+                 for u in s.execute(select(Utxo)).scalars()}
+        spent = {(o.transaction_id, o.output_index): o.spending_tx_id
+                 for o in s.execute(select(TxOutput).where(TxOutput.is_spent.is_(True))).scalars()}
+        acc = {t.transaction_id: t.accepting_block_hash
+               for t in s.execute(select(Transaction).where(Transaction.is_accepted.is_(True))).scalars()}
+    balances = {}
+    for address, amount, _, _ in utxos.values():
+        balances[address] = balances.get(address, 0) + amount
+    return {"utxos": utxos, "spent": spent, "accepted": acc, "balances": balances,
+            "cursor": KeyValueStore.get(CURSOR_KEY)}
+
+
+# Synthetic chain: B1 mines cb1 (reward 50_000 to miner); B2 includes pay (miner -> alice 30_000, change 19_000,
+# fee 1_000) and is accepted by chain block B3. B2b is a competing chain block used for reorgs.
+CB1 = tx("cb1", [out(50_000, ADDR_MINER)], coinbase=True)
+PAY = tx("pay", [out(30_000, ADDR_ALICE), out(19_000, ADDR_MINER)], inputs=[("cb1", 0)])
+SPEND = tx("spend", [out(29_000, ADDR_BOB)], inputs=[("pay", 0)])
+BLOCKS = [("B1", block("B1", 1, [CB1])), ("B2", block("B2", 2, [PAY], "B1")), ("B3", block("B3", 3, [], "B2")),
+          ("B4", block("B4", 4, [SPEND], "B3"))]
+
+
+def test_observed_transaction_has_no_monetary_effect():
+    store_blocks(*BLOCKS)
+    st = state()
+    # expected before acceptance: nothing spent, nothing unspent, nothing accepted
+    assert st == {"utxos": {}, "spent": {}, "accepted": {}, "balances": {}, "cursor": None}
+
+
+def test_accepted_effects_and_cursor():
+    store_blocks(*BLOCKS)
+    cursor = apply(accepted(("B2", ["cb1"]), ("B3", ["pay"])))
+    expected = {
+        "utxos": {(h("pay"), 0): (ADDR_ALICE, 30_000, False, 3), (h("pay"), 1): (ADDR_MINER, 19_000, False, 3)},
+        "spent": {(h("cb1"), 0): h("pay")},
+        "accepted": {h("cb1"): h("B2"), h("pay"): h("B3")},
+        "balances": {ADDR_ALICE: 30_000, ADDR_MINER: 19_000},
+        "cursor": h("B3"),
+    }
+    assert cursor == h("B3")
+    assert state() == expected
+
+
+def test_duplicate_response_is_idempotent():
+    store_blocks(*BLOCKS)
+    response = accepted(("B2", ["cb1"]), ("B3", ["pay"]))
+    apply(response)
+    once = state()
+    apply(response)
+    apply(accepted(("B3", ["pay"])))  # overlapping, out-of-order repeat
+    assert state() == once
+    assert sum(once["balances"].values()) == 49_000
+
+
+def test_chained_spend_in_one_batch():
+    store_blocks(*BLOCKS)
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
+    st = state()
+    assert st["utxos"] == {(h("pay"), 1): (ADDR_MINER, 19_000, False, 3), (h("spend"), 0): (ADDR_BOB, 29_000, False, 4)}
+    assert st["spent"] == {(h("cb1"), 0): h("pay"), (h("pay"), 0): h("spend")}
+
+
+def test_reorg_reverts_and_reaccepts():
+    store_blocks(*BLOCKS, ("B3b", block("B3b", 3, [], "B2")))
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
+
+    # B3 and B4 leave the selected chain; pay is reaccepted by competing B3b, spend is not accepted
+    apply(accepted(("B3b", ["pay"]), removed=["B4", "B3"]))
+    st = state()
+    assert st["accepted"] == {h("cb1"): h("B2"), h("pay"): h("B3b")}
+    assert st["spent"] == {(h("cb1"), 0): h("pay")}
+    assert st["utxos"] == {(h("pay"), 0): (ADDR_ALICE, 30_000, False, 3), (h("pay"), 1): (ADDR_MINER, 19_000, False, 3)}
+    assert st["cursor"] == h("B3b")
+
+    # removing everything down to B2 restores the coinbase output with its original accepting DAA score
+    apply(accepted(removed=["B3b"]))
+    st = state()
+    assert st["accepted"] == {h("cb1"): h("B2")}
+    assert st["spent"] == {}
+    assert st["utxos"] == {(h("cb1"), 0): (ADDR_MINER, 50_000, True, 2)}
+
+
+def test_incomplete_prefix_stops_and_resumes():
+    store_blocks(*BLOCKS[:2])  # B3/B4 and their transactions not stored yet
+    cursor = apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
+    assert cursor == h("B2")
+    st = state()
+    assert st["accepted"] == {h("cb1"): h("B2")}
+    assert st["cursor"] == h("B2")
+
+    # B3 stored but the transaction it accepts is not: still stops at B2
+    store_blocks(("B3", block("B3", 3, [], "B2")))
+    with session_maker() as s:  # as if the block that includes pay had not been stored yet
+        for model in (Transaction, TxOutput, TxInput):
+            s.query(model).filter(model.transaction_id == h("pay")).delete()
+        s.commit()
+    assert apply(accepted(("B3", ["pay"]))) is None
+    assert state()["cursor"] == h("B2")
+
+    store_blocks(*BLOCKS)
+    apply(accepted(("B3", ["pay"]), ("B4", ["spend"])))
+    assert state()["balances"] == {ADDR_MINER: 19_000, ADDR_BOB: 29_000}
+
+
+def test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_run():
+    store_blocks(*BLOCKS)
+    response = accepted(("B2", ["cb1"]), ("B3", ["pay"]))
+
+    # interrupted run: effects and cursor were written in the session but the commit never happened
+    with session_maker() as s:
+        apply_virtual_chain_response(s, response)
+        s.rollback()
+    assert state() == {"utxos": {}, "spent": {}, "accepted": {}, "balances": {}, "cursor": None}
+
+    apply(response)
+    replayed = state()
+
+    create_all(drop=True)
+    store_blocks(*BLOCKS)
+    apply(response)
+    assert replayed == state()
+
+
+def test_in_memory_cursor_moves_only_after_commit(monkeypatch):
+    store_blocks(*BLOCKS)
+    vcp = VirtualChainProcessor(FakeClient(BLOCKS, accepted(("B2", ["cb1"]), ("B3", ["pay"]))), h("B1"))
+
+    def failing_commit(self):
+        raise RuntimeError("simulated crash at commit")
+
+    monkeypatch.setattr("sqlalchemy.orm.Session.commit", failing_commit)
+    with pytest.raises(RuntimeError):
+        asyncio.run(vcp.yield_to_database())
+    assert vcp.start_point == h("B1")
+    monkeypatch.undo()
+    assert state()["cursor"] is None
+
+    asyncio.run(vcp.yield_to_database())
+    assert vcp.start_point == h("B3")
+    assert state()["cursor"] == h("B3")
+
+
+def test_idle_tail_is_stored_without_later_blocks(monkeypatch):
+    """Fewer blocks than a synced cluster are stored once polling finds nothing new."""
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(bp_module.asyncio, "sleep", lambda _: real_sleep(0))
+    client = FakeClient(BLOCKS[:2])
+    processor = BlocksProcessor(client)
+
+    async def run():
+        task = asyncio.create_task(processor.loop(h("B1")))
+        for _ in range(200):
+            await real_sleep(0.01)
+            with session_maker() as s:
+                if s.query(Transaction).filter(Transaction.transaction_id == h("pay")).count():
+                    break
+        task.cancel()
+
+    asyncio.run(run())
+    with session_maker() as s:
+        assert s.query(Transaction).filter(Transaction.transaction_id.in_([h("cb1"), h("pay")])).count() == 2
