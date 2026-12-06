@@ -3,7 +3,7 @@ use crate::{
     jsonrpc_event::{JsonRpcEvent, JsonRpcResponse},
     kaspaapi::NODE_STATUS,
     log_colors::LogColors,
-    mining_state::GetMiningState,
+    mining_state::{GetMiningState, Job},
     prom::*,
     stratum_context::StratumContext,
 };
@@ -156,6 +156,12 @@ impl WorkStats {
             min_diff: Arc::new(Mutex::new(0.0)),
         }
     }
+}
+
+/// A job may be used only by the authorization generation that requested it.
+fn job_matches_authorization(ctx: &StratumContext, job: &Job) -> bool {
+    let (address, epoch) = ctx.authorization_snapshot();
+    job.matches_authorization(&address, epoch)
 }
 
 // The production adapter preserves the explicit SubmitBlockReport reason in
@@ -469,7 +475,7 @@ impl ShareHandler {
 
         // Jobs are bound to the payout used to create their node template.
         // A reauthorization cannot retroactively change an old job's receiver.
-        if !job.matches_payout(&ctx.wallet_addr.lock().clone()) {
+        if !job_matches_authorization(&ctx, &job) {
             ctx.reply_stale_share(event.id.clone()).await?;
             return Ok(());
         }
@@ -592,7 +598,8 @@ impl ShareHandler {
 
         loop {
             // The ASIC fallback may select an older job: check that job's payout as well.
-            if !current_job.matches_payout(&ctx.wallet_addr.lock().clone()) {
+            if !job_matches_authorization(&ctx, &current_job) {
+                self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
                 ctx.reply_stale_share(event.id.clone()).await?;
                 return Ok(());
             }
@@ -859,7 +866,8 @@ impl ShareHandler {
                 debug!("{} {}", LogColors::block("[BLOCK]"), "Calling kaspa_api.submit_block()...");
 
                 // Reauthorization while PoW validation ran invalidates this payout.
-                if !current_job.matches_payout(&ctx.wallet_addr.lock().clone()) {
+                if !job_matches_authorization(&ctx, &current_job) {
+                    self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
                     ctx.reply_stale_share(event.id.clone()).await?;
                     return Ok(());
                 }
@@ -1176,7 +1184,8 @@ impl ShareHandler {
             return Ok(());
         }
 
-        if !current_job.matches_payout(&ctx.wallet_addr.lock().clone()) {
+        if !job_matches_authorization(&ctx, &current_job) {
+            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
             ctx.reply_stale_share(event.id.clone()).await?;
             return Ok(());
         }
