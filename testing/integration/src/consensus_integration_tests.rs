@@ -1937,6 +1937,96 @@ async fn sighash_type_commitment_test() {
     assert!(matches!(status, Ok(BlockStatus::StatusUTXOValid)));
 }
 
+// Compare per-block RPC reward accounting with actual coinbase outputs when
+// a zero-reward blue precedes two different positive fees on the same script.
+#[tokio::test]
+async fn merged_reward_omits_zero_blue_without_shifting_fee_attribution() {
+    init_allocator_with_default_settings();
+    let script = ScriptPublicKey::from_vec(0, vec![OpTrue]);
+    let funding = [101u64, 102].map(|id| {
+        (
+            TransactionOutpoint::new(id.into(), 0),
+            UtxoEntry { amount: SOMPI_PER_KASPA, script_public_key: script.clone(), block_daa_score: 0, is_coinbase: false },
+        )
+    });
+    let config = ConfigBuilder::new(DEVNET_PARAMS)
+        .skip_proof_of_work()
+        .edit_consensus_params(|p| {
+            p.pre_deflationary_phase_base_subsidy = 0;
+            p.deflationary_phase_daa_score = u64::MAX;
+            p.blockrate.ghostdag_k = 3;
+            p.blockrate.max_block_parents = 4;
+            p.blockrate.mergeset_size_limit = 10;
+        })
+        .apply_args(|cfg| {
+            let mut multiset = MuHash::new();
+            for (outpoint, utxo) in &funding {
+                multiset.add_utxo(outpoint, utxo);
+            }
+            cfg.params.genesis.utxo_commitment = multiset.finalize();
+            let header: Header = (&cfg.params.genesis).into();
+            cfg.params.genesis.hash = header.hash;
+        })
+        .build();
+
+    let consensus = TestConsensus::new(&config);
+    let mut multiset = MuHash::new();
+    consensus.append_imported_pruning_point_utxos(&funding, &mut multiset);
+    consensus.import_pruning_point_utxo_set(config.genesis.hash, multiset).unwrap();
+    let handles = consensus.init();
+    let miner = MinerData::new(script.clone(), vec![]);
+    let mut siblings: [Hash; 3] = [1u64.into(), 2u64.into(), 3u64.into()];
+    siblings.sort_unstable();
+    let fees = [10_000u64, 20_000, 0];
+
+    // Build all siblings in the same parent context, before inserting any.
+    let mut blocks = Vec::new();
+    for (index, (&hash, fee)) in siblings.iter().zip(fees).enumerate() {
+        let txs = if fee == 0 {
+            vec![]
+        } else {
+            let tx = Transaction::new(
+                0,
+                vec![TransactionInput::new(funding[index].0, vec![], 0, 0)],
+                vec![TransactionOutput::new(SOMPI_PER_KASPA - fee, script.clone())],
+                0,
+                SubnetworkId::default(),
+                0,
+                vec![],
+            );
+            let mut tx = MutableTransaction::from_tx(tx);
+            consensus.validate_mempool_transaction(&mut tx, &TransactionValidationArgs::default()).unwrap();
+            vec![tx.tx.unwrap_or_clone()]
+        };
+        blocks.push(consensus.build_utxo_valid_block_with_parents(hash, vec![config.genesis.hash], miner.clone(), txs));
+    }
+    for block in blocks {
+        assert!(consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await.unwrap().has_block_body());
+    }
+
+    let merger: Hash = 4u64.into();
+    let block = consensus.build_utxo_valid_block_with_parents(merger, siblings.to_vec(), miner, vec![]);
+    assert_eq!(consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await.unwrap(), BlockStatus::StatusUTXOValid);
+    let data = consensus.get_ghostdag_data(merger).unwrap();
+    assert_eq!(data.selected_parent, siblings[2]);
+    assert_eq!(data.mergeset_blues.len(), 3);
+    assert_eq!(data.mergeset_blues[0], siblings[2]);
+    assert!(data.mergeset_reds.is_empty());
+
+    let coinbase = consensus.get_block(merger).unwrap();
+    let outputs = &coinbase.transactions[0].outputs;
+    assert_eq!(outputs.len(), 2);
+    assert!(outputs.iter().all(|output| output.script_public_key == script));
+    let mut amounts: Vec<_> = outputs.iter().map(|output| output.value).collect();
+    amounts.sort_unstable();
+    assert_eq!(amounts, vec![fees[0], fees[1]]);
+    for (hash, expected) in siblings.into_iter().zip(fees) {
+        assert_eq!(consensus.get_merged_blue_reward(hash, merger).unwrap(), expected);
+    }
+
+    consensus.shutdown(handles);
+}
+
 // Checks that pruning works and that we do not allow attaching a body to a pruned block
 #[tokio::test]
 async fn pruning_test() {
