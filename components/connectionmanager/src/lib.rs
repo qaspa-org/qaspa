@@ -370,12 +370,28 @@ mod tests {
         let adaptor = Adaptor::client_only(Hub::new(), Arc::new(NoConnections), Default::default());
         let manager = ConnectionManager::new(adaptor, 0, 0, &[], 0, address_manager);
 
+        let address = SocketAddr::from(([127, 0, 0, 1], 1));
+        // Start an AddPeer request before shutdown and hold it at the existing
+        // request mutex, without opening a network connection.
+        let requests = manager.connection_requests.lock().await;
+        let pending = manager.add_connection_request(address, true);
+        tokio::pin!(pending);
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(pending.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+
         manager.stop().await;
         // Observe actual receiver closure rather than assuming a sleep was long enough.
         tokio::time::timeout(Duration::from_secs(5), manager.force_next_iteration.closed()).await.unwrap();
-
-        let address = SocketAddr::from(([127, 0, 0, 1], 1));
-        manager.add_connection_request(address, true).await;
+        drop(requests);
+        pending.await;
         assert!(manager.is_permanent(&address).await);
+
+        // A request initiated after shutdown must also remain a harmless wakeup.
+        let after_shutdown = SocketAddr::from(([127, 0, 0, 1], 2));
+        manager.add_connection_request(after_shutdown, true).await;
+        assert!(manager.is_permanent(&after_shutdown).await);
     }
 }
