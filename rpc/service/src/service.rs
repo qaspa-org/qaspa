@@ -179,6 +179,16 @@ const RPC_CORE: &str = "rpc-core";
 const MAX_MLDSA_ANCHORS: usize = 10_000;
 const MAX_MLDSA_METADATA_LEN: usize = 512;
 
+/// Extracts the miner's script public key from a coinbase payload, laid out as
+/// blue score (u64) | subsidy (u64) | script version (u16) | script length (u8) | script | extra data
+/// (see CoinbaseManager::serialize_coinbase_payload). Returns None if the payload is malformed.
+fn coinbase_payload_miner_script(payload: &[u8]) -> Option<kaspa_consensus_core::tx::ScriptPublicKey> {
+    let version = u16::from_le_bytes(payload.get(16..18)?.try_into().ok()?);
+    let len = *payload.get(18)? as usize;
+    let script = payload.get(19..19usize.checked_add(len)?)?;
+    Some(kaspa_consensus_core::tx::ScriptPublicKey::from_vec(version, script.to_vec()))
+}
+
 impl RpcCoreService {
     pub const IDENT: &'static str = "rpc-core-service";
 
@@ -601,25 +611,40 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
 
         // queried blue's reward is the matching output in the merging block coinbase
         // see CoinbaseManager::expected_coinbase_transaction
-        let mut reward_amount = merging_chain_block.transactions[COINBASE_TRANSACTION_INDEX]
-            .outputs
-            .get(queried_blue_index)
-            .ok_or_else(|| {
+        let reward_output =
+            merging_chain_block.transactions[COINBASE_TRANSACTION_INDEX].outputs.get(queried_blue_index).ok_or_else(|| {
                 RpcError::General(format!(
                     "missing reward output {} in merging chain block {}",
                     queried_blue_index, merging_chain_block_hash
                 ))
-            })?
-            .value;
+            })?;
+
+        // The coinbase skips blues outside the DAA window and blues with zero reward, which would shift
+        // the index. Confirm the output pays the queried block's own miner script rather than report
+        // another block's reward.
+        let queried_block = session.async_get_block(request.hash).await?;
+        let queried_coinbase = &queried_block.transactions[COINBASE_TRANSACTION_INDEX];
+        if coinbase_payload_miner_script(&queried_coinbase.payload).as_ref() != Some(&reward_output.script_public_key) {
+            return Err(RpcError::General(format!(
+                "cannot locate the reward output of {} in merging chain block {}: the coinbase output at index {} pays a different script",
+                request.hash, merging_chain_block_hash, queried_blue_index
+            )));
+        }
+        let mut reward_amount = reward_output.value;
 
         if session.async_is_chain_block(request.hash).await? {
-            let queried_block = session.async_get_block(request.hash).await?;
             let queried_ghostdag = session.async_get_ghostdag_data(request.hash).await?;
-            let queried_coinbase = &queried_block.transactions[COINBASE_TRANSACTION_INDEX];
 
             // only a chain block has its own red-reward coinbase output, as an extra output
             // see CoinbaseManager::expected_coinbase_transaction
-            if queried_coinbase.outputs.len() == queried_ghostdag.mergeset_blues.len() + 1 {
+            let has_red_reward_layout = queried_coinbase.outputs.len() == queried_ghostdag.mergeset_blues.len() + 1;
+            if !has_red_reward_layout && !queried_ghostdag.mergeset_reds.is_empty() {
+                return Err(RpcError::General(format!(
+                    "cannot determine the red reward of chain block {}: unexpected coinbase output layout",
+                    request.hash
+                )));
+            }
+            if has_red_reward_layout {
                 let own_red_reward_output =
                     queried_coinbase.outputs.last().ok_or_else(|| RpcError::General("missing own red reward output".to_string()))?;
                 reward_amount = reward_amount
@@ -1840,5 +1865,29 @@ mod tests {
         assert!(!enabled2);
         assert!(!invalid2);
         assert_eq!(activation2, None);
+    }
+}
+
+#[cfg(test)]
+mod coinbase_payload_tests {
+    use super::coinbase_payload_miner_script;
+    use kaspa_consensus_core::tx::ScriptPublicKey;
+
+    #[test]
+    fn extracts_miner_script_from_coinbase_payload() {
+        let script = vec![0x20; 34];
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&7u64.to_le_bytes()); // blue score
+        payload.extend_from_slice(&50u64.to_le_bytes()); // subsidy
+        payload.extend_from_slice(&3u16.to_le_bytes()); // script version
+        payload.push(script.len() as u8);
+        payload.extend_from_slice(&script);
+        payload.extend_from_slice(b"extra");
+        assert_eq!(coinbase_payload_miner_script(&payload), Some(ScriptPublicKey::from_vec(3, script)));
+
+        // Truncated payloads are rejected instead of panicking.
+        assert_eq!(coinbase_payload_miner_script(&payload[..18]), None);
+        assert_eq!(coinbase_payload_miner_script(&payload[..30]), None);
+        assert_eq!(coinbase_payload_miner_script(&[]), None);
     }
 }
