@@ -1778,16 +1778,15 @@ mod comprehensive_tests {
 
         let mut found_start_time = false;
         for family in gather() {
-            if family.get_name() != "ks_worker_start_time" {
+            if family.name() != "ks_worker_start_time" {
                 continue;
             }
             for metric in family.get_metric() {
-                let labels: std::collections::HashMap<&str, &str> =
-                    metric.get_label().iter().map(|l| (l.get_name(), l.get_value())).collect();
+                let labels: std::collections::HashMap<&str, &str> = metric.get_label().iter().map(|l| (l.name(), l.value())).collect();
                 if labels.get("instance") == Some(&"Instance 1")
                     && labels.get("worker") == Some(&"ks0")
                     && labels.get("wallet") == Some(&wallet.as_str())
-                    && metric.get_gauge().get_value() > 0.0
+                    && metric.get_gauge().value() > 0.0
                 {
                     found_start_time = true;
                 }
