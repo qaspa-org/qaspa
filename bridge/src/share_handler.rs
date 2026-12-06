@@ -158,6 +158,12 @@ impl WorkStats {
     }
 }
 
+// Our production node adapter emits this prefix only after it received a
+// definitive non-success SubmitBlockReport; timeouts have no such evidence.
+fn is_explicit_node_rejection(error: &str) -> bool {
+    error.starts_with("Block rejected by node: ")
+}
+
 /// Pool shares use the same inclusive target boundary as consensus PoW.
 /// Zero/uninitialized pool difficulty is never a valid acceptance target.
 fn meets_pool_share_target(pow: &BigUint, target: &BigUint) -> bool {
@@ -853,8 +859,13 @@ impl ShareHandler {
                                 LogColors::label("REJECTION REASON:"),
                                 format!("{:?}", response.report)
                             );
-                            invalid_share = true;
-                            break;
+                            let stats = self.get_create_stats(&ctx);
+                            *stats.invalid_shares.lock() += 1;
+                            *self.overall.invalid_shares.lock() += 1;
+                            record_invalid_share(&self.worker_prom_context(&ctx, ""));
+                            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Bad);
+                            ctx.reply_bad_share(event.id.clone()).await?;
+                            return Ok(());
                         }
 
                         let prefix = self.log_prefix();
@@ -959,6 +970,19 @@ impl ShareHandler {
                             );
                             invalid_share = false;
                             break;
+                        }
+
+                        if is_explicit_node_rejection(&error_str) {
+                            // The node returned a definitive failed validation report,
+                            // not a missing RPC acknowledgement. Never classify it as
+                            // an uncertain or merely low-difficulty pool share.
+                            let stats = self.get_create_stats(&ctx);
+                            *stats.invalid_shares.lock() += 1;
+                            *self.overall.invalid_shares.lock() += 1;
+                            record_invalid_share(&self.worker_prom_context(&ctx, ""));
+                            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Bad);
+                            ctx.reply_bad_share(event.id.clone()).await?;
+                            return Ok(());
                         }
 
                         if error_str.contains("ErrDuplicateBlock") {
@@ -1757,6 +1781,19 @@ mod retention_tests {
 
         handler.get_create_stats(&ctx);
         assert_eq!(handler.stats.lock().len(), 1, "authorize/submit lifecycle may recreate stats");
+    }
+}
+
+#[cfg(test)]
+mod node_submit_outcome_tests {
+    use super::*;
+
+    #[test]
+    fn definitive_node_rejection_is_distinct_from_unknown_submit_outcome() {
+        assert!(is_explicit_node_rejection("Block rejected by node: InvalidPoW"));
+        assert!(!is_explicit_node_rejection("Failed to submit block: node operation timed out"));
+        assert!(!is_explicit_node_rejection("ErrDuplicateBlock: block already submitted"));
+        assert!(!is_explicit_node_rejection("PQ node identity mismatch"));
     }
 }
 
