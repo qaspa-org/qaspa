@@ -342,3 +342,40 @@ impl ConnectionManager {
         self.connection_requests.lock().await.iter().any(|(address, request)| request.is_permanent && address.ip() == ip)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::config::{Config, params::SIMNET_PARAMS};
+    use kaspa_core::task::tick::TickService;
+    use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+    use kaspa_p2p_lib::{Adaptor, ConnectionInitializer, Hub, Router};
+
+    struct NoConnections;
+
+    #[async_trait::async_trait]
+    impl ConnectionInitializer for NoConnections {
+        async fn initialize_connection(&self, _router: Arc<Router>) -> Result<(), ProtocolError> {
+            panic!("shutdown fixture must not open a peer connection")
+        }
+    }
+
+    #[tokio::test]
+    async fn add_peer_request_after_connection_loop_shutdown() {
+        let (_db_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut config = Config::new(SIMNET_PARAMS);
+        config.disable_upnp = true;
+        let (address_manager, extender) = AddressManager::new(Arc::new(config), db, Arc::new(TickService::default()));
+        assert!(extender.is_none());
+        let adaptor = Adaptor::client_only(Hub::new(), Arc::new(NoConnections), Default::default());
+        let manager = ConnectionManager::new(adaptor, 0, 0, &[], 0, address_manager);
+
+        manager.stop().await;
+        // Observe actual receiver closure rather than assuming a sleep was long enough.
+        tokio::time::timeout(Duration::from_secs(5), manager.force_next_iteration.closed()).await.unwrap();
+
+        let address = SocketAddr::from(([127, 0, 0, 1], 1));
+        manager.add_connection_request(address, true).await;
+        assert!(manager.is_permanent(&address).await);
+    }
+}
