@@ -15,7 +15,7 @@ use kaspa_consensus_core::{
 use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
 use kaspa_mldsa::{PaymentKey, payment_commitment};
-use kaspa_rpc_core::{RpcUtxosByAddressesEntry, api::rpc::RpcApi};
+use kaspa_rpc_core::{RpcBlockColor, RpcUtxosByAddressesEntry, api::rpc::RpcApi};
 use kaspa_txscript::{pay_to_address_script, pq_signature_script, script_class::ScriptClass};
 use kaspa_utils::networking::ContextualNetAddress;
 use kaspa_wallet_core::tx::{MassCalculator, PqPaymentSigner, SignerT};
@@ -194,9 +194,31 @@ async fn run_core_payment() {
         client.get_block_template(legacy_address.clone(), vec![]).await.is_err(),
         "PQ rewards must reject a legacy payout destination"
     );
+    let mut first_two_blocks = Vec::with_capacity(2);
     for _ in 0..params.coinbase_maturity() + 6 {
-        mine(&client, &peer_client, &miner_address, None).await;
+        let hash = mine(&client, &peer_client, &miner_address, None).await;
+        if first_two_blocks.len() < 2 {
+            first_two_blocks.push(hash);
+        }
     }
+    // Compare a real positive blue reward with the accepting PQ block's
+    // actual coinbase, on both connected nodes (not a copied RPC fixture).
+    let merger = client.get_block(first_two_blocks[1], true).await.unwrap();
+    let actual_reward = merger.transactions[0].outputs[0].value;
+    assert!(actual_reward > 0, "real PQ blue reward must be nonzero");
+    for rpc in [&client, &peer_client] {
+        let reward = rpc.get_block_reward_info(first_two_blocks[0]).await.unwrap();
+        assert_eq!(reward.block_color, RpcBlockColor::Blue);
+        assert_eq!(reward.merging_chain_block_hash, Some(first_two_blocks[1]));
+        assert_eq!(reward.reward_amount, Some(actual_reward));
+        assert!(reward.confirmation_count.is_some());
+    }
+    // An unmerged tip has no reward allocation yet; no synthetic payout.
+    let tip = client.get_block_dag_info().await.unwrap().sink;
+    let unknown = client.get_block_reward_info(tip).await.unwrap();
+    assert_eq!(unknown.block_color, RpcBlockColor::Unknown);
+    assert_eq!(unknown.reward_amount, None);
+
     let score = client.get_block_dag_info().await.unwrap().virtual_daa_score;
     eventually(
         || async {
