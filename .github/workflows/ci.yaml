@@ -25,14 +25,18 @@ jobs:
           version: "27.1"
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install stable toolchain
+      # The workspace advertises Rust 1.88. Keep this compile gate on the
+      # minimum version; Test Suite and release builds still use stable.
+      - name: Install workspace MSRV
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88.0
 
       - name: Set up cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Run cargo check
-        run: cargo check --tests --workspace --benches
+      - name: Run locked workspace check on MSRV
+        run: cargo check --locked --tests --workspace --benches
 
   test:
     name: Test Suite
