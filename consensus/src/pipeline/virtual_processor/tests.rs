@@ -343,8 +343,8 @@ async fn merged_reward_queries_preserve_omitted_blue_output_positions_and_distin
     let siblings = ctx
         .build_and_insert_row_with_transactions(vec![
             vec![],
-            vec![fee_transaction(funding[0].0, 1_000, 17, &payout_script)],
-            vec![fee_transaction(funding[1].0, 1_000, 31, &payout_script)],
+            vec![fee_transaction(&config.params, funding[0].0, &funding[0].1, 17, &payout_script)],
+            vec![fee_transaction(&config.params, funding[1].0, &funding[1].1, 31, &payout_script)],
         ])
         .await;
     ctx.assert_tips_num(3);
@@ -405,9 +405,9 @@ async fn merged_reward_queries_include_zero_and_positive_selected_parent_red_agg
 
         let transactions = if with_fees {
             vec![
-                vec![fee_transaction(funding[0].0, 1_000, 11, &payout_script)],
-                vec![fee_transaction(funding[1].0, 1_000, 23, &payout_script)],
-                vec![fee_transaction(funding[2].0, 1_000, 37, &payout_script)],
+                vec![fee_transaction(&config.params, funding[0].0, &funding[0].1, 11, &payout_script)],
+                vec![fee_transaction(&config.params, funding[1].0, &funding[1].1, 23, &payout_script)],
+                vec![fee_transaction(&config.params, funding[2].0, &funding[2].1, 37, &payout_script)],
             ]
         } else {
             vec![vec![], vec![], vec![]]
@@ -561,17 +561,30 @@ fn seed_test_utxos(consensus: &TestConsensus, utxos: &[(TransactionOutpoint, Utx
     consensus.utxo_multisets_store.insert(genesis, multiset).unwrap();
 }
 
-fn fee_transaction(outpoint: TransactionOutpoint, amount: u64, fee: u64, script: &ScriptPublicKey) -> Transaction {
-    assert!(fee > 0 && fee < amount);
-    Transaction::new(
+fn fee_transaction(
+    params: &kaspa_consensus_core::config::params::Params,
+    outpoint: TransactionOutpoint,
+    entry: &UtxoEntry,
+    fee: u64,
+    script: &ScriptPublicKey,
+) -> Transaction {
+    assert!(fee > 0 && fee < entry.amount);
+    let tx = Transaction::new(
         TX_VERSION,
         vec![TransactionInput::new(outpoint, vec![], MAX_TX_IN_SEQUENCE_NUM, 0)],
-        vec![TransactionOutput::new(amount - fee, script.clone())],
+        vec![TransactionOutput::new(entry.amount - fee, script.clone())],
         0,
         SUBNETWORK_ID_NATIVE,
         0,
         vec![],
-    )
+    );
+    let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(&tx, vec![entry.clone()]);
+    let storage_mass = kaspa_consensus_core::mass::MassCalculator::new_with_consensus_params(params)
+        .calc_contextual_masses(&populated)
+        .expect("test fee transaction must have a contextual storage mass")
+        .storage_mass;
+    tx.set_mass(storage_mass);
+    tx
 }
 
 fn new_miner_data() -> MinerData {
