@@ -436,6 +436,7 @@ async fn daemon_cleaning_test() {
 /// `cargo test --release --package kaspa-testing-integration --lib -- daemon_integration_tests::daemon_block_reward_info_test`
 #[tokio::test]
 async fn daemon_block_reward_info_test() {
+    use kaspa_consensus_core::tx::Transaction;
     use kaspa_rpc_core::RpcBlockColor;
     use kaspa_wrpc_client::{
         KaspaRpcClient, WrpcEncoding,
@@ -461,7 +462,21 @@ async fn daemon_block_reward_info_test() {
         let template = rpc_client.get_block_template(miner_address.clone(), vec![]).await.unwrap();
         let header: Header = (&template.block.header).try_into().unwrap();
         hashes.push(header.hash);
-        rpc_client.submit_block(template.block, false).await.unwrap();
+        if i == 0 {
+            // The very same coinbase that is valid in this block must never enter the mempool.
+            let coinbase = template.block.transactions[0].clone();
+            let native: Transaction = coinbase.clone().try_into().unwrap();
+            let expected = format!("coinbase transaction {} cannot be added to the mempool", native.id());
+            for allow_orphan in [false, true] {
+                let error = rpc_client.submit_transaction(coinbase.clone(), allow_orphan).await.unwrap_err();
+                assert!(error.to_string().contains(&expected), "{error}");
+            }
+            let error = rpc_client.submit_transaction_replacement(coinbase).await.unwrap_err();
+            assert!(error.to_string().contains(&expected), "{error}");
+            assert!(rpc_client.get_mempool_entries(true, false).await.unwrap().is_empty());
+        }
+        let submitted = rpc_client.submit_block(template.block, false).await.unwrap();
+        assert!(submitted.report.is_success());
         loop {
             match tokio::time::timeout(Duration::from_secs(5), event_receiver.recv()).await.expect("virtual DAA event").unwrap() {
                 Notification::VirtualDaaScoreChanged(msg) if msg.virtual_daa_score == i + 1 => break,

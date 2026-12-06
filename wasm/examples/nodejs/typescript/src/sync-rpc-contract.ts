@@ -3,7 +3,7 @@ import assert = require("node:assert/strict");
 import { execFileSync } from "node:child_process";
 
 globalThis.WebSocket = require("websocket").w3cwebsocket;
-const { RpcClient, Encoding, Header, PublicKey, NetworkType }: typeof import("../../../../nodejs/kaspa") =
+const { RpcClient, Encoding, Header, PublicKey, NetworkType, Transaction }: typeof import("../../../../nodejs/kaspa") =
     require("../../../../nodejs/kaspa");
 
 async function main() {
@@ -35,8 +35,20 @@ async function main() {
         const payAddress = new PublicKey(
             "dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659",
         ).toAddress(NetworkType.Simnet);
+        const assertCoinbaseRejected = async (client: InstanceType<typeof RpcClient>, coinbase: InstanceType<typeof Transaction>) => {
+            assert.equal(coinbase.is_coinbase(), true);
+            const rejection = /coinbase transaction [a-f0-9]{64} cannot be added to the mempool/;
+            for (const allowOrphan of [false, true]) {
+                await assert.rejects(() => client.submitTransaction({ transaction: coinbase, allowOrphan }),
+                    error => rejection.test(String(error)));
+            }
+            await assert.rejects(() => client.submitTransactionReplacement({ transaction: coinbase }),
+                error => rejection.test(String(error)));
+            assert.deepEqual((await client.getMempoolEntries({ includeOrphanPool: true, filterTransactionPool: false })).mempoolEntries, []);
+        };
         const submitFixtureBlock = async () => {
             const { block } = await rpc.getBlockTemplate({ payAddress });
+            await assertCoinbaseRejected(rpc, new Transaction(block.transactions[0]));
             const hash = new Header(block.header).finalize();
             const { report } = await rpc.submitBlock({ block, allowNonDAABlocks: false });
             assert.equal(report.type, "success");
@@ -105,6 +117,8 @@ async function main() {
                 assert.equal(jsonUnmerged.rewardAmount, undefined);
                 assert.deepEqual((await jsonRpc.getMempoolEntries(flags)).mempoolEntries, []);
                 assert.deepEqual((await jsonRpc.getMempoolEntriesByAddresses({ addresses: [], ...flags })).entries, []);
+                const { block } = await jsonRpc.getBlockTemplate({ payAddress });
+                await assertCoinbaseRejected(jsonRpc, new Transaction(block.transactions[0]));
             } finally {
                 await jsonRpc.disconnect();
             }
