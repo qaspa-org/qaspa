@@ -193,7 +193,7 @@ fn meets_pool_share_target(pow: &BigUint, target: &BigUint) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DuplicateSubmitOutcome {
     InFlight,
-    Unconfirmed(Hash),
+    Unconfirmed { actual_hash: Hash, was_duplicate: bool, nonce: u64, blue_score: u64 },
     Accepted,
     Stale,
     LowDiff,
@@ -254,6 +254,16 @@ impl DuplicateSubmitGuard {
         self.entries.get(key).map(|e| e.outcome)
     }
 
+    /// Atomically reserve reconciliation so concurrent retries cannot both credit
+    /// one accepted block. The original outcome is returned to the claimant.
+    fn claim_unconfirmed(&mut self, key: &str, now: Instant) -> Option<DuplicateSubmitOutcome> {
+        let outcome = self.get(key, now)?;
+        if matches!(outcome, DuplicateSubmitOutcome::Unconfirmed { .. }) {
+            self.set_outcome(key, now, DuplicateSubmitOutcome::InFlight);
+        }
+        Some(outcome)
+    }
+
     fn insert_inflight(&mut self, key: String, now: Instant) {
         self.prune(now);
         if self.entries.contains_key(&key) {
@@ -268,6 +278,10 @@ impl DuplicateSubmitGuard {
         if let Some(e) = self.entries.get_mut(key) {
             e.ts = now;
             e.outcome = outcome;
+            // prune walks FIFO order; refreshed timestamps must move to the
+            // tail or a recent entry can hide expired entries behind it.
+            self.order.retain(|entry| entry != key);
+            self.order.push_back(key.to_owned());
         }
     }
 
@@ -352,6 +366,62 @@ impl ShareHandler {
 
         self.sync_worker_prom_session(ctx, &stats);
         stats
+    }
+
+    fn record_accepted_share(&self, ctx: &StratumContext, stats: &WorkStats) {
+        *stats.shares_found.lock() += 1;
+        *stats.var_diff_shares_found.lock() += 1;
+        let hash_value = GetMiningState(ctx).stratum_diff().map(|diff| diff.hash_value).unwrap_or(0.0);
+        *stats.shares_diff.lock() += hash_value;
+        *stats.last_share.lock() = Instant::now();
+        *self.overall.shares_found.lock() += 1;
+        record_share_found(&self.worker_prom_context(ctx, ""), hash_value);
+    }
+
+    fn record_block_accepted(
+        &self,
+        ctx: &StratumContext,
+        stats: WorkStats,
+        kaspa_api: Arc<dyn KaspaApiTrait + Send + Sync>,
+        block_hash: String,
+        nonce: u64,
+        blue_score: u64,
+    ) {
+        let overall = self.overall.clone();
+        let instance_id = self.instance_id.clone();
+        let prom_worker = self.worker_prom_context(ctx, "");
+        record_block_accepted_by_node(&prom_worker);
+
+        tokio::spawn(async move {
+            for _ in 0..BLOCK_CONFIRM_MAX_ATTEMPTS {
+                match kaspa_api.get_current_block_color(&block_hash).await {
+                    Ok(true) => {
+                        *stats.blocks_found.lock() += 1;
+                        *overall.blocks_found.lock() += 1;
+                        record_block_found(&prom_worker, nonce, blue_score, block_hash.clone());
+                        info!(
+                            "[{}] {} {}",
+                            instance_id,
+                            LogColors::block("[BLOCK]"),
+                            LogColors::block(&format!("Block confirmed BLUE in DAG! Hash: {}", block_hash))
+                        );
+                        return;
+                    }
+                    Ok(false) | Err(_) => tokio::time::sleep(BLOCK_CONFIRM_RETRY_DELAY).await,
+                }
+            }
+
+            record_block_not_confirmed_blue(&prom_worker);
+            info!(
+                "[{}] {} {}",
+                instance_id,
+                LogColors::block("[BLOCK]"),
+                LogColors::label(&format!(
+                    "Block not confirmed blue after {} attempts (not counted as Blocks). Hash: {}",
+                    BLOCK_CONFIRM_MAX_ATTEMPTS, block_hash
+                ))
+            );
+        });
     }
 
     pub async fn handle_submit(
@@ -533,7 +603,7 @@ impl ShareHandler {
         let duplicate_outcome = {
             let now = Instant::now();
             let mut guard = self.duplicate_submit_guard.lock();
-            if let Some(outcome) = guard.get(&submit_key, now) {
+            if let Some(outcome) = guard.claim_unconfirmed(&submit_key, now) {
                 Some(outcome)
             } else {
                 guard.insert_inflight(submit_key.clone(), now);
@@ -553,19 +623,39 @@ impl ShareHandler {
                     ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
                     return Ok(());
                 }
-                DuplicateSubmitOutcome::Unconfirmed(actual_hash) => {
+                DuplicateSubmitOutcome::Unconfirmed { actual_hash, was_duplicate, nonce, blue_score } => {
                     // The ASIC compatibility path may have selected an earlier job.
                     // Reconcile the actual submitted block, never the requested job's hash.
                     let block_hash = actual_hash.to_string();
                     if matches!(kaspa_api.block_observed(&block_hash).await, Ok(true)) {
-                        info!("[BLOCK] reconciled previously unconfirmed block {block_hash}");
-                        let now = Instant::now();
-                        self.duplicate_submit_guard.lock().set_outcome(&submit_key, now, DuplicateSubmitOutcome::Accepted);
-                        ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
-                            .await?;
+                        if was_duplicate {
+                            // A local duplicate guard means another request already
+                            // attempted this exact block; observing it must not credit
+                            // a second share to this worker.
+                            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
+                            let stats = self.get_create_stats(&ctx);
+                            *stats.stale_shares.lock() += 1;
+                            *self.overall.stale_shares.lock() += 1;
+                            record_stale_share(&self.worker_prom_context(&ctx, ""));
+                            ctx.reply_stale_share(event.id.clone()).await?;
+                        } else {
+                            info!("[BLOCK] reconciled previously unconfirmed block {block_hash}");
+                            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Accepted);
+                            let stats = self.get_create_stats(&ctx);
+                            self.record_accepted_share(&ctx, &stats);
+                            self.record_block_accepted(&ctx, stats, Arc::clone(&kaspa_api), block_hash, nonce, blue_score);
+                            ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
+                                .await?;
+                        }
                     } else {
-                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None))
-                            .await?;
+                        // Release the reconciliation claim so a later retry can
+                        // observe the node once it recovers.
+                        self.duplicate_submit_guard.lock().set_outcome(
+                            &submit_key,
+                            Instant::now(),
+                            DuplicateSubmitOutcome::Unconfirmed { actual_hash, was_duplicate, nonce, blue_score },
+                        );
+                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
                     }
                     return Ok(());
                 }
@@ -930,53 +1020,7 @@ impl ShareHandler {
                         );
 
                         let stats = self.get_create_stats(&ctx);
-                        let overall = self.overall.clone();
-                        let instance_id = self.instance_id.clone();
-                        let prom_worker = self.worker_prom_context(&ctx, "");
-
-                        record_block_accepted_by_node(&prom_worker);
-
-                        let kaspa_api = Arc::clone(&kaspa_api);
-                        let block_hash_for_confirm = block_hash.clone();
-
-                        tokio::spawn(async move {
-                            for _ in 0..BLOCK_CONFIRM_MAX_ATTEMPTS {
-                                match kaspa_api.get_current_block_color(&block_hash_for_confirm).await {
-                                    Ok(true) => {
-                                        *stats.blocks_found.lock() += 1;
-                                        *overall.blocks_found.lock() += 1;
-                                        record_block_found(&prom_worker, nonce_val, blue_score, block_hash_for_confirm.clone());
-                                        info!(
-                                            "[{}] {} {}",
-                                            instance_id,
-                                            LogColors::block("[BLOCK]"),
-                                            LogColors::block(&format!(
-                                                "Block confirmed BLUE in DAG! Hash: {}",
-                                                block_hash_for_confirm
-                                            ))
-                                        );
-                                        return;
-                                    }
-                                    Ok(false) => {
-                                        tokio::time::sleep(BLOCK_CONFIRM_RETRY_DELAY).await;
-                                    }
-                                    Err(_) => {
-                                        tokio::time::sleep(BLOCK_CONFIRM_RETRY_DELAY).await;
-                                    }
-                                }
-                            }
-
-                            record_block_not_confirmed_blue(&prom_worker);
-                            info!(
-                                "[{}] {} {}",
-                                instance_id,
-                                LogColors::block("[BLOCK]"),
-                                LogColors::label(&format!(
-                                    "Block not confirmed blue after {} attempts (not counted as Blocks). Hash: {}",
-                                    BLOCK_CONFIRM_MAX_ATTEMPTS, block_hash_for_confirm
-                                ))
-                            );
-                        });
+                        self.record_block_accepted(&ctx, stats, Arc::clone(&kaspa_api), block_hash.clone(), nonce_val, blue_score);
 
                         // Return allows HandleSubmit to record share (blocks are shares too!)
                         // After successful block submission, continue to record the share
@@ -1049,7 +1093,16 @@ impl ShareHandler {
                         {
                             let now = Instant::now();
                             let mut guard = self.duplicate_submit_guard.lock();
-                            guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Unconfirmed(actual_hash));
+                            guard.set_outcome(
+                                &submit_key,
+                                now,
+                                DuplicateSubmitOutcome::Unconfirmed {
+                                    actual_hash,
+                                    was_duplicate: error_str.contains("ErrDuplicateBlock"),
+                                    nonce: nonce_val,
+                                    blue_score,
+                                },
+                            );
                         }
                         ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission unconfirmed", None)).await?;
                         return Ok(());
@@ -1185,18 +1238,7 @@ impl ShareHandler {
         //   sh.overall.SharesFound.Add(1)
         //   RecordShareFound(ctx, state.stratumDiff.hashValue)
         let stats = self.get_create_stats(&ctx);
-        *stats.shares_found.lock() += 1;
-        *stats.var_diff_shares_found.lock() += 1;
-
-        // Get hashValue from stratum_diff
-        let hash_value = state.stratum_diff().map(|d| d.hash_value).unwrap_or(0.0);
-
-        // Accumulate hashValue for hashrate calculation
-        *stats.shares_diff.lock() += hash_value;
-        *stats.last_share.lock() = Instant::now();
-        *self.overall.shares_found.lock() += 1;
-
-        record_share_found(&self.worker_prom_context(&ctx, ""), hash_value);
+        self.record_accepted_share(&ctx, &stats);
 
         {
             let now = Instant::now();
@@ -1806,6 +1848,28 @@ mod retention_tests {
     }
 
     #[test]
+    fn reconciled_accepted_share_updates_worker_and_overall_accounting() {
+        let handler = ShareHandler::new("test-instance".to_string());
+        let ctx = test_ctx();
+        ctx.set_authorized_address("authorized-A".into());
+        *ctx.worker_name.lock() = "worker".to_string();
+        let mut diff = crate::hasher::KaspaDiff::new();
+        diff.set_diff_value(2.0);
+        let expected_hash_value = diff.hash_value;
+        GetMiningState(&ctx).set_stratum_diff(diff);
+        let stats = handler.get_create_stats(&ctx);
+        let previous_share = *stats.last_share.lock();
+
+        handler.record_accepted_share(&ctx, &stats);
+
+        assert_eq!(*stats.shares_found.lock(), 1);
+        assert_eq!(*stats.var_diff_shares_found.lock(), 1);
+        assert_eq!(*stats.shares_diff.lock(), expected_hash_value);
+        assert!(*stats.last_share.lock() >= previous_share);
+        assert_eq!(*handler.overall.shares_found.lock(), 1);
+    }
+
+    #[test]
     fn payout_a_b_a_does_not_revive_an_older_job() {
         let ctx = test_ctx();
         ctx.set_authorized_address("authorized-A".into());
@@ -1951,8 +2015,14 @@ mod duplicate_guard_tests {
         let now = Instant::now();
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
         guard.insert_inflight(key.clone(), now);
-        guard.set_outcome(&key, now, DuplicateSubmitOutcome::Unconfirmed(actual_hash));
-        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Unconfirmed(hash)) if hash == actual_hash));
+        let outcome = DuplicateSubmitOutcome::Unconfirmed {
+            actual_hash,
+            was_duplicate: false,
+            nonce: 17,
+            blue_score: earlier.header.blue_score,
+        };
+        guard.set_outcome(&key, now, outcome);
+        assert_eq!(guard.get(&key, now), Some(outcome));
     }
 
     #[test]
@@ -1962,11 +2032,33 @@ mod duplicate_guard_tests {
         let key = "worker|3|0001".to_string();
         guard.insert_inflight(key.clone(), now);
         assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight)));
-        let actual_hash = Hash::from_bytes([3; 32]);
-        guard.set_outcome(&key, now, DuplicateSubmitOutcome::Unconfirmed(actual_hash));
-        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Unconfirmed(hash)) if hash == actual_hash));
+        let outcome = DuplicateSubmitOutcome::Unconfirmed {
+            actual_hash: Hash::from_bytes([3; 32]),
+            was_duplicate: true,
+            nonce: 17,
+            blue_score: 0,
+        };
+        guard.set_outcome(&key, now, outcome);
+        assert_eq!(guard.claim_unconfirmed(&key, now), Some(outcome));
+        assert_eq!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight));
+        assert_eq!(guard.claim_unconfirmed(&key, now), Some(DuplicateSubmitOutcome::InFlight));
+        guard.set_outcome(&key, now, outcome);
+        assert_eq!(guard.claim_unconfirmed(&key, now), Some(outcome));
         guard.set_outcome(&key, now, DuplicateSubmitOutcome::Accepted);
-        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Accepted)));
+        assert_eq!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Accepted));
         assert!(guard.get("worker|3|0002", now).is_none());
     }
+
+    #[test]
+    fn refreshed_outcome_moves_to_fifo_tail_for_ttl_pruning() {
+        let start = Instant::now();
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(10), 10);
+        guard.insert_inflight("a".into(), start);
+        guard.insert_inflight("b".into(), start + Duration::from_secs(1));
+        guard.set_outcome("a", start + Duration::from_secs(9), DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.order.iter().map(String::as_str).collect::<Vec<_>>(), vec!["b", "a"]);
+        assert_eq!(guard.get("b", start + Duration::from_secs(12)), None);
+        assert_eq!(guard.get("a", start + Duration::from_secs(12)), Some(DuplicateSubmitOutcome::Accepted));
+    }
+
 }
