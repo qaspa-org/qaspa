@@ -159,7 +159,7 @@ ahash = "0.8.6"
 arc-swap = "1.6.0"
 argon2 = "0.5.2"
 async-channel = "2.0.0"
-async-std = { version = "1.12.0", features = ['attributes'] }
+async-lock = { version = "3.4.2" }
 async-stream = "0.3.5"
 async-trait = "0.1.88"
 base64 = "0.22.1"
@@ -180,7 +180,6 @@ crossbeam-channel = "0.5.8"
 ctrlc = "3.4.1"
 crypto_box = { version = "0.9.1", features = ["chacha20"] }
 dashmap = "6.0.1"
-derivative = "2.2.0"
 derive_builder = "0.20.0"
 derive_more = "0.99.17"
 # derive_more = { version = "1.0.0", features = ["full"] }
@@ -213,7 +212,6 @@ http-body = "1.0.1"
 http-body-util = "0.1.2"
 igd-next = { version = "0.14.2", features = ["aio_tokio"] }
 indexmap = "2.1.0"
-intertrait = "0.2.2"
 ipnet = "2.9.0"
 itertools = "0.13.0"
 js-sys = "=0.3.77"

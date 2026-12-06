@@ -679,7 +679,7 @@ mod tests {
 
     #[test]
     fn invalid_calls_return_errors_instead_of_panicking() -> Result<()> {
-        async_std::task::block_on(async {
+        futures::executor::block_on(async {
             let store = LocalStore::try_new(true)?;
             let wallet_secret = Secret::from("test");
 
@@ -699,7 +699,7 @@ mod tests {
         use std::path::Path;
         use tempfile::tempdir;
 
-        async_std::task::block_on(async {
+        futures::executor::block_on(async {
             let temp = tempdir().expect("tempdir");
             let folder = temp.path().to_string_lossy().to_string();
             let wallet_secret = Secret::from("test-secret");
