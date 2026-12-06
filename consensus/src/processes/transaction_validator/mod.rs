@@ -29,6 +29,10 @@ pub struct TransactionValidator {
 }
 
 impl TransactionValidator {
+    pub(crate) fn requires_committed_pq_mass(&self) -> bool {
+        self.pq_chain_id.is_some()
+    }
+
     /// Enable the immutable strict PQ rules for the explicitly selected profile.
     pub fn with_pq_chain_id(mut self, chain_id: Option<[u8; 32]>) -> Self {
         self.pq_chain_id = chain_id;
