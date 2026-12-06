@@ -137,6 +137,15 @@ mod tests {
         assert_eq!(detached.watch_paths.len(), 1);
         assert!(detached.watch_paths[0].ends_with("HEAD"));
 
+        let worktree = root.join("linked");
+        git(&root, &["worktree", "add", "--detach", worktree.to_str().unwrap()]);
+        let linked_manifest = worktree.join("build-info");
+        std::fs::create_dir_all(&linked_manifest).unwrap();
+        let linked = try_git_head_via_cli(&linked_manifest).unwrap();
+        assert_eq!(linked.full_hash, updated.full_hash);
+        assert!(linked.watch_paths.iter().all(|path| path.exists()));
+        git(&root, &["worktree", "remove", "--force", worktree.to_str().unwrap()]);
+
         let nested = manifest.join("vendored");
         std::fs::create_dir_all(&nested).unwrap();
         assert!(try_git_head_via_cli(&nested).is_none());

@@ -11,6 +11,7 @@ use kaspa_consensus_core::header::Header;
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::{task::runtime::AsyncRuntime, trace};
 use kaspa_grpc_client::GrpcClient;
+use kaspa_hashes::Hash;
 use kaspa_notify::scope::{BlockAddedScope, UtxosChangedScope, VirtualDaaScoreChangedScope};
 use kaspa_rpc_core::{Notification, RpcTransactionId, api::rpc::RpcApi};
 use kaspa_txscript::pay_to_address_script;
