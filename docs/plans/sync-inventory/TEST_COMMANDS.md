@@ -557,6 +557,7 @@ prevouts and retained acceptance data, not mocked reward values.
 
 ~~~bash
 cargo test --locked -p kaspa-consensus anticone_request_ -- --nocapture
+cargo test --locked -p kaspa-testing-integration pruning_test -- --nocapture
 ~~~
 
 **Source:** consensus/src/processes/pruning_proof/mod.rs and validate.rs.
@@ -576,6 +577,19 @@ cargo test --locked -p kaspa-rpc-service virtual_chain_v2_rejects_transitional_i
 
 **Coverage:** Typed rejection during transitional IBD and unchanged normal-state behavior.
 The actual V2 handler passes the live consensus-session state to this guard.
+
+### sync-db-version-refusal
+
+~~~bash
+cargo test --locked -p kaspad newer_db_version_is_refused_and_older_versions_are_not
+cargo test --locked -p kaspad --test newer_db_version newer_db_requires_confirmation_and_preserves_refused_data -- --nocapture
+~~~
+
+**Source:** kaspad/src/daemon.rs and kaspad/tests/newer_db_version.rs.
+
+**Coverage:** The real daemon-core startup path refuses a database written by a newer
+node, preserves the existing database and marker on explicit refusal and stdin EOF,
+and only deletes/recreates the fixture after explicit confirmation.
 
 ### sync-utxo-key-compatibility
 
@@ -657,6 +671,7 @@ against the actual merger coinbase outputs.
 
 ~~~bash
 cargo test --locked -p kaspa-consensus-core compressed_parents_reject_zero_first_cumulative_level
+cargo test --locked -p kaspa-p2p-lib negotiated_header_formats_preserve_parents_and_hash
 cargo test --locked -p kaspa-mining test_reject_impossible_outpoint_of_mempool_parent
 cargo test --locked -p kaspa-p2p-lib reject_reason_is_bounded_on_a_char_boundary
 cargo test --locked -p kaspa-p2p-flows transaction_id_message_limits_are_checked_before_conversion
