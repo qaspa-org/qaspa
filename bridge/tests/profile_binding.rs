@@ -628,7 +628,7 @@ async fn run_profile_binding() {
             let view = client.get_block_dag_info().await.unwrap();
             if view.sink == source_hash && view.virtual_daa_score > old_work.header.daa_score {
                 let work = api.get_block_template(&payout_b, "", "").await.unwrap();
-                if work.header.direct_parents() == &[source_hash] {
+                if work.header.direct_parents() == [source_hash] {
                     break work;
                 }
             }
