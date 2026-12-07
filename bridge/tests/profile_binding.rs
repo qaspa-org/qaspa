@@ -246,24 +246,6 @@ async fn run_reward_reorg() {
     }));
     assert!(chain.accepted_transaction_ids.iter().all(|entry| !entry.accepted_transaction_ids.contains(&old_outpoint.transaction_id)));
 
-    // The old block remains a valid DAG tip but has no merger color yet.
-    // Lost-ack reconciliation must recognize the accepted tip by exact hash.
-    let expected_identity =
-        ExpectedPqIdentity { chain_id: Hash::from_bytes(params.pq_chain_id.unwrap()), genesis_hash: params.genesis.hash };
-    let (reconcile_shutdown, reconcile_rx) = watch::channel(false);
-    let reconciliation_api = KaspaApi::new_with_identity(
-        format!("127.0.0.1:{}", left.rpc_port),
-        None,
-        Some(expected_identity),
-        reconcile_rx,
-    )
-    .await
-    .unwrap();
-    assert!(reconciliation_api.get_current_block_color(&old.hash().to_string()).await.is_err());
-    assert!(reconciliation_api.block_observed(&old.hash().to_string()).await.unwrap());
-    assert!(reconciliation_api.block_observed(&winner.hash().to_string()).await.unwrap());
-    reconcile_shutdown.send(true).unwrap();
-
     // The old branch's coinbase is absent from the exact ledger. The common
     // source reward is now represented by replacement's ID; winner's own
     // coinbase remains virtual, with the accepting score recalculated for

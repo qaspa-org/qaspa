@@ -975,13 +975,14 @@ or selected profile declaration now invalidates this independent check rather
 than silently retaining old arithmetic.
 
 
-## 33. Reconcile accepted non-sink DAG tips (7 December 2026)
 
-Lost-ack reconciliation now recognizes either the current sink or any hash in
-the node's current `tip_hashes` as an accepted block. A non-sink tip may not
-yet have a BLUE/RED merger context, so color lookup can legitimately fail;
-that does not make the already accepted tip unknown. Non-tip stored/header-only
-blocks still require a successful merged-context lookup and cannot be credited
-from mere storage. The real-PoW reorg test now checks that the retained old
-side tip has no color yet but is still found by exact-hash reconciliation,
-while the winning sink is also observed.
+## 33. Side-tip observation boundary retained (7 December 2026)
+
+A proposed extension to treat every `tip_hashes` entry as proof of a submitted
+block was rejected after checking the existing P2-05 decision in §21. Only the
+current sink or a successful merged-context query establishes the required
+observation. A non-sink side tip may still be header-only or merely stored and
+must not be credited from DAG-tip membership alone. The implementation and
+reorg fixture retain that stricter rule; the existing lost-ack test proves
+sink observation before a merger context and successful color observation
+after the child block merges it. No broader acceptance inference is added.

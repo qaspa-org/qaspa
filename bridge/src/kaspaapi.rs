@@ -847,12 +847,10 @@ impl KaspaApi {
         let client = self.verified_client().await?;
         let hash = RpcHash::from_str(block_hash).context("Failed to parse block hash")?;
         let dag = node_operation(&self.shutdown_rx, client.get_block_dag_info_call(None, GetBlockDagInfoRequest {})).await?;
-        if dag.sink == hash || dag.tip_hashes.contains(&hash) {
-            // A current DAG tip is fully accepted even before it has a BLUE/RED
-            // merger context. It is safe to reconcile this original block identity.
+        if dag.sink == hash {
             return Ok(true);
         }
-        // Non-tip blocks require a successful merged-context query.
+        // Only a successful merged-context query establishes presence here.
         // Header-only or merely stored side blocks do not suffice.
         node_operation(&self.shutdown_rx, client.get_current_block_color_call(None, GetCurrentBlockColorRequest { hash }))
             .await
