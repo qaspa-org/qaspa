@@ -57,6 +57,23 @@ impl PqBalance {
     }
 }
 
+/// The longest any single network step of `pq_watch` may take: a call that does not return (a connection half way
+/// down, a node restarting) must not hold the watch past its deadline.
+const WATCH_STEP_MS: u64 = 10_000;
+
+/// Runs `step` for at most `WATCH_STEP_MS`, and never past `deadline` (but at least one second).
+async fn bounded<T>(step: impl std::future::Future<Output = Result<T>>, deadline: u64, what: &str) -> Result<T> {
+    use futures::{FutureExt, select};
+    let budget = deadline.saturating_sub(now_ms()).clamp(1000, WATCH_STEP_MS);
+    let mut step = Box::pin(step).fuse();
+    select! {
+        result = step => result,
+        _ = workflow_core::task::sleep(std::time::Duration::from_millis(budget)).fuse() => {
+            Err(Error::custom(format!("{what} did not return within {budget} ms")))
+        }
+    }
+}
+
 /// One record per outpoint: outpoint -> amount.
 pub type UtxoView = AHashMap<(TransactionId, u32), u64>;
 
@@ -281,7 +298,7 @@ impl Wallet {
             // and the node synced and on the expected chain
             loop {
                 self.pq_reconnect(deadline).await?;
-                match self.pq_verify_node().await {
+                match bounded(self.pq_verify_node(), deadline, "node identity check").await {
                     Ok(()) => break,
                     Err(err) if now_ms() >= deadline => return Err(err),
                     Err(_) => workflow_core::task::sleep(std::time::Duration::from_millis(500)).await,
@@ -297,8 +314,16 @@ impl Wallet {
             // registration for the same addresses would then never reach the node. Stop the address scope explicitly
             // first: unregistering a listener whose UtxosChanged state still selects compact PQ addresses panics in
             // kaspa_notify (it maps indexes back to Mainnet addresses, which compact PQ scripts are not).
-            let _ =
-                rpc.stop_notify(listener, kaspa_notify::scope::UtxosChangedScope::new(owned.keys().cloned().collect()).into()).await;
+            let _ = bounded(
+                async {
+                    Ok(rpc
+                        .stop_notify(listener, kaspa_notify::scope::UtxosChangedScope::new(owned.keys().cloned().collect()).into())
+                        .await?)
+                },
+                deadline,
+                "stop_notify",
+            )
+            .await;
             // The same notify defect exists on the node: if the connection closes while the node still holds this
             // subscription, the node's own unregistration panics and kaspad exits. stop_notify only queues the remote
             // Unsubscribe, so give it time to reach the node before the socket can close. This narrows the window;
@@ -306,7 +331,7 @@ impl Wallet {
             if self.is_connected() {
                 workflow_core::task::sleep(std::time::Duration::from_millis(1000)).await;
             }
-            let _ = rpc.unregister_listener(listener).await;
+            let _ = bounded(async { Ok(rpc.unregister_listener(listener).await?) }, deadline, "unregister_listener").await;
             match outcome? {
                 WatchEnd::Deadline => break,
                 WatchEnd::Disconnected => {
@@ -315,7 +340,7 @@ impl Wallet {
                 }
             }
         }
-        let balance = self.pq_scan_owned(&owned).await?;
+        let balance = bounded(self.pq_scan_owned(&owned), deadline.saturating_add(WATCH_STEP_MS), "final balance").await?;
         report.balance = Some(balance);
         Ok(report)
     }
@@ -335,7 +360,14 @@ impl Wallet {
                     connect_timeout: Some(std::time::Duration::from_secs(2)),
                     retry_interval: None,
                 };
-                if client.connect(Some(options)).await.is_ok() {
+                if bounded(
+                    async { client.connect(Some(options)).await.map_err(|e| Error::custom(e.to_string())) },
+                    deadline,
+                    "connect",
+                )
+                .await
+                .is_ok()
+                {
                     // the wallet's connection state follows the client's connect event
                     for _ in 0..20 {
                         if self.is_connected() {
@@ -354,7 +386,7 @@ impl Wallet {
     /// A UTXO query that ends the subscription as `Disconnected` when the connection is (about to be reported) lost:
     /// the wallet's connection flag is updated asynchronously, so a transport error waits briefly for it.
     async fn pq_watch_scan(&self, owned: &AHashMap<Address, [u8; 32]>) -> Result<Option<UtxoView>> {
-        match self.pq_scan_owned(owned).await {
+        match bounded(self.pq_scan_owned(owned), u64::MAX, "UTXO query").await {
             Ok(balance) => Ok(Some(balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect())),
             Err(err) => {
                 for _ in 0..8 {
@@ -384,7 +416,17 @@ impl Wallet {
         use kaspa_rpc_core::Notification;
 
         let rpc = self.rpc_api();
-        rpc.start_notify(listener, UtxosChangedScope::new(owned.keys().cloned().collect()).into()).await?;
+        // a start_notify that does not return (a connection half way down) counts as a lost connection
+        if bounded(
+            async { Ok(rpc.start_notify(listener, UtxosChangedScope::new(owned.keys().cloned().collect()).into()).await?) },
+            deadline,
+            "start_notify",
+        )
+        .await
+        .is_err()
+        {
+            return Ok(WatchEnd::Disconnected);
+        }
         report.subscriptions += 1;
         // validated changes from one notification
         let changes = |notification: Notification| -> Result<Option<UtxoChanges>> {
