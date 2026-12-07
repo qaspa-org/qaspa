@@ -113,6 +113,7 @@ jobs:
               if (!["push", "pull_request"].includes(run.event)) return false;
               if (!["queued", "in_progress", "pending", "waiting", "requested"].includes(run.status)) return false;
               if (run.head_branch !== current.branch) return false;
+              if (!run.head_sha) return false;
               const runCreatedAt = Date.parse(run.created_at ?? "");
               const createdDuringCleanup = !Number.isFinite(runCreatedAt) || runCreatedAt >= cleanupStartedAt;
 
