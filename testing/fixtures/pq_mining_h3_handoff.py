@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from pq_payment_v1 import bech32m
+
 
 def require(condition, message):
     if not condition:
@@ -49,6 +51,8 @@ def validate(receipt, h2, genesis, source):
     reward = receipt["reward"]
     for key in ("source_block_hash", "coinbase_producing_block_hash", "accepting_block_hash", "transaction_id", "script_hex"):
         require(hex_string(reward[key], 32), "invalid reward " + key)
+    require(bech32m(b"\x03" + bytes.fromhex(reward["script_hex"])) == wallet["payout_address"],
+            "reward script does not match H2 payout")
     require(len({reward[k] for k in ("source_block_hash", "coinbase_producing_block_hash", "accepting_block_hash")}) == 3,
             "reward block checkpoints must be distinct")
     require(type(reward["output_index"]) is int and reward["output_index"] == 0, "wrong reward index")

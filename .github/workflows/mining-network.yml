@@ -72,7 +72,7 @@ jobs:
           git rev-parse 'HEAD^{tree}' > mining-network-logs/source-tree.txt
           rustc --version --verbose | tee mining-network-logs/toolchain.txt
           uname -a | tee mining-network-logs/host.txt
-          sha256sum Cargo.lock docs/protocol/PQ_PAYMENT_V1.md testing/fixtures/pq_payment_v1.json testing/fixtures/pq_payment_v1.schema.json testing/fixtures/pq_genesis_reference.py testing/fixtures/pq_emission_reference.py > mining-network-logs/source-inputs.sha256
+          sha256sum Cargo.lock docs/protocol/PQ_PAYMENT_V1.md testing/fixtures/pq_payment_v1.json testing/fixtures/pq_payment_v1.schema.json testing/fixtures/pq_payment_v1.py testing/fixtures/pq_genesis_reference.py testing/fixtures/pq_emission_reference.py > mining-network-logs/source-inputs.sha256
           python3 testing/fixtures/pq_genesis_reference.py > mining-network-logs/genesis.json
           python3 testing/fixtures/pq_emission_reference.py > mining-network-logs/emission.json
       - name: H3 to H4 offline contract regression (synthetic inputs only)
@@ -175,8 +175,8 @@ jobs:
           test -d mining-network-logs/h3/node-data
           mkdir -p mining-network-logs/corpus
           cp testing/fixtures/pq_mining_h2_payout.json mining-network-logs/corpus/
-          cp testing/fixtures/pq_mining_h3_handoff.py mining-network-logs/h3/
-          python3 mining-network-logs/h3/pq_mining_h3_handoff.py mining-network-logs/h3/h3-receipt.json --check
+          cp testing/fixtures/{pq_mining_h3_handoff.py,pq_payment_v1.py} mining-network-logs/h3/
+          python3 -B mining-network-logs/h3/pq_mining_h3_handoff.py mining-network-logs/h3/h3-receipt.json --check
           (
             cd mining-network-logs/h3
             find node-data -type f -print0 | sort -z | xargs -0 -r sha256sum > node-data.sha256
