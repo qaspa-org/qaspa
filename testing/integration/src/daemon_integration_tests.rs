@@ -551,6 +551,7 @@ async fn daemon_block_reward_info_test() {
             let dag = rpc_client.get_block_dag_info().await.unwrap();
             if dag.block_count >= expected_sibling_count
                 && sibling_hashes.iter().all(|hash| dag.tip_hashes.contains(hash))
+                && sibling_hashes.iter().all(|hash| dag.virtual_parent_hashes.contains(hash))
             {
                 break;
             }
@@ -560,8 +561,9 @@ async fn daemon_block_reward_info_test() {
     .await
     .expect("all competing siblings must be visible as DAG tips");
 
+    let merger_address = Address::new(kaspad.network.into(), kaspa_addresses::Version::PubKey, &[9; 32]);
     let merger_template = rpc_client
-        .get_block_template(miner_address.clone(), b"reward-info-merger".to_vec())
+        .get_block_template(merger_address, b"reward-info-merger".to_vec())
         .await
         .unwrap();
     let merger_header: Header = (&merger_template.block.header).try_into().unwrap();
@@ -608,6 +610,15 @@ async fn daemon_block_reward_info_test() {
     assert!(blue_count > 0, "the merge set must also contain blue blocks");
 
     let merger_block = rpc_client.get_block(merger_hash, true).await.unwrap();
+    assert_eq!(
+        merger_block.transactions[0].outputs.len(),
+        blue_count + 1,
+        "the merger coinbase must contain one output per blue sibling and one positive red aggregate"
+    );
+    assert!(
+        merger_block.transactions[0].outputs.last().unwrap().value > 0,
+        "the selected-parent red aggregate must be positive in this simnet fixture"
+    );
     let coinbase_total = merger_block.transactions[0].outputs.iter().map(|output| output.value).sum::<u64>();
     assert_eq!(
         reported_reward_total, coinbase_total,
