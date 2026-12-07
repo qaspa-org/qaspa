@@ -60,6 +60,9 @@ The [compact journal follow-up](research/UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2
 
 [Native trace research](research/UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md) clarifies selected-parent versus virtual and block-contained transaction semantics, including acceptance-point DAA and cancellation of transient outputs. Test-only native branch and independently exercised replay harness prepared; real trace run still pending. R21 production/crypto qualification remains open.
 
+[Actual native CI and pruning epoch research](research/UTXO_COMMITMENT_NATIVE_RESULTS_IBD_EPOCH_2026-12-07.md) adds real MuHash baseline and RocksDB batch process-exit PASS, not consensus durability; a source-shaped model identifies possible snapshot epoch mismatch (not confirmed native defect), with exact root/cursor/stable-state and P2P qualification obligations. Separate pruned-source/archive/late-receiver test queued. R21 scope and decision timing unchanged.
+
+
 
 **R21 follow-up evidence (same scope):** [Independent MuHash reference and actual process-exit model](research/UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md) separates reference update/finalize and compares Q/T with inherited known-vector-compatible MuHash. Ten SQLite pre/postcommit child exits produced coherent old/new snapshots and 160 continuation pairs; not actual RocksDB, power-loss or production reorg. Native criteria remain open; no new mandatory PR check.
 

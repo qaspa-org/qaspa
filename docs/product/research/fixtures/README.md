@@ -61,3 +61,7 @@ Boundary verifier: `python3 utxo_queue_boundary_spike.py`, [raw results](queue_b
 ## Native DAG trace replay
 
 [Source contract and isolated test](../UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md). `python3 utxo_dag_trace_verify.py --self-test` and [raw local result](dag_trace_selftest.json). Real trace supplied only by native harness; synthetic self-test is not native GHOSTDAG evidence.
+
+## Actual native CI and pruning epoch
+
+[Native runner result and scope](../UTXO_COMMITMENT_NATIVE_RESULTS_IBD_EPOCH_2026-12-07.md). [Selected decoded log evidence and matrix](native_ci_results_47903480502.json), real run SUCCESS at exact HEAD; native RocksDB process-exit smoke 16/16 (not actual consensus crash or power-loss). `python3 utxo_pruning_epoch_spike.py` and [raw model output](pruning_epoch_results.json): 80 schedules, 7 mislabeled pages under modeled marker-only check vs 0 with position guard; not demonstrated native race.

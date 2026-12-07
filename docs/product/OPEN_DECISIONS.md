@@ -40,6 +40,9 @@ The recommendations below record the accepted engineering direction, including t
 
 **Native trace preparation:** [Pinned accepted-diff/virtual-state trace harness](research/UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md) uses actual Core processor stores in an isolated branch, with independent Python accepted-effect reconstruction. Synthetic self-test and seven negative cases PASS; native run 47910000152 queued at observation. Native F2/F3 not closed; no selection or new mandatory gate.
 
+**Actual native CI evidence:** [Completed MuHash/RocksDB and IBD epoch study](research/UTXO_COMMITMENT_NATIVE_RESULTS_IBD_EPOCH_2026-12-07.md) records exact run 47903480502 success, 18 source-vector tests, 13 optimized Rust measurements including 1M, 12 C++ same-runner cases, 16 native DB process-exit checks. At 200k/32 actual Rust MuHash outperforms the experimental queue/trie; do not infer from generic OpenSSL reference. F4/F7 partial native evidence, real DAG/P2P/crypto and owner selection remain open. No new gate.
+
+
 
 **RQ-01 control/atomicity follow-up (no selection):** [MuHash independent reference and process recovery](research/UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md) verifies all inherited test vectors and compares three compiled algorithms on the same workloads; at 200k/batch32, medians queue 18.741 ms, reference MuHash 64.239 ms, Patricia 72.241 ms. Reference arithmetic is not native Rust and results vary by block size. SQLite WAL child exit/reopen 10/10, 160 continuation pairs. Actual RocksDB/GHOSTDAG/IBD, scale and independent crypto review remain open; 1M attempt timed out. No production option selected and previous scores unchanged.
 
