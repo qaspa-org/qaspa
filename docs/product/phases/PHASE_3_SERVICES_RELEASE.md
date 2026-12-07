@@ -8,6 +8,8 @@
 
 **Detailed data/control contract:** [Chain, reward and service accounting](../details/CHAIN_ACCOUNTING.md) defines canonical rows, accepted delta/cursor units, SQL/wire ranges, current UTXOs versus historical receipts, query budgets and capability readiness. It includes the refreshed PR #20 reuse boundary.
 
+**Avoid future Explorer/indexer rewrite:** [S cross-component handoff matrix](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). Preserve node-authoritative accepted money, exact script version/bytes, canonical txid/outpoint and full-hash provenance where needed, integer sompi, and incomplete/accepted/removed views. Do not duplicate MuHash/a future root in SQL or advertise fully PQ-verified chain state from an address label. Changing an internal UTXO commitment should not require reindexing accepted monetary tables unless an actual on-chain fact changes. Services' disposable-key live E2E is valuable but not backed-wallet H2/H4 or authoritative covered-reward H3; keep independent S fixes moving.
+
 ## 1. Result and minimal architecture
 
 The existing node → indexer → PostgreSQL → REST API/Socket.IO → browser path must show consistent chain, accepted transactions, balances and UTXOs for the same declared view and accounting category as the wallet/node comparison. Current virtual UTXOs, a closed selected-chain acceptance prefix and wallet-available funds are distinct views; label their authority and lag rather than assuming a matching tip makes them equal. Restore, restart and reorganization must repair the declared view without duplicate balances or silent history gaps. Release artifacts and operator instructions must reproduce the qualified configuration.

@@ -14,6 +14,8 @@ On 5 December 2026, the owner accepted the recommended choices and plan structur
 
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
 
+**7 Dec 2026 shared MVP research (not a new agreed protocol):** Read [Kaspa/Qaspa alternatives](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper PQ trade-offs](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md), and [RQ-01–14 criticality, owners and non-blocking decision deadlines](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). RQ-01 MuHash/UTXO-root is relevant before a public *full PQ state* claim/Genesis, **not** a new prerequisite for this selected upstream Sync PR. RQ-08/RQ-14 requires reviewing any newly available script/txv1/ZK classes against the Core strict B monetary eligibility; no new suite or general script execution is approved. Preserve the accepted B-first/A-later direction.
+
 ## 1. Spending policy: strict PQ-only or mixed cryptography
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |

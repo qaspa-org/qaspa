@@ -8,6 +8,8 @@
 
 Use the [protocol](details/PROTOCOL_BOUNDARIES.md), [wallet](details/WALLET_RECOVERY.md) and [accounting](details/CHAIN_ACCOUNTING.md) details for source inputs, logical records and atomic boundaries. Their proposals map into existing code; exact adopted fields/bytes still close here and in the one normative specification/corpus. [Composed failures](details/COMPOSED_FAILURES.md) make information limits and combined interruptions observable.
 
+**Source-coordination update (7 Dec 2026):** [The shared RQ decision matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) records 14 *research* questions, their severity, affected C/W/N/S consumers and precise timing; [first](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) and [second](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) studies list alternatives and technical cost. No new D-item, new selected-Sync port, required CI check or authority to change the current candidate B bytes follows from these references. RQ-01 is a separate public-state PQ claim decision; #29 remains owner of its established PORT/ADAPT scope.
+
 ## 1. Decisions already accepted
 
 On 5 December 2026 the owner accepted transparent PQ payments first (Stage B), receiver unlinkability later (Stage A), the other recommended engineering directions with their existing evidence conditions, and the requirement to build the common compact payment/reward format into B.
