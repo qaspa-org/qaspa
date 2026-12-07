@@ -252,8 +252,16 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     pids+=($!)
     SOCKET_PORT=$((API_PORT + 2))
     docker build -q -t qaspa-socket-live:dev "$services/socket" >/dev/null
-    socket_container=$(docker run -d --rm -p "127.0.0.1:$SOCKET_PORT:8081" \
-        -e KASPAD_HOST_1="host.docker.internal:$RPC_PORT" qaspa-socket-live:dev)
+    # On Linux Docker's bridge cannot reach a node bound to host loopback. Keep both services on
+    # loopback using host networking and the existing gunicorn entrypoint; Docker Desktop uses its host alias.
+    if [[ "$(uname -s)" == Linux ]]; then
+        socket_container=$(docker run -d --rm --network host --no-healthcheck \
+            -e KASPAD_HOST_1="127.0.0.1:$RPC_PORT" qaspa-socket-live:dev \
+            gunicorn -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120)
+    else
+        socket_container=$(docker run -d --rm -p "127.0.0.1:$SOCKET_PORT:8081" \
+            -e KASPAD_HOST_1="host.docker.internal:$RPC_PORT" qaspa-socket-live:dev)
+    fi
     trap 'docker rm -f "$socket_container" >/dev/null 2>&1 || true; cleanup' EXIT
     explorer() { # port api_port: production build (the API URL is baked in at build time), then react-router-serve
         (cd "$services/explorer" && VITE_API_BASE="http://127.0.0.1:$2" VITE_SOCKET_URL="http://127.0.0.1:$SOCKET_PORT" \
