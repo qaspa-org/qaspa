@@ -8,6 +8,8 @@
 
 **Detailed data/control contract:** [Chain, reward and service accounting](../details/CHAIN_ACCOUNTING.md) defines the source-to-effect reward ledger, actual UTXO context, job/payout binding and cross-component observation rules used by these packages.
 
+**Mining decentralization research (RQ-18):** [source dossier](../research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) collects fair-launch, ASIC/rental-hash, pool, payout and 51%/reorg sources without selecting a design. Solo-first remains the accepted Stage B sequence; pool accounting remains later scope unless the owner decides before Mainnet that it is needed. This does not add a Phase 2 package or block existing solo/ASIC/reward E2E.
+
 **Non-blocking state-root research:** [C/N, RQ-01 and H2→H3 decision timing](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). Keep independent accepted-UTXO/reward/reorg/pruning fixtures and trust/provenance checks in existing tests, **not** a speculative hash-queue, extra Stratum field or second root store. Only a selected consensus change requalifies affected header/state/genesis/IBD tests. Continue #34 bridge, software PoW and reward evidence; H3 requires the actual W H2 backup-covered payout key, while physical ASIC remains a separate public-release gate.
 
 ## 1. Result and scope
@@ -16,7 +18,7 @@ A Qaspa node, wallet and Stratum bridge must agree on one independent chain, pro
 
 The same compact output class is used for ordinary receives, change, mining rewards and later invoice destinations. The first Stage A release must work with released B node binaries and B relay policy. Miners do not need to understand invoice lifecycle metadata to accept A transactions. New consensus semantics or a change of PoW are separate future work, not a fallback inside this phase or the first A update.
 
-This phase owns G1, mining/network qualification for G3, G5 and G7. The canonical verifier and wallet implementation belong to Phases 0–1. Service persistence, browser checks and release operations belong to [Phase 3](PHASE_3_SERVICES_RELEASE.md). Pool accounting, public faucet, additional ASIC families and private coinbase rewards are not first-release dependencies.
+This phase owns G1, mining/network qualification for G3, G5 and G7. The canonical verifier and wallet implementation belong to Phases 0–1. Service persistence, browser checks and release operations belong to [Phase 3](PHASE_3_SERVICES_RELEASE.md). Pool accounting, public faucet, additional ASIC families and private coinbase rewards are not first-release dependencies under the accepted Stage B sequence; RQ-18/G9 still requires an explicit Mainnet decision on whether that remains acceptable.
 
 ## 2. Source evidence and assumptions
 

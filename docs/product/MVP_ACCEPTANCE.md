@@ -214,6 +214,10 @@ Upgrade acceptance:
 - Operator key recovery, node replacement and incident runbook exercised.
 - Resource measurements include CPU, RAM, disk growth, bandwidth, block/transaction rates and ML-DSA verification load.
 - External PoW availability/concentration risks and the limits of the initial miner set are published.
+- Launch rehearsal records the public start schedule and checks that genesis, binaries, miner software and parameters were not privately exposed to a privileged mining group.
+- RQ-18 evidence distinguishes pool-operator shares, underlying miner/farm ownership, template authority, payout custody and rented hashpower; partial/unattributed data remains explicit.
+- D17 publishes confirmation guidance with assumptions/limits, plus monitoring and incident actions for hashrate jumps, rental availability, deep reorgs and pool/operator concentration.
+- Before Mainnet, the owner explicitly decides whether the accepted solo-first Stage B sequence is sufficient or whether pooled mining is required at launch. If a pool is selected, its share validation, payout accounting, DAG reward mapping, custody/exit, failover and security tests are part of the G9 rehearsal.
 - For Stage A, rehearse the documented same-chain upgrade and recovery procedure on a populated B deployment; do not replace it with a fresh-genesis installation.
 - Software recovery preserves public monetary history. Distinguish qualified candidate artifacts from subsequent publication and disposable local/resettable demonstration networks.
 

@@ -1,0 +1,26 @@
+[
+  {
+    "n": 10000,
+    "events": 12695,
+    "utxo_payload_bytes": 950000,
+    "queue_additional_bytes": 622159,
+    "additional_pct": 65.49,
+    "negative_cases_rejected": 10,
+    "continuation_blocks": 128,
+    "canonical_tree_set_only": true,
+    "queue_set_only": false,
+    "result": "PASS"
+  },
+  {
+    "n": 200000,
+    "events": 204024,
+    "utxo_payload_bytes": 19000000,
+    "queue_additional_bytes": 9997280,
+    "additional_pct": 52.62,
+    "negative_cases_rejected": 10,
+    "continuation_blocks": 128,
+    "canonical_tree_set_only": true,
+    "queue_set_only": false,
+    "result": "PASS"
+  }
+]

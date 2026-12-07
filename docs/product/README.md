@@ -1,28 +1,37 @@
 # Qaspa Product Plan — Execution Map
 
-**Planning snapshot:** 5 December 2026.
+**Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md).
 
 **Accepted direction:** Stage B first; Stage A later on the same chain. B includes the common compact PQ payment, change and reward format. The first A release adds invoice behavior over the unchanged released B consensus and relay rules.
 
 **Current result:** Detailed planning and source review. Implementation, runtime qualification and launch remain separate completion states.
 
-**7 December 2026 architecture research update:** [First-pass Kaspa PQ comparison and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) plus the [second-pass security/practicality analysis with RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). They analyze authenticated UTXO history vs snapshots, hash queue vs canonical Merkle/Utreexo, full script costs, NIST parameter limitations, unsafe legacy ZK verifiers, address hash security, wallet random batches vs deterministic keys and real throughput. **Research is not protocol approval**, is not additional MVP packages, and does not alter Stage B→A. The [RQ-01–RQ-15 criticality and C/W/N/S handoff matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes the actual decision deadline from a universal PR/CI gate.
+**Execution start, 6 December 2026:** use the [selected foundation and parallel assignments](execution/README.md) for the actual sync → MVP → contribution bases, current source intake, first Linux x86_64 profile and precise start/wait boundaries. The owner keeps core/mining/integration; wallet and services have separate task briefs. Earlier inspection SHAs below remain historical evidence.
+
+**8 December 2026 research/status update:** [Current research index](research/README.md) separates current decision evidence from historical experiments. New [RQ-18 mining launch/pool source collection](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) gathers sources without selecting a design. This is a research overlay, not a change to accepted B-first/A-later or existing packages.
+
+**7 December 2026 architecture research update:** [First-pass Kaspa PQ comparison and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) plus the [second-pass security/practicality analysis with RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). They analyze authenticated UTXO history vs snapshots, hash queue vs canonical Merkle/Utreexo, full script costs, NIST parameter limitations, unsafe legacy ZK verifiers, address hash security, wallet random batches vs deterministic keys and real throughput. **Research is not protocol approval**, is not additional MVP packages, and does not alter Stage B→A. The [RQ-01–RQ-18 criticality and C/W/N/S handoff matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes the actual decision deadline from a universal PR/CI gate.
 
 ## 1. Where each decision and step lives
 
 | Document | Responsibility |
 |---|---|
+| [Current status](STATUS.md) | Exact PR heads/checks, accepted directions and open research snapshot |
+| [Launch readiness checklist](LAUNCH_READINESS_CHECKLIST.md) | Agent-facing checklist for Public Testnet and Mainnet, mapped to existing G0–G9 and D-items |
 | [Product MVP](QASPA_MVP.md) | Product scope, stages, exclusions and G0–G9 gates |
-| [PQ research library (updated 7 Dec)](research/README.md) | New deep state-root, wallet/backup, resource/version/zk research; RQ-15 1,024-key wallet capacity; branch coherence and read-only Kaspa source pins |
+| [PQ research library (updated 8 Dec)](research/README.md) | Current RQ-01–RQ-18 index, decision-facing evidence, wallet/state-root research, mining/pool source collection and historical report archive |
 | [B-to-A compatibility](UPGRADE_COMPATIBILITY.md) | Shared invariants, immutable B behavior, component compatibility and minimal A migration |
 | [Accepted alternatives](OPEN_DECISIONS.md) | Scored options and already accepted engineering direction |
 | [Kaspa PQ technical comparison and research queue](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) | Source-pinned competing accumulator, signature, wallet, receive and resource designs; estimates, risks and research acceptance without activating features |
+| [Fourth-pass uncertainty assurance with PoCs](research/PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) | Prioritized unknowns, actual Wallet TxA-vs-TxB `Accepted` inference counterexample, signed-intent caller review, 119k-state symbolic queue checks, NIST source caveats and limited P1-05/H4 acceptance tests |
+| [RQ-01 measured queue/Merkle and SQLite spikes](research/UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md) | BLAKE2b toy comparison at 8k/50k/200k UTXOs, same-set different roots, 6-coin/2-spend cleanup rule, atomic DB toy, reusable negative tests; no preapproved accumulator or new CI blocker |
 | [Critical PQ third-pass primary-source audit](research/PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md) | Original MuHash theorem and exact attack game; Kaspa hash-queue snapshot caveats; 256-bit hash security; NIST/RFC guidance; 7 Dec Shorless wallet; bounded PQ seed zeroization review |
 | [Deeper PQ design trade-offs and new evidence](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) | Security games; Kaspa SLH/LMS/XMSS/ZK experiments; NIST profile limits; wallet key derivation; 10-BPS size arithmetic; exact decision-changing experiments and RQ-13/RQ-14 |
 | [Cross-component decision criticality and handoffs](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) | For every RQ: severity, specific affected Core/Wallet/Mining/Services contract, decision moment, alternatives, independent work and anti-refactor guidance |
 | [Decision register](DECISION_REGISTER.md) | Exact remaining definitions, closure evidence and implementation versus qualification boundaries |
 | [Team execution and parallel work](TEAM_EXECUTION.md) | C/W/N/S responsibilities, H0–H7 handoffs, work for teams of two/three/four, shared-file ownership and copyable task brief |
-| [Critical risks and failure behavior](RISK_REGISTER.md) | 22 risk areas, including inherited MuHash PQ-claim gap and Wallet inventory lifetime; controls, stop/recovery boundaries and planning-review findings |
+| [Current foundation and assignment cards](execution/README.md) | Selected baseline; bounded core PR; separate wallet, mining/network and services/release tasks; exact missing inputs and independent starts |
+| [Critical risks and failure behavior](RISK_REGISTER.md) | 23 risk areas, including inherited MuHash PQ-claim gap and Wallet inventory lifetime; controls, stop/recovery boundaries and planning-review findings |
 | [Phase 0 — protocol freeze](phases/PHASE_0_PROTOCOL_FREEZE.md) | Source baseline, security/address/network decisions, supported semantics and shared reference vectors |
 | [Phase 1 — PQ core and wallet](phases/PHASE_1_PQ_WALLET.md) | Output/verifier, real signer, fees, covered key storage, transparent payments and recovery |
 | [Phase 2 — mining and network](phases/PHASE_2_MINING_NETWORK.md) | Independent genesis, complete DAG rewards, Stratum/ASIC, multi-node/reorg/sync |

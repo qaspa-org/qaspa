@@ -1,0 +1,20 @@
+{
+  "seed": 20261207,
+  "depth": 1000,
+  "forward_blocks": 3000,
+  "rollback_blocks": 3000,
+  "journal_events": [
+    12083,
+    12081,
+    12083
+  ],
+  "exact_parent_restored": true,
+  "exact_root_at_every_undo": true,
+  "exact_branch_replay": true,
+  "full_set_checkpoints": [
+    1,
+    100,
+    1000
+  ],
+  "result": "PASS"
+}
