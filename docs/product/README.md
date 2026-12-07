@@ -8,6 +8,8 @@
 
 **Execution start, 6 December 2026:** use the [selected foundation and parallel assignments](execution/README.md) for the actual sync → MVP → contribution bases, current source intake, first Linux x86_64 profile and precise start/wait boundaries. The owner keeps core/mining/integration; wallet and services have separate task briefs. Earlier inspection SHAs below remain historical evidence.
 
+**Architecture and cross-agent handoff refresh (7 December 2026):** [Kaspa PQ alternatives](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper technical trade-offs](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) and the [RQ-01–14 criticality / affected-component / decision-timing matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) are now carried **inside this foundation branch**, not just `master`. C's current candidate H1 remains the sole payment-byte authority; W/N/S can use it without waiting on speculative accumulator/HD/ZK research. Public full-PQ state/root safety and final backup-format options have separate **future decision moments**, not new required checks for this PR.
+
 ## 1. Where each decision and step lives
 
 | Document | Responsibility |

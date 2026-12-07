@@ -2,7 +2,7 @@ name: ML-DSA E2E Tests
 
 on:
   push:
-    branches: [ main, master, 'claude/kaspa-rust-quantum-*' ]
+    branches: [master]
     paths:
       - 'crypto/mldsa/**'
       - 'crypto/txscript/**'
@@ -13,7 +13,7 @@ on:
       - 'docker-compose.test.yml'
       - '.github/workflows/mldsa-tests.yml'
   pull_request:
-    branches: [ main, master, 'claude/kaspa-rust-quantum-*' ]
+    branches: [ main, master, sync/rusty-kaspa-integration, 'claude/kaspa-rust-quantum-*' ]
     paths:
       - 'crypto/mldsa/**'
       - 'crypto/txscript/**'

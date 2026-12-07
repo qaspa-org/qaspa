@@ -8,6 +8,8 @@
 
 Use the [protocol](details/PROTOCOL_BOUNDARIES.md), [wallet](details/WALLET_RECOVERY.md) and [accounting](details/CHAIN_ACCOUNTING.md) details for source inputs, logical records and atomic boundaries. Their proposals map into existing code; exact adopted fields/bytes still close here and in the one normative specification/corpus. [Composed failures](details/COMPOSED_FAILURES.md) make information limits and combined interruptions observable.
 
+**Branch-local architecture research update (7 December 2026):** [RQ-01–14: severity, consumers and when a decision is actually needed](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md), [first Kaspa/Qaspa study](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper comparisons](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). These are *not* additional D-items, implementation features, or release evidence. In particular RQ-01 MuHash/root is a pre-public **full-PQ-state claim/Genesis** security decision, RQ-13 is a comparison *before public wallet backup freeze*, and RQ-08/RQ-14 require Core's existing strict money-class negative tests. Continue the accepted bounded Core #33 contract and independent handoffs without waiting for later research.
+
 ## 1. Decisions already accepted
 
 On 5 December 2026 the owner accepted transparent PQ payments first (Stage B), receiver unlinkability later (Stage A), the other recommended engineering directions with their existing evidence conditions, and the requirement to build the common compact payment/reward format into B.
