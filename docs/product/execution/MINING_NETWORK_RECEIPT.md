@@ -659,8 +659,17 @@ Record elapsed time, user/system CPU time, maximum resident memory, host
 CPU/memory information and the runner's loopback RX/TX byte deltas. Both
 traffic directions are recorded separately and include all activity on
 the runner's loopback interface, not just one daemon or the P2P protocol.
-The existing test includes actual mining, normal admission, peer relay,
-template selection, change and spend. No fabricated bandwidth/TPS target.
+The existing test mines real kHeavyHash blocks with an ephemeral in-memory
+`PaymentKey::generate()`, waits for the profile's maturity interval, then
+requires two actual coinbase UTXOs from the node's indexed view. It signs a
+compact PQ payment, checks invalid output/domain/signature cases, verifies
+normal admission and peer relay, observes recipient and change UTXOs, spends
+the received output back, and exercises the existing six-input mass boundary.
+There is no preallocation or direct UTXO insertion. The key is not persisted
+or backup-covered, so this is a real software-only funded/relay/spend scenario,
+not H2-covered H3 or H4 restore evidence. It filters mature entries but does
+not replace the exact before/at/after maturity-boundary qualification. No
+fabricated bandwidth/TPS target.
 
 Run the existing uncached VM calibration binary twenty times with one
 iteration per case. Preserve raw JSON samples and per-case/scenario
@@ -674,8 +683,9 @@ resource-policy selection. All outputs are preserved in the existing
 Mining Baseline artifact. No new runtime dependency or test framework.
 
 Current measurements and new reorg runtime checks remain **NOT RUN**
-until their actual results are available. H2, H3/H4, physical ASIC,
-approved D07 and H6 remain external joins.
+until their actual results are available. H2 covered-key/backup evidence,
+H3's covered payout, H4's durable spend/restore, physical ASIC, approved D07
+and H6 remain external joins.
 
 
 ## 20. P2-05 actual Stratum wire candidate and strict payout authorization
