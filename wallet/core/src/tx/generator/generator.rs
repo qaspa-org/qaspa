@@ -1578,6 +1578,7 @@ impl Generator {
 mod pq_generator_tests {
     use super::*;
     use kaspa_addresses::Prefix;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     use kaspa_mldsa::{PaymentKey, payment_commitment};
 
     fn settings(input_count: usize, payment: u64) -> GeneratorSettings {
@@ -1766,16 +1767,13 @@ mod pq_generator_tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn pq_pending_transaction_signs_through_the_production_signer_trait() {
-        let key = PaymentKey::from_seed([0x31; 32]).unwrap();
+        use crate::tx::generator::signer::PqPaymentSigner;
+        use kaspa_consensus_core::config::genesis::PQ_DEVNET_CHAIN_ID;
+
+        let key = PaymentKey::from_seed(&[0x31; 32]).unwrap();
         let commitment = payment_commitment(key.public_key().as_bytes()).unwrap();
         let address = Address::new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &commitment);
-        let signer: Arc<dyn crate::tx::generator::signer::SignerT> = Arc::new(
-            crate::tx::generator::signer::PqPaymentSigner::new(
-                kaspa_consensus_core::config::genesis::PQ_DEVNET_CHAIN_ID,
-                vec![key],
-            )
-            .unwrap(),
-        );
+        let signer: Arc<dyn SignerT> = Arc::new(PqPaymentSigner::new(PQ_DEVNET_CHAIN_ID, vec![key]).unwrap());
         let generator = Generator::try_new(settings_for_address(address, 1, 40_000_000), Some(signer), None).unwrap();
         let pending = generator.generate_transaction().unwrap().unwrap();
 
@@ -1784,10 +1782,7 @@ mod pq_generator_tests {
         let signed = pending.transaction();
         assert_eq!(signed.inputs.len(), 1);
         assert_eq!(signed.inputs[0].sig_op_count, 1);
-        assert_eq!(
-            signed.inputs[0].signature_script.len(),
-            kaspa_consensus_core::constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE
-        );
+        assert_eq!(signed.inputs[0].signature_script.len(), kaspa_consensus_core::constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE);
         assert_eq!(signed.id(), pending.id());
     }
 
@@ -1803,5 +1798,4 @@ mod pq_generator_tests {
         assert!(pending.try_sign_with_keys(&[private_key], Some(false)).is_err());
         assert!(pending.transaction().inputs[0].signature_script.is_empty());
     }
-
 }
