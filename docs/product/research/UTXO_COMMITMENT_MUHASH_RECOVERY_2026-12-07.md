@@ -1,5 +1,8 @@
 # RQ-01 inherited MuHash reference and process recovery — 2026-12-07
 
+> **Historical snapshot (8 Dec 2026):** Historical SQLite/process-exit baseline. Native RocksDB, rollback, reopen and crash-control results are now recorded in [Storage/Transport Results](UTXO_COMMITMENT_STORAGE_TRANSPORT_RESULTS_2026-12-07.md).
+
+
 **Research only.** Continue RQ-01/R21/D19/P0-15 without choosing a consensus design, changing the header, adding a public guarantee, a production dependency or mandatory CI. Supplements [native Q/T snapshot study](UTXO_COMMITMENT_NATIVE_SNAPSHOT_2026-12-07.md) and [F1–F10](UTXO_COMMITMENT_DAG_TRIE_DECISION_2026-12-07.md). Independent PRs continue. Source pins at observation: master fa83559ab057ded4172a6f88d8c282f440109c1d, Core #33 7697a66569d52761151e3698cc835c61017a193f, Sync #29 177cf9c3468b4a876ab1202c91979c2ab6c8e561.
 
 ## 1. Independent compiled MuHash reference: actual inherited vectors

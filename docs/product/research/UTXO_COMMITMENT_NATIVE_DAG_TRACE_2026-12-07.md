@@ -1,5 +1,8 @@
 # RQ-01 — native selected-parent trace harness and independent replay
 
+> **Historical snapshot (8 Dec 2026):** Historical base native DAG trace. The later exact-head run added same-outpoint cross-branch DAA reacceptance and independent opening replay; see [final decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md).
+
+
 **Research only; no chosen root, production consensus change, or new required gate.** RQ-01/R21/D19/P0-15. This is the next F1/F2/F3 discriminator after [the retention/rollback experiments](UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md) and [streaming IBD](UTXO_COMMITMENT_STREAMING_IBD_2026-12-07.md).
 
 ## 1. Pinned source and integration contract

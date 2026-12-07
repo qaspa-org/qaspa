@@ -1,5 +1,8 @@
 # RQ-01 — native DAG, independent MuHash replay, matched Rust and receiver results
 
+> **Historical snapshot (8 Dec 2026):** Historical status snapshot: the first P2P run failed and the replacement was pending at this report's capture. The corrected frozen-sink three-node IBD/live-relay run later passed; see [current decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md) and [final storage/transport results](UTXO_COMMITMENT_STORAGE_TRANSPORT_RESULTS_2026-12-07.md).
+
+
 7 December 2026. Research only. This records observed results, not production consensus changes, new required checks, release authorization, or a cryptographic audit. It supersedes the pending run statuses in the earlier research documents. D19/R21/P0-15 remain owner decisions; unrelated Core/Sync/Mining/Wallet E2E proceeds.
 
 ## Native accepted state and independent arithmetic

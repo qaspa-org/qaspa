@@ -1,5 +1,8 @@
 # RQ-01 — controlled hash-queue vs Merkle engineering spikes (7 December 2026)
 
+> **Historical snapshot (8 Dec 2026):** Historical in-memory Python/SQLite experiment. Its performance/status conclusions are superseded by matched Rust, ARM64 and native RocksDB results; see [current decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md).
+
+
 **State:** new **reproducible toy-source evidence**, NOT cryptographic proof, formal consensus specification, actual Kaspa/Qaspa Rust benchmark, 10-BPS TPS claim, RocksDB power-loss E2E, selected PQ root, or permission to block independent PRs. **Concern:** R21 / D19 / P0-15; Core C and Network N own any future consensus change. W Wallet and S Services consume node-accepted facts and do not implement a parallel accumulator. Retain the owner-approved transparent Stage B → later wallet/service-only Stage A on unchanged released B.
 
 **Work this updates:** [Original critical UTXO threat study](UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md), [primary source audit](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md), [uncertainty review](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md), [architecture impact and decision timing](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). This paper adds **new measured research**, not another RQ or a product work package. Code and scenario guidance are in [minimal checked-in hash-queue regression](fixtures/hash_queue_consensus_regressions_min.py) and [toy SQLite crash-model](fixtures/utxo_sqlite_atomicity_spike.py). A larger three-way comparative Python run was also executed with 256-bit uncompressed SMT, a simple 256-bucket Merkle and cached-bucket Merkle; results are recorded below. These scripts use synthetic outpoints, never real wallet seeds or chain data.

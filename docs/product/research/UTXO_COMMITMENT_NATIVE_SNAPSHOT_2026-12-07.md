@@ -1,5 +1,8 @@
 # RQ-01 native cross-check and snapshot qualification — 2026-12-07
 
+> **Historical snapshot (8 Dec 2026):** Historical C++/synthetic snapshot study. It remains useful for its original methods and limits, but it is not the current Rust/RocksDB/IBD comparison; see [current decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md).
+
+
 **Status: research evidence, not protocol approval.** Existing RQ-01 / R21 / D19 / P0-15; no new gate or replacement consensus. This supplements [the DAG/trie decision study](UTXO_COMMITMENT_DAG_TRIE_DECISION_2026-12-07.md). Stage B payment authorization and independent Core, Sync, Mining, Services and Wallet work retain their existing scopes. Never equate this fixture with native Qaspa E2E, a PQ proof or a demonstrated production vulnerability.
 
 ## 1. Provenance and current source contract

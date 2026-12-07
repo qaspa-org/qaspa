@@ -1,5 +1,8 @@
 # RQ-01 — completed native MuHash/RocksDB results, pruning epoch and transport probe
 
+> **Historical snapshot (8 Dec 2026):** Historical baseline report. Later matched Rust, ARM64, native RocksDB and three-node pruned IBD results supersede its pending/limited qualification statements; see [current decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md).
+
+
 **Research only, no consensus selection or release certification.** RQ-01 / R21 / D19 / P0-15. Observation master db9949171b1e08aedc62870f35edafb11b361dc9; current Core #33 source audit pinned 06735a4e640f2bffdf92507aaf8232c2df400945. The native library/DB run was on the separate exact revision stated below. [Earlier C++ reference/SQLite study](UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md), [native DAG trace](UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md), [retention and rollback](UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md).
 
 ## 1. Actual native runner result — SUCCESS

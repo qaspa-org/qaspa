@@ -1,5 +1,8 @@
 # RQ-01 — cross-architecture and pruned IBD progress
 
+> **Historical snapshot (8 Dec 2026):** Historical status snapshot: the corrected P2P rerun was pending at this report's capture. The later frozen-sink three-node IBD/live-relay run passed; see [current decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md) and [final storage/transport results](UTXO_COMMITMENT_STORAGE_TRANSPORT_RESULTS_2026-12-07.md).
+
+
 7 December 2026. Research-only. No candidate protocol selection or release authorization.
 
 ## ARM64 native comparison — SUCCESS

@@ -1,5 +1,7 @@
 # Qaspa PQ research-only executable fixtures
 
+**Current index:** [Research Library](../README.md). For current RQ-01 results use [decision evidence](../UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md), [RocksDB/P2P results](../UTXO_COMMITMENT_STORAGE_TRANSPORT_RESULTS_2026-12-07.md) and the exact-head [DAA/opening receipt](rq01_daa_reacceptance_receipt.json). The sections below retain historical fixture results; their PASS labels refer only to each stated model or test.
+
 **These scripts are independent toy/source-semantic checks, not Qaspa Rust tests, consensus acceptance, formal cryptographic proofs, peer-network E2E or audit certificates.** They use Python 3's standard library and disposable deterministic integers; they do not use private funds or the current wallet storage.
 
 ## New independent queue/Merkle and SQLite investigations — 7 December

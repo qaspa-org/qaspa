@@ -1,5 +1,8 @@
 # RQ-01 — DAG integration, compressed authenticated trie and reversible queue journals
 
+> **Historical snapshot (8 Dec 2026):** Historical initial architecture matrix and toy studies. Its original scores/measurements are not the final comparison; use [current decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md).
+
+
 **Research date:** 2026-12-07. **Status:** measured, bounded **research only**; no selected protocol, no production Rust/RocksDB qualification, no audited PQ guarantee, no new mandatory CI or work package. Owner decision remains D19 / P0-15 / R21 (C + N + product owner). Current independent #29/#33/#34/#35/#37 E2E work proceeds. No upstream publication or source changes.
 
 Read alongside [previous three-way spike](UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md), [UTXO threat analysis](UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md), [critical assurance audit](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md), [open decisions](../OPEN_DECISIONS.md), [risk register](../RISK_REGISTER.md).

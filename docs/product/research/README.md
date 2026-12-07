@@ -1,56 +1,94 @@
-# Qaspa PQ Research Library — source-grounded, non-normative
+# Qaspa Research Library
 
-**Last research batch:** 7 December 2026. **Status:** evolving engineering analysis; nothing in this folder selects a consensus protocol, licenses a new spending class, establishes a quantum security proof, or creates an implementation/CI/merge blocker. The canonical owner-approved scope, bytes, tests and gates remain in [`../QASPA_MVP.md`](../QASPA_MVP.md), [`../DECISION_REGISTER.md`](../DECISION_REGISTER.md), [`../RISK_REGISTER.md`](../RISK_REGISTER.md), the [Core candidate protocol in `mvp/core`](https://github.com/qaspa-org/qaspa/blob/mvp/core/docs/protocol/PQ_PAYMENT_V1.md), and the actual C/W/N/S implementation PRs. Source statements marked `candidate`, `hypothesis`, `toy`, `source-reported` or `NOT RUN` are not verified implementations.
+**Updated:** 8 December 2026. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate a feature, add a release gate or replace the MVP/Decision Register.
 
-## Latest RQ-01 decision-facing summary
+## Read this first
 
-[Completed native research evidence, recommendation, DAA reacceptance, candidate snapshot replay and remaining F1–F10 scope](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md). Earlier measurements and statuses are retained below as historical evidence; read this summary for current conclusions.
+1. [Current project status](../STATUS.md) — exact active PR heads/checks and accepted-vs-open directions.
+2. [Testnet/Mainnet readiness checklist](../LAUNCH_READINESS_CHECKLIST.md) — concrete implementation and release evidence.
+3. [This research index](README.md) — current decision-facing reports and historical/superseded reports.
+4. [Cross-component decision impact](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) — who owns each question, when it matters and what can continue independently.
+5. [Decision Register](../DECISION_REGISTER.md) and [Risk Register](../RISK_REGISTER.md) — canonical D/R items.
+6. [MVP plan](../QASPA_MVP.md) and the [Core candidate protocol](https://github.com/qaspa-org/qaspa/blob/mvp/core/docs/protocol/PQ_PAYMENT_V1.md) — product scope and candidate bytes. Research documents are not normative protocol sources.
 
-## Start here by task
+## Current research register
 
-| You are working on… | Read first | Decision/owner boundary |
-|---|---|---|
-| General architecture and variants | [Kaspa vs Qaspa first pass](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [second pass](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) | Comparison, not automatic new protocol |
-| **New primary-source audit (MuHash theorem, commitment threat, NIST/RFC, Shorless and Wallet code)** | [Third-pass security review](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md) | Formal DLP-based MuHash assumption, fixed-root vs full history, hash-queue real costs, exact 256-bit threat games and optional source-specific hygiene; research only |
-| **Low-confidence/high-impact assurance and executable PoCs (RQ-01/02/16/17)** | [Source-level adversarial audit](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md), [reproducible fixtures](fixtures/README.md) | Distinguishes cryptographic assumptions from actual Wallet false-accept inference; no new C/N/Wallet H2 gate or Rust PASS claim |
-| **New RQ-01 measured engineering spikes (hash queue, 2 Merkle variants, SQLite atomicity)** | [Detailed comparative results, threats and next falsifiers](UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md), [minimal runnable baseline](fixtures/hash_queue_consensus_regressions_min.py), [toy database transactions](fixtures/utxo_sqlite_atomicity_spike.py) | Source-verified history-dependent roots; 6-coin/2-spend batch-rule divergence; synthetic 8k/50k/200k update costs; not production cryptography or 10-BPS benchmark |
-| **RQ-01 compressed trie / DAG integration / reversible journals** | [Source-pinned comparison, owner scores and F1–F10 qualification matrix](UTXO_COMMITMENT_DAG_TRIE_DECISION_2026-12-07.md), [reproducible trie](fixtures/utxo_persistent_trie_spike.py), [journal](fixtures/utxo_queue_journal_spike.py) | Five 10k/200k in-memory workloads; exact rollback of 3,000 synthetic blocks; canonical vs history-dependent roots; no selected protocol or native PASS |
-| **RQ-01 independent compiled cross-check / fresh snapshot** | [Native and snapshot qualification](UTXO_COMMITMENT_NATIVE_SNAPSHOT_2026-12-07.md), [fixtures](fixtures/README.md) | 12 native runs, 6,588 paired roots, 20 negative snapshot cases and 256 continuation roots; 200k queue extra raw payload 9,997,280 bytes. Not Rust/RocksDB/real IBD PASS. |
-| **RQ-01 streaming IBD / million-record check** | [Sorted streaming Patricia opening](UTXO_COMMITMENT_STREAMING_IBD_2026-12-07.md) | 133 root comparisons, 13 negative cases, million-record PASS, 165,535 index ordering checks; bounded verifier frontier, not native IBD or whole-node RAM. |
-| **RQ-01 version retention / checkpoint tradeoff** | [Retention and checkpoint/replay experiments](UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md) | 2,456 modeled transitions, 34 exact reference audits, 248 historical queries. At 10k UTXOs checkpoint64 cuts model tree bytes 65.9%, max replay 63 blocks; 10 BPS pruning horizon makes native storage qualification critical. Not real DAG/RocksDB. Includes matched queue inverse-journal study: 5,936 forward + 5,936 inverse transitions; both candidates need native long-horizon storage profiling. Compact queue journal cuts raw inverse payload 52.3%; matched checkpoint bound and corrupted-prefix regression added. Conditional bounded queue rollback verifier: 1,802 checks, 1,615 corrupt prefixes rejected; trusted actual child and exact diff required. |
-| **RQ-01 native accepted-diff trace harness** | [Source contract and isolated native test](UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md) | Native DAG test SUCCESS; 15 blocks/15 virtual observations; 30 independent MuHash recomputations. Not full real-network qualification. |
-| **RQ-01 actual native MuHash/RocksDB and pruning epoch** | [Completed runner results and isolated P2P transport probe](UTXO_COMMITMENT_NATIVE_RESULTS_IBD_EPOCH_2026-12-07.md) | Native run 47903480502 SUCCESS: 18 MuHash tests, 13 native and 12 C++ runs, 16 DB process-exit cases. At 200k/32 optimized Rust MuHash 13.086 ms vs C++ queue 18.244/trie 57.525. Epoch model, P2P probe queued; not full node/PQ PASS. |
-| **RQ-01 receiver integrity and bounded stream** | [Source audit and executable duplicate/order regression](UTXO_COMMITMENT_RECEIVER_INTEGRITY_2026-12-07.md) | 9,724 model streams, zero accepted map/multiset mismatches under candidate guard; no native exploit or external audit. |
-| **RQ-01 same-root cleanup + native Rust comparison** | [Guarded classification and matched native test](UTXO_COMMITMENT_PARALLEL_AND_NATIVE_COMPARISON_2026-12-07.md) | 4,936 model transitions match exactly; matched native Rust 13/13 PASS; queue wins total in-memory time in five workloads. |
-| **RQ-01 native E2E evidence update** | [DAG, independent arithmetic, matched Rust, receiver and P2P results](UTXO_COMMITMENT_NATIVE_E2E_RESULTS_2026-12-07.md) | Native DAG and receiver PASS, 30 independent root checks; Rust benchmark 13/13; first P2P FAIL, test parameters corrected, replacement run not yet qualified. |
-| **RQ-01 ARM64 and native pruning progress** | [Cross-architecture measurements, actual proof/import and test-race correction](UTXO_COMMITMENT_ARCH_IBD_PROGRESS_2026-12-07.md) | ARM64 18/18, 13/13 and 65 exact x64 root pairs PASS; second IBD FAIL preserved; frozen-sink retest SUCCESS (see latest storage/transport report). |
-| **RQ-01 full-record identity and storage pilot** | [Uniqueness prerequisite, conditional DAA argument and matched RocksDB design](UTXO_COMMITMENT_QUEUE_IDENTITY_AND_STORAGE_2026-12-07.md) | Exact-identity reuse can violate size bound in abstract model; fresh DAA control 150,000 transitions PASS. Native RocksDB pilot 15/15 and 12 process-exit controls PASS (see latest results); no production consensus or external audit. |
-| **RQ-01 completed native RocksDB and P2P pilots** | [Exact measurements, proof/import/continuation, decision impact](UTXO_COMMITMENT_STORAGE_TRANSPORT_RESULTS_2026-12-07.md) | 15/15 durable rows, 12 process exits, actual three-node pruned IBD and live relay PASS. MuHash leads measured disk cost; no candidate consensus qualification. |
-| **RQ-01 MuHash reference and real process exit** | [Three-way baseline, crash/reopen and native acceptance plan](UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md) | Inherited vectors match; 12 same-workload compiled runs; 10 SQLite child exits, 160 continuation pairs. 1M attempt timed out; no real Rust/RocksDB/IBD PASS. |
-| **Critical RQ-01 MuHash/state proof** | [UTXO security deep dive](UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md), [reproducible queue toy](fixtures/hash_queue_model.py) | C/N; reviewed full-L1 PQ-state promise before public Genesis, not before unrelated Core/Mining E2E; script is algorithmic sanity only, not audited Rust/BlockDAG |
-| **Wallet W #37, RQ-06/RQ-13/RQ-15** | [Signing/backup/lifetime research](PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md) | W1/W2 implementation proceeds; H2 covered key + eventual H4 real restored spend; backup-format and 1,024-key lifetime choice before public user guarantee |
-| **Core #33 / Sync #29 / Mining #34 / Services #35** | [PQ mass, KIP versioning and proof-system safety](PQ_CONSENSUS_RESOURCE_UPGRADE_RESEARCH_2026-12-07.md) | One C-owned byte contract, strict PQ monetary eligibility, tested resource/profile; no generic script/zk import |
-| **Which risk is critical, and when?** | [RQ-01–RQ-17 impact and handoffs](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) | Severity is different from "blocks this PR"; only affected consumer or irreversible release claim waits |
-| **Do the active branches have the same plans?** | [Branch plan integrity](BRANCH_PLAN_INTEGRITY_2026-12-07.md) | Existing research was same blob across six branches; preserve local execution docs/receipt, don't force-merge master into child |
-| Future private invoices A | [B-to-A compatibility](../UPGRADE_COMPATIBILITY.md), original research RQ-03/04/11 | Released B output, verifier, node/relay stay unchanged; old #19 v0 opcode PoC not current B normative bytes |
+| Area | Research IDs | Current state | Primary read |
+|---|---|---|---|
+| UTXO state commitment and full-L1 PQ claims | RQ-01, RQ-09 | Native engineering evidence package complete; no replacement selected and no independent crypto audit. | [Decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md) |
+| Output/suite, script eligibility and proof-system safety | RQ-02, RQ-03, RQ-08, RQ-14 | Candidate protocol in Core #33; exact public contract and independent review remain. | [Critical source audit](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md), [deep trade-offs](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) |
+| Wallet durability, recovery and key lifetime | RQ-06, RQ-13, RQ-15 | W1/W2/H4 have implementation evidence; 1,024-key inventory limit and public lifetime policy remain. | [Wallet recovery/security](PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md) |
+| Wallet acceptance and intent binding | RQ-16, RQ-17 | Source-level adversarial findings; native Rust/selected-chain negative qualification remains. | [Uncertainty/assurance regression](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) |
+| PQ resource economics and history completeness | RQ-07, RQ-10 | Partial measurements and sync evidence exist; final 10-BPS profile and explicit history guarantees remain. | [Consensus resource research](PQ_CONSENSUS_RESOURCE_UPGRADE_RESEARCH_2026-12-07.md) |
+| Mining launch distribution, pool concentration and 51% economics | **RQ-18** | **Source collection v0; no conclusion or design selected.** | [New mining/pool dossier](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) |
+| Stage A receiving privacy and optional extensions | RQ-04, RQ-05, RQ-11, RQ-12 | Deferred/future; do not expand Stage B. | [First comparison](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [second comparison](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) |
 
-## Research questions and priority, without blocking unrelated work
+RQ-18 is research under existing D07/D17/D18 and R19/R20. It creates no D20, new package, pool implementation branch or mandatory CI gate.
 
-- **Critical / public full-L1 PQ claim:** RQ-01 authenticated UTXO state/snapshot commitment, RQ-09 full-chain threat inventory; honest narrower claims remain an owner decision. Alternatives: source-based MuHash risk acceptance, Kaspa hash queue, canonical Merkle, partitioned Merkle, longer-term Utreexo/lattice.
-- **Critical / public monetary format and consumers:** RQ-02 32-byte fixed-target/multi-target output commitment and ML-DSA suite; RQ-03 old #19 format contradiction; RQ-08 weak legacy/v1/ZK money class allowed paths; RQ-14 native ML-DSA vs research OTS/SLH/LMS/XMSS/proof validity.
-- **Critical / real wallet funding:** RQ-06 covered keys, atomic writer and same-signed-bytes retry; separate H2 and H4 facts. Independent W1/W2 work must continue.
-- **High / before Wallet P1-05/H4 status acceptance:** **RQ-16** source-level false `Accepted` for TxA when TxB spent the same input; **RQ-17** final serialized transaction vs confirmed intent/caller contract. [Reproducible Wallet predicate counterexample](fixtures/wallet_acceptance_counterexample.py) is not native Rust E2E. Independent W1/H2 remain unaffected.
-- **High / before declared wallet public lifetime:** RQ-13 random backed batches vs reviewed hardened derivation; **RQ-15 newly observed `MAX_INVENTORY_KEYS=1024`**, immutable spent-key retention and recoverability. Current cap is not an H2 stopper.
-- **High / measured launch economics and honest history:** RQ-07 mass/fee/p99/10BPS/reward consolidation, RQ-10 node/pruned source vs wallet/explorer history completeness.
-- **Stage A later:** RQ-04 static vs one-time receive and RQ-11 receiver graph/RPC privacy. The [7 Dec Shorless primary-site comparison](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md#4-new-kaspa-wallet-reference-announced-7-december-shorless-vs-qaspa) illustrates OTS state rollback, seedless non-recovery and public RPC metadata exposure, **not** a consensus change request.
-- **Future optional:** RQ-05 sponsor signing and RQ-12 ZK app lanes.
+## RQ-01 — current decision-facing evidence
 
-Every item must document **source revision, actual affected money/safety property, options, decision deadline, evidence required, specific C/W/N/S owner and unaffected work**. Marginal LOC in earlier reports are not additive. No speculative header/opcode/seed format changes are authorized from an open RQ.
+**Use these as the current summary, not the old experiment status lines below:**
 
-## Update discipline and source integrity
+- [UTXO commitment decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md) — overall recommendation, threat model, RQ-01 evidence and F1–F10 remaining scope.
+- [Completed RocksDB and P2P transport results](UTXO_COMMITMENT_STORAGE_TRANSPORT_RESULTS_2026-12-07.md) — 15/15 matched RocksDB rows, 12 process-exit controls, actual three-node pruned IBD and live relay.
+- [Queue identity and conditional bound](UTXO_COMMITMENT_QUEUE_IDENTITY_AND_STORAGE_2026-12-07.md) — full-record uniqueness, DAA premise and queue-size analysis.
+- [Exact native DAG/DAA reacceptance and fresh opening](fixtures/README.md) — original native trace, cross-branch same-outpoint/different-DAA witness, independent MuHash replay, 93 fresh openings, 30 continuations and 217 rejected corrupt openings.
+- [Reproducible fixtures](fixtures/README.md) — scripts, exact artifacts, commands and scope limits.
 
-Use plain upstream links and pinned revisions for read-only evidence; do **not** post issues/PRs to Kaspa upstream, per [`../../../AGENTS.md`](../../../AGENTS.md). Do not treat old social/news claims such as “January PQ-ready” as mainnet activation evidence. **Separate** facts read from code, author-reported benchmarks, our independent toy models, unreviewed crypto claims, negative tests and actual recorded E2E.
+**Current conclusion boundary:** Hash-queue is a leading hash-based research candidate, not an approved or integrated consensus. The measured RocksDB pilot favours existing MuHash for storage/update cost. Full-state PQ claims still require an owner decision, independent qualified cryptographic review and exact production qualification.
 
-Before updating a live stacked branch: re-read its HEAD and owner-specific source, add only missing research blobs, preserve its `DECISION_REGISTER`, local `docs/product/execution`, canonical Core vectors and active code. A documentation-only push may schedule CI: avoid repeated no-op updates. Do not bypass protection or count queued checks as PASS.
+## Research by subject
 
-**Research follow-through:** prefer independent bounded reproductions, fixed-root threat proofs, current Rust source mapping, benchmark dataset/seed and human crypto/security review over simply lengthening prose. Record what **would change the decision**; never imply that writing a longer report alone makes a blockchain post-quantum secure.
+### Consensus, signatures and security
+
+- [Kaspa ↔ Qaspa first comparison, RQ-01–RQ-12](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) — source map and original option space.
+- [Deep trade-offs, RQ-13/RQ-14](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) — NIST profiles, signature alternatives, output/state security and wallet derivation.
+- [Critical primary-source assurance audit](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md) — MuHash theorem assumptions, fixed-root threat game, NIST/RFC boundaries and wallet secret lifecycle.
+- [Uncertainty-first adversarial audit](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) — RQ-16/RQ-17 source-level counterexamples and exact missing native tests.
+- [Consensus resource/upgrade research](PQ_CONSENSUS_RESOURCE_UPGRADE_RESEARCH_2026-12-07.md) — mass, transport, KIP/version and proof-system source review.
+
+### Wallet and recovery
+
+- [Wallet recovery/crypto security](PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md) — covered batches, backup/restore, derivation options, 1,024-key inventory and security assumptions.
+- [Uncertainty/assurance regression](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) — false Accepted inference and exact-intent review question.
+- [Fixture index](fixtures/README.md) — wallet acceptance counterexample and reproducible source-level checks.
+
+### Mining, launch and economics
+
+- [RQ-18 mining launch distribution and pool source collection](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — fair launch, ASIC supply, rented hash, pool architecture, payouts, 51% economics and source limitations.
+- [Cross-component impact and handoffs](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) — D07/D17/D18 timing and C/W/N/S ownership.
+- [Phase 2 mining/network implementation](../phases/PHASE_2_MINING_NETWORK.md) — existing accepted solo/ASIC/reward scope.
+
+### Process and branch integrity
+
+- [Branch plan integrity](BRANCH_PLAN_INTEGRITY_2026-12-07.md) — branch-local plan preservation and agent handoffs.
+- [Fixtures and source provenance](fixtures/README.md) — reproducibility requirements and limitations.
+
+## Historical RQ-01 experiment archive — keep, but do not use old status as current status
+
+These reports preserve original methods, results and failed runs. They are not deleted because their provenance is useful. Their old queued/failed/not-run statements are historical and have been superseded by the current decision evidence and storage/transport report.
+
+| Historical report | How to use it now |
+|---|---|
+| [Native E2E results](UTXO_COMMITMENT_NATIVE_E2E_RESULTS_2026-12-07.md) | Original DAG/receiver/Rust evidence; its first P2P failure and pending retest are superseded by the later successful transport run. |
+| [ARM64/IBD progress](UTXO_COMMITMENT_ARCH_IBD_PROGRESS_2026-12-07.md) | Original cross-architecture and failed-IBD diagnostic; final IBD status is in Storage/Transport Results. |
+| [Native results / IBD epoch](UTXO_COMMITMENT_NATIVE_RESULTS_IBD_EPOCH_2026-12-07.md) | Earlier baseline; later native RocksDB, cross-architecture and real P2P evidence supersede its pending states. |
+| [Native snapshot comparison](UTXO_COMMITMENT_NATIVE_SNAPSHOT_2026-12-07.md) | Earlier C++/synthetic snapshot work; useful methodology, not the final Rust/RocksDB decision. |
+| [Three-way synthetic spikes](UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md) | Early in-memory Python/SQLite experiment; use matched Rust and RocksDB results for current performance discussion. |
+| [Parallel/native comparison](UTXO_COMMITMENT_PARALLEL_AND_NATIVE_COMPARISON_2026-12-07.md) | Earlier in-memory native comparison; later ARM64 and durable storage results supersede its performance conclusion. |
+| [MuHash recovery baseline](UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md) | SQLite/process-exit model; use native RocksDB results for current storage evidence. |
+| [DAG/trie decision study](UTXO_COMMITMENT_DAG_TRIE_DECISION_2026-12-07.md) | Original architecture matrix and toy studies; use the latest decision evidence for current trade-offs. |
+| [Native DAG trace harness](UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md) | Base accepted-diff harness; cross-branch DAA reacceptance is added in the final decision-evidence artifact. |
+| [Security research](UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md) | Initial threat study; use the later primary-source assurance audit and decision evidence for current security wording. |
+| [Retention/checkpoint models](UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md) | Still useful as a model only; no production retention/GC policy has been selected. |
+| [Streaming IBD model](UTXO_COMMITMENT_STREAMING_IBD_2026-12-07.md) | Still useful as a verifier model only; not candidate production wire or network IBD. |
+| [Receiver integrity study](UTXO_COMMITMENT_RECEIVER_INTEGRITY_2026-12-07.md) | Source audit and native receiver controls; not an independent cryptographic audit. |
+
+## Rules for agents and future research
+
+- The normative product/decision/qualification docs outrank every research report.
+- Every new report must state source revision/date, question, evidence type, result, limits, owner, decision deadline and what would change the decision.
+- Label source-code facts, operator-reported data, peer-reviewed studies, toy models, native tests, CI artifacts and independent reviews separately.
+- A green test for an experiment is not a production implementation or a full-L1 PQ proof.
+- Do not create new D-items, packages, protocol bytes or CI gates merely because a research question exists.
+- Keep upstream provenance as plain read-only links/SHAs; per AGENTS.md, do not publish Qaspa issues/PRs/comments upstream.

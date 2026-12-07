@@ -1,5 +1,8 @@
 # RQ-01 — guarded same-root cleanup and matched native Rust experiment
 
+> **Historical snapshot (8 Dec 2026):** Historical first matched in-memory Rust comparison. Use the later ARM64 and RocksDB measurements in [current decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md) for the current trade-off.
+
+
 7 December 2026. Research only. No protocol selection, consensus code, mandatory CI or release claim.
 
 ## 1. Executed same-root classification regression
