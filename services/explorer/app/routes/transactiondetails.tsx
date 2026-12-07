@@ -12,10 +12,8 @@ import Swap from "../assets/swap.svg";
 import Transaction from "../assets/transaction.svg";
 import { MarketDataContext } from "../context/MarketDataProvider";
 import { useTransactionById } from "../hooks/useTransactionById";
-import { useTransactionCount } from "../hooks/useTransactionCount";
 import { useVirtualChainBlueScore } from "../hooks/useVirtualChainBlueScore";
 import FooterHelper from "../layout/FooterHelper";
-import { isStealthAddress } from "../utils/address";
 import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 import type { Route } from "./+types/transactiondetails";
 import dayjs from "dayjs";
@@ -23,7 +21,7 @@ import localeData from "dayjs/plugin/localeData";
 import localizedFormat from "dayjs/plugin/localizedFormat";
 import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
-import { useContext, useMemo } from "react";
+import { useContext } from "react";
 import { NavLink, useLocation } from "react-router";
 
 dayjs().locale("en");
@@ -82,32 +80,25 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
     ? inputs.reduce((sum, input) => sum + parseSompi(input.previous_outpoint_amount!), 0n)
     : null;
 
-  // Memoize unique addresses to avoid recreating Set on every render
-  // Filter out undefined/null addresses
-  const uniqueInputAddresses = useMemo(
-    () => [
-      ...new Set(
-        (transaction.inputs ?? [])
-          .map((input) => input.previous_outpoint_address)
-          .filter((addr): addr is string => Boolean(addr)),
-      ),
-    ],
-    [transaction.inputs],
-  );
+  // Plain values, not hooks: this code runs after the early returns above, and a hook here changes the hook count
+  // between the loading and loaded renders (React error #310, the page crashed for every transaction).
+  const uniqueInputAddresses = [
+    ...new Set(
+      (transaction.inputs ?? [])
+        .map((input) => input.previous_outpoint_address)
+        .filter((addr): addr is string => Boolean(addr)),
+    ),
+  ];
 
-  const { regularAddresses, stealthOutputs } = useMemo(() => {
-    const outputs = transaction.outputs ?? [];
-    const stealthOutputs = outputs.filter((o) => o.stealth_data || !o.script_public_key_address);
-    const regularAddresses = [
-      ...new Set(
-        outputs
-          .filter((o) => o.script_public_key_address && !o.stealth_data)
-          .map((o) => o.script_public_key_address)
-          .filter((addr): addr is string => Boolean(addr)),
-      ),
-    ];
-    return { regularAddresses, stealthOutputs };
-  }, [transaction.outputs]);
+  const stealthOutputs = (transaction.outputs ?? []).filter((o) => o.stealth_data || !o.script_public_key_address);
+  const regularAddresses = [
+    ...new Set(
+      (transaction.outputs ?? [])
+        .filter((o) => o.script_public_key_address && !o.stealth_data)
+        .map((o) => o.script_public_key_address)
+        .filter((addr): addr is string => Boolean(addr)),
+    ),
+  ];
 
   const blockTime = dayjs(transaction?.block_time);
 
@@ -297,7 +288,7 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
                         <span className="text-gray-500 dark:text-gray-400">unknown (previous output not indexed)</span>
                       ) : (
                         <>
-                          <span>{formatSompi(feeSompi)}</span>
+                          <span data-testid="tx-fee">{formatSompi(feeSompi)}</span>
                           <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
                           <div className="text-gray-500 dark:text-gray-400">
                             {numeral((sompiToApproxKas(feeSompi) * (marketData?.price || 0)).toFixed(6)).format(

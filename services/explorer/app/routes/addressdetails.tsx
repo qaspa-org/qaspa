@@ -59,14 +59,16 @@ export function meta({ params }: Route.LoaderArgs) {
   ];
 }
 
-export default function Addressdetails({ loaderData }: Route.ComponentProps) {
+export default function Addressdetails(props: Route.ComponentProps) {
+  // Two components, not an early return before hooks: the route stays mounted when the address param changes, so a
+  // return here would change the hook count between renders (React error #310)
+  const address = props.loaderData.address;
+  return isStealthAddress(address) ? <StealthAddressInfo address={address} /> : <RegularAddressDetails {...props} />;
+}
+
+function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
   const location = useLocation();
   const address = loaderData.address;
-
-  // Check if this is a stealth address
-  if (isStealthAddress(address)) {
-    return <StealthAddressInfo address={address} />;
-  }
 
   const {
     data,
@@ -81,7 +83,6 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
   const marketData = useContext(MarketDataContext);
   const [beforeAfter, setBeforeAfter] = useState<number[]>([0, 0]);
   const [currentPage, setCurrentPage] = useState<number>(1);
-
 
   useEffect(() => {
     setBeforeAfter([0, 0]); // Reset beforeAfter state
