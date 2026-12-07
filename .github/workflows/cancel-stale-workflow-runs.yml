@@ -83,24 +83,13 @@ jobs:
               return;
             }
 
-            const activeStatuses = ["queued", "in_progress", "pending", "waiting", "requested"];
-            const runPages = await Promise.all(activeStatuses.map(status =>
-              github.paginate(
-                github.rest.actions.listWorkflowRunsForRepo,
-                { owner, repo, branch: current.branch, status, per_page: 100 },
-                response => Array.isArray(response.data?.workflow_runs) ? response.data.workflow_runs : []
-              )
-            ));
-            const invalidPages = runPages.filter(page => !Array.isArray(page)).length;
-            if (invalidPages > 0) {
-              core.warning(`Ignored ${invalidPages} invalid active-run page response(s); no runs from those pages will be cancelled.`);
-            }
-            const runs = [...new Map(
-              runPages
-                .flatMap(page => Array.isArray(page) ? page : [])
-                .filter(run => run && run.id != null)
-                .map(run => [run.id, run])
-            ).values()];
+            // Read the branch's run history once. Completed PR runs are also
+            // needed to recognize an equivalent same-head push.
+            const runs = await github.paginate(
+              github.rest.actions.listWorkflowRunsForRepo,
+              { owner, repo, branch: current.branch, per_page: 100 },
+              response => Array.isArray(response.data?.workflow_runs) ? response.data.workflow_runs : []
+            );
 
             const latest = await getLatestState();
             if (latest.branch !== current.branch || latest.headSha !== current.headSha || latest.baseSha !== current.baseSha || latest.headRepository !== current.headRepository) {
@@ -136,8 +125,16 @@ jobs:
                 if (samePullRequest && !runHeadSha) return false;
 
                 const staleHead = runHeadSha !== current.headSha;
+                const equivalentPullRequestRun = runs.some(candidate =>
+                  candidate.event === "pull_request" &&
+                  candidate.name === run.name &&
+                  candidate.head_sha === current.headSha &&
+                  candidate.pull_requests?.some(pr => pr.number === pullRequest.number)
+                );
+                // Keep a same-head push when it is the only qualification run.
                 const duplicatePush = sameRepositoryPush &&
-                  run.head_sha === current.headSha;
+                  run.head_sha === current.headSha &&
+                  equivalentPullRequestRun;
 
                 // A run created after discovery may belong to a newer head while
                 // GitHub's branch/PR API snapshot is catching up. Never cancel it.

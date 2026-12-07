@@ -1,6 +1,19 @@
 name: PQ core qualification
 
 on:
+  push:
+    branches: [mvp/mining-network]
+    paths:
+      - '.github/workflows/pq-core.yml'
+      - 'Cargo.*'
+      - 'build-info/**'
+      - 'crypto/**'
+      - 'consensus/**'
+      - 'mining/**'
+      - 'wallet/**'
+      - 'kaspad/**'
+      - 'rpc/**'
+      - 'testing/**'
   pull_request:
     paths:
       - '.github/workflows/pq-core.yml'
@@ -16,7 +29,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: pq-core-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
+  group: pq-core-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
   cancel-in-progress: true
 
 permissions:
