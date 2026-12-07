@@ -451,4 +451,5 @@ mod tests {
         let result = consensus.get_pruning_point_anticone_and_trusted_data();
         assert!(matches!(result, Err(ConsensusError::PruningPointInsufficientDepth)));
     }
+
 }

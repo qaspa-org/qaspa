@@ -1770,9 +1770,10 @@ mod comprehensive_tests {
         let wallet = "kaspa:qr8example123456789012345678901234567890123456789012345678901234567890".to_string();
         *ctx.wallet_addr.lock() = wallet.clone();
 
-        // Reusing the same in-memory stats entry must still sync prom start time for the wallet.
+        // Wallet-scoped stats must not reuse the pre-authorization entry, but must initialize
+        // their own Prometheus session once the wallet identity is known.
         let stats_after_wallet = handler.get_create_stats(&ctx);
-        assert!(Arc::ptr_eq(&stats_before_wallet.worker_name, &stats_after_wallet.worker_name));
+        assert!(!Arc::ptr_eq(&stats_before_wallet.worker_name, &stats_after_wallet.worker_name));
 
         record_share_found(&WorkerContext::from_stratum("Instance 1", &ctx, ""), 8192.0);
 

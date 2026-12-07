@@ -1,12 +1,19 @@
 # Команды и границы проверок
 
 Каталог первоначально проверен по исходникам на Qaspa baseline
-`66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Текущий baseline —
-`625fba6976268fe26ec49806ab3f97ab8fdecd85`: [полный post-pin intake](./CURRENT_BASELINE.md)
-подтвердил неизменность production/manifests/workflows и существующих target names;
-изменились два test files, их исправления уже учтены. **Ни одна запись каталога
-не является заявлением о новом выполненном PASS.** Уже полученный CI evidence находится в
-[VALIDATION](./VALIDATION.md) и соответствующем PR на exact source SHA.
+`66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Выбранный baseline интеграции —
+`625fba6976268fe26ec49806ab3f97ab8fdecd85`: [полный post-pin intake](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/CURRENT_BASELINE.md)
+подтвердил состояние production/manifests/workflows на том checkpoint и учёл два изменённых test files.
+Это **не** утверждение, что целевой `master` с тех пор не менялся: на момент повторной
+проверки он был на `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`, на шесть коммитов впереди
+checkpoint. Проверенная дельта master на этом SHA после baseline — `AGENTS.md`, Apache-2.0 `LICENSE`/`NOTICE`,
+README, license metadata в Cargo/npm manifests и product-planning docs; дополнительных
+production-source изменений в этой дельте не найдено. При merge PR #29 необходимо сохранить
+эти изменения master, включая новые repository instructions и Apache-2.0 metadata.
+
+**Ни одна запись каталога не является заявлением о новом выполненном PASS.** Уже полученный CI
+evidence находится в [VALIDATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/VALIDATION.md)
+и соответствующем PR на exact source SHA.
 
 ## Правила запуска
 
@@ -23,12 +30,12 @@
 4. Разделять unit/mock, compilation, Node/browser, real-node, hardware и monetary
    evidence. Сохранять commands, exit codes, source/base/tree, fixture versions и
    passed/failed/ignored/skipped counts. Не отключать assertions/verification.
-5. Новые acceptance scenarios перечислены в [IMPLEMENTATION](./IMPLEMENTATION.md).
+5. Новые acceptance scenarios перечислены в [IMPLEMENTATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/IMPLEMENTATION.md).
    Исполнитель добавляет tests и их реальные selectors/commands к карточке при
    реализации. Не выдавать предложенное имя будущего test за существующий target.
 
 Root gates и setup заданы в [ci.yaml](../../../.github/workflows/ci.yaml), inventory —
-в [upstream-sync-inventory.yml](../../../.github/workflows/upstream-sync-inventory.yml).
+в [upstream-sync-inventory.yml](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/.github/workflows/upstream-sync-inventory.yml).
 Полные native/WASM/lint/build checks выполнять на final integration tree. Изменённый
 consumer требует своего targeted gate, даже если общий Rust workflow зелёный.
 
@@ -340,11 +347,19 @@ bash wasm/build-release
 
 ~~~bash
 cargo test --locked -p kaspa-stratum-bridge
+cargo test --locked -p kaspa-stratum-bridge duplicate_worker_names_keep_wallet_stats_and_share_dedup_separate
+cargo test --locked -p kaspa-stratum-bridge concurrent_duplicate_submissions_reserve_only_one_acceptance_path
+cargo test --locked -p kaspa-stratum-bridge test_worker_prom_session_syncs_start_time_for_current_wallet
+cargo test --locked -p kaspa-stratum-bridge test_default_worker_name_when_miner_omits_dot_worker
+cargo test --locked -p kaspa-stratum-bridge set_client_vardiff_does_not_recreate_pruned_stats
+cargo test --locked -p kaspa-stratum-bridge worker_session_metric_reinitialization_preserves_accounting
+cargo test --locked -p kaspa-stratum-bridge disconnected_worker_block_totals_remain_available
+node --test bridge/tests/dashboard-blocks.test.cjs
 ~~~
 
-**Source:** bridge/Cargo.toml, bridge/src/tests.rs, bridge/src/hasher.rs and prom.rs tests
+**Source:** bridge/src/share_handler.rs, bridge/src/client_handler.rs, bridge/src/stratum_context.rs, bridge/src/prom.rs, bridge/src/tests.rs, bridge/src/hasher.rs, and bridge/tests/dashboard-blocks.test.cjs.
 
-**Coverage limit:** Two diagnostic difficulty tests are already ignored; distinguish them from the new deterministic checked-division regressions.
+**Coverage limit:** Cargo does not execute the Node dashboard suite; the explicit Node command is also a CI gate in ci.yaml. Two diagnostic difficulty tests are already ignored; distinguish them from the new deterministic checked-division regressions.
 
 ### mining
 
@@ -543,18 +558,24 @@ cargo test --locked -p kaspa-consensus merged_reward_queries_ -- --nocapture
 **Coverage:** Zero-reward blue with omitted coinbase output before two paid blues sharing
 one script; distinct fee attribution; zero/positive selected-parent red aggregate;
 captured merger context across a competing-chain reorg. Requires actual populated
-prevouts and retained acceptance data, not mocked reward values.
+prevouts and retained acceptance data, not mocked reward values. The real-daemon RPC
+fixture also separates the current merger's red aggregate (paid to its own miner) from
+sibling Blue payouts, then verifies that aggregate appears in the merger's reward only
+after a child accepts it as selected parent, with gRPC/Borsh/JSON parity.
 
 ### sync-pruning-guards
 
 ~~~bash
 cargo test --locked -p kaspa-consensus anticone_request_ -- --nocapture
+cargo test --locked -p kaspa-consensus selected_tip_must_be_the_last_header_at_its_level
+cargo test --locked -p kaspa-testing-integration pruning_test -- --nocapture
 ~~~
 
-**Source:** consensus/src/processes/pruning_proof/mod.rs and validate.rs.
+**Source:** consensus/src/processes/pruning_proof/mod.rs, validate.rs, and testing/integration/src/consensus_integration_tests.rs.
 
-**Coverage:** Genesis pruning point, insufficient non-genesis depth, selected tip must
-be the final header at its level. The broader integration pruning_test separately
+**Coverage:** Genesis pruning point, insufficient non-genesis depth, successful
+sufficient-depth non-genesis anticone/trusted-data response, and selected tip must be
+the final header at its level. The broader integration pruning_test separately
 qualifies retained context becoming pruned and a later non-genesis trusted-data proof.
 
 ### sync-v2-ibd-guard
@@ -567,6 +588,19 @@ cargo test --locked -p kaspa-rpc-service virtual_chain_v2_rejects_transitional_i
 
 **Coverage:** Typed rejection during transitional IBD and unchanged normal-state behavior.
 The actual V2 handler passes the live consensus-session state to this guard.
+
+### sync-db-version-refusal
+
+~~~bash
+cargo test --locked -p kaspad newer_db_version_is_refused_and_older_versions_are_not
+cargo test --locked -p kaspad --test newer_db_version newer_db_requires_confirmation_and_preserves_refused_data -- --nocapture
+~~~
+
+**Source:** kaspad/src/daemon.rs and kaspad/tests/newer_db_version.rs.
+
+**Coverage:** The real daemon-core startup path refuses a database written by a newer
+node, preserves the existing database and marker on explicit refusal and stdin EOF,
+and only deletes/recreates the fixture after explicit confirmation.
 
 ### sync-utxo-key-compatibility
 
@@ -618,13 +652,16 @@ Serde round-trip and preservation through the resolver descriptor and wallet par
 ~~~bash
 cargo test --locked -p kaspa-build-info
 cargo package --locked -p kaspa-build-info
+cargo test --locked -p kaspa-wallet-core --no-default-features version_with_git_hash_remains_available
 ~~~
 
-**Source:** build-info/build.rs and build-info/tests/build_script.rs.
+**Source:** build-info/build.rs, build-info/tests/build_script.rs, and wallet/core/src/lib.rs.
 
 **Coverage:** Packed refs, detached HEAD, linked worktree, vendored/no-Git archive
 fallback and explicit disabled-Git metadata. The integration test includes the exact
-build script so its cfg(test) fixtures are actually executed by Cargo.
+build script so its cfg(test) fixtures are actually executed by Cargo. The isolated
+wallet test also proves the existing public `version_with_git_hash()` entry point
+remains available without default-feature unification.
 
 ### sync-coinbase-admission
 
@@ -637,7 +674,54 @@ cargo test --locked -p kaspa-testing-integration daemon_block_reward_info_test -
 
 **Coverage:** All priority/orphan/RBF modes, standard and nonstandard policy, batch
 P2P admission, gRPC submit/replacement, no mempool insertion, and acceptance of the
-same coinbase inside a valid block.
+same coinbase inside a valid block. The real-daemon RPC fixture also verifies Unknown,
+Blue and Red reward responses, Borsh/JSON parity, and selected-parent red aggregation
+against the actual merger coinbase outputs.
+
+### sync-selected-boundary-guards
+
+~~~bash
+cargo test --locked -p kaspa-consensus-core compressed_parents_reject_zero_first_cumulative_level
+cargo test --locked -p kaspa-p2p-lib negotiated_header_formats_preserve_parents_and_hash
+cargo test --locked -p kaspa-mining test_reject_impossible_outpoint_of_mempool_parent
+cargo test --locked -p kaspa-p2p-lib reject_reason_is_bounded_on_a_char_boundary
+cargo test --locked -p kaspa-p2p-flows transaction_id_message_limits_are_checked_before_conversion
+cargo test --locked -p kaspa-p2p-flows ibd_orphan_window_handles_daa_score_overflow
+cargo test --locked -p kaspa-p2p-flows progress_reporter_handles_maximum_daa_scores_without_overflow
+~~~
+
+**Source:** consensus/core/src/header.rs, mining/src/manager_tests.rs,
+protocol/p2p/src/common.rs, protocol/flows/src/v7/txrelay/flow.rs,
+protocol/flows/src/v7/blockrelay/flow.rs and protocol/flows/src/ibd/progress.rs.
+
+**Coverage:** Zero first cumulative parent level, impossible mempool-parent output index,
+both inbound and outbound transaction-id list limits before conversion/allocation,
+UTF-8-safe bounded rejection text, and DAA-score arithmetic at u64::MAX. This is
+the selected narrow guard slice only; storage-mass, trusted-body and header-only-chain
+changes remain conditional/deferred as recorded in the implementation map.
+
+### sync-bridge-metrics
+
+~~~bash
+cargo test --locked -p kaspa-stratum-bridge set_client_vardiff_does_not_recreate_pruned_stats
+cargo test --locked -p kaspa-stratum-bridge duplicate_worker_names_keep_wallet_stats_and_share_dedup_separate
+cargo test --locked -p kaspa-stratum-bridge duplicate_guard_prunes_expired_entries_behind_refreshed_outcomes
+cargo test --locked -p kaspa-stratum-bridge duplicate_guard_evicts_oldest_live_entry_after_outcome_refresh
+cargo test --locked -p kaspa-stratum-bridge test_worker_prom_session_syncs_start_time_for_current_wallet
+cargo test --locked -p kaspa-stratum-bridge test_default_worker_name_when_miner_omits_dot_worker
+cargo test --locked -p kaspa-stratum-bridge worker_session_metric_reinitialization_preserves_accounting
+cargo test --locked -p kaspa-stratum-bridge disconnected_worker_block_totals_remain_available
+node --test bridge/tests/dashboard-blocks.test.cjs
+~~~
+
+**Source:** bridge/src/share_handler.rs, bridge/src/prom.rs and
+bridge/tests/dashboard-blocks.test.cjs.
+
+**Coverage:** Lookup-only paths do not recreate pruned worker stats; reconnect keeps
+session accounting; disconnected-worker block totals remain available; dashboard
+lifetime/period, CPU-only, offline-worker and bounded-history behavior is preserved.
+
+
 
 ### sync-sdk-and-msrv
 
