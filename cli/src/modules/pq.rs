@@ -23,6 +23,7 @@ pq backup custody <batch> <sha256> <statement...>
 pq receive <operation>                a covered receive address for this operation
 pq payout                             the configured covered payout address
 pq balance                            the node's current view of every owned destination
+pq watch <seconds>                    follow the node's notifications for every owned destination
 pq send <address> <amount-sompi> <max-fee-sompi> [separate]
                                       a new payment; prints its operation id. Refused while an unresolved
                                       payment has the same destination and amount, unless `separate`
@@ -175,6 +176,32 @@ impl Pq {
                     balance.destinations,
                     balance.virtual_daa_score
                 );
+            }
+            "watch" => {
+                let seconds = int(0)?;
+                let secret = self.secret(&ctx).await?;
+                let report = wallet.pq_watch(&secret, seconds, |change| tprintln!(ctx, "watch: {change}")).await?;
+                tprintln!(
+                    ctx,
+                    "watch done: subscriptions={} reconnects={} initial={} notifications={} added={} removed={} duplicates={} converged={}",
+                    report.subscriptions,
+                    report.reconnects,
+                    report.initial,
+                    report.notifications,
+                    report.added,
+                    report.removed,
+                    report.duplicates,
+                    report.converged
+                );
+                if let Some(balance) = report.balance {
+                    tprintln!(
+                        ctx,
+                        "balance total={} spendable={} utxos={}",
+                        balance.total(),
+                        balance.spendable(),
+                        balance.utxos.len()
+                    );
+                }
             }
             "send" => {
                 let (address, amount, max_fee) = (Address::try_from(arg(0)?.as_str())?, int(1)?, int(2)?);

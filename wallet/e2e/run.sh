@@ -31,10 +31,13 @@ NODE_GRPC="127.0.0.1:$RPC_PORT"
 source "$here/lib.sh"
 
 echo "== work $work"
-"$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
-    --appdir="$work/node" --rpclisten=127.0.0.1:$RPC_PORT --rpclisten-borsh=127.0.0.1:$BORSH_PORT \
-    --listen=127.0.0.1:$P2P_PORT >"$work/node.log" 2>&1 &
-pids+=($!)
+start_a() {
+    "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+        --appdir="$work/node" --rpclisten=127.0.0.1:$RPC_PORT --rpclisten-borsh=127.0.0.1:$BORSH_PORT \
+        --listen=127.0.0.1:$P2P_PORT >>"$work/node.log" 2>&1 &
+    node_a=$!; pids+=($node_a)
+}
+start_a
 for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
 observe dag >/dev/null || fail "node did not start"
 
@@ -221,6 +224,28 @@ want = 1234567891 + 200000000 + 300000000 - int(sys.argv[3])
 assert {k: v[0] for k, v in u.items()} == {f"{sys.argv[2]}:0": want}, (u, want)
 PY
 echo "   send-all $SW: 3 inputs, one output of $(( 1734567891 - SW_FEE )) (fee $SW_FEE) on the node"
+echo "== notifications: pq watch while rewards arrive and node A restarts (the CLI reconnects and resubscribes)"
+( session w1 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq watch 75" "^watch done" ) &
+watcher=$!
+sleep 25
+mine 10
+kill "$node_a"; wait "$node_a" 2>/dev/null || true
+start_a
+for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
+mine 8
+wait "$watcher" || fail "pq watch session"
+"$OBSERVER_PYTHON" - "$work/w1.out" <<'PY' || fail "pq watch did not converge through the reconnect"
+import json, re, sys
+out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
+r = dict(re.findall(r"(\w+)=(\w+)", re.search(r"^watch done: (.*)$", out, re.M).group(1)))
+assert r["converged"] == "true", r
+assert int(r["reconnects"]) >= 1 and int(r["subscriptions"]) == int(r["reconnects"]) + 1, r
+assert int(r["added"]) >= 1 and int(r["notifications"]) >= 1, r
+print(f"   watch: {r}")
+PY
+session w2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq keys list" "batch 0" "pq balance" "^balance total="
+balance_matches_node w2
+
 echo "== reorg: node B forks from A before a wallet payment, mines a heavier branch alone, then reconnects"
 B_RPC=$((RPC_PORT + 10)); B_P2P=$((P2P_PORT + 10)); B_P2P_ALONE=$((P2P_PORT + 12))
 start_b() { # p2p port, extra kaspad args

@@ -1770,11 +1770,8 @@ mod pq_generator_tests {
         let commitment = payment_commitment(key.public_key().as_bytes()).unwrap();
         let address = Address::new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &commitment);
         let signer: Arc<dyn crate::tx::generator::signer::SignerT> = Arc::new(
-            crate::tx::generator::signer::PqPaymentSigner::new(
-                kaspa_consensus_core::config::genesis::PQ_DEVNET_CHAIN_ID,
-                vec![key],
-            )
-            .unwrap(),
+            crate::tx::generator::signer::PqPaymentSigner::new(kaspa_consensus_core::config::genesis::PQ_DEVNET_CHAIN_ID, vec![key])
+                .unwrap(),
         );
         let generator = Generator::try_new(settings_for_address(address, 1, 40_000_000), Some(signer), None).unwrap();
         let pending = generator.generate_transaction().unwrap().unwrap();
@@ -1784,10 +1781,7 @@ mod pq_generator_tests {
         let signed = pending.transaction();
         assert_eq!(signed.inputs.len(), 1);
         assert_eq!(signed.inputs[0].sig_op_count, 1);
-        assert_eq!(
-            signed.inputs[0].signature_script.len(),
-            kaspa_consensus_core::constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE
-        );
+        assert_eq!(signed.inputs[0].signature_script.len(), kaspa_consensus_core::constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE);
         assert_eq!(signed.id(), pending.id());
     }
 
@@ -1803,5 +1797,4 @@ mod pq_generator_tests {
         assert!(pending.try_sign_with_keys(&[private_key], Some(false)).is_err());
         assert!(pending.transaction().inputs[0].signature_script.is_empty());
     }
-
 }

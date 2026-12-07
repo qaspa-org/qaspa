@@ -57,6 +57,24 @@ impl PqBalance {
     }
 }
 
+/// What `pq_watch` saw.
+#[derive(Clone, Debug, Default)]
+pub struct PqWatchReport {
+    /// outputs in the first snapshot
+    pub initial: usize,
+    /// subscriptions registered: 1 plus one per reconnect
+    pub subscriptions: usize,
+    pub reconnects: usize,
+    pub notifications: usize,
+    pub added: usize,
+    pub removed: usize,
+    /// notified changes already reflected in the view (repeats, or changes the snapshot already held)
+    pub duplicates: usize,
+    /// the view equals a fresh query at the end
+    pub converged: bool,
+    pub balance: Option<PqBalance>,
+}
+
 fn params() -> Params {
     pq_devnet_params()
 }
@@ -186,6 +204,102 @@ impl Wallet {
         }
         utxos.sort_by(|a, b| b.amount.cmp(&a.amount).then(a.transaction_id.cmp(&b.transaction_id)).then(a.index.cmp(&b.index)));
         Ok((PqBalance { virtual_daa_score, destinations: owned.len(), utxos }, kept))
+    }
+
+    /// Follows the node's view of every retained destination for `seconds`, in the order the recovery plan requires:
+    /// register a `UtxosChanged` subscription for all of them, take the initial UTXO snapshot, then apply buffered and
+    /// live notifications with one record per outpoint (a repeated add or a remove of an unknown outpoint is counted as
+    /// a duplicate, never double-counted). After a lost connection the subscription is registered again and a new
+    /// snapshot replaces the view. At the end a fresh query is compared with the view (`converged`). Every notified
+    /// entry must be an owned destination whose script commits to that key.
+    pub async fn pq_watch(&self, secret: &Secret, seconds: u64, mut on_change: impl FnMut(String)) -> Result<PqWatchReport> {
+        use futures::{FutureExt, select_biased};
+        use kaspa_notify::{
+            connection::{ChannelConnection, ChannelType},
+            scope::UtxosChangedScope,
+        };
+        use kaspa_rpc_core::Notification;
+        use workflow_core::channel::Channel;
+
+        let inventory = self.pq_inventory(secret).await?;
+        let owned: AHashMap<Address, [u8; 32]> = inventory.addresses()?.into_iter().map(|(a, k)| (a, k.commitment)).collect();
+        let deadline = now_ms() + seconds * 1000;
+        let mut report = PqWatchReport::default();
+        let mut view: AHashMap<(TransactionId, u32), u64> = AHashMap::new();
+        let check = |entry: &RpcUtxosByAddressesEntry| -> Result<()> {
+            let address = entry.address.as_ref().ok_or_else(|| Error::custom("a notified entry without an address"))?;
+            let commitment = owned.get(address).ok_or_else(|| Error::custom(format!("the node notified {address}, not ours")))?;
+            let script = extract_pq_commitment(&entry.utxo_entry.script_public_key).map_err(|e| Error::custom(e.to_string()))?;
+            if &script != commitment {
+                return Err(Error::custom(format!("the node notified a script for {address} that is not its key")));
+            }
+            Ok(())
+        };
+        'subscription: loop {
+            self.pq_verify_node().await?;
+            let rpc = self.rpc_api();
+            let channel = Channel::<Notification>::unbounded();
+            let listener =
+                rpc.register_new_listener(ChannelConnection::new("pq watch", channel.sender.clone(), ChannelType::Persistent));
+            rpc.start_notify(listener, UtxosChangedScope::new(owned.keys().cloned().collect()).into()).await?;
+            // the snapshot is taken after registration: nothing between the two is missed, only possibly repeated
+            let (snapshot, _) = self.pq_scan(&inventory).await?;
+            view = snapshot.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect();
+            if report.subscriptions == 0 {
+                report.initial = view.len();
+            }
+            report.subscriptions += 1;
+            loop {
+                if now_ms() >= deadline {
+                    let _ = rpc.unregister_listener(listener).await;
+                    break 'subscription;
+                }
+                select_biased! {
+                    notification = channel.receiver.recv().fuse() => {
+                        let Ok(Notification::UtxosChanged(changed)) = notification else { continue };
+                        report.notifications += 1;
+                        for entry in changed.removed.iter() {
+                            check(entry)?;
+                            if view.remove(&(entry.outpoint.transaction_id, entry.outpoint.index)).is_some() {
+                                report.removed += 1;
+                                on_change(format!("removed {}:{} {}", entry.outpoint.transaction_id, entry.outpoint.index, entry.utxo_entry.amount));
+                            } else {
+                                report.duplicates += 1;
+                            }
+                        }
+                        for entry in changed.added.iter() {
+                            check(entry)?;
+                            let key = (entry.outpoint.transaction_id, entry.outpoint.index);
+                            if view.insert(key, entry.utxo_entry.amount).is_none() {
+                                report.added += 1;
+                                on_change(format!("added {}:{} {}", key.0, key.1, entry.utxo_entry.amount));
+                            } else {
+                                report.duplicates += 1;
+                            }
+                        }
+                    }
+                    _ = workflow_core::task::sleep(std::time::Duration::from_millis(500)).fuse() => {
+                        if !self.is_connected() {
+                            on_change("connection lost; waiting to resubscribe".to_string());
+                            while !self.is_connected() && now_ms() < deadline {
+                                workflow_core::task::sleep(std::time::Duration::from_millis(500)).await;
+                            }
+                            if !self.is_connected() {
+                                return Err(Error::custom("the node did not come back before the watch ended"));
+                            }
+                            report.reconnects += 1;
+                            continue 'subscription;
+                        }
+                    }
+                }
+            }
+        }
+        let (balance, _) = self.pq_scan(&inventory).await?;
+        let fresh: AHashMap<(TransactionId, u32), u64> =
+            balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect();
+        report.converged = fresh == view;
+        report.balance = Some(balance);
+        Ok(report)
     }
 
     // ~~~ ordinary send (P1-05)
