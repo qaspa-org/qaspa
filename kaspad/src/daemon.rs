@@ -126,8 +126,8 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
 /// Read-only startup preflight, shared by the CLI runtime and embedded daemon.
 /// In particular, --yes and --reset-db cannot approve a different PQ identity.
 pub fn validate_startup(args: &Args) -> io::Result<()> {
-    validate_args(args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     args.validate_pq_network()?;
+    validate_args(args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let expected = args.pq_devnet.then(|| profile::identity(&kaspa_consensus_core::config::params::pq_devnet_params()).unwrap());
     profile::check(&data_dir(args), expected.as_deref()).map(|_| ())
 }

@@ -189,7 +189,7 @@ impl Args {
             ));
         }
         #[cfg(feature = "devnet-prealloc")]
-        if self.num_prealloc_utxos.is_some() || self.prealloc_address.is_some() || self.prealloc_amount != 0 {
+        if self.num_prealloc_utxos.is_some() || self.prealloc_address.is_some() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "PQ devnet does not permit preallocated UTXOs",
@@ -702,6 +702,10 @@ mod pq_network_tests {
     #[cfg(feature = "devnet-prealloc")]
     #[test]
     fn pq_profile_rejects_preallocated_utxos() {
+        // The feature supplies a nonzero default amount even when no preallocation is requested.
+        let defaults = Args { pq_devnet: true, ..Default::default() };
+        assert_ne!(defaults.prealloc_amount, 0);
+        defaults.validate_pq_network().unwrap();
         let args = Args {
             pq_devnet: true,
             num_prealloc_utxos: Some(1),
@@ -711,6 +715,10 @@ mod pq_network_tests {
         };
         let error = args.validate_pq_network().unwrap_err();
         assert!(error.to_string().contains("preallocated UTXOs"));
+        let count_only = Args { num_prealloc_utxos: Some(1), ..defaults.clone() };
+        assert!(count_only.validate_pq_network().is_err());
+        let address_only = Args { prealloc_address: Some("unused".into()), ..defaults };
+        assert!(address_only.validate_pq_network().is_err());
     }
 
     #[test]
