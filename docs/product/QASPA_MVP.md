@@ -3,6 +3,7 @@
 **Status:** Owner-accepted release direction; implementation and protocol qualification pending
 
 **Planning baseline:** 5 December 2026  
+**Architecture research addendum:** 7 December 2026 — [Kaspa PQ design comparison, source links, LOC estimates and unresolved RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md). This is an unapproved research overlay, not a change to the accepted B-first/A-later scope or a new release-date promise.
 **Owner update:** Transparent PQ payments first (Stage B), optional receiver unlinkability in a later update (Stage A). The other recommendations and plan structure are accepted as engineering direction, retaining their stated review/evidence conditions. The full B scope includes mining, explorer/services and release preparation. CLI-only or software-mining-only testnets are possible earlier milestones; they have not replaced the accepted full B scope.
 
 **Canonical repository:** `qaspa-org/qaspa`  
@@ -29,7 +30,7 @@ The product goals for Genesis v1 are:
 6. A minimal explorer and operator stack that report the same canonical chain as the nodes.
 7. A reproducible, observable launch rehearsal and a fair-launch procedure with no hidden premine.
 
-Performance is a product objective, not a claim. Publish measured throughput, latency, signature verification cost, resource use and network behavior only after reproducible benchmarks.
+Performance is a product objective, not a claim. Publish measured throughput, latency, signature verification cost, resource use and network behavior only after reproducible benchmarks. Do not compare 2,080-byte Kaspa OTS primitive signatures against 3,739-byte Qaspa *full witnesses* without also counting Kaspa's redeem scripts, actual transaction wire bytes, CPU, mass and wallet recovery.
 
 ## 2. MVP boundary
 
@@ -41,6 +42,8 @@ Performance is a product objective, not a claim. Publish measured throughput, la
 | A — Later update on the same chain | Optional one-time PQ receive invoices, durable per-invoice keys, discovery, reuse warnings and reviewed receiver unlinkability | Qualify G6 over the exact released B output/verifier/relay contract, using unchanged B binaries; requalify affected wallet/service behavior |
 
 The stage letters refer to the privacy alternatives in decision 9; they are not version numbers. A remains the product direction after B. Neither stage includes confidential amounts or sender/graph/network anonymity. This sequence does not itself authorize a public mainnet launch or promise a release date.
+
+**PQ system-safety claim boundary (research open):** B's ML-DSA money-authority design alone does not establish a quantum-resistant **UTXO state commitment**: current Qaspa consensus still uses inherited MuHash. [RQ-01 and RQ-09](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) require competing hash-only designs, a clear adversary/property statement, selected-parent/reorg/pruning/snapshot tests and independent review before representing the *whole L1* as PQ-safe. This does not mandate Kaspa's proposed hash queue, change Stage A to a consensus upgrade, or automatically prevent independent wallet/mining/services development. The outcome and any proposed consensus code must be separately approved under D19/P0-15.
 
 The priority labels P0/P1/P2 below describe product scope. They are separate from the numbered implementation Phases 0–4 in the execution map; the implementation phases may overlap where their dependencies permit.
 
