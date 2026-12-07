@@ -613,8 +613,7 @@ async fn daemon_block_reward_info_test() {
     let red_aggregate_value = red_aggregate.value;
     assert!(red_aggregate_value > 0, "the selected-parent red aggregate must be positive in this simnet fixture");
     assert_eq!(
-        red_aggregate.script_public_key,
-        merger_script,
+        red_aggregate.script_public_key, merger_script,
         "the merger's red aggregate belongs to the merger miner, not to one of its blue siblings"
     );
     let coinbase_total = merger_block.transactions[0].outputs.iter().map(|output| output.value).sum::<u64>();
@@ -634,10 +633,7 @@ async fn daemon_block_reward_info_test() {
     // must include both the merger's own blue reward in the child's coinbase and
     // the red aggregate already paid to the merger's miner in the merger coinbase.
     let child_address = Address::new(kaspad.network.into(), kaspa_addresses::Version::PubKey, &[10; 32]);
-    let child_template = rpc_client
-        .get_block_template(child_address, b"reward-info-selected-parent-child".to_vec())
-        .await
-        .unwrap();
+    let child_template = rpc_client.get_block_template(child_address, b"reward-info-selected-parent-child".to_vec()).await.unwrap();
     let child_header: Header = (&child_template.block.header).try_into().unwrap();
     let child_hash = child_header.hash;
     let submitted = rpc_client.submit_block(child_template.block, false).await.unwrap();
@@ -659,9 +655,8 @@ async fn daemon_block_reward_info_test() {
     assert!(child_merger_reward > 0, "the merger must receive a positive blue reward from its child");
     assert_eq!(child_block.transactions[0].outputs[0].script_public_key, merger_script);
 
-    let expected_merger_reward = red_aggregate_value
-        .checked_add(child_merger_reward)
-        .expect("selected-parent reward must not overflow");
+    let expected_merger_reward =
+        red_aggregate_value.checked_add(child_merger_reward).expect("selected-parent reward must not overflow");
     let merger_reward = rpc_client.get_block_reward_info(merger_hash).await.unwrap();
     assert_eq!(merger_reward.block_color, RpcBlockColor::Blue);
     assert_eq!(merger_reward.merging_chain_block_hash, Some(child_hash));
@@ -714,11 +709,7 @@ async fn daemon_block_reward_info_test() {
         };
         tokio::time::timeout(Duration::from_secs(10), wrpc.connect(Some(options))).await.unwrap().unwrap();
 
-        for (hash, expected) in [
-            (hashes[0], &merged_current),
-            (merger_hash, &merger_reward),
-            (child_hash, &child_unmerged),
-        ] {
+        for (hash, expected) in [(hashes[0], &merged_current), (merger_hash, &merger_reward), (child_hash, &child_unmerged)] {
             let actual = wrpc.get_block_reward_info(hash).await.unwrap();
             assert_eq!(actual.header.hash, expected.header.hash);
             assert_eq!(actual.block_color, expected.block_color);
