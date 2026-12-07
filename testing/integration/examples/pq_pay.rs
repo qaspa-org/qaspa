@@ -48,9 +48,8 @@ async fn main() {
     let mut seed = vec![0u8; args.seed.len() / 2];
     faster_hex::hex_decode(args.seed.as_bytes(), &mut seed).expect("seed hex");
     let key = PaymentKey::from_seed(&seed).expect("payment seed");
-    let from =
-        Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &payment_commitment(key.public_key().as_bytes()).unwrap())
-            .unwrap();
+    let from = Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &payment_commitment(key.public_key().as_bytes()).unwrap())
+        .unwrap();
     let to = Address::try_from(args.to.as_str()).expect("recipient address");
     let signer = PqPaymentSigner::new(chain, vec![key]).unwrap();
 
@@ -60,10 +59,9 @@ async fn main() {
     let score = client.get_block_dag_info().await.unwrap().virtual_daa_score;
 
     let mut utxos = client.get_utxos_by_addresses(vec![from.clone()]).await.unwrap();
-    utxos.retain(|e| {
-        !e.utxo_entry.is_coinbase || e.utxo_entry.block_daa_score + params.coinbase_maturity() <= score
-    });
-    utxos.sort_by(|a, b| b.utxo_entry.amount.cmp(&a.utxo_entry.amount).then(a.outpoint.transaction_id.cmp(&b.outpoint.transaction_id)));
+    utxos.retain(|e| !e.utxo_entry.is_coinbase || e.utxo_entry.block_daa_score + params.coinbase_maturity() <= score);
+    utxos
+        .sort_by(|a, b| b.utxo_entry.amount.cmp(&a.utxo_entry.amount).then(a.outpoint.transaction_id.cmp(&b.outpoint.transaction_id)));
     let need = args.amount + args.fee;
     let (mut funding, mut total) = (Vec::new(), 0u64);
     for e in utxos {
