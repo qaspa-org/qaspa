@@ -6,7 +6,7 @@
 
 **Current result:** Detailed planning and source review. Implementation, runtime qualification and launch remain separate completion states.
 
-**7 December 2026 architecture research update:** [Kaspa PQ architecture comparison and 12 open R&D questions](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md). Includes the inherited MuHash threat/UTXO-commitment alternatives, OTS vs ML-DSA, Kaspa covenants, fee sponsorship, invoice receive and concrete LOC/complexity trade-offs. **Research is not protocol approval**; Stage B→A, package ownership and existing PR boundaries remain unchanged.
+**7 December 2026 architecture research update:** [First-pass Kaspa PQ comparison and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) plus the [second-pass security/practicality analysis with RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). They analyze authenticated UTXO history vs snapshots, hash queue vs canonical Merkle/Utreexo, full script costs, NIST parameter limitations, unsafe legacy ZK verifiers, address hash security, wallet random batches vs deterministic keys and real throughput. **Research is not protocol approval**, is not additional MVP packages, and does not alter Stage B→A.
 
 ## 1. Where each decision and step lives
 
@@ -16,6 +16,7 @@
 | [B-to-A compatibility](UPGRADE_COMPATIBILITY.md) | Shared invariants, immutable B behavior, component compatibility and minimal A migration |
 | [Accepted alternatives](OPEN_DECISIONS.md) | Scored options and already accepted engineering direction |
 | [Kaspa PQ technical comparison and research queue](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) | Source-pinned competing accumulator, signature, wallet, receive and resource designs; estimates, risks and research acceptance without activating features |
+| [Deeper PQ design trade-offs and new evidence](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) | Security games; Kaspa SLH/LMS/XMSS/ZK experiments; NIST profile limits; wallet key derivation; 10-BPS size arithmetic; exact decision-changing experiments and RQ-13/RQ-14 |
 | [Decision register](DECISION_REGISTER.md) | Exact remaining definitions, closure evidence and implementation versus qualification boundaries |
 | [Team execution and parallel work](TEAM_EXECUTION.md) | C/W/N/S responsibilities, H0–H7 handoffs, work for teams of two/three/four, shared-file ownership and copyable task brief |
 | [Critical risks and failure behavior](RISK_REGISTER.md) | 21 risk areas, including inherited MuHash PQ-claim gap; controls, stop/recovery boundaries and planning-review findings |
