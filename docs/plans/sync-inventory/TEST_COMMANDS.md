@@ -562,6 +562,7 @@ prevouts and retained acceptance data, not mocked reward values.
 
 ~~~bash
 cargo test --locked -p kaspa-consensus anticone_request_ -- --nocapture
+cargo test --locked -p kaspa-consensus selected_tip_must_be_the_last_header_at_its_level
 cargo test --locked -p kaspa-testing-integration pruning_test -- --nocapture
 ~~~
 
