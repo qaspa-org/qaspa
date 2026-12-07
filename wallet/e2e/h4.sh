@@ -119,7 +119,8 @@ fi
 for _ in $(seq 120); do synced && break; sleep 1; done
 synced || fail "the node is not synced (it needs new blocks: run Mining's miner, or set H4_MINER_BIN)"
 # the miner pauses while the reward is restored and a premature spend is attempted, so the reward cannot mature
-# between the DAA check and the attempt
+# between the DAA check and the attempt. With an external miner (no H4_MINER_BIN) nothing is paused: the attempt is
+# then made only if the reward is still immature, and a reward that matures in between makes the run fail, never pass
 [ -n "$miner" ] && kill -STOP "$miner"
 start_cli_container
 

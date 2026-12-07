@@ -1104,7 +1104,9 @@ impl PaymentKeyInventory {
     }
 
     /// Records the coin control confirmed with operation `id` (set once, before it is prepared).
-    pub fn set_operation_inputs(&mut self, id: &str, from: Vec<([u8; 32], u32)>) -> Result<()> {
+    pub fn set_operation_inputs(&mut self, id: &str, mut from: Vec<([u8; 32], u32)>) -> Result<()> {
+        from.sort();
+        from.dedup();
         let op = self.operation_mut(id)?;
         if op.state != OperationState::Preparing || (!op.from.is_empty() && op.from != from) {
             return Err(Error::custom(format!("payment operation {id} already has its inputs confirmed")));

@@ -57,6 +57,34 @@ impl PqBalance {
     }
 }
 
+/// One record per outpoint: outpoint -> amount.
+pub type UtxoView = AHashMap<(TransactionId, u32), u64>;
+
+/// The validated content of one `UtxosChanged` notification.
+#[derive(Clone, Debug, Default)]
+pub struct UtxoChanges {
+    pub added: Vec<((TransactionId, u32), u64)>,
+    pub removed: Vec<(TransactionId, u32)>,
+}
+
+/// Applies `changes` with one record per outpoint; returns (added, removed, duplicates). A repeated add, or a remove of
+/// an outpoint the view does not hold, changes nothing and counts as a duplicate.
+pub fn apply_utxo_changes(view: &mut UtxoView, changes: &UtxoChanges) -> (usize, usize, usize) {
+    let (mut added, mut removed, mut duplicates) = (0, 0, 0);
+    for key in &changes.removed {
+        if view.remove(key).is_some() { removed += 1 } else { duplicates += 1 }
+    }
+    for (key, amount) in &changes.added {
+        if view.insert(*key, *amount).is_none() { added += 1 } else { duplicates += 1 }
+    }
+    (added, removed, duplicates)
+}
+
+/// Outpoints whose presence or amount differs between two views.
+pub fn utxo_view_differences(a: &UtxoView, b: &UtxoView) -> usize {
+    a.iter().filter(|(k, v)| b.get(k) != Some(v)).count() + b.keys().filter(|k| !a.contains_key(k)).count()
+}
+
 enum WatchEnd {
     Deadline,
     Disconnected,
@@ -79,8 +107,10 @@ pub struct PqWatchReport {
     pub duplicates: usize,
     /// times the view differed from a fresh query with no notification pending and was replaced by a new snapshot
     pub resnapshots: usize,
-    /// the view equals a fresh query at the end
+    /// the notification-built view equals a fresh query at the end (up to 3 comparisons, never by replacing the view)
     pub converged: bool,
+    /// outpoints that still differed at the last final comparison
+    pub final_differences: usize,
     pub balance: Option<PqBalance>,
 }
 
@@ -245,7 +275,7 @@ impl Wallet {
         drop(inventory);
         let deadline = now_ms().saturating_add(seconds.saturating_mul(1000));
         let mut report = PqWatchReport::default();
-        let mut view: AHashMap<(TransactionId, u32), u64> = AHashMap::new();
+        let mut view = UtxoView::new();
         loop {
             // (re)subscribe: the connection must be back (re-established here: the client may not retry by itself),
             // and the node synced and on the expected chain
@@ -285,20 +315,7 @@ impl Wallet {
                 }
             }
         }
-        // the final comparison: a change still in flight when the watch ended is not a divergence, so compare a few
-        // times, each with a fresh query
-        let mut balance = self.pq_scan_owned(&owned).await?;
-        for _ in 0..3 {
-            let fresh: AHashMap<_, _> = balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect();
-            if fresh == view {
-                report.converged = true;
-                break;
-            }
-            workflow_core::task::sleep(std::time::Duration::from_secs(2)).await;
-            balance = self.pq_scan_owned(&owned).await?;
-            view = balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect::<AHashMap<_, _>>();
-            report.resnapshots += 1;
-        }
+        let balance = self.pq_scan_owned(&owned).await?;
         report.balance = Some(balance);
         Ok(report)
     }
@@ -334,13 +351,30 @@ impl Wallet {
         Ok(())
     }
 
+    /// A UTXO query that ends the subscription as `Disconnected` when the connection is (about to be reported) lost:
+    /// the wallet's connection flag is updated asynchronously, so a transport error waits briefly for it.
+    async fn pq_watch_scan(&self, owned: &AHashMap<Address, [u8; 32]>) -> Result<Option<UtxoView>> {
+        match self.pq_scan_owned(owned).await {
+            Ok(balance) => Ok(Some(balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect())),
+            Err(err) => {
+                for _ in 0..8 {
+                    if !self.is_connected() {
+                        return Ok(None);
+                    }
+                    workflow_core::task::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                Err(err)
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn pq_watch_subscription(
         &self,
         owned: &AHashMap<Address, [u8; 32]>,
         channel: &workflow_core::channel::Channel<kaspa_rpc_core::Notification>,
         listener: kaspa_notify::listener::ListenerId,
-        view: &mut AHashMap<(TransactionId, u32), u64>,
+        view: &mut UtxoView,
         report: &mut PqWatchReport,
         deadline: u64,
         on_change: &mut impl FnMut(String),
@@ -352,50 +386,57 @@ impl Wallet {
         let rpc = self.rpc_api();
         rpc.start_notify(listener, UtxosChangedScope::new(owned.keys().cloned().collect()).into()).await?;
         report.subscriptions += 1;
-        let check = |entry: &RpcUtxosByAddressesEntry| -> Result<()> {
-            let address = entry.address.as_ref().ok_or_else(|| Error::custom("a notified entry without an address"))?;
-            let commitment = owned.get(address).ok_or_else(|| Error::custom(format!("the node notified {address}, not ours")))?;
-            let script = extract_pq_commitment(&entry.utxo_entry.script_public_key).map_err(|e| Error::custom(e.to_string()))?;
-            if &script != commitment {
-                return Err(Error::custom(format!("the node notified a script for {address} that is not its key")));
+        // validated changes from one notification
+        let changes = |notification: Notification| -> Result<Option<UtxoChanges>> {
+            let Notification::UtxosChanged(changed) = notification else { return Ok(None) };
+            let mut out = UtxoChanges::default();
+            for (entries, removed) in [(&changed.removed, true), (&changed.added, false)] {
+                for entry in entries.iter() {
+                    let address = entry.address.as_ref().ok_or_else(|| Error::custom("a notified entry without an address"))?;
+                    let commitment =
+                        owned.get(address).ok_or_else(|| Error::custom(format!("the node notified {address}, not ours")))?;
+                    let script =
+                        extract_pq_commitment(&entry.utxo_entry.script_public_key).map_err(|e| Error::custom(e.to_string()))?;
+                    if &script != commitment {
+                        return Err(Error::custom(format!("the node notified a script for {address} that is not its key")));
+                    }
+                    let key = (entry.outpoint.transaction_id, entry.outpoint.index);
+                    if removed { out.removed.push(key) } else { out.added.push((key, entry.utxo_entry.amount)) }
+                }
             }
-            Ok(())
+            Ok(Some(out))
         };
-        let mut apply =
-            |notification: Notification, view: &mut AHashMap<(TransactionId, u32), u64>, report: &mut PqWatchReport| -> Result<()> {
-                let Notification::UtxosChanged(changed) = notification else { return Ok(()) };
+        // applies everything queued to the view (counted), and returns it for a candidate built from a fresh query
+        let mut drain = |view: &mut UtxoView, report: &mut PqWatchReport| -> Result<Vec<UtxoChanges>> {
+            let mut drained = vec![];
+            while let Ok(notification) = channel.receiver.try_recv() {
+                let Some(change) = changes(notification)? else { continue };
                 report.notifications += 1;
                 report.notifications_last_subscription += 1;
-                for entry in changed.removed.iter() {
-                    check(entry)?;
-                    if view.remove(&(entry.outpoint.transaction_id, entry.outpoint.index)).is_some() {
-                        report.removed += 1;
-                        on_change(format!(
-                            "removed {}:{} {}",
-                            entry.outpoint.transaction_id, entry.outpoint.index, entry.utxo_entry.amount
-                        ));
-                    } else {
-                        report.duplicates += 1;
-                    }
-                }
-                for entry in changed.added.iter() {
-                    check(entry)?;
-                    let key = (entry.outpoint.transaction_id, entry.outpoint.index);
-                    if view.insert(key, entry.utxo_entry.amount).is_none() {
-                        report.added += 1;
-                        on_change(format!("added {}:{} {}", key.0, key.1, entry.utxo_entry.amount));
-                    } else {
-                        report.duplicates += 1;
-                    }
-                }
-                Ok(())
-            };
-        let snapshot = |balance: &PqBalance| balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect();
-        *view = match self.pq_scan_owned(owned).await {
-            Ok(balance) => snapshot(&balance),
-            Err(_) if !self.is_connected() => return Ok(WatchEnd::Disconnected),
-            Err(err) => return Err(err),
+                let (added, removed, duplicates) = apply_utxo_changes(view, &change);
+                report.added += added;
+                report.removed += removed;
+                report.duplicates += duplicates;
+                drained.push(change);
+            }
+            Ok(drained)
         };
+        // the view against a fresh query: a change queued after the query is applied to both, so it is never lost and
+        // never mistaken for a divergence
+        let settle = async |view: &mut UtxoView,
+                            report: &mut PqWatchReport,
+                            drain: &mut (dyn FnMut(&mut UtxoView, &mut PqWatchReport) -> Result<Vec<UtxoChanges>> + Send)|
+               -> Result<Option<UtxoView>> {
+            drain(view, report)?;
+            let Some(mut candidate) = self.pq_watch_scan(owned).await? else { return Ok(None) };
+            for change in drain(view, report)? {
+                apply_utxo_changes(&mut candidate, &change);
+            }
+            Ok(Some(candidate))
+        };
+
+        let Some(snapshot) = self.pq_watch_scan(owned).await? else { return Ok(WatchEnd::Disconnected) };
+        *view = snapshot;
         report.notifications_last_subscription = 0;
         if report.subscriptions == 1 {
             report.initial = view.len();
@@ -403,9 +444,18 @@ impl Wallet {
         let mut next_check = now_ms() + 5000;
         loop {
             if now_ms() >= deadline {
-                // drain what already arrived, then the caller compares with a fresh query
-                while let Ok(notification) = channel.receiver.try_recv() {
-                    apply(notification, view, report)?;
+                // the final reconciliation compares the view as the notifications built it with fresh queries; it never
+                // replaces it, so a missed or extra notification shows as converged = false
+                for attempt in 0..3 {
+                    let Some(candidate) = settle(view, report, &mut drain).await? else { return Ok(WatchEnd::Disconnected) };
+                    report.final_differences = utxo_view_differences(view, &candidate);
+                    if report.final_differences == 0 {
+                        report.converged = true;
+                        break;
+                    }
+                    if attempt < 2 {
+                        workflow_core::task::sleep(std::time::Duration::from_secs(2)).await;
+                    }
                 }
                 return Ok(WatchEnd::Deadline);
             }
@@ -415,28 +465,31 @@ impl Wallet {
             }
             if now_ms() >= next_check {
                 // a gap between snapshot and subscription, or a missed reconnect, shows as a difference from a fresh
-                // query once the queue is empty: take a new snapshot instead of trusting the view
+                // query: the view becomes that query plus the changes queued after it
                 next_check = now_ms() + 5000;
-                while let Ok(notification) = channel.receiver.try_recv() {
-                    apply(notification, view, report)?;
-                }
-                let fresh: AHashMap<_, _> = match self.pq_scan_owned(owned).await {
-                    Ok(balance) => snapshot(&balance),
-                    Err(_) if !self.is_connected() => return Ok(WatchEnd::Disconnected),
-                    Err(err) => return Err(err),
-                };
-                while let Ok(notification) = channel.receiver.try_recv() {
-                    apply(notification, view, report)?;
-                }
-                if fresh != *view {
+                let Some(candidate) = settle(view, report, &mut drain).await? else { return Ok(WatchEnd::Disconnected) };
+                if candidate != *view {
                     report.resnapshots += 1;
-                    *view = fresh;
+                    *view = candidate;
                 }
             }
             select_biased! {
                 notification = channel.receiver.recv().fuse() => {
-                    if let Ok(notification) = notification {
-                        apply(notification, view, report)?;
+                    if let Ok(notification) = notification
+                        && let Some(change) = changes(notification)?
+                    {
+                        report.notifications += 1;
+                        report.notifications_last_subscription += 1;
+                        let (added, removed, duplicates) = apply_utxo_changes(view, &change);
+                        report.added += added;
+                        report.removed += removed;
+                        report.duplicates += duplicates;
+                        for (key, amount) in &change.added {
+                            on_change(format!("added {}:{} {amount}", key.0, key.1));
+                        }
+                        for key in &change.removed {
+                            on_change(format!("removed {}:{}", key.0, key.1));
+                        }
                     }
                 }
                 _ = workflow_core::task::sleep(std::time::Duration::from_millis(500)).fuse() => {}
@@ -732,7 +785,19 @@ impl Wallet {
                 let change = self
                     .pq_update(secret, |inv| inv.begin_operation(operation, &op.chain, &op.destination, op.amount, op.max_fee))
                     .await?;
-                // the coin control confirmed with the intent still applies
+                // the coin control confirmed with the intent still applies, and every selected output must still be
+                // spendable (nothing is dropped silently on resume either)
+                if !op.from.is_empty() {
+                    let balance = self.pq_balance(secret).await?;
+                    for (txid, index) in &op.from {
+                        let key = (TransactionId::from_bytes(*txid), *index);
+                        if !balance.utxos.iter().any(|u| (u.transaction_id, u.index) == key && u.mature && !u.reserved) {
+                            return Err(Error::custom(format!(
+                                "a selected output of {operation} is no longer spendable; cancel it and confirm a new payment"
+                            )));
+                        }
+                    }
+                }
                 let only: Option<AHashSet<(TransactionId, u32)>> =
                     (!op.from.is_empty()).then(|| op.from.iter().map(|(t, i)| (TransactionId::from_bytes(*t), *i)).collect());
                 self.pq_prepare_from(secret, operation, &destination, op.amount, Some(change), only.as_ref()).await?;
@@ -807,5 +872,45 @@ impl Wallet {
     /// Current milliseconds, for receipts.
     pub fn pq_now_ms(&self) -> u64 {
         now_ms()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op(n: u8) -> (TransactionId, u32) {
+        (TransactionId::from_bytes([n; 32]), 0)
+    }
+
+    #[test]
+    fn repeated_and_unknown_changes_converge_to_one_record_per_outpoint() {
+        let mut view = UtxoView::new();
+        let add = UtxoChanges { added: vec![(op(1), 10), (op(2), 20)], removed: vec![] };
+        assert_eq!(apply_utxo_changes(&mut view, &add), (2, 0, 0));
+        assert_eq!(apply_utxo_changes(&mut view, &add), (0, 0, 2), "a repeated notification changes nothing");
+        let spend = UtxoChanges { added: vec![(op(3), 5)], removed: vec![op(1), op(9)] };
+        assert_eq!(apply_utxo_changes(&mut view, &spend), (1, 1, 1), "removing an unknown outpoint is a duplicate");
+        assert_eq!(view, UtxoView::from_iter([(op(2), 20), (op(3), 5)]));
+    }
+
+    #[test]
+    fn a_snapshot_plus_later_changes_loses_nothing_and_a_divergence_is_reported() {
+        // the view follows notifications; a fresh query is taken while one more change is still queued
+        let mut view = UtxoView::from_iter([(op(1), 10)]);
+        let queued = UtxoChanges { added: vec![(op(2), 20)], removed: vec![] };
+        let mut candidate = UtxoView::from_iter([(op(1), 10)]); // the query did not see op(2) yet
+        apply_utxo_changes(&mut view, &queued);
+        apply_utxo_changes(&mut candidate, &queued);
+        assert_eq!(utxo_view_differences(&view, &candidate), 0, "a change queued after the query is no divergence");
+        // a change the query already reflects is applied again as a duplicate, not twice
+        let mut candidate = UtxoView::from_iter([(op(1), 10), (op(2), 20)]);
+        assert_eq!(apply_utxo_changes(&mut candidate, &queued), (0, 0, 1));
+        assert_eq!(utxo_view_differences(&view, &candidate), 0);
+        // a missed notification, an extra one and a wrong amount are all counted
+        let fresh = UtxoView::from_iter([(op(1), 10), (op(2), 21), (op(4), 1)]);
+        let stale = UtxoView::from_iter([(op(1), 10), (op(2), 20), (op(3), 7)]);
+        assert_eq!(utxo_view_differences(&stale, &fresh), 3);
+        assert_eq!(utxo_view_differences(&fresh, &fresh), 0);
     }
 }

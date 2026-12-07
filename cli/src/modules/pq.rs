@@ -183,7 +183,7 @@ impl Pq {
                 let report = wallet.pq_watch(&secret, seconds, |change| tprintln!(ctx, "watch: {change}")).await?;
                 tprintln!(
                     ctx,
-                    "watch done: subscriptions={} reconnects={} initial={} notifications={} notifications_last_subscription={} added={} removed={} duplicates={} resnapshots={} converged={}",
+                    "watch done: subscriptions={} reconnects={} initial={} notifications={} notifications_last_subscription={} added={} removed={} duplicates={} resnapshots={} final_differences={} converged={}",
                     report.subscriptions,
                     report.reconnects,
                     report.initial,
@@ -193,6 +193,7 @@ impl Pq {
                     report.removed,
                     report.duplicates,
                     report.resnapshots,
+                    report.final_differences,
                     report.converged
                 );
                 if let Some(balance) = report.balance {
