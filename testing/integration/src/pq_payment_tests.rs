@@ -16,7 +16,7 @@ use kaspa_consensus_core::{
 use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
 use kaspa_mldsa::{PaymentKey, payment_commitment};
-use kaspa_rpc_core::{RpcBlockColor, RpcUtxosByAddressesEntry, api::rpc::RpcApi};
+use kaspa_rpc_core::{RpcBlockColor, RpcRawBlock, RpcUtxosByAddressesEntry, api::rpc::RpcApi};
 use kaspa_txscript::{pay_to_address_script, pq_signature_script, script_class::ScriptClass};
 use kaspa_utils::networking::ContextualNetAddress;
 use kaspa_wallet_core::tx::{MassCalculator, PqPaymentSigner, SignerT};
@@ -600,7 +600,8 @@ async fn run_core_payment(with_observer: bool) {
         // must receive the winning branch through its actual P2P reconnect.
         for hash in [losing_block, losing_tip] {
             let block = rpc.get_block(hash, true).await.unwrap();
-            let report = client.submit_block(block, false).await.unwrap().report;
+            let raw = RpcRawBlock { header: Header::try_from(&block.header).unwrap().into(), transactions: block.transactions };
+            let report = client.submit_block(raw, false).await.unwrap().report;
             assert!(report.is_success(), "valid competing block {hash} was rejected: {report:?}");
             eventually(
                 || async { peer_client.get_block(hash, true).await.is_ok() },
@@ -620,9 +621,8 @@ async fn run_core_payment(with_observer: bool) {
         let reconciled = capture_payment_checkpoint(&client, merged_tip, &addresses).await;
         verify_payment_checkpoint(&peer_client, merged_tip, &addresses, &reconciled).await;
         verify_payment_checkpoint(&rpc, merged_tip, &addresses, &reconciled).await;
-        assert!(reconciled.1.iter().all(|entry| {
-            entry.outpoint != common_input.outpoint && entry.outpoint.transaction_id != losing_id
-        }));
+        assert!(reconciled.1.iter().all(|entry| entry.outpoint != common_input.outpoint));
+        assert!(reconciled.1.iter().all(|entry| entry.outpoint.transaction_id != losing_id));
         let accepted = reconciled.1.iter().filter(|entry| entry.outpoint.transaction_id == winning_id).collect::<Vec<_>>();
         assert_eq!(accepted.len(), 1);
         assert_eq!(accepted[0].utxo_entry.amount, conflict_value);
@@ -635,9 +635,7 @@ async fn run_core_payment(with_observer: bool) {
         assert!(history.accepted_transaction_ids.iter().any(|entry| entry.accepted_transaction_ids.contains(&winning_id)));
         assert!(history.accepted_transaction_ids.iter().all(|entry| !entry.accepted_transaction_ids.contains(&losing_id)));
         assert!(rpc.get_block(losing_block, true).await.is_ok(), "removed chain block must remain in the DAG");
-        eprintln!(
-            "PQ_PAYMENT_CONFLICT_REORG PASS: removed {losing_id}, accepted {winning_id}, merged sink {merged_tip}"
-        );
+        eprintln!("PQ_PAYMENT_CONFLICT_REORG PASS: removed {losing_id}, accepted {winning_id}, merged sink {merged_tip}");
 
         rpc.disconnect().await.unwrap();
         drop(rpc);
