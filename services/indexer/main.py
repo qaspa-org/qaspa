@@ -107,6 +107,8 @@ async def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, request_shutdown, sig)
 
+    # The restart harness waits for this process to install its handlers before sending TERM/KILL.
+    _logger.info("Indexer loop ready.")
     # start blocks processor working concurrent
     try:
         await bp.loop(start_hash)

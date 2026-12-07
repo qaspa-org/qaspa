@@ -11,6 +11,7 @@
 #           PQ_PAY_BIN: built `pq_pay` example (cargo build --release -p kaspa-testing-integration --example pq_pay):
 #                       money phase, real PQ payment with change and a spend of the received output, signed by the
 #                       Core signer with public corpus test seeds (keys 0 -> 1 -> 2); needs the default PAYOUT_ADDRESS
+#           LIVE_H4_ARTIFACT: verified wallet-h4 artifact root (resume a COPY, use receipt-specific checks).
 #           RUN_BROWSER=1: also run the explorer in Chromium (needs Docker for the socket server, npm deps and
 #                          `npx playwright install chromium` in services/explorer, or PW_CHANNEL=chrome)
 set -euo pipefail
@@ -36,6 +37,8 @@ export DATABASE_URL
 
 work=$(mktemp -d)
 pids=()
+h4_receipt=""
+node_bin="$KASPAD_BIN"
 cleanup() { for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$work"; }
 trap cleanup EXIT
 
@@ -45,8 +48,27 @@ wait_for() { # timeout_seconds description command...
     echo "timeout waiting for $d" >&2; return 1
 }
 
+if [[ -n "${LIVE_H4_ARTIFACT:-}" ]]; then
+    artifact="$(cd "$LIVE_H4_ARTIFACT" && pwd)"
+    # Require the Wallet-owned closed snapshot and original producer metadata, not a corpus rehearsal.
+    (cd "$artifact" && shasum -a 256 -c h4-artifact.sha256 >/dev/null)
+    h4_receipt="$artifact/h4-receipt.json"
+    PAYOUT_ADDRESS=$("$PYTHON" - "$h4_receipt" <<'PY'
+import json,sys
+receipt=json.load(open(sys.argv[1]))
+assert receipt["label"] == "H4", "stand-in is not H5"
+print(receipt["h3_receipt"]["payout_address"])
+PY
+    )
+    cp -a "$artifact/appdir" "$work/node"
+    cp "$artifact/kaspad" "$work/kaspad"
+    chmod +x "$work/kaspad"
+    node_bin="$work/kaspad"
+    echo "== H5: resume a copy of the Wallet-retained H3/H4 node"
+fi
+
 echo "== node: pq-devnet-1, rpc 127.0.0.1:$RPC_PORT, appdir $work/node"
-"$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+"$node_bin" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
     --appdir="$work/node" --rpclisten=127.0.0.1:$RPC_PORT --listen=127.0.0.1:$P2P_PORT \
     >"$work/node.log" 2>&1 &
 pids+=($!)
@@ -79,6 +101,14 @@ run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s)
     (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
         "$PYTHON" -c "from tests import live_check; live_check.wait_caught_up(timeout=300)") \
         || { tail -40 "$work/indexer.log"; exit 1; }
+    # An existing cursor can already equal the sink before the replacement process has installed signal handlers.
+    # Require a fresh startup marker from this process, not a previous run's log or DB state.
+    for _ in $(seq 60); do
+        tail -c +"$log_start" "$work/indexer.log" | grep -q 'Indexer loop ready' && break
+        kill -0 "$p" 2>/dev/null || { tail -40 "$work/indexer.log"; exit 1; }
+        sleep 1
+    done
+    tail -c +"$log_start" "$work/indexer.log" | grep -q 'Indexer loop ready' || { tail -40 "$work/indexer.log"; exit 1; }
     kill -"$stop" "$p"
     if [[ $stop == TERM ]]; then
         wait_for 30 "graceful indexer exit" bash -c "! kill -0 $p"
@@ -90,8 +120,10 @@ run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s)
 
 echo "== indexer: clean backfill, then graceful stop"
 run_indexer_until_caught_up TERM
-(cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
-    LIVE_SNAPSHOT="$work/first.json" "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
+if [[ -z "$h4_receipt" ]]; then
+    (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
+        LIVE_SNAPSHOT="$work/first.json" "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
+fi
 
 echo "== api: /ready, balance, UTXOs, transaction, wrong configured genesis and wrong live node"
 # The wrong-node API must use the correct indexed DB and expected genesis, but a separate real simnet node.
@@ -121,17 +153,36 @@ wait_for 30 "wrong-chain api" curl -fsS "http://127.0.0.1:$((API_PORT + 1))/ping
 wrong_api=$!
 pids+=($wrong_api)
 wait_for 30 "wrong-node api" curl -fsS "http://127.0.0.1:$((API_PORT + 3))/ping"
+api_tests=(tests/test_live_api.py)
+if [[ -n "$h4_receipt" ]]; then
+    # Reward-only history assumptions do not apply to a chain with actual spent wallet outputs.
+    api_tests+=(-k 'ready_reports_expected_chain or wrong_chain_instance or connected_to_other_node')
+fi
 (cd "$services/indexer" && "${indexer_env[@]}" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" LIVE_API_URL="http://127.0.0.1:$API_PORT" \
     LIVE_WRONG_CHAIN_API_URL="http://127.0.0.1:$((API_PORT + 1))" \
-    LIVE_WRONG_NODE_API_URL="http://127.0.0.1:$((API_PORT + 3))" "$PYTHON" -m pytest -q -rs tests/test_live_api.py) \
+    LIVE_WRONG_NODE_API_URL="http://127.0.0.1:$((API_PORT + 3))" "$PYTHON" -m pytest -q -rs "${api_tests[@]}") \
     || { tail -20 "$work/api.log"; tail -20 "$work/api-wrong-node.log"; exit 1; }
 kill "$wrong_api" "$wrong_node"; wait "$wrong_api" "$wrong_node" 2>/dev/null || true
+
+h5_check() {
+    (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
+        PAYOUT_ADDRESS="$PAYOUT_ADDRESS" LIVE_API_URL="http://127.0.0.1:$API_PORT" \
+        LIVE_H4_RECEIPT="$h4_receipt" "$PYTHON" -m pytest -q -rs -s tests/test_live_h4.py) | tee "$work/h5-check.log"
+    grep -E '1 passed' "$work/h5-check.log"
+}
+if [[ -n "$h4_receipt" ]]; then
+    h5_check
+fi
 
 echo "== indexer: restart over the same database, then crash (SIGKILL), restart again"
 run_indexer_until_caught_up KILL
 run_indexer_until_caught_up TERM
-(cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
-    LIVE_SNAPSHOT="$work/first.json" LIVE_EXPECT_SAME=1 "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
+if [[ -n "$h4_receipt" ]]; then
+    h5_check
+else
+    (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
+        LIVE_SNAPSHOT="$work/first.json" LIVE_EXPECT_SAME=1 "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
+fi
 
 echo "== indexer: refuses a node without the configured genesis"
 (cd "$services/indexer" && exec "${indexer_env[@]}" EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) "$PYTHON" main.py) \
@@ -156,7 +207,9 @@ set_network "$network" >/dev/null
 echo "   refused; network_name restored to $network"
 
 money_json="$work/money.jsonl"
-if [[ -n "${PQ_PAY_BIN:-}" ]]; then
+live_money=""
+if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
+    live_money="$money_json"
     echo "== money: PQ payment key0 -> key1 with change, key1 spends it -> key2; miner and indexer running"
     corpus() { python3 -c "import json,sys;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][$1]['$2'])"; }
     [[ "$PAYOUT_ADDRESS" == "$(corpus 0 address)" ]] || { echo "money phase needs the corpus key-0 payout" >&2; exit 1; }
@@ -284,9 +337,12 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
         --threads 2 --target-bps 1 --stats-port 0) >>"$work/miner.log" 2>&1 &
     pids+=($!)
     (cd "$services/explorer" && CI=1 TEST_BASE_URL=http://127.0.0.1:5174 LIVE_PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
-        LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_WRONG_CHAIN_BASE_URL=http://127.0.0.1:5175 LIVE_MONEY="${PQ_PAY_BIN:+$money_json}" \
+        LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_WRONG_CHAIN_BASE_URL=http://127.0.0.1:5175 LIVE_MONEY="$live_money" LIVE_H4_RECEIPT="$h4_receipt" \
         npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --reporter=line) \
         || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; exit 1; }
 fi
 
+if [[ -n "$h4_receipt" ]]; then
+    echo "== H5 money checkpoint and restart PASS (browser run only if RUN_BROWSER=1)"
+fi
 echo "== PASS"

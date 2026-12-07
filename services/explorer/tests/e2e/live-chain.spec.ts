@@ -85,11 +85,15 @@ test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ 
 });
 
 test("a real PQ payment: the recipient shows the exact amount and the transaction its exact fee", async ({ page }) => {
-  test.skip(!process.env.LIVE_MONEY, "no money phase");
-  const pays = readFileSync(process.env.LIVE_MONEY!, "utf8")
-    .trim()
-    .split("\n")
-    .map((l) => JSON.parse(l));
+  test.skip(!process.env.LIVE_MONEY && !process.env.LIVE_H4_RECEIPT, "no money phase");
+  const h4 = process.env.LIVE_H4_RECEIPT ? JSON.parse(readFileSync(process.env.LIVE_H4_RECEIPT, "utf8")) : null;
+  if (h4) expect(h4.label).toBe("H4");
+  const pays = h4
+    ? [h4.pay_with_change, h4.receive_after_backup, h4.spend_recovered]
+    : readFileSync(process.env.LIVE_MONEY!, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l));
   const [pay1, last] = [pays[0], pays[pays.length - 1]]; // the last recipient received exactly one payment
   await page.goto(`/addresses/${last.to}`);
   await expect(page.getByTestId("balance")).toHaveText(
@@ -99,8 +103,10 @@ test("a real PQ payment: the recipient shows the exact amount and the transactio
   await expect(page.getByTestId("tx-amount").first()).toHaveText(
     `${formatSompi(BigInt(last.amount), { group: true, minDecimals: 2, signed: true })} KAS`,
   );
-  await page.goto(`/transactions/${pay1.txid}`);
-  await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay1.fee)));
+  for (const pay of h4 ? pays : [pay1]) {
+    await page.goto(`/transactions/${pay.txid}`);
+    await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay.fee)));
+  }
   await page.goto(`/transactions/${pay1.txid}?tab=inputs`); // the per-input amounts live on the inputs tab
   await expect(page.getByText("Sig Op Count").first()).toBeVisible(); // the inputs table rendered, so the count below is real
   await expect(page.getByTestId("input-amount-unknown")).toHaveCount(0);

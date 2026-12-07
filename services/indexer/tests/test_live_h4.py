@@ -10,8 +10,10 @@ Use the same configured PostgreSQL database as the indexer/API.
 A missing receipt is a skip, not H5 qualification. This checks the money checkpoint,
 not the separate restart/reorg/socket/browser acceptance criteria.
 """
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,16 @@ def test_h4_money_checkpoint():
     receipt = json.loads(Path(receipt_path).read_text())
     assert receipt["label"] == "H4", "stand-in receipts cannot qualify H5"
     h3 = receipt["h3_receipt"]
+    source = h3["source"]
+    assert type(source["mining_run_id"]) is int and source["mining_run_id"] > 0
+    assert re.fullmatch(r"[0-9a-f]{40}", source["mining_commit"])
+    assert re.fullmatch(r"[0-9a-f]{40}", receipt["wallet_commit"])
+    original_bytes = Path(receipt_path).with_name("h3-receipt.original.json").read_bytes()
+    assert hashlib.sha256(original_bytes).hexdigest() == source["h3_receipt_sha256"]
+    original = json.loads(original_bytes)
+    assert original["schema"] == "qaspa.mining.h3-node.v1"
+    assert original["wallet"] == source["h2"]
+    assert original["reward"]["is_coinbase"] is True
     genesis = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8"
     assert h3["identity"]["genesis"] == genesis
     assert h3["identity"]["chain_id"] == "3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d"
@@ -46,12 +58,19 @@ def test_h4_money_checkpoint():
     assert reward["outpoint"] == h3["reward"]["outpoint"]
     assert reward["amount"] == h3["reward"]["amount"]
     assert reward["amount"] == p1["amount"] + p1["fee"] + p1["change"]
+    assert p1["amount"] == p2["amount"] + p2["fee"] + p2["change"]
+    assert p1["change"] + p2["amount"] == p3["amount"] + p3["fee"] + p3["change"]
+    assert all(p["change"] > 0 for p in (p1, p2, p3))
     reward_tx, reward_index = reward["outpoint"].rsplit(":", 1)
     recovered = {f'{p1["txid"]}:1', f'{p2["txid"]}:0'}
     assert set(receipt["restore"]["recovered"]) == recovered
     assert set(p3["inputs"].split(",")) == recovered
     txids = {reward_tx, p1["txid"], p2["txid"], p3["txid"]}
     assert len(txids) == 4
+    assert original["reward"]["transaction_id"] == reward_tx
+    assert original["reward"]["output_index"] == int(reward_index)
+    assert int(original["reward"]["amount_sompi"]) == reward["amount"]
+    assert set(receipt["selected_checkpoint"]["accepted"]) == txids
 
     sink = KeyValueStore.get("vspc_last_start_hash")
     assert cursor_is_sink(sink), "pause mining and wait for indexer catch-up"
@@ -71,6 +90,10 @@ def test_h4_money_checkpoint():
     assert [a["acceptingBlockHash"] for a in accepted] == added
     node_accepted = {txid for a in accepted for txid in a.get("acceptedTransactionIds", [])}
     assert txids <= node_accepted, "receipt transactions must be selected-chain accepted"
+    retained_sink = receipt["selected_checkpoint"]["sink"]
+    assert retained_sink in added, "not the retained H4 chain"
+    prefix = accepted[:added.index(retained_sink) + 1]
+    assert txids <= {txid for a in prefix for txid in a.get("acceptedTransactionIds", [])}
 
     # Address and amounts are derived from the receipt, not the projections under test.
     expected = {
@@ -78,7 +101,9 @@ def test_h4_money_checkpoint():
         (p1["txid"], 0): (p1["amount"], p1["to"], p2["txid"]),
         (p1["txid"], 1): (p1["change"], None, p3["txid"]),
         (p2["txid"], 0): (p2["amount"], p2["to"], p3["txid"]),
+        (p2["txid"], 1): (p2["change"], None, None),
         (p3["txid"], 0): (p3["amount"], p3["to"], None),
+        (p3["txid"], 1): (p3["change"], None, None),
     }
     with session_maker() as s:
         actual = {t.transaction_id: t.is_accepted for t in
@@ -95,6 +120,9 @@ def test_h4_money_checkpoint():
                 assert o.script_public_key_address == address
             assert o.is_spent == (spender is not None)
             assert o.spending_tx_id == spender
+            assert o.script_public_key_address
+            if key == (reward_tx, int(reward_index)):
+                assert bytes(o.script_public_key).hex() == original["reward"]["script_hex"]
             addresses.add(o.script_public_key_address)
 
     for txid in txids:
@@ -106,12 +134,18 @@ def test_h4_money_checkpoint():
                 assert out["amount"] == str(amount)
                 if address is not None:
                     assert out["script_public_key_address"] == address
-        if txid in {p1["txid"], p3["txid"]}:
+        payments = {
+            p1["txid"]: (p1, {reward["outpoint"]}),
+            p2["txid"]: (p2, {f'{p1["txid"]}:0'}),
+            p3["txid"]: (p3, recovered),
+        }
+        if txid in payments:
+            payment, want_inputs = payments[txid]
             inputs = {f'{i["previous_outpoint_hash"]}:{int(i["previous_outpoint_index"])}' for i in tx["inputs"]}
-            assert inputs == ({reward["outpoint"]} if txid == p1["txid"] else recovered)
-        if txid == p1["txid"]:
+            assert inputs == want_inputs and len(tx["inputs"]) == len(want_inputs)
+            assert len(tx["outputs"]) == 2
             assert sum(int(i["previous_outpoint_amount"]) for i in tx["inputs"]) - sum(
-                int(o["amount"]) for o in tx["outputs"]) == p1["fee"]
+                int(o["amount"]) for o in tx["outputs"]) == payment["fee"]
 
     # Compare the selected-chain prefix: the virtual-only tail has the current virtual DAA score.
     daa = int(rpc("getBlockDagInfoRequest")["getBlockDagInfoResponse"]["virtualDaaScore"])
@@ -124,7 +158,9 @@ def test_h4_money_checkpoint():
         for key, (_, _, spender) in expected.items():
             if spender is not None:
                 assert key not in node and key not in db
-        if address == p3["to"]:
-            assert db[(p3["txid"], 0)][0] == p3["amount"]
+        for key, (amount, _, spender) in expected.items():
+            if spender is None and rows[key].script_public_key_address == address:
+                assert db[key][0] == amount
+                assert node[key][0] == amount
     assert KeyValueStore.get("vspc_last_start_hash") == sink and cursor_is_sink(sink)
     print(f"H5 money checkpoint: sink={sink}, H3 reward={reward['outpoint']}, H4 spend={p3['txid']}")
