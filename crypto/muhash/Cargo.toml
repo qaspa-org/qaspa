@@ -21,7 +21,10 @@ rayon = { workspace = true, optional = true }
 [dev-dependencies]
 blake2b_simd.workspace = true
 criterion.workspace = true
+kaspa-database.workspace = true
 rand.workspace = true
+rocksdb.workspace = true
+tempfile.workspace = true
 
 [[bench]]
 name = "bench"

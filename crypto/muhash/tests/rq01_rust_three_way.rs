@@ -38,22 +38,25 @@ impl Queue {
         self.events.push_back(e);
     }
     fn apply(&mut self, rm: &[&[u8]], ad: &[&[u8]]) {
+        self.apply_observed(rm, ad, |_, _| {});
+    }
+    fn apply_observed(&mut self, rm: &[&[u8]], ad: &[&[u8]], mut observe: impl FnMut(bool, Event)) {
         for &r in rm {
             let d = h(b"record", &[r]);
             assert_eq!(self.live.remove(&key(r)), Some(d));
             assert!(self.digests.remove(&d));
-            self.append(Event { op:0, digest:d });
+            let e = Event { op:0, digest:d }; observe(true, e); self.append(e);
             for _ in 0..self.events.len().min(6) {
                 let e = self.events.pop_front().unwrap();
-                self.head = link(&self.head,e);
-                if e.op == 1 && self.digests.contains(&e.digest) { self.append(e); }
+                observe(false, e); self.head = link(&self.head,e);
+                if e.op == 1 && self.digests.contains(&e.digest) { observe(true, e); self.append(e); }
             }
         }
         for &r in ad {
             let d = h(b"record", &[r]);
             assert!(self.live.insert(key(r),d).is_none());
             assert!(self.digests.insert(d));
-            self.append(Event { op:1, digest:d });
+            let e = Event { op:1, digest:d }; observe(true, e); self.append(e);
         }
         assert!(self.events.len() <= 2*self.live.len()+2);
     }
@@ -74,7 +77,7 @@ impl Queue {
     }
 }
 type Tree<'a> = Option<Box<Node<'a>>>;
-struct Node<'a> { repr: &'a [u8], digest: D, kind: Kind<'a> }
+struct Node<'a> { repr: &'a [u8], digest: D, kind: Kind<'a>, persisted: bool }
 enum Kind<'a> { Leaf, Branch { pos: usize, left: Box<Node<'a>>, right: Box<Node<'a>> } }
 fn bit(r: &[u8], pos: usize) -> bool { (r[pos/8] >> (7-pos%8)) & 1 != 0 }
 fn split(a: &[u8], b: &[u8]) -> usize {
@@ -88,11 +91,11 @@ impl Node<'_> {
         match &self.kind { Kind::Leaf => 288, Kind::Branch{pos,..} => *pos }
     }
 }
-fn leaf(r: &[u8]) -> Box<Node<'_>> { Box::new(Node{repr:r,digest:h(b"leaf",&[r]),kind:Kind::Leaf}) }
+fn leaf(r: &[u8]) -> Box<Node<'_>> { Box::new(Node{repr:r,digest:h(b"leaf",&[r]),kind:Kind::Leaf,persisted:false}) }
 fn branch<'a>(pos:usize,left:Box<Node<'a>>,right:Box<Node<'a>>) -> Box<Node<'a>> {
     assert!(left.pos()>pos && right.pos()>pos && !bit(left.repr,pos) && bit(right.repr,pos));
     let digest = h(b"branch",&[&((287-pos) as u16).to_be_bytes(),&left.digest,&right.digest]);
-    Box::new(Node{repr:left.repr,digest,kind:Kind::Branch{pos,left,right}})
+    Box::new(Node{repr:left.repr,digest,kind:Kind::Branch{pos,left,right},persisted:false})
 }
 fn put<'a>(tree:Tree<'a>,item:Box<Node<'a>>) -> Box<Node<'a>> {
     let Some(node)=tree else { return item };
@@ -206,3 +209,6 @@ fn rq01_rust_three_way() {
     }
     assert_eq!(rows,13); println!("RQ01_RUST3 COMPLETE rows={rows}");
 }
+
+#[path = "support/rq01_storage.rs"]
+mod rq01_storage;

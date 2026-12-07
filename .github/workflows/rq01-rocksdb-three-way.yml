@@ -1,0 +1,58 @@
+name: RQ01 isolated RocksDB three-way comparison
+on:
+  push:
+    branches: [research/rq01-rocksdb-three-way-20261207]
+permissions:
+  contents: read
+concurrency:
+  group: rq01-rocksdb-three-way
+  cancel-in-progress: false
+jobs:
+  storage:
+    name: Matched storage, rollback and process-exit controls (research)
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libssl-dev
+          rustc +1.88.0 --version
+      - name: Compile once
+        run: cargo +1.88.0 test --locked --release -p kaspa-muhash --test rq01_rust_three_way --no-run
+      - name: Same real RocksDB pilot across algorithms and WAL sync modes
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RQ01_DATA="$RUNNER_TEMP/rq01-records.bin"
+          python3 docs/product/research/fixtures/rq01_generate_native_records.py "$RQ01_DATA"
+          for n in 10000 200000 1000000; do
+            for sync in 0 1; do
+              if [[ "$n" == 1000000 && "$sync" == 1 ]]; then continue; fi
+              for alg in mu queue trie; do
+                RQ01_N="$n" RQ01_SYNC="$sync" RQ01_ALG="$alg" cargo +1.88.0 test --locked --release -p kaspa-muhash --test rq01_rust_three_way -- --ignored --exact rq01_storage::rq01_storage --nocapture 2>&1 | tee -a "$RUNNER_TEMP/rq01-storage.log"
+              done
+            done
+          done
+          python3 - "$RUNNER_TEMP/rq01-storage.log" <<'PY'
+          import re, sys
+          lines = [s for s in open(sys.argv[1]) if s.startswith("RQ01_STORAGE ")]
+          rows = [dict(re.findall(r"(\w+)=([^ ]+)", s.strip())) for s in lines]
+          expected = {(a,str(n),str(bool(s)).lower()) for a in ("mu","queue","trie") for n in (10000,200000,1000000) for s in (0,1) if (n,s)!=(1000000,1)}
+          assert len(rows)==len(expected)==15
+          assert {(r["alg"],r["n"],r["sync"]) for r in rows}==expected
+          assert all(r["replay"]=="PASS" and r["blocks"]=="64" and int(r["disk_bytes"])>0 for r in rows)
+          assert sum(int(r["crashes"]) for r in rows)==12
+          print("RQ01_STORAGE_COMPLETE rows=15 crash_controls=12")
+          PY
+          rm "$RQ01_DATA"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rq01-storage-log
+          path: ${{ runner.temp }}/rq01-storage.log
+          if-no-files-found: warn

@@ -3700,12 +3700,15 @@ version = "1.1.0"
 dependencies = [
  "blake2b_simd",
  "criterion",
+ "kaspa-database",
  "kaspa-hashes",
  "kaspa-math",
  "rand 0.8.5",
  "rand_chacha 0.3.1",
  "rayon",
+ "rocksdb",
  "serde",
+ "tempfile",
 ]
 
 [[package]]
