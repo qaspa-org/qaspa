@@ -174,12 +174,12 @@ enum NodeRejection {
 
 fn classify_node_rejection(error: &str) -> Option<NodeRejection> {
     let report = error.split_once("Block rejected by node:")?.1.trim();
-    if report.starts_with("Reject(BlockInvalid)") {
-        Some(NodeRejection::Invalid)
-    } else if report.starts_with("Reject(IsInIBD)") || report.starts_with("Reject(RouteIsFull)") {
+    if report.starts_with("Reject(IsInIBD)") || report.starts_with("Reject(RouteIsFull)") {
         Some(NodeRejection::TemporarilyUnavailable)
     } else {
-        None
+        // Every explicit rejection is terminal unless the node reports a known
+        // temporary refusal. Never store a future reject reason as Unconfirmed.
+        Some(NodeRejection::Invalid)
     }
 }
 
@@ -187,7 +187,7 @@ fn classify_node_rejection(error: &str) -> Option<NodeRejection> {
 /// Fail closed for every explicit node rejection, including a future reason
 /// not yet represented in NodeRejection.
 fn submit_error_may_have_been_accepted(error: &str) -> bool {
-    !error.contains("Block rejected by node:")
+    classify_node_rejection(error).is_none()
 }
 
 /// Pool shares use the same inclusive target boundary as consensus PoW.
@@ -196,7 +196,7 @@ fn meets_pool_share_target(pow: &BigUint, target: &BigUint) -> bool {
     !target.is_zero() && pow <= target
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DuplicateSubmitOutcome {
     InFlight,
     Unconfirmed { actual_hash: Hash, was_duplicate: bool, nonce: u64, blue_score: u64 },
@@ -1946,9 +1946,9 @@ mod node_submit_outcome_tests {
             classify_node_rejection("Failed to submit block: Block rejected by node: Reject(BlockInvalid)"),
             Some(NodeRejection::Invalid)
         );
-        assert!(!submit_error_may_have_been_accepted(
-            "Failed to submit block: Block rejected by node: Reject(FutureReason)"
-        ));
+        let future_rejection = "Failed to submit block: Block rejected by node: Reject(FutureReason)";
+        assert_eq!(classify_node_rejection(future_rejection), Some(NodeRejection::Invalid));
+        assert!(!submit_error_may_have_been_accepted(future_rejection));
 
         for explicit_rejection in [
             "Block rejected by node: Reject(BlockInvalid)",
@@ -2105,5 +2105,4 @@ mod duplicate_guard_tests {
         assert_eq!(guard.get("b", start + Duration::from_secs(12)), None);
         assert_eq!(guard.get("a", start + Duration::from_secs(12)), Some(DuplicateSubmitOutcome::Accepted));
     }
-
 }
