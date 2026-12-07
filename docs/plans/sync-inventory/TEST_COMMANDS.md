@@ -694,6 +694,8 @@ changes remain conditional/deferred as recorded in the implementation map.
 ~~~bash
 cargo test --locked -p kaspa-stratum-bridge set_client_vardiff_does_not_recreate_pruned_stats
 cargo test --locked -p kaspa-stratum-bridge duplicate_worker_names_keep_wallet_stats_and_share_dedup_separate
+cargo test --locked -p kaspa-stratum-bridge test_worker_prom_session_syncs_start_time_for_current_wallet
+cargo test --locked -p kaspa-stratum-bridge test_default_worker_name_when_miner_omits_dot_worker
 cargo test --locked -p kaspa-stratum-bridge worker_session_metric_reinitialization_preserves_accounting
 cargo test --locked -p kaspa-stratum-bridge disconnected_worker_block_totals_remain_available
 node --test bridge/tests/dashboard-blocks.test.cjs
