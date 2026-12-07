@@ -1,0 +1,41 @@
+# Qaspa PQ research-only executable fixtures
+
+**These scripts are independent toy/source-semantic checks, not Qaspa Rust tests, consensus acceptance, formal cryptographic proofs, peer-network E2E or audit certificates.** They use Python 3's standard library and disposable deterministic integers; they do not use private funds or the current wallet storage.
+
+## New independent queue/Merkle and SQLite investigations — 7 December
+
+- [Minimal exact-base hash-queue invariant script](hash_queue_consensus_regressions_min.py): 5,000 deterministic operations, empty-after-drain root, and minimum 6-coin/2-spend batch cleanup root divergence under synthetic records.
+- [Toy SQLite atomic state update](utxo_sqlite_atomicity_spike.py): one DB transaction vs intentionally split UTXO/queue/root writes with reconnect. It is **not RocksDB** and cannot simulate power loss.
+- [Measured 8k/50k/200k Merkle comparison and source assumptions](../UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md). The larger Python prototype and raw JSON samples were supplied as a conversation archive, not automatically accepted as production consensus.
+
+Run the two new repository fixtures with Python 3 (no external packages) from the repository root. They must *not* become required PR CI gates or be described as a Rust/Kaspa/Qaspa network qualification.
+
+## Compressed tree and exact queue rollback — 7 December
+
+- [Persistent crit-bit trie vs baseline queue](utxo_persistent_trie_spike.py): five shared synthetic workloads, full-record DAA replacement, independent sorted build and full set oracle. [Recorded raw JSON](utxo_persistent_trie_results_2026-12-07.json).
+- [Reversible queue journal](utxo_queue_journal_spike.py): 1,000-block branches A/B/A; 3,000 forward + 3,000 inverse transitions, checks every previous queue root and exact parent events/live indices. [Recorded raw JSON](utxo_queue_journal_results_2026-12-07.json).
+- [Full research and source map](../UTXO_COMMITMENT_DAG_TRIE_DECISION_2026-12-07.md). Both scripts run from the repository root with Python 3 and assertions enabled; neither is native consensus, real GHOSTDAG or RocksDB qualification.
+
+## Reproduce
+
+```sh
+python3 docs/product/research/fixtures/hash_queue_model.py
+python3 docs/product/research/fixtures/hash_queue_adversarial_checks.py
+python3 docs/product/research/fixtures/wallet_acceptance_counterexample.py
+```
+
+**`hash_queue_model.py`:** seed `20261207`, 100,000 creates/spends, 55,126 creates / 44,874 spends, 10,252 remaining live UTXOs, 13,506 queued events, max observed queue bound occupancy 0.697531, 101 full-chain/last-sign checkpoints, 1,223,959 SHA-384 calls **including check/recompute costs**. Uses a deliberately O(N) live oracle and simplified record identity. No real node/DB, selected-parent ordering or fee benchmark.
+
+**`hash_queue_adversarial_checks.py`:** depth-14 unique symbolic reachable-state enumeration: 119,323 checked states, 258,533 transitions, no `len(queue) > 2*N+2` or reconstructed-set mismatch. Synthetic newest/oldest/alternating/random creates/spends over five cycles of 2,500 steps each, plus full drains, gave peak occupancy ratios 0.760870 / 0.842995 / 0.792793 / 0.839286. Newest-first **in-memory** batch checks linked 27 events across seven batches and rejected a mutated last event. **Finite symbolic experiments do not prove the unbounded size theorem, cryptographic security, valid Kaspa record encoding, atomic rollback, or BlockDAG correctness.**
+
+**`wallet_acceptance_counterexample.py`:** source-level Boolean `PaymentKeyInventory::reconcile` condition admits a false `Accepted` outcome for an ordinary non-restored TxA when a distinct valid TxB spent the same outpoint. Independent selected-chain oracle says TxA was never accepted. The script's `PASS` means **the model exposes an incorrect inference**, not that Qaspa Rust/real network reproduced a bug. The follow-up belongs to Wallet #37 P1-05/H4's negative tests on actual trusted node accepted-tx identities. It is not a reason to hold W1 durability or H2 key-coverage slices.
+
+## Reading
+
+[Assurance and regression research](../PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md), [existing original Kaspa hash-queue design analysis](../UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md), [MVP research index](../README.md).
+
+If a fixture changes, record the exact Git SHA, Python interpreter, seed, commands, observed output and a clear statement of which *real consensus or wallet claim it did not validate*. Never treat source/model `PASS` as genuine Rust CI/E2E or independent PQ cryptography certification. More realistic tests should be implemented in the **existing owning PR** when their exact dependency is ready, not in a second production test harness.
+
+## Native cross-check and fresh snapshot (2026-12-07)
+
+[Report, commands and qualification limits](../UTXO_COMMITMENT_NATIVE_SNAPSHOT_2026-12-07.md). New fixtures: [C++17](utxo_native_spike.cpp), [Python cross-check](utxo_native_verify.py), [native raw measurements](utxo_native_results_2026-12-07.json), [snapshot import](utxo_snapshot_spike.py), [snapshot raw results](utxo_snapshot_results_2026-12-07.json). All 6,588 paired roots, hash counters, 20 negative cases and 256 continuation roots passed on x86_64. C++/libsodium is native algorithm evidence only, not Qaspa Rust/RocksDB or real network qualification. Do not disable assertions.
