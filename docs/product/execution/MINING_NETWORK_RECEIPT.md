@@ -811,7 +811,7 @@ tests remain **NOT RUN** on this source until the exact-head workflow executes.
 
 | Pass | Boundary reviewed | Outcome |
 |---:|---|---|
-| 1 | Scope, ownership and changed-file boundary | 27 changed paths within Mining's delegated boundary; no Core/Wallet implementation ownership copied |
+| 1 | Scope, ownership and changed-file boundary | 28 changed paths within Mining's delegated boundary; no Core/Wallet implementation ownership copied |
 | 2 | Sync #29 → Core #33 → Mining ancestry | Latest parent intake checked and updated |
 | 3 | PQ identity configuration and reconnect | Source-reviewed; trusted expected identity required |
 | 4 | Data-directory marker and reset ordering | Source-reviewed; mismatch preflight precedes reset |
