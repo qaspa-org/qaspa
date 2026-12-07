@@ -246,7 +246,7 @@ jobs:
           (
             cd mining-network-logs
             find executables built-cli corpus -type f -print0 | sort -z | xargs -0 sha256sum
-            sha256sum reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt
+            sha256sum profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()
