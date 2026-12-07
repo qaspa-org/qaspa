@@ -1,0 +1,5 @@
+# Run the observed slow tail early; do not filter or skip any tests.
+# The 5,000-block Simpa pruning test finished last in seven baseline runs.
+[[profile.default.overrides]]
+filter = 'package(=simpa) & binary(=simpa) & test(=tests::test_pruning_via_simpa)'
+priority = 100
