@@ -345,55 +345,25 @@ impl Wallet {
         Ok(report)
     }
 
-    /// Re-establishes a lost wRPC connection to the same URL, one bounded attempt at a time, until `deadline`. The
-    /// last failure is kept in the error, so a node that never comes back is diagnosable.
+    /// Wait for the existing wRPC client's background reconnect loop after a transport loss.
+    ///
+    /// The WebSocket client automatically retries a dropped connection. Calling the high-level
+    /// `KaspaRpcClient::connect` here is incorrect: it first calls `disconnect`, which shuts down
+    /// that background retry service and can hang while the old socket is closing. Wait for the
+    /// normal Connected event to flow through UtxoProcessor instead.
     async fn pq_reconnect(&self, deadline: u64) -> Result<()> {
-        use kaspa_wrpc_client::prelude::{ConnectOptions, ConnectStrategy};
-        let mut attempts = 0;
-        let mut last = String::from("no attempt");
+        let client = self
+            .try_wrpc_client()
+            .ok_or_else(|| Error::custom("the wallet has no wRPC client to reconnect"))?;
+        let url = client.url();
         while !self.is_connected() {
             if now_ms() >= deadline {
                 return Err(Error::custom(format!(
-                    "the node did not come back before the watch ended ({attempts} connection attempts; last: {last})"
+                    "the node did not reconnect before the watch ended (transport_connected={}, url={url:?})",
+                    client.rpc_client().is_connected()
                 )));
             }
-            match self.try_wrpc_client() {
-                Some(client) => {
-                    attempts += 1;
-                    let url = client.url();
-                    let options = ConnectOptions {
-                        block_async_connect: true,
-                        strategy: ConnectStrategy::Fallback,
-                        url: url.clone(),
-                        connect_timeout: Some(std::time::Duration::from_secs(5)),
-                        retry_interval: None,
-                    };
-                    match bounded(
-                        async { client.connect(Some(options)).await.map_err(|e| Error::custom(e.to_string())) },
-                        deadline,
-                        "connect",
-                    )
-                    .await
-                    {
-                        Ok(_) => {
-                            // the wallet's connection state follows the client's connect event (UtxoProcessor)
-                            for _ in 0..50 {
-                                if self.is_connected() {
-                                    break;
-                                }
-                                workflow_core::task::sleep(std::time::Duration::from_millis(100)).await;
-                            }
-                            if !self.is_connected() {
-                                last = format!("connected to {url:?}, but the wallet did not report the connection");
-                            }
-                            continue;
-                        }
-                        Err(err) => last = format!("{url:?}: {err}"),
-                    }
-                }
-                None => last = "no wRPC client".to_string(),
-            }
-            workflow_core::task::sleep(std::time::Duration::from_secs(1)).await;
+            workflow_core::task::sleep(std::time::Duration::from_millis(100)).await;
         }
         Ok(())
     }
