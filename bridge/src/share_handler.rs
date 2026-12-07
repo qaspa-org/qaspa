@@ -189,7 +189,9 @@ struct DuplicateSubmitGuard {
     ttl: Duration,
     max_entries: usize,
     entries: HashMap<String, DuplicateSubmitEntry>,
-    order: VecDeque<String>,
+    // Timestamp generations let outcome refreshes move to the back without
+    // an O(n) search/removal on the share-submission hot path.
+    order: VecDeque<(String, Instant)>,
 }
 
 impl DuplicateSubmitGuard {
@@ -198,25 +200,31 @@ impl DuplicateSubmitGuard {
     }
 
     fn prune(&mut self, now: Instant) {
-        while let Some(front) = self.order.front() {
-            let remove = match self.entries.get(front) {
-                Some(e) => now.duration_since(e.ts) > self.ttl,
-                None => true,
+        while let Some((front_key, front_ts)) = self.order.front() {
+            let remove_front = match self.entries.get(front_key) {
+                Some(entry) if entry.ts == *front_ts => now.duration_since(entry.ts) > self.ttl,
+                Some(_) | None => true,
             };
-            if remove {
-                if let Some(key) = self.order.pop_front() {
-                    self.entries.remove(&key);
-                }
-            } else {
+            if !remove_front {
                 break;
+            }
+
+            let Some((key, timestamp)) = self.order.pop_front() else {
+                break;
+            };
+            // A stale queue generation must not remove a newer reservation
+            // for the same share.
+            if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp && now.duration_since(entry.ts) > self.ttl) {
+                self.entries.remove(&key);
             }
         }
 
         while self.entries.len() > self.max_entries {
-            if let Some(key) = self.order.pop_front() {
-                self.entries.remove(&key);
-            } else {
+            let Some((key, timestamp)) = self.order.pop_front() else {
                 break;
+            };
+            if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp) {
+                self.entries.remove(&key);
             }
         }
     }
@@ -229,15 +237,17 @@ impl DuplicateSubmitGuard {
             return Some(entry.outcome);
         }
         self.entries.insert(key.clone(), DuplicateSubmitEntry { ts: now, outcome: DuplicateSubmitOutcome::InFlight });
-        self.order.push_back(key);
+        self.order.push_back((key, now));
+        self.prune(now);
         None
     }
 
     fn set_outcome(&mut self, key: &str, now: Instant, outcome: DuplicateSubmitOutcome) {
         self.prune(now);
-        if let Some(e) = self.entries.get_mut(key) {
-            e.ts = now;
-            e.outcome = outcome;
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.ts = now;
+            entry.outcome = outcome;
+            self.order.push_back((key.to_string(), now));
         }
     }
 }
@@ -1734,6 +1744,42 @@ mod retention_tests {
         guard.set_outcome(&first_key, now, DuplicateSubmitOutcome::Accepted);
         assert_eq!(guard.reserve(first_key.clone(), now), Some(DuplicateSubmitOutcome::Accepted));
         assert_eq!(guard.reserve(first_key, now + Duration::from_secs(181)), None);
+    }
+
+    #[test]
+    fn duplicate_guard_prunes_expired_entries_behind_refreshed_outcomes() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 3);
+        let start = Instant::now();
+        let first = "first-share".to_string();
+        let second = "second-share".to_string();
+
+        assert_eq!(guard.reserve(first.clone(), start), None);
+        assert_eq!(guard.reserve(second.clone(), start + Duration::from_secs(10)), None);
+        guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
+
+        assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(191)), None);
+        assert_eq!(guard.reserve(second, start + Duration::from_secs(192)), None);
+        assert_eq!(
+            guard.reserve(first, start + Duration::from_secs(192)),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
+    }
+
+    #[test]
+    fn duplicate_guard_evicts_oldest_live_entry_after_outcome_refresh() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 2);
+        let start = Instant::now();
+        let first = "first-share".to_string();
+
+        assert_eq!(guard.reserve(first.clone(), start), None);
+        assert_eq!(guard.reserve("second-share".to_string(), start + Duration::from_secs(10)), None);
+        guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
+
+        assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(101)), None);
+        assert_eq!(
+            guard.reserve(first, start + Duration::from_secs(102)),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
     }
 
     #[test]
