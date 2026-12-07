@@ -1,9 +1,9 @@
 import { Accepted, NotAccepted } from "../Accepted";
 import Coinbase from "../Coinbase";
 import ErrorMessage from "../ErrorMessage";
-import LoadingMessage from "../LoadingMessage";
 import IconMessageBox from "../IconMessageBox";
 import KasLink from "../KasLink";
+import LoadingMessage from "../LoadingMessage";
 import PageSelector from "../PageSelector";
 import PageTable from "../PageTable";
 import Spinner from "../Spinner";
@@ -17,11 +17,15 @@ import { useAddressBalance } from "../hooks/useAddressBalance";
 import { useAddressNames } from "../hooks/useAddressNames";
 import { useAddressTxCount } from "../hooks/useAddressTxCount";
 import { useAddressUtxos } from "../hooks/useAddressUtxos";
+import { useIndexState } from "../hooks/useIndexState";
 import { useTransactions } from "../hooks/useTransactions";
 import FooterHelper from "../layout/FooterHelper";
-import { isValidKaspaAddressSyntax } from "../utils/kaspa";
 import { isStealthAddress } from "../utils/address";
+import { INDEX_STATE_TEXT } from "../utils/indexState";
+import { isValidKaspaAddressSyntax } from "../utils/kaspa";
+import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 import type { Route } from "./+types/addressdetails";
+import type { AxiosError } from "axios";
 import dayjs from "dayjs";
 import localeData from "dayjs/plugin/localeData";
 import localizedFormat from "dayjs/plugin/localizedFormat";
@@ -29,7 +33,6 @@ import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
 import React, { useContext, useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router";
-import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 
 dayjs().locale("en");
 dayjs.extend(relativeTime);
@@ -65,7 +68,13 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
     return <StealthAddressInfo address={address} />;
   }
 
-  const { data, isLoading: isLoadingAddressBalance } = useAddressBalance(address);
+  const {
+    data,
+    isLoading: isLoadingAddressBalance,
+    isError: balanceFailed,
+    error: balanceError,
+  } = useAddressBalance(address);
+  const { state: indexStatus } = useIndexState();
   const { data: utxoData, isLoading: isLoadingUtxoData } = useAddressUtxos(address);
   const { data: txCount, isLoading: isLoadingTxCount } = useAddressTxCount(address);
   const { data: addressNames } = useAddressNames();
@@ -121,6 +130,9 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
     return params.get("tab") === tab;
   };
 
+  // A balance is shown only from an actual response: an error is never displayed as zero, and a zero is labelled
+  // verified only when the index is ready for the expected chain.
+  const unsupportedAddress = balanceFailed && (balanceError as AxiosError | null)?.response?.status === 400;
   const balanceSompi = parseSompi(data?.balance ?? "0");
   const balance = formatSompi(balanceSompi, { group: true, minDecimals: 2 });
   const LoadingSpinner = () => <Spinner className="h-5 w-5" />;
@@ -135,15 +147,27 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
 
         <span className="mt-4 mb-0">Balance</span>
 
-        {!isLoadingAddressBalance ? (
-          <span className="flex flex-row items-center text-[32px]">
-            {balance.split(".")[0]}.<span className="self-end pb-[0.4rem] text-2xl">{balance.split(".")[1] ?? "00"}</span>
+        {balanceFailed ? (
+          <span className="text-red-600 dark:text-red-400" data-testid="balance-state">
+            {unsupportedAddress
+              ? "Unsupported or malformed address for this network."
+              : "Balance unavailable: the indexer could not be reached."}
+          </span>
+        ) : !isLoadingAddressBalance ? (
+          <span className="flex flex-row items-center text-[32px]" data-testid="balance">
+            {balance.split(".")[0]}.
+            <span className="self-end pb-[0.4rem] text-2xl">{balance.split(".")[1] ?? "00"}</span>
             <Kaspa className="fill-primary ml-1 h-8 w-8" />
           </span>
         ) : (
           <LoadingSpinner />
         )}
-        {!isLoadingAddressBalance ? (
+        {!balanceFailed && !isLoadingAddressBalance && indexStatus !== "ready" && indexStatus !== "loading" && (
+          <span className="ml-1 text-amber-600 dark:text-amber-400" data-testid="balance-state">
+            Not verified: {INDEX_STATE_TEXT[indexStatus]}
+          </span>
+        )}
+        {balanceFailed ? null : !isLoadingAddressBalance ? (
           <span className="ml-1 text-gray-500 dark:text-gray-400">
             {numeral(sompiToApproxKas(balanceSompi) * (marketData?.price || 0)).format("$0,0.00")}
           </span>
@@ -171,7 +195,9 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
           <FieldName name="Transactions" infoText="Total number of transactions involving this address." />
           <FieldValue value={!isLoadingTxCount && txCount ? numeral(txCount.total).format("0,") : <LoadingSpinner />} />
           <FieldName name="UTXOs" infoText="Unspent, available outputs available at this address." />
-          <FieldValue value={!isLoadingUtxoData && utxoData ? numeral(utxoData.length).format("0,") : <LoadingSpinner />} />
+          <FieldValue
+            value={!isLoadingUtxoData && utxoData ? numeral(utxoData.length).format("0,") : <LoadingSpinner />}
+          />
         </div>
       </div>
 
@@ -225,7 +251,9 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
                           .map(
                             (input, inputIndex) =>
                               input.previous_outpoint_address && (
-                                <li key={`${input.previous_outpoint_hash}-${input.previous_outpoint_index}-${inputIndex}`}>
+                                <li
+                                  key={`${input.previous_outpoint_hash}-${input.previous_outpoint_index}-${inputIndex}`}
+                                >
                                   <KasLink
                                     link={input.previous_outpoint_address !== loaderData.address}
                                     linkType="address"
@@ -385,8 +413,8 @@ function StealthAddressInfo({ address }: { address: string }) {
         <div className="p-6 bg-purple-50 dark:bg-purple-900/30 rounded-lg border border-purple-200 dark:border-purple-800">
           <h2 className="text-xl font-semibold text-purple-800 dark:text-purple-300 mb-4">Privacy Notice</h2>
           <p className="text-purple-700 dark:text-purple-400 mb-4">
-            This is a <strong>stealth address</strong>. By design, stealth addresses provide
-            receiver privacy and cannot be publicly tracked.
+            This is a <strong>stealth address</strong>. By design, stealth addresses provide receiver privacy and cannot
+            be publicly tracked.
           </p>
           <ul className="list-disc list-inside text-purple-700 dark:text-purple-400 space-y-2 mb-4">
             <li>Balance and transaction history are not publicly visible</li>
@@ -394,27 +422,24 @@ function StealthAddressInfo({ address }: { address: string }) {
             <li>This is a privacy feature, not a limitation</li>
           </ul>
           <p className="text-purple-600 dark:text-purple-400 text-sm">
-            To view your transactions, use a wallet that supports stealth address scanning
-            with your private scan key.
+            To view your transactions, use a wallet that supports stealth address scanning with your private scan key.
           </p>
         </div>
 
         <div className="mt-6 p-4 bg-gray-50 dark:bg-slate-700 rounded-lg">
           <h3 className="font-semibold text-gray-700 dark:text-gray-300 mb-3">About Stealth Addresses</h3>
           <p className="text-gray-600 dark:text-gray-400 text-sm">
-            Stealth addresses use cryptographic techniques to generate unique one-time
-            addresses for each transaction. The sender can send funds using only the
-            stealth address, while the recipient scans the blockchain using their
-            private scan key to find payments intended for them.
+            Stealth addresses use cryptographic techniques to generate unique one-time addresses for each transaction.
+            The sender can send funds using only the stealth address, while the recipient scans the blockchain using
+            their private scan key to find payments intended for them.
           </p>
         </div>
       </div>
 
       <FooterHelper icon={AccountBalanceWallet}>
         <span>
-          Stealth addresses provide enhanced privacy by making it impossible to link
-          incoming payments to a public address. They are a key component of Qaspa&apos;s
-          privacy features.
+          Stealth addresses provide enhanced privacy by making it impossible to link incoming payments to a public
+          address. They are a key component of Qaspa&apos;s privacy features.
         </span>
       </FooterHelper>
     </>
@@ -423,9 +448,5 @@ function StealthAddressInfo({ address }: { address: string }) {
 
 // Error boundary for React Router
 export function ErrorBoundary() {
-  return (
-    <ErrorMessage>
-      An error occurred while loading this address. Please try again later.
-    </ErrorMessage>
-  );
+  return <ErrorMessage>An error occurred while loading this address. Please try again later.</ErrorMessage>;
 }
