@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"sync"
-	"time"
 )
 
 // requiredSchemaVersion is the migration the indexer writes against (services/indexer/dbsession.py).
@@ -23,6 +23,8 @@ type indexState struct {
 	CursorDAAScore   uint64
 	HistoryStart     string
 	HistoryFromGenes bool
+	NetworkName      string
+	IncompleteReason string
 }
 
 // readiness is the /ready body. Ready means the indexed view can be served as current for the expected chain; a
@@ -34,7 +36,8 @@ type readiness struct {
 }
 
 // evaluateReadiness is pure: every input is a fact gathered by the caller.
-// nodeDAA is nil when the node is disabled or unreachable.
+// On a configured chain, nodeDAA is supplied only after the API node's identity has been verified.
+// On an unconfigured legacy network it is only a freshness observation, never proof of readiness.
 func evaluateReadiness(dbErr error, st indexState, expectedGenesis string, nodeDAA *uint64, maxLag uint64) (readiness, int) {
 	r := readiness{Status: "ready", Checks: map[string]string{}, Coverage: map[string]any{}}
 	fail := func(check, state string) {
@@ -55,6 +58,8 @@ func evaluateReadiness(dbErr error, st indexState, expectedGenesis string, nodeD
 	}
 
 	switch {
+	case st.IncompleteReason != "":
+		fail("index_progress", "incomplete_history")
 	case st.Cursor == "":
 		fail("index_progress", "not_started")
 	case !st.CursorStored:
@@ -68,7 +73,7 @@ func evaluateReadiness(dbErr error, st indexState, expectedGenesis string, nodeD
 	switch {
 	case expectedGenesis == "":
 		fail("chain", "unconfigured")
-	case st.HistoryStart == "":
+	case st.HistoryStart == "" || st.NetworkName == "":
 		fail("chain", "unknown")
 	case !st.HistoryFromGenes:
 		fail("chain", "unverified")
@@ -79,10 +84,21 @@ func evaluateReadiness(dbErr error, st indexState, expectedGenesis string, nodeD
 	}
 
 	switch {
+	case expectedGenesis == "":
+		fail("node_chain", "unconfigured")
+	case nodeDAA == nil:
+		fail("node_chain", "unverified")
+	default:
+		r.Checks["node_chain"] = "ok"
+	}
+
+	switch {
 	case nodeDAA == nil:
 		fail("freshness", "unknown")
 	case st.Cursor == "" || !st.CursorStored:
 		fail("freshness", "unknown")
+	case *nodeDAA < st.CursorDAAScore:
+		fail("freshness", "node_behind_index")
 	case *nodeDAA > st.CursorDAAScore && *nodeDAA-st.CursorDAAScore > maxLag:
 		fail("freshness", "stale")
 	default:
@@ -91,6 +107,10 @@ func evaluateReadiness(dbErr error, st indexState, expectedGenesis string, nodeD
 
 	r.Coverage["history_start_hash"] = st.HistoryStart
 	r.Coverage["history_from_genesis"] = st.HistoryFromGenes
+	r.Coverage["network_name"] = st.NetworkName
+	if st.IncompleteReason != "" {
+		r.Coverage["incomplete_reason"] = st.IncompleteReason
+	}
 	r.Coverage["cursor"] = st.Cursor
 	if st.CursorStored {
 		r.Coverage["cursor_daa_score"] = st.CursorDAAScore
@@ -119,7 +139,7 @@ func loadIndexState(ctx context.Context, pool *pgxpool.Pool) (indexState, error)
 		return st, nil // vars may not exist yet
 	}
 	rows, err := pool.Query(ctx, `SELECT key, value FROM vars
-		WHERE key IN ('vspc_last_start_hash', 'history_start_hash', 'history_from_genesis')`)
+		WHERE key IN ('vspc_last_start_hash', 'history_start_hash', 'history_from_genesis', 'network_name', 'index_incomplete_reason')`)
 	if err != nil {
 		return st, err
 	}
@@ -136,6 +156,10 @@ func loadIndexState(ctx context.Context, pool *pgxpool.Pool) (indexState, error)
 			st.HistoryStart = v
 		case "history_from_genesis":
 			st.HistoryFromGenes = v == "true"
+		case "network_name":
+			st.NetworkName = v
+		case "index_incomplete_reason":
+			st.IncompleteReason = v
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -160,24 +184,30 @@ func isUndefinedTable(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
 }
 
-// daaCache keeps the node's virtual DAA score for a short time, so unauthenticated /ready traffic costs at most one
-// node call per ttl and cannot queue the shared node client behind it. A failed fetch is cached too (as unknown).
+// Cache only for the same expected chain and live RPC connection epoch.
+type daaCacheKey struct {
+	network, genesis string
+	epoch            uint64
+}
+
+// daaCache bounds readiness RPC traffic. A failed fetch is cached too (as unknown).
 type daaCache struct {
 	mu    sync.Mutex
 	ttl   time.Duration
 	at    time.Time
 	value *uint64
+	key   daaCacheKey
 	now   func() time.Time
 }
 
-func (c *daaCache) get(ctx context.Context, fetch func(context.Context) (uint64, error)) *uint64 {
+func (c *daaCache) get(ctx context.Context, key daaCacheKey, fetch func(context.Context) (uint64, error)) *uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if !c.at.IsZero() && now.Sub(c.at) < c.ttl {
+	if c.key == key && !c.at.IsZero() && now.Sub(c.at) < c.ttl {
 		return c.value
 	}
-	c.value, c.at = nil, now
+	c.value, c.at, c.key = nil, now, key
 	if v, err := fetch(ctx); err == nil {
 		c.value = &v
 	}

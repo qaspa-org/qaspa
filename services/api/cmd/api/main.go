@@ -225,8 +225,20 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 			st, dbErr = loadIndexState(ctx, database.Pool)
 		}
 		var nodeDAA *uint64
-		if kaspadClient != nil && kaspadClient.IsConnected() {
-			nodeDAA = nodeDAACache.get(ctx, kaspadClient.GetVirtualDAAScore)
+		if dbErr == nil && kaspadClient != nil {
+			if epoch := kaspadClient.ConnectionEpoch(); epoch != 0 {
+				key := daaCacheKey{network: st.NetworkName, genesis: cfg.Readiness.ExpectedGenesisHash, epoch: epoch}
+				nodeDAA = nodeDAACache.get(ctx, key, func(ctx context.Context) (uint64, error) {
+					if key.genesis == "" {
+						// Legacy unconfigured test networks may observe lag but never report ready.
+						return kaspadClient.GetVirtualDAAScore(ctx)
+					}
+					return kaspadClient.GetVerifiedVirtualDAAScore(ctx, key.network, key.genesis, epoch)
+				})
+				if kaspadClient.ConnectionEpoch() != epoch {
+					nodeDAA = nil
+				}
+			}
 		}
 		body, code := evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
 		httpserver.JSON(w, code, body)

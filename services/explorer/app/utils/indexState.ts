@@ -11,6 +11,8 @@ export interface ReadyResponse {
     cursor?: string;
     cursor_daa_score?: number;
     node_virtual_daa_score?: number;
+    network_name?: string;
+    incomplete_reason?: string;
   };
 }
 
@@ -31,9 +33,9 @@ export function indexState(ready: ReadyResponse | undefined, failed: boolean): I
   const c = ready.checks ?? {};
   if (c.database === "unavailable") return "unavailable";
   if (c.chain === "wrong_chain") return "wrong_chain";
-  if (c.chain === "unverified") return "incomplete_history";
-  if (c.chain && c.chain !== "ok") return "unverified_chain";
-  if (c.freshness === "stale") return "stale";
+  if (c.chain === "unverified" || c.index_progress === "incomplete_history") return "incomplete_history";
+  if ((c.chain && c.chain !== "ok") || (c.node_chain && c.node_chain !== "ok")) return "unverified_chain";
+  if (c.freshness === "stale" || c.freshness === "node_behind_index") return "stale";
   return "not_ready";
 }
 
@@ -42,9 +44,9 @@ export const INDEX_STATE_TEXT: Record<Exclude<IndexState, "ready">, string> = {
   unavailable: "Indexer data is unavailable. Values shown may be missing or out of date.",
   wrong_chain: "The index belongs to a different chain than this explorer expects. Values are not shown as valid.",
   incomplete_history:
-    "The index starts after genesis (the node had pruned older blocks). Earlier transactions are missing and balances are not complete history.",
+    "The index does not have complete acceptance history. Some blocks or transactions may be unavailable; displayed balances are not verified as complete.",
   unverified_chain: "The index's chain could not be verified. Values are not confirmed.",
-  stale: "The index is behind the node. Recent transactions and balances may be missing.",
+  stale: "The index and the connected node are not at a consistent checkpoint. Recent transactions and balances may be missing.",
   not_ready: "The index is not ready yet. Values shown may be incomplete.",
 };
 

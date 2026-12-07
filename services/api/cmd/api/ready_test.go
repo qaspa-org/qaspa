@@ -16,7 +16,7 @@ func u64(v uint64) *uint64 { return &v }
 
 func goodState() indexState {
 	return indexState{SchemaVersion: 3, Cursor: "c", CursorStored: true, CursorDAAScore: 1000,
-		HistoryStart: genesis, HistoryFromGenes: true}
+		HistoryStart: genesis, HistoryFromGenes: true, NetworkName: "test-network"}
 }
 
 func TestEvaluateReadiness(t *testing.T) {
@@ -40,7 +40,10 @@ func TestEvaluateReadiness(t *testing.T) {
 		{"node unknown", nil, nil, genesis, nil, "freshness", "unknown"},
 		{"stale", nil, nil, genesis, u64(1601), "freshness", "stale"},
 		{"lag at bound", nil, nil, genesis, u64(1600), "", ""},
-		{"node behind index", nil, nil, genesis, u64(900), "", ""},
+		{"node behind index", nil, nil, genesis, u64(900), "freshness", "node_behind_index"},
+		{"API node unverified", nil, nil, genesis, nil, "node_chain", "unverified"},
+		{"missing index network", nil, func(s *indexState) { s.NetworkName = "" }, genesis, u64(1100), "chain", "unknown"},
+		{"incomplete index", nil, func(s *indexState) { s.IncompleteReason = "missing_accepted_transactions" }, genesis, u64(1100), "index_progress", "incomplete_history"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,7 +80,7 @@ func TestLoadIndexState_Integration(t *testing.T) {
 
 	db.InsertBlock(t, genesis, 0, 0)
 	db.InsertBlock(t, "cc", 42, 42)
-	for k, v := range map[string]string{"vspc_last_start_hash": "cc", "history_start_hash": genesis, "history_from_genesis": "true"} {
+	for k, v := range map[string]string{"vspc_last_start_hash": "cc", "history_start_hash": genesis, "history_from_genesis": "true", "network_name": "test-network"} {
 		if _, err := db.Pool.Exec(ctx, `INSERT INTO vars(key, value) VALUES ($1, $2)`, k, v); err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +90,7 @@ func TestLoadIndexState_Integration(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := indexState{SchemaVersion: st.SchemaVersion, Cursor: "cc", CursorStored: true, CursorDAAScore: 42,
-		HistoryStart: genesis, HistoryFromGenes: true}
+		HistoryStart: genesis, HistoryFromGenes: true, NetworkName: "test-network"}
 	if st != want {
 		t.Fatalf("got %+v want %+v", st, want)
 	}
@@ -102,8 +105,9 @@ func TestDAACache_OneNodeCallPerTTL(t *testing.T) {
 	calls := 0
 	fetch := func(context.Context) (uint64, error) { calls++; return uint64(100 + calls), nil }
 	ctx := context.Background()
+	key := daaCacheKey{network: "test-network", genesis: genesis, epoch: 1}
 	for i := 0; i < 50; i++ {
-		if v := c.get(ctx, fetch); v == nil || *v != 101 {
+		if v := c.get(ctx, key, fetch); v == nil || *v != 101 {
 			t.Fatalf("got %v", v)
 		}
 	}
@@ -111,11 +115,15 @@ func TestDAACache_OneNodeCallPerTTL(t *testing.T) {
 		t.Fatalf("calls %d", calls)
 	}
 	now = now.Add(2 * time.Second)
-	if v := c.get(ctx, fetch); *v != 102 || calls != 2 {
+	if v := c.get(ctx, key, fetch); *v != 102 || calls != 2 {
 		t.Fatalf("after ttl: %v calls %d", *v, calls)
 	}
 	now = now.Add(2 * time.Second)
-	if v := c.get(ctx, func(context.Context) (uint64, error) { calls++; return 0, errors.New("down") }); v != nil {
+	if v := c.get(ctx, key, func(context.Context) (uint64, error) { calls++; return 0, errors.New("down") }); v != nil {
 		t.Fatalf("failed fetch must be unknown, got %v", *v)
+	}
+	key.epoch++
+	if v := c.get(ctx, key, fetch); v == nil || *v != 104 || calls != 4 {
+		t.Fatalf("reconnection must invalidate cached verification: %v calls %d", v, calls)
 	}
 }

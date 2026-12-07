@@ -16,6 +16,9 @@ describe("indexState", () => {
     expect(indexState(ready("not_ready", { database: "ok", chain: "wrong_chain" }), false)).toBe("wrong_chain");
     expect(indexState(ready("not_ready", { chain: "unverified" }), false)).toBe("incomplete_history");
     expect(indexState(ready("not_ready", { chain: "unconfigured" }), false)).toBe("unverified_chain");
+    expect(indexState(ready("not_ready", { chain: "ok", node_chain: "unverified" }), false)).toBe("unverified_chain");
+    expect(indexState(ready("not_ready", { chain: "ok", index_progress: "incomplete_history" }), false)).toBe("incomplete_history");
+    expect(indexState(ready("not_ready", { chain: "ok", freshness: "node_behind_index" }), false)).toBe("stale");
     expect(indexState(ready("not_ready", { chain: "ok", freshness: "stale" }), false)).toBe("stale");
     expect(indexState(ready("not_ready", { chain: "ok", index_progress: "not_started" }), false)).toBe("not_ready");
   });

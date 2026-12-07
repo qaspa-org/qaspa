@@ -32,7 +32,7 @@ def get(path):
 def test_ready_reports_expected_chain_and_coverage():
     status, body = get("/ready")
     assert (status, body["status"]) == (200, "ready"), body
-    assert body["checks"] == {"database": "ok", "schema": "ok", "index_progress": "ok", "chain": "ok", "freshness": "ok"}
+    assert body["checks"] == {"database": "ok", "schema": "ok", "index_progress": "ok", "chain": "ok", "node_chain": "ok", "freshness": "ok"}
     assert body["coverage"]["history_from_genesis"] is True
 
 
