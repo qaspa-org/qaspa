@@ -2,7 +2,7 @@
 
 **Owner:** W, assigned to a person when implementation starts. C owns the payment/crypto contract; C/N and the integration owner assemble the money path.
 **State:** documentation-ready assignment; no runtime implementation or qualification is established. H1 is not frozen by this document.
-**Historical source intake:** sync parent `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`; master/product intake `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`. These are provenance, not the active dispatch base. **Dispatch snapshot checked 7 December 2026:** #29 `1fec2b64`, Core #33 `ad5ca393`, Mining #34 `88c3dbfa`, Services #35 `7be8d53e`. Revalidate live PR heads and the actual `mvp/core` branch before creating or updating the wallet branch.
+**Historical source intake:** sync parent `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`; master/product intake `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`. These are provenance, not the active dispatch base. **Dispatch snapshot checked 7 December 2026 immediately before this clarification:** #29 `dfa15046`, Core #33 `2cf18cb3`, Mining #34 `7105226f`, Services #35 `3bc6b416`. Revalidate live PR heads and the actual `mvp/core` branch before creating or updating the wallet branch.
 **Branch when implementation starts:** `mvp/wallet-storage`, based on `mvp/core`; the foundation targets `sync/rusty-kaspa-integration`. Wallet is reviewed as a child, not merged back into either parent branch.
 **Initial execution profile:** native Linux x86_64, controlled local/dev network and separate data directories. W selects and records the actual local filesystem/lock primitives within this profile; public launch and additional-platform support are outside this assignment.
 
@@ -75,6 +75,16 @@ P0-11 explicitly permits independent atomic-write work before the key-material c
 Prefer the qualified library's agreed independent per-key representation; do not derive the persisted format from an internal Rust object or installed crate version.
 Supporting an experimental predecessor representation is an explicit input, not a requirement to support every historical format.
 
+## Mandatory Core cryptographic consumption boundary
+
+Follow the hard gate in [WALLET_GOAL.md](WALLET_GOAL.md#core-cryptography-integration--non-negotiable). The concrete current Core API has been source-checked on #33 `2cf18cb3`: use `kaspa_mldsa::PaymentKey` for independent ordinary B payment keys, `payment_commitment()` / `verify_payment()` for the canonical public authorization checks, and Core's `PqPaymentSigner` for complete transaction signing. The signer is exported from the existing generator module at `wallet/core/src/tx/generator/signer.rs`; C retains ownership of that file and hands W the exact revision/interface before integration. Use the shared Core destination/output and mass/fee implementations and corpus.
+
+The new B storage record is a versioned authenticated envelope around the explicit 32-byte `ml-dsa-seed` v1 / suite 1 material and its owner, account, chain/profile, output and public-commitment interpretation. Reconstruct with `PaymentKey::from_seed()` and verify the public key/commitment before exposure. Do not serialize the `PaymentKey` object, implement crypto locally, use legacy classical signers, turn expanded keys into seeds, or silently regenerate/migrate unsupported keys. PQ transaction signing must fail closed if the Core API, profile, key, prevouts or platform is unsupported.
+
+The current Core payment-key generation/signing target is Linux x86_64, matching this card's initial profile. Other platforms are out of scope until Core support and real tests exist; no classical fallback is permitted. Also keep the claim precise: ML-DSA payment signatures are PQ signatures, but existing wallet-file encryption, password KDF, backup transport and entropy-source assurance are separate properties. Do not call the entire wallet quantum-resistant until those layers have their own review and qualification; do not add a second encryption scheme in W.
+
+Before H2, execute the real Core-key generate → encrypted persist → close/reopen → reconstruct → public-key/commitment match → shared address/output → Core signer → real node acceptance/relay path, plus fail-closed negative cases. Record exact source/corpus revisions and executed assertions. Mocks or a locally duplicated signer/codec do not qualify.
+
 ## First assignable task now: the existing native commit boundary
 
 Assign the **writer-only part of P1-04** first. It consumes the selected Linux profile and existing wallet records; it does not require a new PQ schema. Work only in disposable profiles under isolated test directories. Record filesystem/locking assumptions and preserve the original fixture; loss/corruption scenarios never target a user's wallet.
@@ -131,7 +141,7 @@ No funding cycle is permitted: W produces H2 before funds; N consumes it with C'
 1. Use one backend for ordinary receive, balance, send, send-all and status. Keep its minimum authoritative operation/reservation record inside the authenticated snapshot; optional history is not the authority.
 2. Reserve eligible owned inputs and covered fresh change under the same writer. Two local sends cannot commit overlapping input reservations independently.
 3. Bind one scoped operation handle to the confirmed destination, amount, network and fee envelope. Concurrent confirmation and a lost initial acknowledgement resume the saved operation rather than automatically creating another.
-4. Sign the captured confirmed revision through C's real API, then recheck session/revision, finalized shape and actual fee. Changed intent or fee requiring confirmation cannot pass through an old acknowledgement.
+4. Sign the captured confirmed revision through Core's `PqPaymentSigner` with the actual populated prevouts and trusted chain/profile context; use Core's shared builder and resource/mass/fee APIs. Recheck session/revision, finalized shape and actual fee. Changed intent or fee requiring confirmation cannot pass through an old acknowledgement. Never call a Wallet-local signer or use a classical fallback.
 5. Durably persist original signed bytes, P0-defined identifiers, input/change associations and operation state before any first broadcast. Keep exact-byte comparison evidence separately where transaction identity does not cover all witness bytes.
 6. Serialize pre-submission cancellation and the first-attempt transition. Commit the possibly-submitted marker before RPC, release the writer for network I/O and conservatively handle a crash between marker and call.
 7. Treat timeout/lost reply as unknown/pending. Reconcile the original identity and outpoints; any permitted rebroadcast uses identical original bytes, never automatic re-signing, fee/input replacement or a second payment.
