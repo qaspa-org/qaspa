@@ -2,6 +2,10 @@
 
 **Last research batch:** 7 December 2026. **Status:** evolving engineering analysis; nothing in this folder selects a consensus protocol, licenses a new spending class, establishes a quantum security proof, or creates an implementation/CI/merge blocker. The canonical owner-approved scope, bytes, tests and gates remain in [`../QASPA_MVP.md`](../QASPA_MVP.md), [`../DECISION_REGISTER.md`](../DECISION_REGISTER.md), [`../RISK_REGISTER.md`](../RISK_REGISTER.md), the [Core candidate protocol in `mvp/core`](https://github.com/qaspa-org/qaspa/blob/mvp/core/docs/protocol/PQ_PAYMENT_V1.md), and the actual C/W/N/S implementation PRs. Source statements marked `candidate`, `hypothesis`, `toy`, `source-reported` or `NOT RUN` are not verified implementations.
 
+## Latest RQ-01 decision-facing summary
+
+[Native evidence, recommendation, candidate snapshot replay and remaining F1–F10 scope](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md). Earlier measurements and statuses are retained below as historical evidence; read this summary for current conclusions.
+
 ## Start here by task
 
 | You are working on… | Read first | Decision/owner boundary |

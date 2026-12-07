@@ -116,3 +116,5 @@ Priority ranks severity of an incorrect design and information value; it is not 
 ## 7. Remaining limitations and preservation
 
 No native Rust compiler or RocksDB library was available in the research execution environment; native F1–F9 tests, real network reorg, durable IBD, cryptographic proof/audit and target hardware performance are NOT RUN. The two executed Python fixtures are reproducible and their output is checked in. Source-based claims are pinned; estimates and test design are non-normative. Research code under fixtures is not wired into product or mandatory CI. Current work owners continue without waiting for this research. Escalate genuine tradeoffs with reliability/confidence/complexity/production+test LOC, including what measurement would change each score, and obtain explicit owner choice before changing consensus.
+
+**Current results and decision-facing matrix:** [latest consolidated evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md). Historical NOT RUN entries above reflect their original observation, not current state.

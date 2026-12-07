@@ -85,3 +85,7 @@ Boundary verifier: `python3 utxo_queue_boundary_spike.py`, [raw results](queue_b
 ## Completed native storage and P2P results
 
 [Report](../UTXO_COMMITMENT_STORAGE_TRANSPORT_RESULTS_2026-12-07.md), [decoded job evidence](rq01_storage_transport_results.json). Test sources and artifacts are pinned in the report. Existing MuHash transport vs isolated candidate storage; not selected candidate networking or release proof.
+
+## Native-trace candidate snapshot replay and independent write-count oracle
+
+[Decision evidence](../UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md). Run the two commands there; inputs and exact executed outputs retained. Fresh opening/continuation is a research fixture on native accepted data, not production candidate protocol.
