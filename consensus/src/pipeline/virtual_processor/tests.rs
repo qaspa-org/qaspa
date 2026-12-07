@@ -329,7 +329,7 @@ async fn merged_reward_queries_preserve_omitted_blue_output_positions_and_distin
     let funding = (1..=2u8)
         .map(|tag| {
             let outpoint = TransactionOutpoint::new(Hash::from_bytes([tag; 32]), 0);
-            let entry = UtxoEntry::new(1_000, payout_script.clone(), config.genesis.daa_score, false);
+            let entry = UtxoEntry::new(1_000_000, payout_script.clone(), config.genesis.daa_score, false);
             (outpoint, entry)
         })
         .collect::<Vec<_>>();
@@ -390,7 +390,7 @@ async fn merged_reward_queries_include_zero_and_positive_selected_parent_red_agg
         let funding = (1..=3u8)
             .map(|tag| {
                 let outpoint = TransactionOutpoint::new(Hash::from_bytes([tag; 32]), 0);
-                let entry = UtxoEntry::new(1_000, payout_script.clone(), config.genesis.daa_score, false);
+                let entry = UtxoEntry::new(1_000_000, payout_script.clone(), config.genesis.daa_score, false);
                 (outpoint, entry)
             })
             .collect::<Vec<_>>();
