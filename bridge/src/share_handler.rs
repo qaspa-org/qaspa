@@ -202,7 +202,6 @@ enum DuplicateSubmitOutcome {
     Unconfirmed { actual_hash: Hash, was_duplicate: bool, nonce: u64, blue_score: u64 },
     Accepted,
     Stale,
-    LowDiff,
     Bad,
 }
 
@@ -689,12 +688,6 @@ impl ShareHandler {
                 }
                 DuplicateSubmitOutcome::Stale => {
                     ctx.reply_stale_share(event.id.clone()).await?;
-                    return Ok(());
-                }
-                DuplicateSubmitOutcome::LowDiff => {
-                    if let Some(id) = &event.id {
-                        let _ = ctx.reply_low_diff_share(id).await;
-                    }
                     return Ok(());
                 }
                 DuplicateSubmitOutcome::Bad => {
@@ -1251,11 +1244,10 @@ impl ShareHandler {
                 let _ = ctx.reply_low_diff_share(id).await;
             }
 
-            {
-                let now = Instant::now();
-                let mut guard = self.duplicate_submit_guard.lock();
-                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::LowDiff);
-            }
+            // LowDiff depends on the current pool target, which VarDiff may
+            // change while this job remains in the ring. Do not cache a target-
+            // relative rejection under the immutable header/nonce identity.
+            self.duplicate_submit_guard.lock().forget(&submit_key);
             return Ok(());
         }
 
@@ -2236,6 +2228,25 @@ mod duplicate_guard_tests {
         guard.set_outcome(&key, now, DuplicateSubmitOutcome::Accepted);
         assert_eq!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Accepted));
         assert!(guard.get("worker|3|0002", now).is_none());
+    }
+
+    #[test]
+    fn low_diff_can_be_rechecked_after_vardiff_target_changes() {
+        let pow = BigUint::from(10u8);
+        let old_target = BigUint::from(9u8);
+        let new_target = BigUint::from(11u8);
+        assert!(!meets_pool_share_target(&pow, &old_target));
+        assert!(meets_pool_share_target(&pow, &new_target));
+
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
+        let key = "wallet-a|worker|same-header".to_string();
+        let now = Instant::now();
+        assert_eq!(guard.reserve(key.clone(), now), None);
+
+        // handle_submit forgets the target-relative LowDiff result. The same
+        // immutable block identity can therefore be checked against the new target.
+        guard.forget(&key);
+        assert_eq!(guard.reserve(key, now + Duration::from_secs(1)), None);
     }
 
     #[test]
