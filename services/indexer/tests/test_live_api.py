@@ -86,4 +86,9 @@ def test_address_history_lists_only_accepted_transactions():
     assert status == 200 and count["total"] == n, count
     status, page = get(f"/addresses/{PAYOUT}/full-transactions?limit=100")
     assert status == 200 and page["total"] == n
-    assert all(t["isInput"] is False and int(t["amount"]) > 0 for t in page["transactions"])
+    rows = page["transactions"]
+    assert len(rows) == n and len({t["transactionId"] for t in rows}) == n  # one row per transaction
+    assert all(int(t["received"]) > 0 and t["spent"] == "0" for t in rows)  # coinbase-only chain: rewards only
+    with session_maker() as s:
+        rewards = {u.transaction_id: u.amount for u in s.execute(select(Utxo).where(Utxo.address == PAYOUT)).scalars()}
+    assert {t["transactionId"]: int(t["received"]) for t in rows} == rewards

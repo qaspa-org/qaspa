@@ -35,7 +35,8 @@ export function indexState(ready: ReadyResponse | undefined, failed: boolean): I
   return "not_ready";
 }
 
-export const INDEX_STATE_TEXT: Record<Exclude<IndexState, "ready" | "loading">, string> = {
+export const INDEX_STATE_TEXT: Record<Exclude<IndexState, "ready">, string> = {
+  loading: "Checking the index state.",
   unavailable: "Indexer data is unavailable. Values shown may be missing or out of date.",
   wrong_chain: "The index belongs to a different chain than this explorer expects. Values are not shown as valid.",
   unverified_chain: "The index's chain could not be verified. Values are not confirmed.",

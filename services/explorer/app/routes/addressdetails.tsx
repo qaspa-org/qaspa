@@ -1,5 +1,4 @@
-import { Accepted, NotAccepted } from "../Accepted";
-import Coinbase from "../Coinbase";
+import { Accepted } from "../Accepted";
 import ErrorMessage from "../ErrorMessage";
 import IconMessageBox from "../IconMessageBox";
 import KasLink from "../KasLink";
@@ -9,10 +8,10 @@ import PageTable from "../PageTable";
 import Spinner from "../Spinner";
 import Tooltip, { TooltipDisplayMode } from "../Tooltip";
 import AccountBalanceWallet from "../assets/account_balance_wallet.svg";
-import ArrowRight from "../assets/arrow-right.svg";
 import Info from "../assets/info.svg";
 import Kaspa from "../assets/kaspa.svg";
 import { MarketDataContext } from "../context/MarketDataProvider";
+import { parsePQAddress, isPQAddressCandidate } from "../crypto/pqAddress";
 import { useAddressBalance } from "../hooks/useAddressBalance";
 import { useAddressNames } from "../hooks/useAddressNames";
 import { useAddressTxCount } from "../hooks/useAddressTxCount";
@@ -45,7 +44,8 @@ export async function loader({ params }: Route.LoaderArgs) {
   if (!isValidKaspaAddressSyntax(address))
     throw new Response(`Kaspa address ${address} doesn't follow the kaspa address schema.`, { status: 400 });
 
-  return { address };
+  // pq-devnet-1 addresses are case-insensitive; compare and query the canonical (lowercase) form
+  return { address: isPQAddressCandidate(address) ? (parsePQAddress(address)?.address ?? address) : address };
 }
 
 export function meta({ params }: Route.LoaderArgs) {
@@ -82,12 +82,10 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
   const [beforeAfter, setBeforeAfter] = useState<number[]>([0, 0]);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
-  const [expand, setExpand] = useState<string[]>([]);
 
   useEffect(() => {
     setBeforeAfter([0, 0]); // Reset beforeAfter state
     setCurrentPage(1); // Reset currentPage state
-    setExpand([]); // Reset expand state when address changes
   }, [address]);
 
   // fetch transactions with resolve_previous_outpoints set to "light"
@@ -162,7 +160,7 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
         ) : (
           <LoadingSpinner />
         )}
-        {!balanceFailed && !isLoadingAddressBalance && indexStatus !== "ready" && indexStatus !== "loading" && (
+        {!balanceFailed && !isLoadingAddressBalance && indexStatus !== "ready" && (
           <span className="ml-1 text-amber-600 dark:text-amber-400" data-testid="balance-state">
             Not verified: {INDEX_STATE_TEXT[indexStatus]}
           </span>
@@ -229,96 +227,35 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
               <>
                 <PageTable
                   alignTop
-                  headers={["Timestamp", "ID", "From", "", "To", "Amount", "Status"]}
+                  headers={["Timestamp", "ID", "Received", "Spent", "Amount", "Status"]}
                   className="w-full md:text-sm lg:text-base"
-                  additionalClassNames={{
-                    2: "md:w-40 lg:w-50",
-                    4: "md:w-40 lg:w-50",
-                    3: "hidden md:table-cell",
-                  }}
+                  additionalClassNames={{ 2: "hidden md:table-cell", 3: "hidden md:table-cell" }}
                   rows={(transactions || []).map((transaction) => [
                     <Tooltip
-                      message={dayjs(transaction.block_time).format("MMM D, YYYY h:mm A")}
+                      message={dayjs(transaction.blockTime).format("MMM D, YYYY h:mm A")}
                       display={TooltipDisplayMode.Hover}
                     >
-                      {dayjs(transaction.block_time).fromNow()}
+                      {dayjs(transaction.blockTime).fromNow()}
                     </Tooltip>,
-                    <KasLink shorten linkType="transaction" link to={transaction.transaction_id} mono />,
-                    (transaction.inputs || []).length > 0 ? (
-                      <ul className="leading-tight">
-                        {(transaction.inputs || [])
-                          .slice(0, !expand.includes(transaction.transaction_id) ? 5 : undefined)
-                          .map(
-                            (input, inputIndex) =>
-                              input.previous_outpoint_address && (
-                                <li
-                                  key={`${input.previous_outpoint_hash}-${input.previous_outpoint_index}-${inputIndex}`}
-                                >
-                                  <KasLink
-                                    link={input.previous_outpoint_address !== loaderData.address}
-                                    linkType="address"
-                                    to={input.previous_outpoint_address}
-                                    shorten
-                                    resolveName
-                                    mono
-                                  />
-                                </li>
-                              ),
-                          )}
-                        {(transaction.inputs || []).length > 5 && !expand.includes(transaction.transaction_id) && (
-                          <span
-                            className="text-link cursor-pointer hover:underline"
-                            onClick={() => setExpand((expand) => expand.concat(transaction.transaction_id))}
-                          >
-                            Show more (+{(transaction.inputs?.length ?? 0) - 5})
-                          </span>
-                        )}
-                      </ul>
-                    ) : (
-                      <Coinbase />
-                    ),
-                    <ArrowRight className="inline h-4 w-4" />,
-                    <ul className="leading-tight">
-                      {(transaction.outputs || []).map((output, outputIndex) => (
-                        <li key={`${output.script_public_key_address ?? "unknown"}-${outputIndex}`}>
-                          {output.script_public_key_address ? (
-                            <KasLink
-                              linkType="address"
-                              to={output.script_public_key_address}
-                              link={loaderData.address !== output.script_public_key_address}
-                              shorten
-                              resolveName
-                              mono
-                            />
-                          ) : (
-                            <span className="text-gray-400 dark:text-gray-500 italic">Unknown</span>
-                          )}
-                        </li>
-                      ))}
-                    </ul>,
-                    <>
-                      {formatSompi(
-                        (transaction.inputs || []).reduce(
-                          (acc, input) =>
-                            acc -
-                            (loaderData.address === (input.previous_outpoint_address || "")
-                              ? parseSompi(input.previous_outpoint_amount ?? "0")
-                              : 0n),
-                          0n,
-                        ) +
-                          (transaction.outputs || []).reduce(
-                            (acc, output) =>
-                              acc +
-                              (loaderData.address === output.script_public_key_address
-                                ? parseSompi(output.amount)
-                                : 0n),
-                            0n,
-                          ),
-                        { group: true, minDecimals: 2, signed: true },
-                      )}
+                    <KasLink shorten linkType="transaction" link to={transaction.transactionId} mono />,
+                    <span className="text-nowrap">
+                      {formatSompi(parseSompi(transaction.received), { group: true, minDecimals: 2 })}
+                    </span>,
+                    <span className="text-nowrap">
+                      {formatSompi(parseSompi(transaction.spent), { group: true, minDecimals: 2 })}
+                    </span>,
+                    <span data-testid="tx-amount">
+                      {formatSompi(parseSompi(transaction.received) - parseSompi(transaction.spent), {
+                        group: true,
+                        minDecimals: 2,
+                        signed: true,
+                      })}
                       <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
-                    </>,
-                    <span className="text-sm">{transaction.is_accepted ? <Accepted /> : <NotAccepted />}</span>,
+                    </span>,
+                    // the address history holds only selected-chain-accepted transactions
+                    <span className="text-sm">
+                      <Accepted />
+                    </span>,
                   ])}
                 />
                 <div className="ms-auto me-5 flex flex-row justify-center items-center">

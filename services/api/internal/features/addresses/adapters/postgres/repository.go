@@ -132,8 +132,8 @@ func (r *Repository) GetTransactions(ctx context.Context, address string, limit,
 			TransactionID: row.TransactionID,
 			BlockDAAScore: uint64(row.BlockDaaScore),
 			BlockTime:     row.BlockTime,
-			IsInput:       row.IsInput,
-			Amount:        row.Amount,
+			Received:      uint64(row.Received),
+			Spent:         uint64(row.Spent),
 		}
 	}
 

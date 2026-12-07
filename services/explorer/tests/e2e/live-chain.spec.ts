@@ -32,6 +32,28 @@ test("address page shows the indexed balance exactly and no index warning", asyn
   await expect(page.getByTestId("balance-state")).toHaveCount(0);
 });
 
+// mining may resume during this test, so the newest row is compared with a fresh API reading
+const newestPaid = async (request: import("@playwright/test").APIRequestContext) => {
+  const r = await request.get(`${apiBase}/addresses/${address}/full-transactions?limit=1`);
+  const t = (await r.json()).transactions[0];
+  return formatSompi(parseSompi(t.received) - parseSompi(t.spent), { group: true, minDecimals: 2, signed: true });
+};
+
+test("history rows show what each accepted transaction paid, and an uppercase address is the same address", async ({
+  page,
+  request,
+}) => {
+  for (const shown of [address, address.toUpperCase()]) {
+    await page.goto(`/addresses/${shown}`);
+    await expect(async () => {
+      const paid = await newestPaid(request);
+      expect(paid).not.toMatch(/^[+-]?0\.00$/);
+      expect(await page.getByTestId("tx-amount").first().textContent()).toBe(`${paid} KAS`);
+      expect(await page.getByTestId("balance").textContent()).toBe(await apiBalance(request));
+    }).toPass({ timeout: 30_000 });
+  }
+});
+
 test("socket block hints refresh the balance without a reload", async ({ page, request }) => {
   test.setTimeout(180_000);
   await page.goto(`/addresses/${address}`);

@@ -24,6 +24,6 @@ type AddressTransaction struct {
 	BlockHash     string
 	BlockDAAScore uint64
 	BlockTime     int64
-	IsInput       bool
-	Amount        uint64
+	Received      uint64 // sompi this transaction paid to the address
+	Spent         uint64 // sompi of the address's outputs this transaction spent
 }

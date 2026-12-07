@@ -329,13 +329,21 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
                       </>,
                       <KasLink linkType="address" shorten link to={input.previous_outpoint_address} />,
                       <>
-                        <span className="text-nowrap">
-                          {displayKAS(parseSompi(input.previous_outpoint_amount ?? "0")).split(".")[0]}.
-                          <span className="self-end pb-[0.4rem]">
-                            {displayKAS(parseSompi(input.previous_outpoint_amount ?? "0")).split(".")[1] ?? "00"}
+                        {input.previous_outpoint_amount == null ? (
+                          <span className="text-gray-400 dark:text-gray-500 italic" data-testid="input-amount-unknown">
+                            unknown (previous output not indexed)
                           </span>
-                        </span>
-                        <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
+                        ) : (
+                          <>
+                            <span className="text-nowrap">
+                              {displayKAS(parseSompi(input.previous_outpoint_amount)).split(".")[0]}.
+                              <span className="self-end pb-[0.4rem]">
+                                {displayKAS(parseSompi(input.previous_outpoint_amount)).split(".")[1] ?? "00"}
+                              </span>
+                            </span>
+                            <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
+                          </>
+                        )}
                       </>,
                     ];
                   })}

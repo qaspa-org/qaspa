@@ -40,22 +40,24 @@ ORDER BY u.amount DESC, u.transaction_id, u.output_index
 LIMIT $2 OFFSET $3;
 
 -- name: CountAddressTransactions :one
--- Количество записей транзакций для адреса
-SELECT COUNT(*)::int AS count
+-- Number of transactions for the address (one row per transaction in GetAddressTransactions)
+SELECT COUNT(DISTINCT transaction_id)::int AS count
 FROM address_tx
 WHERE address = $1;
 
 -- name: GetAddressTransactions :many
--- Транзакции адреса с пагинацией
+-- One row per transaction: what the address received and spent in it. address_tx holds up to two rows per
+-- transaction (spent and received), so pages and totals count transactions, with a stable tiebreak.
 SELECT
     transaction_id,
-    block_daa_score,
-    block_time,
-    is_input,
-    amount
+    MAX(block_daa_score)::bigint AS block_daa_score,
+    MAX(block_time)::bigint AS block_time,
+    COALESCE(SUM(amount) FILTER (WHERE NOT is_input), 0)::bigint AS received,
+    COALESCE(SUM(amount) FILTER (WHERE is_input), 0)::bigint AS spent
 FROM address_tx
 WHERE address = $1
-ORDER BY block_daa_score DESC
+GROUP BY transaction_id
+ORDER BY block_daa_score DESC, transaction_id
 LIMIT $2 OFFSET $3;
 
 -- name: GetAddressTransactionCount :one

@@ -81,8 +81,8 @@ type AddressTxDTO struct {
 	TransactionID string      `json:"transactionId"`
 	BlockDAAScore uint64      `json:"blockDaaScore"`
 	BlockTime     int64       `json:"blockTime"`
-	IsInput       bool        `json:"isInput"`
-	Amount        types.Sompi `json:"amount"`
+	Received      types.Sompi `json:"received"` // paid to the address by this transaction
+	Spent         types.Sompi `json:"spent"`    // the address's outputs spent by this transaction
 }
 
 // AddressTxListDTO represents list of address transactions.
@@ -99,8 +99,8 @@ func AddressTxsToDTO(txs []domain.AddressTransaction) []AddressTxDTO {
 			TransactionID: t.TransactionID,
 			BlockDAAScore: t.BlockDAAScore,
 			BlockTime:     t.BlockTime,
-			IsInput:       t.IsInput,
-			Amount:        types.Sompi(t.Amount),
+			Received:      types.Sompi(t.Received),
+			Spent:         types.Sompi(t.Spent),
 		}
 	}
 	return dtos

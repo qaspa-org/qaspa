@@ -11,7 +11,7 @@ import (
 )
 
 type Querier interface {
-	// Количество записей транзакций для адреса
+	// Number of transactions for the address (one row per transaction in GetAddressTransactions)
 	CountAddressTransactions(ctx context.Context, address string) (int32, error)
 	// Количество UTXO для адреса
 	CountAddressUTXOs(ctx context.Context, address string) (int32, error)
@@ -40,7 +40,8 @@ type Querier interface {
 	GetAddressDistribution(ctx context.Context, arg GetAddressDistributionParams) ([]*GetAddressDistributionRow, error)
 	// Количество уникальных транзакций для адреса
 	GetAddressTransactionCount(ctx context.Context, address string) (int32, error)
-	// Транзакции адреса с пагинацией
+	// One row per transaction: what the address received and spent in it. address_tx holds up to two rows per
+	// transaction (spent and received), so pages and totals count transactions, with a stable tiebreak.
 	GetAddressTransactions(ctx context.Context, arg GetAddressTransactionsParams) ([]*GetAddressTransactionsRow, error)
 	// UTXO адреса с пагинацией
 	// script bytes and version are the actual output script (tx_outputs keeps the version)

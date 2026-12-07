@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/http";
+import { useQuery } from "@tanstack/react-query";
 
 export const useTransactions = (
   address: string,
@@ -29,7 +29,7 @@ export const useTransactions = (
         },
       });
 
-      const data = response.data as { transactions: Transaction[]; total: number };
+      const data = response.data as { transactions: AddressTransaction[]; total: number };
       const total = data.total || 0;
       const transactions = data.transactions || [];
       const currentOffset = offset;
@@ -50,6 +50,15 @@ export const useTransactions = (
       };
     },
   });
+
+/** One accepted transaction in an address's history: what it paid to the address and what it spent from it. */
+export interface AddressTransaction {
+  transactionId: string;
+  blockDaaScore: number;
+  blockTime: number; // ms
+  received: string; // sompi, canonical decimal string
+  spent: string; // sompi, canonical decimal string
+}
 
 export interface PreviousOutpointResolved {
   transaction_id: string;
