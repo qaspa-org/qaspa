@@ -986,3 +986,15 @@ must not be credited from DAG-tip membership alone. The implementation and
 reorg fixture retain that stricter rule; the existing lost-ack test proves
 sink observation before a merger context and successful color observation
 after the child block merges it. No broader acceptance inference is added.
+
+
+## 34. Fail-closed rejection recognition through error context (7 December 2026)
+
+P2-05's definitive rejection check now finds the adapter's explicit
+`Block rejected by node:` marker even when an outer transport/context error
+prefix is present. Reconciliation eligibility fails closed for every explicit
+node rejection, including a future reason not yet mapped to a Stratum response;
+known `BlockInvalid`, `IsInIBD` and `RouteIsFull` retain their existing
+invalid/temporary handling. Regression coverage includes a nested explicit
+rejection and an unknown future reason. This prevents a prior matching DAG
+hash from turning an authoritative refusal into an accepted share.

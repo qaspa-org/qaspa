@@ -173,22 +173,21 @@ enum NodeRejection {
 }
 
 fn classify_node_rejection(error: &str) -> Option<NodeRejection> {
-    if error.starts_with("Block rejected by node: Reject(BlockInvalid)") {
+    let report = error.split_once("Block rejected by node:")?.1.trim();
+    if report.starts_with("Reject(BlockInvalid)") {
         Some(NodeRejection::Invalid)
-    } else if error.starts_with("Block rejected by node: Reject(IsInIBD)")
-        || error.starts_with("Block rejected by node: Reject(RouteIsFull)")
-    {
+    } else if report.starts_with("Reject(IsInIBD)") || report.starts_with("Reject(RouteIsFull)") {
         Some(NodeRejection::TemporarilyUnavailable)
     } else {
         None
     }
 }
 
-/// Only ambiguous/local duplicate outcomes may be reconciled against DAG state.
-/// An explicit node rejection must never be converted into acceptance by a
-/// positive observation of a block that was already present.
+/// Only ambiguous transport/local-duplicate outcomes may be reconciled.
+/// Fail closed for every explicit node rejection, including a future reason
+/// not yet represented in NodeRejection.
 fn submit_error_may_have_been_accepted(error: &str) -> bool {
-    classify_node_rejection(error).is_none()
+    !error.contains("Block rejected by node:")
 }
 
 /// Pool shares use the same inclusive target boundary as consensus PoW.
@@ -1943,6 +1942,13 @@ mod node_submit_outcome_tests {
         // Local duplicate protection is not an authoritative node-rejection
         // report; it must remain eligible for exact-hash reconciliation.
         assert_eq!(classify_node_rejection("PQ node identity mismatch"), None);
+        assert_eq!(
+            classify_node_rejection("Failed to submit block: Block rejected by node: Reject(BlockInvalid)"),
+            Some(NodeRejection::Invalid)
+        );
+        assert!(!submit_error_may_have_been_accepted(
+            "Failed to submit block: Block rejected by node: Reject(FutureReason)"
+        ));
 
         for explicit_rejection in [
             "Block rejected by node: Reject(BlockInvalid)",
