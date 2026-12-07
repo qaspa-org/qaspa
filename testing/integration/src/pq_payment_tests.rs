@@ -197,6 +197,80 @@ async fn pq_payment_three_node_relay_and_reopen() {
     tokio::time::timeout(Duration::from_secs(180), run_core_payment(true)).await.expect("controlled PQ payment scenario timed out");
 }
 
+/// Real storage pruning with a compact PQ reward, but shortened test-only
+/// depths and synthetic block hashes. This does not qualify live devnet PoW
+/// or its immutable 1,080,000-DAA-block pruning depth.
+#[tokio::test]
+async fn pq_pruned_history_preserves_compact_reward() {
+    use kaspa_consensus::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
+    use kaspa_consensus_core::{api::ConsensusApi, blockstatus::BlockStatus, coinbase::MinerData, tx::TransactionOutpoint};
+
+    kaspa_alloc::init_allocator_with_default_settings();
+    let config = ConfigBuilder::new(pq_devnet_params())
+        .skip_proof_of_work()
+        .edit_consensus_params(|p| {
+            p.finality_depth = 2;
+            p.mergeset_size_limit = 2;
+            p.ghostdag_k = 2;
+            p.merge_depth = 3;
+            p.pruning_depth = 100;
+        })
+        .build();
+    let consensus = TestConsensus::new(&config);
+    let handles = consensus.init();
+    let script = pay_to_address_script(&address(&PaymentKey::generate().unwrap())).unwrap();
+    let miner = MinerData::new(script.clone(), vec![]);
+    let cursor: Hash = 2u64.into();
+    let mut parent = config.genesis.hash;
+    let mut original_reward = None;
+    for id in 1..config.pruning_depth() + config.finality_depth() + 100 {
+        let hash: Hash = id.into();
+        let block = consensus.build_utxo_valid_block_with_parents(hash, vec![parent], miner.clone(), vec![]);
+        let reward = if hash == cursor {
+            let coinbase = &block.transactions[0];
+            assert_eq!(coinbase.outputs.len(), 1);
+            assert_eq!(coinbase.outputs[0].script_public_key, script);
+            assert_eq!(coinbase.outputs[0].value, 4_400_000_000);
+            Some(TransactionOutpoint::new(coinbase.id(), 0))
+        } else {
+            None
+        };
+        assert_eq!(
+            consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await.unwrap(),
+            BlockStatus::StatusUTXOValid
+        );
+        if let Some(outpoint) = reward {
+            let entry = consensus.get_virtual_utxos(None, 1000, false).into_iter().find(|(key, _)| *key == outpoint).unwrap();
+            assert!(entry.1.is_coinbase);
+            assert_eq!(entry.1.script_public_key, script);
+            assert_eq!(entry.1.amount, 4_400_000_000);
+            original_reward = Some(entry);
+            assert!(consensus.get_virtual_chain_from_block(cursor, None).is_ok());
+        }
+        parent = hash;
+    }
+    eventually(
+        || async { !consensus.get_block_status(cursor).is_some_and(|status| status.has_block_body()) },
+        "compact reward's producing block was not actually pruned",
+    )
+    .await;
+    let expected = original_reward.unwrap();
+    assert!(consensus.get_block(cursor).is_err());
+    assert!(consensus.get_virtual_chain_from_block(cursor, None).is_err());
+    assert!(consensus.get_block_acceptance_data(cursor).is_err());
+    assert!(consensus.get_virtual_utxos(None, 1000, false).iter().any(|entry| entry == &expected));
+    let pruning_point = consensus.pruning_point();
+    assert_ne!(pruning_point, config.genesis.hash);
+    assert_ne!(pruning_point, cursor);
+    assert!(consensus.get_pruning_point_utxos(cursor, None, 1000, false).is_err());
+    let checkpoint = consensus.get_pruning_point_utxos(pruning_point, None, 1000, false).unwrap();
+    assert!(checkpoint.iter().any(|entry| entry == &expected));
+    assert!(consensus.get_pruning_point_anticone_and_trusted_data().is_ok());
+    assert!(consensus.get_virtual_chain_from_block(pruning_point, None).is_ok());
+    consensus.shutdown(handles);
+    eprintln!("PQ_PRUNED_HISTORY_COMPONENT PASS: old cursor {cursor}, current pruning point {pruning_point}");
+}
+
 async fn run_core_payment(with_observer: bool) {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");

@@ -224,6 +224,15 @@ jobs:
           test "$status" -eq 0
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/signed-relay.log
           grep -F 'PQ_PAYMENT_THREE_NODE_REOPEN PASS:' mining-network-logs/signed-relay.log
+          grep -F 'PQ_PAYMENT_CONFLICT_REORG PASS:' mining-network-logs/signed-relay.log
+      - name: Compact PQ reward pruning and history capability (short-depth component only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mining-network-logs/executables/signed-relay pq_payment_tests::pq_pruned_history_preserves_compact_reward \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/pruned-history.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/pruned-history.log
+          grep -F 'PQ_PRUNED_HISTORY_COMPONENT PASS:' mining-network-logs/pruned-history.log
       - name: Sample existing uncached PQ VM calibration
         shell: bash
         run: |
@@ -274,12 +283,13 @@ jobs:
             'reward-checkpoints.jsonl: actual indexed checkpoints; profile-binding qualifies H3 to H2-covered payout; reorg/Stratum rows are disposable' \
             'H2 backup: public address, batch digest and backup SHA only; encrypted backup and password are not included' \
             'h3/: retained stopped node, offline receipt validation and converter for explicitly supplied resumed-node endpoints' \
+            'pruned-history.log: real storage pruning under shortened test-only depths and synthetic PoW; not selected-profile pruning qualification' \
             'H4 spend/restore and physical ASIC G5 remain NOT RUN' \
             'Development evidence only; no H6/public-release claim' > mining-network-logs/artifact-scope.txt
           (
             cd mining-network-logs
             find executables built-cli corpus h3 -type f -print0 | sort -z | xargs -0 sha256sum
-            sha256sum maturity-boundary.log signed-relay.log relay-resource.txt relay-network.txt profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
+            sha256sum maturity-boundary.log signed-relay.log pruned-history.log relay-resource.txt relay-network.txt profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()
