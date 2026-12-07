@@ -26,6 +26,8 @@ The recommendations below record the accepted engineering direction, including t
 
 **RQ-14 — verification alternatives and unsafe proof inheritance (new research, NOT a new verifier):** compare native ML-DSA with Kaspa KOC1 OTS, LMS, NIST FIPS 205 SLH, draft SP 800-230 limited-use SLH, custom XMSS and proof-wrapped PQ. Kaspa's native RISC Zero STARK tag `0x21` remains **unsound/deprecated** despite SDK patch, while generic BN254 Groth16 is not PQ and carries a separate classical security warning. Check #29 strict B eligibility without enabling arbitrary script/zk spending. Owner C+integration, D04/D05/D19. [Sources and comparison](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md#4-more-kaspa-signature-candidates-actual-full-spend-cost).
 
+**Decision timing and affected owners:** [RQ-01–RQ-14 impact matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) records severity, exact Core/Wallet/Mining/Explorer consequence, latest responsible decision moment, alternatives and continue-now paths. Research does **not** create 14 new mandatory merge gates, freeze active PRs, or authorize a new crypto/root scheme.
+
 ## 1. Spending policy: strict PQ-only or mixed cryptography
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |

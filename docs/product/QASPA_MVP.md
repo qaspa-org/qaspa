@@ -3,7 +3,7 @@
 **Status:** Owner-accepted release direction; implementation and protocol qualification pending
 
 **Planning baseline:** 5 December 2026  
-**Architecture research addendum:** 7 December 2026 — [original comparison, RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) and [deeper alternatives and security/practicality review, RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). Both are unapproved research overlays, not changes to the accepted B-first/A-later scope, final protocol bytes, or a release-date promise.
+**Architecture research addendum:** 7 December 2026 — [initial comparison, RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper study, RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) and [criticality, refactor impact and non-blocking decision timing](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). All are research overlays, not changes to accepted B-first/A-later, final public protocol bytes, required PR checks or a release-date promise.
 **Owner update:** Transparent PQ payments first (Stage B), optional receiver unlinkability in a later update (Stage A). The other recommendations and plan structure are accepted as engineering direction, retaining their stated review/evidence conditions. The full B scope includes mining, explorer/services and release preparation. CLI-only or software-mining-only testnets are possible earlier milestones; they have not replaced the accepted full B scope.
 
 **Canonical repository:** `qaspa-org/qaspa`  
@@ -14,7 +14,7 @@ This document is the product-level source of truth for the first Qaspa network r
 
 Use the [execution map](README.md) to navigate the detailed implementation phases. The [compatibility contract](UPGRADE_COMPATIBILITY.md) fixes the first A boundary, the [decision register](DECISION_REGISTER.md) defines remaining closure obligations, and the [qualification plan](QUALIFICATION_PLAN.md) maps work to observable E2E evidence. These documents expand this scope; they do not claim that the planned implementation exists.
 
-[Team execution](TEAM_EXECUTION.md) gives bounded assignments, parallel lanes, shared-file ownership and handoff artifacts for agents or teammates. The [risk register](RISK_REGISTER.md) specifies failure/recovery behavior and release stop conditions. This detail refines the same 49 work packages; it adds no invoice prerequisite to B, orchestration platform or mandatory first-A migration.
+[Team execution](TEAM_EXECUTION.md) gives bounded assignments, parallel lanes, shared-file ownership and handoff artifacts for agents or teammates. The [risk register](RISK_REGISTER.md) specifies failure/recovery behavior and release stop conditions. This detail refines the same 49 work packages; it adds no invoice prerequisite to B, orchestration platform or mandatory first-A migration. **Critical research severity does not imply holding every implementation PR**: only the named consumer operation or irreversible public claim requires the corresponding decision. See the [component decision-impact matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md).
 
 ## 1. Product definition
 
