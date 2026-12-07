@@ -28,7 +28,6 @@ jobs:
             const { owner, repo } = context.repo;
             const pullRequest = context.payload.pull_request;
             const repository = `${owner}/${repo}`;
-            const cleanupStartedAt = Date.now();
 
             async function getLatestState() {
               if (pullRequest) {
@@ -89,26 +88,18 @@ jobs:
 
                 if (!samePullRequest && !sameRepositoryPush) return false;
 
-                // The Actions run's head_sha is the source commit for this PR run.
-                // pull_requests[].head.sha can be a stale snapshot after synchronize events.
+                // The embedded pull_requests[].head is the live PR snapshot, not the
+                // head that triggered this run. run.head_sha is the run's actual source SHA.
                 const runHeadSha = run.head_sha;
-                const runBaseSha = samePullRequest ? associatedPr.base?.sha : null;
                 if (samePullRequest && !runHeadSha) return false;
 
                 const staleHead = runHeadSha !== current.headSha;
-                const staleBase = samePullRequest &&
-                  Boolean(runBaseSha && current.baseSha && runBaseSha !== current.baseSha);
-                const staleCommit = staleHead || staleBase;
                 const duplicatePush = sameRepositoryPush &&
                   run.head_sha === current.headSha;
 
-                // Do not cancel a different head/base created after this cleanup started.
-                if (Date.parse(run.created_at) > cleanupStartedAt && staleCommit) return false;
-                return staleCommit || duplicatePush;
+                return staleHead || duplicatePush;
               }
 
-              if (Date.parse(run.created_at) > cleanupStartedAt &&
-                  run.head_sha !== current.headSha) return false;
               return run.event === "push" && run.head_sha !== current.headSha;
             });
 
