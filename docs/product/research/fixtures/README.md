@@ -35,3 +35,7 @@ python3 docs/product/research/fixtures/wallet_acceptance_counterexample.py
 [Assurance and regression research](../PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md), [existing original Kaspa hash-queue design analysis](../UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md), [MVP research index](../README.md).
 
 If a fixture changes, record the exact Git SHA, Python interpreter, seed, commands, observed output and a clear statement of which *real consensus or wallet claim it did not validate*. Never treat source/model `PASS` as genuine Rust CI/E2E or independent PQ cryptography certification. More realistic tests should be implemented in the **existing owning PR** when their exact dependency is ready, not in a second production test harness.
+
+## Native cross-check and fresh snapshot (2026-12-07)
+
+[Report, commands and qualification limits](../UTXO_COMMITMENT_NATIVE_SNAPSHOT_2026-12-07.md). New fixtures: [C++17](utxo_native_spike.cpp), [Python cross-check](utxo_native_verify.py), [native raw measurements](utxo_native_results_2026-12-07.json), [snapshot import](utxo_snapshot_spike.py), [snapshot raw results](utxo_snapshot_results_2026-12-07.json). All 6,588 paired roots, hash counters, 20 negative cases and 256 continuation roots passed on x86_64. C++/libsodium is native algorithm evidence only, not Qaspa Rust/RocksDB or real network qualification. Do not disable assertions.
