@@ -416,3 +416,19 @@ def test_incomplete_rpc_never_moves_cursor_or_claims_complete_history():
     apply(accepted(("B3", ["pay"])))
     assert KeyValueStore.get(INCOMPLETE_KEY) == ""
     assert state()["cursor"] == h("B3")
+
+def test_pruned_start_missing_accepted_transaction_keeps_history_unverified():
+    # A pruning-point bootstrap can see a chain block but not the merged block containing
+    # its accepted transaction. Do not invent monetary state or advance past the gap.
+    start = h("B2")
+    KeyValueStore.initialize_chain_identity("kaspa-devnet", start, False)
+    store_blocks(("B2", block("B2", 2, [], "B1")), ("B3", block("B3", 3, [], "B2")))
+    KeyValueStore.set(CURSOR_KEY, start)
+    before = state()
+    missing = accepted(("B3", ["pay"]))
+    for _ in range(2):
+        assert apply(missing) is None
+        assert state() == before
+        assert KeyValueStore.get(INCOMPLETE_KEY) == "missing_accepted_transactions"
+        assert KeyValueStore.get("history_start_hash") == start
+        assert KeyValueStore.get("history_from_genesis") == "false"

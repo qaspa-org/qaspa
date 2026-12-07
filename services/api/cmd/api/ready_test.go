@@ -99,6 +99,19 @@ func TestLoadIndexState_Integration(t *testing.T) {
 	}
 }
 
+func TestPrunedHistoryCannotBeReady(t *testing.T) {
+	st := goodState()
+	st.HistoryFromGenes = false
+	st.HistoryStart = "pruning-point"
+	st.IncompleteReason = "missing_accepted_transactions"
+	r, code := evaluateReadiness(nil, st, genesis, u64(1100), 600)
+	if code != http.StatusServiceUnavailable || r.Status != "not_ready" ||
+		r.Checks["chain"] != "unverified" || r.Checks["index_progress"] != "incomplete_history" ||
+		r.Coverage["incomplete_reason"] != "missing_accepted_transactions" {
+		t.Fatalf("pruned incomplete history must remain unverified: %d %+v", code, r)
+	}
+}
+
 func TestDAACache_OneNodeCallPerTTL(t *testing.T) {
 	now := time.Unix(0, 0)
 	c := &daaCache{ttl: 2 * time.Second, now: func() time.Time { return now }}
