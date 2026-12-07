@@ -872,3 +872,19 @@ and any resulting lockfile correction remain pending that diagnostic run.
 No new H2-covered payout, funded H3, mature H4 spend/restore, physical ASIC
 G5, approved D07 economics, pruned-history recovery or H6 release evidence
 is claimed. These remain owner-gated or NOT RUN under the existing plan.
+
+
+## 26. Current Core parent refresh (7 December 2026)
+
+Core #33 advanced from `86d38e502fbdc12da425e5bf51f70f346c07b9a7` to
+`279a3e8d79c4387b9494c336baec7ec4de90d9a0` in four commits across two paths:
+`.github/workflows/upstream-sync-package-trial.yml` and
+`build-info/build.rs`. The Mining branch consumes this exact Core head as
+its second parent. The workflow now selects the full set of relevant workspace
+consumers, and the build-info entry point calls the retained manifest resolver
+directly. Neither path overlaps Mining-owned files; no Mining implementation
+was replaced and no Cargo dependency or lockfile change was introduced by
+this parent refresh.
+
+This supersedes the parent SHA recorded in §25; the earlier integration and
+its submit-rejection/hash-invariant fixes remain unchanged.
