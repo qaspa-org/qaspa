@@ -225,7 +225,7 @@ impl Wallet {
         let owned: AHashMap<Address, [u8; 32]> = inventory.addresses()?.into_iter().map(|(a, k)| (a, k.commitment)).collect();
         let deadline = now_ms() + seconds * 1000;
         let mut report = PqWatchReport::default();
-        let mut view: AHashMap<(TransactionId, u32), u64> = AHashMap::new();
+        let mut view: AHashMap<(TransactionId, u32), u64>;
         let check = |entry: &RpcUtxosByAddressesEntry| -> Result<()> {
             let address = entry.address.as_ref().ok_or_else(|| Error::custom("a notified entry without an address"))?;
             let commitment = owned.get(address).ok_or_else(|| Error::custom(format!("the node notified {address}, not ours")))?;
