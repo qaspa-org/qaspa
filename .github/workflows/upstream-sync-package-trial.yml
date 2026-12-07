@@ -176,18 +176,20 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
-      - name: Check the locked workspace and test targets at declared MSRV
-        run: cargo check --locked --workspace --tests
+      - name: Check the locked workspace, test and bench targets at declared MSRV
+        run: cargo check --locked --workspace --tests --benches
       - name: Execute build metadata archive and ref tests at declared MSRV
         run: cargo test --locked -p kaspa-build-info
       - name: Verify the build-info crate packages from the workspace
         run: cargo package --locked -p kaspa-build-info
       - name: Verify the wallet version API without default-feature unification
         run: cargo test --locked -p kaspa-wallet-core --no-default-features version_with_git_hash_remains_available
+      - name: Verify isolated gRPC TLS transport on Linux
+        run: cargo test --locked -p kaspa-grpc-core --test tls_transport
 
   transport-platforms:
     name: Sync TLS transport (${{ matrix.os }})
-    # Linux runs the same fixture in the main Test Suite. Keep the additional
+    # The MSRV job explicitly runs the Linux fixture. Keep the additional
     # selected dependency qualification here instead of duplicating the full workspace matrix.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -228,6 +230,17 @@ jobs:
         run: cargo test --locked -p kaspa-txscript --release --test integration_mldsa -- --ignored --nocapture
       - name: Run airgap offline delegation integration test
         run: cargo test --locked -p kaspa-testing-integration airgap_mldsa -- --nocapture
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Repeat multi-node UTXO propagation and reward accounting
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            cargo nextest run --locked -p kaspa-testing-integration --no-tests=fail -E 'test(daemon_utxos_propagation_test)'
+          done
 
   sync-sdk-contract:
     name: Sync SDK and pool contracts
@@ -258,6 +271,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Verify bridge chart period and lifetime accounting
+        run: node --test bridge/tests/dashboard-blocks.test.cjs
       - uses: Swatinem/rust-cache@v2
       - name: Build the exact Node SDK
         run: cd wasm && bash build-node
