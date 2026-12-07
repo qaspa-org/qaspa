@@ -127,6 +127,24 @@ jobs:
                 if (samePullRequest && !runHeadSha) return false;
 
                 const staleHead = runHeadSha !== current.headSha;
+                const currentHeadRunExists = runs.some(candidate => {
+                  if (run.workflow_id == null ||
+                      candidate.workflow_id !== run.workflow_id ||
+                      candidate.head_sha !== current.headSha ||
+                      candidate.head_branch !== current.branch ||
+                      !["push", "pull_request"].includes(candidate.event)) return false;
+                  if (candidate.status === "completed" && ["cancelled", "skipped"].includes(candidate.conclusion)) return false;
+                  if (candidate.event === "pull_request") {
+                    return candidate.pull_requests?.some(pr => pr.number === pullRequest.number) ?? false;
+                  }
+                  return current.headRepository === repository &&
+                    candidate.head_repository?.full_name === repository;
+                });
+                // Path-filtered workflows have no replacement on docs-only or
+                // unrelated changes. Preserve their existing run instead of
+                // cancelling the only applicable qualification.
+                if (staleHead && !currentHeadRunExists) return false;
+
                 const equivalentPullRequestRun = runs.some(candidate =>
                   candidate.event === "pull_request" &&
                   candidate.workflow_id === run.workflow_id &&
@@ -148,8 +166,19 @@ jobs:
                 return staleHead || duplicatePush;
               }
 
-              if (createdDuringCleanup && run.head_sha !== current.headSha) return false;
-              return run.event === "push" && run.head_sha !== current.headSha;
+              const staleHead = run.head_sha !== current.headSha;
+              if (createdDuringCleanup && staleHead) return false;
+              const currentHeadRunExists = runs.some(candidate =>
+                run.workflow_id != null &&
+                candidate.workflow_id === run.workflow_id &&
+                candidate.event === "push" &&
+                candidate.head_branch === current.branch &&
+                candidate.head_sha === current.headSha &&
+                candidate.head_repository?.full_name === repository &&
+                !(candidate.status === "completed" && ["cancelled", "skipped"].includes(candidate.conclusion))
+              );
+              if (staleHead && !currentHeadRunExists) return false;
+              return run.event === "push" && staleHead;
             });
 
             let cancelled = 0;
