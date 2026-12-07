@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "run": 47924897471,
+  "head": "5cd0c729203753664288f9476fa168d520622699",
+  "job": 146997467808,
+  "artifact": 16107007974,
+  "conclusion": "success",
+  "artifact_sha256": "3a3a28381472a4644d3f7228b8aecf2fe10d2b9348714b420dab59c1c9f7cfd8",
+  "trace_sha256": "d4d677c5665e127059e0eaeda107d095961ca4dca335c7111182316644aede48",
+  "witness": {
+    "key": "4b7583d5048531b33996d868dbe1b23b39015daff1c4abacc07edf753a765db100000000",
+    "old": "4b7583d5048531b33996d868dbe1b23b39015daff1c4abacc07edf753a765db1000000005f081400000000001b420f0000000000000000010000000000000051",
+    "new": "4b7583d5048531b33996d868dbe1b23b39015daff1c4abacc07edf753a765db10000000063081400000000001b420f0000000000000000010000000000000051",
+    "old_block": "54b3c42dbcc4bcdf028d758fb3d22499ae172313b965b9a23cb53ac27328a014",
+    "new_block": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+  },
+  "old_daa": 1312863,
+  "new_daa": 1312867,
+  "blocks": 15,
+  "observations": 15,
+  "selected_parent_switches": 1,
+  "conflict_groups": 1,
+  "cross_branch_daa_reacceptances": 1,
+  "same_edge_outpoint_changes": 0,
+  "independent_muhash": {
+    "native_vectors": 2,
+    "block_roots_verified": 15,
+    "virtual_roots_verified": 15,
+    "negative_cases_rejected": [
+      "block_header_root",
+      "virtual_root",
+      "virtual_amount",
+      "virtual_duplicate",
+      "missing_parent",
+      "wrong_base_metadata"
+    ],
+    "executed_output_sha256": "37641925610ce6291b7a431532c7812af85e4a0b2e3fc990b7bf2d99003c96a9",
+    "result": "PASS"
+  },
+  "independent_opening": {
+    "artifact_sha256": "3a3a28381472a4644d3f7228b8aecf2fe10d2b9348714b420dab59c1c9f7cfd8",
+    "trace_sha256": "d4d677c5665e127059e0eaeda107d095961ca4dca335c7111182316644aede48",
+    "blocks": 15,
+    "observations": 15,
+    "fresh_openings": 93,
+    "continuations": 30,
+    "negative_cases_rejected": 217,
+    "negative_breakdown": {
+      "wrong_root": 31,
+      "missing_prefix": 31,
+      "repeated_batch": 31,
+      "bad_sign": 31,
+      "duplicate_record": 31,
+      "changed_daa": 31,
+      "missing_record": 31
+    },
+    "candidate_root_pairs_matched": 15,
+    "result": "PASS"
+  },
+  "log_markers": [
+    "2026-12-07T21:42:18.5935191Z   \"result\": \"PASS\",",
+    "2026-12-07T21:51:25.0861724Z RQ01_DAA_REACCEPT old=1312863 new=1312867 PASS",
+    "2026-12-07T21:51:25.0897010Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.04s",
+    "2026-12-07T21:51:25.1708798Z   \"cross_branch_daa_reacceptances\": 1,",
+    "2026-12-07T21:51:25.1776404Z   \"result\": \"PASS\""
+  ]
+}

@@ -1,5 +1,7 @@
 # Qaspa branch/PR plan integrity — research distribution and non-blocking handoffs
 
+> **Historical snapshot (8 Dec 2026):** the branch SHAs and cross-branch status below describe the 7 December capture. Use [current STATUS.md](../STATUS.md) for live PR heads/checks and [LAUNCH_READINESS_CHECKLIST.md](../LAUNCH_READINESS_CHECKLIST.md) for current release readiness. The ownership and plan-preservation rules remain useful; do not treat old branch state as current.
+
 **Inspected on 7 December 2026.** This is an **audit snapshot**, not a command to merge branches, replace owner docs, introduce new consensus rules or count queued tests as PASS. Preserve Stage B PQ transparent money first, then Stage A one-time invoices on unchanged released B verification/relay. Exactly the existing 49 product packages and H0–H7 handoffs remain authoritative.
 
 **Live-reference disclaimer:** branches move continually. Latest inspected examples: master `8980a0ff`, Sync #29 `76dcba10`, Core #33 `535dcc93`, Mining #34 `325c3476`, Services #35 `7064fe26`, Wallet #37 `d08dd9df` (all partial display, 7 Dec). Do not execute a merge or acceptance judgment from these historical checkpoints. Recheck actual GitHub heads, parent ancestry, source and checks.

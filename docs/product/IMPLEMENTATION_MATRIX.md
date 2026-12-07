@@ -1,6 +1,6 @@
 # Qaspa MVP — Implementation and Evidence Matrix
 
-**Status snapshot:** 5 December 2026.  
+**Source inventory baseline:** 5 December 2026. The feature rows below are a historical source/implementation inventory, not a live CI dashboard. For exact current PR heads and checks, use [STATUS.md](STATUS.md); for release gates, use [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md).  
 **Parent:** [QASPA_MVP.md](QASPA_MVP.md)
 
 This matrix distinguishes default-branch implementation, draft proposals and unverified runtime behavior. The accepted sequence is Stage B (transparent PQ Genesis v1), then Stage A (optional invoice receiver unlinkability). Release scope does not change implementation status: deferred A work is not complete, and the shared compact PQ foundation remains required for B. Recheck live PR heads/checks before using this snapshot as a current CI report.

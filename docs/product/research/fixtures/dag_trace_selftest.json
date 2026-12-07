@@ -1,0 +1,24 @@
+{
+  "source": "SYNTHETIC SELF TEST ONLY",
+  "blocks": 2,
+  "observations": 2,
+  "selected_parent_switches": 1,
+  "conflict_groups": 2,
+  "same_outpoint_changes": 0,
+  "roots": [
+    {
+      "sink": "A",
+      "n": 2,
+      "trie": "b8777e6508e02086c1595202dccce41673061883eeed0157c490ae340f9270ad",
+      "queue": "96e4b9633f40f0b69cf6b5837fe776df534aa1e6cdf6c05c8ed0522fa44743b0"
+    },
+    {
+      "sink": "B",
+      "n": 2,
+      "trie": "362a00199f096ba315c4b2a26e3274f3006679b165fe92ad3b1687896e6a081c",
+      "queue": "3acedead8a6c70067ddbbfa0dcbbdb3ad4a71fc7b541efbad46fa8d51fcc9053"
+    }
+  ],
+  "result": "PASS",
+  "negative_cases_rejected": 7
+}

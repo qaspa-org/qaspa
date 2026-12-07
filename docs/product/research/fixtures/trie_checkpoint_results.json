@@ -1,0 +1,60 @@
+{
+  "seed": 20261207,
+  "n": 10000,
+  "depth_per_branch": 256,
+  "pairs_per_block": 32,
+  "cases": [
+    {
+      "interval": 1,
+      "checkpoint_roots": 513,
+      "trie_logical_bytes": 39679433,
+      "full_diff_payload_bytes": 3112960,
+      "root_parent_payload_bytes": 32768,
+      "queries": 62,
+      "replayed_blocks": 0,
+      "max_replay_blocks": 0,
+      "replay_ms": 0.547,
+      "build_ms": 3328.738,
+      "result": "PASS"
+    },
+    {
+      "interval": 16,
+      "checkpoint_roots": 33,
+      "trie_logical_bytes": 21507911,
+      "full_diff_payload_bytes": 3112960,
+      "root_parent_payload_bytes": 32768,
+      "queries": 62,
+      "replayed_blocks": 376,
+      "max_replay_blocks": 15,
+      "replay_ms": 872.174,
+      "build_ms": 2476.283,
+      "result": "PASS"
+    },
+    {
+      "interval": 64,
+      "checkpoint_roots": 9,
+      "trie_logical_bytes": 13516806,
+      "full_diff_payload_bytes": 3112960,
+      "root_parent_payload_bytes": 32768,
+      "queries": 62,
+      "replayed_blocks": 1432,
+      "max_replay_blocks": 63,
+      "replay_ms": 3434.737,
+      "build_ms": 1690.118,
+      "result": "PASS"
+    },
+    {
+      "interval": 128,
+      "checkpoint_roots": 5,
+      "trie_logical_bytes": 10283264,
+      "full_diff_payload_bytes": 3112960,
+      "root_parent_payload_bytes": 32768,
+      "queries": 62,
+      "replayed_blocks": 3480,
+      "max_replay_blocks": 127,
+      "replay_ms": 8502.151,
+      "build_ms": 1721.81,
+      "result": "PASS"
+    }
+  ]
+}

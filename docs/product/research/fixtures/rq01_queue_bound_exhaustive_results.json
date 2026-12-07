@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "model": "unique identity; append before six pops; L=live marker; D=permanently stale marker",
+  "runs": [
+    {
+      "max_live": 6,
+      "states": 23,
+      "transitions": 118,
+      "max_ratio_numerator": 6,
+      "max_ratio_denominator": 4,
+      "witness": "DDLLLL",
+      "result": "PASS"
+    },
+    {
+      "max_live": 10,
+      "states": 546,
+      "transitions": 5023,
+      "max_ratio_numerator": 11,
+      "max_ratio_denominator": 7,
+      "witness": "DDDLLDLLLLL",
+      "result": "PASS"
+    },
+    {
+      "max_live": 14,
+      "states": 16632,
+      "transitions": 217368,
+      "max_ratio_numerator": 16,
+      "max_ratio_denominator": 10,
+      "witness": "DDDDDLLLLLDLLLLL",
+      "result": "PASS"
+    },
+    {
+      "max_live": 18,
+      "states": 562590,
+      "transitions": 9531641,
+      "max_ratio_numerator": 15,
+      "max_ratio_denominator": 9,
+      "witness": "DDDDDLLLLDLLLLL",
+      "result": "PASS"
+    }
+  ]
+}
