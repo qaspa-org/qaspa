@@ -349,13 +349,15 @@ bash wasm/build-release
 cargo test --locked -p kaspa-stratum-bridge
 cargo test --locked -p kaspa-stratum-bridge duplicate_worker_names_keep_wallet_stats_and_share_dedup_separate
 cargo test --locked -p kaspa-stratum-bridge concurrent_duplicate_submissions_reserve_only_one_acceptance_path
+cargo test --locked -p kaspa-stratum-bridge test_worker_prom_session_syncs_start_time_for_current_wallet
+cargo test --locked -p kaspa-stratum-bridge test_default_worker_name_when_miner_omits_dot_worker
 cargo test --locked -p kaspa-stratum-bridge set_client_vardiff_does_not_recreate_pruned_stats
 cargo test --locked -p kaspa-stratum-bridge worker_session_metric_reinitialization_preserves_accounting
 cargo test --locked -p kaspa-stratum-bridge disconnected_worker_block_totals_remain_available
 node --test bridge/tests/dashboard-blocks.test.cjs
 ~~~
 
-**Source:** bridge/Cargo.toml, bridge/src/tests.rs, bridge/src/hasher.rs, prom.rs tests, and bridge/tests/dashboard-blocks.test.cjs
+**Source:** bridge/src/share_handler.rs, bridge/src/client_handler.rs, bridge/src/stratum_context.rs, bridge/src/prom.rs, bridge/src/tests.rs, bridge/src/hasher.rs, and bridge/tests/dashboard-blocks.test.cjs.
 
 **Coverage limit:** Cargo does not execute the Node dashboard suite; the explicit Node command is also a CI gate in ci.yaml. Two diagnostic difficulty tests are already ignored; distinguish them from the new deterministic checked-division regressions.
 
