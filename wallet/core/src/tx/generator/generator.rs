@@ -1757,6 +1757,7 @@ mod pq_generator_tests {
         assert_eq!(pending.change_output_index(), None);
         assert_eq!(pending.change_value(), 0);
     }
+
     #[test]
     fn pq_pending_transaction_rejects_classical_manual_signing_paths() {
         let generator = Generator::try_new(settings(1, 40_000_000), None, None).unwrap();
