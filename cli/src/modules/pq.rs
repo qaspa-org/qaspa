@@ -26,6 +26,9 @@ pq balance                            the node's current view of every owned des
 pq send <address> <amount-sompi> <max-fee-sompi> [separate]
                                       a new payment; prints its operation id. Refused while an unresolved
                                       payment has the same destination and amount, unless `separate`
+pq send-all <address> <max-fee-sompi> [separate]
+                                      every mature unreserved output (at most 6) in one payment, no change;
+                                      the recipient's output pays the fee
 pq status [<operation>]               saved operations (with an id: reconciled with the node)
 pq resume <operation> [restored]      the only retry: resubmits the original signed bytes (never re-signs);
                                       `restored` confirms resubmitting a signed operation restored from a backup
@@ -195,6 +198,16 @@ impl Pq {
                     }
                 }
             }
+            "send-all" => {
+                let (address, max_fee) = (Address::try_from(arg(0)?.as_str())?, int(1)?);
+                let separate = argv.get(2).map(|a| a == "separate").unwrap_or(false);
+                tprintln!(ctx, "send everything spendable to {address}, fee at most {max_fee} sompi");
+                let secret = self.secret(&ctx).await?;
+                match wallet.pq_send_all(&secret, &address, max_fee, separate).await {
+                    Ok(op) => self.print(&ctx, &op),
+                    Err(err) => tprintln!(ctx, "send-all: {err}"),
+                }
+            }
             "resume" => {
                 let secret = self.secret(&ctx).await?;
                 let restored = argv.get(1).map(|a| a == "restored").unwrap_or(false);
@@ -241,11 +254,12 @@ impl Pq {
         let change = op.change.map(|(_, amount)| amount).unwrap_or(0);
         tprintln!(
             ctx,
-            "operation {} {state}{}: txid={txid} to={} amount={} fee={} change={} inputs={} attempts={} full_hash={full_hash} witness_sha256={witness}",
+            "operation {} {state}{}: txid={txid} to={} amount={}{} fee={} change={} inputs={} attempts={} full_hash={full_hash} witness_sha256={witness}",
             op.id,
             if op.restored { " [restored]" } else { "" },
             op.destination,
             op.amount,
+            if op.sweep { " (send-all: inputs total; recipient gets amount - fee)" } else { "" },
             op.fee,
             change,
             op.inputs.iter().map(|i| format!("{}:{}", i.transaction_id.as_slice().to_hex(), i.index)).collect::<Vec<_>>().join(","),

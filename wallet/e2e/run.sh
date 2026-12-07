@@ -130,6 +130,25 @@ echo "== alice: balance equals the node's view"
 session a3 alice "$NODE_URL" "pq open alice" "opened alice" "pq keys list" "batch 0" "pq balance" "^balance total="
 balance_matches_node a3
 
+echo "== maturity: coinbase outputs inside the maturity window (10 DAA) are not spendable"
+"$OBSERVER_PYTHON" - "$work/a3.out" "$(observe dag)" <<'PY' >"$work/over" || fail "wallet maturity differs from the consensus rule"
+import json, re, sys
+out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
+virtual = json.loads(sys.argv[2])["virtual_daa"]
+utxos = re.findall(r"^utxo \w+:\d+ (\d+) \S+ daa=(\d+) ?(\S*)", out, re.M)
+immature = [u for u in utxos if "immature" in u[2]]
+assert immature, "expected rewards still inside the maturity window"
+for amount, daa, flags in utxos:  # every output here is a coinbase reward
+    assert ("immature" in flags) == (int(daa) + 10 > virtual), (amount, daa, flags, virtual)
+total, spendable = map(int, re.search(r"^balance total=(\d+) spendable=(\d+)", out, re.M).groups())
+assert spendable == sum(int(a) for a, _, f in utxos if "immature" not in f) and spendable < total
+print(spendable + 1)
+PY
+session a3c alice "$NODE_URL" "pq open alice" "opened alice" "pq send $BOB $(cat "$work/over") 1000000" "Insufficient funds"
+session a3d alice "$NODE_URL" "pq open alice" "opened alice" "pq status" "opened|operation|\\$"
+grep -q 'operation ' "$work/a3d.out" && fail "a refused send left an operation behind"
+echo "   a send needing immature rewards was refused; spendable = mature rewards only"
+
 echo "== alice: pay bob 1234567891 sompi with change"
 session a4 alice "$NODE_URL" "pq open alice" "opened alice" "pq send $BOB 1234567891 1000000" "^operation $ID [a-z]"
 P1_ID=$(grab a4 "^operation ($ID) submitted")
@@ -200,7 +219,7 @@ grep -q 'allocated to' "$work/r1.out" && fail "the backup predates every allocat
 balance_matches_node r1
 
 echo "== spend recovered funds: a new covered batch for change, then pay bob"
-session r2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq keys generate 0 2 0" "batch 1 generated" \
+session r2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq keys generate 1 2 0" "batch 1 generated" \
     "pq backup export /work/alice-b1.wallet" "sha256 [0-9a-f]{64}"
 SHA_A1=$(grab r2 'sha256 ([0-9a-f]{64})')
 cp "$work/alice-b1.wallet" "$work/offline/"
@@ -221,5 +240,26 @@ want = {f"{sys.argv[2]}:0": 1234567891, f"{sys.argv[3]}:0": 200000000, f"{sys.ar
 assert {k: v[0] for k, v in u.items()} == want, u
 PY
 echo "   p3 $P3 spent recovered funds; bob holds exactly p1+p2+p3 on the node"
+
+echo "== send-all: alice's 40+ outputs exceed one compact transaction and are refused; bob sweeps his 3 outputs"
+session s1 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq receive from-bob" "^(qaspa-dev1[0-9a-z]+)" \
+    "pq send-all $BOB 1000000" "at most 6 and automatic splitting is unsupported"
+ALICE_R=$(grab s1 '^(qaspa-dev1[0-9a-z]+)')
+session s2 bob "$NODE_URL" "pq open bob" "opened bob" "pq send-all $ALICE_R 1000000" "^operation $ID [a-z]"
+SW_ID=$(grab s2 "^operation ($ID) submitted")
+SW=$(grab s2 'submitted: txid=(\w+)')
+SW_FEE=$(grab s2 'submitted: .* fee=(\d+)')
+mine 8
+session s3 bob "$NODE_URL" "pq open bob" "opened bob" "pq status $SW_ID" "^operation $ID [a-z]" "pq balance" "^balance total="
+[ "$(op_state s3 "$SW_ID")" = "accepted" ] || fail "send-all not accepted"
+grep -q 'balance total=0 ' "$work/s3.out" || fail "bob still holds funds after send-all"
+observe utxos "$ALICE_R" >"$work/alice-r.json"
+"$OBSERVER_PYTHON" - "$work/alice-r.json" "$SW" "$SW_FEE" "$P1" "$P2" "$P3" <<'PY' || fail "send-all output"
+import json, sys
+u = json.load(open(sys.argv[1]))
+want = 1234567891 + 200000000 + 300000000 - int(sys.argv[3])
+assert {k: v[0] for k, v in u.items()} == {f"{sys.argv[2]}:0": want}, (u, want)
+PY
+echo "   send-all $SW: 3 inputs, one output of $(( 1734567891 - SW_FEE )) (fee $SW_FEE) on the node"
 cat "$work"/*.out >"$work/transcript.jsonl"
 echo "== PASS (transcript $work/transcript.jsonl)"

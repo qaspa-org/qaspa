@@ -206,7 +206,11 @@ impl Wallet {
         if (destination.prefix, destination.version) != (Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash) {
             return Err(Error::custom(format!("{destination} is not a compact PQ destination on pq-devnet-1")));
         }
-        self.pq_verify_node().await?;
+        // nothing is reserved for a payment the spendable funds cannot cover
+        let spendable = self.pq_balance(secret).await?.spendable();
+        if spendable < amount {
+            return Err(Error::InsufficientFunds { additional_needed: amount - spendable, origin: "pq-send" });
+        }
         let chain = chain_id()?;
         let to = destination.to_string();
         let (operation, change_address) = self
@@ -222,18 +226,62 @@ impl Wallet {
                 Ok((id, change))
             })
             .await?;
-        self.pq_prepare(secret, &operation, destination, amount, change_address).await?;
+        if let Err(err) = self.pq_prepare(secret, &operation, destination, amount, Some(change_address)).await {
+            // never signed: an operation the funds cannot cover is cancelled rather than left blocking this intent
+            if matches!(err, Error::InsufficientFunds { .. }) {
+                self.pq_update(secret, |inv| inv.cancel_operation(&operation)).await?;
+            }
+            return Err(err);
+        }
+        self.pq_submit(secret, &operation, false).await
+    }
+
+    /// Sends every mature unreserved output to `destination` in one transaction without change; the recipient's output
+    /// pays the fee. Refused when that takes more than the 6 inputs one compact PQ transaction allows (no automatic
+    /// splitting) or when an unresolved send-all to the same destination exists, unless `separate`.
+    pub async fn pq_send_all(&self, secret: &Secret, destination: &Address, max_fee: u64, separate: bool) -> Result<PaymentOperation> {
+        if (destination.prefix, destination.version) != (Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash) {
+            return Err(Error::custom(format!("{destination} is not a compact PQ destination on pq-devnet-1")));
+        }
+        let balance = self.pq_balance(secret).await?;
+        let spendable: Vec<&PqUtxo> = balance.utxos.iter().filter(|u| u.mature && !u.reserved).collect();
+        if spendable.is_empty() {
+            return Err(Error::InsufficientFunds { additional_needed: max_fee + 1, origin: "pq-send-all" });
+        }
+        if spendable.len() > kaspa_consensus_core::constants::PQ_PAYMENT_MAX_INPUTS {
+            return Err(Error::custom(format!(
+                "send-all needs {} inputs; one compact PQ transaction spends at most {} and automatic splitting is unsupported",
+                spendable.len(),
+                kaspa_consensus_core::constants::PQ_PAYMENT_MAX_INPUTS
+            )));
+        }
+        let total: u64 = spendable.iter().map(|u| u.amount).sum();
+        let chain = chain_id()?;
+        let to = destination.to_string();
+        let operation = self
+            .pq_update(secret, |inv| {
+                if !separate && let Some(pending) = inv.matching_unresolved(&to, total) {
+                    return Err(Error::custom(format!("unresolved payment {} already pays {total} sompi to {to}", pending.id)));
+                }
+                let id = inv.new_operation_id();
+                inv.begin_sweep(&id, &chain, &to, total, max_fee)?;
+                Ok(id)
+            })
+            .await?;
+        self.pq_prepare(secret, &operation, destination, total, None).await?;
         self.pq_submit(secret, &operation, false).await
     }
 
     /// Selects mature unreserved inputs, builds and signs the transaction and durably records it as `Signed`.
+    /// `change_address` is the reserved change destination, or `None` for a send-all: then every eligible output is
+    /// spent, they must still total the confirmed `amount`, and the single output pays the fee.
     async fn pq_prepare(
         &self,
         secret: &Secret,
         operation: &str,
         destination: &Address,
         amount: u64,
-        change_address: Address,
+        change_address: Option<Address>,
     ) -> Result<()> {
         let inventory = self.pq_inventory(secret).await?;
         let (balance, entries) = self.pq_scan(&inventory).await?;
@@ -242,6 +290,14 @@ impl Wallet {
         let mut candidates: Vec<RpcUtxosByAddressesEntry> =
             entries.into_iter().filter(|e| eligible.contains(&(e.outpoint.transaction_id, e.outpoint.index))).collect();
         candidates.sort_by_key(|e| std::cmp::Reverse(e.utxo_entry.amount));
+        let sweep = change_address.is_none();
+        if sweep {
+            let total: u64 = candidates.iter().map(|e| e.utxo_entry.amount).sum();
+            if candidates.len() > kaspa_consensus_core::constants::PQ_PAYMENT_MAX_INPUTS || total != amount {
+                return Err(Error::custom("the spendable outputs changed since the send-all was confirmed; start a new one"));
+            }
+        }
+        let change_address = change_address.unwrap_or_else(|| destination.clone());
         // only the selected outputs: the generator may spend nothing else
         let by_outpoint: AHashMap<(TransactionId, u32), &PqUtxo> = balance
             .utxos
@@ -273,7 +329,7 @@ impl Wallet {
             1,
             PaymentDestination::from(PaymentOutput::new(destination.clone(), amount)),
             Some(PQ_FEE_RATE),
-            Fees::SenderPays(0),
+            if sweep { Fees::ReceiverPays(0) } else { Fees::SenderPays(0) },
             None,
             None,
             None,
@@ -287,9 +343,11 @@ impl Wallet {
         pending.try_sign()?;
         let signed: Transaction = pending.transaction();
 
-        // the shape the operation confirmed: payment first, change (if any) to the reserved key
+        // the shape the operation confirmed: payment first, change (if any) to the reserved key; a send-all has one
+        // output to the destination, worth the confirmed total minus the fee
         let to_script = kaspa_txscript::pay_to_address_script(destination).map_err(|e| Error::custom(e.to_string()))?;
-        if signed.outputs.first().map(|o| (o.value, &o.script_public_key)) != Some((amount, &to_script)) || signed.outputs.len() > 2 {
+        let paid = if sweep { signed.outputs.len() == 1 } else { signed.outputs.first().map(|o| o.value) == Some(amount) };
+        if !paid || signed.outputs.first().map(|o| &o.script_public_key) != Some(&to_script) || signed.outputs.len() > 2 {
             return Err(Error::custom("the generated transaction does not pay the confirmed destination and amount"));
         }
         let change = match signed.outputs.get(1) {
@@ -354,12 +412,17 @@ impl Wallet {
         let op = self.pq_reconcile(secret, operation).await?;
         match op.state {
             OperationState::Accepted | OperationState::Cancelled | OperationState::Abandoned => Ok(op),
+            OperationState::Preparing if op.sweep => {
+                let destination = Address::try_from(op.destination.as_str())?;
+                self.pq_prepare(secret, operation, &destination, op.amount, None).await?;
+                self.pq_submit(secret, operation, false).await
+            }
             OperationState::Preparing => {
                 let destination = Address::try_from(op.destination.as_str())?;
                 let change = self
                     .pq_update(secret, |inv| inv.begin_operation(operation, &op.chain, &op.destination, op.amount, op.max_fee))
                     .await?;
-                self.pq_prepare(secret, operation, &destination, op.amount, change).await?;
+                self.pq_prepare(secret, operation, &destination, op.amount, Some(change)).await?;
                 self.pq_submit(secret, operation, false).await
             }
             _ => self.pq_submit(secret, operation, allow_restored).await,

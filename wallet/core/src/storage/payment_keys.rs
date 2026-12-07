@@ -659,6 +659,19 @@ mod tests {
     }
 
     #[test]
+    fn a_send_all_has_no_change_and_spends_exactly_its_total() {
+        let mut inv = with_change_keys(1);
+        assert!(inv.begin_sweep("s", &devnet(), "qaspa-dev1x", 50, 50).is_err(), "nothing left after the fee");
+        inv.begin_sweep("s", &devnet(), "qaspa-dev1x", 2000, 50).unwrap();
+        inv.begin_sweep("s", &devnet(), "qaspa-dev1x", 2000, 50).unwrap();
+        assert!(inv.begin_sweep("s", &devnet(), "qaspa-dev1x", 2001, 50).is_err(), "the total is part of the intent");
+        assert!(inv.begin_operation("s", &devnet(), "qaspa-dev1x", 2000, 50).is_err());
+        assert!(inv.keys.iter().all(|k| k.state == KeyState::Fresh), "no change key is reserved");
+        assert!(inv.attach_signed("s", vec![input(1)], None, 10, tx(1)).is_err(), "inputs total 1000, not 2000");
+        inv.attach_signed("s", vec![input(1), input(2)], None, 10, tx(1)).unwrap();
+    }
+
+    #[test]
     fn operations_survive_the_version_2_payload() {
         use crate::storage::local::Payload;
         let mut inv = with_change_keys(1);
@@ -722,7 +735,11 @@ pub struct PaymentOperation {
     pub id: String,
     pub chain: [u8; 32],
     pub destination: String,
+    /// what leaves the wallet: the payment output for an ordinary send; inputs total for a send-all (`sweep`), whose
+    /// single output is `amount - fee`
     pub amount: u64,
+    /// send-all: spends exactly the selected outputs, no change, the recipient's output pays the fee
+    pub sweep: bool,
     /// the confirmed fee envelope: a signed transaction paying more is never accepted for this operation
     pub max_fee: u64,
     pub state: OperationState,
@@ -817,11 +834,47 @@ impl PaymentKeyInventory {
                     transaction: None,
                     attempts: 0,
                     restored: false,
+                    sweep: false,
                 });
             }
         }
+        if self.operation(id)?.sweep {
+            return Err(Error::custom(format!("payment operation {id} is a send-all")));
+        }
         let change = self.reserve(KeyRole::Change, id)?.clone();
         change.address(chain)
+    }
+
+    /// Starts (or finds) the send-all `id` of `total` sompi of selected outputs to `destination`. It has no change.
+    pub fn begin_sweep(&mut self, id: &str, chain: &[u8; 32], destination: &str, total: u64, max_fee: u64) -> Result<()> {
+        match self.operations.iter().find(|o| o.id == id) {
+            Some(op)
+                if (&op.chain, op.destination.as_str(), op.amount, op.max_fee, op.sweep)
+                    != (chain, destination, total, max_fee, true) =>
+            {
+                Err(Error::custom(format!("payment operation {id} was confirmed with a different intent")))
+            }
+            Some(_) => Ok(()),
+            None if total <= max_fee => Err(Error::custom("the spendable total does not exceed the fee envelope")),
+            None => {
+                self.operations.push(PaymentOperation {
+                    id: id.to_string(),
+                    chain: *chain,
+                    destination: destination.to_string(),
+                    amount: total,
+                    sweep: true,
+                    max_fee,
+                    state: OperationState::Preparing,
+                    inputs: vec![],
+                    change: None,
+                    fee: 0,
+                    transaction: None,
+                    attempts: 0,
+                    restored: false,
+                });
+                Ok(())
+            }
+        }
     }
 
     /// Records the signed transaction of a `Preparing` operation. Refuses a cancelled or already signed operation,
@@ -849,6 +902,9 @@ impl PaymentKeyInventory {
             return Err(Error::custom("the change output does not use the operation's reserved change key"));
         }
         let op = self.operation_mut(id)?;
+        if op.sweep && (change.is_some() || inputs.iter().map(|i| i.amount).sum::<u64>() != op.amount) {
+            return Err(Error::custom("a send-all spends exactly its confirmed total and has no change"));
+        }
         if op.state != OperationState::Preparing {
             return Err(Error::custom(format!("payment operation {id} is {:?}, not preparing", op.state)));
         }
