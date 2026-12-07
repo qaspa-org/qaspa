@@ -56,6 +56,10 @@ impl WalletStorage {
         }
     }
 
+    /// Writes the snapshot. On native targets the write is durable when this returns `Ok`: the snapshot is written to a
+    /// temporary file in the same directory and synchronized, renamed over the wallet file, then the directory is
+    /// synchronized (see [`durable`]). Until the rename the previous file is untouched. An error after the rename is
+    /// [`Error::WalletStorageUncertain`]: the new snapshot may or may not be the one on disk.
     pub async fn try_store(&self, store: &Storage) -> Result<()> {
         store.ensure_dir().await?;
 
@@ -64,10 +68,7 @@ impl WalletStorage {
                 let serialized = borsh::to_vec(self)?;
                 fs::write(store.filename(), serialized.as_slice()).await?;
             } else {
-                // make this platform-specific to avoid creating
-                // a buffer containing serialization
-                let mut file = std::fs::File::create(store.filename(), )?;
-                BorshSerialize::serialize(self, &mut file)?;
+                durable::replace(store.filename(), |file| Ok(BorshSerialize::serialize(self, file)?))?;
             }
         }
         Ok(())
@@ -83,6 +84,110 @@ impl WalletStorage {
 
     pub fn replace_metadata(&mut self, metadata: Vec<AccountMetadata>) {
         self.metadata = metadata;
+    }
+}
+
+/// Native durable replacement of the wallet file.
+///
+/// Assumes a local POSIX filesystem where `rename(2)` within one directory is atomic and `fsync(2)` of the file and of
+/// its directory makes the data and the new directory entry durable (Linux ext4/xfs/btrfs). No guarantee is claimed
+/// for network shares or other platforms; on macOS `fsync` does not flush the drive cache.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod durable {
+    use crate::error::Error;
+    use crate::result::Result;
+    use std::fs::{File, OpenOptions};
+    use std::io::{BufWriter, Write};
+    use std::path::{Path, PathBuf};
+
+    /// A write boundary, for interruption tests.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Stage {
+        /// the temporary file is written and synchronized, the wallet file is untouched
+        TempSynced,
+        /// the wallet file has been replaced, the directory entry is not yet synchronized
+        Renamed,
+        /// the directory is synchronized; `replace` is about to return `Ok`
+        DirSynced,
+    }
+
+    pub fn temp_path(path: &Path) -> PathBuf {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".tmp");
+        path.with_file_name(name)
+    }
+
+    pub fn replace(path: &Path, write: impl FnOnce(&mut BufWriter<&File>) -> Result<()>) -> Result<()> {
+        let temp = temp_path(path);
+        let before_rename = (|| -> Result<()> {
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                // the snapshot is encrypted, but its metadata and size are not for other local users
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let file = options.open(&temp)?;
+            let mut writer = BufWriter::new(&file);
+            write(&mut writer)?;
+            writer.flush()?;
+            drop(writer);
+            file.sync_all()?;
+            hook::at(Stage::TempSynced)
+        })();
+        if let Err(err) = before_rename {
+            let _ = std::fs::remove_file(&temp);
+            return Err(err);
+        }
+        if let Err(err) = std::fs::rename(&temp, path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(err.into());
+        }
+        let after_rename = (|| -> Result<()> {
+            hook::at(Stage::Renamed)?;
+            // Directory fsync is the Unix durability step for the new entry; Windows cannot open a directory this way
+            // and is not a supported target of this guarantee.
+            #[cfg(unix)]
+            File::open(path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.sync_all()?;
+            hook::at(Stage::DirSynced)
+        })();
+        after_rename.map_err(|err| Error::WalletStorageUncertain(format!("{}: {err}", path.display())))
+    }
+
+    /// Test seam: fail, or abort the process, at a write boundary. A no-op outside tests.
+    pub mod hook {
+        use super::Stage;
+        use crate::result::Result;
+
+        #[cfg(not(test))]
+        #[inline(always)]
+        pub fn at(_stage: Stage) -> Result<()> {
+            Ok(())
+        }
+
+        #[cfg(test)]
+        std::thread_local! {
+            static FAIL_AT: std::cell::Cell<Option<Stage>> = const { std::cell::Cell::new(None) };
+        }
+
+        /// Makes the next write on this thread fail at `stage`.
+        #[cfg(test)]
+        pub fn fail_at(stage: Option<Stage>) {
+            FAIL_AT.with(|f| f.set(stage));
+        }
+
+        #[cfg(test)]
+        pub fn at(stage: Stage) -> Result<()> {
+            if std::env::var("KASPA_WALLET_TEST_ABORT_AT").ok().as_deref() == Some(format!("{stage:?}").as_str()) {
+                std::process::abort();
+            }
+            if FAIL_AT.with(|f| f.get()) == Some(stage) {
+                FAIL_AT.with(|f| f.set(None));
+                return Err(crate::error::Error::Custom(format!("injected failure at {stage:?}")));
+            }
+            Ok(())
+        }
     }
 }
 

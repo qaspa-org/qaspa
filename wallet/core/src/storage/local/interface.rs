@@ -17,6 +17,7 @@ use crate::storage::local::wallet::WalletStorage;
 use slugify_rs::slugify;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use workflow_core::runtime::is_web;
 use workflow_store::fs;
@@ -50,17 +51,90 @@ impl Store {
     }
 }
 
+/// Exclusive lock on one native wallet profile (`<name>.wallet`), held while the profile is open.
+///
+/// The lock is `flock(2)` on a separate, never-deleted `<name>.wallet.lock` file, so replacing the wallet file's inode
+/// does not affect it; it is released when the process exits. A second writer (another process, or another open of the
+/// same profile in this process) fails with [`Error::WalletProfileInUse`]. Local Linux filesystems only: no guarantee
+/// is claimed for network shares.
+pub(crate) struct ProfileLock {
+    #[cfg(not(target_arch = "wasm32"))]
+    _file: std::fs::File,
+}
+
+impl ProfileLock {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn lock_path(wallet_path: &std::path::Path) -> PathBuf {
+        let mut name = wallet_path.file_name().unwrap_or_default().to_os_string();
+        name.push(".lock");
+        wallet_path.with_file_name(name)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn try_acquire(wallet_path: &std::path::Path) -> Result<Self> {
+        let path = Self::lock_path(wallet_path);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        let file = options.open(&path).map_err(|err| match err.raw_os_error() {
+            #[cfg(windows)]
+            Some(32) => Error::WalletProfileInUse(path.display().to_string()),
+            _ => Error::from(err),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            unsafe extern "C" {
+                fn flock(fd: std::os::raw::c_int, operation: std::os::raw::c_int) -> std::os::raw::c_int;
+            }
+            const LOCK_EX: std::os::raw::c_int = 2;
+            const LOCK_NB: std::os::raw::c_int = 4;
+            // SAFETY: `file` owns a valid open descriptor for the duration of the call.
+            if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+                let err = std::io::Error::last_os_error();
+                return Err(if err.kind() == std::io::ErrorKind::WouldBlock {
+                    Error::WalletProfileInUse(path.display().to_string())
+                } else {
+                    err.into()
+                });
+            }
+        }
+        Ok(Self { _file: file })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn try_acquire(_wallet_path: &std::path::Path) -> Result<Self> {
+        Ok(Self {})
+    }
+}
+
 pub(crate) struct LocalStoreInner {
     pub cache: Arc<RwLock<Cache>>,
     pub store: RwLock<Arc<Store>>,
     pub transactions: Arc<dyn TransactionRecordStore>,
-    pub is_modified: AtomicBool,
+    /// incremented by every cache mutation
+    revision: AtomicU64,
+    /// the revision of the last snapshot durably written
+    committed: AtomicU64,
+    /// serializes every write of the wallet file, and close
+    writer: AsyncMutex<()>,
+    lock: Mutex<Option<ProfileLock>>,
+    closed: AtomicBool,
+    /// set when a write may or may not have replaced the file; no further writes until the profile is reopened
+    uncertain: AtomicBool,
 }
 
 impl LocalStoreInner {
     async fn try_create(wallet_secret: &Secret, folder: &str, args: CreateArgs, is_resident: bool) -> Result<Self> {
-        let (store, wallet_title, filename) = if is_resident {
-            (Store::Resident, Some("Resident Wallet".to_string()), "resident".to_string())
+        let (store, wallet_title, filename, lock) = if is_resident {
+            (Store::Resident, Some("Resident Wallet".to_string()), "resident".to_string(), None)
         } else {
             // log_info!("LocalStoreInner::try_create: folder: {}, args: {:?}, is_resident: {}", folder, args, is_resident);
 
@@ -68,32 +142,33 @@ impl LocalStoreInner {
             let filename = make_filename(&title, &args.filename);
 
             let storage = Storage::try_new_with_folder(folder, &format!("{filename}.wallet"))?;
+            let lock = ProfileLock::try_acquire(storage.filename())?;
             if storage.exists().await? && !args.overwrite_wallet {
                 return Err(Error::WalletAlreadyExists);
             }
-            (Store::Storage(storage), title, filename)
+            (Store::Storage(storage), title, filename, Some(lock))
         };
 
         let payload = Payload::default();
         let cache =
             Arc::new(RwLock::new(Cache::from_payload(wallet_title, args.user_hint, payload, wallet_secret, args.encryption_kind)?));
-        let is_modified = AtomicBool::new(false);
         let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
             Arc::new(fsio::TransactionStore::new(folder, &filename))
         } else {
             Arc::new(indexdb::TransactionStore::new(&filename))
         };
 
-        Ok(Self { cache, store: RwLock::new(Arc::new(store)), is_modified, transactions })
+        Ok(Self::new(cache, store, transactions, lock))
     }
 
-    async fn try_load(wallet_secret: &Secret, folder: &str, args: OpenArgs) -> Result<Self> {
+    /// Loads a profile. `held` is the profile's lock when this process already holds it (reopening the open profile).
+    async fn try_load(wallet_secret: &Secret, folder: &str, args: OpenArgs, held: Option<&LocalStoreInner>) -> Result<Self> {
         let filename = make_filename(&None, &args.filename);
         let storage = Storage::try_new_with_folder(folder, &format!("{filename}.wallet"))?;
+        let lock = if held.is_none() { Some(ProfileLock::try_acquire(storage.filename())?) } else { None };
 
         let wallet = WalletStorage::try_load(&storage).await?;
         let cache = Arc::new(RwLock::new(Cache::from_wallet(wallet, wallet_secret)?));
-        let is_modified = AtomicBool::new(false);
 
         let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
             Arc::new(fsio::TransactionStore::new(folder, &filename))
@@ -101,7 +176,22 @@ impl LocalStoreInner {
             Arc::new(indexdb::TransactionStore::new(&filename))
         };
 
-        Ok(Self { cache, store: RwLock::new(Arc::new(Store::Storage(storage))), is_modified, transactions })
+        let lock = match held {
+            Some(previous) => previous.lock.lock().unwrap().take(),
+            None => lock,
+        };
+        Ok(Self::new(cache, Store::Storage(storage), transactions, lock))
+    }
+
+    fn wallet_path(&self) -> Option<PathBuf> {
+        match &*self.storage() {
+            Store::Storage(storage) => Some(storage.filename().clone()),
+            Store::Resident => None,
+        }
+    }
+
+    fn is_uncertain(&self) -> bool {
+        self.uncertain.load(Ordering::SeqCst)
     }
 
     async fn try_import(wallet_secret: &Secret, folder: &str, serialized_wallet_storage: &[u8]) -> Result<Self> {
@@ -113,12 +203,12 @@ impl LocalStoreInner {
 
         let filename = make_filename(&wallet.title, &None);
         let storage = Storage::try_new_with_folder(folder, &format!("{filename}.wallet"))?;
+        let lock = ProfileLock::try_acquire(storage.filename())?;
         if storage.exists_sync()? {
             return Err(Error::WalletAlreadyExists);
         }
 
         let cache = Arc::new(RwLock::new(Cache::from_wallet(wallet, wallet_secret)?));
-        let is_modified = AtomicBool::new(false);
 
         let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
             Arc::new(fsio::TransactionStore::new(folder, &filename))
@@ -126,7 +216,51 @@ impl LocalStoreInner {
             Arc::new(indexdb::TransactionStore::new(&filename))
         };
 
-        Ok(Self { cache, store: RwLock::new(Arc::new(Store::Storage(storage))), is_modified, transactions })
+        let inner = Self::new(cache, Store::Storage(storage), transactions, Some(lock));
+        inner.set_modified(true); // nothing is on disk yet
+        Ok(inner)
+    }
+
+    fn new(cache: Arc<RwLock<Cache>>, store: Store, transactions: Arc<dyn TransactionRecordStore>, lock: Option<ProfileLock>) -> Self {
+        Self {
+            cache,
+            store: RwLock::new(Arc::new(store)),
+            transactions,
+            revision: AtomicU64::new(0),
+            committed: AtomicU64::new(0),
+            writer: AsyncMutex::new(()),
+            lock: Mutex::new(lock),
+            closed: AtomicBool::new(false),
+            uncertain: AtomicBool::new(false),
+        }
+    }
+
+    /// Takes the writer. Fails once the profile is closed (a stale completion) or a write left the file uncertain.
+    async fn writer(&self) -> Result<AsyncMutexGuard<'_, ()>> {
+        let guard = self.writer.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(Error::WalletNotOpen);
+        }
+        if self.uncertain.load(Ordering::SeqCst) {
+            return Err(Error::WalletStorageUncertain("an earlier write was not acknowledged".to_string()));
+        }
+        Ok(guard)
+    }
+
+    /// Writes `wallet` (the cache at `revision`) under the writer guard and records the outcome.
+    async fn write(&self, storage: &Storage, wallet: WalletStorage, revision: u64) -> Result<()> {
+        match wallet.try_store(storage).await {
+            Ok(()) => {
+                self.committed.fetch_max(revision, Ordering::SeqCst);
+                Ok(())
+            }
+            Err(err) => {
+                if matches!(err, Error::WalletStorageUncertain(_)) {
+                    self.uncertain.store(true, Ordering::SeqCst);
+                }
+                Err(err)
+            }
+        }
     }
 
     async fn try_export(&self, wallet_secret: &Secret, _options: WalletExportOptions) -> Result<Vec<u8>> {
@@ -138,7 +272,8 @@ impl LocalStoreInner {
         self.store.read().unwrap().clone()
     }
 
-    fn rename(&self, filename: &str) -> Result<()> {
+    async fn rename(&self, filename: &str) -> Result<()> {
+        let _writer = self.writer().await?;
         let store = (**self.store.read().unwrap()).clone();
         let filename = make_filename(&None, &Some(filename.to_string()));
         if filename.is_empty() {
@@ -163,6 +298,7 @@ impl LocalStoreInner {
                 }
 
                 let target_wallet_path = parent.join(format!("{filename}.wallet"));
+                let target_lock = ProfileLock::try_acquire(&target_wallet_path)?;
                 if fs::exists_sync(&target_wallet_path)? {
                     return Err(Error::WalletAlreadyExists);
                 }
@@ -183,6 +319,7 @@ impl LocalStoreInner {
                     return Err(err.into());
                 }
                 *self.store.write().unwrap() = Arc::new(Store::Storage(storage));
+                *self.lock.lock().unwrap() = Some(target_lock);
                 Ok(())
             }
         }
@@ -201,19 +338,31 @@ impl LocalStoreInner {
                 Ok(())
             }
             Store::Storage(storage) => {
-                let wallet = {
+                let _writer = self.writer().await?;
+                let (wallet, revision, previous) = {
                     let mut cache = self.cache.write().unwrap();
                     let old_prv_key_data: Decrypted<PrvKeyDataMap> = cache.prv_key_data.decrypt(old_secret)?;
                     let mut prv_key_map = old_prv_key_data.unwrap();
                     Self::reencrypt_master_payloads(&mut prv_key_map, old_secret, new_secret)?;
                     let new_prv_key_data = Decrypted::new(prv_key_map).encrypt(new_secret, cache.encryption_kind)?;
+                    let previous = cache.prv_key_data.clone();
                     cache.prv_key_data.replace(new_prv_key_data);
-
-                    cache.to_wallet(None, new_secret)?
+                    (cache.to_wallet(None, new_secret)?, self.revision.load(Ordering::SeqCst), previous)
                 };
-                wallet.try_store(storage).await?;
-                self.set_modified(false);
-                Ok(())
+                let result = self.write(storage, wallet, revision).await;
+                if let Err(err) = &result
+                    && !matches!(err, Error::WalletStorageUncertain(_))
+                {
+                    // the file still holds the old password: keep memory consistent with it, unless key data changed
+                    // meanwhile, which only a reopen can reconcile
+                    let mut cache = self.cache.write().unwrap();
+                    if self.revision.load(Ordering::SeqCst) == revision {
+                        cache.prv_key_data.replace(previous);
+                    } else {
+                        self.uncertain.store(true, Ordering::SeqCst);
+                    }
+                }
+                result
             }
         }
     }
@@ -231,11 +380,11 @@ impl LocalStoreInner {
             Store::Storage(storage) => {
                 // take current metadata, load wallet, replace metadata, store wallet
                 // this bypasses the cache payload and wallet encryption
+                let _writer = self.writer().await?;
                 let metadata: Vec<AccountMetadata> = (&self.cache.read().unwrap().metadata).try_into()?;
                 let mut wallet = WalletStorage::try_load(storage).await?;
                 wallet.replace_metadata(metadata);
-                wallet.try_store(storage).await?;
-                Ok(())
+                self.write(storage, wallet, 0).await
             }
         }
     }
@@ -256,33 +405,39 @@ impl LocalStoreInner {
         match &*self.storage() {
             Store::Resident => Ok(()),
             Store::Storage(storage) => {
-                let wallet = self.cache.read().unwrap().to_wallet(None, wallet_secret)?;
-                wallet.try_store(storage).await?;
-                self.set_modified(false);
-                Ok(())
+                let _writer = self.writer().await?;
+                let (wallet, revision) = {
+                    let cache = self.cache.read().unwrap();
+                    (cache.to_wallet(None, wallet_secret)?, self.revision.load(Ordering::SeqCst))
+                };
+                self.write(storage, wallet, revision).await
             }
         }
     }
 
+    /// Records a cache mutation (`true`). Call after the mutation is visible in the cache.
     #[inline]
     pub fn set_modified(&self, modified: bool) {
-        match &*self.storage() {
-            Store::Resident => (),
-            Store::Storage(_) => {
-                self.is_modified.store(modified, Ordering::SeqCst);
-            }
+        if modified {
+            self.revision.fetch_add(1, Ordering::SeqCst);
         }
     }
 
+    /// Whether the cache holds changes not yet durably written.
     #[inline]
     pub fn is_modified(&self) -> bool {
         match &*self.storage() {
             Store::Resident => false,
-            Store::Storage(_) => self.is_modified.load(Ordering::SeqCst),
+            Store::Storage(_) => self.revision.load(Ordering::SeqCst) != self.committed.load(Ordering::SeqCst),
         }
     }
 
+    /// Waits for an in-flight write, then ends the session: later writes through this instance fail, and the profile
+    /// lock is released.
     async fn close(&self) -> Result<()> {
+        let _writer = self.writer.lock().await;
+        self.closed.store(true, Ordering::SeqCst);
+        self.lock.lock().unwrap().take();
         Ok(())
     }
 
@@ -306,7 +461,7 @@ impl LocalStoreInner {
 
 impl Drop for LocalStoreInner {
     fn drop(&mut self) {
-        if self.is_modified() {
+        if self.is_modified() && !self.uncertain.load(Ordering::SeqCst) {
             log_error!("LocalStoreInner::drop called while modified flag is true");
         }
     }
@@ -402,7 +557,7 @@ impl Interface for LocalStore {
         }
 
         if let Some(filename) = filename {
-            inner.rename(filename)?;
+            inner.rename(filename).await?;
         }
         Ok(())
     }
@@ -426,19 +581,43 @@ impl Interface for LocalStore {
 
         let inner = Arc::new(LocalStoreInner::try_create(wallet_secret, &location.folder, args, self.is_resident).await?);
         let descriptor = inner.descriptor();
-        self.inner.lock().unwrap().replace(inner);
+        self.batch.store(false, Ordering::SeqCst);
+        let previous = self.inner.lock().unwrap().replace(inner);
+        if let Some(previous) = previous {
+            previous.close().await?;
+        }
 
         Ok(descriptor)
     }
 
     async fn open(&self, wallet_secret: &Secret, args: OpenArgs) -> Result<()> {
-        if self.inner.lock().unwrap().as_ref().is_some_and(|inner| inner.is_modified()) {
+        let previous = self.inner.lock().unwrap().clone();
+        // an uncertain session may be replaced with unwritten changes: reopening is how it is reconciled
+        if previous.as_ref().is_some_and(|inner| inner.is_modified() && !inner.is_uncertain()) {
             return Err(Error::Custom("LocalStore::open called while modified flag is true".to_string()));
         }
 
         let location = self.location.lock().unwrap().clone().unwrap();
-        let inner = Arc::new(LocalStoreInner::try_load(wallet_secret, &location.folder, args).await?);
-        self.inner.lock().unwrap().replace(inner);
+        let target = Storage::try_new_with_folder(&location.folder, &format!("{}.wallet", make_filename(&None, &args.filename)))?;
+        let inner = match previous {
+            // reopening the open profile: load under its lock, and move the lock only once the load succeeded
+            Some(previous) if previous.wallet_path().as_ref() == Some(target.filename()) => {
+                let _writer = previous.writer.lock().await;
+                let inner = LocalStoreInner::try_load(wallet_secret, &location.folder, args, Some(&previous)).await?;
+                previous.closed.store(true, Ordering::SeqCst);
+                inner
+            }
+            // the previous session stays open if the new profile fails to load
+            previous => {
+                let inner = LocalStoreInner::try_load(wallet_secret, &location.folder, args, None).await?;
+                if let Some(previous) = previous {
+                    previous.close().await?;
+                }
+                inner
+            }
+        };
+        self.batch.store(false, Ordering::SeqCst);
+        self.inner.lock().unwrap().replace(Arc::new(inner));
         Ok(())
     }
 
@@ -499,7 +678,9 @@ impl Interface for LocalStore {
     }
 
     async fn close(&self) -> Result<()> {
-        if self.inner()?.is_modified() {
+        let current = self.inner()?;
+        // an uncertain profile may be closed with unwritten changes: reopening is how it is reconciled
+        if current.is_modified() && !current.is_uncertain() {
             return Err(Error::Custom("LocalStore::close called while modified flag is true".to_string()));
         }
 
@@ -509,6 +690,7 @@ impl Interface for LocalStore {
 
         let inner = self.inner.lock().unwrap().take().ok_or(Error::WalletNotOpen)?;
         inner.close().await?;
+        self.batch.store(false, Ordering::SeqCst);
 
         Ok(())
     }
@@ -717,7 +899,7 @@ mod tests {
             std::fs::create_dir_all(&old_data_root).expect("create old data root");
             std::fs::write(old_data_root.join("dummy"), b"1").expect("write dummy");
 
-            inner.rename("new")?;
+            inner.rename("new").await?;
 
             let new_wallet = Path::new(&folder).join("new.wallet");
             assert!(new_wallet.exists(), "wallet file must be renamed");
@@ -730,5 +912,344 @@ mod tests {
 
             Ok(())
         })
+    }
+
+    /// Native durable writer (P1-04 W1). Disposable profiles in temporary directories only.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod durability {
+        use super::*;
+        use crate::storage::local::wallet::durable::{Stage, hook, temp_path};
+        use std::path::{Path, PathBuf};
+        use std::time::{Duration, Instant};
+
+        const NAME: &str = "w";
+        const CHILD: &str = "storage::local::interface::tests::durability::child";
+
+        fn pw(s: &str) -> Secret {
+            Secret::from(s)
+        }
+
+        fn key(n: u8) -> PrvKeyData {
+            let sk = secp256k1::SecretKey::from_slice(&[n; 32]).unwrap();
+            PrvKeyData::try_new_from_secret_key(sk, None, EncryptionKind::XChaCha20Poly1305).unwrap()
+        }
+
+        fn store_at(folder: &Path) -> LocalStore {
+            let store = LocalStore::try_new(false).unwrap();
+            *store.location.lock().unwrap() = Some(Arc::new(Location::new(folder.to_str().unwrap())));
+            store
+        }
+
+        fn wallet_path(folder: &Path) -> PathBuf {
+            folder.join(format!("{NAME}.wallet"))
+        }
+
+        async fn add_key(store: &LocalStore, secret: &Secret, n: u8) -> Result<()> {
+            PrvKeyDataStore::store(&*store.inner()?, secret, key(n)).await
+        }
+
+        /// Record A: one key, durably committed. Returns the open store.
+        async fn create_a(folder: &Path) -> Result<LocalStore> {
+            let store = store_at(folder);
+            let args = CreateArgs::new(Some("A".into()), Some(NAME.into()), EncryptionKind::XChaCha20Poly1305, None, false);
+            store.create(&pw("a"), args).await?;
+            add_key(&store, &pw("a"), 1).await?;
+            store.commit(&pw("a")).await?;
+            Ok(store)
+        }
+
+        async fn open(folder: &Path, secret: &Secret) -> Result<LocalStore> {
+            let store = store_at(folder);
+            store.open(secret, OpenArgs::new(Some(NAME.into()))).await?;
+            Ok(store)
+        }
+
+        /// The key ids in the file on disk, read without taking the profile lock.
+        async fn disk_keys(folder: &Path, secret: &Secret) -> Result<Vec<PrvKeyDataId>> {
+            let storage = Storage::try_new_with_folder(folder.to_str().unwrap(), &format!("{NAME}.wallet"))?;
+            let wallet = WalletStorage::try_load(&storage).await?;
+            let mut ids = wallet.payload(secret)?.0.prv_key_data.iter().map(|k| k.id).collect::<Vec<_>>();
+            ids.sort();
+            Ok(ids)
+        }
+
+        fn ids(ns: &[u8]) -> Vec<PrvKeyDataId> {
+            let mut ids = ns.iter().map(|n| key(*n).id).collect::<Vec<_>>();
+            ids.sort();
+            ids
+        }
+
+        #[test]
+        fn failure_before_replacement_keeps_a_and_retry_writes_b() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1]));
+
+                add_key(&store, &pw("a"), 2).await?;
+                hook::fail_at(Some(Stage::TempSynced));
+                let err = store.commit(&pw("a")).await.expect_err("injected failure");
+                assert!(!matches!(err, Error::WalletStorageUncertain(_)), "the old file was never touched: {err}");
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1]), "A survives");
+                assert!(!temp_path(&wallet_path(dir.path())).exists(), "the partial temporary file is removed");
+                assert!(store.inner()?.is_modified(), "B is not acknowledged");
+
+                store.commit(&pw("a")).await?;
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1, 2]));
+                assert!(!store.inner()?.is_modified());
+                store.close().await?;
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1, 2]), "an acknowledged B reopens as B");
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn lost_acknowledgement_after_replacement_is_uncertain_until_reopen() -> Result<()> {
+            futures::executor::block_on(async {
+                for stage in [Stage::Renamed, Stage::DirSynced] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let store = create_a(dir.path()).await?;
+                    add_key(&store, &pw("a"), 2).await?;
+                    hook::fail_at(Some(stage));
+                    let err = store.commit(&pw("a")).await.expect_err("injected failure");
+                    assert!(matches!(err, Error::WalletStorageUncertain(_)), "{stage:?}: {err}");
+
+                    // no further writes on the uncertain session
+                    add_key(&store, &pw("a"), 3).await?;
+                    let err = store.commit(&pw("a")).await.expect_err("refused");
+                    assert!(matches!(err, Error::WalletStorageUncertain(_)), "{stage:?}: {err}");
+                    assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1, 2]), "{stage:?}: key 3 was not written");
+
+                    // reconcile: close and reopen reads what is actually on disk
+                    store.close().await?;
+                    let store = open(dir.path(), &pw("a")).await?;
+                    let mut cached = store.inner()?.cache.read().unwrap().prv_key_data_info.map.keys().cloned().collect::<Vec<_>>();
+                    cached.sort();
+                    assert_eq!(cached, ids(&[1, 2]), "{stage:?}");
+                    add_key(&store, &pw("a"), 3).await?;
+                    store.commit(&pw("a")).await?;
+                    assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1, 2, 3]));
+                    store.close().await?;
+                }
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn second_writer_in_process_is_refused() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let first = create_a(dir.path()).await?;
+                let err = open(dir.path(), &pw("a")).await.err().expect("second open must fail");
+                assert!(matches!(err, Error::WalletProfileInUse(_)), "{err}");
+                let err = store_at(dir.path())
+                    .create(&pw("a"), CreateArgs::new(None, Some(NAME.into()), EncryptionKind::XChaCha20Poly1305, None, true))
+                    .await
+                    .expect_err("overwrite while open must fail");
+                assert!(matches!(err, Error::WalletProfileInUse(_)), "{err}");
+                first.close().await?;
+                open(dir.path(), &pw("a")).await?.close().await?;
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn stale_completion_after_close_and_reopen_is_rejected() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let stale = store.inner()?;
+                store.open(&pw("a"), OpenArgs::new(Some(NAME.into()))).await?; // reopen ends the old session
+
+                PrvKeyDataStore::store(&*stale, &pw("a"), key(9)).await?;
+                let err = stale.store(&pw("a")).await.expect_err("stale session");
+                assert!(matches!(err, Error::WalletNotOpen), "{err}");
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1]));
+
+                add_key(&store, &pw("a"), 2).await?;
+                store.commit(&pw("a")).await?;
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1, 2]));
+                store.close().await?;
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn password_rotation_is_durable_before_memory_changes() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+
+                // a failed rotation leaves the file and the session on the old password
+                hook::fail_at(Some(Stage::TempSynced));
+                store.change_secret(&pw("a"), &pw("b")).await.expect_err("injected failure");
+                assert!(disk_keys(dir.path(), &pw("b")).await.is_err());
+                add_key(&store, &pw("a"), 2).await?;
+                store.commit(&pw("a")).await?;
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1, 2]));
+
+                // after a rotation, a completion still holding the old password cannot write (the cache no longer
+                // decrypts with it; the writer orders it after the rotation's write)
+                store.change_secret(&pw("a"), &pw("b")).await?;
+                assert!(store.commit(&pw("a")).await.is_err());
+                assert!(disk_keys(dir.path(), &pw("a")).await.is_err(), "the file is not rewritten with the old password");
+                assert_eq!(disk_keys(dir.path(), &pw("b")).await?, ids(&[1, 2]));
+                store.close().await?;
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn failed_open_keeps_the_open_session() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                // the same profile with a wrong password, and a missing profile
+                assert!(store.open(&pw("wrong"), OpenArgs::new(Some(NAME.into()))).await.is_err());
+                assert!(store.open(&pw("a"), OpenArgs::new(Some("missing".into()))).await.is_err());
+                assert!(store.is_open());
+                add_key(&store, &pw("a"), 2).await?;
+                store.commit(&pw("a")).await?;
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1, 2]));
+                // the lock is still held, by the session that stayed open
+                assert!(matches!(open(dir.path(), &pw("a")).await.err(), Some(Error::WalletProfileInUse(_))));
+                store.close().await?;
+                Ok(())
+            })
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn wallet_file_is_private() -> Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                create_a(dir.path()).await?.close().await?;
+                assert_eq!(std::fs::metadata(wallet_path(dir.path()))?.permissions().mode() & 0o777, 0o600);
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn batch_commit_is_deferred_until_flush_and_reset_on_close() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+
+                store.batch().await?;
+                add_key(&store, &pw("a"), 2).await?;
+                store.commit(&pw("a")).await?; // deferred: not an acknowledgement
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1]));
+                assert!(store.close().await.is_err(), "unwritten changes cannot be closed away");
+                store.flush(&pw("a")).await?;
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1, 2]));
+
+                // a batch abandoned without flush does not outlive the session
+                store.batch().await?;
+                store.close().await?;
+                store.open(&pw("a"), OpenArgs::new(Some(NAME.into()))).await?;
+                add_key(&store, &pw("a"), 3).await?;
+                store.commit(&pw("a")).await?;
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1, 2, 3]));
+                store.close().await?;
+                Ok(())
+            })
+        }
+
+        /// Kills and reaps the child if a test fails before waiting for it.
+        struct Child(std::process::Child);
+
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        fn spawn_child(env: &[(&str, &str)]) -> Child {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([CHILD, "--exact", "--nocapture", "--test-threads=1"]);
+            for (k, v) in env {
+                cmd.env(k, v);
+            }
+            cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            Child(cmd.spawn().unwrap())
+        }
+
+        fn wait_for(path: &Path) {
+            let start = Instant::now();
+            while !path.exists() {
+                assert!(start.elapsed() < Duration::from_secs(60), "child did not reach {}", path.display());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Helper process for the tests below; does nothing unless they start it.
+        #[test]
+        fn child() -> Result<()> {
+            let Ok(folder) = std::env::var("KASPA_WALLET_TEST_PROFILE") else { return Ok(()) };
+            let folder = PathBuf::from(folder);
+            futures::executor::block_on(async {
+                let store = open(&folder, &pw("a")).await?;
+                if std::env::var("KASPA_WALLET_TEST_HOLD").is_ok() {
+                    std::fs::write(folder.join("held"), b"")?;
+                    wait_for(&folder.join("release"));
+                    return store.close().await;
+                }
+                add_key(&store, &pw("a"), 2).await?;
+                store.commit(&pw("a")).await?; // aborts at KASPA_WALLET_TEST_ABORT_AT
+                unreachable!("the write must abort the process");
+            })
+        }
+
+        #[test]
+        fn process_killed_at_each_write_boundary_reopens_consistently() -> Result<()> {
+            futures::executor::block_on(async {
+                for (stage, expect) in
+                    [(Stage::TempSynced, ids(&[1])), (Stage::Renamed, ids(&[1, 2])), (Stage::DirSynced, ids(&[1, 2]))]
+                {
+                    let dir = tempfile::tempdir().unwrap();
+                    create_a(dir.path()).await?.close().await?;
+                    let folder = dir.path().to_str().unwrap();
+                    let status =
+                        spawn_child(&[("KASPA_WALLET_TEST_PROFILE", folder), ("KASPA_WALLET_TEST_ABORT_AT", &format!("{stage:?}"))])
+                            .0
+                            .wait()
+                            .unwrap();
+                    assert!(!status.success(), "{stage:?}: the child must die mid-write");
+                    assert_eq!(disk_keys(dir.path(), &pw("a")).await?, expect, "{stage:?}");
+                    assert_eq!(temp_path(&wallet_path(dir.path())).exists(), stage == Stage::TempSynced, "{stage:?}");
+
+                    // the dead writer's lock is gone; the next write replaces any leftover temporary file
+                    let store = open(dir.path(), &pw("a")).await?;
+                    add_key(&store, &pw("a"), 3).await?;
+                    store.commit(&pw("a")).await?;
+                    let mut want = expect.clone();
+                    want.extend(ids(&[3]));
+                    want.sort();
+                    assert_eq!(disk_keys(dir.path(), &pw("a")).await?, want, "{stage:?}");
+                    assert!(!temp_path(&wallet_path(dir.path())).exists());
+                    store.close().await?;
+                }
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn second_writer_process_is_refused_while_the_first_holds_the_profile() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                create_a(dir.path()).await?.close().await?;
+                let mut child =
+                    spawn_child(&[("KASPA_WALLET_TEST_PROFILE", dir.path().to_str().unwrap()), ("KASPA_WALLET_TEST_HOLD", "1")]);
+                wait_for(&dir.path().join("held"));
+                let err = open(dir.path(), &pw("a")).await.err().expect("profile held by another process");
+                assert!(matches!(err, Error::WalletProfileInUse(_)), "{err}");
+                std::fs::write(dir.path().join("release"), b"")?;
+                assert!(child.0.wait().unwrap().success());
+                open(dir.path(), &pw("a")).await?.close().await?;
+                Ok(())
+            })
+        }
     }
 }
