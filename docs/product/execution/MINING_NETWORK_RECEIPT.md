@@ -888,3 +888,14 @@ this parent refresh.
 
 This supersedes the parent SHA recorded in §25; the earlier integration and
 its submit-rejection/hash-invariant fixes remain unchanged.
+
+
+## 27. CI path coverage for the current parent (7 December 2026)
+
+The Mining Baseline and PQ core workflows now include `build-info/**` in
+their relevant path filters. Core #33's current parent refresh changes the
+build-info crate, which is a workspace dependency of the native qualification
+targets; those changes must therefore trigger the same locked build/test
+gates rather than relying only on a generic Tests workflow. The change is
+limited to existing workflow filters; no new job, dependency or service was
+introduced.

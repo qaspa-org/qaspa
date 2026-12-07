@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/pq-core.yml'
       - 'Cargo.*'
+      - 'build-info/**'
       - 'crypto/**'
       - 'consensus/**'
       - 'mining/**'
