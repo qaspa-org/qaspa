@@ -541,6 +541,17 @@ async fn rq01_pruned_transport_probe() {
         params.blockrate.finality_depth = 32;
         params.blockrate.pruning_depth = 160;
         params.blockrate.coinbase_maturity = 0;
+        // The shortened pruning fixture must also retain complete sampled windows.
+        // The normal 10-BPS DAA window spans 661 * 40 = 26,440 blocks; a
+        // 160-block pruning depth cannot support that at a late receiver.
+        // Keep validation enabled, with bounded coherent test-only windows.
+        params.blockrate.difficulty_sample_rate = 1;
+        params.blockrate.past_median_time_sample_rate = 1;
+        params.difficulty_window_size = 32;
+        params.min_difficulty_window_size = 8;
+        params.past_median_time_window_size = 11;
+        assert!(params.difficulty_window_duration_in_block_units() < params.pruning_depth());
+        assert!((params.past_median_time_window_size as u64) * params.past_median_time_sample_rate() < params.pruning_depth());
         params.pruning_proof_m = 4;
         params.max_block_level = 8;
         let file = tempfile::NamedTempFile::new().unwrap();
