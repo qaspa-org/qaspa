@@ -56,15 +56,19 @@ node="qaspa-wallet-h3node-$$"
 trap 'docker rm -f "$node" >/dev/null 2>&1 || true' EXIT
 GRPC_PORT=${H4_GRPC_PORT:-26110}; BORSH_PORT=${H4_BORSH_PORT:-27110}
 # Mining's binary was built on its CI runner; a current Debian base provides a new enough glibc and Python
-docker run -d --platform linux/amd64 --name "$node" -v "$art:/art:ro" -v "$work:/work" -v "$here:/drv:ro" \
-    -p "127.0.0.1:$GRPC_PORT:26110" -p "127.0.0.1:$BORSH_PORT:27110" python:3.13-slim-trixie bash -c '
+user_args=()
+if [[ "$(uname -s)" == Linux ]]; then
+    user_args=(--user "$(id -u):$(id -g)")
+fi
+docker run -d --platform linux/amd64 --name "$node" "${user_args[@]}" -v "$art:/art:ro" -v "$work:/work" -v "$here:/drv:ro" \
+    -p "127.0.0.1:$GRPC_PORT:26110" -p "127.0.0.1:$BORSH_PORT:27110" python:3.13-trixie bash -c '
     cp /art/built-cli/kaspad /work/kaspad && chmod +x /work/kaspad
     /work/kaspad --pq-devnet --appdir /work/appdir --utxoindex --enable-unsynced-mining --nologfiles \
         --rpclisten=127.0.0.1:16110 --rpclisten-borsh=127.0.0.1:17110 --listen=127.0.0.1:16111 >/work/node.log 2>&1 &
     node_pid=$!
     echo "$node_pid" >/work/node.pid
-    python3 /drv/hold_proxy.py 26110 127.0.0.1:16110 1000000000000 /work/never-held &
-    python3 /drv/hold_proxy.py 27110 127.0.0.1:17110 1000000000000 /work/never-held &
+    QASPA_PROXY_LISTEN_HOST=0.0.0.0 python3 /drv/hold_proxy.py 26110 127.0.0.1:16110 1000000000000 /work/never-held &
+    QASPA_PROXY_LISTEN_HOST=0.0.0.0 python3 /drv/hold_proxy.py 27110 127.0.0.1:17110 1000000000000 /work/never-held &
     wait "$node_pid"' >/dev/null
 for _ in $(seq 120); do "$OBSERVER_PYTHON" "$here/observe.py" "127.0.0.1:$GRPC_PORT" dag >/dev/null 2>&1 && break; sleep 1; done
 "$OBSERVER_PYTHON" "$here/observe.py" "127.0.0.1:$GRPC_PORT" dag >/dev/null || { tail -20 "$work/node.log"; fail "the retained node did not start"; }

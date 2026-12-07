@@ -6,6 +6,7 @@ never gets a reply.
 
 usage: hold_proxy.py <listen-port> <node-host:port> <threshold> <held-flag>
 """
+import os
 import socket
 import sys
 import threading
@@ -36,11 +37,16 @@ def main():
     host, node_port = node.rsplit(":", 1)
     server = socket.socket()
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind(("0.0.0.0", port))
+    server.bind((os.getenv("QASPA_PROXY_LISTEN_HOST", "127.0.0.1"), port))
     server.listen()
     while True:
         client, _ = server.accept()
-        upstream = socket.create_connection((host, int(node_port)))
+        try:
+            upstream = socket.create_connection((host, int(node_port)))
+        except OSError:
+            # The resumed node can still be starting. A failed probe must not kill the listener.
+            client.close()
+            continue
         threading.Thread(target=pipe, args=(client, upstream, True, threshold, flag), daemon=True).start()
         threading.Thread(target=pipe, args=(upstream, client, False, threshold, flag), daemon=True).start()
 

@@ -11,11 +11,11 @@ start_cli_container() {
     local network=(--add-host host.docker.internal:host-gateway)
     WALLET_CLI_HOST_NET=0
     if [[ "$(uname -s)" == Linux ]]; then
-        network=(--network host)
+        network=(--network host --user "$(id -u):$(id -g)")
         WALLET_CLI_HOST_NET=1
     fi
     # Support binaries built against the newer native CI glibc; Python drives the existing PTY harness.
-    docker run -d --platform linux/amd64 --name "$ctr" "${network[@]}" -v "$work:/work" -v "$here:/drv:ro" python:3.13-slim-trixie sleep infinity >/dev/null
+    docker run -d --platform linux/amd64 --name "$ctr" "${network[@]}" -v "$work:/work" -v "$here:/drv:ro" python:3.13-trixie sleep infinity >/dev/null
 }
 
 # Kill the exact CLI executable in this disposable container, never a host process.
