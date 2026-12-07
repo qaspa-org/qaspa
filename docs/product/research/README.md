@@ -25,6 +25,29 @@
 
 RQ-18 is research under existing D07/D17/D18 and R19/R20. It creates no D20, new package, pool implementation branch or mandatory CI gate.
 
+## RQ register — concise status for agents
+
+| ID | Question | Status / decision boundary |
+|---|---|---|
+| RQ-01 | UTXO state/snapshot commitment | Engineering evidence package complete; owner choice and independent crypto review open. |
+| RQ-02 | Output commitment size and ML-DSA suite/security target | ML-DSA-44 candidate in Core; final public bytes/security target not frozen. |
+| RQ-03 | Legacy #19 vs current #33 monetary/script format | Use the #33 B candidate; do not revive old #19 bytes without a separate decision. |
+| RQ-04 | Stable public receive / reusable address | Stage A/future; no B dependency. |
+| RQ-05 | Fee sponsorship and signing intent | Future; keep current full-context signed transaction and retry semantics. |
+| RQ-06 | Key durability, backup coverage and retries | W1/W2/H4 evidence exists; final exact-head qualification and public backup contract remain. |
+| RQ-07 | PQ mass, fees and sustainable throughput | D18 release profile and real 10-BPS measurements remain. |
+| RQ-08 | Legacy transaction/script paths that could bypass PQ-only spending | Actual consensus fail-closed boundary and negative corpus remain a B consumer gate. |
+| RQ-09 | Full-L1 PQ claim inventory | Pre-public security-claim review; distinguish signatures, state commitment, PoW, trust roots and transport. |
+| RQ-10 | Snapshot, pruning, scan and spent-history completeness | IBD evidence exists; define exact archive/pruned-node and wallet-history guarantees. |
+| RQ-11 | Receiver privacy and metadata leakage | Stage A; no B unlinkability claim. |
+| RQ-12 | ZK and future proof-system lanes | Exploratory/future; no new verifier or VM in B. |
+| RQ-13 | Random backed batches vs deterministic key derivation | Decide before final public backup format; do not silently change the current covered-batch design. |
+| RQ-14 | Alternative signatures, scripts and ZK verification | Research only; direct ML-DSA remains the B candidate. |
+| RQ-15 | Wallet key-inventory lifetime | Current cap is 1,024; bound the public profile or qualify lossless expansion/rollover before a lifetime promise. |
+| RQ-16 | Wallet false Accepted inference for conflicting transactions | Source-level counterexample; native Rust/selected-chain negative qualification remains. |
+| RQ-17 | Final signed transaction vs user-confirmed intent | Verify the final C-signed bytes are bound to W's durable intent before broadcast; caller contract remains to qualify. |
+| **RQ-18** | **Fair launch, ASIC/hashpower concentration, pool architecture/payouts and 51% economics** | **Source collection v0; no conclusion. Owner decision under D07/D17/D18 before Mainnet/G9.** |
+
 ## RQ-01 — current decision-facing evidence
 
 **Use these as the current summary, not the old experiment status lines below:**
