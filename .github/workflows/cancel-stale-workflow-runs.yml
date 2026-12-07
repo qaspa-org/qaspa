@@ -86,8 +86,8 @@ jobs:
 
                 if (!samePullRequest && !sameRepositoryPush) return false;
 
-                // For pull_request events, run.head_sha is the synthetic merge commit.
-                // Compare the associated PR head SHA instead of that merge SHA.
+                // Pull-request workflow runs use a synthetic merge SHA in run.head_sha.
+                // Use the associated PR head SHA to distinguish stale from current runs.
                 const runHeadSha = samePullRequest
                   ? associatedPr.head?.sha
                   : run.head_sha;
@@ -101,6 +101,13 @@ jobs:
             });
 
             for (const run of staleRuns) {
+              const latestBeforeCancel = await getLatestState();
+              if (latestBeforeCancel.branch !== current.branch ||
+                  latestBeforeCancel.headSha !== current.headSha) {
+                core.info("Branch head moved before cancellation; stopping to protect newer runs.");
+                break;
+              }
+
               try {
                 await github.rest.actions.cancelWorkflowRun({
                   owner,
@@ -109,7 +116,7 @@ jobs:
                 });
                 core.info(`Cancelled stale ${run.event} run ${run.id} (${run.head_sha})`);
               } catch (error) {
-                if ([403, 404, 409, 422].includes(error.status)) {
+                if ([403, 404, 409].includes(error.status)) {
                   core.warning(`Could not cancel run ${run.id}: ${error.message}`);
                 } else {
                   throw error;
