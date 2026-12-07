@@ -47,3 +47,7 @@ If a fixture changes, record the exact Git SHA, Python interpreter, seed, comman
 ## Sorted streaming Patricia opening
 
 [Report and exact limitations](../UTXO_COMMITMENT_STREAMING_IBD_2026-12-07.md). Run `python3 utxo_streaming_trie_spike.py` and `python3 utxo_streaming_trie_spike.py --million` from this directory. Raw [matrix](streaming_trie_results.json) and [million result](streaming_trie_million.json). Assertions enabled. Root validation is not actual node state publication, disk or network qualification.
+
+## Version retention and checkpoint/replay
+
+[Report and limits](../UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md). Run `python3 utxo_trie_retention_spike.py` and `python3 utxo_trie_checkpoint_spike.py`. [Retention results](trie_retention_results.json), [checkpoint results](trie_checkpoint_results.json). In-memory content-addressed node/reference models, synthetic branches, logical byte estimates only. No real pruning, persistence or node E2E.
