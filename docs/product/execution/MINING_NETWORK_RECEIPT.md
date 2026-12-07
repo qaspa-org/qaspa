@@ -973,3 +973,15 @@ DAA-to-month calculation and terminal-table clamp, plus the exact DEVNET
 inheritance used by `pq_devnet_params()`. A change to either the source formula
 or selected profile declaration now invalidates this independent check rather
 than silently retaining old arithmetic.
+
+
+## 33. Reconcile accepted non-sink DAG tips (7 December 2026)
+
+Lost-ack reconciliation now recognizes either the current sink or any hash in
+the node's current `tip_hashes` as an accepted block. A non-sink tip may not
+yet have a BLUE/RED merger context, so color lookup can legitimately fail;
+that does not make the already accepted tip unknown. Non-tip stored/header-only
+blocks still require a successful merged-context lookup and cannot be credited
+from mere storage. The real-PoW reorg test now checks that the retained old
+side tip has no color yet but is still found by exact-hash reconciliation,
+while the winning sink is also observed.
