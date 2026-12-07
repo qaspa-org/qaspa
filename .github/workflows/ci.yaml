@@ -2,6 +2,7 @@ name: Tests
 
 on:
   push:
+    branches: [master]
     paths-ignore:
       - 'services/**'
       - 'docs/monorepo.md'
@@ -10,6 +11,11 @@ on:
       - 'services/**'
       - 'docs/monorepo.md'
   workflow_dispatch:
+
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
+  cancel-in-progress: true
 
 jobs:
   check:
