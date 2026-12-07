@@ -68,3 +68,10 @@ integer ceiling schedule, terminal month and nominal table-slot sum. It never
 calls the production `calc_block_subsidy` function. The result is schedule
 arithmetic only, not accepted/spendable supply, DAG reward attribution or a
 public monetary-policy decision.
+
+
+## H2 wallet payout provenance for Mining H3
+
+`pq_mining_h2_payout.json` is a non-secret, metadata-only pin of Wallet's H2 handoff from `wallet/e2e/h2/` on `mvp/wallet-storage`. It records the `pq-devnet-1` payout address, batch digest, encrypted-backup SHA-256 and source Git blob/transcript identifiers. The encrypted backup and its test password are deliberately not copied into this repository fixture or Mining artifacts. The backup's 849-byte source blob was independently checked against the recorded SHA-256; the Wallet transcript records isolated restore verification and custody acknowledgement.
+
+`bridge/tests/profile_binding.rs` consumes this fixture for the H3 real-PoW reward path. It is provenance for the covered payout destination, not proof of spending, ASIC operation, public-network maturity or production readiness.

@@ -235,10 +235,10 @@ jobs:
           install -m 755 "$target_dir/release/stratum-bridge" mining-network-logs/built-cli/stratum-bridge
           mining-network-logs/built-cli/kaspad --version > mining-network-logs/kaspad-version.txt
           mining-network-logs/built-cli/stratum-bridge --version > mining-network-logs/stratum-bridge-version.txt
-          cp testing/fixtures/{pq_payment_v1.json,pq_payment_v1.schema.json,README.md} mining-network-logs/corpus/
+          cp testing/fixtures/{pq_payment_v1.json,pq_payment_v1.schema.json,pq_mining_h2_payout.json,README.md} mining-network-logs/corpus/
           printf '%s\n' 'executables/: exact executed test/calibration binaries' \
             'built-cli/: same-source builds, version smoke only; not external-process qualified' \
-            'corpus/: public synthetic contract vectors; never fund these keys' \
+            'corpus/: public synthetic contract vectors and non-secret H2 payout provenance; never fund synthetic keys' \
             'reward-checkpoints.jsonl: actual indexed checkpoints; profile-binding qualifies H3 to H2-covered payout; reorg/Stratum rows are disposable' \
             'H2 backup: public address, batch digest and backup SHA only; encrypted backup and password are not included' \
             'H4 spend/restore and physical ASIC G5 remain NOT RUN' \

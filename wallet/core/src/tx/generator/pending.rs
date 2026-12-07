@@ -8,6 +8,7 @@ use crate::imports::*;
 use crate::result::Result;
 use crate::rpc::DynRpcApi;
 use crate::tx::generator::stealth_change::PendingStealthChange;
+use super::signer::reject_pq_classical_fallback;
 use crate::tx::{DataKind, Generator, MAXIMUM_STANDARD_TRANSACTION_MASS};
 use crate::utxo::{UtxoContext, UtxoEntryId, UtxoEntryReference, UtxoIterator};
 use kaspa_consensus_core::hashing::sighash_type::SigHashType;
@@ -52,16 +53,6 @@ pub(crate) struct PendingTransactionInner {
     /// This allows the caller to store the spending key immediately after
     /// transaction submission, without needing to re-scan the blockchain.
     pub(crate) stealth_change: Mutex<Option<PendingStealthChange>>,
-}
-
-fn reject_pq_classical_signing(transaction: &SignableTransaction) -> Result<()> {
-    if transaction.entries.iter().flatten().any(|entry| {
-        kaspa_txscript::script_class::ScriptClass::from_script(&entry.script_public_key)
-            == kaspa_txscript::script_class::ScriptClass::PubKeyMLDSAHash
-    }) {
-        return Err(Error::Custom("compact PQ inputs require PqPaymentSigner".into()));
-    }
-    Ok(())
 }
 
 impl std::fmt::Debug for PendingTransaction {
@@ -297,7 +288,7 @@ impl PendingTransaction {
     /// transaction contains stealth inputs.
     pub async fn try_sign_stealth(&self, signer: &super::stealth_signer::StealthSigner) -> Result<()> {
         let signable_tx = self.inner.signable_tx.lock()?.clone();
-        reject_pq_classical_signing(&signable_tx)?;
+        reject_pq_classical_fallback(&signable_tx)?;
         let include = self.inner.generator.include_delegation_id();
         let signed = signer.sign(signable_tx, include).await?;
         *self.inner.signable_tx.lock()? = signed.unwrap();
@@ -374,7 +365,7 @@ impl PendingTransaction {
 
     pub fn create_input_signature(&self, input_index: usize, private_key: &[u8; 32], hash_type: SigHashType) -> Result<Vec<u8>> {
         let mutable_tx = self.inner.signable_tx.lock()?.clone();
-        reject_pq_classical_signing(&mutable_tx)?;
+        reject_pq_classical_fallback(&mutable_tx)?;
         let verifiable_tx = mutable_tx.as_verifiable();
 
         try_sign_input(&verifiable_tx, input_index, private_key, hash_type).map_err(|e| Error::Custom(format!("{e}")))
@@ -390,7 +381,7 @@ impl PendingTransaction {
 
     pub fn sign_input(&self, input_index: usize, private_key: &[u8; 32], hash_type: SigHashType) -> Result<()> {
         let mut mutable_tx = self.inner.signable_tx.lock()?.clone();
-        reject_pq_classical_signing(&mutable_tx)?;
+        reject_pq_classical_fallback(&mutable_tx)?;
 
         let signature_script = {
             let verifiable_tx = &mutable_tx.as_verifiable();
@@ -405,7 +396,7 @@ impl PendingTransaction {
 
     pub fn try_sign_with_keys(&self, privkeys: &[[u8; 32]], check_fully_signed: Option<bool>) -> Result<()> {
         let mutable_tx = self.inner.signable_tx.lock()?.clone();
-        reject_pq_classical_signing(&mutable_tx)?;
+        reject_pq_classical_fallback(&mutable_tx)?;
         let signed = sign_with_multiple_v2(mutable_tx, privkeys);
 
         let signed_tx = match signed {

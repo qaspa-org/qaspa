@@ -14,13 +14,9 @@ use kaspad_lib::args::Args;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
-// Public H2 handoff from wallet/e2e/h2/wallet_h2_payout.json on
-// mvp/wallet-storage. The encrypted backup itself is verified by its SHA-256;
-// its public test password and contents are deliberately not copied here.
-const H2_PAYOUT_ADDRESS: &str = "qaspa-dev11q0xvsxw40s362frhwshp6pwm4arc3smy2m36pz8kvdcxjjmgplmsyltqp9n";
-const H2_PAYOUT_BATCH_DIGEST: &str = "4b44b3d34ef7e21d19c697edb99c2cc9bbb86ef42e0b886fd4f3f9dc2e367819";
-const H2_PAYOUT_BACKUP_SHA256: &str = "bd1aa0530ef515b32c23ec9995269acd813d7c52dad466d58b279dfb9ecc8195";
-const H2_PAYOUT_WALLET_SOURCE: &str = "a36359f5e17b585c8a5cfbb37f97b3c6b83c6436";
+// Non-secret H2 provenance is shared with the artifact and pinned to the
+// Wallet handoff's Git blob IDs. The encrypted backup and password stay there.
+const H2_PAYOUT_FIXTURE: &str = include_str!("../../testing/fixtures/pq_mining_h2_payout.json");
 
 async fn template_after_reconnect(api: &KaspaApi, payout: &str) -> Block {
     let mut last_error = None;
@@ -560,14 +556,24 @@ async fn run_profile_binding() {
     identity_rejection(KaspaApi::new_with_identity(endpoint.clone(), None, Some(wrong), shutdown_rx.clone()).await);
 
     let api = KaspaApi::new_with_identity(endpoint, None, Some(expected), shutdown_rx).await.unwrap();
-    let address_a = Address::try_from(H2_PAYOUT_ADDRESS).expect("Wallet H2 payout fixture must parse");
+    let h2_fixture: serde_json::Value =
+        serde_json::from_str(H2_PAYOUT_FIXTURE).expect("H2 payout provenance fixture must parse");
+    assert_eq!(h2_fixture["schema"].as_str(), Some("qaspa.mining.h2-payout.v1"));
+    assert_eq!(h2_fixture["network"].as_str(), Some("pq-devnet-1"));
+    assert_eq!(h2_fixture["batch"]["id"].as_u64(), Some(0));
+    assert_eq!(h2_fixture["batch"]["keys"]["payout"].as_u64(), Some(1));
+    assert!(h2_fixture["backup"].get("password").is_none(), "Mining fixture must not contain wallet passwords");
+    let h2_address = h2_fixture["payout_address"].as_str().expect("H2 payout address");
+    let batch_digest = h2_fixture["batch"]["digest"].as_str().expect("H2 batch digest");
+    let backup_sha256 = h2_fixture["backup"]["sha256"].as_str().expect("H2 backup digest");
+    let wallet_source = h2_fixture["wallet_handoff"]["source_commit"].as_str().expect("Wallet source commit");
+    let address_a = Address::try_from(h2_address).expect("Wallet H2 payout fixture must parse");
     assert_eq!(address_a.prefix, Prefix::PqDevnet);
     assert_eq!(address_a.version, Version::PubKeyMLDSAHash);
     assert_eq!(address_a.payload.as_slice().len(), 32);
     let payout = address_a.to_string();
     eprintln!(
-        "H2 covered payout: address {payout}, batch {}, backup sha256 {}, wallet source {}",
-        H2_PAYOUT_BATCH_DIGEST, H2_PAYOUT_BACKUP_SHA256, H2_PAYOUT_WALLET_SOURCE
+        "H2 covered payout: address {payout}, batch {batch_digest}, backup sha256 {backup_sha256}, wallet source {wallet_source}"
     );
     let original = api.get_block_template(&payout, "", "").await.unwrap();
     assert_eq!(original.header.direct_parents(), &[params.genesis.hash]);
