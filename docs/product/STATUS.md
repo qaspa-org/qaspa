@@ -1,6 +1,6 @@
 # Qaspa — current project status
 
-**Snapshot:** 8 December 2026, 00:50 EET. This is a dated status board, not a live dashboard; re-check exact PR heads and workflow results before acting.
+**Snapshot:** 8 December 2026, refreshed after the latest PR-head/workflow query. This is a dated status board, not a live dashboard; re-check exact PR heads and workflow results before acting.
 
 **Authority order:** [Product MVP](QASPA_MVP.md) and [Decision Register](DECISION_REGISTER.md) define accepted scope and decisions; [Launch Readiness Checklist](LAUNCH_READINESS_CHECKLIST.md) rolls up testnet/mainnet evidence; [Research Library](research/README.md) contains non-normative research. A research recommendation never overrides the accepted plan by itself.
 
@@ -25,9 +25,9 @@ All refs below are exact heads observed at this snapshot. Open and Draft are not
 |---|---|---|---|
 | [#29 Sync](https://github.com/qaspa-org/qaspa/pull/29) | cd2dc8e458ea397428f09bccc2525523b9ab293d | Open, non-draft. Tests, ML-DSA E2E, Services API/Python/Explorer and Windows/TLS checks passed. | Upstream Sync Package Trial run 47922296914 concluded failure because its macOS TLS job was cancelled; remaining jobs in that run passed. Review/qualification/merge still open. |
 | [#33 Core](https://github.com/qaspa-org/qaspa/pull/33) | e3a342455fc4011b9ba421f0c7760f6874d0da86 | Open Draft. Tests and PQ Core qualification passed at runs 47923978609 and 47923978977. | Candidate protocol and corpus still need final review/freeze and integration through the selected parent. |
-| [#34 Mining](https://github.com/qaspa-org/qaspa/pull/34) | af0289a5ddfeff525721277837ae4191bc351538 | Open Draft. Mining Network Baseline/H3 run 47915825074 passed. | General Tests run 47915825091 failed only at cargo fmt; PR description also reports a conflict against advanced Core. Rebase/integration and final exact-head checks remain. |
+| [#34 Mining](https://github.com/qaspa-org/qaspa/pull/34) | 672446ebf1cac3779ac2148a53867c5b387ecd35 | Open Draft; now mergeable against Core #33 head e3a342455fc4011b9ba421f0c7760f6874d0da86. Previous H3 run 47915825074 passed only on the old head af0289a5. | New exact-head Tests 47939638437, PQ qualification 47939638351 and Mining Network Baseline 47939638517 are in progress. Prior cargo fmt issue was addressed by integration commit 85e2d483; do not transfer old H3 PASS to new head. |
 | [#35 Services](https://github.com/qaspa-org/qaspa/pull/35) | 3851a94b0b5d2a6e7bca39c8dd52f21db5511699 | Open Draft. Services API/Python/Explorer, live-chain qualification and PQ Core qualification passed at the listed exact-head runs. | General Tests run 47926508424 failed only at cargo fmt; final integration and review remain. |
-| [#37 Wallet](https://github.com/qaspa-org/qaspa/pull/37) | 172734722d50c1aa17bde558826d2adbc399449f | Open Draft. H4 receipt is recorded as PASS on Mining H3. | Wallet native qualification 47935654140, PQ Core qualification 47935654251 and Test Suite 47935654161 were still in progress at this snapshot. Independent H4 evidence review and final exact-head qualification remain. |
+| [#37 Wallet](https://github.com/qaspa-org/qaspa/pull/37) | ace796b999042a07418e616fc28dc4e6fa271c24 | Open Draft. H4 PASS is documented against the earlier Mining H3 artifact from head af0289a5, not the current Mining head. | Current Wallet qualification 47940875402, PQ Core qualification 47940875684 and Tests 47940875845 are in progress. Re-qualify H4 against the new exact-head H3 before treating the cross-PR handoff as current. |
 
 **Do not infer:** these PRs are not a public-testnet release, none of the above means Mainnet-ready, and the research E2E runs for RQ-01 are not candidate-consensus integration.
 
