@@ -27,7 +27,7 @@ work="$(mktemp -d)"
 ctr="qaspa-wallet-h4-$$"
 pids=()
 cleanup() {
-    for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
+    for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || true; done
     docker rm -f "$ctr" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT

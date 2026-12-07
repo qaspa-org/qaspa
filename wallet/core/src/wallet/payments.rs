@@ -261,7 +261,11 @@ impl Wallet {
             let outcome =
                 self.pq_watch_subscription(&owned, &channel, listener, &mut view, &mut report, deadline, &mut on_change).await;
             // the old listener goes in every case: a leaked one keeps the notifier's subscription counts, and a new
-            // registration for the same addresses would then never reach the node
+            // registration for the same addresses would then never reach the node. Stop the address scope explicitly
+            // first: unregistering a listener whose UtxosChanged state still selects compact PQ addresses panics in
+            // kaspa_notify (it maps indexes back to Mainnet addresses, which compact PQ scripts are not).
+            let _ =
+                rpc.stop_notify(listener, kaspa_notify::scope::UtxosChangedScope::new(owned.keys().cloned().collect()).into()).await;
             let _ = rpc.unregister_listener(listener).await;
             match outcome? {
                 WatchEnd::Deadline => break,
