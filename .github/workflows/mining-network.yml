@@ -73,6 +73,8 @@ jobs:
           sha256sum Cargo.lock docs/protocol/PQ_PAYMENT_V1.md testing/fixtures/pq_payment_v1.json testing/fixtures/pq_payment_v1.schema.json testing/fixtures/pq_genesis_reference.py testing/fixtures/pq_emission_reference.py > mining-network-logs/source-inputs.sha256
           python3 testing/fixtures/pq_genesis_reference.py > mining-network-logs/genesis.json
           python3 testing/fixtures/pq_emission_reference.py > mining-network-logs/emission.json
+      - name: H3 to H4 offline contract regression (synthetic inputs only)
+        run: python3 -m unittest discover -s testing/fixtures -p test_pq_mining_h3_handoff.py -v
       - name: Independent reward ledger and inherited coinbase regression
         run: |
           set -o pipefail
@@ -162,8 +164,18 @@ jobs:
           set -euo pipefail
           test -s mining-network-logs/h3/h3-receipt.json
           test -d mining-network-logs/h3/node-data
-          find mining-network-logs/h3/node-data -type f -print0 | sort -z | xargs -0 sha256sum > mining-network-logs/h3/node-data.sha256
-          sha256sum mining-network-logs/h3/h3-receipt.json > mining-network-logs/h3/receipt.sha256
+          mkdir -p mining-network-logs/corpus
+          cp testing/fixtures/pq_mining_h2_payout.json mining-network-logs/corpus/
+          cp testing/fixtures/pq_mining_h3_handoff.py mining-network-logs/h3/
+          python3 mining-network-logs/h3/pq_mining_h3_handoff.py mining-network-logs/h3/h3-receipt.json --check
+          (
+            cd mining-network-logs/h3
+            find node-data -type f -print0 | sort -z | xargs -0 -r sha256sum > node-data.sha256
+            test -s node-data.sha256
+            sha256sum h3-receipt.json > receipt.sha256
+            sha256sum -c node-data.sha256 > /dev/null
+            sha256sum -c receipt.sha256
+          )
           du -sh mining-network-logs/h3/node-data | tee mining-network-logs/h3/node-data-size.txt
       - name: Measure existing signed PQ relay workload (excluding compilation)
         shell: bash
@@ -245,18 +257,19 @@ jobs:
           install -m 755 "$target_dir/release/stratum-bridge" mining-network-logs/built-cli/stratum-bridge
           mining-network-logs/built-cli/kaspad --version > mining-network-logs/kaspad-version.txt
           mining-network-logs/built-cli/stratum-bridge --version > mining-network-logs/stratum-bridge-version.txt
-          cp testing/fixtures/{pq_payment_v1.json,pq_payment_v1.schema.json,pq_mining_h2_payout.json,README.md} mining-network-logs/corpus/
+          cp testing/fixtures/{pq_payment_v1.json,pq_payment_v1.schema.json,README.md} mining-network-logs/corpus/
           printf '%s\n' 'executables/: exact executed test/calibration binaries' \
             'built-cli/: same-source builds, version smoke only; not external-process qualified' \
             'corpus/: public synthetic contract vectors and non-secret H2 payout provenance; never fund synthetic keys' \
             'reward-checkpoints.jsonl: actual indexed checkpoints; profile-binding qualifies H3 to H2-covered payout; reorg/Stratum rows are disposable' \
             'H2 backup: public address, batch digest and backup SHA only; encrypted backup and password are not included' \
+            'h3/: retained stopped node, offline receipt validation and converter for explicitly supplied resumed-node endpoints' \
             'H4 spend/restore and physical ASIC G5 remain NOT RUN' \
             'Development evidence only; no H6/public-release claim' > mining-network-logs/artifact-scope.txt
           (
             cd mining-network-logs
             find executables built-cli corpus h3 -type f -print0 | sort -z | xargs -0 sha256sum
-            sha256sum profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt
+            sha256sum profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()
@@ -281,3 +294,5 @@ jobs:
           name: mining-network-${{ github.event.pull_request.head.sha || github.sha }}
           path: mining-network-logs
           if-no-files-found: error
+          # The retained disposable node database must not lose hidden files on extraction.
+          include-hidden-files: true

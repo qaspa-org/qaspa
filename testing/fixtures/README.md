@@ -75,3 +75,51 @@ public monetary-policy decision.
 `pq_mining_h2_payout.json` is a non-secret, metadata-only pin of Wallet's H2 handoff from `wallet/e2e/h2/` on `mvp/wallet-storage`. It records the `pq-devnet-1` payout address, batch digest, encrypted-backup SHA-256 and source Git blob/transcript identifiers. The encrypted backup and its test password are deliberately not copied into this repository fixture or Mining artifacts. The backup's 849-byte source blob was independently checked against the recorded SHA-256; the Wallet transcript records isolated restore verification and custody acknowledgement.
 
 `bridge/tests/profile_binding.rs` consumes this fixture for the H3 real-PoW reward path. It is provenance for the covered payout destination, not proof of spending, ASIC operation, public-network maturity or production readiness.
+
+## Resume the retained H3 node for Wallet H4
+
+Use only an exact-source **successful** Mining Network Baseline run. An
+`always()` upload from a failed/cancelled run is diagnostic, not H3 qualification.
+Extract the artifact and run from its root:
+
+```sh
+sha256sum -c artifact-inputs.sha256
+(cd h3 && sha256sum -c receipt.sha256 && sha256sum -c node-data.sha256)
+python3 h3/pq_mining_h3_handoff.py h3/h3-receipt.json --check
+```
+
+The original receipt records the real indexed coinbase, H2 provenance and
+capture-time endpoints. The capture node is stopped; its old RPC address is
+**not** a live endpoint. Do not edit the original receipt or database. Copy
+the entire app directory into a fresh disposable directory, restore executable
+permissions lost during artifact extraction, and start the same-source node
+on free loopback ports:
+
+```sh
+chmod +x built-cli/kaspad built-cli/stratum-bridge
+work="$(mktemp -d)"
+cp -a h3/node-data "$work/appdir"
+built-cli/kaspad --pq-devnet --appdir "$work/appdir" --utxoindex \
+  --enable-unsynced-mining --rpclisten=127.0.0.1:16110 \
+  --rpclisten-borsh=127.0.0.1:17110 --listen=127.0.0.1:16111
+```
+
+Once the resumed node is running, from another terminal in the artifact root,
+create a separate Wallet H4 input with actual reachable endpoints (the example
+assumes a native Linux host, free ports and a Wallet container sharing the
+node's loopback network):
+
+```sh
+python3 h3/pq_mining_h3_handoff.py h3/h3-receipt.json \
+  --grpc 127.0.0.1:16110 --wrpc-borsh ws://127.0.0.1:17110 > /tmp/h4-input.json
+```
+
+The converter checks schema, independent genesis identity, H2 provenance,
+coinbase metadata and maturity arithmetic; it does not check node liveness
+or replace Wallet's independent RPC/CLI verification. Wallet's H4 consumer
+must verify the exact reward outpoint, amount, entry DAA and genesis on the
+resumed node, then advance the chain and perform the spend/restore path.
+The PQ profile deliberately rejects public listeners: resolve container
+reachability without weakening that guard. Never reset or preallocate funds
+in this handoff. Neither the offline converter nor the retained artifact
+alone claims H4 success or external-process/ASIC qualification.
