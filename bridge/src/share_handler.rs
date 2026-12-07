@@ -1736,6 +1736,10 @@ mod retention_tests {
         guard.insert_inflight(first_key.clone(), now);
         assert_eq!(guard.get(&first_key, now), Some(DuplicateSubmitOutcome::InFlight));
         assert_eq!(guard.get(&second_key, now), None);
+        guard.set_outcome(&first_key, now, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.get(&first_key, now), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.get(&second_key, now), None);
+        assert_eq!(guard.get(&first_key, now + Duration::from_secs(181)), None);
     }
 
     #[test]
