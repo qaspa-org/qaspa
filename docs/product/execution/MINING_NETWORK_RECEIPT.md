@@ -1101,3 +1101,15 @@ The source review recorded on PR #34 must be preserved during that intake:
 - The parent tests for wallet separation, concurrent reservation, refreshed-generation TTL pruning and oldest-live capacity eviction, alongside Mining's fallback/lost-ack tests.
 
 No public-network, funded-wallet H2/H3, production release, or full-PQ-state claim follows from these development-only results.
+
+## 40. Parent refresh and stale-run cleanup follow-up — 7 December 2026
+
+Snapshot at Mining PR #34 head `38a8b0233ddd97005943af746fbf072306292a16`.
+
+- Sync #29 head is `875fde594cd939a5ccbe7e5e136eb6286f461730`, based on current master `53600bc7d926a7c696b9f3867603d1edd15f4cf0`.
+- Core #33 now contains Sync as its second parent: Core merge commit `7792bbcbcf27d20748bd235aeb097b2d5155fa96` has parents Core `a25573b3e0a24e7159b14ac6329348ef0698d9c6` and Sync `875fde594cd939a5ccbe7e5e136eb6286f461730`. The branch comparison reports Core 0 commits behind Sync.
+- PR #34 still reports its cached base SHA as `410e883abd4e3fcca85aee551e141291a1381b68`; current Core is newer. Its synthetic merge ref is therefore still the old merge against Core `76ce7d21` and Mining `fca09162`, not a valid current-parent integration result. Do not use that old merge tree or merge #34 until GitHub recalculates the PR against the current Core head.
+- Stale-run cleanup workflow failure `47856654481` was diagnosed: an empty status bucket omitted `workflow_runs`. The workflow now treats missing/non-array buckets as empty and filters malformed entries. A later run `47857525927` was queued for the guarded implementation; it is not yet a PASS at this snapshot.
+- The prior Mining Baseline PASS on `fca09162` remains the latest real native evidence; it does not qualify current workflow changes or the current exact head. The general Tests and PQ core runs remain queued on that older SHA.
+
+Next required operation: refresh PR #34's base snapshot against current `mvp/core`, then use the resulting exact two-parent merge context to reconcile shared files. Preserve the Stratum invariants in §39 and run the current-head gates before removing Draft status.
