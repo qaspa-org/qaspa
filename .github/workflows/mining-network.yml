@@ -2,7 +2,7 @@ name: Mining Network Baseline
 
 on:
   push:
-    branches: [mvp/mining-network]
+    branches: [mvp/mining-network, master]
     paths:
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/src/processes/difficulty.rs'
@@ -18,6 +18,8 @@ on:
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - '.github/workflows/wallet-stage-b.yml'
+      - '.github/workflows/services-live-chain.yml'
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'
