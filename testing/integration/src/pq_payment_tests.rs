@@ -1,5 +1,6 @@
-//! Controlled Linux core qualification with disposable keys, real PoW, two
-//! nodes, gRPC, mempool relay and accepted UTXOs. No wallet storage/H3 claim.
+//! Controlled Linux qualification with disposable keys, real PoW, gRPC,
+//! mempool relay and accepted UTXOs. Mining also checks a third node's
+//! persisted payment state. No wallet storage/H3 claim.
 
 use crate::common::daemon::{ClientManager, Daemon};
 use kaspa_addresses::{Address, Prefix, Version};
@@ -133,12 +134,70 @@ async fn wait_for_utxo(client: &GrpcClient, owner: &Address, transaction_id: Has
         .unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pq_payment_two_node_relay_and_spend() {
-    tokio::time::timeout(Duration::from_secs(180), run_core_payment()).await.expect("controlled PQ payment scenario timed out");
+/// The source index may trail the virtual sink. Wait for the current tip's
+/// own real reward at its entry DAA before freezing the complete payment view.
+async fn capture_payment_checkpoint(
+    client: &GrpcClient,
+    sink: Hash,
+    addresses: &[Address; 2],
+) -> (u64, Vec<RpcUtxosByAddressesEntry>) {
+    let block = client.get_block(sink, true).await.unwrap();
+    let coinbase = Transaction::try_from(block.transactions[0].clone()).unwrap();
+    assert!(coinbase.is_coinbase());
+    let reward = wait_for_utxo(client, &addresses[0], coinbase.id()).await;
+    assert!(reward.utxo_entry.is_coinbase);
+    let before = client.get_block_dag_info().await.unwrap();
+    assert_eq!(before.sink, sink);
+    assert_eq!(reward.utxo_entry.block_daa_score, before.virtual_daa_score);
+    let entries = client.get_utxos_by_addresses(addresses.to_vec()).await.unwrap();
+    let after = client.get_block_dag_info().await.unwrap();
+    assert_eq!(after.sink, sink);
+    assert_eq!(after.virtual_daa_score, before.virtual_daa_score);
+    assert!(entries.iter().any(|entry| entry.outpoint == reward.outpoint && entry.utxo_entry == reward.utxo_entry));
+    (after.virtual_daa_score, entries)
 }
 
-async fn run_core_payment() {
+/// Compare the complete indexed view at a fixed sink, not just its balance.
+/// Mining is paused by the fixture while the peer catches up.
+async fn verify_payment_checkpoint(
+    client: &GrpcClient,
+    sink: Hash,
+    addresses: &[Address],
+    expected: &(u64, Vec<RpcUtxosByAddressesEntry>),
+) {
+    eventually(
+        || async {
+            let before = client.get_block_dag_info().await.unwrap();
+            if before.sink != sink || before.virtual_daa_score != expected.0 {
+                return false;
+            }
+            let actual = client.get_utxos_by_addresses(addresses.to_vec()).await.unwrap();
+            let after = client.get_block_dag_info().await.unwrap();
+            after.sink == sink
+                && after.virtual_daa_score == before.virtual_daa_score
+                && actual.len() == expected.1.len()
+                && expected.1.iter().all(|entry| {
+                    actual.iter().any(|other| {
+                        other.outpoint == entry.outpoint && other.address == entry.address && other.utxo_entry == entry.utxo_entry
+                    })
+                })
+        },
+        "indexed payment outpoints/amounts/entry metadata did not converge at the recorded sink",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_payment_two_node_relay_and_spend() {
+    tokio::time::timeout(Duration::from_secs(180), run_core_payment(false)).await.expect("controlled PQ payment scenario timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_payment_three_node_relay_and_reopen() {
+    tokio::time::timeout(Duration::from_secs(180), run_core_payment(true)).await.expect("controlled PQ payment scenario timed out");
+}
+
+async fn run_core_payment(with_observer: bool) {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
     let params = pq_devnet_params();
@@ -157,7 +216,7 @@ async fn run_core_payment() {
     // Daemon creates separate TempDirs and ephemeral ports. Missing node setup
     // is an error; this scenario has no executable-absent or ignored fallback.
     let mut node = isolated_daemon(args.clone());
-    let mut peer = isolated_daemon(args);
+    let mut peer = isolated_daemon(args.clone());
     let client = node.start().await;
     let peer_client = peer.start().await;
     for rpc in [&client, &peer_client] {
@@ -419,12 +478,33 @@ async fn run_core_payment() {
     assert_eq!(resources.non_contextual_masses.transient_mass, 91_760);
     assert_eq!(resources.fee, FEE);
     let maximum_id = maximum.tx.id();
+    // The N-owned extension reuses the exact Core payment fixture. Join a fresh
+    // third node before submitting the maximum signed shape, so it must see
+    // real mempool relay and accepted effects, not only late history sync.
+    let addresses = [miner_address.clone(), recipient_address.clone()];
+    let observer = if with_observer {
+        let mut observer = Daemon::new_random_with_args(args, 10);
+        assert_ne!(observer.args.read().appdir, node.args.read().appdir);
+        assert_ne!(observer.args.read().appdir, peer.args.read().appdir);
+        let rpc = observer.start().await;
+        let info = rpc.get_server_info().await.unwrap();
+        info.verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
+        assert!(info.has_utxo_index);
+        assert!(rpc.get_utxos_by_addresses(addresses.to_vec()).await.unwrap().is_empty());
+        rpc.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
+        let sink = client.get_block_dag_info().await.unwrap().sink;
+        let expected = capture_payment_checkpoint(&client, sink, &addresses).await;
+        verify_payment_checkpoint(&rpc, sink, &addresses, &expected).await;
+        Some((observer, rpc))
+    } else {
+        None
+    };
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(client.submit_transaction((&maximum.tx).into(), false).await.unwrap(), maximum_id);
-    for rpc in [&client, &peer_client] {
+    for rpc in [&client, &peer_client].into_iter().chain(observer.as_ref().map(|(_, rpc)| rpc)) {
         eventually(
             || async { rpc.get_mempool_entry(maximum_id, false, false).await.is_ok() },
-            "six-input payment did not reach both real mempools",
+            "six-input payment did not reach every connected real mempool",
         )
         .await;
         let entry = rpc.get_mempool_entry(maximum_id, false, false).await.unwrap();
@@ -432,12 +512,45 @@ async fn run_core_payment() {
         assert_eq!(entry.transaction.mass, resources.contextual_masses.storage_mass);
         assert_eq!(entry.transaction.verbose_data.unwrap().compute_mass, resources.non_contextual_masses.compute_mass);
     }
-    mine(&client, &peer_client, &miner_address, Some(maximum_id)).await;
-    mine(&client, &peer_client, &miner_address, None).await;
+    let maximum_block = mine(&client, &peer_client, &miner_address, Some(maximum_id)).await;
+    let final_sink = mine(&client, &peer_client, &miner_address, None).await;
     assert_eq!(wait_for_utxo(&peer_client, &recipient_address, maximum_id).await.utxo_entry.amount, total / 2);
     assert_eq!(wait_for_utxo(&peer_client, &miner_address, maximum_id).await.utxo_entry.amount, total - total / 2 - FEE);
     let remaining = peer_client.get_utxos_by_addresses(vec![miner_address.clone()]).await.unwrap();
     assert!(funding.iter().all(|spent| remaining.iter().all(|entry| entry.outpoint != spent.outpoint)));
+
+    if let Some((mut observer, rpc)) = observer {
+        // Source and peer must expose the exact accepted payment and its change
+        // before capturing a full indexed-state checkpoint for the third node.
+        assert_eq!(wait_for_utxo(&client, &recipient_address, maximum_id).await.utxo_entry.amount, total / 2);
+        assert_eq!(wait_for_utxo(&client, &miner_address, maximum_id).await.utxo_entry.amount, total - total / 2 - FEE);
+        let expected = capture_payment_checkpoint(&client, final_sink, &addresses).await;
+        assert!(funding.iter().all(|spent| expected.1.iter().all(|entry| entry.outpoint != spent.outpoint)));
+        verify_payment_checkpoint(&peer_client, final_sink, &addresses, &expected).await;
+        verify_payment_checkpoint(&rpc, final_sink, &addresses, &expected).await;
+        let block = rpc.get_block(maximum_block, true).await.unwrap();
+        let observed =
+            block.transactions.into_iter().map(|tx| Transaction::try_from(tx).unwrap()).find(|tx| tx.id() == maximum_id).unwrap();
+        assert_eq!(kaspa_consensus_core::hashing::tx::hash(&observed), kaspa_consensus_core::hashing::tx::hash(&maximum.tx));
+        let directory = observer.args.read().appdir.clone();
+        rpc.disconnect().await.unwrap();
+        drop(rpc);
+        observer = observer.reopen(10);
+        assert_eq!(observer.args.read().appdir, directory);
+        let rpc = observer.start().await;
+        let info = rpc.get_server_info().await.unwrap();
+        info.verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
+        assert!(info.has_utxo_index);
+        assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        verify_payment_checkpoint(&rpc, final_sink, &addresses, &expected).await;
+        rpc.disconnect().await.unwrap();
+        drop(rpc);
+        observer.shutdown();
+        eprintln!(
+            "PQ_PAYMENT_THREE_NODE_REOPEN PASS: payment {maximum_id}, block {maximum_block}, sink {final_sink}, indexed entries {}",
+            expected.1.len()
+        );
+    }
 
     client.disconnect().await.unwrap();
     peer_client.disconnect().await.unwrap();

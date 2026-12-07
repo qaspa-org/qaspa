@@ -186,7 +186,7 @@ jobs:
             sha256sum -c receipt.sha256
           )
           du -sh mining-network-logs/h3/node-data | tee mining-network-logs/h3/node-data-size.txt
-      - name: Measure existing signed PQ relay workload (excluding compilation)
+      - name: Qualify and measure signed PQ relay and three-node reopen (excluding compilation)
         shell: bash
         run: |
           set -euo pipefail
@@ -215,7 +215,7 @@ jobs:
           tx_before="$(cat /sys/class/net/lo/statistics/tx_bytes)"
           status=0
           LC_ALL=C /usr/bin/time -v -o mining-network-logs/relay-resource.txt "$binary" \
-            pq_payment_tests::pq_payment_two_node_relay_and_spend --exact --nocapture --test-threads=1 \
+            pq_payment_tests::pq_payment_three_node_relay_and_reopen --exact --nocapture --test-threads=1 \
             2>&1 | tee mining-network-logs/signed-relay.log || status=$?
           rx_after="$(cat /sys/class/net/lo/statistics/rx_bytes)"
           tx_after="$(cat /sys/class/net/lo/statistics/tx_bytes)"
@@ -223,6 +223,7 @@ jobs:
             "$((rx_after - rx_before))" "$((tx_after - tx_before))" "$status" > mining-network-logs/relay-network.txt
           test "$status" -eq 0
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/signed-relay.log
+          grep -F 'PQ_PAYMENT_THREE_NODE_REOPEN PASS:' mining-network-logs/signed-relay.log
       - name: Sample existing uncached PQ VM calibration
         shell: bash
         run: |
@@ -278,7 +279,7 @@ jobs:
           (
             cd mining-network-logs
             find executables built-cli corpus h3 -type f -print0 | sort -z | xargs -0 sha256sum
-            sha256sum maturity-boundary.log profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
+            sha256sum maturity-boundary.log signed-relay.log relay-resource.txt relay-network.txt profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()

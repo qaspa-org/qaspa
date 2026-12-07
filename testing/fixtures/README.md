@@ -121,6 +121,14 @@ reward and historical acceptance checkpoint. A successful baseline retains
 maturity-boundary test in `maturity-boundary.log`. The restored copy is never
 the original artifact; this does not replace Wallet's separate-process H4.
 
+Mining also runs the Core disposable-key payment scenario with a fresh third
+node joining before the six-input payment. It checks mempool relay on all
+three nodes, actual signed bytes, spent inputs, indexed payment/change state
+at the same sink, and isolated persisted reopen on the third node.
+`signed-relay.log` records `PQ_PAYMENT_THREE_NODE_REOPEN PASS` and the
+corresponding resource measurements if the native test succeeds. These are
+controlled software results, not the covered H2-wallet spend or H4 receipt.
+
 The converter checks schema, independent genesis identity, H2 provenance,
 coinbase metadata and maturity arithmetic; it does not check node liveness
 or replace Wallet's independent RPC/CLI verification. Wallet's H4 consumer
