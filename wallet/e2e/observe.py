@@ -3,6 +3,7 @@
 
 usage: observe.py <host:port> utxos <address>...      -> JSON {"txid:index": [amount, daa, is_coinbase], ...}
        observe.py <host:port> mempool <txid>           -> JSON {"found": bool, "signature_scripts": [...]}
+       observe.py <host:port> synced                   -> JSON {"synced": bool}
        observe.py <host:port> genesis <hash>           -> JSON {"found": bool, "parentless": bool}
        observe.py <host:port> dag                      -> JSON {"virtual_daa": n, "blocks": n, "tips": [...]}
 
@@ -39,6 +40,9 @@ def main():
         found = not r.get("error")
         tx = r.get("entry", {}).get("transaction", {}) if found else {}
         print(json.dumps({"found": found, "signature_scripts": [i.get("signatureScript", "") for i in tx.get("inputs", [])]}))
+    elif what == "synced":
+        r = rpc(target, "getInfoRequest")["getInfoResponse"]
+        print(json.dumps({"synced": bool(r.get("isSynced", False))}))
     elif what == "genesis":
         r = rpc(target, "getBlockRequest", {"hash": args[0], "includeTransactions": False})["getBlockResponse"]
         header = r.get("block", {}).get("header", {})

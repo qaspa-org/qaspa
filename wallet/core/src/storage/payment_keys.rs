@@ -87,11 +87,12 @@ impl Drop for PaymentKeyRecord {
 
 impl PaymentKeyRecord {
     fn new(key: &PaymentKey, role: KeyRole, batch: u32) -> Result<Self> {
-        let mut seed: [u8; PAYMENT_SEED_LEN] =
-            key.seed().try_into().map_err(|_| Error::custom("payment key seed has an unexpected length"))?;
-        let boxed = Box::new(seed);
-        seed.zeroize();
-        let seed = boxed;
+        if key.seed().len() != PAYMENT_SEED_LEN {
+            return Err(Error::custom("payment key seed has an unexpected length"));
+        }
+        // written straight into its heap slot: no stack copy of the seed
+        let mut seed = Box::new([0u8; PAYMENT_SEED_LEN]);
+        seed.copy_from_slice(key.seed());
         let commitment = payment_commitment(key.public_key().as_bytes()).map_err(mldsa)?;
         Ok(Self {
             material: MATERIAL_ML_DSA_SEED,
@@ -750,6 +751,22 @@ mod tests {
     }
 
     #[test]
+    fn coin_control_is_confirmed_with_the_intent_and_survives_storage() {
+        use crate::storage::local::Payload;
+        let mut inv = with_change_keys(1);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        inv.set_operation_inputs("a", vec![([1; 32], 0)]).unwrap();
+        inv.set_operation_inputs("a", vec![([1; 32], 0)]).unwrap();
+        assert!(inv.set_operation_inputs("a", vec![([2; 32], 0)]).is_err(), "confirmed inputs are part of the intent");
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = inv.clone();
+        let back = Payload::try_from_slice(&borsh::to_vec(&payload).unwrap()).unwrap().payment_keys.clone();
+        assert_eq!(back.operation("a").unwrap().from, vec![([1; 32], 0)], "a resumed preparation keeps the coin control");
+        signed(&mut inv, "a", vec![input(1)]).unwrap();
+        assert!(inv.set_operation_inputs("a", vec![]).is_err(), "not after signing");
+    }
+
+    #[test]
     fn operations_survive_the_version_2_payload() {
         use crate::storage::local::Payload;
         let mut inv = with_change_keys(1);
@@ -815,6 +832,7 @@ mod tests {
                 transaction: Some(largest.clone()),
                 attempts: 1,
                 restored: false,
+                from: vec![],
             });
         }
         assert!(inv.begin_operation("over", &devnet(), "qaspa-dev1x", 1, 1).is_err(), "operation limit");
@@ -907,6 +925,8 @@ pub struct PaymentOperation {
     pub amount: u64,
     /// send-all: spends exactly the selected outputs, no change, the recipient's output pays the fee
     pub sweep: bool,
+    /// coin control confirmed with the intent: only these outputs may fund it (empty: any eligible output)
+    pub from: Vec<([u8; 32], u32)>,
     /// the confirmed fee envelope: a signed transaction paying more is never accepted for this operation
     pub max_fee: u64,
     pub state: OperationState,
@@ -1003,6 +1023,7 @@ impl PaymentKeyInventory {
                     attempts: 0,
                     restored: false,
                     sweep: false,
+                    from: vec![],
                 });
             }
         }
@@ -1011,6 +1032,16 @@ impl PaymentKeyInventory {
         }
         let change = self.reserve(KeyRole::Change, id)?.clone();
         change.address(chain)
+    }
+
+    /// Records the coin control confirmed with operation `id` (set once, before it is prepared).
+    pub fn set_operation_inputs(&mut self, id: &str, from: Vec<([u8; 32], u32)>) -> Result<()> {
+        let op = self.operation_mut(id)?;
+        if op.state != OperationState::Preparing || (!op.from.is_empty() && op.from != from) {
+            return Err(Error::custom(format!("payment operation {id} already has its inputs confirmed")));
+        }
+        op.from = from;
+        Ok(())
     }
 
     /// Starts (or finds) the send-all `id` of `total` sompi of selected outputs to `destination`. It has no change.
@@ -1040,6 +1071,7 @@ impl PaymentKeyInventory {
                     transaction: None,
                     attempts: 0,
                     restored: false,
+                    from: vec![],
                 });
                 Ok(())
             }

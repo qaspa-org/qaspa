@@ -240,7 +240,7 @@ out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
 r = dict(re.findall(r"(\w+)=(\w+)", re.search(r"^watch done: (.*)$", out, re.M).group(1)))
 assert r["converged"] == "true", r
 assert int(r["reconnects"]) >= 1 and int(r["subscriptions"]) == int(r["reconnects"]) + 1, r
-assert int(r["added"]) >= 1 and int(r["notifications"]) >= 1, r
+assert int(r["added"]) >= 1 and int(r["notifications_last_subscription"]) >= 1, ("no notification after the reconnect", r)
 print(f"   watch: {r}")
 PY
 session w2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq keys list" "batch 0" "pq balance" "^balance total="

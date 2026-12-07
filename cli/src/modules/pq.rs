@@ -183,14 +183,16 @@ impl Pq {
                 let report = wallet.pq_watch(&secret, seconds, |change| tprintln!(ctx, "watch: {change}")).await?;
                 tprintln!(
                     ctx,
-                    "watch done: subscriptions={} reconnects={} initial={} notifications={} added={} removed={} duplicates={} converged={}",
+                    "watch done: subscriptions={} reconnects={} initial={} notifications={} notifications_last_subscription={} added={} removed={} duplicates={} resnapshots={} converged={}",
                     report.subscriptions,
                     report.reconnects,
                     report.initial,
                     report.notifications,
+                    report.notifications_last_subscription,
                     report.added,
                     report.removed,
                     report.duplicates,
+                    report.resnapshots,
                     report.converged
                 );
                 if let Some(balance) = report.balance {
@@ -205,6 +207,12 @@ impl Pq {
             }
             "send" => {
                 let (address, amount, max_fee) = (Address::try_from(arg(0)?.as_str())?, int(1)?, int(2)?);
+                if let Some(unknown) = argv.iter().skip(3).find(|a| *a != "separate" && !a.starts_with("from=")) {
+                    return Err(Error::custom(format!("unknown argument {unknown}\n{USAGE}")));
+                }
+                if argv.iter().skip(3).filter(|a| a.starts_with("from=")).count() > 1 {
+                    return Err(Error::custom("give one from= list"));
+                }
                 let separate = argv.iter().skip(3).any(|a| a == "separate");
                 // coin control: spend only these outputs (they must be mature and unreserved)
                 let from = match argv.iter().skip(3).find_map(|a| a.strip_prefix("from=")) {

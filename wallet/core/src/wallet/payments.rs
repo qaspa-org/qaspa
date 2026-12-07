@@ -71,6 +71,8 @@ pub struct PqWatchReport {
     pub subscriptions: usize,
     pub reconnects: usize,
     pub notifications: usize,
+    /// notifications received on the last subscription (after the last reconnect)
+    pub notifications_last_subscription: usize,
     pub added: usize,
     pub removed: usize,
     /// notified changes already reflected in the view (repeats, or changes the snapshot already held)
@@ -247,12 +249,13 @@ impl Wallet {
         loop {
             // (re)subscribe: the connection must be back (re-established here: the client may not retry by itself),
             // and the node synced and on the expected chain
-            self.pq_reconnect(deadline).await?;
-            while let Err(err) = self.pq_verify_node().await {
-                if now_ms() >= deadline {
-                    return Err(err);
+            loop {
+                self.pq_reconnect(deadline).await?;
+                match self.pq_verify_node().await {
+                    Ok(()) => break,
+                    Err(err) if now_ms() >= deadline => return Err(err),
+                    Err(_) => workflow_core::task::sleep(std::time::Duration::from_millis(500)).await,
                 }
-                workflow_core::task::sleep(std::time::Duration::from_millis(500)).await;
             }
             let rpc = self.rpc_api();
             let channel = Channel::<Notification>::unbounded();
@@ -266,6 +269,13 @@ impl Wallet {
             // kaspa_notify (it maps indexes back to Mainnet addresses, which compact PQ scripts are not).
             let _ =
                 rpc.stop_notify(listener, kaspa_notify::scope::UtxosChangedScope::new(owned.keys().cloned().collect()).into()).await;
+            // The same notify defect exists on the node: if the connection closes while the node still holds this
+            // subscription, the node's own unregistration panics and kaspad exits. stop_notify only queues the remote
+            // Unsubscribe, so give it time to reach the node before the socket can close. This narrows the window;
+            // the fix belongs in kaspa_notify (reported in Wallet PR #37).
+            if self.is_connected() {
+                workflow_core::task::sleep(std::time::Duration::from_millis(1000)).await;
+            }
             let _ = rpc.unregister_listener(listener).await;
             match outcome? {
                 WatchEnd::Deadline => break,
@@ -275,8 +285,20 @@ impl Wallet {
                 }
             }
         }
-        let balance = self.pq_scan_owned(&owned).await?;
-        report.converged = balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect::<AHashMap<_, _>>() == view;
+        // the final comparison: a change still in flight when the watch ended is not a divergence, so compare a few
+        // times, each with a fresh query
+        let mut balance = self.pq_scan_owned(&owned).await?;
+        for _ in 0..3 {
+            let fresh: AHashMap<_, _> = balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect();
+            if fresh == view {
+                report.converged = true;
+                break;
+            }
+            workflow_core::task::sleep(std::time::Duration::from_secs(2)).await;
+            balance = self.pq_scan_owned(&owned).await?;
+            view = balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect::<AHashMap<_, _>>();
+            report.resnapshots += 1;
+        }
         report.balance = Some(balance);
         Ok(report)
     }
@@ -343,6 +365,7 @@ impl Wallet {
             |notification: Notification, view: &mut AHashMap<(TransactionId, u32), u64>, report: &mut PqWatchReport| -> Result<()> {
                 let Notification::UtxosChanged(changed) = notification else { return Ok(()) };
                 report.notifications += 1;
+                report.notifications_last_subscription += 1;
                 for entry in changed.removed.iter() {
                     check(entry)?;
                     if view.remove(&(entry.outpoint.transaction_id, entry.outpoint.index)).is_some() {
@@ -368,7 +391,12 @@ impl Wallet {
                 Ok(())
             };
         let snapshot = |balance: &PqBalance| balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect();
-        *view = snapshot(&self.pq_scan_owned(owned).await?);
+        *view = match self.pq_scan_owned(owned).await {
+            Ok(balance) => snapshot(&balance),
+            Err(_) if !self.is_connected() => return Ok(WatchEnd::Disconnected),
+            Err(err) => return Err(err),
+        };
+        report.notifications_last_subscription = 0;
         if report.subscriptions == 1 {
             report.initial = view.len();
         }
@@ -381,33 +409,37 @@ impl Wallet {
                 }
                 return Ok(WatchEnd::Deadline);
             }
+            // checked every iteration, so a stream of notifications cannot starve disconnect detection or the check
+            if !self.is_connected() {
+                return Ok(WatchEnd::Disconnected);
+            }
+            if now_ms() >= next_check {
+                // a gap between snapshot and subscription, or a missed reconnect, shows as a difference from a fresh
+                // query once the queue is empty: take a new snapshot instead of trusting the view
+                next_check = now_ms() + 5000;
+                while let Ok(notification) = channel.receiver.try_recv() {
+                    apply(notification, view, report)?;
+                }
+                let fresh: AHashMap<_, _> = match self.pq_scan_owned(owned).await {
+                    Ok(balance) => snapshot(&balance),
+                    Err(_) if !self.is_connected() => return Ok(WatchEnd::Disconnected),
+                    Err(err) => return Err(err),
+                };
+                while let Ok(notification) = channel.receiver.try_recv() {
+                    apply(notification, view, report)?;
+                }
+                if fresh != *view {
+                    report.resnapshots += 1;
+                    *view = fresh;
+                }
+            }
             select_biased! {
                 notification = channel.receiver.recv().fuse() => {
                     if let Ok(notification) = notification {
                         apply(notification, view, report)?;
                     }
                 }
-                _ = workflow_core::task::sleep(std::time::Duration::from_millis(500)).fuse() => {
-                    if !self.is_connected() {
-                        return Ok(WatchEnd::Disconnected);
-                    }
-                    // a gap between snapshot and subscription, or a missed reconnect, shows as a difference from a fresh
-                    // query once the queue is empty: take a new snapshot instead of trusting the view
-                    if now_ms() >= next_check {
-                        next_check = now_ms() + 5000;
-                        while let Ok(notification) = channel.receiver.try_recv() {
-                            apply(notification, view, report)?;
-                        }
-                        let fresh: AHashMap<_, _> = snapshot(&self.pq_scan_owned(owned).await?);
-                        while let Ok(notification) = channel.receiver.try_recv() {
-                            apply(notification, view, report)?;
-                        }
-                        if fresh != *view {
-                            report.resnapshots += 1;
-                            *view = fresh;
-                        }
-                    }
-                }
+                _ = workflow_core::task::sleep(std::time::Duration::from_millis(500)).fuse() => {}
             }
         }
     }
@@ -434,6 +466,18 @@ impl Wallet {
         // nothing is reserved for a payment the spendable funds (or the selected outputs) cannot cover
         let only: Option<AHashSet<(TransactionId, u32)>> = from.map(|f| f.iter().copied().collect());
         let balance = self.pq_balance(secret).await?;
+        if let Some(only) = &only {
+            // every requested output must be ours, mature and unreserved: nothing is silently dropped
+            for outpoint in only {
+                let ok = balance.utxos.iter().any(|u| (u.transaction_id, u.index) == *outpoint && u.mature && !u.reserved);
+                if !ok {
+                    return Err(Error::InsufficientFunds {
+                        additional_needed: amount,
+                        origin: "pq-send: a selected output is not spendable",
+                    });
+                }
+            }
+        }
         let spendable: u64 = balance
             .utxos
             .iter()
@@ -455,6 +499,9 @@ impl Wallet {
                 }
                 let id = inv.new_operation_id();
                 let change = inv.begin_operation(&id, &chain, &to, amount, max_fee)?;
+                if let Some(only) = &only {
+                    inv.set_operation_inputs(&id, only.iter().map(|(t, i)| (t.as_bytes(), *i)).collect())?;
+                }
                 Ok((id, change))
             })
             .await?;
@@ -685,7 +732,10 @@ impl Wallet {
                 let change = self
                     .pq_update(secret, |inv| inv.begin_operation(operation, &op.chain, &op.destination, op.amount, op.max_fee))
                     .await?;
-                self.pq_prepare(secret, operation, &destination, op.amount, Some(change)).await?;
+                // the coin control confirmed with the intent still applies
+                let only: Option<AHashSet<(TransactionId, u32)>> =
+                    (!op.from.is_empty()).then(|| op.from.iter().map(|(t, i)| (TransactionId::from_bytes(*t), *i)).collect());
+                self.pq_prepare_from(secret, operation, &destination, op.amount, Some(change), only.as_ref()).await?;
                 self.pq_submit(secret, operation, false).await
             }
             _ => self.pq_submit(secret, operation, allow_restored).await,

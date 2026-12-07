@@ -3,8 +3,8 @@
 # STAND-IN for Mining's H3 receipt (a reward mined here to the H2 payout address). H4 itself needs Mining's real H3.
 #
 # Starts a node, mines to the H2 payout address until one reward exists, writes an H3-shaped receipt from the node's
-# own view, then keeps a miner running to a public corpus address (key 5 of testing/fixtures/pq_payment_v1.json, not
-# the wallet's) so the chain progresses without paying the wallet, and runs h4.sh with H4_LABEL=STAND-IN.
+# own view, then runs h4.sh with H4_LABEL=STAND-IN and a miner paying a public corpus address (key 5 of
+# testing/fixtures/pq_payment_v1.json, not the wallet's), exactly as h4_from_artifact.sh does with Mining's node.
 #
 # Needs: KASPAD_BIN, MINER_BIN, CLI_LINUX_BIN, OBSERVER_PYTHON, Docker with linux/amd64.
 set -euo pipefail
@@ -30,10 +30,7 @@ echo "== STAND-IN H3: mining to the H2 payout $PAYOUT"
 m=$!
 for _ in $(seq 120); do [ "$(observe utxos "$PAYOUT" | "$OBSERVER_PYTHON" -c 'import json,sys; print(len(json.load(sys.stdin)))')" -ge 3 ] && break; sleep 2; done
 kill "$m"; wait "$m" 2>/dev/null || true
-# the chain keeps moving, but rewards now go elsewhere
-"$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$OTHER" --threads 2 --target-bps 1 \
-    --stats-port 0 >>"$work/miner.log" 2>&1 &
-pids+=($!)
+# from here h4.sh drives the chain exactly as with Mining's artifact: its miner pays a public corpus address
 
 "$OBSERVER_PYTHON" - "$work/h3-standin.json" "$PAYOUT" "$RPC_PORT" "$BORSH_PORT" "$here/observe.py" <<'PY'
 import json, subprocess, sys
@@ -52,4 +49,4 @@ json.dump({
 }, open(out, "w"), indent=2)
 PY
 cat "$work/h3-standin.json"
-H4_LABEL=STAND-IN "$here/h4.sh" "$work/h3-standin.json"
+H4_LABEL=STAND-IN H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" "$here/h4.sh" "$work/h3-standin.json"

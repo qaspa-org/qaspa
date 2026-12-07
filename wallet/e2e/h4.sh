@@ -90,11 +90,19 @@ assert r in u and u[r][0]==int(sys.argv[2]) and u[r][1]==int(sys.argv[3]) and u[
     "$REWARD" "$REWARD_AMOUNT" "$REWARD_DAA" || fail "the node does not hold the H3 reward (outpoint, amount, DAA score, coinbase)"
 echo "   H3 reward $REWARD = $REWARD_AMOUNT sompi (coinbase, daa $REWARD_DAA, maturity $MATURITY) is on the node"
 
+OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
+synced() { [ "$(observe synced)" = '{"synced": true}' ]; }
+miner=""
 if [ -n "${H4_MINER_BIN:-}" ]; then
     "$H4_MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "${H4_MINER_PAYOUT:?}" --threads 2 --target-bps 1 \
         --stats-port 0 >"$work/miner.log" 2>&1 &
-    pids+=($!)
+    miner=$!; pids+=($miner)
 fi
+for _ in $(seq 120); do synced && break; sleep 1; done
+synced || fail "the node is not synced (it needs new blocks: run Mining's miner, or set H4_MINER_BIN)"
+# the miner pauses while the reward is restored and a premature spend is attempted, so the reward cannot mature
+# between the DAA check and the attempt
+[ -n "$miner" ] && kill -STOP "$miner"
 start_cli_container
 
 echo "== restore the H2 backup into a clean profile; the reward is discovered"
@@ -103,6 +111,19 @@ SESSION_PW=$PW session w1 alice "$NODE_URL" \
 grep -q "^utxo $REWARD $REWARD_AMOUNT " <("$OBSERVER_PYTHON" -c 'import json,sys
 for l in open(sys.argv[1]): print(json.loads(l)["output"])' "$work/w1.out") || fail "the wallet does not list the H3 reward"
 consistent_with_node w1
+
+echo "== maturity: the reward is spent only once the supplied predicate holds"
+PREMATURE="not observed: the reward was already mature when H4 started"
+if [ "$(dag)" -lt $((REWARD_DAA + MATURITY)) ]; then
+    SESSION_PW=$PW session m1 alice "$NODE_URL" "pq open h2-payout" "opened" "pq balance" "^balance total=" \
+        "pq send $OTHER $((REWARD_AMOUNT / 2)) 1000000 from=$REWARD" "Insufficient funds"
+    grep -q "^utxo $REWARD .*immature" <("$OBSERVER_PYTHON" -c 'import json,sys
+for l in open(sys.argv[1]): print(json.loads(l)["output"])' "$work/m1.out") || fail "the immature reward was not flagged"
+    observe utxos "$H2_PAYOUT" | "$OBSERVER_PYTHON" -c 'import json,sys; assert sys.argv[1] in json.load(sys.stdin)' "$REWARD" \
+        || fail "the reward left the node during the premature attempt"
+    PREMATURE="refused while virtual daa < $((REWARD_DAA + MATURITY)); the reward stayed unspent on the node"
+fi
+[ -n "$miner" ] && kill -CONT "$miner"
 
 echo "== bob: a separate wallet with a covered receive address"
 SESSION_PW=$BOB_PW session b1 bob "$NODE_URL" "pq create bob" "created wallet" "pq keys generate 3 2 0" "batch 0 generated" \
@@ -115,15 +136,6 @@ BOB=$(grab b2 '^(qaspa-dev1[0-9a-z]+)')
 BOB2=$("$OBSERVER_PYTHON" -c 'import json,re,sys
 print([m for l in open(sys.argv[1]) for m in re.findall(r"^(qaspa-dev1[0-9a-z]+)$", json.loads(l)["output"], re.M)][-1])' "$work/b2.out")
 
-echo "== maturity: the reward is spent only once the supplied predicate holds"
-PREMATURE="not observed: the reward was already mature when H4 started"
-if [ "$(dag)" -lt $((REWARD_DAA + MATURITY)) ]; then
-    SESSION_PW=$PW session m1 alice "$NODE_URL" "pq open h2-payout" "opened" "pq balance" "^balance total=" \
-        "pq send $BOB $((REWARD_AMOUNT / 2)) 1000000 from=$REWARD" "Insufficient funds"
-    grep -q "^utxo $REWARD .*immature" <("$OBSERVER_PYTHON" -c 'import json,sys
-for l in open(sys.argv[1]): print(json.loads(l)["output"])' "$work/m1.out") || fail "the immature reward was not flagged"
-    PREMATURE="refused while virtual daa < $((REWARD_DAA + MATURITY))"
-fi
 for _ in $(seq 120); do [ "$(dag)" -ge $((REWARD_DAA + MATURITY)) ] && break; sleep 5; done
 [ "$(dag)" -ge $((REWARD_DAA + MATURITY)) ] || fail "the chain did not reach the reward's maturity"
 echo "   premature spend: $PREMATURE"

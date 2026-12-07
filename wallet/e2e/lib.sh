@@ -7,7 +7,7 @@ observe() { "$OBSERVER_PYTHON" "$here/observe.py" "$NODE_GRPC" "$@"; }
 start_cli_container() {
     mkdir -p "$work/cli" "$work/offline"
     cp "$CLI_LINUX_BIN" "$work/cli/kaspa-cli"
-    docker run -d --platform linux/amd64 --name "$ctr" -v "$work:/work" -v "$here:/drv:ro" rust:1-bookworm sleep infinity >/dev/null
+    docker run -d --platform linux/amd64 --name "$ctr" --add-host host.docker.internal:host-gateway -v "$work:/work" -v "$here:/drv:ro" rust:1-bookworm sleep infinity >/dev/null
 }
 
 # session <name> <home> <url> <command> <expect> [<command> <expect>]...: one fresh kaspa-cli process
