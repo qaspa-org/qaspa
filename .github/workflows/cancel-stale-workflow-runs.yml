@@ -40,6 +40,7 @@ jobs:
                 return {
                   branch: response.data.head.ref,
                   headSha: response.data.head.sha,
+                  baseSha: response.data.base.sha,
                   headRepository: response.data.head.repo?.full_name ?? null,
                 };
               }
@@ -53,6 +54,7 @@ jobs:
               return {
                 branch,
                 headSha: response.data.commit.sha,
+                baseSha: null,
                 headRepository: repository,
               };
             }
@@ -65,7 +67,7 @@ jobs:
             );
 
             const latest = await getLatestState();
-            if (latest.branch !== current.branch || latest.headSha !== current.headSha) {
+            if (latest.branch !== current.branch || latest.headSha !== current.headSha || latest.baseSha !== current.baseSha) {
               core.info("A newer commit arrived during discovery; its run will perform cleanup.");
               return;
             }
@@ -92,13 +94,18 @@ jobs:
                 const runHeadSha = samePullRequest
                   ? associatedPr.head?.sha
                   : run.head_sha;
-                const staleCommit = runHeadSha !== current.headSha;
+                const runBaseSha = samePullRequest ? associatedPr.base?.sha : null;
+                if (samePullRequest && !runHeadSha) return false;
+
+                const staleHead = runHeadSha !== current.headSha;
+                const staleBase = samePullRequest &&
+                  Boolean(runBaseSha && current.baseSha && runBaseSha !== current.baseSha);
+                const staleCommit = staleHead || staleBase;
                 const duplicatePush = sameRepositoryPush &&
                   run.head_sha === current.headSha;
 
-                // Do not cancel a different head created after this cleanup started.
-                if (Date.parse(run.created_at) > cleanupStartedAt &&
-                    runHeadSha !== current.headSha) return false;
+                // Do not cancel a different head/base created after this cleanup started.
+                if (Date.parse(run.created_at) > cleanupStartedAt && staleCommit) return false;
                 return staleCommit || duplicatePush;
               }
 
@@ -109,7 +116,8 @@ jobs:
 
             const latestBeforeCancel = await getLatestState();
             if (latestBeforeCancel.branch !== current.branch ||
-                latestBeforeCancel.headSha !== current.headSha) {
+                latestBeforeCancel.headSha !== current.headSha ||
+                latestBeforeCancel.baseSha !== current.baseSha) {
               core.info("Branch head moved before cancellation; the newer run will clean up.");
               return;
             }
