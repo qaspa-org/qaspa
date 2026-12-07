@@ -2,7 +2,9 @@ name: Upstream Sync Package Trial
 
 on:
   push:
-    branches: [sync/upstream-spin-0.9.9-masm-package]
+    branches:
+      - sync/upstream-spin-0.9.9-masm-package
+      - sync/rusty-kaspa-integration
   pull_request:
     branches: [master]
     paths:
