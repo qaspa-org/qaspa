@@ -1,6 +1,6 @@
 # Qaspa — Accepted Direction and Remaining Protocol Choices
 
-**Status:** Planning direction accepted by the owner on 5 December 2026; protocol qualification remains open.
+**Status:** Planning direction accepted by the owner on 5 December 2026; protocol qualification remains open. Current PR state is tracked in [STATUS.md](STATUS.md); release checklists are in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md).
 
 **Parent:** [QASPA_MVP.md](QASPA_MVP.md)
 
@@ -15,6 +15,8 @@ On 5 December 2026, the owner accepted the recommended choices and plan structur
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
 
 ## Research overlay — 7 December 2026 (not an accepted new decision)
+
+**8 December RQ-18 (source collection only):** [Mining launch distribution, pool concentration and PoW attack economics](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md). No recommendation, new D-item, pool design or consensus change is selected.
 
 [Original source-pinned Kaspa ↔ Qaspa comparison, estimates and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md). [Second-pass practical security study](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) adds source-specific NIST SLH/LMS/XMSS limits, the November RISC Zero advisory and December BN254 warning, authenticated snapshot vs full replay, a 32- vs 48-byte commitment trade-off, full transaction costs and RQ-13/RQ-14. All estimates are research, not qualified measurements or approved changes.
 
@@ -113,6 +115,9 @@ Use the shared ordinary PQ key inventory from Phase 1: a small batch of independ
 **Recommendation: A for Stage A.** Keep wall-clock UX policy out of consensus. Define the behavior for a late payment and do not claim that expiry cryptographically prevents payment. This invoice metadata feature does not block Stage B.
 
 ## 6. Pool payouts and initial mining mode
+
+**Current status (8 Dec 2026):** option C remains the accepted Stage B sequence: qualify solo PQ rewards first, then consider pool accounting after reward E2E. This does not settle whether a public Mainnet should launch solo-only. RQ-18 collects evidence on miner access, pool concentration, template authority, payouts and rented hashpower before the D17/G9 decision. No pool architecture is selected.
+
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
 |---|---|---:|---:|---:|---:|
@@ -251,6 +256,8 @@ The 6 December intake identified stable `ml-dsa 0.1.2` as the first API candidat
 **Security consequence (added by the planning review):** compatible external kHeavyHash miners can reorganize early history if their effective hashrate dominates the young network. The accepted option A therefore needs a published confirmation policy with explicit hashrate assumptions and limits; no finite depth is a guarantee against sustained dominant hashrate. This records the risk of the accepted PoW direction and does not add a consensus mitigation to B. See [D17](DECISION_REGISTER.md#d17--pow-security-and-confirmation-policy) and R19.
 
 **Recommendation: A as the default product principle, with B considered only if a quantitative simulation shows a clear benefit and the owner approves a consensus change.** A public fair launch does not guarantee decentralized hashrate or prevent a large external miner from participating. Do not claim that a slow start can reliably exclude large miners; it changes issuance/difficulty incentives, not identity. C changes the trust model and should not be smuggled into a PoW launch.
+
+**RQ-18 clarification (research only):** pool-operator share, physical hashpower ownership, template-selection authority, share accounting and payout custody are separate dimensions. A pool can aggregate independently owned miners; a single farm can split across pools. Stratum V2-style job selection can change template authority without capping hashpower ownership. A P2Pool-like sharechain changes accounting/coordination but introduces its own consensus and attack surface. These are source questions, not selected mitigations. See [RQ-18 source dossier](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md).
 
 ## 18. Stage A receiver discovery: ML-KEM vs invoice-only key hash
 

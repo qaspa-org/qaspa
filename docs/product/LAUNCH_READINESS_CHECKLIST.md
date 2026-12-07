@@ -1,0 +1,123 @@
+# Qaspa — Testnet and Mainnet Readiness Checklist
+
+**Purpose:** one agent-facing roll-up from the accepted MVP, existing G0–G9 gates, D01–D19 decisions and Phase 0–4 work packages. This document adds no new protocol, package, D-item or CI gate.
+
+**Authority:** [QASPA_MVP.md](QASPA_MVP.md), [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md), [QUALIFICATION_PLAN.md](QUALIFICATION_PLAN.md), [Decision Register](DECISION_REGISTER.md), [Risk Register](RISK_REGISTER.md), [Current Status](STATUS.md).
+
+## 1. Release stages and status rules
+
+| Stage | Meaning | What it does not mean |
+|---|---|---|
+| Internal/devnet | Disposable network for implementation, test-only parameter overrides and integrated E2E. | Not a public launch, not production economics, not proof of Mainnet readiness. |
+| Public Testnet | Public candidate chain for independent operators, miners, wallets, pools (if selected), services, sync and adversarial testing. | Not a public monetary launch; testnet parameters and keys must remain separate from Mainnet. |
+| Mainnet | Irreversible public genesis and monetary history under the final approved protocol, economic and operational policy. | Not a resettable test network. |
+
+Use only these evidence states:
+
+- **Not started** — no qualifying evidence.
+- **In progress** — implementation or exact-head checks are running.
+- **Evidence available** — a scoped test passed, but the full gate is not closed.
+- **Qualified** — every required scenario passed on the exact release candidate and required review is recorded.
+- **Owner decision** — evidence/options are ready, but an irreversible product/security choice remains.
+- **Deferred** — explicitly outside the applicable release; not PASS.
+
+A check is complete only with repository, exact SHA, workflow/command, environment, artifact/log, expected result and reviewer. Queued, in_progress, cancelled, skipped, an old SHA or a green build alone is not PASS.
+
+## 2. Before a Public Testnet
+
+The public testnet should use the near-final B transaction/consensus candidate, but with a clearly separate testnet genesis, supply, keys and operational profile. These checks are the existing MVP/G0–G8 scope organized as a testnet milestone, not new gate IDs.
+
+### Protocol and chain identity — G0/G1, D01–D05
+
+- [ ] Candidate protocol specification and shared corpus identify one exact output, address, signature, chain binding, serialization and version contract.
+- [ ] ML-DSA-44 signer/verifier and RNG failure behavior are qualified on supported targets; unsupported and reserved versions fail closed.
+- [ ] Genesis and Chain ID are independently reproducible from a versioned testnet manifest.
+- [ ] Wrong-chain peers, RPC endpoints, addresses and replay attempts are rejected as specified.
+- [ ] Consensus rejects unsupported monetary classes and classical fallback at the actual creation/spend/reward boundary, not only in wallet or mempool policy.
+- [ ] Fee/mass/dust/size limits are measured for the real PQ witness and tested at boundaries.
+
+### Wallet and complete money path — G4/G5, D08–D10
+
+- [ ] W1 durable write/reopen and single-writer behavior are qualified.
+- [ ] Every exposed receive/change/reward key is durably allocated and covered by a separately verified, restorable backup.
+- [ ] Two independent wallets complete fund → send → receive → spend → restart → clean-profile restore → spend again.
+- [ ] Submission timeout/restart reuses the exact signed transaction; it never creates a second payment.
+- [ ] Conflicting spends, removed/reaccepted transactions and exact accepted-status reporting have native negative tests.
+- [ ] Wallet exhaustion, stale restore, late payments and incomplete history fail safely and are displayed honestly.
+
+### Mining, rewards and network — G1/G5/G7, P2-01–P2-08
+
+- [ ] Fresh independent Qaspa nodes agree on genesis and network identity.
+- [ ] The selected kHeavyHash/Stratum bridge produces a node-accepted block with the expected payout script.
+- [ ] At least one named physical ASIC/firmware configuration is qualified for the intended public-testnet miner path; software miners remain lower-level evidence.
+- [ ] The accepted reward ledger covers all applicable BlockDAG blue/red/non-DAA paths, fees, maturity and reorg effects.
+- [ ] A mature PQ reward is actually spent by the intended wallet; an accepted share or coinbase appearance alone is insufficient.
+- [ ] Three or more independent nodes converge through restart, delayed peer, partition/reconnect and controlled reorg.
+- [ ] Fresh-node IBD, pruning proof/snapshot import, cursor/resume and history-completeness boundaries are qualified.
+- [ ] Wrong-network, stale-template, duplicate submission and incompatible database/profile cases fail closed.
+
+### Services and operations — G8/G9, P3-01–P3-08
+
+- [ ] Indexer, PostgreSQL, API, socket and Explorer agree with independently queried node state at one checkpoint.
+- [ ] Reorg, replay, restart, backfill/live cutover and incomplete-history behavior are tested.
+- [ ] Clean-machine install, reproducible binaries, checksums, secure RPC/P2P configuration, backups and runbooks exist.
+- [ ] Testnet-only overrides are explicit and cannot be mistaken for production values.
+- [ ] Public testnet documentation states that coins have no production value, how to obtain test funds, what is monitored and where to report failures.
+
+**Current snapshot:** the current PRs have useful Core, H3/H4 and Services evidence, but remain open/draft or have exact-head checks in progress/failing. See [STATUS.md](STATUS.md). Do not declare Public Testnet ready from those partial results.
+
+## 3. Before Mainnet
+
+All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains Stage A and is not a Mainnet B prerequisite. The following owner decisions and release evidence must be closed before the irreversible public genesis.
+
+### Monetary, protocol and cryptographic decisions
+
+- [ ] D07: final emission/supply, block rate, difficulty, maturity, fee and reward parameters; independent integer-arithmetic supply audit and boundary simulations.
+- [ ] D03–D05: final public output/address/signing/RNG contract, supported money classes, security target and required independent review findings.
+- [ ] RQ-01/D19: decide whether to retain MuHash with a deliberately limited state-security claim or select a replacement; if changed, qualify actual consensus, reorg, pruning, snapshot, IBD, rollback and migration behavior. Hash-queue is a research candidate, not an approved implementation.
+- [ ] Independent cryptographic review covers transaction authorization, state/snapshot commitment, key generation/lifecycle, header/root binding and the exact claims made about post-quantum security.
+- [ ] D18: publish a measured capacity profile: transaction shapes, valid/invalid verification CPU, p50/p95/p99, bandwidth, storage/RSS, sustained block rate and reward-consolidation workload.
+- [ ] D19: preserve reserved identifiers and a future-upgrade boundary without introducing an unneeded activation framework into B.
+
+### Fair launch, early hashrate and 51% risk — D07/D17, R19, RQ-18
+
+- [ ] Reproduce the final genesis and full supply from public source/parameters; no hidden premine or unaccounted spendable allocation.
+- [ ] Publish a single launch schedule and make source, binaries, miner/bridge instructions and consensus parameters available under the same public conditions; disclose any unavoidable delivery/availability asymmetry.
+- [ ] Collect a time-stamped, multi-source baseline for kHeavyHash network hashrate, ASIC models/efficiency/availability, manufacturer concentration, firmware, hosting/power geography and secondary-market availability.
+- [ ] Measure hashpower-rental availability and price at several windows. Compare rentable capacity with the expected early Qaspa network hashrate; do not assume hardware ownership costs make an attack impossible.
+- [ ] Measure pool-operator concentration separately from underlying miner/farm ownership, template-selection authority and reward-accounting control. Publish data coverage and unattributed share; do not infer that a pool's coinbase tag reveals the ultimate hardware owner.
+- [ ] Model startup under low hashrate, sudden large-farm arrival, miner switching, pool concentration, external/rented hashpower, propagation delay, DAA adjustment and controlled reorganizations.
+- [ ] Close D17: publish confirmation depth/time and its explicit assumptions/limits, reorg handling and the operational boundary for withholding payment acceptance/credit. No finite depth is described as safe against sustained dominant effective hashrate.
+- [ ] Owner decision from RQ-18: decide whether public Mainnet launches solo-first or requires pooled mining from day one. Existing accepted Stage B sequencing is solo-first, with pool accounting later after reward E2E; this is not yet evidence that solo-only is the right public-Mainnet operating model.
+- [ ] If pool support is selected for Mainnet, qualify its exact architecture and operators before launch:
+  - [ ] Who builds/selects block templates, who validates shares, who can reject work and who broadcasts valid blocks.
+  - [ ] Share difficulty/vardiff, stale-share treatment, duplicate/withheld shares and reorg-aware accounting.
+  - [ ] Payout method and risk allocation (PPS/FPPS/PPLNS/PROP/SOLO), fees, payout thresholds, solvency and transparent accounting.
+  - [ ] Correct Qaspa BlockDAG reward accounting, including accepted blue/red/non-DAA effects, coinbase constraints, PQ payout scripts, maturity and reorgs.
+  - [ ] Miner exit, pool switching/failover, custody and recovery; no single pool's wallet becomes the miners' spending authority.
+  - [ ] If a decentralized sharechain is considered, separately qualify its own consensus/security, sharechain reorgs, anti-withholding behavior, payout proofs and operational complexity. A Bitcoin P2Pool design is not assumed to transfer directly to Qaspa.
+- [ ] If Mainnet remains solo-first, explicitly publish that limitation and test reward variance/accessibility for small miners. Do not claim equal hashrate distribution or protection from large farms.
+- [ ] Complete a launch rehearsal with independent operators, at least one intended physical ASIC path, monitoring, incident response, node replacement and key recovery.
+
+### Mainnet monitoring and incident readiness
+
+- [ ] Dashboard separates network hashrate, pool-attributed hashrate, miner/worker counts, hardware model, template-provider attribution and unknown/unattributed share.
+- [ ] Record rolling top-1/top-3/top-5 pool/operator share and HHI with explicit time windows and data provenance; thresholds are set by the owner after RQ-18, not guessed in this checklist.
+- [ ] Monitor rented-hash availability, block propagation, stale/orphan rates, reorg depth, DAA response, node diversity and pool/bridge availability.
+- [ ] Publish alerts and runbooks for abnormal hashrate jumps, pool/operator concentration, deep reorgs, pool payout failure, bridge compromise and network partition.
+- [ ] Wallet/Explorer/API distinguish observed confirmations from deterministic finality and show pending/accepted/reversed states honestly.
+- [ ] Release artifacts, genesis manifest, node/miner/bridge versions, source revisions and rollback/incident procedures are reproducible and archived.
+
+## 4. RQ-18 research is deliberately not a design decision
+
+The [mining decentralization and pools dossier](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) is currently a source-collection exercise. It compares no solution yet. It does not add a D-item, package, CI gate or mandate to implement a pool. The output expected before the D17/G9 Mainnet decision is a source-backed comparison, measured market/ASIC/hash-rental baseline, quantitative startup/reorg scenarios and a clear statement of what each candidate does not decentralize.
+
+## 5. Existing authority and change control
+
+- Product scope: [QASPA_MVP.md](QASPA_MVP.md).
+- Exact decision closure: [DECISION_REGISTER.md](DECISION_REGISTER.md) and [OPEN_DECISIONS.md](OPEN_DECISIONS.md).
+- Release tests: [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md) and [QUALIFICATION_PLAN.md](QUALIFICATION_PLAN.md).
+- Implementation sequencing: [Phase 0](phases/PHASE_0_PROTOCOL_FREEZE.md), [Phase 1](phases/PHASE_1_PQ_WALLET.md), [Phase 2](phases/PHASE_2_MINING_NETWORK.md), [Phase 3](phases/PHASE_3_SERVICES_RELEASE.md).
+- Research status and historical/superseded reports: [Research Library](research/README.md).
+
+Do not create a second plan or rewrite existing work packages. Update this checklist when an existing G-gate or D-item changes; preserve exact evidence and the owner decision.

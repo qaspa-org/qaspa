@@ -1,10 +1,12 @@
 # Qaspa Product Plan — Execution Map
 
-**Planning snapshot:** 5 December 2026.
+**Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md).
 
 **Accepted direction:** Stage B first; Stage A later on the same chain. B includes the common compact PQ payment, change and reward format. The first A release adds invoice behavior over the unchanged released B consensus and relay rules.
 
 **Current result:** Detailed planning and source review. Implementation, runtime qualification and launch remain separate completion states.
+
+**8 December 2026 research/status update:** [Current research index](research/README.md) separates current decision evidence from historical experiments. New [RQ-18 mining launch/pool source collection](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) gathers sources without selecting a design. This is a research overlay, not a change to accepted B-first/A-later or existing packages.
 
 **7 December 2026 architecture research update:** [First-pass Kaspa PQ comparison and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) plus the [second-pass security/practicality analysis with RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). They analyze authenticated UTXO history vs snapshots, hash queue vs canonical Merkle/Utreexo, full script costs, NIST parameter limitations, unsafe legacy ZK verifiers, address hash security, wallet random batches vs deterministic keys and real throughput. **Research is not protocol approval**, is not additional MVP packages, and does not alter Stage B→A. The [RQ-01–RQ-15 criticality and C/W/N/S handoff matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes the actual decision deadline from a universal PR/CI gate.
 
@@ -12,6 +14,8 @@
 
 | Document | Responsibility |
 |---|---|
+| [Current status](STATUS.md) | Exact PR heads/checks, accepted directions and open research snapshot |
+| [Launch readiness checklist](LAUNCH_READINESS_CHECKLIST.md) | Agent-facing checklist for Public Testnet and Mainnet, mapped to existing G0–G9 and D-items |
 | [Product MVP](QASPA_MVP.md) | Product scope, stages, exclusions and G0–G9 gates |
 | [PQ research library (updated 7 Dec)](research/README.md) | New deep state-root, wallet/backup, resource/version/zk research; RQ-15 1,024-key wallet capacity; branch coherence and read-only Kaspa source pins |
 | [B-to-A compatibility](UPGRADE_COMPATIBILITY.md) | Shared invariants, immutable B behavior, component compatibility and minimal A migration |
