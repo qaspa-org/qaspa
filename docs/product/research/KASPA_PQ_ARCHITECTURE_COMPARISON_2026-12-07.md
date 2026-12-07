@@ -2,6 +2,8 @@
 
 **State:** independent **research / design options**, NOT an accepted new protocol, accepted release gate, measured implementation, cryptographic audit, or permission to rewrite active PRs. **Decision owner:** Qaspa product/consensus owner; **implementers:** existing C (crypto/consensus), N (network/mining), W (wallet) and S (services) lanes. **Scope:** Qaspa transparent Stage B followed by wallet/service-only Stage A on the **same released B consensus**. No additional package, protocol suite, VM, database, service or automatic mainnet activation is authorized here.
 
+**Follow-on research:** [Deeper source review, new Kaspa SLH/LMS/XMSS/ZK evidence, actual spend-vs-signature costs, NIST restrictions, wallet derivation alternatives and RQ-13/RQ-14](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). This original comparison remains the RQ-01–RQ-12 baseline; the second pass is complementary, not an adopted new protocol.
+
 **Why this exists.** The Kaspa PQ research of 2–6 December proposes a hash-queue UTXO commitment and hash-based one-time-signature vaults. These address *different* problems. Qaspa's ML-DSA payment authorization does **not** imply its inherited MuHash UTXO commitment is quantum-resistant. Conversely, a hidden secp256k1 key or an OTS demo is **not** a full post-quantum payment protocol. Compare each assumption independently before choosing code.
 
 **Source snapshots (verify current heads before implementation; a proposal is not deployed source):**

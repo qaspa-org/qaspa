@@ -10,7 +10,7 @@ The codebase already spans ML-DSA cryptography, transaction scripts and addresse
 
 **Stage:** active development and end-to-end qualification. [Explore the release milestones](#current-work-and-pull-requests).
 
-[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [PQ architecture research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
+[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [PQ architecture research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) · [Deeper PQ trade-offs](docs/product/research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
 
 ## Why post-quantum, why now?
 
@@ -46,7 +46,7 @@ Explore the stack, from signatures to services. The following implementations ar
 
 Library support for three ML-DSA parameter sets is distinct from the current direct-address transaction path, which uses ML-DSA-44. Wallet master/delegation support is also distinct from a fully qualified ordinary post-quantum payment and recovery flow.
 
-**Architecture security research (7 December 2026):** inherited UTXO-state commitment still uses MuHash, which must be assessed separately from ML-DSA payment authorization before calling the *whole chain* quantum-resistant. [Read the Kaspa/Qaspa comparison, LOC estimates and RQ-01–RQ-12](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md). These are research options, **not** approved replacements, audits or launch evidence.
+**Architecture security research (7 December 2026):** inherited UTXO-state commitment still uses MuHash, which must be assessed separately from ML-DSA payment authorization before calling the *whole chain* quantum-resistant. [Read the initial Kaspa/Qaspa comparison and RQ-01–RQ-12](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) plus the [second-pass review, additional security evidence, full-cost comparisons and RQ-13/RQ-14](docs/product/research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). These are research options, **not** approved replacements, audits or launch evidence.
 
 ## Current work and pull requests
 
