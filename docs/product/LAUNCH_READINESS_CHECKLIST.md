@@ -49,7 +49,7 @@ The public testnet should use the near-final B transaction/consensus candidate, 
 
 - [ ] Fresh independent Qaspa nodes agree on genesis and network identity.
 - [ ] The selected kHeavyHash/Stratum bridge produces a node-accepted block with the expected payout script.
-- [ ] At least one named physical ASIC/firmware configuration is qualified for the intended public-testnet miner path; software miners remain lower-level evidence.
+- [ ] For a miner-facing public-testnet profile, qualify at least one named physical ASIC/firmware path. If the testnet starts before hardware is available, mark ASIC qualification as open and do not claim G5/public-miner readiness; G5's physical-ASIC evidence remains required before public release.
 - [ ] The accepted reward ledger covers all applicable BlockDAG blue/red/non-DAA paths, fees, maturity and reorg effects.
 - [ ] A mature PQ reward is actually spent by the intended wallet; an accepted share or coinbase appearance alone is insufficient.
 - [ ] Three or more independent nodes converge through restart, delayed peer, partition/reconnect and controlled reorg.
