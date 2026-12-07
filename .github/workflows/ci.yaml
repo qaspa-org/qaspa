@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [master, mvp/mining-network]
+    branches: [master]
     paths-ignore:
       - 'services/**'
       - 'docs/monorepo.md'

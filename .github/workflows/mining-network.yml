@@ -2,7 +2,7 @@ name: Mining Network Baseline
 
 on:
   push:
-    branches: [mvp/mining-network, master]
+    branches: [master]
     paths:
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/src/processes/difficulty.rs'
