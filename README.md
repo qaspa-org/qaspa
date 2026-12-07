@@ -10,7 +10,7 @@ The codebase already spans ML-DSA cryptography, transaction scripts and addresse
 
 **Stage:** active development and end-to-end qualification. [Explore the release milestones](#current-work-and-pull-requests).
 
-[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [PQ architecture research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) · [Deeper PQ trade-offs](docs/product/research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
+[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [PQ architecture research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) · [Deeper PQ trade-offs](docs/product/research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) · [Decision criticality and handoffs](docs/product/research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) · [PQ research library](docs/product/research/README.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
 
 ## Why post-quantum, why now?
 
