@@ -436,7 +436,8 @@ async fn daemon_cleaning_test() {
 /// `cargo test --release --package kaspa-testing-integration --lib -- daemon_integration_tests::daemon_block_reward_info_test`
 #[tokio::test]
 async fn daemon_block_reward_info_test() {
-    use kaspa_consensus_core::tx::Transaction;
+    use kaspa_consensus::params::{ForkActivation, OverrideParams, Params};
+    use kaspa_consensus_core::{network::NetworkType, tx::Transaction};
     use kaspa_rpc_core::RpcBlockColor;
     use kaspa_wrpc_client::{
         KaspaRpcClient, WrpcEncoding,
@@ -447,7 +448,25 @@ async fn daemon_block_reward_info_test() {
     init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("INFO");
 
-    let args = Args { simnet: true, unsafe_rpc: true, enable_unsynced_mining: true, disable_upnp: true, ..Default::default() };
+    // A small GHOSTDAG K makes the red-result and selected-parent aggregate
+    // observable in this same real-daemon RPC fixture.
+    let mut overrides: OverrideParams = Params::from(NetworkType::Simnet).into();
+    overrides.crescendo_activation = Some(ForkActivation::never());
+    let blockrate = overrides.blockrate.as_mut().expect("simnet overrides include blockrate");
+    blockrate.ghostdag_k = 2;
+    blockrate.max_block_parents = 10;
+    let override_path = std::env::temp_dir().join(format!("qaspa-daemon-block-reward-{}.json", std::process::id()));
+    std::fs::write(&override_path, serde_json::to_vec(&overrides).unwrap()).unwrap();
+
+    let args = Args {
+        simnet: true,
+        unsafe_rpc: true,
+        enable_unsynced_mining: true,
+        disable_upnp: true,
+        block_template_cache_lifetime: Some(0),
+        override_params_file: Some(override_path.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
     let mut kaspad = Daemon::new_random_with_args(args, 10);
     let rpc_client = kaspad.start().await;
 
@@ -503,6 +522,98 @@ async fn daemon_block_reward_info_test() {
     assert!(rpc_client.get_current_block_color(hashes[2]).await.is_err());
     assert!(rpc_client.get_block_reward_info(Hash::from_bytes([0xAB; 32])).await.is_err());
 
+    // Build five siblings against the same parent. With K=2, at least one
+    // sibling is red and the next block must account for the aggregate red
+    // reward in the selected parent's GetBlockRewardInfo result.
+    let before_siblings = rpc_client.get_block_dag_info().await.unwrap().block_count;
+    let mut sibling_templates = Vec::with_capacity(5);
+    for index in 0..5u8 {
+        let template = rpc_client
+            .get_block_template(miner_address.clone(), format!("reward-info-red-{index}").into_bytes())
+            .await
+            .unwrap();
+        let header: Header = (&template.block.header).try_into().unwrap();
+        sibling_templates.push((header.hash, template.block));
+    }
+    let first_parents = sibling_templates[0].1.header.parents_by_level.clone();
+    for (_, block) in sibling_templates.iter().skip(1) {
+        assert_eq!(block.header.parents_by_level, first_parents, "competing blocks must share one parent set");
+    }
+    let sibling_hashes = sibling_templates.iter().map(|(hash, _)| *hash).collect::<Vec<_>>();
+    for (_, block) in sibling_templates {
+        let submitted = rpc_client.submit_block(block, false).await.unwrap();
+        assert!(submitted.report.is_success());
+    }
+
+    let expected_sibling_count = before_siblings + sibling_hashes.len() as u64;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let dag = rpc_client.get_block_dag_info().await.unwrap();
+            if dag.block_count >= expected_sibling_count
+                && sibling_hashes.iter().all(|hash| dag.tip_hashes.contains(hash))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("all competing siblings must be visible as DAG tips");
+
+    let merger_template = rpc_client
+        .get_block_template(miner_address.clone(), b"reward-info-merger".to_vec())
+        .await
+        .unwrap();
+    let merger_header: Header = (&merger_template.block.header).try_into().unwrap();
+    let merger_hash = merger_header.hash;
+    let submitted = rpc_client.submit_block(merger_template.block, false).await.unwrap();
+    assert!(submitted.report.is_success());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if rpc_client.get_block_dag_info().await.unwrap().sink == merger_hash {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the reward merger must become the selected sink");
+
+    let mut red_count = 0usize;
+    let mut blue_count = 0usize;
+    let mut reported_reward_total = 0u64;
+    let mut sibling_results = Vec::with_capacity(sibling_hashes.len());
+    for hash in sibling_hashes {
+        let result = rpc_client.get_block_reward_info(hash).await.unwrap();
+        assert_eq!(result.merging_chain_block_hash, Some(merger_hash));
+        assert!(result.confirmation_count.is_some());
+        match &result.block_color {
+            RpcBlockColor::Blue => {
+                blue_count += 1;
+                reported_reward_total = reported_reward_total
+                    .checked_add(result.reward_amount.expect("blue blocks expose their reward"))
+                    .expect("reward sum must not overflow");
+                assert!(rpc_client.get_current_block_color(hash).await.unwrap().blue);
+            }
+            RpcBlockColor::Red => {
+                red_count += 1;
+                assert_eq!(result.reward_amount, None, "red blocks do not receive an individual payout");
+                assert!(!rpc_client.get_current_block_color(hash).await.unwrap().blue);
+            }
+            RpcBlockColor::Unknown => panic!("a sibling merged by the selected sink cannot be Unknown"),
+        }
+        sibling_results.push((hash, result));
+    }
+    assert!(red_count > 0, "K=2 with five siblings must produce red blocks");
+    assert!(blue_count > 0, "the merge set must also contain blue blocks");
+
+    let merger_block = rpc_client.get_block(merger_hash, true).await.unwrap();
+    let coinbase_total = merger_block.transactions[0].outputs.iter().map(|output| output.value).sum::<u64>();
+    assert_eq!(
+        reported_reward_total, coinbase_total,
+        "blue reward responses, including the selected parent's red aggregate, must account for the full merger coinbase"
+    );
+
     // Compare all native RPC transports against exactly the same locally mined
     // blocks, using the ports selected by the existing daemon fixture.
     let ports = {
@@ -531,10 +642,19 @@ async fn daemon_block_reward_info_test() {
             assert_eq!(actual.merging_chain_block_hash, expected.merging_chain_block_hash);
             assert_eq!(actual.reward_amount, expected.reward_amount);
         }
+        for (hash, expected) in &sibling_results {
+            let actual = wrpc.get_block_reward_info(*hash).await.unwrap();
+            assert_eq!(actual.header.hash, expected.header.hash);
+            assert_eq!(actual.block_color, expected.block_color);
+            assert_eq!(actual.confirmation_count, expected.confirmation_count);
+            assert_eq!(actual.merging_chain_block_hash, expected.merging_chain_block_hash);
+            assert_eq!(actual.reward_amount, expected.reward_amount);
+        }
         assert!(wrpc.get_block_reward_info(Hash::from_bytes([0xAB; 32])).await.is_err());
         tokio::time::timeout(Duration::from_secs(10), wrpc.disconnect()).await.unwrap().unwrap();
     }
 
     rpc_client.disconnect().await.unwrap();
     kaspad.shutdown();
+    let _ = std::fs::remove_file(override_path);
 }
