@@ -4,9 +4,13 @@
 
 **Accepted topology:** synchronization PR #29 → MVP foundation PR → independent wallet, mining/network and service contributions. The owner keeps C, N and integration. W and S can be assigned separately. This directory refines the existing 49 packages; it creates no additional product scope or mandatory PR per package.
 
+For a delegated end-to-end Wallet owner, start with [WALLET_GOAL.md](WALLET_GOAL.md), then the [Wallet implementation card](WALLET.md). The goal does not transfer Core's crypto/signer ownership or public release authorization.
+
 For a delegated end-to-end Services owner, start with [SERVICES_GOAL.md](SERVICES_GOAL.md), then the [Services/release implementation card](SERVICES_RELEASE.md). The goal does not assign public release authorization or merge of its parents.
 
 Read the repository [agent instructions](../../../AGENTS.md), [product scope](../QASPA_MVP.md), [team rules](../TEAM_EXECUTION.md) and the relevant phase before starting. Keep publication and discussion in qaspa-org/qaspa. Do not publish in upstream repositories or create upstream cross-references revealing this fork; record upstream provenance as plain SHAs and paths. Pass this boundary to every helper.
+
+**Branch-local architecture coordination (7 December 2026):** [RQ-01–14 decision criticality and C/W/N/S handoffs](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md), with original [Kaspa technical study](../research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) and [further comparisons](../research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). These documents are research, not extra work packages or automatic CI/merge blockers. **C:** keep the single source of payment bytes and strict monetary classes. **W:** complete W1/H2 without adding speculative derived-key infrastructure. **N:** retain independent accepted-state/reorg fixtures, no hash-queue port yet. **S:** index canonical accepted money and history completeness, not an accumulator implementation. Refresh exact live parent SHA before combining stacked branches.
 
 ## 1. Selected source and what is still open
 

@@ -8,6 +8,8 @@
 
 Use the [protocol](details/PROTOCOL_BOUNDARIES.md), [wallet](details/WALLET_RECOVERY.md) and [accounting](details/CHAIN_ACCOUNTING.md) details for source inputs, logical records and atomic boundaries. Their proposals map into existing code; exact adopted fields/bytes still close here and in the one normative specification/corpus. [Composed failures](details/COMPOSED_FAILURES.md) make information limits and combined interruptions observable.
 
+**Branch-local architecture research update (7 December 2026):** [RQ-01–14: severity, consumers and when a decision is actually needed](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md), [first Kaspa/Qaspa study](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper comparisons](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). These are *not* additional D-items, implementation features, or release evidence. In particular RQ-01 MuHash/root is a pre-public **full-PQ-state claim/Genesis** security decision, RQ-13 is a comparison *before public wallet backup freeze*, and RQ-08/RQ-14 require Core's existing strict money-class negative tests. Continue the accepted bounded Core #33 contract and independent handoffs without waiting for later research.
+
 ## 1. Decisions already accepted
 
 On 5 December 2026 the owner accepted transparent PQ payments first (Stage B), receiver unlinkability later (Stage A), the other recommended engineering directions with their existing evidence conditions, and the requirement to build the common compact payment/reward format into B.
@@ -59,7 +61,7 @@ Use these states:
 | Deferred to A | No dependency from B except the explicitly identified shared foundation |
 | Separate future scope | Excluded from both the B release and first A update |
 
-The exact shared contract should be consolidated into one **planned new** file, `docs/protocol/PQ_PAYMENT_V1.md`, with a small reference corpus at **planned new** `testing/fixtures/pq_payment_v1.json` and an adjacent schema/README. These artifacts do not yet exist because this PR changes the plan only. Avoid several contradictory specifications or a generic protocol-registration framework.
+The exact shared contract is consolidated in `docs/protocol/PQ_PAYMENT_V1.md`, with the common reference corpus at `testing/fixtures/pq_payment_v1.json` and its adjacent schema/README. These artifacts define the disposable `pq-devnet-1` implementation candidate; they do not close independent cryptographic review, final measured limits or the P0-15 release freeze. Keep the contract/corpus revision and digest aligned. Avoid parallel specifications or a generic protocol-registration framework.
 
 ## 3. Shared decisions that must close before B
 
