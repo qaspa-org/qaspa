@@ -653,6 +653,28 @@ same coinbase inside a valid block. The real-daemon RPC fixture also verifies Un
 Blue and Red reward responses, Borsh/JSON parity, and selected-parent red aggregation
 against the actual merger coinbase outputs.
 
+### sync-selected-boundary-guards
+
+~~~bash
+cargo test --locked -p kaspa-consensus-core compressed_parents_reject_zero_first_cumulative_level
+cargo test --locked -p kaspa-mining test_reject_impossible_outpoint_of_mempool_parent
+cargo test --locked -p kaspa-p2p-lib reject_reason_is_bounded_on_a_char_boundary
+cargo test --locked -p kaspa-p2p-flows transaction_id_message_limits_are_checked_before_conversion
+cargo test --locked -p kaspa-p2p-flows ibd_orphan_window_handles_daa_score_overflow
+cargo test --locked -p kaspa-p2p-flows progress_reporter_handles_maximum_daa_scores_without_overflow
+~~~
+
+**Source:** consensus/core/src/header.rs, mining/src/manager_tests.rs,
+protocol/p2p/src/common.rs, protocol/flows/src/v7/txrelay/flow.rs,
+protocol/flows/src/v7/blockrelay/flow.rs and protocol/flows/src/ibd/progress.rs.
+
+**Coverage:** Zero first cumulative parent level, impossible mempool-parent output index,
+both inbound and outbound transaction-id list limits before conversion/allocation,
+UTF-8-safe bounded rejection text, and DAA-score arithmetic at u64::MAX. This is
+the selected narrow guard slice only; storage-mass, trusted-body and header-only-chain
+changes remain conditional/deferred as recorded in the implementation map.
+
+
 ### sync-sdk-and-msrv
 
 ~~~bash
