@@ -8,6 +8,8 @@
 
 **Implementation detail:** [Wallet ownership, durable operations and recovery](../details/WALLET_RECOVERY.md) defines minimal records, authenticated storage placement, writer/commit boundaries, coverage receipts, snapshot selection and bounded retention for these same packages.
 
+**Avoid recovery refactors without delaying implementation:** follow the [Wallet handoff / RQ-06/RQ-13 timing matrix](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). W1 native atomic writer begins independently; W2 persists C's exact `ml-dsa-seed` material-kind/version, suite, chain and validated commitment, and exposes fresh keys only after verified backup coverage. Compare deterministic root→child keys *before final public wallet-backup freeze*, not before W1 or ongoing H2 work; the accepted independent random covered-key design remains the implementation baseline unless explicitly changed by an owner-reviewed decision. No extra signer/KDF/backup authority.
+
 ## 1. Required outcome
 
 A user creates a PQ wallet, receives ordinary transparent payments and mining rewards, sends payments with correct fees and change, restarts the application, restores an encrypted backup on a clean installation, and spends the recovered funds. Transactions pass real consensus, ordinary mempool policy and P2P relay.

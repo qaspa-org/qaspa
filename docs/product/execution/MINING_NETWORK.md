@@ -12,6 +12,8 @@ Read [execution coordination](README.md), [core foundation](CORE_FOUNDATION.md),
 The shared P0 contract owns bytes and rules. This card allocates no additional opcode,
 address format, signing mode, block rate, maturity value or emission schedule.
 
+**7 December 2026 non-blocking R&D handoff:** [RQ-01 and state/Mining consequences](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). Preserve accepted-set, selected-parent/reorg/pruning and reward evidence in existing N tests, but do not port Kaspa's proposed hash queue or create a parallel root store/Stratum field before a specific approved consensus decision. H3 requires W's actual backup-covered payout key; disposable-key software PoW and bridge work continue independently. See the [Kaspa PQ accumulator comparison](../research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md).
+
 ## 1. Delivery boundary and current inputs
 
 The first core PR has bounded foundation acceptance. It does not promise all P2, H3/H4

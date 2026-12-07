@@ -4,7 +4,7 @@
 
 **Parent:** [Qaspa MVP](../QASPA_MVP.md). **Accepted choices:** [Decision record](../OPEN_DECISIONS.md). **Compatibility target:** [B-to-A contract](../UPGRADE_COMPATIBILITY.md). **Gates:** [G0–G9 acceptance](../MVP_ACCEPTANCE.md).
 
-The [protocol boundary detail](../details/PROTOCOL_BOUNDARIES.md) supplies source-to-consumer contracts, concrete validation callers, signer/RPC trust limits, identity/sighash dependencies and the resource-measurement recipe. It expands these existing tasks; the planned normative spec remains the single byte-level authority.
+The [protocol boundary detail](../details/PROTOCOL_BOUNDARIES.md) supplies source-to-consumer contracts, concrete validation callers, signer/RPC trust limits, identity/sighash dependencies and the resource-measurement recipe. It expands these existing tasks; the planned normative spec remains the single byte-level authority. The [criticality and C/W/N/S decision-timing matrix](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes immediate C→consumer candidate bytes from RQ-01's *pre-public Genesis/full-PQ-state-claim* research. Share exact suite/chain/output/preimage/corpus revision with W/N/S now; **do not** add a hypothetical hash-queue, generic accumulator or alternate signing suite to Core #33 as a prerequisite for bounded Core acceptance.
 
 ## 1. Outcome and scope
 

@@ -4,6 +4,8 @@
 
 Read [execution start](README.md), [Phase 0](../phases/PHASE_0_PROTOCOL_FREEZE.md), [P1-01–P1-03](../phases/PHASE_1_PQ_WALLET.md), [protocol boundaries](../details/PROTOCOL_BOUNDARIES.md), [decisions](../DECISION_REGISTER.md) and the repository [agent instructions](../../../AGENTS.md). The byte-level authority is [PQ_PAYMENT_V1.md](../../protocol/PQ_PAYMENT_V1.md) with its [common corpus](../../../testing/fixtures/README.md). The implementation candidate and qualification limits are recorded there; this brief does not allocate competing constants.
 
+**7 December 2026 architecture intake, non-blocking:** [RQ-01–14 severity, owner, component impact and actual decision times](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md), with [Kaspa alternative designs](../research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) and [deeper security comparisons](../research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). Core continues its narrow current `pq-devnet-1` payment/consensus/vector work; **do not** make an unselected UTXO accumulator, new signature suite or wallet key KDF a prerequisite to #33. The public full-PQ state claim/Genesis and public backup format have separate later owner/reviewer decisions. Keep the already implemented B contract the only source of bytes passed to W/N/S.
+
 ## 1. Observable result and bounded first PR
 
 Deliver one agreed compact PQ payment/change/reward contract and real implementations of its output/address conversion, verifier, signer and resource/relay primitives. Consumers receive settled definitions and small callable operations in existing modules. The first later A must work over the actual released B contract without changing node consensus or relay behavior.
