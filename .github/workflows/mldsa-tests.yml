@@ -2,7 +2,7 @@ name: ML-DSA E2E Tests
 
 on:
   push:
-    branches: [ main, master, 'claude/kaspa-rust-quantum-*' ]
+    branches: [master]
     paths:
       - 'crypto/mldsa/**'
       - 'crypto/txscript/**'
