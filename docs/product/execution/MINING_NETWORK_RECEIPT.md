@@ -935,12 +935,14 @@ covered only by a test that may not compile under default features.
 
 ## 30. Correct focused startup test count (7 December 2026)
 
-The default-feature `kaspad --lib pq_` filter includes three argument tests
-and the three tests in `daemon::pq_startup_tests`. The preallocation test is
-feature-gated and runs in its own explicit `--features devnet-prealloc`
-invocation. The default invocation therefore expects six executed tests, not
-seven; its workflow assertion has been corrected so a passing test run is not
-misreported as a CI failure.
+The earlier six-test correction was incorrect. The filter matches the
+`args::pq_network_tests` module path itself, so it includes four
+default-feature argument tests (including
+`retained_profile_network_settings_are_not_rewritten`) plus the three
+`daemon::pq_startup_tests`: **seven tests total**. The preallocation test
+is feature-gated and runs separately with `--features devnet-prealloc`.
+The workflow correctly asserts seven default-feature tests and one explicit
+preallocation test; the exact-head artifact confirms both counts.
 
 
 
@@ -1008,3 +1010,59 @@ known `BlockInvalid`, `IsInIBD` and `RouteIsFull` retain their existing
 invalid/temporary handling. Regression coverage includes a nested explicit
 rejection and an unknown future reason. This prevents a prior matching DAG
 hash from turning an authoritative refusal into an accepted share.
+
+
+## 35. Current Core parent refresh — 7 December 2026
+
+Core #33 advanced from `94215cd25755460c7951280a8e0bafb2b0ad1905` to
+`410e883abd4e3fcca85aee551e141291a1381b68` in two commits across four files. The delta is formatting-only:
+three unrelated consensus/RPC test files and two rustfmt changes in
+`rpc/service/src/service.rs`. The Mining branch consumes this exact Core head
+as its second parent. The two RPC formatting changes are applied to the
+Mining-owned service file without dropping its index-error propagation,
+loopback AddPeer guard or transitional-IBD check. The remaining Core files
+are inherited unchanged from the current parent. This supersedes §26's
+`279a3e8d` parent.
+
+## 36. Exact-head native qualification and timeout diagnosis
+
+Mining HEAD `f3b511d496093dd11bf2a59ca7d067c413534719` ran in
+[Actions run 47794694113](https://github.com/qaspa-org/qaspa/actions/runs/47794694113).
+The artifact `mining-network-f3b511d4` was successfully uploaded. Steps 1–15
+passed, including eight coinbase tests (one inherited ignored test), sampled
+DAA recovery, index-error propagation, the three-node simnet reopen baseline,
+seven PQ startup tests, one feature-gated preallocation test, 119 bridge
+component tests, real PQ profile/reopen/replacement, real-PoW reward reorg,
+and the Stratum wire/lost-ack/re-authorization scenario. Step 16 was cancelled
+while compiling the relay/resource test binary; steps 17–19 were skipped.
+This is **not** a relay/resource PASS and not a code-test failure.
+
+The native job's 45-minute timeout was exhausted after runner setup/queue time
+and the completed preceding gates. The Mining Baseline timeout is raised to
+90 minutes; no test is removed, weakened or changed from `--locked`. The
+failure-only Cargo resolver diagnostic remains in place and now writes a
+normal newline-terminated status file. The next exact-head run must complete
+steps 16–20 before the relay/resource evidence is claimed.
+
+## 37. Stratum ASIC mode consistency
+
+A final P2-05 review found that job parameter construction recognized
+IceRiver/IceMining/ICM identifiers case-insensitively, but the subsequent
+notification branch used a case-sensitive `contains("IceRiver")` check.
+The same client could therefore receive one wire format for its initial job
+and a different format for subsequent jobs. ASIC mode detection is now
+centralized and case-insensitive across extranonce selection, initial jobs,
+subsequent jobs and notification framing; the BzMiner/IceRiverMiner
+large-job regex is case-insensitive as well. A focused regression covers
+mixed-case identifiers. No Stratum protocol, consensus or payout semantics
+are changed.
+
+## 38. Locked dependency resolution revalidated
+
+The earlier `--locked` failure is resolved in the current parent stack.
+The Mining `Cargo.lock` matches current Core's lockfile plus the single
+expected `kaspa-testing-integration` dev-dependency edge for
+`kaspa-stratum-bridge`. The exact-head native run passed all locked Cargo
+commands through step 15; the only incomplete command was the step-16
+integration-test binary compilation stopped by the 45-minute job timeout.
+No dependency was removed and `--locked` remains enabled.

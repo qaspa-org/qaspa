@@ -17,7 +17,17 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
 static BIG_JOB_REGEX: once_cell::sync::Lazy<Regex> =
-    once_cell::sync::Lazy::new(|| Regex::new(r".*(BzMiner|IceRiverMiner).*").unwrap());
+    once_cell::sync::Lazy::new(|| Regex::new(r"(?i).*(BzMiner|IceRiverMiner).*").unwrap());
+
+fn is_iceriver_miner(remote_app: &str) -> bool {
+    let remote_app = remote_app.to_ascii_lowercase();
+    remote_app.contains("iceriver") || remote_app.contains("icemining") || remote_app.contains("icm")
+}
+
+fn is_bitmain_miner(remote_app: &str) -> bool {
+    let remote_app = remote_app.to_ascii_lowercase();
+    remote_app.contains("godminer") || remote_app.contains("bitmain") || remote_app.contains("antminer")
+}
 
 const BALANCE_DELAY: Duration = Duration::from_secs(60);
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -96,9 +106,7 @@ impl ClientHandler {
         // Detect miner type and determine required extranonce size
         // Bitmain (GodMiner) requires extranonce_size = 0 (no extranonce)
         // IceRiver, BzMiner, Goldshell require extranonce_size = 2
-        let remote_app_lower = remote_app.to_lowercase();
-        let is_bitmain =
-            remote_app_lower.contains("godminer") || remote_app_lower.contains("bitmain") || remote_app_lower.contains("antminer");
+        let is_bitmain = is_bitmain_miner(remote_app);
 
         let required_extranonce_size = if is_bitmain { 0 } else { 2 };
 
@@ -355,11 +363,8 @@ impl ClientHandler {
             tokio::time::sleep(Duration::from_millis(100)).await;
 
             // Build job params - check if this is an IceRiver or Bitmain miner
-            let remote_app_lower = remote_app.to_lowercase();
-            let is_iceriver =
-                remote_app_lower.contains("iceriver") || remote_app_lower.contains("icemining") || remote_app_lower.contains("icm");
-            let is_bitmain =
-                remote_app_lower.contains("godminer") || remote_app_lower.contains("bitmain") || remote_app_lower.contains("antminer");
+            let is_iceriver = is_iceriver_miner(&remote_app);
+            let is_bitmain = is_bitmain_miner(&remote_app);
 
             debug!("[JOB] ===== BUILDING JOB FOR {} =====", client_clone.remote_addr);
             debug!("[JOB] Job ID: {}", job_id);
@@ -691,13 +696,8 @@ impl ClientHandler {
                 // Build job params
                 // Check if this is an IceRiver or Bitmain miner - they need single hex string format
                 let remote_app = client_clone.remote_app.lock().clone();
-                let remote_app_lower = remote_app.to_lowercase();
-                let is_iceriver = remote_app_lower.contains("iceriver")
-                    || remote_app_lower.contains("icemining")
-                    || remote_app_lower.contains("icm");
-                let is_bitmain = remote_app_lower.contains("godminer")
-                    || remote_app_lower.contains("bitmain")
-                    || remote_app_lower.contains("antminer");
+                let is_iceriver = is_iceriver_miner(&remote_app);
+                let is_bitmain = is_bitmain_miner(&remote_app);
 
                 debug!(
                     "[JOB] new_block_available: client {}, is_iceriver: {}, is_bitmain: {}, use_big_job: {}",
@@ -735,17 +735,9 @@ impl ClientHandler {
 
                 // IceRiver expects minimal notification format (method + params only, no id or jsonrpc)
                 // This matches StratumNotification format used by the stratum crate
-                let is_iceriver_client = {
-                    let remote_app = client_clone.remote_app.lock();
-                    remote_app.contains("IceRiver")
-                };
-                let is_bitmain_client = {
-                    let remote_app = client_clone.remote_app.lock();
-                    let remote_app_lower = remote_app.to_lowercase();
-                    remote_app_lower.contains("godminer")
-                        || remote_app_lower.contains("bitmain")
-                        || remote_app_lower.contains("antminer")
-                };
+                // Reuse the same case-insensitive detection as the job-parameter builder.
+                let is_iceriver_client = is_iceriver;
+                let is_bitmain_client = is_bitmain;
 
                 debug!(
                     "new_block_available: sending job ID {} to client {} (params count: {}, is_iceriver: {}, is_bitmain: {})",
@@ -849,6 +841,21 @@ mod difficulty_order_tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::sync::mpsc;
+
+    #[test]
+    fn miner_mode_detection_is_case_insensitive_across_job_paths() {
+        for app in ["IceRiver KS2L", "iceriver ks2l", "ICEMINING", "ICM"] {
+            assert!(is_iceriver_miner(app), "{app} must use the IceRiver wire format");
+        }
+        for app in ["GodMiner", "godminer", "BITMAIN", "AntMiner"] {
+            assert!(is_bitmain_miner(app), "{app} must use the Bitmain extranonce policy");
+        }
+        for app in ["BzMiner", "bzminer", "IceRiverMiner", "iceriverminer"] {
+            assert!(BIG_JOB_REGEX.is_match(app), "{app} must use the large-job compatibility path");
+        }
+        assert!(!is_iceriver_miner("Bitmain Antminer"));
+        assert!(!is_bitmain_miner("IceRiver KS2L"));
+    }
 
     #[tokio::test]
     async fn first_connected_client_is_removed_by_existing_disconnect_callback() {

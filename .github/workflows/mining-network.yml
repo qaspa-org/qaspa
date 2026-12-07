@@ -43,7 +43,7 @@ jobs:
   local-network:
     name: Local profile, bridge, persistence and reward ledger
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       CARGO_PROFILE_RELEASE_DEBUG: 0
     steps:
@@ -258,7 +258,7 @@ jobs:
           status=0
           cargo metadata --format-version 1 >/dev/null 2> mining-network-logs/cargo-metadata.stderr || status=$?
           diff -u "$original" Cargo.lock > mining-network-logs/cargo-lock-resolution.diff || true
-          printf 'cargo_metadata_exit_status=%s\\n' "$status" > mining-network-logs/cargo-lock-resolution.status
+          printf 'cargo_metadata_exit_status=%s\n' "$status" > mining-network-logs/cargo-lock-resolution.status
 
       - name: Preserve focused results
         if: always()

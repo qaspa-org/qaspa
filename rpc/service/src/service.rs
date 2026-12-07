@@ -96,11 +96,7 @@ fn index_query_result<T, E: std::fmt::Display>(result: Result<T, E>) -> RpcResul
 }
 
 fn ensure_v2_acceptance_data_available(transitional_ibd: bool) -> RpcResult<()> {
-    if transitional_ibd {
-        Err(RpcError::ConsensusInTransitionalIbdState)
-    } else {
-        Ok(())
-    }
+    if transitional_ibd { Err(RpcError::ConsensusInTransitionalIbdState) } else { Ok(()) }
 }
 
 fn compute_mldsa_master_status(params: &Params, virtual_daa_score: u64) -> (bool, Option<u64>, bool) {
@@ -1794,10 +1790,7 @@ mod tests {
     #[test]
     fn virtual_chain_v2_rejects_transitional_ibd_without_changing_synced_behavior() {
         assert!(ensure_v2_acceptance_data_available(false).is_ok());
-        assert!(matches!(
-            ensure_v2_acceptance_data_available(true),
-            Err(RpcError::ConsensusInTransitionalIbdState)
-        ));
+        assert!(matches!(ensure_v2_acceptance_data_available(true), Err(RpcError::ConsensusInTransitionalIbdState)));
     }
 
     #[test]

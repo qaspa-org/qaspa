@@ -107,12 +107,7 @@ impl TestContext {
         let mut blocks = Vec::with_capacity(transactions.len());
         for (nonce, txs) in transactions.into_iter().enumerate() {
             self.simulated_time += self.consensus.params().target_time_per_block();
-            let mut block = self.consensus.build_utxo_valid_block_with_parents(
-                blockhash::NONE,
-                parents.clone(),
-                self.miner_data.clone(),
-                txs,
-            );
+            let mut block = self.consensus.build_utxo_valid_block_with_parents(blockhash::NONE, parents.clone(), self.miner_data.clone(), txs);
             block.header.timestamp = self.simulated_time;
             block.header.nonce = nonce as u64;
             block.header.finalize();
@@ -129,7 +124,6 @@ impl TestContext {
         }
         hashes
     }
-
 
     pub async fn build_and_insert_disqualified_chain(&mut self, mut parents: Vec<Hash>, len: usize) -> Hash {
         // The chain will be disqualified since build_block_with_parents builds utxo-invalid blocks
