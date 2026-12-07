@@ -1,12 +1,18 @@
 name: Services explorer
 on:
   push:
+    branches: [master]
     paths: ['services/explorer/**', '.github/workflows/services-explorer.yml']
   pull_request:
     paths: ['services/explorer/**', '.github/workflows/services-explorer.yml']
   workflow_dispatch:
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
+  cancel-in-progress: true
+
 jobs:
   explorer:
     runs-on: ubuntu-latest
