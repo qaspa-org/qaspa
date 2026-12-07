@@ -446,3 +446,192 @@ async fn run_core_payment() {
     node.shutdown();
     peer.shutdown();
 }
+
+
+// RQ01 transport-only research. Reuses the loopback daemon harness above.
+// This is ordinary accelerated DEVNET, not strict PQ devnet, and skips PoW.
+// A full-history archive provides the independent full-record oracle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "isolated RQ01 pruning transport research, not a required release gate"]
+async fn rq01_pruned_transport_probe() {
+    use kaspa_consensus_core::{
+        config::params::{DEVNET_PARAMS, OverrideParams},
+        muhash::MuHashExtensions,
+        tx::{TransactionOutpoint, UtxoEntry},
+    };
+    use kaspa_consensusmanager::{ConsensusManager, ConsensusResetHandler};
+    use kaspa_muhash::MuHash;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    type Records = Vec<(TransactionOutpoint, UtxoEntry)>;
+    struct ResetCounter(AtomicUsize);
+    impl ConsensusResetHandler for ResetCounter {
+        fn handle_consensus_reset(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    fn manager(daemon: &Daemon) -> Arc<ConsensusManager> {
+        Arc::downcast::<ConsensusManager>(daemon.core.find(ConsensusManager::IDENT).unwrap().into_any_arc()).unwrap()
+    }
+    fn full_key(o: &TransactionOutpoint) -> [u8; 36] {
+        let mut k = [0u8; 36];
+        k[..32].copy_from_slice(&o.transaction_id.as_bytes());
+        k[32..].copy_from_slice(&o.index.to_le_bytes());
+        k
+    }
+    fn root(rows: &Records) -> Hash {
+        let mut m = MuHash::new();
+        for (o, e) in rows {
+            m.add_utxo(o, e);
+        }
+        m.finalize()
+    }
+    async fn virtual_records(m: &ConsensusManager) -> Records {
+        let session = m.consensus().session().await;
+        let mut rows = session.async_get_virtual_utxos(None, 10_000, false).await;
+        assert!(rows.len() < 10_000, "test fixture must fit complete scan");
+        rows.sort_unstable_by_key(|(o, _)| full_key(o));
+        assert!(rows.windows(2).all(|w| full_key(&w[0].0) < full_key(&w[1].0)));
+        rows
+    }
+    async fn snapshot_records(m: &ConsensusManager, pp: Hash) -> Records {
+        let mut rows = Vec::new();
+        let mut cursor = None;
+        loop {
+            let session = m.consensus().session().await;
+            let chunk = session.async_get_pruning_point_utxos(pp, cursor, 7, cursor.is_some()).await.unwrap();
+            assert!(chunk.len() <= 7);
+            for (o, e) in &chunk {
+                assert!(cursor.is_none_or(|prev| full_key(&prev) < full_key(o)), "non-increasing page");
+                cursor = Some(*o);
+                rows.push((*o, e.clone()));
+            }
+            assert!(rows.len() < 10_000, "bounded fixture");
+            if chunk.len() < 7 {
+                break;
+            }
+        }
+        let session = m.consensus().session().await;
+        assert_eq!(session.async_pruning_point().await, pp);
+        let header = session.async_get_header(pp).await.unwrap();
+        assert_eq!(root(&rows), header.utxo_commitment, "complete pruning opening must match native trusted header");
+        rows
+    }
+    async fn submit_same(source: &GrpcClient, archive: &GrpcClient, payout: &Address) -> Hash {
+        let block = source.get_block_template(payout.clone(), vec![]).await.unwrap().block;
+        let header = Header::try_from(&block.header).unwrap();
+        let hash = header.hash;
+        assert!(source.submit_block(block.clone(), false).await.unwrap().report.is_success());
+        assert!(archive.submit_block(block, false).await.unwrap().report.is_success());
+        for rpc in [source, archive] {
+            eventually(|| async { rpc.get_block_dag_info().await.unwrap().sink == hash }, "directly submitted block did not reach sink").await;
+        }
+        hash
+    }
+
+    kaspa_alloc::init_allocator_with_default_settings();
+    kaspa_core::log::try_init_logger("info");
+    tokio::time::timeout(Duration::from_secs(420), async {
+        let mut params = DEVNET_PARAMS;
+        params.skip_proof_of_work = true;
+        params.blockrate.ghostdag_k = 2;
+        params.blockrate.max_block_parents = 4;
+        params.blockrate.mergeset_size_limit = 4;
+        params.blockrate.merge_depth = 8;
+        params.blockrate.finality_depth = 32;
+        params.blockrate.pruning_depth = 160;
+        params.blockrate.coinbase_maturity = 0;
+        params.pruning_proof_m = 4;
+        params.max_block_level = 8;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        serde_json::to_writer(file.as_file(), &OverrideParams::from(params.clone())).unwrap();
+        let args = Args {
+            devnet: true,
+            pq_devnet: false,
+            override_params_file: Some(file.path().to_string_lossy().into_owned()),
+            utxoindex: true,
+            unsafe_rpc: true,
+            enable_unsynced_mining: true,
+            disable_dns_seeding: true,
+            disable_upnp: true,
+            outbound_target: 0,
+            ..Default::default()
+        };
+        let mut source = isolated_daemon(args.clone());
+        let mut archive = isolated_daemon(Args { archival: true, ..args.clone() });
+        let mut receiver = isolated_daemon(args);
+        let source_m = manager(&source);
+        let archive_m = manager(&archive);
+        let receiver_m = manager(&receiver);
+        let resets = Arc::new(ResetCounter(AtomicUsize::new(0)));
+        receiver_m.register_consensus_reset_handler(resets.clone());
+        let source_rpc = source.start().await;
+        let archive_rpc = archive.start().await;
+        let payout = Address::new(Prefix::Devnet, Version::PubKey, &[1; 32]);
+
+        // Source and archive are disconnected; archive independently validates every block.
+        assert!(source_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        assert!(archive_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        let first = submit_same(&source_rpc, &archive_rpc, &payout).await;
+        for _ in 1..(params.pruning_depth() + params.finality_depth() + 100) {
+            submit_same(&source_rpc, &archive_rpc, &payout).await;
+        }
+        eventually(|| async {
+            let c = source_m.consensus().session().await;
+            let a = archive_m.consensus().session().await;
+            c.async_pruning_point().await != params.genesis.hash
+                && !c.async_get_block_status(first).await.is_some_and(|s| s.has_block_body())
+                && a.async_get_block_status(first).await.is_some_and(|s| s.has_block_body())
+        }, "source must actually prune old body while archive retains full replay").await;
+
+        let receiver_rpc = receiver.start().await;
+        assert_eq!(receiver_rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
+        assert_eq!(resets.0.load(Ordering::SeqCst), 0);
+        receiver_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), true).await.unwrap();
+        eventually(|| async {
+            source_rpc.get_connected_peer_info().await.unwrap().peer_info.len() == 1
+                && receiver_rpc.get_connected_peer_info().await.unwrap().peer_info.len() == 1
+        }, "late receiver did not connect").await;
+        // Relay another block through the ordinary P2P flow, then stop advancing all chains.
+        let tip = submit_same(&source_rpc, &archive_rpc, &payout).await;
+        tokio::time::timeout(Duration::from_secs(180), async {
+            loop {
+                let c = receiver_m.consensus().session().await;
+                let rpp = c.async_pruning_point().await;
+                let ready = c.async_get_sink().await == tip
+                    && rpp != params.genesis.hash
+                    && !c.async_is_consensus_in_transitional_ibd_state().await
+                    && resets.0.load(Ordering::SeqCst) >= 2;
+                drop(c);
+                if ready { break; }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.expect("late receiver did not complete staging swap and stable UTXO import");
+
+        // A sink match alone is insufficient. Compare full values, metadata, scripts and roots.
+        let expected = virtual_records(&archive_m).await;
+        assert!(!expected.is_empty());
+        assert_eq!(virtual_records(&source_m).await, expected);
+        assert_eq!(virtual_records(&receiver_m).await, expected);
+        let pp = source_rpc.get_block_dag_info().await.unwrap().pruning_point_hash;
+        eventually(|| async {
+            archive_rpc.get_block_dag_info().await.unwrap().pruning_point_hash == pp
+                && receiver_rpc.get_block_dag_info().await.unwrap().pruning_point_hash == pp
+        }, "all three nodes must expose same frozen pruning point").await;
+        let snapshot = snapshot_records(&archive_m, pp).await;
+        assert!(!snapshot.is_empty());
+        assert_eq!(snapshot_records(&source_m, pp).await, snapshot);
+        assert_eq!(snapshot_records(&receiver_m, pp).await, snapshot);
+        assert_eq!(receiver_rpc.get_utxos_by_addresses(vec![payout.clone()]).await.unwrap().len(), expected.len());
+        // One subsequent ordinary block must extend the synchronized receiver.
+        let next = submit_same(&source_rpc, &archive_rpc, &payout).await;
+        eventually(|| async { receiver_rpc.get_block_dag_info().await.unwrap().sink == next }, "receiver did not extend after IBD").await;
+        assert_eq!(virtual_records(&receiver_m).await, virtual_records(&archive_m).await);
+        println!("RQ01_PRUNED_TRANSPORT pp={pp} snapshot_records={} snapshot_root={} virtual_records={} resets={} continued_tip={next} PASS",
+                 snapshot.len(), root(&snapshot), expected.len(), resets.0.load(Ordering::SeqCst));
+        for rpc in [&source_rpc, &archive_rpc, &receiver_rpc] { rpc.disconnect().await.unwrap(); }
+        receiver.shutdown();
+        archive.shutdown();
+        source.shutdown();
+    }).await.expect("RQ01 pruning transport probe timed out");
+}

@@ -1,0 +1,36 @@
+name: RQ01 isolated pruning transport
+on:
+  push:
+    branches: [research/rq01-pruned-transport-20261207]
+permissions:
+  contents: read
+concurrency:
+  group: rq01-isolated-pruning-transport
+  cancel-in-progress: true
+jobs:
+  transport:
+    name: RQ01 pruned source, full replay and late receiver (research only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libssl-dev protobuf-compiler
+          rustc +1.93.0 --version
+      - name: Run isolated native P2P pruning probe
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +1.93.0 test --locked -p kaspa-testing-integration --lib rq01_pruned_transport_probe -- --ignored --exact pq_payment_tests::rq01_pruned_transport_probe --nocapture 2>&1 | tee "$RUNNER_TEMP/rq01-pruned-transport.log"
+          grep -q 'RQ01_PRUNED_TRANSPORT .* PASS' "$RUNNER_TEMP/rq01-pruned-transport.log"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: rq01-pruned-transport-log
+          path: ${{ runner.temp }}/rq01-pruned-transport.log
+          if-no-files-found: warn
