@@ -47,7 +47,8 @@ impl ProgressReporter {
             self.high_daa_score = current_daa_score.saturating_add(1); // + 1 for keeping it at 99%
         }
         let relative_daa_score = current_daa_score.saturating_sub(self.low_daa_score);
-        let percent = ((relative_daa_score as f64 / (self.high_daa_score - self.low_daa_score) as f64) * 100.0) as i32;
+        let daa_score_range = self.high_daa_score.saturating_sub(self.low_daa_score).max(1);
+        let percent = ((relative_daa_score as f64 / daa_score_range as f64) * 100.0) as i32;
         if percent > self.last_reported_percent {
             let date = match Local.timestamp_opt(current_timestamp as i64 / 1000, 1000 * (current_timestamp as u32 % 1000)) {
                 LocalResult::None | LocalResult::Ambiguous(_, _) => "cannot parse date".into(),
@@ -62,5 +63,20 @@ impl ProgressReporter {
     pub fn report_completion(mut self, processed_delta: usize) {
         self.processed += self.current_batch + processed_delta;
         info!("IBD: Processed {} {} (100%)", self.processed, self.object_name);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_reporter_handles_maximum_daa_scores_without_overflow() {
+        let mut reporter = ProgressReporter::new(u64::MAX - 1, u64::MAX - 1, "blocks");
+        reporter.report(REPORT_BATCH_GRANULARITY, u64::MAX, 0);
+        reporter.report_completion(0);
+
+        let mut saturated = ProgressReporter::new(u64::MAX, u64::MAX, "blocks");
+        saturated.report(REPORT_BATCH_GRANULARITY, u64::MAX, 0);
+        saturated.report_completion(0);
     }
 }

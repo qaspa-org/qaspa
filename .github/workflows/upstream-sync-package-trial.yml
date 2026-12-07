@@ -1,13 +1,31 @@
 name: Upstream Sync Package Trial
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/upstream-sync-package-trial.yml'
   pull_request:
     branches: [master]
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'crypto/hashes/**'
-      - '.github/workflows/upstream-sync-package-trial.yml'
+      - 'crypto/**'
+      - 'build-info/**'
+      - 'bridge/**'
+      - 'components/**'
+      - 'consensus/**'
+      - 'database/**'
+      - 'indexes/**'
+      - 'kaspad/**'
+      - 'mining/**'
+      - 'protocol/**'
+      - 'rpc/**'
+      - 'testing/**'
+      - 'wallet/**'
+      - 'wasm/**'
+      - 'services/pool/**'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -27,10 +45,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - name: Checkout
+      - name: Checkout PR merge result (or push commit)
         uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -146,6 +162,29 @@ jobs:
           env['RUSTY_KASPA_NO_COMMIT_HASH'] = '1'
           assert_no_hash(['-p', 'kaspa-build-info'], Path.cwd(), env)
 
+  msrv-workspace:
+    name: Workspace MSRV (Rust 1.88.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout PR merge result (or push commit)
+        uses: actions/checkout@v4
+      - name: Install Protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "27.1"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the locked workspace and test targets at declared MSRV
+        run: cargo check --locked --workspace --tests
+      - name: Execute build metadata archive and ref tests at declared MSRV
+        run: cargo test --locked -p kaspa-build-info
+      - name: Verify the build-info crate packages from the workspace
+        run: cargo package --locked -p kaspa-build-info
+      - name: Verify the wallet version API without default-feature unification
+        run: cargo test --locked -p kaspa-wallet-core --no-default-features version_with_git_hash_remains_available
+
   transport-platforms:
     name: Sync TLS transport (${{ matrix.os }})
     # Linux runs the same fixture in the main Test Suite. Keep the additional
@@ -167,3 +206,94 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Exercise real loopback TLS and HTTP2 transport
         run: cargo test --locked -p kaspa-grpc-core --test tls_transport
+
+  mldsa-compatibility:
+    name: ML-DSA and airgap compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "27.1"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Run ML-DSA unit tests
+        run: cargo test --locked -p kaspa-mldsa --release
+      - name: Run wallet key tests
+        run: cargo test --locked -p kaspa-wallet-keys --release
+      - name: Run ignored ML-DSA txscript integration tests
+        run: cargo test --locked -p kaspa-txscript --release --test integration_mldsa -- --ignored --nocapture
+      - name: Run airgap offline delegation integration test
+        run: cargo test --locked -p kaspa-testing-integration airgap_mldsa -- --nocapture
+
+  sync-sdk-contract:
+    name: Sync SDK and pool contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC_wasm32_unknown_unknown: clang
+      AR_wasm32_unknown_unknown: llvm-ar
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "27.1"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install stable Rust and WASM target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install WASM build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld gcc-multilib
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the exact Node SDK
+        run: cd wasm && bash build-node
+      - name: Build the exact local simnet daemon
+        run: cargo build --locked --release --bin kaspad
+      - name: Install SDK example dependencies
+        run: npm install --prefix wasm/examples
+      - name: Compile the SDK consumer contract
+        run: |
+          npm exec --prefix wasm/examples --package typescript@5.7.3 -- tsc --strict --skipLibCheck --target ES2022 --module commonjs --noEmitOnError --typeRoots wasm/examples/node_modules/@types wasm/examples/nodejs/typescript/src/sync-rpc-contract.ts
+      - name: Exercise the exact SDK and daemon on local simnet
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          daemon="$GITHUB_WORKSPACE/target/release/kaspad"
+          "$daemon" --simnet --enable-unsynced-mining --unsaferpc --appdir="$fixture/data" --nologfiles --nodnsseed --disable-upnp --listen=127.0.0.1:19511 --rpclisten=127.0.0.1:19510 --rpclisten-borsh=127.0.0.1:19520 --rpclisten-json=127.0.0.1:19521 --outpeers=0 >"$fixture/daemon.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$fixture/daemon.log"; rm -rf "$fixture"' EXIT
+          ready=0
+          for attempt in $(seq 1 60); do
+            kill -0 "$pid"
+            if (echo >/dev/tcp/127.0.0.1/19520) 2>/dev/null && (echo >/dev/tcp/127.0.0.1/19521) 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+          timeout 60s node wasm/examples/nodejs/typescript/src/sync-rpc-contract.js
+      - name: Type-check the pool against the exact generated SDK
+        working-directory: services/pool
+        env:
+          DATABASE_URL: postgresql://qaspa_pool:local_test_only@localhost:5435/qaspa_pool
+          HUSKY: "0"
+        run: |
+          npm ci
+          npm run db:generate
+          npm run type-check

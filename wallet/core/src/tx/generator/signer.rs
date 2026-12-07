@@ -120,7 +120,7 @@ impl SignerT for KeydataSigner {
     }
 }
 
-fn reject_pq_classical_fallback(transaction: &SignableTransaction) -> Result<()> {
+pub(super) fn reject_pq_classical_fallback(transaction: &SignableTransaction) -> Result<()> {
     if transaction.entries.iter().flatten().any(|entry| {
         kaspa_txscript::script_class::ScriptClass::from_script(&entry.script_public_key)
             == kaspa_txscript::script_class::ScriptClass::PubKeyMLDSAHash

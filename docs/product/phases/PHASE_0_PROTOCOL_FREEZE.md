@@ -6,6 +6,8 @@
 
 The [protocol boundary detail](../details/PROTOCOL_BOUNDARIES.md) supplies source-to-consumer contracts, concrete validation callers, signer/RPC trust limits, identity/sighash dependencies and the resource-measurement recipe. It expands these existing tasks; the planned normative spec remains the single byte-level authority. The [criticality and C/W/N/S decision-timing matrix](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes immediate C→consumer candidate bytes from RQ-01's *pre-public Genesis/full-PQ-state-claim* research. Share exact suite/chain/output/preimage/corpus revision with W/N/S now; **do not** add a hypothetical hash-queue, generic accumulator or alternate signing suite to Core #33 as a prerequisite for bounded Core acceptance.
 
+**Research / freeze timing (7 Dec 2026):** [impact matrix](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes C's *immediately usable candidate money contract/corpus* from RQ-01's later **public full-PQ-state/Genesis** question. Consult [alternative accumulator designs](../research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md), but do not add new experimental consensus roots, opcodes or a broad alternative crypto API to selected upstream Sync or the current Core bounded acceptance. Other producers and tests continue.
+
 ## 1. Outcome and scope
 
 Produce one concrete contract that Phase 1 can implement for ordinary Stage B payment/change/reward outputs and that the first Stage A invoice release can reuse without changing released B consensus or relay policy. Freeze the deterministic encoding and security decisions early, then finalize measured resource values and release parameters with implementation evidence before B launch.

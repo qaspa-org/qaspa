@@ -171,11 +171,32 @@ struct DuplicateSubmitEntry {
     outcome: DuplicateSubmitOutcome,
 }
 
+/// Key in the in-memory worker table: stable across reconnects, distinct across wallets.
+fn worker_stats_key(ctx: &StratumContext) -> String {
+    let wallet = ctx.wallet_addr.lock().clone();
+    let worker = ctx.effective_worker_name();
+    format!("{wallet}|{worker}")
+}
+
+/// Deduplicate the same submitted work by its actual template identity, not the
+/// connection-local Stratum job counter (which resets on reconnect).
+fn duplicate_submit_key(
+    ctx: &StratumContext,
+    worker_id: &str,
+    job_identity: &str,
+    nonce: &str,
+) -> String {
+    let wallet = ctx.wallet_addr.lock().clone();
+    format!("{wallet}|{worker_id}|{job_identity}|{nonce}")
+}
+
 struct DuplicateSubmitGuard {
     ttl: Duration,
     max_entries: usize,
     entries: HashMap<String, DuplicateSubmitEntry>,
-    order: VecDeque<String>,
+    // Timestamp generations let outcome refreshes move to the back without
+    // an O(n) search/removal on the share-submission hot path.
+    order: VecDeque<(String, Instant)>,
 }
 
 impl DuplicateSubmitGuard {
@@ -184,48 +205,54 @@ impl DuplicateSubmitGuard {
     }
 
     fn prune(&mut self, now: Instant) {
-        while let Some(front) = self.order.front() {
-            let remove = match self.entries.get(front) {
-                Some(e) => now.duration_since(e.ts) > self.ttl,
-                None => true,
+        while let Some((front_key, front_ts)) = self.order.front() {
+            let remove_front = match self.entries.get(front_key) {
+                Some(entry) if entry.ts == *front_ts => now.duration_since(entry.ts) > self.ttl,
+                Some(_) | None => true,
             };
-            if remove {
-                if let Some(key) = self.order.pop_front() {
-                    self.entries.remove(&key);
-                }
-            } else {
+            if !remove_front {
                 break;
+            }
+
+            let Some((key, timestamp)) = self.order.pop_front() else {
+                break;
+            };
+            // A stale queue generation must not remove a newer reservation
+            // for the same share.
+            if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp && now.duration_since(entry.ts) > self.ttl) {
+                self.entries.remove(&key);
             }
         }
 
         while self.entries.len() > self.max_entries {
-            if let Some(key) = self.order.pop_front() {
-                self.entries.remove(&key);
-            } else {
+            let Some((key, timestamp)) = self.order.pop_front() else {
                 break;
+            };
+            if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp) {
+                self.entries.remove(&key);
             }
         }
     }
 
-    fn get(&mut self, key: &str, now: Instant) -> Option<DuplicateSubmitOutcome> {
+    /// Atomically reserve a share before any accepted-share accounting can run.
+    /// Exactly one concurrent submitter receives None and may continue validation/accounting.
+    fn reserve(&mut self, key: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
         self.prune(now);
-        self.entries.get(key).map(|e| e.outcome)
-    }
-
-    fn insert_inflight(&mut self, key: String, now: Instant) {
-        self.prune(now);
-        if self.entries.contains_key(&key) {
-            return;
+        if let Some(entry) = self.entries.get(&key) {
+            return Some(entry.outcome);
         }
         self.entries.insert(key.clone(), DuplicateSubmitEntry { ts: now, outcome: DuplicateSubmitOutcome::InFlight });
-        self.order.push_back(key);
+        self.order.push_back((key, now));
+        self.prune(now);
+        None
     }
 
     fn set_outcome(&mut self, key: &str, now: Instant, outcome: DuplicateSubmitOutcome) {
         self.prune(now);
-        if let Some(e) = self.entries.get_mut(key) {
-            e.ts = now;
-            e.outcome = outcome;
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.ts = now;
+            entry.outcome = outcome;
+            self.order.push_back((key.to_string(), now));
         }
     }
 }
@@ -273,8 +300,7 @@ impl ShareHandler {
 
     /// Return in-memory stats for a worker when already registered (authorize/submit lifecycle).
     fn get_stats_if_exists(&self, ctx: &StratumContext) -> Option<WorkStats> {
-        let worker_id = ctx.effective_worker_name();
-        self.stats.lock().get(&worker_id).cloned()
+        self.stats.lock().get(&worker_stats_key(ctx)).cloned()
     }
 
     fn current_stratum_diff(ctx: &StratumContext) -> f64 {
@@ -283,21 +309,22 @@ impl ShareHandler {
 
     pub fn get_create_stats(&self, ctx: &StratumContext) -> WorkStats {
         let worker_id = ctx.effective_worker_name();
+        let stats_key = worker_stats_key(ctx);
 
         let stats = {
             let mut stats_map = self.stats.lock();
 
-            if let Some(stats) = stats_map.get(&worker_id) {
+            if let Some(stats) = stats_map.get(&stats_key) {
                 stats.clone()
             } else {
-                let stats = WorkStats::new(worker_id.clone());
+                let stats = WorkStats::new(worker_id);
                 // Seed per-worker displayed diff from current mining state so recreated
                 // entries do not start at 0.0 and get stuck in terminal/UI.
                 let seeded_diff = GetMiningState(ctx).stratum_diff().map(|d| d.diff_value).unwrap_or(0.0);
                 if seeded_diff > 0.0 {
                     *stats.min_diff.lock() = seeded_diff;
                 }
-                stats_map.insert(worker_id.clone(), stats.clone());
+                stats_map.insert(stats_key, stats.clone());
                 stats
             }
         };
@@ -471,24 +498,22 @@ impl ShareHandler {
         debug!("[SUBMIT] Nonce hex: {:016x}", nonce_val);
 
         let worker_id = ctx.effective_worker_name();
-        let submit_key = format!("{}|{}|{}", worker_id, job_id, final_nonce_str);
+        let job_identity = job.pre_pow_hash.to_string();
+        let submit_key = duplicate_submit_key(&ctx, &worker_id, &job_identity, &final_nonce_str);
 
-        let duplicate_outcome = {
-            let now = Instant::now();
-            let mut guard = self.duplicate_submit_guard.lock();
-            if let Some(outcome) = guard.get(&submit_key, now) {
-                Some(outcome)
-            } else {
-                guard.insert_inflight(submit_key.clone(), now);
-                None
-            }
-        };
+        let duplicate_outcome = self.duplicate_submit_guard.lock().reserve(submit_key.clone(), Instant::now());
 
         if let Some(outcome) = duplicate_outcome {
             match outcome {
-                DuplicateSubmitOutcome::Accepted | DuplicateSubmitOutcome::InFlight => {
+                DuplicateSubmitOutcome::Accepted => {
                     ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
                         .await?;
+                    return Ok(());
+                }
+                DuplicateSubmitOutcome::InFlight => {
+                    // Do not acknowledge success before the owner of this reservation
+                    // has completed validation and accepted-share accounting.
+                    ctx.reply_dupe_share(event.id.clone()).await?;
                     return Ok(());
                 }
                 DuplicateSubmitOutcome::Stale => {
@@ -1682,6 +1707,125 @@ mod retention_tests {
             let (tx, _rx) = mpsc::unbounded_channel();
             StratumContext::new("127.0.0.1".to_string(), 12345, accepted_stream, state, tx)
         })
+    }
+
+    #[test]
+    fn duplicate_worker_names_keep_wallet_stats_and_share_dedup_separate() {
+        let handler = ShareHandler::new("test-instance".to_string());
+        let first = test_ctx();
+        *first.worker_name.lock() = "rig-01".to_string();
+        *first.wallet_addr.lock() = "kaspatest:wallet-a".to_string();
+
+        let second = test_ctx();
+        *second.worker_name.lock() = "rig-01".to_string();
+        *second.wallet_addr.lock() = "kaspatest:wallet-b".to_string();
+
+        let first_stats = handler.get_create_stats(&first);
+        let second_stats = handler.get_create_stats(&second);
+        assert_eq!(handler.stats.lock().len(), 2);
+        assert!(!Arc::ptr_eq(&first_stats.shares_found, &second_stats.shares_found));
+
+        *first_stats.shares_found.lock() = 1;
+        *second_stats.shares_found.lock() = 2;
+        assert_eq!(*first_stats.shares_found.lock(), 1);
+        assert_eq!(*second_stats.shares_found.lock(), 2);
+
+        let reconnect = test_ctx();
+        *reconnect.worker_name.lock() = "rig-01".to_string();
+        *reconnect.wallet_addr.lock() = "kaspatest:wallet-a".to_string();
+        let reconnect_stats = handler.get_create_stats(&reconnect);
+        assert!(Arc::ptr_eq(&first_stats.shares_found, &reconnect_stats.shares_found));
+
+        let now = Instant::now();
+        let first_key = duplicate_submit_key(&first, "rig-01", "template-a", "0011223344556677");
+        let second_key = duplicate_submit_key(&second, "rig-01", "template-a", "0011223344556677");
+        let reconnect_key =
+            duplicate_submit_key(&reconnect, "rig-01", "template-a", "0011223344556677");
+        let next_job_key =
+            duplicate_submit_key(&reconnect, "rig-01", "template-b", "0011223344556677");
+        assert_ne!(first_key, second_key);
+        assert_eq!(first_key, reconnect_key);
+        assert_ne!(
+            first_key,
+            next_job_key,
+            "a new template must not collide with a reused job counter and nonce"
+        );
+
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 32);
+        assert_eq!(guard.reserve(first_key.clone(), now), None);
+        assert_eq!(guard.reserve(first_key.clone(), now), Some(DuplicateSubmitOutcome::InFlight));
+        assert_eq!(guard.reserve(second_key.clone(), now), None);
+        guard.set_outcome(&first_key, now, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.reserve(first_key.clone(), now), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.reserve(first_key, now + Duration::from_secs(181)), None);
+    }
+
+    #[test]
+    fn duplicate_guard_prunes_expired_entries_behind_refreshed_outcomes() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 3);
+        let start = Instant::now();
+        let first = "first-share".to_string();
+        let second = "second-share".to_string();
+
+        assert_eq!(guard.reserve(first.clone(), start), None);
+        assert_eq!(guard.reserve(second.clone(), start + Duration::from_secs(10)), None);
+        guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
+
+        assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(191)), None);
+        assert_eq!(guard.reserve(second, start + Duration::from_secs(192)), None);
+        assert_eq!(
+            guard.reserve(first, start + Duration::from_secs(192)),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
+    }
+
+    #[test]
+    fn duplicate_guard_evicts_oldest_live_entry_after_outcome_refresh() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 2);
+        let start = Instant::now();
+        let first = "first-share".to_string();
+
+        assert_eq!(guard.reserve(first.clone(), start), None);
+        assert_eq!(guard.reserve("second-share".to_string(), start + Duration::from_secs(10)), None);
+        guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
+
+        assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(101)), None);
+        assert_eq!(
+            guard.reserve(first, start + Duration::from_secs(102)),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
+    }
+
+    #[test]
+    fn concurrent_duplicate_submissions_reserve_only_one_acceptance_path() {
+        const SUBMITTERS: usize = 16;
+        let guard = Arc::new(Mutex::new(DuplicateSubmitGuard::new(Duration::from_secs(180), 32)));
+        let barrier = Arc::new(std::sync::Barrier::new(SUBMITTERS));
+
+        let handles: Vec<_> = (0..SUBMITTERS)
+            .map(|_| {
+                let guard = Arc::clone(&guard);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    guard.lock().reserve("same-wallet|same-worker|7|0011223344556677".to_string(), Instant::now())
+                })
+            })
+            .collect();
+
+        let outcomes: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.is_none()).count(), 1);
+        assert_eq!(
+            outcomes.iter().filter(|outcome| **outcome == Some(DuplicateSubmitOutcome::InFlight)).count(),
+            SUBMITTERS - 1
+        );
+
+        let now = Instant::now();
+        guard.lock().set_outcome("same-wallet|same-worker|7|0011223344556677", now, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(
+            guard.lock().reserve("same-wallet|same-worker|7|0011223344556677".to_string(), now),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
     }
 
     #[test]

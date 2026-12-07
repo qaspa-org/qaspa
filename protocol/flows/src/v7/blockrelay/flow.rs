@@ -326,13 +326,7 @@ impl HandleRelayInvsFlow {
     ///
     /// **where R is the DAA score of R, and M is the orphans pool size limit
     fn check_orphan_ibd_conditions(&self, orphan_daa_score: u64) -> bool {
-        if let Some(ibd_daa_score) = self.ctx.ibd_relay_daa_score() {
-            let max_orphans = self.ctx.max_orphans() as u64;
-            orphan_daa_score.saturating_add(max_orphans / 10) > ibd_daa_score
-                && orphan_daa_score < ibd_daa_score.saturating_add(max_orphans / 2)
-        } else {
-            false
-        }
+        is_orphan_in_ibd_window(orphan_daa_score, self.ctx.ibd_relay_daa_score(), self.ctx.max_orphans() as u64)
     }
 
     /// Checks whether the given block hash is within orphan resolution range. This method sends a BlockLocator
@@ -375,5 +369,26 @@ impl HandleRelayInvsFlow {
             Ok(_) | Err(TrySendError::Full(_)) => Ok(()),
             Err(TrySendError::Closed(_)) => Err(ProtocolError::ConnectionClosed), // This indicates that IBD flow has exited
         }
+    }
+}
+/// Keep the IBD orphan window arithmetic safe at the ends of the DAA score range.
+fn is_orphan_in_ibd_window(orphan_daa_score: u64, ibd_daa_score: Option<u64>, max_orphans: u64) -> bool {
+    let Some(ibd_daa_score) = ibd_daa_score else {
+        return false;
+    };
+    orphan_daa_score.saturating_add(max_orphans / 10) > ibd_daa_score
+        && orphan_daa_score < ibd_daa_score.saturating_add(max_orphans / 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ibd_orphan_window_handles_daa_score_overflow() {
+        let ibd = u64::MAX - 5;
+        assert!(is_orphan_in_ibd_window(u64::MAX - 1, Some(ibd), 100));
+        assert!(!is_orphan_in_ibd_window(u64::MAX, Some(ibd), 100));
+        assert!(!is_orphan_in_ibd_window(u64::MAX, None, 100));
     }
 }

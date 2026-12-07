@@ -805,6 +805,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pq_network_name_binds_chain_id_and_genesis() {
+        let params = pq_devnet_params();
+        let expected = format!(
+            "qaspa-pq-v1-{}-{}",
+            kaspa_hashes::Hash::from_bytes(super::super::genesis::PQ_DEVNET_CHAIN_ID),
+            params.genesis.hash
+        );
+
+        assert_eq!(params.network_name(), expected);
+        assert_eq!(params.prefix(), Prefix::PqDevnet);
+        assert_ne!(params.network_name(), DEVNET_PARAMS.network_name());
+
+        let mut other_chain = params.clone();
+        let mut chain_id = super::super::genesis::PQ_DEVNET_CHAIN_ID;
+        chain_id[0] ^= 1;
+        other_chain.pq_chain_id = Some(chain_id);
+        assert_ne!(params.network_name(), other_chain.network_name());
+
+        let mut other_genesis = params.clone();
+        other_genesis.genesis.hash = kaspa_hashes::Hash::from_bytes([0xA5; 32]);
+        assert_ne!(params.network_name(), other_genesis.network_name());
+    }
+
+    #[test]
     fn mldsa_master_activation_evaluation() {
         let mut params = MAINNET_PARAMS;
         params.mldsa_master_activation = ForkActivation::new(100);

@@ -11,7 +11,8 @@ struct GitHead {
 fn main() {
     println!("cargo:rerun-if-env-changed=RUSTY_KASPA_NO_COMMIT_HASH");
     let success = if env::var("RUSTY_KASPA_NO_COMMIT_HASH").is_err() {
-        if let Some(GitHead { watch_paths, full_hash, short_hash }) = try_git_head() {
+        let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        if let Some(GitHead { watch_paths, full_hash, short_hash }) = try_git_head_at(&manifest_dir) {
             for path in watch_paths {
                 println!("cargo::rerun-if-changed={}", path.display());
             }
@@ -31,9 +32,8 @@ fn main() {
     }
 }
 
-fn try_git_head() -> Option<GitHead> {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    if let Some(head) = try_git_head_via_cli(&manifest_dir) {
+fn try_git_head_at(manifest_dir: &Path) -> Option<GitHead> {
+    if let Some(head) = try_git_head_via_cli(manifest_dir) {
         return Some(head);
     }
 
@@ -98,6 +98,16 @@ mod tests {
 
     fn git(dir: &Path, args: &[&str]) -> String {
         cmd("git", args).dir(dir).read().unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn archive_without_git_metadata_has_no_commit_hash() {
+        let root = std::env::temp_dir().join(format!("qaspa-build-info-archive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let manifest = root.join("build-info");
+        std::fs::create_dir_all(&manifest).unwrap();
+        assert!(try_git_head_at(&manifest).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
