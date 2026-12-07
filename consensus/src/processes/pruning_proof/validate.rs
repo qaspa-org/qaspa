@@ -441,11 +441,7 @@ impl PruningProofManager {
     }
 }
 
-fn validate_selected_tip_is_last_header(
-    level_tip: Hash,
-    selected_tip: Hash,
-    level: BlockLevel,
-) -> Result<(), PruningImportError> {
+fn validate_selected_tip_is_last_header(level_tip: Hash, selected_tip: Hash, level: BlockLevel) -> Result<(), PruningImportError> {
     if level_tip == selected_tip {
         Ok(())
     } else {
