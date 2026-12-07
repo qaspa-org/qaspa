@@ -221,18 +221,16 @@ impl DuplicateSubmitGuard {
         }
     }
 
-    fn get(&mut self, key: &str, now: Instant) -> Option<DuplicateSubmitOutcome> {
+    /// Atomically reserve a share before any accepted-share accounting can run.
+    /// Exactly one concurrent submitter receives None and may continue validation/accounting.
+    fn reserve(&mut self, key: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
         self.prune(now);
-        self.entries.get(key).map(|e| e.outcome)
-    }
-
-    fn insert_inflight(&mut self, key: String, now: Instant) {
-        self.prune(now);
-        if self.entries.contains_key(&key) {
-            return;
+        if let Some(entry) = self.entries.get(&key) {
+            return Some(entry.outcome);
         }
         self.entries.insert(key.clone(), DuplicateSubmitEntry { ts: now, outcome: DuplicateSubmitOutcome::InFlight });
         self.order.push_back(key);
+        None
     }
 
     fn set_outcome(&mut self, key: &str, now: Instant, outcome: DuplicateSubmitOutcome) {
@@ -487,16 +485,7 @@ impl ShareHandler {
         let worker_id = ctx.effective_worker_name();
         let submit_key = duplicate_submit_key(&ctx, &worker_id, job_id, &final_nonce_str);
 
-        let duplicate_outcome = {
-            let now = Instant::now();
-            let mut guard = self.duplicate_submit_guard.lock();
-            if let Some(outcome) = guard.get(&submit_key, now) {
-                Some(outcome)
-            } else {
-                guard.insert_inflight(submit_key.clone(), now);
-                None
-            }
-        };
+        let duplicate_outcome = self.duplicate_submit_guard.lock().reserve(submit_key.clone(), Instant::now());
 
         if let Some(outcome) = duplicate_outcome {
             match outcome {
@@ -1733,13 +1722,44 @@ mod retention_tests {
         assert_eq!(first_key, reconnect_key);
 
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 32);
-        guard.insert_inflight(first_key.clone(), now);
-        assert_eq!(guard.get(&first_key, now), Some(DuplicateSubmitOutcome::InFlight));
-        assert_eq!(guard.get(&second_key, now), None);
+        assert_eq!(guard.reserve(first_key.clone(), now), None);
+        assert_eq!(guard.reserve(first_key.clone(), now), Some(DuplicateSubmitOutcome::InFlight));
+        assert_eq!(guard.reserve(second_key.clone(), now), None);
         guard.set_outcome(&first_key, now, DuplicateSubmitOutcome::Accepted);
-        assert_eq!(guard.get(&first_key, now), Some(DuplicateSubmitOutcome::Accepted));
-        assert_eq!(guard.get(&second_key, now), None);
-        assert_eq!(guard.get(&first_key, now + Duration::from_secs(181)), None);
+        assert_eq!(guard.reserve(first_key.clone(), now), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.reserve(first_key, now + Duration::from_secs(181)), None);
+    }
+
+    #[test]
+    fn concurrent_duplicate_submissions_reserve_only_one_acceptance_path() {
+        const SUBMITTERS: usize = 16;
+        let guard = Arc::new(Mutex::new(DuplicateSubmitGuard::new(Duration::from_secs(180), 32)));
+        let barrier = Arc::new(std::sync::Barrier::new(SUBMITTERS));
+
+        let handles: Vec<_> = (0..SUBMITTERS)
+            .map(|_| {
+                let guard = Arc::clone(&guard);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    guard.lock().reserve("same-wallet|same-worker|7|0011223344556677".to_string(), Instant::now())
+                })
+            })
+            .collect();
+
+        let outcomes: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.is_none()).count(), 1);
+        assert_eq!(
+            outcomes.iter().filter(|outcome| **outcome == Some(DuplicateSubmitOutcome::InFlight)).count(),
+            SUBMITTERS - 1
+        );
+
+        let now = Instant::now();
+        guard.lock().set_outcome("same-wallet|same-worker|7|0011223344556677", now, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(
+            guard.lock().reserve("same-wallet|same-worker|7|0011223344556677".to_string(), now),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
     }
 
     #[test]
