@@ -44,8 +44,18 @@ task_runner = None
 shutdown_event = threading.Event()
 
 
+def chain_identity():
+    # the network and the newest block the index is built on (the cursor, else where history starts)
+    network = KeyValueStore.get("network_name")
+    anchor = KeyValueStore.get("vspc_last_start_hash") or KeyValueStore.get("history_start_hash")
+    return (network, anchor) if network and anchor else None
+
+
+client.identity = chain_identity
+
+
 async def main():
-    # initialize kaspads
+    # initialize kaspads; a node on another chain than the index is never used (KaspadMultiClient)
     await client.initialize_all()
 
     # wait for client to be synced
@@ -69,7 +79,11 @@ async def main():
         KeyValueStore.set("history_from_genesis", "true" if from_genesis else "false")
         KeyValueStore.set("history_start_hash", start_hash)
 
-    _logger.info(f"Start hash: {start_hash}")
+    if not KeyValueStore.get("network_name"):  # first start, or a database from before the identity check
+        daginfo = await client.request("getBlockDagInfoRequest", {})
+        KeyValueStore.set("network_name", daginfo["getBlockDagInfoResponse"]["networkName"])
+
+    _logger.info(f"Start hash: {start_hash}, network: {KeyValueStore.get('network_name')}")
 
     # create instances of blocksprocessor and virtualchainprocessor
     bp = BlocksProcessor(client)

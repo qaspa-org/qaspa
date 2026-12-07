@@ -103,6 +103,21 @@ run_indexer_until_caught_up TERM
 (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
     LIVE_SNAPSHOT="$work/first.json" LIVE_EXPECT_SAME=1 "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
 
+echo "== indexer: refuses the node once the stored identity names another network"
+grep -q 'not on the indexed chain' "$work/indexer.log" && { echo "the real node was refused" >&2; exit 1; }
+set_network() {
+    (cd "$services/indexer" && SQL_URI="${DATABASE_URL%%\?*}" "$PYTHON" -c \
+        "import sys; from helper import KeyValueStore; v = KeyValueStore.get('network_name'); KeyValueStore.set('network_name', sys.argv[1]); print(v)" "$1")
+}
+network=$(set_network kaspa-othernet)
+(cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >"$work/indexer-other.log" 2>&1 &
+other=$!
+pids+=($other)
+wait_for 60 "refusal" grep -q 'not on the indexed chain' "$work/indexer-other.log" || { tail -20 "$work/indexer-other.log"; exit 1; }
+kill -KILL "$other" 2>/dev/null || true; wait "$other" 2>/dev/null || true
+set_network "$network" >/dev/null
+echo "   refused; network_name restored to $network"
+
 if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     echo "== browser: socket server, two explorers, Chromium; mining resumes while the page is open"
     (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
