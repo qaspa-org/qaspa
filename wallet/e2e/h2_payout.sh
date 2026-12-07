@@ -22,7 +22,7 @@ user_args=()
 if [[ "$(uname -s)" == Linux ]]; then
     user_args=(--user "$(id -u):$(id -g)")
 fi
-docker run -d --platform linux/amd64 --name "$ctr" "${user_args[@]}" -v "$work:/work" -v "$here:/drv:ro" python:3.13-trixie sleep infinity >/dev/null
+docker run -d --platform linux/amd64 --name "$ctr" ${user_args[@]+"${user_args[@]}"} -v "$work:/work" -v "$here:/drv:ro" python:3.13-trixie sleep infinity >/dev/null
 
 session() { # name, then command/expect pairs
     local name=$1; shift

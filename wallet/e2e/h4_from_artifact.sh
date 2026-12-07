@@ -60,7 +60,7 @@ user_args=()
 if [[ "$(uname -s)" == Linux ]]; then
     user_args=(--user "$(id -u):$(id -g)")
 fi
-docker run -d --platform linux/amd64 --name "$node" "${user_args[@]}" -v "$art:/art:ro" -v "$work:/work" -v "$here:/drv:ro" \
+docker run -d --platform linux/amd64 --name "$node" ${user_args[@]+"${user_args[@]}"} -v "$art:/art:ro" -v "$work:/work" -v "$here:/drv:ro" \
     -p "127.0.0.1:$GRPC_PORT:26110" -p "127.0.0.1:$BORSH_PORT:27110" python:3.13-trixie bash -c '
     cp /art/built-cli/kaspad /work/kaspad && chmod +x /work/kaspad
     /work/kaspad --pq-devnet --appdir /work/appdir --utxoindex --enable-unsynced-mining --nologfiles \
