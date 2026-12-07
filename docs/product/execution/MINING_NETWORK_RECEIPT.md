@@ -811,22 +811,22 @@ tests remain **NOT RUN** on this source until the exact-head workflow executes.
 
 | Pass | Boundary reviewed | Outcome |
 |---:|---|---|
-| 1 | Scope, ownership and changed-file boundary | 24 Mining-owned paths; no Core/Wallet ownership copied |
+| 1 | Scope, ownership and changed-file boundary | 27 changed paths within Mining's delegated boundary; no Core/Wallet implementation ownership copied |
 | 2 | Sync #29 → Core #33 → Mining ancestry | Latest parent intake checked and updated |
 | 3 | PQ identity configuration and reconnect | Source-reviewed; trusted expected identity required |
 | 4 | Data-directory marker and reset ordering | Source-reviewed; mismatch preflight precedes reset |
-| 5 | Genesis bytes and independent reference | Existing reference script retained; no public D07 claim |
+| 5 | Genesis bytes and independent reference | Independent genesis and emission references; no public D07 claim |
 | 6 | Blue reward output accounting | Independent integer ledger test retained |
 | 7 | Red reward aggregation and non-DAA exclusions | Covered by reward-ledger component cases |
 | 8 | Strict PQ output destinations | Shared compact script contract checked |
 | 9 | Reward ownership and actual UTXO indexing | Existing real-PoW node/index scenario retained |
 | 10 | Maturity context and DAA entry score | Recorded separately; spend maturity not claimed |
-| 11 | Sampled DAA threshold/slowdown/stall/recovery | Independent compact arithmetic plus component test candidate |
+| 11 | Sampled DAA threshold/slowdown/stall/recovery | Independent compact arithmetic and component test added; live measurement NOT RUN |
 | 12 | UTXO-index error versus successful empty result | Error-preservation regression added |
 | 13 | Three-node persistence and restart | Existing isolated-node scenario retained |
 | 14 | Partition and catch-up after restart | Exact old/new reward ledger comparison added |
 | 15 | Selected-chain history and missing checkpoint | RPC history/capability scenario added; pruning not claimed |
-| 16 | Competing-branch reward reorganization | Real PoW, normal RPC admission and maturity-context test candidate |
+| 16 | Competing-branch reward reorganization | Real PoW, normal RPC admission and maturity-context regression added; runtime NOT RUN |
 | 17 | Stratum payout authorization and mode lifecycle | Compact address validation and subscription freeze added |
 | 18 | Wire pre-PoW identity, submit retry and duplicate classification | TCP fault-injection scenario plus atomic retry-state regressions |
 | 19 | Share/block metrics, duplicate TTL and resource sampling | Idempotent accounting/FIFO tests and bounded resource workflow |
