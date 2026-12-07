@@ -578,7 +578,11 @@ async fn daemon_block_reward_info_test() {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-      let mut red_count = 0usize;
+    })
+    .await
+    .expect("the merger must become the selected sink");
+
+    let mut red_count = 0usize;
     let mut blue_count = 0usize;
     let mut reported_reward_total = 0u64;
     for hash in sibling_hashes.iter().copied() {
@@ -695,8 +699,6 @@ async fn daemon_block_reward_info_test() {
     assert_eq!(merged_current.merging_chain_block_hash, Some(hashes[1]));
     assert_eq!(merged_current.reward_amount, merged.reward_amount);
 
-ashes[1]));
-    assert_eq!(merged_current.reward_amount, merged.reward_amount);
 
     // Compare all native RPC transports against exactly the same locally mined
     // blocks, using the ports selected by the existing daemon fixture.
