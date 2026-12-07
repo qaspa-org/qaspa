@@ -1,0 +1,30 @@
+name: RQ01 isolated native receiver integrity
+on:
+  push:
+    branches: [research/rq01-native-receiver-20261207]
+permissions:
+  contents: read
+jobs:
+  receiver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libssl-dev protobuf-compiler
+      - name: Native RocksDB and importer negative controls
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +1.93.0 test --locked -p kaspa-consensus --lib rq01_native_receiver_integrity -- --ignored --exact pipeline::virtual_processor::tests::rq01_native_receiver_integrity --nocapture 2>&1 | tee "$RUNNER_TEMP/rq01-receiver.log"
+          grep -F "RQ01_NATIVE_RECEIVER duplicate_cases=4 wrong_root_rejected=4 unchanged_virtual=4 byte_order=PASS pagination=PASS missing_cursor_observed=1 unstable_read_observed=1 empty_terminal=PASS" "$RUNNER_TEMP/rq01-receiver.log"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: rq01-native-receiver
+          path: ${{ runner.temp }}/rq01-receiver.log

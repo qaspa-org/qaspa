@@ -795,3 +795,83 @@ async fn rq01_native_dag_trace() {
     let path = std::env::var_os("RQ01_TRACE").expect("research output path");
     std::fs::write(path, serde_json::to_vec_pretty(&trace).unwrap()).unwrap();
 }
+
+#[tokio::test]
+#[ignore = "isolated RQ01 receiver integrity research, not a release gate"]
+async fn rq01_native_receiver_integrity() {
+    use kaspa_consensus_core::errors::pruning::PruningImportError;
+    use kaspa_muhash::MuHash;
+
+    let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+    let ctx = TestContext::new(TestConsensus::new(&config));
+    let c = &ctx.consensus;
+    let pp = c.pruning_point();
+    assert_eq!(pp, c.params().genesis.hash);
+    let initial = rq01_capture(&ctx);
+    let script = ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x51]));
+    let key = |i| TransactionOutpoint::new(Hash::from_bytes([77; 32]), i);
+    let old = UtxoEntry::new(100, script.clone(), 10, false);
+    let updated = UtxoEntry::new(100, script, 11, false);
+
+    // Exercise real import append and RocksDB overwrite, not just a model map.
+    for same_page in [false, true] {
+        for same_value in [false, true] {
+            c.clear_pruning_utxo_set();
+            let last = if same_value { old.clone() } else { updated.clone() };
+            let first = (key(0), old.clone());
+            let second = (key(0), last.clone());
+            let mut received = MuHash::new();
+            if same_page {
+                c.append_imported_pruning_point_utxos(&[first, second], &mut received);
+            } else {
+                c.append_imported_pruning_point_utxos(&[first], &mut received);
+                c.append_imported_pruning_point_utxos(&[second], &mut received);
+            }
+            c.append_imported_pruning_point_utxos(&[], &mut received);
+            let rows = c.get_pruning_point_utxos(pp, None, 10, false).unwrap();
+            assert_eq!(rows, vec![(key(0), last)]);
+            let mut persisted = MuHash::new();
+            persisted.add_utxo(&rows[0].0, &rows[0].1);
+            assert_ne!(received.clone().finalize(), persisted.finalize(),
+                       "duplicate incoming multiplicity differs from stored map");
+            assert!(matches!(
+                c.import_pruning_point_utxo_set(pp, received),
+                Err(PruningImportError::ImportedMultisetHashMismatch(_, _))
+            ), "wrong authentic genesis root must be rejected");
+            assert!(!c.is_pruning_utxoset_stable());
+            assert_eq!(rq01_capture(&ctx), initial, "wrong root must not modify virtual state");
+        }
+    }
+
+    // Real byte-ordered pagination: little-endian key order differs from numerical index order.
+    // Padded fixed-width keys and their canonical zero-trimmed representations have the same order.
+    c.clear_pruning_utxo_set();
+    let mut incoming = MuHash::new();
+    let records: Vec<_> = [2, 257, 0, 1, 256].into_iter()
+        .map(|i| (key(i), old.clone())).collect();
+    c.append_imported_pruning_point_utxos(&records, &mut incoming);
+    let rows = c.get_pruning_point_utxos(pp, None, 20, false).unwrap();
+    assert_eq!(rows.iter().map(|(o, _)| o.index).collect::<Vec<_>>(), vec![0, 256, 1, 257, 2]);
+    let mut rebuilt = MuHash::new();
+    for (o, e) in &rows { rebuilt.add_utxo(o, e); }
+    assert_eq!(rebuilt.finalize(), incoming.finalize());
+
+    let first = c.get_pruning_point_utxos(pp, None, 2, false).unwrap();
+    let second = c.get_pruning_point_utxos(pp, Some(first[1].0), 2, true).unwrap();
+    let third = c.get_pruning_point_utxos(pp, Some(second[1].0), 2, true).unwrap();
+    assert_eq!([first, second, third].concat(), rows);
+
+    // Synthetic missing cursor: current seek + unconditional skip discards next existing key.
+    let absent = key(512);
+    let unskipped = c.get_pruning_point_utxos(pp, Some(absent), 1, false).unwrap();
+    let skipped = c.get_pruning_point_utxos(pp, Some(absent), 1, true).unwrap();
+    assert_eq!(unskipped[0].0, key(1));
+    assert_eq!(skipped[0].0, key(257));
+
+    // A direct read returns data even with stable=false; not evidence of a reachable peer race.
+    assert!(!c.is_pruning_utxoset_stable());
+    c.clear_pruning_utxo_set();
+    assert!(c.get_pruning_point_utxos(pp, None, 2, false).unwrap().is_empty());
+    assert_eq!(rq01_capture(&ctx), initial);
+    println!("RQ01_NATIVE_RECEIVER duplicate_cases=4 wrong_root_rejected=4 unchanged_virtual=4 byte_order=PASS pagination=PASS missing_cursor_observed=1 unstable_read_observed=1 empty_terminal=PASS");
+}
