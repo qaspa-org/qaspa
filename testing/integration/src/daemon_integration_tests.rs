@@ -632,6 +632,13 @@ async fn daemon_block_reward_info_test() {
     assert_eq!(merger_unmerged.reward_amount, None);
     assert!(rpc_client.get_current_block_color(merger_hash).await.is_err());
 
+    // Confirmation count is relative to the current sink, so refresh the older
+    // blue result after extending the chain before comparing transports.
+    let merged_current = rpc_client.get_block_reward_info(hashes[0]).await.unwrap();
+    assert_eq!(merged_current.block_color, RpcBlockColor::Blue);
+    assert_eq!(merged_current.merging_chain_block_hash, Some(hashes[1]));
+    assert_eq!(merged_current.reward_amount, merged.reward_amount);
+
     // Compare all native RPC transports against exactly the same locally mined
     // blocks, using the ports selected by the existing daemon fixture.
     let ports = {
@@ -652,7 +659,7 @@ async fn daemon_block_reward_info_test() {
         };
         tokio::time::timeout(Duration::from_secs(10), wrpc.connect(Some(options))).await.unwrap().unwrap();
 
-        for (hash, expected) in [(hashes[0], &merged), (merger_hash, &merger_unmerged)] {
+        for (hash, expected) in [(hashes[0], &merged_current), (merger_hash, &merger_unmerged)] {
             let actual = wrpc.get_block_reward_info(hash).await.unwrap();
             assert_eq!(actual.header.hash, expected.header.hash);
             assert_eq!(actual.block_color, expected.block_color);
