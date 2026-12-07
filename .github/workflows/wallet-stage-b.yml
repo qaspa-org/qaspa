@@ -98,11 +98,29 @@ jobs:
         run: |
           set -euo pipefail
           mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
-          run="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$mining_head" -f status=success -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Mining Network Baseline" and .conclusion == "success")] | first | .id // empty')"
+          find_h3_run() {
+            gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$mining_head" -f status=success -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Mining Network Baseline" and .conclusion == "success")] | first | .id // empty'
+          }
+          run="$(find_h3_run)"
+          active=""
+          if [ -z "$run" ]; then
+            active="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$mining_head" -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Mining Network Baseline" and .status != "completed")] | first | .id // empty')"
+          fi
+          if [ -n "$active" ]; then
+            echo "Waiting for the already-running exact-head Mining qualification $active ($mining_head)"
+            timeout 45m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60 || true
+            current_mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+            [ "$current_mining_head" = "$mining_head" ] || { echo "Mining HEAD changed during H3 wait: $mining_head -> $current_mining_head"; exit 1; }
+            run="$(find_h3_run)"
+            if [ -z "$run" ]; then
+              printf 'H4=NOT_RUN (active Mining run %s ended without exact-head success for %s)\n' "$active" "$mining_head" | tee wallet-evidence/h4-status.txt
+              exit 1
+            fi
+          fi
           if [ -z "$run" ]; then
             wallet/e2e/h4_standin.sh 2>&1 | tee wallet-evidence/h4-rehearsal.log
             grep -F '== STAND-IN PASS' wallet-evidence/h4-rehearsal.log
-            printf 'H4=NOT_RUN (no successful exact-head Mining Baseline for %s)\n' "$mining_head" | tee wallet-evidence/h4-status.txt
+            printf 'H4=NOT_RUN (no successful or active exact-head Mining Baseline for %s)\n' "$mining_head" | tee wallet-evidence/h4-status.txt
           else
             # The script rechecks actual run provenance and retains only public receipt and closed node data.
             RUN_H4_SUPPLEMENT=1 H4_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/h4" wallet/e2e/h4_from_artifact.sh --run "$run" 2>&1 | tee wallet-evidence/h4.log
