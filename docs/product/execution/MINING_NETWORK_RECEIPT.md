@@ -947,3 +947,17 @@ to A and `winner_outpoint` to B) were correct and have been restored after
 checking the production coinbase builder and the real template construction.
 The Stratum wire fixture likewise correctly checks that B's block pays the
 previous A source reward. No consensus or reward expectation was changed.
+
+
+## 32. Reproducible independent emission arithmetic (7 December 2026)
+
+The earlier §7 emission totals were independently calculated but were not
+reproduced by a committed executable reference. Added
+`testing/fixtures/pq_emission_reference.py`: it parses the literal 426-entry
+monthly table and selected DEVNET/PQ profile declarations, then independently
+computes the 10-BPS ceiling schedule, first/last nonzero month, first zero DAA,
+nominal table-slot total and rounding delta. It does not call
+`CoinbaseManager::calc_block_subsidy`. The Mining Baseline records its JSON
+output and hashes both the script and result; `testing/fixtures/**` now
+triggers that workflow. This is still nominal schedule arithmetic, not
+accepted/spendable supply, DAG reward attribution or a public D07 decision.

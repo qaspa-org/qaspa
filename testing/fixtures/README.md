@@ -57,3 +57,14 @@ Review the diff, run both Rust consumers and the reference check,
 and update the recorded digest before publishing. Never regenerate golden
 fixtures automatically to make a failing verification pass. Neither the corpus
 nor local VM timing establishes independent assurance or production limits.
+
+
+## Independent development emission reference
+
+Run `python3 testing/fixtures/pq_emission_reference.py` from the repository
+root. It parses the literal 426-entry monthly subsidy table and the selected
+`pq-devnet-1` parameter declarations, then independently computes the 10-BPS
+integer ceiling schedule, terminal month and nominal table-slot sum. It never
+calls the production `calc_block_subsidy` function. The result is schedule
+arithmetic only, not accepted/spendable supply, DAG reward attribution or a
+public monetary-policy decision.

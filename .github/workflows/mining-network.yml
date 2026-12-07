@@ -14,6 +14,7 @@ on:
       - 'bridge/**'
       - 'Cargo.*'
       - 'testing/integration/**'
+      - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
   pull_request:
     paths:
@@ -27,6 +28,7 @@ on:
       - 'bridge/**'
       - 'Cargo.*'
       - 'testing/integration/**'
+      - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
   workflow_dispatch:
 
@@ -65,8 +67,9 @@ jobs:
           git rev-parse 'HEAD^{tree}' > mining-network-logs/source-tree.txt
           rustc --version --verbose | tee mining-network-logs/toolchain.txt
           uname -a | tee mining-network-logs/host.txt
-          sha256sum Cargo.lock docs/protocol/PQ_PAYMENT_V1.md testing/fixtures/pq_payment_v1.json > mining-network-logs/source-inputs.sha256
+          sha256sum Cargo.lock docs/protocol/PQ_PAYMENT_V1.md testing/fixtures/pq_payment_v1.json testing/fixtures/pq_emission_reference.py > mining-network-logs/source-inputs.sha256
           python3 testing/fixtures/pq_genesis_reference.py > mining-network-logs/genesis.json
+          python3 testing/fixtures/pq_emission_reference.py > mining-network-logs/emission.json
       - name: Independent reward ledger and inherited coinbase regression
         run: |
           set -o pipefail
@@ -239,7 +242,7 @@ jobs:
           (
             cd mining-network-logs
             find executables built-cli corpus -type f -print0 | sort -z | xargs -0 sha256sum
-            sha256sum reward-checkpoints.jsonl genesis.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt
+            sha256sum reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()
