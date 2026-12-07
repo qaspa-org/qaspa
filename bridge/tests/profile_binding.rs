@@ -685,7 +685,7 @@ async fn run_profile_binding() {
     // accepting score, with explicit loopback peers and no mining meanwhile.
     let peer = format!("127.0.0.1:{}", node.p2p_port);
     let mut node2 = Daemon::new_random_with_args(args.clone(), 10);
-    let mut node3 = Daemon::new_random_with_args(args, 10);
+    let mut node3 = Daemon::new_random_with_args(args.clone(), 10);
     assert_ne!(node2.args.read().appdir, node.args.read().appdir);
     assert_ne!(node3.args.read().appdir, node.args.read().appdir);
     assert_ne!(node3.args.read().appdir, node2.args.read().appdir);
@@ -784,12 +784,15 @@ async fn run_profile_binding() {
     drop(client);
     let capture_rpc_port = node.rpc_port;
     let old_core = Arc::downgrade(&node.core);
-    node.with_stopped_directory(|stopped_directory| {
+    let mut restored_node = node.with_stopped_directory(|stopped_directory| {
         assert!(old_core.upgrade().is_none(), "H3 snapshot must not retain the old daemon core");
         assert_eq!(stopped_directory, Path::new(&directory));
-        if let Ok(artifact_dir) = std::env::var("QASPA_H3_ARTIFACT_DIR") {
+        let snapshot_source = if let Ok(artifact_dir) = std::env::var("QASPA_H3_ARTIFACT_DIR") {
             let artifact_dir = Path::new(&artifact_dir);
             let node_data_dir = artifact_dir.join("node-data");
+            fs::create_dir_all(artifact_dir).expect("create H3 artifact directory");
+            // Never merge a new capture into a stale artifact directory.
+            fs::create_dir(&node_data_dir).expect("H3 node-data must be a fresh directory");
             copy_h3_node_data(stopped_directory, &node_data_dir).expect("preserve the H3 node data directory");
             let h3_receipt = serde_json::json!({
                 "schema": "qaspa.mining.h3-node.v1",
@@ -825,13 +828,40 @@ async fn run_profile_binding() {
                 },
                 "qualification": "real kHeavyHash and production bridge submission; accepted UTXO index, persistence and three-node convergence verified; no H4 spend or physical ASIC G5 claim"
             });
-            fs::create_dir_all(artifact_dir).expect("create H3 artifact directory");
             fs::write(artifact_dir.join("h3-receipt.json"), serde_json::to_vec_pretty(&h3_receipt).unwrap())
                 .expect("write H3 receipt");
             eprintln!("H3_NODE_DATA_DIR {}", node_data_dir.display());
             eprintln!("H3_RECEIPT {}", artifact_dir.join("h3-receipt.json").display());
-        }
+            node_data_dir
+        } else {
+            stopped_directory.to_path_buf()
+        };
+        // Open only a disposable copy of the exported data, not the original.
+        // This also exercises snapshot restore when the test runs outside CI.
+        Daemon::new_random_with_prepared_directory(args, 32, |destination| {
+            copy_h3_node_data(&snapshot_source, destination).expect("restore retained H3 snapshot into fresh appdir");
+        })
     });
+    assert_ne!(restored_node.args.read().appdir.as_deref(), Some(directory.as_str()));
+    let restored_client = restored_node.start().await;
+    let restored_info = restored_client.get_server_info().await.unwrap();
+    restored_info.verify_pq_identity(expected.chain_id, expected.genesis_hash).unwrap();
+    assert!(restored_info.has_utxo_index);
+    assert!(restored_client.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+    assert_eq!(reward_checkpoint(&restored_client, &addresses, advanced_hash, &advanced_rewards).await, advanced);
+    let restored_history = restored_client.get_virtual_chain_from_block(producing_hash, true, None).await.unwrap();
+    assert!(restored_history.removed_chain_block_hashes.is_empty());
+    assert_eq!(restored_history.added_chain_block_hashes, vec![advanced_hash]);
+    assert_eq!(restored_history.accepted_transaction_ids.len(), 1);
+    let restored_acceptance = &restored_history.accepted_transaction_ids[0];
+    assert_eq!(restored_acceptance.accepting_block_hash, advanced_hash);
+    assert!(restored_acceptance.accepted_transaction_ids.contains(&outpoint.transaction_id));
+    assert!(!restored_acceptance.accepted_transaction_ids.contains(&next_outpoint.transaction_id));
+    restored_client.disconnect().await.unwrap();
+    drop(restored_client);
+    restored_node.shutdown();
+    drop(restored_node);
+    eprintln!("H3_SNAPSHOT_REOPEN PASS: isolated copy restored exact indexed reward and acceptance checkpoint");
     eprintln!("H3 PASS: H2-covered payout reward persisted and converged across three independent nodes; H4 spend and physical ASIC G5 not run");
     // Reuse the exact port on a new directory with a different immutable chain.
     let mut replacement = Daemon::with_manager(Arc::new(ClientManager::new(replacement_args)), 32);

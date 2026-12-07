@@ -159,10 +159,22 @@ impl Daemon {
         Self::new_random_with_args(args, fd_total_budget)
     }
 
-    pub fn new_random_with_args(mut args: Args, fd_total_budget: i32) -> Daemon {
+    pub fn new_random_with_args(args: Args, fd_total_budget: i32) -> Daemon {
+        Self::new_random_with_prepared_directory(args, fd_total_budget, |_| {})
+    }
+
+    /// Prepare a fresh owned test directory before opening any database handles.
+    /// The existing panic guard preserves a failed restore for diagnosis.
+    pub fn new_random_with_prepared_directory(
+        mut args: Args,
+        fd_total_budget: i32,
+        prepare: impl FnOnce(&std::path::Path),
+    ) -> Daemon {
         Self::fill_args_with_random_ports(&mut args);
         let client_manager = Arc::new(ClientManager::new(args));
-        Self::with_manager(client_manager, fd_total_budget)
+        let directory = DaemonDirectory(Some(get_kaspa_tempdir()));
+        prepare(directory.0.as_ref().unwrap().path());
+        Self::with_directory(client_manager, directory, fd_total_budget)
     }
 
     pub fn with_manager(client_manager: Arc<ClientManager>, fd_total_budget: i32) -> Daemon {
@@ -246,11 +258,11 @@ impl Daemon {
 
     /// Release the daemon and its DB handles before inspecting the retained
     /// directory. Keep the existing failure-preservation and TempDir ownership.
-    pub fn with_stopped_directory(mut self, inspect: impl FnOnce(&std::path::Path)) {
+    pub fn with_stopped_directory<R>(mut self, inspect: impl FnOnce(&std::path::Path) -> R) -> R {
         self.shutdown();
         let directory = self.appdir_tempdir.take().unwrap();
         drop(self);
-        inspect(directory.0.as_ref().unwrap().path());
+        inspect(directory.0.as_ref().unwrap().path())
     }
 
     pub fn shutdown(&mut self) {

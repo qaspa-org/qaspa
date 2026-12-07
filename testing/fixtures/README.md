@@ -114,6 +114,13 @@ python3 h3/pq_mining_h3_handoff.py h3/h3-receipt.json \
   --grpc 127.0.0.1:16110 --wrpc-borsh ws://127.0.0.1:17110 > /tmp/h4-input.json
 ```
 
+The native profile-binding test must also reopen a disposable copy of the
+captured database on a fresh isolated daemon and verify the exact indexed
+reward and historical acceptance checkpoint. A successful baseline retains
+`H3_SNAPSHOT_REOPEN PASS` in `profile-binding.log` and the selected-profile
+maturity-boundary test in `maturity-boundary.log`. The restored copy is never
+the original artifact; this does not replace Wallet's separate-process H4.
+
 The converter checks schema, independent genesis identity, H2 provenance,
 coinbase metadata and maturity arithmetic; it does not check node liveness
 or replace Wallet's independent RPC/CLI verification. Wallet's H4 consumer

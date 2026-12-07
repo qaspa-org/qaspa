@@ -6,6 +6,7 @@ on:
     paths:
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/src/processes/difficulty.rs'
+      - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
       - 'consensus/core/**'
       - 'build-info/**'
       - 'mining/**'
@@ -21,6 +22,7 @@ on:
     paths:
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/src/processes/difficulty.rs'
+      - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
       - 'consensus/core/**'
       - 'build-info/**'
       - 'mining/**'
@@ -88,6 +90,12 @@ jobs:
           grep -F 'test processes::difficulty::tests::pq_sampled_daa_stall_and_recovery ... ok' mining-network-logs/daa.log
           cargo test --release --locked -p kaspa-rpc-service --lib service::tests::index_query_failure_is_not_a_successful_empty_view -- --exact --nocapture 2>&1 | tee mining-network-logs/index-failure.log
           grep -F 'test service::tests::index_query_failure_is_not_a_successful_empty_view ... ok' mining-network-logs/index-failure.log
+      - name: Selected PQ reward maturity boundary and reacceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p kaspa-consensus --lib processes::transaction_validator::tx_validation_in_utxo_context::tests::pq_coinbase_maturity_at_entry_boundary_and_reacceptance -- --exact --nocapture 2>&1 | tee mining-network-logs/maturity-boundary.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/maturity-boundary.log
       - name: Three-node indexed-state and persisted reopen regression
         run: |
           set -o pipefail
@@ -154,6 +162,7 @@ jobs:
             grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$evidence/$2.log"
           }
           check pq_profile_bridge_reopen_and_replacement profile-binding
+          grep -F 'H3_SNAPSHOT_REOPEN PASS:' "$evidence/profile-binding.log"
           check pq_reward_reorg_recalculates_virtual_entry_score reorg
           check pq_stratum_wire_authorize_submit_and_reauthorize stratum-wire
           grep -h '^PQ_REWARD_CHECKPOINT ' "$evidence"/{profile-binding,reorg,stratum-wire}.log |
@@ -269,7 +278,7 @@ jobs:
           (
             cd mining-network-logs
             find executables built-cli corpus h3 -type f -print0 | sort -z | xargs -0 sha256sum
-            sha256sum profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
+            sha256sum maturity-boundary.log profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()
