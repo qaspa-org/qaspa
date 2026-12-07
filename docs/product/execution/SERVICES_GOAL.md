@@ -4,6 +4,8 @@
 
 **Authoritative instructions:** [`SERVICES_RELEASE.md`](SERVICES_RELEASE.md) for ordered implementation, source entry points, dependencies, scope and acceptance; [`PHASE_3_SERVICES_RELEASE.md`](../phases/PHASE_3_SERVICES_RELEASE.md) for package ownership; [`CHAIN_ACCOUNTING.md`](../details/CHAIN_ACCOUNTING.md) for accepted-state, UTXO, cursor, history and exact-money semantics; [`README.md`](README.md) for stacking, review and handoff; repository [`AGENTS.md`](../../../AGENTS.md) applies to root and every subagent. This GOAL is the starting instruction, not a competing protocol or replacement of those documents.
 
+**7 December 2026 non-blocking R&D handoff:** [criticality and S/Explorer consumer boundaries](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). Continue accepted-only indexer → DB → API/socket → browser; keep script versions/bytes, canonical outpoints/txIDs, precise sompi and explicit history-completeness/reorg states. **Do not** compute/specify MuHash or a future hash-only root in S's SQL schema without a genuine client requirement; an accumulator choice is not a new prerequisite to existing S fixes. Disposable-key Core-signed E2E is useful S evidence but not H2 backed-wallet restore or N's H3.
+
 ## Goal and exact finish line
 
 Make the **existing** Node → Python Indexer → PostgreSQL → Go REST API / Python Socket.IO → React Explorer correctly handle the same transparent Stage B PQ chain. Implement and test clean historical backfill, accepted-only monetary effects, restart/reorg/failover reconciliation, exact data exchange, honest availability and browser recovery. Once C/N/W supply real H3/H4 funding and wallet fixtures, prove the full node → SQL → API/socket → browser path on real accepted outpoints and amounts.
