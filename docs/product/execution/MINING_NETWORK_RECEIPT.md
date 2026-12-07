@@ -921,3 +921,13 @@ The Mining Baseline workflow's startup-test expected count now includes both
 new PQ override regressions. It also runs the feature-gated
 `devnet-prealloc` rejection test explicitly, rather than leaving that guard
 covered only by a test that may not compile under default features.
+
+
+## 30. Correct focused startup test count (7 December 2026)
+
+The default-feature `kaspad --lib pq_` filter includes three argument tests
+and the three tests in `daemon::pq_startup_tests`. The preallocation test is
+feature-gated and runs in its own explicit `--features devnet-prealloc`
+invocation. The default invocation therefore expects six executed tests, not
+seven; its workflow assertion has been corrected so a passing test run is not
+misreported as a CI failure.
