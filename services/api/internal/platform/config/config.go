@@ -25,6 +25,8 @@ type ReadinessConfig struct {
 	ExpectedGenesisHash string
 	// MaxDAALag is the largest accepted distance between the node's virtual DAA score and the indexed cursor.
 	MaxDAALag uint64
+	// AddressProfile "pq-devnet-1" accepts only that profile's Bech32m addresses (ADDRESS_PROFILE).
+	AddressProfile string
 }
 
 type KaspadConfig struct {
@@ -92,6 +94,7 @@ func Load() *Config {
 		Readiness: ReadinessConfig{
 			ExpectedGenesisHash: strings.ToLower(getEnv("EXPECTED_GENESIS_HASH", "")),
 			MaxDAALag:           uint64(getEnvInt("READY_MAX_DAA_LAG", 600)),
+			AddressProfile:      getEnv("ADDRESS_PROFILE", ""),
 		},
 		LogLevel: getEnv("LOG_LEVEL", "info"),
 	}

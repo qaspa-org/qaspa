@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"strings"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/domain"
 )
@@ -32,9 +31,9 @@ type GetTransactionsOutput struct {
 
 // Execute gets transactions for an address.
 func (uc *GetTransactionsUseCase) Execute(ctx context.Context, input GetTransactionsInput) (*GetTransactionsOutput, error) {
-	// Reject stealth addresses
-	if strings.HasPrefix(input.Address, "qs:") || strings.HasPrefix(input.Address, "qstest:") {
-		return nil, domain.ErrStealthAddress
+	address, err := canonicalAddress(input.Address)
+	if err != nil {
+		return nil, err
 	}
 
 	if input.Limit <= 0 {
@@ -44,7 +43,6 @@ func (uc *GetTransactionsUseCase) Execute(ctx context.Context, input GetTransact
 		input.Limit = 100
 	}
 
-	address := normalizeAddress(input.Address)
 	txs, total, err := uc.repo.GetTransactions(ctx, address, input.Limit, input.Offset)
 	if err != nil {
 		return nil, err
@@ -68,10 +66,9 @@ func NewGetTransactionCountUseCase(repo AddressRepository) *GetTransactionCountU
 
 // Execute gets transaction count for an address.
 func (uc *GetTransactionCountUseCase) Execute(ctx context.Context, address string) (int, error) {
-	if strings.HasPrefix(address, "qs:") || strings.HasPrefix(address, "qstest:") {
-		return 0, domain.ErrStealthAddress
+	address, err := canonicalAddress(address)
+	if err != nil {
+		return 0, err
 	}
-
-	address = normalizeAddress(address)
 	return uc.repo.GetTransactionCount(ctx, address)
 }

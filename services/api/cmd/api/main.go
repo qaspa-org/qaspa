@@ -101,6 +101,14 @@ func main() {
 		zap.Bool("kaspad_enabled", cfg.Kaspad.Enabled),
 	)
 
+	switch cfg.Readiness.AddressProfile {
+	case "":
+	case "pq-devnet-1":
+		addrApp.PQOnly = true
+	default:
+		logger.Fatal("unsupported ADDRESS_PROFILE", zap.String("value", cfg.Readiness.AddressProfile))
+	}
+
 	// Connect to database
 	ctx := context.Background()
 	database, err := db.NewPostgresDB(ctx, cfg.Database.URL, logger)

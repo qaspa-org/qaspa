@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 	"regexp"
 	"strings"
 
@@ -28,22 +29,9 @@ type GetBalanceInput struct {
 
 // Execute gets balance for an address.
 func (uc *GetBalanceUseCase) Execute(ctx context.Context, input GetBalanceInput) (*domain.Balance, error) {
-	// Reject stealth addresses
-	if strings.HasPrefix(input.Address, "qs:") || strings.HasPrefix(input.Address, "qstest:") {
-		return nil, domain.ErrStealthAddress
-	}
-
-	// Validate address format
-	if !addressRegex.MatchString(input.Address) {
-		return nil, domain.ErrInvalidAddress
-	}
-
-	// Normalize address prefix (kaspa* -> kaspa, qaspa* -> kaspa)
-	address := normalizeAddress(input.Address)
-
-	// Validate address format after normalization to catch any edge cases
-	if !addressRegex.MatchString(address) {
-		return nil, domain.ErrInvalidAddress
+	address, err := canonicalAddress(input.Address)
+	if err != nil {
+		return nil, err
 	}
 
 	balance, err := uc.repo.GetBalance(ctx, address)
@@ -52,6 +40,33 @@ func (uc *GetBalanceUseCase) Execute(ctx context.Context, input GetBalanceInput)
 	}
 
 	return balance, nil
+}
+
+// PQOnly is set at startup for a pq-devnet-1 deployment (ADDRESS_PROFILE=pq-devnet-1): only that profile's
+// addresses are accepted, so a legacy-prefix address is rejected instead of answering with an unverifiable zero.
+var PQOnly bool
+
+// canonicalAddress validates an address and returns the form stored by the indexer. A pq-devnet-1 address is decoded
+// strictly (Core corpus rules); legacy prefixes keep their previous handling on other profiles.
+func canonicalAddress(raw string) (string, error) {
+	if strings.HasPrefix(raw, "qs:") || strings.HasPrefix(raw, "qstest:") {
+		return "", domain.ErrStealthAddress
+	}
+	if types.IsPQAddressCandidate(raw) {
+		canonical, _, err := types.ParsePQAddress(raw)
+		if err != nil {
+			return "", domain.ErrInvalidAddress
+		}
+		return canonical, nil
+	}
+	if PQOnly || !addressRegex.MatchString(raw) {
+		return "", domain.ErrInvalidAddress
+	}
+	address := normalizeAddress(raw)
+	if !addressRegex.MatchString(address) {
+		return "", domain.ErrInvalidAddress
+	}
+	return address, nil
 }
 
 func normalizeAddress(addr string) string {
