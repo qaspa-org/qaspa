@@ -1,0 +1,62 @@
+/**
+ * Browser view of a real pq-devnet-1 chain, run by services/e2e-tests/live-chain/run.sh (RUN_BROWSER=1).
+ * Skipped unless LIVE_PAYOUT_ADDRESS is set; a skip is not a pass.
+ */
+import { formatSompi, parseSompi } from "../../app/utils/sompi";
+import { expect, test } from "@playwright/test";
+
+const address = process.env.LIVE_PAYOUT_ADDRESS ?? "";
+const apiBase = process.env.LIVE_API_URL ?? "";
+const wrongChainBase = process.env.LIVE_WRONG_CHAIN_BASE_URL ?? "";
+
+test.skip(!address || !apiBase, "LIVE_PAYOUT_ADDRESS / LIVE_API_URL not set");
+
+// failed requests and console errors are printed, so a stuck page says why
+test.beforeEach(({ page }) => {
+  page.on("requestfailed", (r) => console.log(`requestfailed ${r.url()} ${r.failure()?.errorText}`));
+  page.on("response", (r) => r.status() >= 400 && console.log(`http ${r.status()} ${r.url()}`));
+  page.on("console", (m) => m.type() === "error" && console.log(`console ${m.text()}`));
+});
+
+const apiBalance = async (request: import("@playwright/test").APIRequestContext) => {
+  const r = await request.get(`${apiBase}/addresses/${address}/balance`);
+  expect(r.status()).toBe(200);
+  return formatSompi(parseSompi((await r.json()).balance), { group: true, minDecimals: 2 });
+};
+
+test("address page shows the indexed balance exactly and no index warning", async ({ page, request }) => {
+  const expected = await apiBalance(request);
+  await page.goto(`/addresses/${address}`);
+  await expect(page.getByTestId("balance")).toHaveText(expected);
+  await expect(page.getByTestId("index-status")).toHaveCount(0);
+  await expect(page.getByTestId("balance-state")).toHaveCount(0);
+});
+
+test("socket block hints refresh the balance without a reload", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  await page.goto(`/addresses/${address}`);
+  const before = await apiBalance(request);
+  await expect(page.getByTestId("balance")).toHaveText(before);
+  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+
+  // the runner resumes mining now; the page must follow the indexed balance from socket hints alone
+  await expect(page.getByTestId("balance")).not.toHaveText(before, { timeout: 150_000 });
+  await expect(async () => {
+    expect(await page.getByTestId("balance").textContent()).toBe(await apiBalance(request));
+  }).toPass({ timeout: 30_000 });
+  expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
+});
+
+test("an explorer whose API expects another chain says so and does not verify the balance", async ({ page }) => {
+  test.skip(!wrongChainBase, "no wrong-chain explorer");
+  await page.goto(`${wrongChainBase}/addresses/${address}`);
+  await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", "wrong_chain", { timeout: 30_000 });
+  await expect(page.getByTestId("balance-state")).toContainText("Not verified");
+});
+
+test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ page }) => {
+  const bad = address.slice(0, -1) + (address.endsWith("q") ? "p" : "q"); // checksum broken
+  const response = await page.goto(`/addresses/${bad}`);
+  expect(response?.status()).toBe(400);
+  await expect(page.getByTestId("balance")).toHaveCount(0);
+});

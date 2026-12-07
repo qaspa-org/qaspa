@@ -8,6 +8,8 @@
 #   PYTHON                    python with services/indexer/requirements.txt and pytest installed
 # Optional: MINE_SECONDS (default 40), RPC_PORT (default 26610), API_PORT (default 28080),
 #           PAYOUT_ADDRESS (default: corpus r1 key 0 address)
+#           RUN_BROWSER=1: also run the explorer in Chromium (needs Docker for the socket server, npm deps and
+#                          `npx playwright install chromium` in services/explorer, or PW_CHANNEL=chrome)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -100,5 +102,40 @@ run_indexer_until_caught_up KILL
 run_indexer_until_caught_up TERM
 (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
     LIVE_SNAPSHOT="$work/first.json" LIVE_EXPECT_SAME=1 "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
+
+if [[ "${RUN_BROWSER:-}" == 1 ]]; then
+    echo "== browser: socket server, two explorers, Chromium; mining resumes while the page is open"
+    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
+    pids+=($!)
+    SOCKET_PORT=$((API_PORT + 2))
+    docker build -q -t qaspa-socket-live:dev "$services/socket" >/dev/null
+    socket_container=$(docker run -d --rm -p "127.0.0.1:$SOCKET_PORT:8081" \
+        -e KASPAD_HOST_1="host.docker.internal:$RPC_PORT" qaspa-socket-live:dev)
+    trap 'docker rm -f "$socket_container" >/dev/null 2>&1 || true; cleanup' EXIT
+    explorer() { # port api_port: production build (the API URL is baked in at build time), then react-router-serve
+        (cd "$services/explorer" && VITE_API_BASE="http://127.0.0.1:$2" VITE_SOCKET_URL="http://127.0.0.1:$SOCKET_PORT" \
+            npx react-router build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
+        # copied under node_modules so the server bundle still resolves its dependencies; react-router-serve
+        # finds build/client relative to its working directory
+        local out="$services/explorer/node_modules/.live-explorer-$1"
+        rm -rf "$out" && mkdir -p "$out" && cp -R "$services/explorer/build" "$out/build"
+        (cd "$out" && HOST=127.0.0.1 PORT=$1 \
+            exec "$services/explorer/node_modules/.bin/react-router-serve" build/server/index.js) >"$work/explorer-$1.log" 2>&1 &
+        pids+=($!)
+    }
+    explorer 5174 "$API_PORT"
+    explorer 5175 $((API_PORT + 1))
+    wait_for 120 "explorer" curl -fsS http://127.0.0.1:5174/ || { cat "$work/explorer-5174.log"; exit 1; }
+    wait_for 120 "wrong-chain explorer" curl -fsS http://127.0.0.1:5175/
+    wait_for 60 "socket server" curl -fsS "http://127.0.0.1:$SOCKET_PORT/docs"
+    # resume mining after the page has loaded its first balance
+    (sleep 20; exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
+        --threads 2 --target-bps 1 --stats-port 0) >>"$work/miner.log" 2>&1 &
+    pids+=($!)
+    (cd "$services/explorer" && CI=1 TEST_BASE_URL=http://127.0.0.1:5174 LIVE_PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
+        LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_WRONG_CHAIN_BASE_URL=http://127.0.0.1:5175 \
+        npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --reporter=line) \
+        || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; exit 1; }
+fi
 
 echo "== PASS"
