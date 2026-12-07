@@ -1,8 +1,8 @@
 # RQ-18 — Mining launch distribution, pool concentration and PoW attack economics
 
-**Status:** source collection v1, 8 December 2026. The additional source notes below were checked against primary project/paper pages and market-source snapshots on 8 December; they remain non-conclusive. **No recommendation or design selected.** This dossier gathers and classifies sources before a deeper comparison. It does not add a D-item, MVP package, implementation assignment, CI gate or approved consensus change.
+**Status:** source collection v2, 8 December 2026. The v2 pass adds peer-reviewed selfish-mining, DAA, pool-infiltration, Stratum/routing and fee/security-budget literature, including a fresh 2026 Cambridge report. The additional sources were checked against primary paper/project/vendor pages and dated market snapshots; they remain non-conclusive. **No recommendation or design selected.** This dossier gathers and classifies sources before a deeper comparison. It does not add a D-item, MVP package, implementation assignment, CI gate or approved consensus change.
 
-**Existing authority:** [QASPA MVP](../QASPA_MVP.md), [OPEN_DECISIONS §6 and §17](../OPEN_DECISIONS.md), [D07/D17/D18](../DECISION_REGISTER.md), [R19/R20](../RISK_REGISTER.md), [Phase 2](../phases/PHASE_2_MINING_NETWORK.md), [Launch Readiness Checklist](../LAUNCH_READINESS_CHECKLIST.md).
+**Existing authority:** [QASPA MVP](../QASPA_MVP.md), [OPEN_DECISIONS §6 and §17](../OPEN_DECISIONS.md), [D07/D17/D18](../DECISION_REGISTER.md), [R19/R20](../RISK_REGISTER.md), [Phase 2](../phases/PHASE_2_MINING_NETWORK.md), [Launch Readiness Checklist](../LAUNCH_READINESS_CHECKLIST.md), and complementary [RQ-19 network bootstrap/routing research](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md).
 
 ## 1. Why this is a separate research direction
 
