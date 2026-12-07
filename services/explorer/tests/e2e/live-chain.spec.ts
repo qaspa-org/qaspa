@@ -4,6 +4,7 @@
  */
 import { formatSompi, parseSompi } from "../../app/utils/sompi";
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
 
 const address = process.env.LIVE_PAYOUT_ADDRESS ?? "";
 const apiBase = process.env.LIVE_API_URL ?? "";
@@ -81,4 +82,24 @@ test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ 
   const response = await page.goto(`/addresses/${bad}`);
   expect(response?.status()).toBe(400);
   await expect(page.getByTestId("balance")).toHaveCount(0);
+});
+
+test("a real PQ payment: the recipient shows the exact amount and the transaction its exact fee", async ({ page }) => {
+  test.skip(!process.env.LIVE_MONEY, "no money phase");
+  const pays = readFileSync(process.env.LIVE_MONEY!, "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  const [pay1, last] = [pays[0], pays[pays.length - 1]]; // the last recipient received exactly one payment
+  await page.goto(`/addresses/${last.to}`);
+  await expect(page.getByTestId("balance")).toHaveText(
+    formatSompi(BigInt(last.amount), { group: true, minDecimals: 2 }),
+  );
+  await expect(page.getByTestId("balance-state")).toHaveCount(0);
+  await expect(page.getByTestId("tx-amount").first()).toHaveText(
+    `${formatSompi(BigInt(last.amount), { group: true, minDecimals: 2, signed: true })} KAS`,
+  );
+  await page.goto(`/transactions/${pay1.txid}`);
+  await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay1.fee)));
+  await expect(page.getByTestId("input-amount-unknown")).toHaveCount(0);
 });

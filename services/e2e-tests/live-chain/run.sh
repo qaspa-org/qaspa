@@ -8,6 +8,9 @@
 #   PYTHON                    python with services/indexer/requirements.txt and pytest installed
 # Optional: MINE_SECONDS (default 40), RPC_PORT (default 26610), API_PORT (default 28080),
 #           PAYOUT_ADDRESS (default: corpus r1 key 0 address)
+#           PQ_PAY_BIN: built `pq_pay` example (cargo build --release -p kaspa-testing-integration --example pq_pay):
+#                       money phase, real PQ payment with change and a spend of the received output, signed by the
+#                       Core signer with public corpus test seeds (keys 0 -> 1 -> 2); needs the default PAYOUT_ADDRESS
 #           RUN_BROWSER=1: also run the explorer in Chromium (needs Docker for the socket server, npm deps and
 #                          `npx playwright install chromium` in services/explorer, or PW_CHANNEL=chrome)
 set -euo pipefail
@@ -130,6 +133,97 @@ kill -KILL "$other" 2>/dev/null || true; wait "$other" 2>/dev/null || true
 set_network "$network" >/dev/null
 echo "   refused; network_name restored to $network"
 
+money_json="$work/money.jsonl"
+if [[ -n "${PQ_PAY_BIN:-}" ]]; then
+    echo "== money: PQ payment key0 -> key1 with change, key1 spends it -> key2; miner and indexer running"
+    corpus() { python3 -c "import json,sys;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][$1]['$2'])"; }
+    [[ "$PAYOUT_ADDRESS" == "$(corpus 0 address)" ]] || { echo "money phase needs the corpus key-0 payout" >&2; exit 1; }
+    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
+    live_indexer=$!
+    pids+=($live_indexer)
+    "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
+        --target-bps 1 --stats-port 0 >>"$work/miner.log" 2>&1 &
+    miner=$!
+    pids+=($miner)
+    pay() { # seed_key to_key amount: retried until the funding output is spendable in the node's UTXO view
+        for _ in $(seq 1 60); do
+            "$PQ_PAY_BIN" --rpc "grpc://127.0.0.1:$RPC_PORT" --seed "$(corpus "$1" test_only_seed_hex)" \
+                --to "$(corpus "$2" address)" --amount "$3" 2>>"$work/pay.log" && return 0
+            sleep 1
+        done
+        tail -5 "$work/pay.log" >&2; return 1
+    }
+    pay 0 1 1234567891 >>"$money_json"
+    pay 1 2 1000000000 >>"$money_json"
+    sed 's/^/   /' "$money_json"
+    sleep 15 # more blocks, so both payments are accepted on the selected chain, not only by the virtual
+    kill "$miner"; wait "$miner" 2>/dev/null || true
+    kill -TERM "$live_indexer"; wait "$live_indexer" 2>/dev/null || true
+    money_check() {
+        (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
+            LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_MONEY="$money_json" "$PYTHON" -m pytest -q -rs -s tests/test_live_money.py)
+    }
+    echo "== money: node = PostgreSQL = REST at the paused checkpoint"
+    run_indexer_until_caught_up TERM
+    money_check
+    echo "== money: indexer crash (SIGKILL) and restart, same result"
+    run_indexer_until_caught_up KILL
+    run_indexer_until_caught_up TERM
+    money_check
+
+    echo "== reorg: node B forks from A before a spend, mines a heavier branch while disconnected, reconnects"
+    b_rpc=$((RPC_PORT + 10))
+    start_b() { # p2p_port [kaspad args]
+        "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+            --appdir="$work/nodeB" --rpclisten=127.0.0.1:$b_rpc --listen=127.0.0.1:$1 "${@:2}" >>"$work/nodeB.log" 2>&1 &
+        node_b=$!
+        pids+=($node_b)
+        wait_for 60 "node B rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$b_rpc"
+    }
+    stop_b() { kill "$node_b"; wait "$node_b" 2>/dev/null || true; }
+    mine_on() { # rpc_port seconds
+        "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps 1 \
+            --stats-port 0 >>"$work/miner.log" 2>&1 &
+        local m=$!
+        pids+=($m)
+        sleep "$2"
+        kill "$m"; wait "$m" 2>/dev/null || true
+    }
+    dag() { (cd "$services/indexer" && INDEXER_LIVE_RPC="127.0.0.1:$1" "$PYTHON" -c "from tests.live_check import rpc
+d = rpc('getBlockDagInfoRequest')['getBlockDagInfoResponse']; print(d['blockCount'], d['virtualDaaScore'], sorted(d['tipHashes']))"); }
+    same_dag() { [[ "$(dag "$RPC_PORT")" == "$(dag "$b_rpc")" ]]; }
+    reorg_check() {
+        (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
+            LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_MONEY="$money_json" LIVE_REORG_STAGE="$1" \
+            LIVE_REORG_BLOCKS="$work/reorg-blocks.json" "$PYTHON" -m pytest -q -rs -s tests/test_live_reorg.py)
+    }
+    start_b $((RPC_PORT + 11)) --connect=127.0.0.1:$P2P_PORT
+    wait_for 120 "node B synced with A" same_dag
+    stop_b
+    "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps 1 \
+        --stats-port 0 >>"$work/miner.log" 2>&1 &
+    miner=$!
+    pids+=($miner)
+    pay 2 3 400000000 >>"$money_json"
+    tail -1 "$money_json" | sed 's/^/   /'
+    sleep 8
+    kill "$miner"; wait "$miner" 2>/dev/null || true
+    run_indexer_until_caught_up TERM
+    reorg_check accepted
+    # B restarts on another p2p port (A cannot dial it) and mines a heavier branch without pay3
+    start_b $((RPC_PORT + 12))
+    mine_on "$b_rpc" 40
+    stop_b
+    start_b $((RPC_PORT + 12)) --connect=127.0.0.1:$P2P_PORT
+    wait_for 180 "A reorganized onto B's branch" same_dag
+    run_indexer_until_caught_up TERM
+    reorg_check removed
+    mine_on "$RPC_PORT" 10
+    run_indexer_until_caught_up TERM
+    reorg_check reaccepted
+    stop_b
+fi
+
 if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     echo "== browser: socket server, two explorers, Chromium; mining resumes while the page is open"
     (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
@@ -160,7 +254,7 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
         --threads 2 --target-bps 1 --stats-port 0) >>"$work/miner.log" 2>&1 &
     pids+=($!)
     (cd "$services/explorer" && CI=1 TEST_BASE_URL=http://127.0.0.1:5174 LIVE_PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
-        LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_WRONG_CHAIN_BASE_URL=http://127.0.0.1:5175 \
+        LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_WRONG_CHAIN_BASE_URL=http://127.0.0.1:5175 LIVE_MONEY="${PQ_PAY_BIN:+$money_json}" \
         npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --reporter=line) \
         || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; exit 1; }
 fi
