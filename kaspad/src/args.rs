@@ -540,10 +540,7 @@ a large RAM (~64GB) can set this value to ~3.0-4.0 and gain superior performance
 pub fn parse_args() -> Args {
     match Args::parse(std::env::args_os()) {
         Ok(args) => args,
-        Err(err) => {
-            println!("{err}");
-            std::process::exit(1);
-        }
+        Err(err) => err.exit(),
     }
 }
 
