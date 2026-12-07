@@ -9,10 +9,6 @@ on:
       - master
 
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
-  cancel-in-progress: true
-
 jobs:
   build-toolchain:
     runs-on: ubuntu-latest
