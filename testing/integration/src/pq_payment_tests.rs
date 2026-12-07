@@ -543,6 +543,102 @@ async fn run_core_payment(with_observer: bool) {
         assert!(info.has_utxo_index);
         assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
         verify_payment_checkpoint(&rpc, final_sink, &addresses, &expected).await;
+
+        // Spend the same accepted recipient output on two isolated branches.
+        // Only the winning selected chain may keep a monetary effect after
+        // reconnect, even though both signed transactions remain in raw blocks.
+        let common_input = expected
+            .1
+            .iter()
+            .find(|entry| entry.outpoint.transaction_id == maximum_id && entry.address.as_ref() == Some(&recipient_address))
+            .unwrap();
+        let conflict_value = common_input.utxo_entry.amount - FEE;
+        let make_conflict = |destination: &Address| {
+            recipient_signer
+                .try_sign(
+                    unsigned_payment(
+                        std::slice::from_ref(common_input),
+                        vec![TransactionOutput::new(conflict_value, pay_to_address_script(destination).unwrap())],
+                        &params,
+                    ),
+                    std::slice::from_ref(&recipient_address),
+                )
+                .unwrap()
+        };
+        let losing = make_conflict(&recipient_address);
+        let winning = make_conflict(&miner_address);
+        let losing_id = losing.tx.id();
+        let winning_id = winning.tx.id();
+        assert_ne!(losing_id, winning_id);
+        assert_eq!(rpc.submit_transaction((&losing.tx).into(), false).await.unwrap(), losing_id);
+        let losing_block = mine(&rpc, &rpc, &miner_address, Some(losing_id)).await;
+        let losing_tip = mine(&rpc, &rpc, &miner_address, None).await;
+        assert_eq!(wait_for_utxo(&rpc, &recipient_address, losing_id).await.utxo_entry.amount, conflict_value);
+        let isolated = capture_payment_checkpoint(&rpc, losing_tip, &addresses).await;
+        assert!(isolated.1.iter().all(|entry| entry.outpoint != common_input.outpoint));
+        assert_eq!(client.get_block_dag_info().await.unwrap().sink, final_sink);
+        assert!(client.get_block(losing_block, true).await.is_err(), "partition leaked the losing branch");
+
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(client.submit_transaction((&winning.tx).into(), false).await.unwrap(), winning_id);
+        eventually(
+            || async { peer_client.get_mempool_entry(winning_id, false, false).await.is_ok() },
+            "winning signed conflict did not relay to the connected peer",
+        )
+        .await;
+        let winning_block = mine(&client, &peer_client, &miner_address, Some(winning_id)).await;
+        mine(&client, &peer_client, &miner_address, None).await;
+        let winning_tip = mine(&client, &peer_client, &miner_address, None).await;
+        assert_eq!(wait_for_utxo(&client, &miner_address, winning_id).await.utxo_entry.amount, conflict_value);
+        assert!(rpc.get_block(winning_block, true).await.is_err(), "partition leaked the winning branch");
+        let winning_header = Header::try_from(&client.get_block(winning_tip, true).await.unwrap().header).unwrap();
+        let losing_header = Header::try_from(&rpc.get_block(losing_tip, true).await.unwrap().header).unwrap();
+        assert!(winning_header.blue_work > losing_header.blue_work, "the winner must not depend on a hash tie");
+
+        // Seed the losing bodies on the winning peer set by ordinary RPC,
+        // as in the deterministic reward reorg fixture. The isolated node
+        // must receive the winning branch through its actual P2P reconnect.
+        for hash in [losing_block, losing_tip] {
+            let block = rpc.get_block(hash, true).await.unwrap();
+            let report = client.submit_block(block, false).await.unwrap().report;
+            assert!(report.is_success(), "valid competing block {hash} was rejected: {report:?}");
+            eventually(
+                || async { peer_client.get_block(hash, true).await.is_ok() },
+                "competing block did not propagate to the connected peer",
+            )
+            .await;
+        }
+        assert_eq!(client.get_block_dag_info().await.unwrap().sink, winning_tip);
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, losing_tip);
+        rpc.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
+        eventually(
+            || async { !rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty() },
+            "isolated payment node did not reconnect",
+        )
+        .await;
+        let merged_tip = mine(&client, &peer_client, &miner_address, None).await;
+        let reconciled = capture_payment_checkpoint(&client, merged_tip, &addresses).await;
+        verify_payment_checkpoint(&peer_client, merged_tip, &addresses, &reconciled).await;
+        verify_payment_checkpoint(&rpc, merged_tip, &addresses, &reconciled).await;
+        assert!(reconciled.1.iter().all(|entry| {
+            entry.outpoint != common_input.outpoint && entry.outpoint.transaction_id != losing_id
+        }));
+        let accepted = reconciled.1.iter().filter(|entry| entry.outpoint.transaction_id == winning_id).collect::<Vec<_>>();
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].utxo_entry.amount, conflict_value);
+        assert_eq!(accepted[0].address.as_ref(), Some(&miner_address));
+        assert!(!accepted[0].utxo_entry.is_coinbase);
+        let history = rpc.get_virtual_chain_from_block(losing_tip, true, None).await.unwrap();
+        assert!(history.removed_chain_block_hashes.contains(&losing_block));
+        assert!(history.removed_chain_block_hashes.contains(&losing_tip));
+        assert!(history.added_chain_block_hashes.contains(&winning_block));
+        assert!(history.accepted_transaction_ids.iter().any(|entry| entry.accepted_transaction_ids.contains(&winning_id)));
+        assert!(history.accepted_transaction_ids.iter().all(|entry| !entry.accepted_transaction_ids.contains(&losing_id)));
+        assert!(rpc.get_block(losing_block, true).await.is_ok(), "removed chain block must remain in the DAG");
+        eprintln!(
+            "PQ_PAYMENT_CONFLICT_REORG PASS: removed {losing_id}, accepted {winning_id}, merged sink {merged_tip}"
+        );
+
         rpc.disconnect().await.unwrap();
         drop(rpc);
         observer.shutdown();
