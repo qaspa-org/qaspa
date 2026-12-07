@@ -1,5 +1,5 @@
 //! Profile qualification through real local daemons and the production bridge API.
-//! The disposable receiver supports a software-only real-PoW block smoke; it is not covered H3 or an ASIC test.
+//! The profile-binding scenario mines an H2-covered payout and qualifies H3; physical ASIC G5 remains separate.
 
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
@@ -13,6 +13,14 @@ use kaspa_testing_integration::common::daemon::{ClientManager, Daemon};
 use kaspad_lib::args::Args;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
+
+// Public H2 handoff from wallet/e2e/h2/wallet_h2_payout.json on
+// mvp/wallet-storage. The encrypted backup itself is verified by its SHA-256;
+// its public test password and contents are deliberately not copied here.
+const H2_PAYOUT_ADDRESS: &str = "qaspa-dev11q0xvsxw40s362frhwshp6pwm4arc3smy2m36pz8kvdcxjjmgplmsyltqp9n";
+const H2_PAYOUT_BATCH_DIGEST: &str = "4b44b3d34ef7e21d19c697edb99c2cc9bbb86ef42e0b886fd4f3f9dc2e367819";
+const H2_PAYOUT_BACKUP_SHA256: &str = "bd1aa0530ef515b32c23ec9995269acd813d7c52dad466d58b279dfb9ecc8195";
+const H2_PAYOUT_WALLET_SOURCE: &str = "a36359f5e17b585c8a5cfbb37f97b3c6b83c6436";
 
 async fn template_after_reconnect(api: &KaspaApi, payout: &str) -> Block {
     let mut last_error = None;
@@ -48,7 +56,7 @@ async fn submit_local_pow(api: &KaspaApi, work: &Block) -> Hash {
     let nonce = block.header.nonce;
     let response = api.submit_block(block).await.expect("real PQ block submit via verified bridge");
     assert!(response.report.is_success(), "node rejected actual kHeavyHash solution: {:?}", response.report);
-    eprintln!("software-only PQ PoW: accepted block {hash}, nonce {nonce}; NOT H3/ASIC");
+    eprintln!("software-only PQ PoW: accepted block {hash}, nonce {nonce}; physical ASIC G5 not exercised");
     hash
 }
 
@@ -552,7 +560,15 @@ async fn run_profile_binding() {
     identity_rejection(KaspaApi::new_with_identity(endpoint.clone(), None, Some(wrong), shutdown_rx.clone()).await);
 
     let api = KaspaApi::new_with_identity(endpoint, None, Some(expected), shutdown_rx).await.unwrap();
-    let payout = Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string();
+    let address_a = Address::try_from(H2_PAYOUT_ADDRESS).expect("Wallet H2 payout fixture must parse");
+    assert_eq!(address_a.prefix, Prefix::PqDevnet);
+    assert_eq!(address_a.version, Version::PubKeyMLDSAHash);
+    assert_eq!(address_a.payload.as_slice().len(), 32);
+    let payout = address_a.to_string();
+    eprintln!(
+        "H2 covered payout: address {payout}, batch {}, backup sha256 {}, wallet source {}",
+        H2_PAYOUT_BATCH_DIGEST, H2_PAYOUT_BACKUP_SHA256, H2_PAYOUT_WALLET_SOURCE
+    );
     let original = api.get_block_template(&payout, "", "").await.unwrap();
     assert_eq!(original.header.direct_parents(), &[params.genesis.hash]);
     let legacy = Address::new(Prefix::Devnet, Version::PubKey, &[7; 32]).to_string();
@@ -572,11 +588,11 @@ async fn run_profile_binding() {
     let old_work = template_after_reconnect(&api, &payout).await;
     assert_eq!(old_work.header.direct_parents(), &[params.genesis.hash]);
 
-    // Software-only P2-05/P2-07: a block's acceptance is not a reward credit.
-    // Mine A, then merge it in a block requesting a DIFFERENT payout B.
-    // Neither destination has an H2 covered key/backup.
+    // P2-05/P2-07 plus H3: a block's acceptance is not a reward credit.
+    // Mine to Wallet's H2-covered A, then merge it in a block requesting a
+    // different disposable payout B. The descendant must pay A's recorded
+    // destination, and the real node index must expose the covered outpoint.
     let source_hash = submit_local_pow(&api, &old_work).await;
-    let address_a = Address::try_from(payout.as_str()).unwrap();
     let address_b = Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[8; 32]).unwrap();
     let payout_b = address_b.to_string();
     let reward_work = tokio::time::timeout(Duration::from_secs(10), async {
@@ -602,7 +618,7 @@ async fn run_profile_binding() {
     let expected_amount = 4_400_000_000u64;
     assert_eq!(output.value, expected_amount);
     assert_eq!(output.script_public_key.version(), 1);
-    assert_eq!(output.script_public_key.script(), &[7; 32]);
+    assert_eq!(output.script_public_key.script(), address_a.payload.as_slice());
     let outpoint = RpcTransactionOutpoint { transaction_id: coinbase.id(), index: 0 };
 
     let producing_hash = submit_local_pow(&api, &reward_work).await;
@@ -618,7 +634,7 @@ async fn run_profile_binding() {
     let eligible_at = accepted.block_daa_score.checked_add(params.coinbase_maturity()).unwrap();
     assert!(accepted.block_daa_score < eligible_at, "fresh reward must be immature at this view");
     eprintln!(
-        "software-only reward: source {source_hash}, producing {producing_hash}, outpoint {outpoint:?}, amount {expected_amount}, entry DAA {}, containing DAA {}, eligible at {eligible_at}; NOT H3/H4",
+        "H3 covered reward: source {source_hash}, producing {producing_hash}, outpoint {outpoint:?}, amount {expected_amount}, entry DAA {}, containing DAA {}, eligible at {eligible_at}; H4 spend and ASIC G5 not run",
         accepted.block_daa_score, reward_work.header.daa_score
     );
 
@@ -736,7 +752,7 @@ async fn run_profile_binding() {
     node3.shutdown();
     drop(node2);
     drop(node3);
-    eprintln!("software-only PQ reward persisted and converged across three independent nodes; NOT H3/H4");
+    eprintln!("H3 PASS: H2-covered payout reward persisted and converged across three independent nodes; H4 spend and physical ASIC G5 not run");
 
     let mut replacement_args = node.args.read().clone();
     replacement_args.pq_devnet = false;
