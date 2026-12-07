@@ -173,13 +173,16 @@ struct DuplicateSubmitEntry {
 
 /// Key in the in-memory worker table: stable across reconnects, distinct across wallets.
 fn worker_stats_key(ctx: &StratumContext) -> String {
-    format!("{}|{}", ctx.wallet_addr.lock().as_str(), ctx.effective_worker_name())
+    let wallet = ctx.wallet_addr.lock().clone();
+    let worker = ctx.effective_worker_name();
+    format!("{wallet}|{worker}")
 }
 
 /// Deduplicate the same submitted share for one wallet/worker identity without
 /// letting identical explicit worker names on different wallets suppress each other.
 fn duplicate_submit_key(ctx: &StratumContext, worker_id: &str, job_id: u64, nonce: &str) -> String {
-    format!("{}|{}|{}|{}", ctx.wallet_addr.lock().as_str(), worker_id, job_id, nonce)
+    let wallet = ctx.wallet_addr.lock().clone();
+    format!("{wallet}|{worker_id}|{job_id}|{nonce}")
 }
 
 struct DuplicateSubmitGuard {
