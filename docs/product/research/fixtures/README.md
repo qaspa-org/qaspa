@@ -10,6 +10,12 @@
 
 Run the two new repository fixtures with Python 3 (no external packages) from the repository root. They must *not* become required PR CI gates or be described as a Rust/Kaspa/Qaspa network qualification.
 
+## Compressed tree and exact queue rollback — 7 December
+
+- [Persistent crit-bit trie vs baseline queue](utxo_persistent_trie_spike.py): five shared synthetic workloads, full-record DAA replacement, independent sorted build and full set oracle. [Recorded raw JSON](utxo_persistent_trie_results_2026-12-07.json).
+- [Reversible queue journal](utxo_queue_journal_spike.py): 1,000-block branches A/B/A; 3,000 forward + 3,000 inverse transitions, checks every previous queue root and exact parent events/live indices. [Recorded raw JSON](utxo_queue_journal_results_2026-12-07.json).
+- [Full research and source map](../UTXO_COMMITMENT_DAG_TRIE_DECISION_2026-12-07.md). Both scripts run from the repository root with Python 3 and assertions enabled; neither is native consensus, real GHOSTDAG or RocksDB qualification.
+
 ## Reproduce
 
 ```sh
