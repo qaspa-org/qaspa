@@ -1768,7 +1768,7 @@ mod pq_generator_tests {
         let key = PaymentKey::from_seed([0x31; 32]).unwrap();
         let commitment = payment_commitment(key.public_key().as_bytes()).unwrap();
         let address = Address::new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &commitment);
-        let signer = Arc::new(
+        let signer: Arc<dyn crate::tx::generator::signer::SignerT> = Arc::new(
             crate::tx::generator::signer::PqPaymentSigner::new(
                 kaspa_consensus_core::config::genesis::PQ_DEVNET_CHAIN_ID,
                 vec![key],
