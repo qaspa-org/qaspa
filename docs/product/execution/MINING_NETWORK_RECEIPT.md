@@ -933,14 +933,17 @@ seven; its workflow assertion has been corrected so a passing test run is not
 misreported as a CI failure.
 
 
-## 31. Corrected reorganization payout oracle (7 December 2026)
 
-The real-PoW competing-branch fixture requested payout A for the old sibling
-and payout B for both the replacement sibling and its winning child. Its
-assertion previously decoded the replacement coinbase as A and associated
-that outpoint with A, contradicting the actual template request. The fixture
-now asserts the replacement's B script and maps both winning-branch outpoints
-to B. The old A outpoint must disappear after reorganization; the two distinct
-B outpoints must remain, with the existing virtual-entry/maturity score checks
-unchanged. This corrects the test oracle only; consensus/reward code is not
-changed.
+## 31. Reward attribution semantics revalidated (7 December 2026)
+
+A block's coinbase output is constructed from its eligible blue mergeset: it
+pays the recorded miner destinations of source blocks, not necessarily the
+destination currently authorizing the block being mined. The current block's
+payout commitment is recorded for its descendants. In the competing-branch
+fixture, the common source block records A; both sibling blocks therefore pay
+A even though the replacement sibling is mined with current payout B. The
+winning child then pays B. The original assertions (`replacement_outpoint`
+to A and `winner_outpoint` to B) were correct and have been restored after
+checking the production coinbase builder and the real template construction.
+The Stratum wire fixture likewise correctly checks that B's block pays the
+previous A source reward. No consensus or reward expectation was changed.
