@@ -1,12 +1,19 @@
 # Команды и границы проверок
 
 Каталог первоначально проверен по исходникам на Qaspa baseline
-`66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Текущий baseline —
+`66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Выбранный baseline интеграции —
 `625fba6976268fe26ec49806ab3f97ab8fdecd85`: [полный post-pin intake](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/CURRENT_BASELINE.md)
-подтвердил неизменность production/manifests/workflows и существующих target names;
-изменились два test files, их исправления уже учтены. **Ни одна запись каталога
-не является заявлением о новом выполненном PASS.** Уже полученный CI evidence находится в
-[VALIDATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/VALIDATION.md) и соответствующем PR на exact source SHA.
+подтвердил состояние production/manifests/workflows на том checkpoint и учёл два изменённых test files.
+Это **не** утверждение, что целевой `master` с тех пор не менялся: на момент повторной
+проверки он был на `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`, на шесть коммитов впереди
+checkpoint. Проверенная дельта master на этом SHA после baseline — `AGENTS.md`, Apache-2.0 `LICENSE`/`NOTICE`,
+README, license metadata в Cargo/npm manifests и product-planning docs; дополнительных
+production-source изменений в этой дельте не найдено. При merge PR #29 необходимо сохранить
+эти изменения master, включая новые repository instructions и Apache-2.0 metadata.
+
+**Ни одна запись каталога не является заявлением о новом выполненном PASS.** Уже полученный CI
+evidence находится в [VALIDATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/VALIDATION.md)
+и соответствующем PR на exact source SHA.
 
 ## Правила запуска
 
@@ -619,13 +626,16 @@ Serde round-trip and preservation through the resolver descriptor and wallet par
 ~~~bash
 cargo test --locked -p kaspa-build-info
 cargo package --locked -p kaspa-build-info
+cargo test --locked -p kaspa-wallet-core --no-default-features version_with_git_hash_remains_available
 ~~~
 
-**Source:** build-info/build.rs and build-info/tests/build_script.rs.
+**Source:** build-info/build.rs, build-info/tests/build_script.rs, and wallet/core/src/lib.rs.
 
 **Coverage:** Packed refs, detached HEAD, linked worktree, vendored/no-Git archive
 fallback and explicit disabled-Git metadata. The integration test includes the exact
-build script so its cfg(test) fixtures are actually executed by Cargo.
+build script so its cfg(test) fixtures are actually executed by Cargo. The isolated
+wallet test also proves the existing public `version_with_git_hash()` entry point
+remains available without default-feature unification.
 
 ### sync-coinbase-admission
 
