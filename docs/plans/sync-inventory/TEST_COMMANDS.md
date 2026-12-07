@@ -2,11 +2,11 @@
 
 Каталог первоначально проверен по исходникам на Qaspa baseline
 `66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Текущий baseline —
-`625fba6976268fe26ec49806ab3f97ab8fdecd85`: [полный post-pin intake](./CURRENT_BASELINE.md)
+`625fba6976268fe26ec49806ab3f97ab8fdecd85`: [полный post-pin intake](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/CURRENT_BASELINE.md)
 подтвердил неизменность production/manifests/workflows и существующих target names;
 изменились два test files, их исправления уже учтены. **Ни одна запись каталога
 не является заявлением о новом выполненном PASS.** Уже полученный CI evidence находится в
-[VALIDATION](./VALIDATION.md) и соответствующем PR на exact source SHA.
+[VALIDATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/VALIDATION.md) и соответствующем PR на exact source SHA.
 
 ## Правила запуска
 
@@ -23,12 +23,12 @@
 4. Разделять unit/mock, compilation, Node/browser, real-node, hardware и monetary
    evidence. Сохранять commands, exit codes, source/base/tree, fixture versions и
    passed/failed/ignored/skipped counts. Не отключать assertions/verification.
-5. Новые acceptance scenarios перечислены в [IMPLEMENTATION](./IMPLEMENTATION.md).
+5. Новые acceptance scenarios перечислены в [IMPLEMENTATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/IMPLEMENTATION.md).
    Исполнитель добавляет tests и их реальные selectors/commands к карточке при
    реализации. Не выдавать предложенное имя будущего test за существующий target.
 
 Root gates и setup заданы в [ci.yaml](../../../.github/workflows/ci.yaml), inventory —
-в [upstream-sync-inventory.yml](../../../.github/workflows/upstream-sync-inventory.yml).
+в [upstream-sync-inventory.yml](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/.github/workflows/upstream-sync-inventory.yml).
 Полные native/WASM/lint/build checks выполнять на final integration tree. Изменённый
 consumer требует своего targeted gate, даже если общий Rust workflow зелёный.
 
@@ -340,11 +340,12 @@ bash wasm/build-release
 
 ~~~bash
 cargo test --locked -p kaspa-stratum-bridge
+node --test bridge/tests/dashboard-blocks.test.cjs
 ~~~
 
-**Source:** bridge/Cargo.toml, bridge/src/tests.rs, bridge/src/hasher.rs and prom.rs tests
+**Source:** bridge/Cargo.toml, bridge/src/tests.rs, bridge/src/hasher.rs, prom.rs tests, and bridge/tests/dashboard-blocks.test.cjs
 
-**Coverage limit:** Two diagnostic difficulty tests are already ignored; distinguish them from the new deterministic checked-division regressions.
+**Coverage limit:** Cargo does not execute the Node dashboard suite; the explicit Node command is also a CI gate in ci.yaml. Two diagnostic difficulty tests are already ignored; distinguish them from the new deterministic checked-division regressions.
 
 ### mining
 
@@ -637,7 +638,9 @@ cargo test --locked -p kaspa-testing-integration daemon_block_reward_info_test -
 
 **Coverage:** All priority/orphan/RBF modes, standard and nonstandard policy, batch
 P2P admission, gRPC submit/replacement, no mempool insertion, and acceptance of the
-same coinbase inside a valid block.
+same coinbase inside a valid block. The real-daemon RPC fixture also verifies Unknown,
+Blue and Red reward responses, Borsh/JSON parity, and selected-parent red aggregation
+against the actual merger coinbase outputs.
 
 ### sync-sdk-and-msrv
 
