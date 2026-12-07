@@ -6,8 +6,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
-# Cleanup runs revalidate the live PR/branch before every cancellation. A unique
-# group prevents an older pending cleanup from blocking the latest reconciliation.
+# Cleanup runs revalidate the live PR/branch before every cancellation. One group
+# per event/branch keeps only the latest cleanup run queued.
 concurrency:
   group: cancel-stale-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
