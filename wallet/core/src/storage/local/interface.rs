@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use workflow_core::runtime::is_web;
+use workflow_core::time::unixtime_as_millis_u64;
 use workflow_store::fs;
 
 pub fn make_filename(title: &Option<String>, filename: &Option<String>) -> String {
@@ -168,7 +169,9 @@ impl LocalStoreInner {
         let lock = if held.is_none() { Some(ProfileLock::try_acquire(storage.filename())?) } else { None };
 
         let wallet = WalletStorage::try_load(&storage).await?;
-        let cache = Arc::new(RwLock::new(Cache::from_wallet(wallet, wallet_secret)?));
+        let cache = Cache::from_wallet(wallet, wallet_secret)?;
+        cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?.validate()?;
+        let cache = Arc::new(RwLock::new(cache));
 
         let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
             Arc::new(fsio::TransactionStore::new(folder, &filename))
@@ -208,7 +211,14 @@ impl LocalStoreInner {
             return Err(Error::WalletAlreadyExists);
         }
 
-        let cache = Arc::new(RwLock::new(Cache::from_wallet(wallet, wallet_secret)?));
+        let mut cache = Cache::from_wallet(wallet, wallet_secret)?;
+        // A restored backup cannot know which of its fresh keys were handed out after it was made: keep them all
+        // owned and watched, and never hand them out again. New destinations need a new verified batch.
+        let mut payment_keys = cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?;
+        payment_keys.validate()?;
+        payment_keys.retire_fresh_keys();
+        cache.payment_keys.replace(payment_keys.encrypt(wallet_secret, cache.encryption_kind)?);
+        let cache = Arc::new(RwLock::new(cache));
 
         let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
             Arc::new(fsio::TransactionStore::new(folder, &filename))
@@ -263,8 +273,111 @@ impl LocalStoreInner {
         }
     }
 
+    /// The decrypted payment key inventory.
+    pub fn payment_keys(&self, secret: &Secret) -> Result<PaymentKeyInventory> {
+        Ok(self.cache.read().unwrap().payment_keys.decrypt::<PaymentKeyInventory>(secret)?.unwrap())
+    }
+
+    /// Applies `update` to the payment key inventory and durably writes the snapshot under the writer before
+    /// returning. If the write fails before replacing the file, the inventory in memory is restored; if it is
+    /// uncertain, the session refuses further writes until it is reopened.
+    pub(crate) async fn update_payment_keys<T>(
+        &self,
+        secret: &Secret,
+        update: impl FnOnce(&mut PaymentKeyInventory) -> Result<T>,
+    ) -> Result<T> {
+        let store = self.storage();
+        // payment keys are only handed out from a durably stored profile
+        let Store::Storage(storage) = &*store else { return Err(Error::ResidentWallet) };
+        let _writer = self.writer().await?;
+        let was_clean = !self.is_modified();
+        let (out, wallet, revision, previous) = {
+            let mut cache = self.cache.write().unwrap();
+            let mut inventory = cache.payment_keys.decrypt::<PaymentKeyInventory>(secret)?;
+            let out = update(&mut inventory)?;
+            let previous = cache.payment_keys.clone();
+            let encrypted = inventory.encrypt(secret, cache.encryption_kind)?;
+            cache.payment_keys.replace(encrypted);
+            let wallet = match cache.to_wallet(None, secret) {
+                Ok(wallet) => wallet,
+                Err(err) => {
+                    cache.payment_keys.replace(previous);
+                    return Err(err);
+                }
+            };
+            self.set_modified(true);
+            (out, wallet, self.revision.load(Ordering::SeqCst), previous)
+        };
+        match self.write(storage, wallet, revision).await {
+            Ok(()) => Ok(out),
+            Err(err) => {
+                if !matches!(err, Error::WalletStorageUncertain(_)) {
+                    let mut cache = self.cache.write().unwrap();
+                    if self.revision.load(Ordering::SeqCst) == revision {
+                        cache.payment_keys.replace(previous);
+                        if was_clean {
+                            self.committed.store(revision, Ordering::SeqCst); // memory equals the file again
+                        }
+                    } else {
+                        self.uncertain.store(true, Ordering::SeqCst);
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Imports `artifact` into a new profile in an isolated directory through the ordinary import and durable write,
+    /// reopens it from disk and returns its payment keys. The directory is removed afterwards.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn restore_in_isolation(parent: &std::path::Path, secret: &Secret, artifact: &[u8]) -> Result<PaymentKeyInventory> {
+        // a new private directory next to the wallet: never shared /tmp, never an existing directory
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = parent.join(format!(".verify-{}-{nanos}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir)?;
+        let folder = dir.to_string_lossy().to_string();
+        let result = async {
+            let imported = Self::try_import(secret, &folder, artifact).await?;
+            imported.store(secret).await?;
+            let name = imported.descriptor().filename;
+            imported.close().await?;
+            drop(imported);
+            let reopened = Self::try_load(secret, &folder, OpenArgs::new(Some(name)), None).await?;
+            let inventory = reopened.payment_keys(secret);
+            reopened.close().await?;
+            inventory
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    /// Verifies that `artifact` (an export of this wallet, read back from where it is kept) restores payment key batch
+    /// `batch` exactly, and records it as the batch's backup. Returns the artifact's SHA-256. The batch is covered only
+    /// after [`Self::acknowledge_payment_key_custody`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn verify_payment_key_backup(&self, secret: &Secret, batch: u32, artifact: &[u8], now_ms: u64) -> Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let live = self.payment_keys(secret)?;
+        let digest = live.batch(batch)?.digest;
+        let parent = self.wallet_path().and_then(|p| p.parent().map(|p| p.to_path_buf())).ok_or(Error::ResidentWallet)?;
+        let restored = Self::restore_in_isolation(&parent, secret, artifact).await?;
+        live.verify_restored_batch(batch, &restored)?;
+        let artifact_sha256: [u8; 32] = Sha256::digest(artifact).into();
+        self.update_payment_keys(secret, |inventory| inventory.record_coverage(batch, &digest, artifact_sha256, now_ms)).await?;
+        Ok(artifact_sha256)
+    }
+
+    /// The exported artifact. Its payment keys that are fresh now are marked retired in the artifact: whatever
+    /// restores it (import, or copying it in place of the wallet file) cannot know which of them were handed out later.
     async fn try_export(&self, wallet_secret: &Secret, _options: WalletExportOptions) -> Result<Vec<u8>> {
-        let wallet = self.cache.read().unwrap().to_wallet(None, wallet_secret)?;
+        let mut wallet = self.cache.read().unwrap().to_wallet(None, wallet_secret)?;
+        let mut payload = wallet.payload(wallet_secret)?;
+        payload.payment_keys.retire_fresh_keys();
+        wallet.payload = payload.encrypt(wallet_secret, wallet.encryption_kind)?;
         Ok(borsh::to_vec(&wallet)?)
     }
 
@@ -329,24 +442,14 @@ impl LocalStoreInner {
         match &*self.storage() {
             Store::Resident => {
                 let mut cache = self.cache.write().unwrap();
-                let old_prv_key_data: Decrypted<PrvKeyDataMap> = cache.prv_key_data.decrypt(old_secret)?;
-                let mut prv_key_map = old_prv_key_data.unwrap();
-                Self::reencrypt_master_payloads(&mut prv_key_map, old_secret, new_secret)?;
-                let new_prv_key_data = Decrypted::new(prv_key_map).encrypt(new_secret, cache.encryption_kind)?;
-                cache.prv_key_data.replace(new_prv_key_data);
-
+                Self::rekey(&mut cache, old_secret, new_secret)?;
                 Ok(())
             }
             Store::Storage(storage) => {
                 let _writer = self.writer().await?;
                 let (wallet, revision, previous) = {
                     let mut cache = self.cache.write().unwrap();
-                    let old_prv_key_data: Decrypted<PrvKeyDataMap> = cache.prv_key_data.decrypt(old_secret)?;
-                    let mut prv_key_map = old_prv_key_data.unwrap();
-                    Self::reencrypt_master_payloads(&mut prv_key_map, old_secret, new_secret)?;
-                    let new_prv_key_data = Decrypted::new(prv_key_map).encrypt(new_secret, cache.encryption_kind)?;
-                    let previous = cache.prv_key_data.clone();
-                    cache.prv_key_data.replace(new_prv_key_data);
+                    let previous = Self::rekey(&mut cache, old_secret, new_secret)?;
                     (cache.to_wallet(None, new_secret)?, self.revision.load(Ordering::SeqCst), previous)
                 };
                 let result = self.write(storage, wallet, revision).await;
@@ -357,7 +460,8 @@ impl LocalStoreInner {
                     // meanwhile, which only a reopen can reconcile
                     let mut cache = self.cache.write().unwrap();
                     if self.revision.load(Ordering::SeqCst) == revision {
-                        cache.prv_key_data.replace(previous);
+                        cache.prv_key_data.replace(previous.0);
+                        cache.payment_keys.replace(previous.1);
                     } else {
                         self.uncertain.store(true, Ordering::SeqCst);
                     }
@@ -365,6 +469,20 @@ impl LocalStoreInner {
                 result
             }
         }
+    }
+
+    /// Re-encrypts the cache's secrets from `old` to `new`; returns the previous ciphertexts.
+    fn rekey(cache: &mut Cache, old_secret: &Secret, new_secret: &Secret) -> Result<(Encrypted, Encrypted)> {
+        let old_prv_key_data: Decrypted<PrvKeyDataMap> = cache.prv_key_data.decrypt(old_secret)?;
+        let mut prv_key_map = old_prv_key_data.unwrap();
+        Self::reencrypt_master_payloads(&mut prv_key_map, old_secret, new_secret)?;
+        let new_prv_key_data = Decrypted::new(prv_key_map).encrypt(new_secret, cache.encryption_kind)?;
+        let new_payment_keys =
+            cache.payment_keys.decrypt::<PaymentKeyInventory>(old_secret)?.encrypt(new_secret, cache.encryption_kind)?;
+        let previous = (cache.prv_key_data.clone(), cache.payment_keys.clone());
+        cache.prv_key_data.replace(new_prv_key_data);
+        cache.payment_keys.replace(new_payment_keys);
+        Ok(previous)
     }
 
     fn reencrypt_master_payloads(map: &mut PrvKeyDataMap, old_secret: &Secret, new_secret: &Secret) -> Result<()> {
@@ -711,6 +829,41 @@ impl Interface for LocalStore {
     async fn wallet_import(&self, wallet_secret: &Secret, serialized_wallet_storage: &[u8]) -> Result<WalletDescriptor> {
         self.wallet_import_impl(wallet_secret, serialized_wallet_storage).await
     }
+
+    async fn payment_keys(&self, wallet_secret: &Secret) -> Result<PaymentKeyInventory> {
+        self.inner()?.payment_keys(wallet_secret)
+    }
+
+    async fn generate_payment_key_batch(&self, wallet_secret: &Secret, chain: [u8; 32], roles: Vec<(KeyRole, usize)>) -> Result<u32> {
+        self.inner()?.update_payment_keys(wallet_secret, |keys| keys.generate_batch(&chain, &roles)).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn verify_payment_key_backup(&self, wallet_secret: &Secret, batch: u32, artifact: &[u8]) -> Result<[u8; 32]> {
+        self.inner()?.verify_payment_key_backup(wallet_secret, batch, artifact, unixtime_as_millis_u64()).await
+    }
+
+    async fn acknowledge_payment_key_custody(
+        &self,
+        wallet_secret: &Secret,
+        batch: u32,
+        artifact_sha256: [u8; 32],
+        statement: &str,
+    ) -> Result<()> {
+        let now = unixtime_as_millis_u64();
+        self.inner()?
+            .update_payment_keys(wallet_secret, |keys| keys.acknowledge_custody(batch, &artifact_sha256, statement, now))
+            .await
+    }
+
+    async fn reserve_payment_key(&self, wallet_secret: &Secret, role: KeyRole, operation: &str) -> Result<Address> {
+        self.inner()?
+            .update_payment_keys(wallet_secret, |keys| {
+                let key = keys.reserve(role, operation)?.clone();
+                key.address(&keys.batch(key.batch)?.chain)
+            })
+            .await
+    }
 }
 
 #[async_trait]
@@ -919,6 +1072,7 @@ mod tests {
     mod durability {
         use super::*;
         use crate::storage::local::wallet::durable::{Stage, hook, temp_path};
+        use crate::storage::payment_keys;
         use std::path::{Path, PathBuf};
         use std::time::{Duration, Instant};
 
@@ -1164,6 +1318,207 @@ mod tests {
                 let _ = self.0.kill();
                 let _ = self.0.wait();
             }
+        }
+
+        // ~~~ H2: typed payment keys, verified backup coverage and allocation (P1-04 W2)
+
+        fn devnet() -> [u8; 32] {
+            kaspa_consensus_core::config::params::pq_devnet_params().pq_chain_id.unwrap()
+        }
+
+        /// The inventory in the file on disk, read without taking the profile lock.
+        async fn disk_inventory(folder: &Path, secret: &Secret) -> Result<PaymentKeyInventory> {
+            let storage = Storage::try_new_with_folder(folder.to_str().unwrap(), &format!("{NAME}.wallet"))?;
+            Ok(WalletStorage::try_load(&storage).await?.payload(secret)?.unwrap().payment_keys.clone())
+        }
+
+        type Summary = (Vec<([u8; 32], KeyRole, u32, KeyState)>, Vec<(u32, [u8; 32], Option<payment_keys::Coverage>)>);
+
+        /// Everything a round trip must preserve: each key's commitment, role, batch and state, each batch's coverage.
+        fn summary(inv: &PaymentKeyInventory) -> Summary {
+            (
+                inv.keys.iter().map(|k| (k.commitment, k.role, k.batch, k.state.clone())).collect(),
+                inv.batches.iter().map(|b| (b.id, b.digest, b.coverage.clone())).collect(),
+            )
+        }
+
+        /// Exports, keeps the artifact in a separate directory, reads it back, verifies it and acknowledges custody.
+        async fn back_up(store: &LocalStore, secret: &Secret, batch: u32) -> Result<Vec<u8>> {
+            let artifact = store.wallet_export(secret, WalletExportOptions { include_transactions: false }).await?;
+            let elsewhere = tempfile::tempdir().unwrap();
+            std::fs::write(elsewhere.path().join("backup.wallet"), &artifact)?;
+            let artifact = std::fs::read(elsewhere.path().join("backup.wallet"))?;
+            let sha = store.verify_payment_key_backup(secret, batch, &artifact).await?;
+            store.acknowledge_payment_key_custody(secret, batch, sha, "test: disposable copy in a separate directory").await?;
+            Ok(artifact)
+        }
+
+        #[cfg_attr(
+            not(all(target_os = "linux", target_arch = "x86_64")),
+            ignore = "Core's PaymentKey::generate supports Linux x86_64 only"
+        )]
+        #[test]
+        fn h2_generate_verify_cover_reserve_and_round_trip() -> Result<()> {
+            futures::executor::block_on(async {
+                use sha2::{Digest, Sha256};
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let a = pw("a");
+                let batch = store
+                    .generate_payment_key_batch(&a, devnet(), vec![(KeyRole::Receive, 2), (KeyRole::Change, 2), (KeyRole::Payout, 1)])
+                    .await?;
+
+                // committed uncovered: on disk, nothing allocatable
+                let disk = disk_inventory(dir.path(), &a).await?;
+                assert_eq!(disk.keys.len(), 5);
+                assert!(disk.keys.iter().all(|k| k.state == KeyState::Fresh) && disk.batch(batch)?.coverage.is_none());
+                disk.validate()?;
+                assert!(matches!(
+                    store.reserve_payment_key(&a, KeyRole::Payout, "mining-payout").await,
+                    Err(Error::PaymentKeysExhausted(KeyRole::Payout))
+                ));
+
+                // damaged, truncated or wrong-password artifacts are rejected and change nothing
+                let artifact = store.wallet_export(&a, WalletExportOptions { include_transactions: false }).await?;
+                let mut tampered = artifact.clone();
+                let at = tampered.len() - 40;
+                tampered[at] ^= 1;
+                assert!(store.verify_payment_key_backup(&a, batch, &tampered).await.is_err());
+                assert!(store.verify_payment_key_backup(&a, batch, &artifact[..artifact.len() / 2]).await.is_err());
+                assert!(store.verify_payment_key_backup(&pw("wrong"), batch, &artifact).await.is_err(), "wrong live password");
+                assert!(disk_inventory(dir.path(), &a).await?.batch(batch)?.coverage.is_none());
+
+                // verified, but not covered until custody is acknowledged
+                let sha = store.verify_payment_key_backup(&a, batch, &artifact).await?;
+                assert_eq!(sha, <[u8; 32]>::from(Sha256::digest(&artifact)));
+                assert!(store.reserve_payment_key(&a, KeyRole::Payout, "mining-payout").await.is_err());
+                store.acknowledge_payment_key_custody(&a, batch, sha, "test: disposable copy in a separate directory").await?;
+
+                // the payout destination is durable before it is returned, and a retry gets the same one
+                let payout = store.reserve_payment_key(&a, KeyRole::Payout, "mining-payout").await?;
+                assert_eq!((payout.prefix, payout.version), (Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash));
+                let disk = disk_inventory(dir.path(), &a).await?;
+                let held = disk.keys.iter().find(|k| k.state == KeyState::Allocated("mining-payout".into())).unwrap();
+                assert_eq!(held.commitment.as_slice(), payout.payload.as_slice());
+                assert_eq!(store.reserve_payment_key(&a, KeyRole::Payout, "mining-payout").await?, payout);
+                assert!(store.reserve_payment_key(&a, KeyRole::Payout, "other").await.is_err(), "one payout key in the batch");
+
+                // a later batch is not covered by the earlier artifact
+                let second = store.generate_payment_key_batch(&a, devnet(), vec![(KeyRole::Receive, 1)]).await?;
+                assert!(store.verify_payment_key_backup(&a, second, &artifact).await.is_err());
+                let receive = store.reserve_payment_key(&a, KeyRole::Receive, "receive-1").await?; // from batch 0
+                let before = summary(&store.payment_keys(&a).await?);
+
+                // reopen, password change, export and restore preserve keys, commitments, reservations and coverage
+                store.close().await?;
+                let store = open(dir.path(), &a).await?;
+                assert_eq!(summary(&store.payment_keys(&a).await?), before);
+                store.change_secret(&a, &pw("b")).await?;
+                assert!(store.payment_keys(&a).await.is_err());
+                store.close().await?;
+                let store = open(dir.path(), &pw("b")).await?;
+                assert_eq!(summary(&store.payment_keys(&pw("b")).await?), before);
+                // the old artifact still opens with the old password only
+                assert!(LocalStoreInner::restore_in_isolation(dir.path(), &a, &artifact).await.is_ok());
+                assert!(LocalStoreInner::restore_in_isolation(dir.path(), &pw("b"), &artifact).await.is_err());
+                // so it cannot be verified as a backup of the wallet under its new password
+                assert!(store.verify_payment_key_backup(&pw("b"), batch, &artifact).await.is_err());
+                assert!(std::fs::read_dir(dir.path())?.all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".verify")));
+
+                // an artifact copied in place of the wallet file (not imported) does not hand out its fresh keys either
+                let copied = tempfile::tempdir().unwrap();
+                std::fs::write(copied.path().join(format!("{NAME}.wallet")), &artifact)?;
+                let copy = open(copied.path(), &a).await?;
+                assert!(copy.payment_keys(&a).await?.keys().iter().all(|k| *k.state() != KeyState::Fresh));
+                assert!(copy.reserve_payment_key(&a, KeyRole::Receive, "receive-2").await.is_err());
+                copy.close().await?;
+
+                let restored_dir = tempfile::tempdir().unwrap();
+                let exported = store.wallet_export(&pw("b"), WalletExportOptions { include_transactions: false }).await?;
+                store.close().await?;
+                let restored = store_at(restored_dir.path());
+                let descriptor = restored.wallet_import(&pw("b"), &exported).await?;
+                restored.open(&pw("b"), OpenArgs::new(Some(descriptor.filename))).await?;
+                let inv = restored.payment_keys(&pw("b")).await?;
+                let (keys, batches) = summary(&inv);
+                assert_eq!(batches, before.1);
+                for ((c, role, b, state), (c0, role0, b0, state0)) in keys.iter().zip(&before.0) {
+                    assert_eq!((c, role, b), (c0, role0, b0));
+                    // allocated keys keep their reservation; fresh ones are retired on restore
+                    assert_eq!(state, &if *state0 == KeyState::Fresh { KeyState::Retired } else { state0.clone() });
+                }
+                assert_eq!(restored.reserve_payment_key(&pw("b"), KeyRole::Receive, "receive-1").await?, receive);
+                assert!(restored.reserve_payment_key(&pw("b"), KeyRole::Receive, "receive-2").await.is_err());
+                restored.close().await?;
+                Ok(())
+            })
+        }
+
+        #[cfg_attr(
+            not(all(target_os = "linux", target_arch = "x86_64")),
+            ignore = "Core's PaymentKey::generate supports Linux x86_64 only"
+        )]
+        #[test]
+        fn h2_concurrent_last_key_reservation_commits_once() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let a = pw("a");
+                let batch = store.generate_payment_key_batch(&a, devnet(), vec![(KeyRole::Receive, 1)]).await?;
+                back_up(&store, &a, batch).await?;
+                let (x, y) = futures::join!(
+                    store.reserve_payment_key(&a, KeyRole::Receive, "x"),
+                    store.reserve_payment_key(&a, KeyRole::Receive, "y")
+                );
+                assert!(x.is_ok() != y.is_ok(), "exactly one reservation commits");
+                assert!(matches!(x.err().or(y.err()), Some(Error::PaymentKeysExhausted(KeyRole::Receive))));
+                let disk = disk_inventory(dir.path(), &a).await?;
+                assert_eq!(disk.keys.iter().filter(|k| matches!(k.state, KeyState::Allocated(_))).count(), 1);
+                store.close().await?;
+                Ok(())
+            })
+        }
+
+        #[cfg_attr(
+            not(all(target_os = "linux", target_arch = "x86_64")),
+            ignore = "Core's PaymentKey::generate supports Linux x86_64 only"
+        )]
+        #[test]
+        fn h2_lost_reservation_acknowledgement_recovers_the_same_key() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let a = pw("a");
+                let batch = store.generate_payment_key_batch(&a, devnet(), vec![(KeyRole::Receive, 2)]).await?;
+                back_up(&store, &a, batch).await?;
+
+                // the reservation reached the disk but its acknowledgement was lost
+                hook::fail_at(Some(Stage::Renamed));
+                assert!(matches!(store.reserve_payment_key(&a, KeyRole::Receive, "op1").await, Err(Error::WalletStorageUncertain(_))));
+                assert!(store.reserve_payment_key(&a, KeyRole::Receive, "op1").await.is_err(), "no exposure while uncertain");
+                store.close().await?;
+                let store = open(dir.path(), &a).await?;
+                let op1 = store.reserve_payment_key(&a, KeyRole::Receive, "op1").await?;
+                let disk = disk_inventory(dir.path(), &a).await?;
+                let held = disk.keys.iter().find(|k| k.state == KeyState::Allocated("op1".into())).unwrap();
+                assert_eq!(held.commitment.as_slice(), op1.payload.as_slice(), "the same intact reservation");
+
+                // a reservation that never reached the disk is rolled back in memory too
+                hook::fail_at(Some(Stage::TempSynced));
+                assert!(store.reserve_payment_key(&a, KeyRole::Receive, "op2").await.is_err());
+                assert!(!store.inner()?.is_modified());
+                assert!(store.payment_keys(&a).await?.keys.iter().all(|k| k.state != KeyState::Allocated("op2".into())));
+                let op2 = store.reserve_payment_key(&a, KeyRole::Receive, "op2").await?;
+                assert_ne!(op1, op2, "another operation cannot take op1's key");
+                assert!(store.reserve_payment_key(&a, KeyRole::Receive, "op3").await.is_err(), "exhausted");
+
+                // a verification still holding the pre-rotation password cannot record coverage
+                let artifact = store.wallet_export(&a, WalletExportOptions { include_transactions: false }).await?;
+                store.change_secret(&a, &pw("b")).await?;
+                assert!(store.verify_payment_key_backup(&a, batch, &artifact).await.is_err());
+                store.close().await?;
+                Ok(())
+            })
         }
 
         fn spawn_child(env: &[(&str, &str)]) -> Child {

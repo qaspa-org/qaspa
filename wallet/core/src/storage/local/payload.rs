@@ -3,7 +3,7 @@
 //!
 
 use crate::imports::*;
-use crate::storage::{AddressBookEntry, PrvKeyData, PrvKeyDataId};
+use crate::storage::{AddressBookEntry, PaymentKeyInventory, PrvKeyData, PrvKeyDataId};
 use kaspa_bip32::Mnemonic;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -13,14 +13,17 @@ pub struct Payload {
     pub accounts: Vec<AccountStorage>,
     pub address_book: Vec<AddressBookEntry>,
     pub encrypt_transactions: Option<EncryptionKind>,
+    /// typed PQ payment keys, version 2 and later
+    #[serde(skip)]
+    pub payment_keys: PaymentKeyInventory,
 }
 
 impl Payload {
     const STORAGE_MAGIC: u32 = 0x41544144;
-    const STORAGE_VERSION: u32 = 1;
+    const STORAGE_VERSION: u32 = 2;
 
     pub fn new(prv_key_data: Vec<PrvKeyData>, accounts: Vec<AccountStorage>, address_book: Vec<AddressBookEntry>) -> Self {
-        Self { prv_key_data, accounts, address_book, encrypt_transactions: None }
+        Self { prv_key_data, accounts, address_book, encrypt_transactions: None, payment_keys: Default::default() }
     }
 }
 
@@ -61,6 +64,7 @@ impl BorshSerialize for Payload {
         BorshSerialize::serialize(&self.accounts, writer)?;
         BorshSerialize::serialize(&self.address_book, writer)?;
         BorshSerialize::serialize(&self.encrypt_transactions, writer)?;
+        BorshSerialize::serialize(&self.payment_keys, writer)?;
 
         Ok(())
     }
@@ -77,8 +81,9 @@ impl BorshDeserialize for Payload {
         let accounts = BorshDeserialize::deserialize_reader(reader)?;
         let address_book = BorshDeserialize::deserialize_reader(reader)?;
         let encrypt_transactions = if version >= 1 { BorshDeserialize::deserialize_reader(reader)? } else { None };
+        let payment_keys = if version >= 2 { BorshDeserialize::deserialize_reader(reader)? } else { Default::default() };
 
-        Ok(Self { prv_key_data, accounts, address_book, encrypt_transactions })
+        Ok(Self { prv_key_data, accounts, address_book, encrypt_transactions, payment_keys })
     }
 }
 
@@ -93,6 +98,16 @@ mod tests {
         let guard = StorageGuard::new(&storable_in);
         let _storable_out = guard.validate()?;
 
+        Ok(())
+    }
+    #[test]
+    fn version_1_payload_reads_with_no_payment_keys() -> Result<()> {
+        let mut bytes = borsh::to_vec(&Payload::new(vec![], vec![], vec![]))?;
+        assert_eq!(bytes[4..8], 2u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+        bytes.truncate(bytes.len() - 8); // an empty inventory: two empty vectors
+        let payload = Payload::try_from_slice(&bytes)?;
+        assert!(payload.payment_keys.is_empty());
         Ok(())
     }
 }
