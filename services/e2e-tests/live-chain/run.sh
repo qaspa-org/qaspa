@@ -332,21 +332,46 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     wait_for 120 "explorer" curl -fsS http://127.0.0.1:5174/ || { cat "$work/explorer-5174.log"; exit 1; }
     wait_for 120 "wrong-chain explorer" curl -fsS http://127.0.0.1:5175/
     wait_for 60 "socket server" curl -fsS "http://127.0.0.1:$SOCKET_PORT/docs"
-    # resume mining after the page has loaded its first balance
-    (sleep 20; exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
-        --threads 2 --target-bps 1 --stats-port 0) >>"$work/miner.log" 2>&1 &
-    pids+=($!)
-    (cd "$services/explorer" && CI=1 TEST_BASE_URL=http://127.0.0.1:5174 LIVE_PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
-        LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_WRONG_CHAIN_BASE_URL=http://127.0.0.1:5175 LIVE_MONEY="$live_money" LIVE_H4_RECEIPT="$h4_receipt" \
-        PLAYWRIGHT_JSON_OUTPUT_FILE="$work/browser-results.json" \
-        npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --forbid-only --reporter=line,json) \
-        || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; exit 1; }
-    "$PYTHON" - "$work/browser-results.json" <<'PY'
+    # Live hints and exact money verification have different observation checkpoints.
+    # During mining /ready must remain free to report an incomplete index; never relax it to satisfy a test.
+    wait_for 60 "initial verified index" curl -fsS "http://127.0.0.1:$API_PORT/ready"
+    browser_tests() {
+        local phase=$1; shift
+        (cd "$services/explorer" && CI=1 TEST_BASE_URL=http://127.0.0.1:5174 LIVE_PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
+            LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_WRONG_CHAIN_BASE_URL=http://127.0.0.1:5175 LIVE_MONEY="$live_money" LIVE_H4_RECEIPT="$h4_receipt" \
+            LIVE_START_MINING="$work/start-browser-miner" PLAYWRIGHT_JSON_OUTPUT_FILE="$work/browser-$phase.json" \
+            npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --forbid-only --reporter=line,json "$@") \
+            || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; curl -sS "http://127.0.0.1:$API_PORT/ready" || true; return 1; }
+    }
+
+    # Start real mining only when a live browser has captured its initial balance.
+    (
+        wait_for 120 "browser baseline" test -s "$work/start-browser-miner"
+        exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
+            --threads 2 --target-bps 1 --stats-port 0
+    ) >>"$work/miner.log" 2>&1 &
+    browser_miner=$!
+    pids+=($browser_miner)
+    live_pattern='socket block hints refresh|missed real socket hints recover'
+    browser_tests live --grep "$live_pattern"
+    kill -TERM "$browser_miner"; wait "$browser_miner" 2>/dev/null || true
+
+    # The prior CI failure occurred because the exact money test raced the live miner and /ready correctly returned 503.
+    # Stop funding, require the actual selected-chain cursor and a successful readiness response, then verify the UI.
+    (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
+        "$PYTHON" -c "from tests import live_check; live_check.wait_caught_up(timeout=300)") \
+        || { tail -40 "$work/indexer.log"; exit 1; }
+    wait_for 60 "verified index after live events" curl -fsS "http://127.0.0.1:$API_PORT/ready" \
+        || { curl -sS "http://127.0.0.1:$API_PORT/ready"; tail -40 "$work/indexer.log"; exit 1; }
+    browser_tests checkpoint --grep-invert "$live_pattern"
+    "$PYTHON" - "$work/browser-live.json" "$work/browser-checkpoint.json" <<'PY'
 import json,sys
-stats=json.load(open(sys.argv[1]))["stats"]
-# A money or socket skip is not a successful pipeline qualification.
-assert stats["expected"] >= 7 and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
-print(f"Browser qualification: {stats['expected']} passed, 0 skipped, 0 failed, 0 flaky")
+total=0
+for filename, expected in zip(sys.argv[1:], (2, 5)):
+    stats=json.load(open(filename))["stats"]
+    assert stats["expected"] == expected and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
+    total += stats["expected"]
+print(f"Browser qualification: {total} passed, 0 skipped, 0 failed, 0 flaky")
 PY
 fi
 

@@ -4,7 +4,7 @@
  */
 import { formatSompi, parseSompi } from "../../app/utils/sompi";
 import { expect, test } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const address = process.env.LIVE_PAYOUT_ADDRESS ?? "";
 const apiBase = process.env.LIVE_API_URL ?? "";
@@ -18,6 +18,11 @@ test.beforeEach(({ page }) => {
   page.on("response", (r) => r.status() >= 400 && console.log(`http ${r.status()} ${r.url()}`));
   page.on("console", (m) => m.type() === "error" && console.log(`console ${m.text()}`));
 });
+
+// In the integration harness the miner is held until a live browser has established its baseline.
+const startLiveMining = () => {
+  if (process.env.LIVE_START_MINING) writeFileSync(process.env.LIVE_START_MINING, "ready\n");
+};
 
 const apiBalance = async (request: import("@playwright/test").APIRequestContext) => {
   const r = await request.get(`${apiBase}/addresses/${address}/balance`);
@@ -33,7 +38,7 @@ test("address page shows the indexed balance exactly and no index warning", asyn
   await expect(page.getByTestId("balance-state")).toHaveCount(0);
 });
 
-// mining may resume during this test, so the newest row is compared with a fresh API reading
+// Compare the newest row with a fresh API reading at a verified checkpoint.
 const newestPaid = async (request: import("@playwright/test").APIRequestContext) => {
   const r = await request.get(`${apiBase}/addresses/${address}/full-transactions?limit=1`);
   const t = (await r.json()).transactions[0];
@@ -62,7 +67,8 @@ test("socket block hints refresh the balance without a reload", async ({ page, r
   await expect(page.getByTestId("balance")).toHaveText(before);
   await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
 
-  // the runner resumes mining now; the page must follow the indexed balance from socket hints alone
+  startLiveMining();
+  // The runner resumes mining now; the page must follow the indexed balance from socket hints alone
   await expect(page.getByTestId("balance")).not.toHaveText(before, { timeout: 150_000 });
   await expect(async () => {
     expect(await page.getByTestId("balance").textContent()).toBe(await apiBalance(request));
@@ -88,6 +94,7 @@ test("missed real socket hints recover from the authoritative API without reload
   await expect(page.getByTestId("balance")).toBeVisible();
   const before = await page.getByTestId("balance").textContent();
   await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+  startLiveMining();
   await expect.poll(() => dropped, { timeout: 60_000 }).toBeGreaterThan(0);
   await expect.poll(() => apiBalance(request), { timeout: 60_000 }).not.toBe(before);
   drop = false;
@@ -111,7 +118,7 @@ test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ 
   await expect(page.getByTestId("balance")).toHaveCount(0);
 });
 
-test("a real PQ payment: the recipient shows the exact amount and the transaction its exact fee", async ({ page }) => {
+test("a real PQ payment: the recipient shows the exact amount and the transaction its exact fee", async ({ page, request }) => {
   test.skip(!process.env.LIVE_MONEY && !process.env.LIVE_H4_RECEIPT, "no money phase");
   const h4 = process.env.LIVE_H4_RECEIPT ? JSON.parse(readFileSync(process.env.LIVE_H4_RECEIPT, "utf8")) : null;
   if (h4) expect(h4.label).toBe("H4");
@@ -121,6 +128,9 @@ test("a real PQ payment: the recipient shows the exact amount and the transactio
         .trim()
         .split("\n")
         .map((l) => JSON.parse(l));
+  // Monetary verification requires a closed indexed view. The live-event phase has its own assertions.
+  const ready = await request.get(`${apiBase}/ready`);
+  expect(ready.status(), await ready.text()).toBe(200);
   const [pay1, last] = [pays[0], pays[pays.length - 1]]; // the last recipient received exactly one payment
   await page.goto(`/addresses/${last.to}`);
   await expect(page.getByTestId("balance")).toHaveText(
