@@ -674,6 +674,29 @@ UTF-8-safe bounded rejection text, and DAA-score arithmetic at u64::MAX. This is
 the selected narrow guard slice only; storage-mass, trusted-body and header-only-chain
 changes remain conditional/deferred as recorded in the implementation map.
 
+### sync-bridge-lifecycle
+
+~~~bash
+cargo test --locked -p kaspa-stratum-bridge fd_budget_checks_conversions_and_reservations_before_node_start
+cargo test --locked -p kaspa-stratum-bridge bitmain_extranonce2_size_validates_hex_and_eight_byte_boundary
+cargo test --locked -p kaspa-stratum-bridge bitmain_subscribe_response_rejects_invalid_extranonce
+cargo test --locked -p kaspa-stratum-bridge bitmain_set_extranonce_notification_rejects_invalid_extranonce
+cargo test --locked -p kaspa-stratum-bridge bitmain_set_extranonce_notification_sends_valid_remaining_size
+cargo test --locked -p kaspa-stratum-bridge set_client_vardiff_does_not_recreate_pruned_stats
+cargo test --locked -p kaspa-stratum-bridge worker_session_metric_reinitialization_preserves_accounting
+cargo test --locked -p kaspa-stratum-bridge disconnected_worker_block_totals_remain_available
+node --test bridge/tests/dashboard-blocks.test.cjs
+~~~
+
+**Source:** bridge/src/inprocess_node.rs, bridge/src/default_client.rs,
+bridge/src/share_handler.rs, bridge/src/prom.rs and bridge/tests/dashboard-blocks.test.cjs.
+
+**Coverage:** Checked FD conversions and positive budget before node startup; valid and
+invalid Bitmain extranonce values in both subscribe and set-extranonce response paths;
+pruned worker-stat lookup without recreation; reconnect accounting retention; offline
+worker block totals; bounded and period-filtered dashboard data.
+
+
 
 ### sync-sdk-and-msrv
 
