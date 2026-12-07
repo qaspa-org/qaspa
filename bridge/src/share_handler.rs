@@ -1250,14 +1250,14 @@ impl ShareHandler {
 
             record_weak_share(&self.worker_prom_context(&ctx, ""));
 
+            // Release before sending the rejection: a miner may retry as soon
+            // as it receives the response, and VarDiff may already have changed.
+            // LowDiff is target-relative, so never cache it under header identity.
+            self.duplicate_submit_guard.lock().forget(&submit_key);
+
             if let Some(id) = &event.id {
                 let _ = ctx.reply_low_diff_share(id).await;
             }
-
-            // LowDiff depends on the current pool target, which VarDiff may
-            // change while this job remains in the ring. Do not cache a target-
-            // relative rejection under the immutable header/nonce identity.
-            self.duplicate_submit_guard.lock().forget(&submit_key);
             return Ok(());
         }
 
