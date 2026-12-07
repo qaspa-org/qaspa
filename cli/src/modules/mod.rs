@@ -27,6 +27,7 @@ pub mod network;
 pub mod node;
 pub mod open;
 pub mod ping;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pq;
 pub mod pskb;
 pub mod reload;
@@ -60,12 +61,16 @@ pub fn register_handlers(cli: &Arc<KaspaCli>) -> Result<()> {
         cli.handlers(),
         [
             account, address, close, connect, details, disconnect, estimate, exit, export, guide, health, help, history, rpc, list,
-            miner, message, monitor, mute, network, node, open, ping, pq, pskb, reload, select, send, server, settings, sweep, track,
+            miner, message, monitor, mute, network, node, open, ping, pskb, reload, select, send, server, settings, sweep, track,
             transfer, wallet,
             // halt,
             // theme,  start, stop
         ]
     );
+
+    // Stage B PQ commands use the native durable filesystem path; WASM is not a qualified target.
+    #[cfg(not(target_arch = "wasm32"))]
+    register_handlers!(cli, cli.handlers(), [pq]);
 
     Ok(())
 }
