@@ -183,8 +183,11 @@ jobs:
                 // GitHub's branch/PR API snapshot is catching up. Never cancel it.
                 if (createdDuringCleanup && staleHead) return false;
                 // Path-filtered workflows may have no replacement for the new head.
+                // An old-head push is obsolete once a current-head PR run is active.
+                // A same-head push duplicate is cancelled only after the PR run succeeds.
+                const requireSuccessfulPullRequestReplacement = !staleHead;
                 const replacementExists = hasReplacement(run, run.event) ||
-                  (sameRepositoryPush && hasReplacement(run, "pull_request", true));
+                  (sameRepositoryPush && hasReplacement(run, "pull_request", requireSuccessfulPullRequestReplacement));
                 return (staleHead && replacementExists) || duplicatePush;
               }
 
