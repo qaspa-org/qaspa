@@ -523,8 +523,8 @@ async fn daemon_block_reward_info_test() {
     assert!(rpc_client.get_block_reward_info(Hash::from_bytes([0xAB; 32])).await.is_err());
 
     // Build five siblings against the same parent. With K=2, at least one
-    // sibling is red and the next block must account for the aggregate red
-    // reward in the selected parent's GetBlockRewardInfo result.
+    // sibling is red. The merger pays that red aggregate to its own miner;
+    // a later child verifies the aggregate in the merger's selected-parent reward.
     let before_siblings = rpc_client.get_block_dag_info().await.unwrap().block_count;
     let mut sibling_templates = Vec::with_capacity(5);
     for index in 0..5u8 {
@@ -699,7 +699,6 @@ async fn daemon_block_reward_info_test() {
     assert_eq!(merged_current.merging_chain_block_hash, Some(hashes[1]));
     assert_eq!(merged_current.reward_amount, merged.reward_amount);
 
-
     // Compare all native RPC transports against exactly the same locally mined
     // blocks, using the ports selected by the existing daemon fixture.
     let ports = {
@@ -721,10 +720,10 @@ async fn daemon_block_reward_info_test() {
         tokio::time::timeout(Duration::from_secs(10), wrpc.connect(Some(options))).await.unwrap().unwrap();
 
         for (hash, expected) in [
-        (hashes[0], &merged_current),
-        (merger_hash, &merger_reward),
-        (child_hash, &child_unmerged),
-    ] {
+            (hashes[0], &merged_current),
+            (merger_hash, &merger_reward),
+            (child_hash, &child_unmerged),
+        ] {
             let actual = wrpc.get_block_reward_info(hash).await.unwrap();
             assert_eq!(actual.header.hash, expected.header.hash);
             assert_eq!(actual.block_color, expected.block_color);
