@@ -4,7 +4,7 @@ use itertools::Itertools;
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::tx::ScriptPublicKey;
 use kaspa_core::{debug, trace};
-use kaspa_txscript::{extract_script_pub_key_address, pay_to_address_script};
+use kaspa_txscript::{extract_script_pub_key_address, pay_to_address_script, script_class::ScriptClass};
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::{
     collections::{HashMap, HashSet, hash_map, hash_set},
@@ -460,6 +460,18 @@ impl Tracker {
 
     pub fn get_address_at_index(&self, index: Index, prefix: Prefix) -> Option<Address> {
         self.inner.read().get_index_address(index, prefix)
+    }
+
+    /// Reconstruct a script-based internal subscription scope, not an address on a caller-specified network.
+    /// Keep the legacy canonical prefix while preserving the compact PQ class's only valid prefix.
+    pub(crate) fn canonical_address_at_index(&self, index: Index) -> Option<Address> {
+        let inner = self.inner.read();
+        let spk = inner.get_index(index)?;
+        let prefix = match ScriptClass::from_script(spk) {
+            ScriptClass::PubKeyMLDSAHash => Prefix::PqDevnet,
+            _ => Prefix::Mainnet,
+        };
+        extract_script_pub_key_address(spk, prefix).ok()
     }
 
     pub fn contains<T: Indexer>(&self, indexes: &T, spk: &ScriptPublicKey) -> bool {

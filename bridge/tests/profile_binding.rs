@@ -130,7 +130,9 @@ async fn reward_checkpoint(
                 let after = client.get_block_dag_info().await.unwrap();
                 let stable = after.sink == sink && before.virtual_daa_score == after.virtual_daa_score;
                 let current_tip_reward = expected.last().is_some_and(|(outpoint, _)| {
-                    entries.iter().any(|entry| entry.outpoint == *outpoint && entry.utxo_entry.block_daa_score == after.virtual_daa_score)
+                    entries
+                        .iter()
+                        .any(|entry| entry.outpoint == *outpoint && entry.utxo_entry.block_daa_score == after.virtual_daa_score)
                 });
                 if stable
                     && current_tip_reward
@@ -182,7 +184,9 @@ async fn reward_checkpoint(
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("rewards at {sink} not indexed: expected {expected:?}, last view {last_view:?}, entries {last_entries:?}"))
+    .unwrap_or_else(|_| {
+        panic!("rewards at {sink} not indexed: expected {expected:?}, last view {last_view:?}, entries {last_entries:?}")
+    })
 }
 
 fn identity_rejection<T>(result: anyhow::Result<T>) {
@@ -575,8 +579,7 @@ async fn run_profile_binding() {
     identity_rejection(KaspaApi::new_with_identity(endpoint.clone(), None, Some(wrong), shutdown_rx.clone()).await);
 
     let api = KaspaApi::new_with_identity(endpoint, None, Some(expected), shutdown_rx).await.unwrap();
-    let h2_fixture: serde_json::Value =
-        serde_json::from_str(H2_PAYOUT_FIXTURE).expect("H2 payout provenance fixture must parse");
+    let h2_fixture: serde_json::Value = serde_json::from_str(H2_PAYOUT_FIXTURE).expect("H2 payout provenance fixture must parse");
     assert_eq!(h2_fixture["schema"].as_str(), Some("qaspa.mining.h2-payout.v1"));
     assert_eq!(h2_fixture["network"].as_str(), Some("pq-devnet-1"));
     assert_eq!(h2_fixture["batch"]["id"].as_u64(), Some(0));
@@ -764,7 +767,10 @@ async fn run_profile_binding() {
         let missing = Hash::from_bytes([0xA5; 32]);
         assert!(observer.get_block(missing, true).await.is_err());
         assert!(observer.get_virtual_chain_from_block(missing, true, None).await.is_err());
-        eprintln!("PQ history scope: pruning point {}, checkpoint {advanced_hash}; missing checkpoint rejected", view.pruning_point_hash);
+        eprintln!(
+            "PQ history scope: pruning point {}, checkpoint {advanced_hash}; missing checkpoint rejected",
+            view.pruning_point_hash
+        );
     }
     let balances = api.get_balances_by_addresses(&[payout.clone(), payout_b.clone()]).await.unwrap();
     assert_eq!(balances.len(), 2);
@@ -862,7 +868,9 @@ async fn run_profile_binding() {
     restored_node.shutdown();
     drop(restored_node);
     eprintln!("H3_SNAPSHOT_REOPEN PASS: isolated copy restored exact indexed reward and acceptance checkpoint");
-    eprintln!("H3 PASS: H2-covered payout reward persisted and converged across three independent nodes; H4 spend and physical ASIC G5 not run");
+    eprintln!(
+        "H3 PASS: H2-covered payout reward persisted and converged across three independent nodes; H4 spend and physical ASIC G5 not run"
+    );
     // Reuse the exact port on a new directory with a different immutable chain.
     let mut replacement = Daemon::with_manager(Arc::new(ClientManager::new(replacement_args)), 32);
     let replacement_client = replacement.start().await;

@@ -165,11 +165,7 @@ impl Daemon {
 
     /// Prepare a fresh owned test directory before opening any database handles.
     /// The existing panic guard preserves a failed restore for diagnosis.
-    pub fn new_random_with_prepared_directory(
-        mut args: Args,
-        fd_total_budget: i32,
-        prepare: impl FnOnce(&std::path::Path),
-    ) -> Daemon {
+    pub fn new_random_with_prepared_directory(mut args: Args, fd_total_budget: i32, prepare: impl FnOnce(&std::path::Path)) -> Daemon {
         Self::fill_args_with_random_ports(&mut args);
         let client_manager = Arc::new(ClientManager::new(args));
         let directory = DaemonDirectory(Some(get_kaspa_tempdir()));

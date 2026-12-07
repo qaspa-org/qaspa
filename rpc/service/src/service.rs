@@ -929,7 +929,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let cursor_key = request.cursor.as_ref().and_then(|c| if c.cursor_key.is_empty() { None } else { Some(c.cursor_key.clone()) });
 
         let utxoindex = self.utxoindex.clone().ok_or(RpcError::NoUtxoIndex)?;
-        let mut raw_entries = index_query_result(utxoindex.get_utxos_by_script_version(target_version, cursor_key, fetch_limit).await)?;
+        let mut raw_entries =
+            index_query_result(utxoindex.get_utxos_by_script_version(target_version, cursor_key, fetch_limit).await)?;
 
         let mut next_cursor_raw: Option<(RpcTransactionOutpoint, Vec<u8>)> = None;
         if raw_entries.len() == fetch_limit

@@ -479,8 +479,7 @@ impl ShareHandler {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         match outcome {
             DuplicateSubmitOutcome::Accepted => {
-                ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
-                    .await?;
+                ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None }).await?;
             }
             DuplicateSubmitOutcome::InFlight => {
                 // The first attempt is still processing. No second block submission.
@@ -1043,7 +1042,8 @@ impl ShareHandler {
                                 == Some(NodeRejection::TemporarilyUnavailable)
                             {
                                 self.duplicate_submit_guard.lock().forget(&submit_key);
-                                let response = JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None);
+                                let response =
+                                    JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None);
                                 ctx.reply(response).await?;
                                 return Ok(());
                             }
@@ -1133,7 +1133,8 @@ impl ShareHandler {
                                 // The node adapter also releases its own submit guard
                                 // on that response, so a fresh submit is safe.
                                 self.duplicate_submit_guard.lock().forget(&submit_key);
-                                let response = JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None);
+                                let response =
+                                    JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None);
                                 ctx.reply(response).await?;
                                 return Ok(());
                             }
@@ -1298,8 +1299,7 @@ impl ShareHandler {
         let submit_key = if !pow_passed {
             let actual_hash = submitted_block_hash(&current_job.block, nonce_val);
             let actual_key = duplicate_submission_key(&wallet_addr, &worker_id, &actual_hash);
-            let outcome =
-                self.duplicate_submit_guard.lock().move_reservation(&submit_key, actual_key.clone(), Instant::now());
+            let outcome = self.duplicate_submit_guard.lock().move_reservation(&submit_key, actual_key.clone(), Instant::now());
             if let Some(outcome) = outcome {
                 return self.reply_duplicate_submission(&ctx, &event, &kaspa_api, &actual_key, outcome).await;
             }
@@ -2089,22 +2089,26 @@ mod retention_tests {
         const SUBMITTERS: usize = 16;
         let guard = Arc::new(Mutex::new(DuplicateSubmitGuard::new(Duration::from_secs(180), 32)));
         let barrier = Arc::new(std::sync::Barrier::new(SUBMITTERS));
-        let handles: Vec<_> = (0..SUBMITTERS).map(|_| {
-            let guard = Arc::clone(&guard);
-            let barrier = Arc::clone(&barrier);
-            std::thread::spawn(move || {
-                barrier.wait();
-                guard.lock().reserve("same-wallet|same-worker|0011223344556677".to_string(), Instant::now())
+        let handles: Vec<_> = (0..SUBMITTERS)
+            .map(|_| {
+                let guard = Arc::clone(&guard);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    guard.lock().reserve("same-wallet|same-worker|0011223344556677".to_string(), Instant::now())
+                })
             })
-        }).collect();
+            .collect();
         let outcomes: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
         assert_eq!(outcomes.iter().filter(|outcome| outcome.is_none()).count(), 1);
         assert_eq!(outcomes.iter().filter(|outcome| **outcome == Some(DuplicateSubmitOutcome::InFlight)).count(), SUBMITTERS - 1);
         let now = Instant::now();
         guard.lock().set_outcome("same-wallet|same-worker|0011223344556677", now, DuplicateSubmitOutcome::Accepted);
-        assert_eq!(guard.lock().reserve("same-wallet|same-worker|0011223344556677".to_string(), now), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(
+            guard.lock().reserve("same-wallet|same-worker|0011223344556677".to_string(), now),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
     }
-
 }
 
 #[cfg(test)]
@@ -2114,10 +2118,7 @@ mod node_submit_outcome_tests {
     #[test]
     fn definitive_node_rejection_is_distinct_from_unknown_submit_outcome() {
         assert_eq!(classify_node_rejection("Block rejected by node: Reject(BlockInvalid)"), Some(NodeRejection::Invalid));
-        assert_eq!(
-            classify_node_rejection("Block rejected by node: Reject(IsInIBD)"),
-            Some(NodeRejection::TemporarilyUnavailable)
-        );
+        assert_eq!(classify_node_rejection("Block rejected by node: Reject(IsInIBD)"), Some(NodeRejection::TemporarilyUnavailable));
         assert_eq!(
             classify_node_rejection("Block rejected by node: Reject(RouteIsFull)"),
             Some(NodeRejection::TemporarilyUnavailable)
@@ -2248,10 +2249,7 @@ mod duplicate_guard_tests {
         assert_eq!(guard.move_reservation(&requested, actual.clone(), now), None);
         let second_requested = duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([3; 32]));
         assert_eq!(guard.reserve(second_requested.clone(), later), None);
-        assert_eq!(
-            guard.move_reservation(&second_requested, actual.clone(), later),
-            Some(DuplicateSubmitOutcome::InFlight)
-        );
+        assert_eq!(guard.move_reservation(&second_requested, actual.clone(), later), Some(DuplicateSubmitOutcome::InFlight));
         assert_eq!(guard.get(&second_requested, later), None);
 
         // Once accepted, a correct-job retry and a repeated wrong-job retry
@@ -2259,10 +2257,7 @@ mod duplicate_guard_tests {
         guard.set_outcome(&actual, later, DuplicateSubmitOutcome::Accepted);
         assert_eq!(guard.reserve(actual.clone(), later), Some(DuplicateSubmitOutcome::Accepted));
         assert_eq!(guard.reserve(requested.clone(), later), None);
-        assert_eq!(
-            guard.move_reservation(&requested, actual.clone(), later),
-            Some(DuplicateSubmitOutcome::Accepted)
-        );
+        assert_eq!(guard.move_reservation(&requested, actual.clone(), later), Some(DuplicateSubmitOutcome::Accepted));
         assert_eq!(guard.get(&requested, later), None);
         assert_eq!(guard.get(&actual, later), Some(DuplicateSubmitOutcome::Accepted));
     }

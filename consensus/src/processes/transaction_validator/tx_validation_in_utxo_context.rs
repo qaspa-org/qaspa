@@ -295,11 +295,8 @@ mod tests {
         // Reaccepting it at a later entry DAA must move its eligibility boundary.
         for (entry_daa, pov_daa, immature) in [(2, 11, true), (2, 12, false), (2, 13, false), (3, 12, true), (3, 13, false)] {
             let populated = PopulatedTransaction::new(&tx, vec![UtxoEntry::new(1_000_000, script.clone(), entry_daa, true)]);
-            let expected = if immature {
-                Err(TxRuleError::ImmatureCoinbaseSpend(0, outpoint, entry_daa, pov_daa, maturity))
-            } else {
-                Ok(())
-            };
+            let expected =
+                if immature { Err(TxRuleError::ImmatureCoinbaseSpend(0, outpoint, entry_daa, pov_daa, maturity)) } else { Ok(()) };
             assert_eq!(tv.check_transaction_coinbase_maturity(&populated, pov_daa), expected);
         }
 

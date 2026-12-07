@@ -819,12 +819,8 @@ async fn send_client_diff(instance_id: &str, client: &StratumContext, _state: &M
 
     let diff_value =
         serde_json::Value::Number(serde_json::Number::from_f64(diff).unwrap_or_else(|| serde_json::Number::from(diff as u64)));
-    let diff_event = JsonRpcEvent {
-        jsonrpc: "2.0".to_string(),
-        method: "mining.set_difficulty".to_string(),
-        id: None,
-        params: vec![diff_value],
-    };
+    let diff_event =
+        JsonRpcEvent { jsonrpc: "2.0".to_string(), method: "mining.set_difficulty".to_string(), id: None, params: vec![diff_value] };
 
     if let Err(e) = client.send(diff_event).await {
         let wallet_addr = client.wallet_addr.lock().clone();

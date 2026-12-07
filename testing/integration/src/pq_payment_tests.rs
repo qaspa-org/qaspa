@@ -16,6 +16,7 @@ use kaspa_consensus_core::{
 use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
 use kaspa_mldsa::{PaymentKey, payment_commitment};
+use kaspa_notify::scope::UtxosChangedScope;
 use kaspa_rpc_core::{RpcBlockColor, RpcRawBlock, RpcUtxosByAddressesEntry, api::rpc::RpcApi};
 use kaspa_txscript::{pay_to_address_script, pq_signature_script, script_class::ScriptClass};
 use kaspa_utils::networking::ContextualNetAddress;
@@ -316,6 +317,29 @@ async fn run_core_payment(with_observer: bool) {
     let recipient = PaymentKey::generate().unwrap();
     let miner_address = address(&miner);
     let recipient_address = address(&recipient);
+
+    // Disconnect with an active selected PQ subscription. Both the server's single listener and
+    // its compounded parent scope must release the tracked script, without a wallet-side stop workaround.
+    let subscription_context = node.rpc_core_service().subscription_context();
+    let scope = UtxosChangedScope::new(vec![miner_address.clone()]);
+    for _ in 0..2 {
+        let subscriber = node.client_manager().new_client().await;
+        subscriber.start_notify(Default::default(), scope.clone().into()).await.unwrap();
+        eventually(
+            || async { subscription_context.address_tracker.get_address(&miner_address).is_some_and(|(_, count)| count > 0) },
+            "selected PQ subscription was not registered",
+        )
+        .await;
+        subscriber.disconnect().await.unwrap();
+        drop(subscriber);
+        eventually(
+            || async { subscription_context.address_tracker.get_address(&miner_address).is_none_or(|(_, count)| count == 0) },
+            "disconnect did not release the selected PQ subscription",
+        )
+        .await;
+        client.ping().await.unwrap();
+    }
+
     let miner_signer = PqPaymentSigner::new(chain, vec![miner]).unwrap();
     let recipient_signer = PqPaymentSigner::new(chain, vec![recipient]).unwrap();
     let mut wrong_chain = chain;
