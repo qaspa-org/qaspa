@@ -59,7 +59,7 @@ Use these states:
 | Deferred to A | No dependency from B except the explicitly identified shared foundation |
 | Separate future scope | Excluded from both the B release and first A update |
 
-The exact shared contract should be consolidated into one **planned new** file, `docs/protocol/PQ_PAYMENT_V1.md`, with a small reference corpus at **planned new** `testing/fixtures/pq_payment_v1.json` and an adjacent schema/README. These artifacts do not yet exist because this PR changes the plan only. Avoid several contradictory specifications or a generic protocol-registration framework.
+The exact shared contract is consolidated in `docs/protocol/PQ_PAYMENT_V1.md`, with the common reference corpus at `testing/fixtures/pq_payment_v1.json` and its adjacent schema/README. These artifacts define the disposable `pq-devnet-1` implementation candidate; they do not close independent cryptographic review, final measured limits or the P0-15 release freeze. Keep the contract/corpus revision and digest aligned. Avoid parallel specifications or a generic protocol-registration framework.
 
 ## 3. Shared decisions that must close before B
 
