@@ -157,7 +157,7 @@ impl WorkStats {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DuplicateSubmitOutcome {
     InFlight,
     Accepted,
