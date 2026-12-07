@@ -22,6 +22,11 @@ work="$(mktemp -d)"
 ctr="qaspa-wallet-e2e-$$"
 pids=()
 cleanup() {
+    local status=$?
+    if [ "$status" -ne 0 ] && [ -f "$work/node.log" ]; then
+        echo "== node A log tail (diagnostic)"
+        tail -n 120 "$work/node.log" || true
+    fi
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
     docker rm -f "$ctr" >/dev/null 2>&1 || true
 }
@@ -229,9 +234,33 @@ echo "== notifications: pq watch while rewards arrive and node A restarts (the C
 watcher=$!
 sleep 25
 mine 10
-kill "$node_a"; wait "$node_a" 2>/dev/null || true
+# Close node A through its normal signal handler, then verify that both RPC listeners
+# are actually available before asking the wallet to reconnect. A gRPC-only probe
+# can otherwise mistake a half-started node for a recovered endpoint.
+kill -INT "$node_a"
+node_exit=0
+wait "$node_a" || node_exit=$?
+[ "$node_exit" -eq 0 ] || { tail -n 120 "$work/node.log"; fail "node A did not shut down cleanly (exit $node_exit)"; }
 start_a
-for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
+grpc_ready=0
+wrpc_ready=0
+for _ in $(seq 60); do
+    if observe dag >/dev/null 2>&1; then grpc_ready=1; fi
+    if "$OBSERVER_PYTHON" - "$BORSH_PORT" <<'PY'
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1):
+    pass
+PY
+    then
+        wrpc_ready=1
+    fi
+    [ "$grpc_ready" -eq 1 ] && [ "$wrpc_ready" -eq 1 ] && break
+    sleep 1
+done
+if [ "$grpc_ready" -ne 1 ] || [ "$wrpc_ready" -ne 1 ]; then
+    tail -n 120 "$work/node.log"
+    fail "node A did not restore both gRPC and wRPC listeners (gRPC=$grpc_ready, wRPC=$wrpc_ready)"
+fi
 mine 8
 wait "$watcher" || fail "pq watch session"
 "$OBSERVER_PYTHON" - "$work/w1.out" <<'PY' || fail "pq watch did not converge through the reconnect"
