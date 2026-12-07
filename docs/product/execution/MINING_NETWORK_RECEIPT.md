@@ -966,3 +966,10 @@ accepted/spendable supply, DAG reward attribution or a public D07 decision.
 The source-input digest also covers the frozen payment schema and both
 independent genesis/emission reference scripts, so the retained evidence
 identifies the executable references as well as their data inputs.
+
+
+The reference also asserts the production table's integer-ceiling conversion,
+DAA-to-month calculation and terminal-table clamp, plus the exact DEVNET
+inheritance used by `pq_devnet_params()`. A change to either the source formula
+or selected profile declaration now invalidates this independent check rather
+than silently retaining old arithmetic.

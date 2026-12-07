@@ -37,9 +37,18 @@ assert re.search(r"\bpre_crescendo_target_time_per_block:\s*1000\s*,", devnet)
 assert re.search(r"\bcrescendo_activation:\s*ForkActivation::always\(\)", devnet)
 
 profile = require(r"pub fn pq_devnet_params\(\) -> Params \{(.*?)\n\}", PARAMS, "pq_devnet_params")
+assert "let mut params = DEVNET_PARAMS;" in profile
+assert "params.genesis = super::genesis::pq_devnet_genesis();" in profile
+assert "params.pq_chain_id = Some(super::genesis::PQ_DEVNET_CHAIN_ID);" in profile
 assert "params.skip_proof_of_work = false;" in profile
 assert "params.blockrate.coinbase_maturity = 10;" in profile
 assert "params.mldsa_master_activation = ForkActivation::never();" in profile
+
+# Confirm the runtime calculation path that this independent reference models.
+assert "SUBSIDY_BY_MONTH_TABLE[i].div_ceil(bps_history.after())" in COINBASE
+assert "(daa_score - self.deflationary_phase_daa_score) / self.bps_history.after()" in COINBASE
+assert "seconds_since_deflationary_phase_started / SECONDS_PER_MONTH" in COINBASE
+assert "subsidy_table[subsidy_month.min(subsidy_table.len() - 1)]" in COINBASE
 
 # pq-devnet inherits DEVNET's always-active 10 BPS schedule. The runtime
 # table divides each 1-BPS entry by 10 with integer ceiling.
