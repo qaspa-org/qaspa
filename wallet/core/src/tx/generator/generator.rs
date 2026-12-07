@@ -1757,4 +1757,17 @@ mod pq_generator_tests {
         assert_eq!(pending.change_output_index(), None);
         assert_eq!(pending.change_value(), 0);
     }
+    #[test]
+    fn pq_pending_transaction_rejects_classical_manual_signing_paths() {
+        let generator = Generator::try_new(settings(1, 40_000_000), None, None).unwrap();
+        let pending = generator.generate_transaction().unwrap().unwrap();
+        let private_key = [7; 32];
+        let all = kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
+
+        assert!(pending.create_input_signature(0, &private_key, all).is_err());
+        assert!(pending.sign_input(0, &private_key, all).is_err());
+        assert!(pending.try_sign_with_keys(&[private_key], Some(false)).is_err());
+        assert!(pending.transaction().inputs[0].signature_script.is_empty());
+    }
+
 }
