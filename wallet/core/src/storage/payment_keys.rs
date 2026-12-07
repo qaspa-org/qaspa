@@ -1279,8 +1279,7 @@ impl PaymentKeyInventory {
         if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
             return Ok(());
         }
-        let accepted =
-            !evidence.any_input_unspent && (evidence.own_output_present || evidence.spent_by_later_operation);
+        let accepted = !evidence.any_input_unspent && (evidence.own_output_present || evidence.spent_by_later_operation);
         if accepted {
             op.state = OperationState::Accepted;
         } else {
