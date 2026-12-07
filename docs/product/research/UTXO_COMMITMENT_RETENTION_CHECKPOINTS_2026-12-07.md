@@ -58,3 +58,22 @@ Reproduce from fixtures directory (assertions enabled):
 
     python3 utxo_trie_retention_spike.py
     python3 utxo_trie_checkpoint_spike.py
+
+## 6. Matched hash-queue inverse journal and branch replay
+
+[Source](fixtures/utxo_queue_retention_spike.py) · [raw results](fixtures/queue_retention_results.json). Same seed, synthetic full-record replacements, two selected-parent branches as the trie retention/checkpoint workloads in sections 2–3. The journal encodes the pre-update head/tail (96 bytes), operation count (8 bytes), and each event push/pop as one-byte operation flag plus 49-byte event. Full removed/added records remain in the common diff. This is a deliberately straightforward reversible operation log, not an optimized storage schema. Each branch is applied, undone to exact parent, replayed (including exact journal operation equality), and undone again; roots are checked at every transition, full queue/membership oracles at checkpoints. The base and ending event sequences and both indexes must match exactly, not just live-set identity.
+
+| UTXOs | Depth/branch | Pairs/block | Distinct blocks | Mean inverse journal bytes/block | Total inverse journal MB | Base event opening MB |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10,000 | 1,000 | 1 | 2,000 | 789.575 | 1.579 | 0.490 |
+| 10,000 | 100 | 32 | 200 | 20,825.500 | 4.165 | 0.490 |
+| 100,000 | 128 | 32 | 256 | 22,313.180 | 5.712 | 4.900 |
+| 10,000 | 256 | 32 | 512 | 19,959.762 | 10.219 | 0.490 |
+
+2,968 distinct modeled blocks; **5,936 forward and 5,936 inverse transitions**, 38 full-state checkpoints, 427,343 distinct logged operations; all four workloads PASS. Max recorded journal in 32-pair cases: 22,504 bytes. Exact replay reproduced journals as well as roots. No native DB writes, crash, actual GHOSTDAG or peer interoperability measured. The model retains all journals across two branches; the first trie workload has a rolling window, so direct total-byte comparison for that row is invalid.
+
+At the matched 10k/256/32 workload (section 3), base queue opening + base records + full inverse journal is 11,659,502 logical bytes, versus all-version trie nodes 39,679,433 or checkpoint64 tree nodes 13,516,806 or checkpoint128 tree nodes 10,283,264. All have the same common full diff (3,112,960 bytes) and illustrative root/parent metadata (32,768 bytes) excluded here. **These are different reconstruction/service policies**, not like-for-like random-access or disk benchmarks. The queue's base-only policy may replay up to 256 blocks from base; trie checkpoint64 at most 63 in the modeled branches. Queue numbers exclude additional durable indexes, active queue copies, checkpoint snapshots, allocation metadata, GC and WAL; trie includes duplicated full-record leaves and refcounts but excludes DB effects. Do not conclude that Q is intrinsically smaller than T2 or that T2 is faster to recover. An optimized queue may retain only some inverse journals or reconstruct from exact queue checkpoints; a canonical trie may use a different node layout. These are implementation tradeoffs to measure, not root format changes.
+
+A sensitivity case at 1.08M hypothetical retained blocks times 22,313 bytes/block yields about 24.1 GB of uncompressed inverse-journal payload, not a predicted database size or actual retention requirement. This is in addition to common diffs and the required queue state. It makes long-horizon native storage profiling necessary for Q as well as T. Exact queue history is mandatory for history-dependent roots, but storing every push/pop forever is not necessarily mandatory if replay/recovery policy is qualified. No claim of bounded production resource usage.
+
+Reproduce: `python3 utxo_queue_retention_spike.py` from fixtures with assertions enabled. No new required CI, root selection, consensus changes or PR hold. Keep both candidates in the owner decision set.
