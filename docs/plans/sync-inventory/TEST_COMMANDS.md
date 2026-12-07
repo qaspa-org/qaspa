@@ -565,7 +565,7 @@ cargo test --locked -p kaspa-consensus anticone_request_ -- --nocapture
 cargo test --locked -p kaspa-testing-integration pruning_test -- --nocapture
 ~~~
 
-**Source:** consensus/src/processes/pruning_proof/mod.rs and validate.rs.
+**Source:** consensus/src/processes/pruning_proof/mod.rs, validate.rs, and testing/integration/src/consensus_integration_tests.rs.
 
 **Coverage:** Genesis pruning point, insufficient non-genesis depth, successful
 sufficient-depth non-genesis anticone/trusted-data response, and selected tip must be
