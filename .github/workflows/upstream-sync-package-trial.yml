@@ -1,6 +1,10 @@
 name: Upstream Sync Package Trial
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/upstream-sync-package-trial.yml'
   pull_request:
     branches: [master]
     paths:
