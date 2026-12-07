@@ -1,0 +1,78 @@
+"""
+REST view of the same checkpoint as test_live_node.py: /ready, balance, UTXOs and a transaction from the Go API, compared
+with the node and PostgreSQL. Run by services/e2e-tests/live-chain/run.sh; skipped unless LIVE_API_URL is set.
+"""
+import json
+import os
+import urllib.error
+import urllib.request
+
+import pytest
+
+if not os.getenv("LIVE_API_URL"):
+    pytest.skip("LIVE_API_URL not set", allow_module_level=True)
+
+from sqlalchemy import select  # noqa: E402
+
+from dbsession import session_maker  # noqa: E402
+from models import Utxo  # noqa: E402
+
+API = os.environ["LIVE_API_URL"]
+PAYOUT = os.environ["PAYOUT_ADDRESS"]
+
+
+def get(path):
+    try:
+        with urllib.request.urlopen(API + path, timeout=10) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_ready_reports_expected_chain_and_coverage():
+    status, body = get("/ready")
+    assert (status, body["status"]) == (200, "ready"), body
+    assert body["checks"] == {"database": "ok", "schema": "ok", "index_progress": "ok", "chain": "ok", "freshness": "ok"}
+    assert body["coverage"]["history_from_genesis"] is True
+
+
+def test_wrong_chain_instance_is_not_ready():
+    url = os.getenv("LIVE_WRONG_CHAIN_API_URL")
+    if not url:
+        pytest.skip("no wrong-chain API instance")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(url + "/ready", timeout=10)
+    body = json.loads(e.value.read())
+    assert (e.value.code, body["status"], body["checks"]["chain"]) == (503, "not_ready", "wrong_chain")
+
+
+def test_balance_and_utxos_match_the_index_exactly():
+    with session_maker() as s:
+        rows = {(u.transaction_id, u.output_index): u for u in s.execute(select(Utxo).where(Utxo.address == PAYOUT)).scalars()}
+    assert rows
+
+    status, bal = get(f"/addresses/{PAYOUT}/balance")
+    assert status == 200 and bal["balance"] == str(sum(u.amount for u in rows.values()))  # exact decimal string
+
+    status, page = get(f"/addresses/{PAYOUT}/utxos?limit=500")
+    assert status == 200 and page["total"] == len(rows)
+    got = {(x["outpoint"]["transactionId"], x["outpoint"]["index"]): x["utxoEntry"] for x in page["utxos"]}
+    assert set(got) == set(rows)
+    for key, e in got.items():
+        u = rows[key]
+        assert e["amount"] == str(u.amount)
+        assert e["blockDaaScore"] == u.block_daa_score and e["isCoinbase"] == u.is_coinbase
+        assert e["scriptPublicKey"] == {"version": 1, "scriptPublicKey": bytes(u.script_public_key).hex()}
+        assert e["scriptType"] == "pubkey_mldsa_hash" and len(e["scriptPublicKey"]["scriptPublicKey"]) == 64
+
+
+def test_transaction_detail_has_exact_amount_and_actual_script():
+    with session_maker() as s:
+        u = s.execute(select(Utxo).where(Utxo.address == PAYOUT).limit(1)).scalar_one()
+    status, tx = get(f"/transactions/{u.transaction_id}")
+    assert status == 200, tx
+    out = tx["outputs"][u.output_index]
+    assert out["amount"] == str(u.amount)
+    assert (out["script_version"], out["script_public_key"], out["script_public_key_type"]) == \
+        (1, bytes(u.script_public_key).hex(), "pubkey_mldsa_hash")
+    assert tx["is_accepted"] is True

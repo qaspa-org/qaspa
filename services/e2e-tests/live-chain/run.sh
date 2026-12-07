@@ -6,7 +6,8 @@
 #   KASPAD_BIN, MINER_BIN     built `kaspad` and `miner-agent` binaries
 #   DATABASE_URL              disposable PostgreSQL database; its name must end in _test (it is wiped)
 #   PYTHON                    python with services/indexer/requirements.txt and pytest installed
-# Optional: MINE_SECONDS (default 40), RPC_PORT (default 26610), PAYOUT_ADDRESS (default: corpus r1 key 0 address)
+# Optional: MINE_SECONDS (default 40), RPC_PORT (default 26610), API_PORT (default 28080),
+#           PAYOUT_ADDRESS (default: corpus r1 key 0 address)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -16,6 +17,9 @@ repo=$(cd "$services/.." && pwd)
 MINE_SECONDS=${MINE_SECONDS:-40}
 RPC_PORT=${RPC_PORT:-26610}
 P2P_PORT=$((RPC_PORT + 1))
+API_PORT=${API_PORT:-28080}
+# trusted pq-devnet-1 genesis, pinned by Core (consensus/core/src/config/genesis.rs test, docs/protocol/PQ_PAYMENT_V1.md)
+EXPECTED_GENESIS_HASH=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
 # public test vector, not a wallet: testing/fixtures/pq_payment_v1.json keys[0].address
 PAYOUT_ADDRESS=${PAYOUT_ADDRESS:-$(python3 -c "import json;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][0]['address'])")}
 
@@ -76,6 +80,20 @@ echo "== indexer: clean backfill, then graceful stop"
 run_indexer_until_caught_up TERM
 (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
     LIVE_SNAPSHOT="$work/first.json" "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
+
+echo "== api: /ready, balance, UTXOs and a transaction over REST; a second instance expecting another chain"
+(cd "$services/api" && go build -o "$work/api" ./cmd/api)
+api_env=(env DATABASE_URL="$DATABASE_URL" HOST=127.0.0.1 KASPAD_ENABLED=true KASPAD_RPC_ADDRESS="127.0.0.1:$RPC_PORT"
+    RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
+"${api_env[@]}" PORT=$API_PORT EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH "$work/api" >"$work/api.log" 2>&1 &
+pids+=($!)
+"${api_env[@]}" PORT=$((API_PORT + 1)) EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) "$work/api" >"$work/api-wrong.log" 2>&1 &
+pids+=($!)
+wait_for 30 "api" curl -fsS "http://127.0.0.1:$API_PORT/ping"
+wait_for 30 "wrong-chain api" curl -fsS "http://127.0.0.1:$((API_PORT + 1))/ping"
+(cd "$services/indexer" && "${indexer_env[@]}" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" LIVE_API_URL="http://127.0.0.1:$API_PORT" \
+    LIVE_WRONG_CHAIN_API_URL="http://127.0.0.1:$((API_PORT + 1))" "$PYTHON" -m pytest -q -rs tests/test_live_api.py) \
+    || { tail -20 "$work/api.log"; exit 1; }
 
 echo "== indexer: restart over the same database, then crash (SIGKILL), restart again"
 run_indexer_until_caught_up KILL
