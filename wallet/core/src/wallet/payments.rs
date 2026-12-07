@@ -1,0 +1,423 @@
+//!
+//! The native Stage B payment path (P1-05–P1-07): compact PQ payment keys from the wallet's verified inventory,
+//! balance and discovery from the connected node, and ordinary sends whose original signed bytes are durable before
+//! they are first submitted.
+//!
+//! Every operation goes through the wallet's one storage writer ([`LocalStore`]) and its authenticated snapshot; the
+//! node is queried directly over RPC. Transactions are built by the existing [`Generator`] (compact PQ mode) and
+//! signed by Core's [`PqPaymentSigner`]. Nothing here signs, prices or encodes on its own.
+//!
+
+use crate::imports::*;
+use crate::storage::local::interface::LocalStore;
+use crate::storage::payment_keys::{OperationState, PaymentKeyInventory, PaymentOperation, ReservedInput};
+use crate::tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PqPaymentSigner};
+use kaspa_consensus_core::config::params::{Params, pq_devnet_params};
+use kaspa_consensus_core::tx::Transaction;
+use kaspa_rpc_core::RpcUtxosByAddressesEntry;
+use kaspa_txscript::extract_pq_commitment;
+
+/// The fee rate (sompi per gram of mass) the wallet pays; the confirmed `max_fee` bounds the result.
+pub const PQ_FEE_RATE: f64 = 1.0;
+
+/// One owned output as the connected node reports it.
+#[derive(Clone, Debug)]
+pub struct PqUtxo {
+    pub transaction_id: TransactionId,
+    pub index: u32,
+    pub amount: u64,
+    pub address: Address,
+    pub commitment: [u8; 32],
+    pub block_daa_score: u64,
+    pub is_coinbase: bool,
+    /// spendable now under the chain's coinbase maturity rule
+    pub mature: bool,
+    /// held by an unfinished operation of this wallet
+    pub reserved: bool,
+}
+
+/// The connected node's current view of every destination the wallet owns. Not a history, and not a proof of
+/// completeness beyond that node's answer.
+#[derive(Clone, Debug)]
+pub struct PqBalance {
+    pub virtual_daa_score: u64,
+    /// destinations queried: every key, in every state
+    pub destinations: usize,
+    pub utxos: Vec<PqUtxo>,
+}
+
+impl PqBalance {
+    pub fn total(&self) -> u64 {
+        self.utxos.iter().map(|u| u.amount).sum()
+    }
+
+    /// mature and not reserved
+    pub fn spendable(&self) -> u64 {
+        self.utxos.iter().filter(|u| u.mature && !u.reserved).map(|u| u.amount).sum()
+    }
+}
+
+fn params() -> Params {
+    pq_devnet_params()
+}
+
+fn chain_id() -> Result<[u8; 32]> {
+    params().pq_chain_id.ok_or_else(|| Error::custom("pq-devnet-1 defines no chain ID"))
+}
+
+fn now_ms() -> u64 {
+    workflow_core::time::unixtime_as_millis_u64()
+}
+
+impl Wallet {
+    fn pq_local_store(&self) -> Result<Arc<LocalStore>> {
+        self.store().clone().downcast_arc::<LocalStore>().map_err(|_| Error::custom("PQ payments need the native wallet storage"))
+    }
+
+    async fn pq_update<T>(&self, secret: &Secret, update: impl FnOnce(&mut PaymentKeyInventory) -> Result<T>) -> Result<T> {
+        self.pq_local_store()?.inner()?.update_payment_keys(secret, update).await
+    }
+
+    pub async fn pq_inventory(&self, secret: &Secret) -> Result<PaymentKeyInventory> {
+        self.store().payment_keys(secret).await
+    }
+
+    /// Fails unless the wallet's network is the development PQ profile and the connected node proves the expected
+    /// chain ID and genesis and is synced. Checked before any payment is constructed or submitted.
+    pub async fn pq_verify_node(&self) -> Result<()> {
+        let params = params();
+        if self.network_id()? != params.net {
+            return Err(Error::custom(format!("PQ payments need network {}, not {}", params.net, self.network_id()?)));
+        }
+        let info = self.rpc_api().get_server_info().await?;
+        info.verify_pq_identity(kaspa_hashes::Hash::from_bytes(chain_id()?), params.genesis.hash)
+            .map_err(|err| Error::custom(format!("the connected node is not pq-devnet-1: {err}")))?;
+        if !info.is_synced {
+            return Err(Error::custom("the connected node is not synced"));
+        }
+        Ok(())
+    }
+
+    // ~~~ keys and backup (P1-04)
+
+    pub async fn pq_generate_keys(&self, secret: &Secret, receive: usize, change: usize, payout: usize) -> Result<u32> {
+        let roles = [(KeyRole::Receive, receive), (KeyRole::Change, change), (KeyRole::Payout, payout)];
+        self.store().generate_payment_key_batch(secret, chain_id()?, roles.into_iter().filter(|(_, n)| *n > 0).collect()).await
+    }
+
+    /// Writes the wallet's export durably to `path` (which must not exist) and returns its SHA-256.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn pq_export_backup(&self, secret: &Secret, path: &std::path::Path) -> Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+        if path.exists() {
+            return Err(Error::custom(format!("{} exists; a backup never overwrites a file", path.display())));
+        }
+        let artifact = self.store().wallet_export(secret, WalletExportOptions { include_transactions: false }).await?;
+        crate::storage::local::wallet::durable::replace(path, |file| Ok(file.write_all(&artifact)?))?;
+        Ok(Sha256::digest(&artifact).into())
+    }
+
+    /// Reads the backup back from `path`, restores it in isolation and records it as batch `batch`'s backup.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn pq_verify_backup(&self, secret: &Secret, batch: u32, path: &std::path::Path) -> Result<[u8; 32]> {
+        let artifact = std::fs::read(path)?;
+        self.store().verify_payment_key_backup(secret, batch, &artifact).await
+    }
+
+    pub async fn pq_acknowledge_custody(&self, secret: &Secret, batch: u32, artifact_sha256: [u8; 32], statement: &str) -> Result<()> {
+        self.store().acknowledge_payment_key_custody(secret, batch, artifact_sha256, statement).await
+    }
+
+    /// A covered receive destination for `operation` (the same one on every retry).
+    pub async fn pq_receive_address(&self, secret: &Secret, operation: &str) -> Result<Address> {
+        self.store().reserve_payment_key(secret, KeyRole::Receive, &format!("receive:{operation}")).await
+    }
+
+    /// The wallet's configured covered payout destination; it may receive many rewards.
+    pub async fn pq_payout_address(&self, secret: &Secret) -> Result<Address> {
+        self.store().reserve_payment_key(secret, KeyRole::Payout, "payout").await
+    }
+
+    // ~~~ balance and discovery (P1-06)
+
+    /// Queries the node for every retained destination (fresh, allocated and retired keys alike) and validates each
+    /// returned entry: a destination the wallet owns, a compact script for exactly that key, one record per outpoint.
+    pub async fn pq_balance(&self, secret: &Secret) -> Result<PqBalance> {
+        let inventory = self.pq_inventory(secret).await?;
+        Ok(self.pq_scan(&inventory).await?.0)
+    }
+
+    async fn pq_scan(&self, inventory: &PaymentKeyInventory) -> Result<(PqBalance, Vec<RpcUtxosByAddressesEntry>)> {
+        self.pq_verify_node().await?;
+        let owned: AHashMap<Address, [u8; 32]> = inventory.addresses()?.into_iter().map(|(a, k)| (a, k.commitment)).collect();
+        let rpc = self.rpc_api();
+        let entries = rpc.get_utxos_by_addresses(owned.keys().cloned().collect()).await?;
+        let virtual_daa_score = rpc.get_block_dag_info().await?.virtual_daa_score;
+        let maturity = params().coinbase_maturity();
+        let reserved = inventory.reserved_outpoints(None);
+        let mut seen = AHashSet::new();
+        let mut utxos = vec![];
+        let mut kept = vec![];
+        for entry in entries {
+            let address = entry.address.clone().ok_or_else(|| Error::custom("the node returned an entry without an address"))?;
+            let commitment = *owned.get(&address).ok_or_else(|| Error::custom(format!("the node returned {address}, not ours")))?;
+            let script = extract_pq_commitment(&entry.utxo_entry.script_public_key).map_err(|e| Error::custom(e.to_string()))?;
+            if script != commitment {
+                return Err(Error::custom(format!("the node returned a script for {address} that is not its key")));
+            }
+            let outpoint = (entry.outpoint.transaction_id, entry.outpoint.index);
+            if !seen.insert(outpoint) {
+                continue; // one record per outpoint
+            }
+            let e = &entry.utxo_entry;
+            utxos.push(PqUtxo {
+                transaction_id: outpoint.0,
+                index: outpoint.1,
+                amount: e.amount,
+                address,
+                commitment,
+                block_daa_score: e.block_daa_score,
+                is_coinbase: e.is_coinbase,
+                mature: !e.is_coinbase || e.block_daa_score.saturating_add(maturity) <= virtual_daa_score,
+                reserved: reserved.contains(&(outpoint.0.as_bytes(), outpoint.1)),
+            });
+            kept.push(entry);
+        }
+        utxos.sort_by(|a, b| b.amount.cmp(&a.amount).then(a.transaction_id.cmp(&b.transaction_id)).then(a.index.cmp(&b.index)));
+        Ok((PqBalance { virtual_daa_score, destinations: owned.len(), utxos }, kept))
+    }
+
+    // ~~~ ordinary send (P1-05)
+
+    /// Starts a new payment of `amount` to `destination` and returns it. The wallet issues the operation id (in this
+    /// profile's retry scope); retrying is [`Self::pq_resume`] with that id, never a second `pq_send`. If an unresolved
+    /// operation already pays the same destination and amount, the send is refused unless `separate` confirms that a
+    /// second, independent payment is intended (both may then be accepted). Before the first submission the original
+    /// signed transaction is durable; a lost reply leaves the operation possibly submitted.
+    pub async fn pq_send(
+        &self,
+        secret: &Secret,
+        destination: &Address,
+        amount: u64,
+        max_fee: u64,
+        separate: bool,
+    ) -> Result<PaymentOperation> {
+        if (destination.prefix, destination.version) != (Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash) {
+            return Err(Error::custom(format!("{destination} is not a compact PQ destination on pq-devnet-1")));
+        }
+        self.pq_verify_node().await?;
+        let chain = chain_id()?;
+        let to = destination.to_string();
+        let (operation, change_address) = self
+            .pq_update(secret, |inv| {
+                if !separate && let Some(pending) = inv.matching_unresolved(&to, amount) {
+                    return Err(Error::custom(format!(
+                        "unresolved payment {} ({:?}) already pays {amount} sompi to {to}: resume it, or confirm a separate payment (both may be accepted)",
+                        pending.id, pending.state
+                    )));
+                }
+                let id = inv.new_operation_id();
+                let change = inv.begin_operation(&id, &chain, &to, amount, max_fee)?;
+                Ok((id, change))
+            })
+            .await?;
+        self.pq_prepare(secret, &operation, destination, amount, change_address).await?;
+        self.pq_submit(secret, &operation, false).await
+    }
+
+    /// Selects mature unreserved inputs, builds and signs the transaction and durably records it as `Signed`.
+    async fn pq_prepare(
+        &self,
+        secret: &Secret,
+        operation: &str,
+        destination: &Address,
+        amount: u64,
+        change_address: Address,
+    ) -> Result<()> {
+        let inventory = self.pq_inventory(secret).await?;
+        let (balance, entries) = self.pq_scan(&inventory).await?;
+        let eligible: AHashSet<(TransactionId, u32)> =
+            balance.utxos.iter().filter(|u| u.mature && !u.reserved).map(|u| (u.transaction_id, u.index)).collect();
+        let mut candidates: Vec<RpcUtxosByAddressesEntry> =
+            entries.into_iter().filter(|e| eligible.contains(&(e.outpoint.transaction_id, e.outpoint.index))).collect();
+        candidates.sort_by_key(|e| std::cmp::Reverse(e.utxo_entry.amount));
+        // only the selected outputs: the generator may spend nothing else
+        let by_outpoint: AHashMap<(TransactionId, u32), &PqUtxo> = balance
+            .utxos
+            .iter()
+            .filter(|u| eligible.contains(&(u.transaction_id, u.index)))
+            .map(|u| ((u.transaction_id, u.index), u))
+            .collect();
+
+        // only keys whose outputs may be spent are reconstructed
+        let mut keys = vec![];
+        let mut seen = AHashSet::new();
+        for entry in &candidates {
+            let commitment = by_outpoint[&(entry.outpoint.transaction_id, entry.outpoint.index)].commitment;
+            if seen.insert(commitment) {
+                let record = inventory.find_key(&commitment).ok_or_else(|| Error::custom("an owned output without its key"))?;
+                keys.push(record.reconstruct()?);
+            }
+        }
+        if keys.is_empty() {
+            return Err(Error::InsufficientFunds { additional_needed: amount, origin: "pq-send" });
+        }
+        let signer = Arc::new(PqPaymentSigner::new(chain_id()?, keys)?);
+        let settings = GeneratorSettings::try_new_with_iterator(
+            self.network_id()?,
+            Box::new(candidates.into_iter().map(UtxoEntryReference::from)),
+            None,
+            change_address.clone(),
+            1,
+            1,
+            PaymentDestination::from(PaymentOutput::new(destination.clone(), amount)),
+            Some(PQ_FEE_RATE),
+            Fees::SenderPays(0),
+            None,
+            None,
+            None,
+        )?
+        .with_include_delegation_id(false);
+        let generator = Generator::try_new(settings, Some(signer), None)?;
+        let pending = generator.generate_transaction()?.ok_or_else(|| Error::custom("no transaction was generated"))?;
+        if !pending.is_final() || generator.generate_transaction()?.is_some() {
+            return Err(Error::custom("this payment needs more than one transaction; unsupported"));
+        }
+        pending.try_sign()?;
+        let signed: Transaction = pending.transaction();
+
+        // the shape the operation confirmed: payment first, change (if any) to the reserved key
+        let to_script = kaspa_txscript::pay_to_address_script(destination).map_err(|e| Error::custom(e.to_string()))?;
+        if signed.outputs.first().map(|o| (o.value, &o.script_public_key)) != Some((amount, &to_script)) || signed.outputs.len() > 2 {
+            return Err(Error::custom("the generated transaction does not pay the confirmed destination and amount"));
+        }
+        let change = match signed.outputs.get(1) {
+            Some(output) => {
+                let commitment = extract_pq_commitment(&output.script_public_key).map_err(|e| Error::custom(e.to_string()))?;
+                if change_address.payload.as_slice() != commitment.as_slice() {
+                    return Err(Error::custom("the change output is not the reserved change destination"));
+                }
+                Some((commitment, output.value))
+            }
+            None => None,
+        };
+        let inputs = signed
+            .inputs
+            .iter()
+            .map(|input| {
+                let u = by_outpoint
+                    .get(&(input.previous_outpoint.transaction_id, input.previous_outpoint.index))
+                    .ok_or_else(|| Error::custom("the generator spent an output the wallet did not select"))?;
+                Ok(ReservedInput {
+                    transaction_id: u.transaction_id.as_bytes(),
+                    index: u.index,
+                    amount: u.amount,
+                    commitment: u.commitment,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let total_in: u64 = inputs.iter().map(|i| i.amount).sum();
+        let total_out: u64 = signed.outputs.iter().map(|o| o.value).sum();
+        let fee = total_in.checked_sub(total_out).ok_or_else(|| Error::custom("outputs exceed inputs"))?;
+        self.pq_update(secret, |inv| inv.attach_signed(operation, inputs, change, fee, signed)).await
+    }
+
+    /// Submits the operation's original signed bytes after durably marking it possibly submitted.
+    async fn pq_submit(&self, secret: &Secret, operation: &str, allow_restored: bool) -> Result<PaymentOperation> {
+        self.pq_verify_node().await?;
+        let transaction = self.pq_update(secret, |inv| inv.mark_submitting(operation, allow_restored)).await?;
+        // the writer is not held across the network call
+        match self.rpc_api().submit_transaction((&transaction).into(), false).await {
+            Ok(id) if id == transaction.id() => {
+                self.pq_update(secret, |inv| inv.mark_submitted(operation)).await?;
+            }
+            Ok(id) => return Err(Error::custom(format!("the node reported transaction {id}, not {}", transaction.id()))),
+            Err(err) => {
+                // A refusal from this node does not prove that an earlier attempt never propagated: the operation
+                // stays possibly submitted. Reconciliation may still find it accepted.
+                if let Ok(reconciled) = self.pq_reconcile(secret, operation).await
+                    && reconciled.state == OperationState::Accepted
+                {
+                    return Ok(reconciled);
+                }
+                return Err(Error::custom(format!("payment {operation} was not confirmed by the node ({err}); it stays pending")));
+            }
+        }
+        self.pq_operation(secret, operation).await
+    }
+
+    /// The only retry path: resubmits a signed or possibly submitted operation with its original bytes (never
+    /// re-signs), or prepares an operation of this retry scope that was never signed. Unknown ids are refused. A
+    /// restored operation that was only signed is resubmitted only with `allow_restored`.
+    pub async fn pq_resume(&self, secret: &Secret, operation: &str, allow_restored: bool) -> Result<PaymentOperation> {
+        let op = self.pq_reconcile(secret, operation).await?;
+        match op.state {
+            OperationState::Accepted | OperationState::Cancelled | OperationState::Abandoned => Ok(op),
+            OperationState::Preparing => {
+                let destination = Address::try_from(op.destination.as_str())?;
+                let change = self
+                    .pq_update(secret, |inv| inv.begin_operation(operation, &op.chain, &op.destination, op.amount, op.max_fee))
+                    .await?;
+                self.pq_prepare(secret, operation, &destination, op.amount, change).await?;
+                self.pq_submit(secret, operation, false).await
+            }
+            _ => self.pq_submit(secret, operation, allow_restored).await,
+        }
+    }
+
+    pub async fn pq_cancel(&self, secret: &Secret, operation: &str) -> Result<PaymentOperation> {
+        self.pq_update(secret, |inv| inv.cancel_operation(operation)).await?;
+        self.pq_operation(secret, operation).await
+    }
+
+    pub async fn pq_operation(&self, secret: &Secret, operation: &str) -> Result<PaymentOperation> {
+        Ok(self.pq_inventory(secret).await?.operation(operation)?.clone())
+    }
+
+    /// Reads the node's current view of a submitted, possibly submitted or accepted operation. Its transaction is
+    /// accepted in that view exactly when none of its inputs is in the node's UTXO set (they are reserved by this
+    /// operation, so only it can have spent them; independent active copies of a wallet are unsupported). An input
+    /// back in the UTXO set (a reorg) reopens an accepted operation; a mempool entry marks it submitted. Absence from
+    /// the mempool never proves that it was not submitted.
+    pub async fn pq_reconcile(&self, secret: &Secret, operation: &str) -> Result<PaymentOperation> {
+        let inventory = self.pq_inventory(secret).await?;
+        let op = inventory.operation(operation)?.clone();
+        let Some(txid) = op.txid() else { return Ok(op) };
+        if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
+            return Ok(op);
+        }
+        self.pq_verify_node().await?;
+        let rpc = self.rpc_api();
+        let mut addresses = AHashSet::new();
+        for input in &op.inputs {
+            let key = inventory.find_key(&input.commitment).ok_or_else(|| Error::custom("an input without its key"))?;
+            addresses.insert(key.address(&op.chain)?);
+        }
+        let unspent: AHashSet<([u8; 32], u32)> = rpc
+            .get_utxos_by_addresses(addresses.into_iter().collect())
+            .await?
+            .iter()
+            .map(|e| (e.outpoint.transaction_id.as_bytes(), e.outpoint.index))
+            .collect();
+        let accepted = op.inputs.iter().all(|i| !unspent.contains(&(i.transaction_id, i.index)));
+        if accepted {
+            if op.state != OperationState::Accepted {
+                self.pq_update(secret, |inv| inv.mark_accepted(operation)).await?;
+            }
+        } else {
+            if op.state == OperationState::Accepted {
+                self.pq_update(secret, |inv| inv.mark_unaccepted(operation)).await?;
+            }
+            if rpc.get_mempool_entry(txid, false, false).await.is_ok() {
+                self.pq_update(secret, |inv| inv.mark_submitted(operation)).await?;
+            }
+        }
+        self.pq_operation(secret, operation).await
+    }
+
+    /// Current milliseconds, for receipts.
+    pub fn pq_now_ms(&self) -> u64 {
+        now_ms()
+    }
+}

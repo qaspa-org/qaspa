@@ -1,0 +1,275 @@
+//!
+//! `pq`: the supported Stage B wallet path (P1-07) for compact PQ payments on pq-devnet-1. Every command goes through
+//! the wallet backend in `kaspa_wallet_core::wallet::payments`; amounts are integer sompi.
+//!
+
+use crate::imports::*;
+use kaspa_wallet_core::storage::payment_keys::{KeyState, OperationState, PaymentOperation};
+use std::path::PathBuf;
+
+#[derive(Default, Handler)]
+#[help("Compact PQ payments: keys, backup, receive, balance, send, status, restore (pq-devnet-1)")]
+pub struct Pq;
+
+const USAGE: &str = "\
+pq create <name>                      create an empty wallet (asks the password twice)
+pq open <name>                        open a wallet
+pq restore <backup-file>              import a verified backup into this wallet folder, then open it
+pq keys generate <receive> <change> <payout>
+pq keys list
+pq backup export <file>               write the wallet export (never overwrites)
+pq backup verify <batch> <file>       restore the file in isolation and record it as the batch's backup
+pq backup custody <batch> <sha256> <statement...>
+pq receive <operation>                a covered receive address for this operation
+pq payout                             the configured covered payout address
+pq balance                            the node's current view of every owned destination
+pq send <address> <amount-sompi> <max-fee-sompi> [separate]
+                                      a new payment; prints its operation id. Refused while an unresolved
+                                      payment has the same destination and amount, unless `separate`
+pq status [<operation>]               saved operations (with an id: reconciled with the node)
+pq resume <operation> [restored]      the only retry: resubmits the original signed bytes (never re-signs);
+                                      `restored` confirms resubmitting a signed operation restored from a backup
+pq cancel <operation>                 cancel an operation that was never submitted";
+
+impl Pq {
+    async fn main(self: Arc<Self>, ctx: &Arc<dyn Context>, mut argv: Vec<String>, _cmd: &str) -> Result<()> {
+        let ctx = ctx.clone().downcast_arc::<KaspaCli>()?;
+        if argv.is_empty() {
+            tprintln!(ctx, "{USAGE}");
+            return Ok(());
+        }
+        let op = argv.remove(0);
+        let wallet = ctx.wallet();
+        let arg = |i: usize| argv.get(i).cloned().ok_or_else(|| Error::custom(format!("missing argument\n{USAGE}")));
+        let int = |i: usize| -> Result<u64> { arg(i)?.parse::<u64>().map_err(|e| Error::custom(format!("argument {}: {e}", i + 1))) };
+        match op.as_str() {
+            "create" => {
+                let name = arg(0)?;
+                let secret = ctx.term().ask(true, "Enter wallet password: ").await?;
+                if secret.is_empty() || secret != ctx.term().ask(true, "Re-enter wallet password: ").await? {
+                    return Err(Error::custom("passwords are empty or do not match"));
+                }
+                let args = WalletCreateArgs::new(Some(name.clone()), Some(name), EncryptionKind::XChaCha20Poly1305, None, false);
+                let (descriptor, location) = wallet.create_wallet(&Secret::from(secret), args).await?;
+                tprintln!(ctx, "created wallet {} at {location}", descriptor.filename);
+            }
+            "open" => {
+                let secret = self.secret(&ctx).await?;
+                let guard = wallet.guard();
+                let guard = guard.lock().await;
+                wallet.open(&secret, Some(arg(0)?), WalletOpenArgs::default_with_legacy_accounts(), &guard).await?;
+                tprintln!(ctx, "opened {}", arg(0)?);
+            }
+            "restore" => {
+                let path = PathBuf::from(arg(0)?);
+                let artifact = std::fs::read(&path)?;
+                let secret = self.secret(&ctx).await?;
+                wallet.close().await?;
+                let descriptor = wallet.store().wallet_import(&secret, &artifact).await?;
+                let guard = wallet.guard();
+                let guard = guard.lock().await;
+                wallet
+                    .open(&secret, Some(descriptor.filename.clone()), WalletOpenArgs::default_with_legacy_accounts(), &guard)
+                    .await?;
+                let inventory = wallet.pq_inventory(&secret).await?;
+                tprintln!(
+                    ctx,
+                    "restored {} from {}: {} keys in {} batches",
+                    descriptor.filename,
+                    path.display(),
+                    inventory.keys().len(),
+                    inventory.batches().len()
+                );
+                tprintln!(ctx, "keys handed out after this backup cannot be known: unallocated keys are retired, not reused");
+                tprintln!(ctx, "the backup holds keys and the operations saved when it was made; later sends are not in it");
+            }
+            "keys" => match arg(0)?.as_str() {
+                "generate" => {
+                    let secret = self.secret(&ctx).await?;
+                    let batch = wallet.pq_generate_keys(&secret, int(1)? as usize, int(2)? as usize, int(3)? as usize).await?;
+                    tprintln!(
+                        ctx,
+                        "batch {batch} generated and saved, NOT covered: export, verify and acknowledge custody before use"
+                    );
+                }
+                "list" => {
+                    let secret = self.secret(&ctx).await?;
+                    let inventory = wallet.pq_inventory(&secret).await?;
+                    for batch in inventory.batches() {
+                        let coverage = match batch.coverage() {
+                            Some(c) if c.custody.is_some() => format!("covered by {}", c.artifact_sha256.as_slice().to_hex()),
+                            Some(c) => format!("verified {} (no custody acknowledgement)", c.artifact_sha256.as_slice().to_hex()),
+                            None => "uncovered".to_string(),
+                        };
+                        tprintln!(ctx, "batch {} {}: {coverage}", batch.id, batch.digest().as_slice().to_hex());
+                    }
+                    for (address, key) in inventory.addresses()? {
+                        let state = match key.state() {
+                            KeyState::Fresh => "fresh".to_string(),
+                            KeyState::Allocated(op) => format!("allocated to {op}"),
+                            KeyState::Retired => "retired".to_string(),
+                        };
+                        tprintln!(ctx, "  batch {} {:?} {address} {state}", key.batch, key.role);
+                    }
+                }
+                _ => tprintln!(ctx, "{USAGE}"),
+            },
+            "backup" => match arg(0)?.as_str() {
+                "export" => {
+                    let secret = self.secret(&ctx).await?;
+                    let sha = wallet.pq_export_backup(&secret, &PathBuf::from(arg(1)?)).await?;
+                    tprintln!(ctx, "backup written: sha256 {}", sha.as_slice().to_hex());
+                    tprintln!(ctx, "it opens with the CURRENT wallet password only; keep a copy outside this device");
+                }
+                "verify" => {
+                    let secret = self.secret(&ctx).await?;
+                    let sha = wallet.pq_verify_backup(&secret, int(1)? as u32, &PathBuf::from(arg(2)?)).await?;
+                    tprintln!(ctx, "batch {} restores exactly from {}: sha256 {}", arg(1)?, arg(2)?, sha.as_slice().to_hex());
+                }
+                "custody" => {
+                    let mut sha = [0u8; 32];
+                    faster_hex::hex_decode(arg(2)?.as_bytes(), &mut sha).map_err(|_| Error::custom("sha256: 64 hex digits"))?;
+                    let statement = argv[3..].join(" ");
+                    let secret = self.secret(&ctx).await?;
+                    wallet.pq_acknowledge_custody(&secret, int(1)? as u32, sha, &statement).await?;
+                    tprintln!(ctx, "batch {} covered", arg(1)?);
+                }
+                _ => tprintln!(ctx, "{USAGE}"),
+            },
+            "receive" => {
+                let secret = self.secret(&ctx).await?;
+                tprintln!(ctx, "{}", wallet.pq_receive_address(&secret, &arg(0)?).await?);
+            }
+            "payout" => {
+                let secret = self.secret(&ctx).await?;
+                tprintln!(ctx, "{}", wallet.pq_payout_address(&secret).await?);
+            }
+            "balance" => {
+                let secret = self.secret(&ctx).await?;
+                let balance = wallet.pq_balance(&secret).await?;
+                for u in &balance.utxos {
+                    let flags = [(!u.mature).then_some("immature"), u.reserved.then_some("reserved")]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>();
+                    tprintln!(
+                        ctx,
+                        "utxo {}:{} {} {} daa={} {}",
+                        u.transaction_id,
+                        u.index,
+                        u.amount,
+                        u.address,
+                        u.block_daa_score,
+                        flags.join(",")
+                    );
+                }
+                tprintln!(
+                    ctx,
+                    "balance total={} spendable={} utxos={} destinations={} virtual_daa={} (the connected node's current view)",
+                    balance.total(),
+                    balance.spendable(),
+                    balance.utxos.len(),
+                    balance.destinations,
+                    balance.virtual_daa_score
+                );
+            }
+            "send" => {
+                let (address, amount, max_fee) = (Address::try_from(arg(0)?.as_str())?, int(1)?, int(2)?);
+                let separate = argv.get(3).map(|a| a == "separate").unwrap_or(false);
+                tprintln!(
+                    ctx,
+                    "pay {amount} sompi to {address}, fee at most {max_fee} sompi{}",
+                    if separate { " (a separate payment)" } else { "" }
+                );
+                let secret = self.secret(&ctx).await?;
+                match wallet.pq_send(&secret, &address, amount, max_fee, separate).await {
+                    Ok(op) => self.print(&ctx, &op),
+                    Err(err) => {
+                        tprintln!(ctx, "send: {err}");
+                        // the operation may exist even though its handle was not returned
+                        for op in wallet.pq_inventory(&secret).await?.operations().iter().filter(|o| {
+                            o.destination == address.to_string() && o.amount == amount && o.state != OperationState::Accepted
+                        }) {
+                            self.print(&ctx, op);
+                        }
+                    }
+                }
+            }
+            "resume" => {
+                let secret = self.secret(&ctx).await?;
+                let restored = argv.get(1).map(|a| a == "restored").unwrap_or(false);
+                let result = wallet.pq_resume(&secret, &arg(0)?, restored).await;
+                self.report(&ctx, &wallet, &secret, &arg(0)?, result).await?;
+            }
+            "cancel" => {
+                let secret = self.secret(&ctx).await?;
+                let op = wallet.pq_cancel(&secret, &arg(0)?).await?;
+                self.print(&ctx, &op);
+            }
+            "status" => {
+                let secret = self.secret(&ctx).await?;
+                match argv.first() {
+                    Some(id) => {
+                        let op = wallet.pq_reconcile(&secret, id).await?;
+                        self.print(&ctx, &op);
+                    }
+                    None => {
+                        for op in wallet.pq_inventory(&secret).await?.operations() {
+                            self.print(&ctx, op);
+                        }
+                    }
+                }
+            }
+            _ => tprintln!(ctx, "{USAGE}"),
+        }
+        Ok(())
+    }
+
+    async fn secret(&self, ctx: &Arc<KaspaCli>) -> Result<Secret> {
+        Ok(ctx.ask_wallet_secret(None).await?.0)
+    }
+
+    fn print(&self, ctx: &Arc<KaspaCli>, op: &PaymentOperation) {
+        let txid = op.txid().map(|id| id.to_string()).unwrap_or_else(|| "-".into());
+        let full_hash = op.full_hash().map(|h| h.to_string()).unwrap_or_else(|| "-".into());
+        let witness = op.witness_sha256().map(|h| h.as_slice().to_hex()).unwrap_or_else(|| "-".into());
+        let state = match op.state {
+            OperationState::Submitting => "possibly submitted (unknown result; resume resends the same bytes)".to_string(),
+            OperationState::Accepted => "accepted (in the node's current view)".to_string(),
+            ref state => format!("{state:?}").to_lowercase(),
+        };
+        let change = op.change.map(|(_, amount)| amount).unwrap_or(0);
+        tprintln!(
+            ctx,
+            "operation {} {state}{}: txid={txid} to={} amount={} fee={} change={} inputs={} attempts={} full_hash={full_hash} witness_sha256={witness}",
+            op.id,
+            if op.restored { " [restored]" } else { "" },
+            op.destination,
+            op.amount,
+            op.fee,
+            change,
+            op.inputs.iter().map(|i| format!("{}:{}", i.transaction_id.as_slice().to_hex(), i.index)).collect::<Vec<_>>().join(","),
+            op.attempts
+        );
+    }
+
+    async fn report(
+        &self,
+        ctx: &Arc<KaspaCli>,
+        wallet: &Arc<kaspa_wallet_core::wallet::Wallet>,
+        secret: &Secret,
+        operation: &str,
+        result: std::result::Result<PaymentOperation, kaspa_wallet_core::error::Error>,
+    ) -> Result<()> {
+        match result {
+            Ok(op) => self.print(ctx, &op),
+            Err(err) => {
+                tprintln!(ctx, "operation {operation}: {err}");
+                if let Ok(op) = wallet.pq_operation(secret, operation).await {
+                    self.print(ctx, &op);
+                }
+            }
+        }
+        Ok(())
+    }
+}

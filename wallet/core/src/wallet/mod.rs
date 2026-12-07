@@ -12,6 +12,7 @@
 pub mod api;
 pub mod args;
 pub mod maps;
+pub mod payments;
 pub use args::*;
 
 use crate::account::delegation::{DelegationId, DelegationRecordV1, DelegationStatus, delegation_message_hash};

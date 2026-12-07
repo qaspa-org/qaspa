@@ -217,6 +217,7 @@ impl LocalStoreInner {
         let mut payment_keys = cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?;
         payment_keys.validate()?;
         payment_keys.retire_fresh_keys();
+        payment_keys.restore_operations(rand::random::<u64>());
         cache.payment_keys.replace(payment_keys.encrypt(wallet_secret, cache.encryption_kind)?);
         let cache = Arc::new(RwLock::new(cache));
 
@@ -377,6 +378,7 @@ impl LocalStoreInner {
         let mut wallet = self.cache.read().unwrap().to_wallet(None, wallet_secret)?;
         let mut payload = wallet.payload(wallet_secret)?;
         payload.payment_keys.retire_fresh_keys();
+        payload.payment_keys.restore_operations(rand::random::<u64>());
         wallet.payload = payload.encrypt(wallet_secret, wallet.encryption_kind)?;
         Ok(borsh::to_vec(&wallet)?)
     }

@@ -105,7 +105,7 @@ mod tests {
         let mut bytes = borsh::to_vec(&Payload::new(vec![], vec![], vec![]))?;
         assert_eq!(bytes[4..8], 2u32.to_le_bytes());
         bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
-        bytes.truncate(bytes.len() - 8); // an empty inventory: two empty vectors
+        bytes.truncate(bytes.len() - 28); // an empty inventory: three empty vectors and two u64 counters
         let payload = Payload::try_from_slice(&bytes)?;
         assert!(payload.payment_keys.is_empty());
         Ok(())

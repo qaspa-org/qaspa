@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Independent node observation for the wallet E2E: asks the node over gRPC, with no wallet code involved.
+
+usage: observe.py <host:port> utxos <address>...      -> JSON {"txid:index": [amount, daa, is_coinbase], ...}
+       observe.py <host:port> mempool <txid>           -> JSON {"found": bool, "signature_scripts": [...]}
+       observe.py <host:port> dag                      -> JSON {"virtual_daa": n, "sink": hash}
+
+The gRPC client is the generic one under services/indexer/kaspad (a test tool here; the wallet does not use it).
+"""
+import asyncio
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "services", "indexer"))
+from kaspad.KaspadClient import KaspadClient  # noqa: E402
+
+
+def rpc(target, command, params=None):
+    host, port = target.rsplit(":", 1)
+    return asyncio.run(KaspadClient(host, port).request(command, params or {}, timeout=60))
+
+
+def main():
+    target, what, *args = sys.argv[1:]
+    if what == "utxos":
+        r = rpc(target, "getUtxosByAddressesRequest", {"addresses": args})["getUtxosByAddressesResponse"]
+        if r.get("error"):
+            raise SystemExit(r["error"])
+        out = {}
+        for e in r.get("entries", []):
+            u = e["utxoEntry"]
+            out[f"{e['outpoint']['transactionId']}:{e['outpoint'].get('index', 0)}"] = [
+                int(u["amount"]), int(u.get("blockDaaScore", 0)), bool(u.get("isCoinbase", False))]
+        print(json.dumps(out, sort_keys=True))
+    elif what == "mempool":
+        r = rpc(target, "getMempoolEntryRequest", {"txId": args[0], "includeOrphanPool": True})["getMempoolEntryResponse"]
+        found = not r.get("error")
+        tx = r.get("entry", {}).get("transaction", {}) if found else {}
+        print(json.dumps({"found": found, "signature_scripts": [i.get("signatureScript", "") for i in tx.get("inputs", [])]}))
+    elif what == "dag":
+        r = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
+        print(json.dumps({"virtual_daa": int(r.get("virtualDaaScore", 0)), "sink": r.get("sink", "")}))
+    else:
+        raise SystemExit(__doc__)
+
+
+if __name__ == "__main__":
+    main()
