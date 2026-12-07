@@ -84,6 +84,24 @@ Define a repeatable evidence format before interpreting any dashboard:
 
 Do not normalize partial pool lists to 100%. Keep raw source snapshots and observation timestamps. A missing pool or unknown share remains unknown, not assigned to the largest known operator.
 
+
+
+### RQ-18G — Emission, miner incentives and security budget
+
+- How do D07's supply/emission, block reward, fees, block rate and maturity parameters translate into miner revenue per unit of hashrate over the launch curve?
+- How sensitive is effective security to coin price, electricity/hardware costs, available ASIC efficiency, fee demand and external-network switching?
+- What happens to miner incentives when subsidy revenue falls or becomes small relative to volatile fees? Can fee variance, high-fee blocks or reward concentration create strategic reorg/fee-sniping incentives?
+- Which security-budget indicators are measurable for Qaspa without pretending that market capitalization equals attack cost?
+- How do Qaspa's GHOSTDAG/BlockDAG reward paths differ from Bitcoin's single-chain assumptions in these models?
+
+### RQ-18H — Adversarial mining, pool and transport behavior
+
+- Which selfish-mining, block-withholding, fork-after-withholding (FAW), pool-hopping, miner-migration and power-adjusting-withholding (PAW) strategies apply under the relevant Qaspa reward and DAA rules?
+- Which assumptions in Bitcoin attack models fail or change under GHOSTDAG, mergeset rewards, blue/red accounting and Qaspa's DAA?
+- How can eclipse, BGP/routing, Stratum hijacking or miner-to-pool connection disruption reduce honest effective work without an attacker owning most ASICs?
+- Which responsibilities are controlled by a pool operator, a template provider, a local miner node, a Stratum bridge or a sharechain?
+- What is the smallest Qaspa-specific simulator/test matrix needed before discussing a mitigation?
+
 ## 3. First source collection (classified, not conclusions)
 
 ### Consensus and PoW security
@@ -106,7 +124,8 @@ Do not normalize partial pool lists to 100%. Keep raw source snapshots and obser
 | [BITMAIN KS5 official specifications](https://support.bitmain.com/hc/en-us/articles/29471533336345-KS5-Specifications) | Earlier kHeavyHash model and nominal hashrate/power profile; supports generation and efficiency comparisons. | Does not measure real-world fleet distribution or current secondary-market capacity. |
 | [IMF Working Paper — What Drives Crypto Mining? Evidence from Hardware Imports (July 2026)](https://doi.org/10.5089/9798229051736.001) | Recent trade-data method using ASIC export/import records across 45 countries; relates mining activity to hardware costs, electricity prices and climate. | Country-level trade proxy is not direct pool/hash-owner attribution and is not kHeavyHash-only. |
 | [Bitcoin: A Natural Oligopoly (Management Science, 2022)](https://doi.org/10.1287/mnsc.2021.4095) | Economic model of mining hardware manufacture/ownership; studies how small operating-cost asymmetries can concentrate hardware ownership and why efficient manufacturers may also mine. | Bitcoin-era model and hardware market, not a Qaspa launch forecast; use to formulate ASIC ownership questions, not as a numeric prediction. |
-| [Kaspa Mining Wiki](https://wiki.kaspa.org/en/mining) | Ecosystem overview of kHeavyHash mining, supported miners and mining operation. | Community-maintained; verify hardware claims against manufacturer docs and real device tests. |
+| [Kaspa Mining Wiki](https://wiki.kaspa.org/en/mining) | Ecosystem overview of kHeavyHash mining, solo/pool modes, Stratum bridge operation and miner models. The page states that ASICs had taken over most Kaspa hashrate by around mid-2023 and that CPU/GPU mining was no longer economically competitive. | Community-maintained and not an independently audited hardware census. It is evidence about the existing Kaspa ecosystem, not a guarantee of Qaspa's launch distribution. |
+| [BITMAIN KS7 official shop listing](https://i.bitmain.com/product/detail?pid=00020260117112013790E51Wz5930608) | The manufacturer listing returned 40 TH/s, 3,080 W and 77 J/TH; the page showed a sold-out listing when checked on 8 Dec 2026. | Vendor-listed specification and stock snapshot only. Sold-out status, price and delivery estimates are time-sensitive; none establishes deployed fleet size or fillable supply. |
 | [NiceHash kHeavyHash marketplace](https://www.nicehash.com/algorithm/kheavyhash) | Evidence that kHeavyHash has a rental/marketplace channel; useful for recording availability, order depth and prices at a timestamp. | Marketplace UI/quotes are volatile; a listing is not guaranteed fillable capacity, and an old snapshot is not current attack economics. |
 | [Kaspa REST API documentation mirror](https://kaspa.coin.ledger.com/docs) — GET /info/hashrate, GET /info/hashrate/history, GET /info/kaspad | Identifies public network hashrate and history endpoints to collect time-series baselines. | The documentation host is a mirror; query the actual API, archive raw responses and verify method/units/source revision. |
 
@@ -136,6 +155,36 @@ The Hashly pool snapshot and conflicting Mining Rig Rentals captures are data-qu
 | [Fork After Withholding (FAW) attacks on Bitcoin pools, ACM CCS 2017](https://doi.org/10.1145/3133956.3134019) | Peer-reviewed analysis of block-withholding and strategic fork behavior across pools; provides attack classes to map to share accounting and pool coordination. | Bitcoin pool model and assumptions; not a direct attack result for Qaspa/GHOSTDAG. |
 | [PPLNS reward optimization under block-withholding attacks (Blockchain: Research and Applications, 22 July 2026)](https://doi.org/10.1016/j.bcra.2026.100540) | Recent model of strategic block-withholding/delay under PPLNS and proposed reward-accounting countermeasures. | Uses Bitcoin parameters and numerical analysis; not a ready-made payout formula or independently validated Qaspa defense. |
 | [Blockstream mining-pool primer](https://help.blockstream.com/education/mining/mining-basics/what-are-bitcoin-mining-pools) | Accessible description of pool operation and payout models such as PPS/PPLNS. | Educational overview, not a consensus/security specification. |
+
+### Additional attack and incentive research checked 8 December 2026
+
+The following papers expand the attack taxonomy and the miner-incentive questions. Their models mostly concern Bitcoin or other linear-chain PoW systems. They are useful for identifying hypotheses and designing tests, not for copying numerical attack thresholds into Qaspa.
+
+| Source | Type / source-grounded contribution | Limits for Qaspa |
+|---|---|---|
+| [Majority Is Not Enough: Bitcoin Mining Is Vulnerable — Eyal & Sirer](https://arxiv.org/abs/1311.0243) | Foundational selfish-mining paper. Shows that a coalition can sometimes earn more than its nominal hash share by strategically withholding and releasing blocks; incentives can encourage miners to join the coalition. | Bitcoin-specific tie-breaking and propagation model. The paper's thresholds are not a Qaspa/GHOSTDAG threshold. |
+| [Optimal Selfish Mining Strategies in Bitcoin — Sapirshtein, Sompolinsky & Zohar](https://arxiv.org/abs/1507.06183) | Extends selfish mining from one fixed strategy to optimal policies; studies how propagation delays affect profitability and the attack threshold. | Bitcoin model. Its main use here is to require strategy search and explicit network-delay assumptions rather than testing only one textbook attack. |
+| [Eclipse Attacks on Bitcoin's Peer-to-Peer Network](https://eprint.iacr.org/2015/263.pdf) | Studies isolating a node by controlling its peer connections and the downstream effects on confirmation-based payments and mining. | Network topology and implementation are Bitcoin-era; Qaspa peer discovery and GHOSTDAG behavior must be inspected independently. See [RQ-19](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md). |
+| [Hijacking Bitcoin: Routing Attacks on Cryptocurrencies](https://doi.org/10.1109/SP.2017.29) | Studies BGP/routing attacks that isolate nodes/miners or delay block propagation; identifies routing concentration as a distinct attack surface from pool/hashpower ownership. | Bitcoin topology snapshot and assumptions; no Qaspa AS-level data or transferable resource threshold. |
+| [The Miner's Dilemma — Eyal, IEEE S&P 2015](https://doi.org/10.1109/SP.2015.13) | Models pool infiltration and block-withholding as a repeated strategic game. It shows why open pools can face incentives to attack one another, even when attacks reduce total system efficiency. | Game assumptions and reward rules are Bitcoin-specific; use it to formulate pool-adversary cases, not as a prediction that Qaspa pools will attack. |
+| [Block Withholding Game Among Bitcoin Mining Pools](https://doi.org/10.1016/j.future.2019.03.002) | Studies a repeated multi-pool game with different pool sizes and dynamic miner migration, rather than only a one-shot two-pool model. | The paper's simulated pool market is Bitcoin-era and its 51% outcomes are not a Qaspa forecast. |
+| [Fee-Free Pooled Mining for Countering Pool-Hopping Attack](https://doi.org/10.1109/TDSC.2020.3021686) | Examines incentive design intended to reduce strategic pool hopping and compares against PPS/PPLNS-style approaches. | A proposed game-theoretic mechanism, not a standard or proven universal solution; Qaspa reward accounting and miner behavior need separate evaluation. |
+| [Hardening Stratum, the Bitcoin Pool Mining Protocol](https://doi.org/10.1515/popets-2017-0028) | Demonstrates security/privacy risks in legacy Stratum, including interception and manipulation of miner/pool communication and share/payout association. | Applies to the studied Stratum deployment and threat model. Compare the exact Qaspa bridge/transport implementation and do not assume all later protocols share the same defects. |
+| [Routing Attacks on Cryptocurrency Mining Pools — IEEE S&P 2024](https://doi.org/10.1109/SP54263.2024.00254) | Introduces Erosion, a network-level attack that disrupts miner-to-pool connectivity in Stratum and Stratum V2 settings; emphasizes routing/AS dependencies in pool infrastructure. | The reported results belong to the study's sampled networks and topology. Encryption and JDP do not remove routing/availability risk, but the paper does not establish a Qaspa exploit. |
+| [NIST — On the Profitability of Selfish Mining Against Multiple Difficulty Adjustment Algorithms](https://csrc.nist.gov/pubs/other/2020/01/29/selfish-mining/final) | Compares selfish-mining profitability across several DAAs and shows that attack incentives can differ materially with DAA and timestamp assumptions. | Qaspa's GHOSTDAG/DAA is not one of the paper's evaluated systems. Use the method to motivate a Qaspa-specific DAA simulation, not to import its reported profitability. |
+| [Temporary Power Adjusting Withholding Attack — 2026 preprint](https://arxiv.org/abs/2604.14135) | Recent preprint extends pool-withholding analysis to temporary power-adjusting behavior and studies miner incentives in a pool. | Preprint, not a peer-reviewed or Qaspa-validated result. Treat as a hypothesis generator only. |
+
+### Emission, fees and security-budget research checked 8 December 2026
+
+| Source | Type / source-grounded contribution | Limits for Qaspa |
+|---|---|---|
+| [Cambridge CCAF — Funding Bitcoin's Future: Paying for Security as the Block Subsidy Fades](https://www.jbs.cam.ac.uk/faculty-research/centres/alternative-finance/publications/funding-bitcoins-future-paying-for-security-as-the-block-subsidy-fades/) and [20 Oct 2026 research summary](https://www.jbs.cam.ac.uk/2026/paying-for-bitcoins-security-as-the-block-subsidy-fades/) | Recent empirical/industry report introduces a Security Budget Health Indicator across miner revenue, fees, attack-cost proxies and pool concentration. For Bitcoin, it reports fees averaging 0.67% of miner revenue in the 90 days to 4 Oct 2026, high fee volatility, and a recent one-month sample where the top three pools mined 60.8% of blocks and top six 83.0%. | Bitcoin/SHA-256 data only. These numbers must not be transferred to kHeavyHash or Qaspa. The indicator is a candidate measurement framework, not an adopted Qaspa score or a consensus recommendation. |
+| [On the Instability of Bitcoin Without the Block Reward — Carlsten et al., ACM CCS 2016](https://doi.org/10.1145/2976749.2978408) | Theoretical and simulation study of miner incentives when transaction fees replace block subsidy; discusses fee sniping and strategic forks of unusually valuable blocks. | Bitcoin's linear-chain and fee/reward model. Qaspa must account for its DAG reward paths, maturity, fees and accepted block semantics before applying the hypothesis. |
+| [From Mining to Markets: The Evolution of Bitcoin Transaction Fees — Easley, O'Hara & Basu](https://doi.org/10.1016/j.jfineco.2019.03.004) | Studies fee-market emergence and strategic interactions among miners and users, including reward, fee, price and waiting-time effects. | Bitcoin market model; useful as a source for the D07 fee/reward questions, not a Qaspa fee-market forecast. |
+| [Transaction Fee Mechanism Design — Roughgarden, JACM 2024](https://doi.org/10.1145/3674143) | Formal mechanism-design treatment of miner incentive compatibility and off-chain collusion between miners and users in fee mechanisms. | Not a complete PoW security model or a ready-made Qaspa fee rule. |
+| [Optimizing Reward Mechanism in PPLNS Mining Pools under Block Withholding Attacks — 2026](https://doi.org/10.1016/j.bcra.2026.100540) | Online-first research on strategic share/block delays in PPLNS pools and proposed reward adjustments. | Bitcoin parameterization and numerical analysis; proposed percentages are not Qaspa payout settings. |
+
+
 
 ### Additional primary-source findings and dated market snapshots — checked 8 December 2026
 
@@ -189,6 +238,9 @@ This subsection records what the sources themselves describe. It is not a Qaspa 
 #### What the collection does not establish
 
 - It does not reveal actual kHeavyHash hardware ownership or the fraction of ASICs that can/will switch to Qaspa.
+- It does not establish a Qaspa-specific selfish-mining, DAA-manipulation, fee-sniping, pool-infiltration or share-withholding threshold; Bitcoin studies are attack-taxonomy and simulation-method sources only.
+- It does not establish Qaspa's public P2P topology, peer/ASN/hosting diversity or routing resilience; see [RQ-19](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md).
+- It does not provide a Qaspa security-budget forecast: D07 parameters, asset price, actual miner costs, fees, block rewards and DAG reward semantics must be modeled together.
 - A pool-share snapshot is not an ownership census; a rental listing is not guaranteed attack capacity.
 - Stratum V2 Job Declaration and DATUM-style local templates concern work/template authority; they do not cap total hashpower or automatically remove pool payout/custody risk.
 - A P2Pool-like sharechain decentralizes some share accounting only if its own consensus, anti-withholding, reorg and payout rules hold; it does not prevent one industrial owner from operating across many identities/pools.
@@ -210,5 +262,8 @@ This subsection records what the sources themselves describe. It is not a Qaspa 
 5. A pool architecture comparison that separates template control, share validation, reward accounting, payout custody and miner ownership.
 6. A payout/reward model that maps candidate pool shares to Qaspa's accepted DAG reward ledger and PQ outputs.
 7. A list of what each option cannot solve, followed by a separate owner decision under D17/G9.
+8. A D07/D18 security-budget sensitivity model separating subsidy, fees, hashprice, miner operating costs, reward variance and Qaspa DAG reward semantics.
+9. A Qaspa-specific attack matrix/simulation for GHOSTDAG, the selected DAA, propagation delay, pool infiltration/withholding and controlled reorgs; imported Bitcoin thresholds are not accepted as results.
+10. A multi-operator P2P bootstrap, topology and propagation evidence package under [RQ-19](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md).
 
 **Until those outputs exist:** do not select a pool protocol, promise equal hashrate distribution, introduce whitelist/identity mining, alter PoW, change emission/difficulty, or create a pool implementation branch. Continue existing solo/ASIC/reward E2E work under Phase 2.
