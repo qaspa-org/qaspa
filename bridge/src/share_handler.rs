@@ -1303,10 +1303,9 @@ impl ShareHandler {
             return Ok(());
         }
 
-        // An ASIC can report the wrong job ID for an ordinary pool share.
-        // Deduplicate the header that actually passed validation, so retrying
-        // with the correct ID cannot credit the same share a second time.
-        // Keep the existing requested-key/actual-hash lost-ACK path for blocks.
+        // An ASIC can report the wrong job ID. Block reservations have already
+        // moved to the finalized submitted header before RPC; ordinary shares move
+        // here before accounting so a correct-job retry cannot credit them twice.
         let submit_key = if !pow_passed {
             let actual_hash = submitted_block_hash(&current_job.block, nonce_val);
             let actual_key = duplicate_submission_key(&wallet_addr, &worker_id, &actual_hash);
@@ -2268,14 +2267,22 @@ mod duplicate_guard_tests {
         let later = now + Duration::from_secs(1);
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
 
-        // Wrong job ID first, then correct ID: only the validated header is credited.
+        // Wrong job ID first, then another wrong ID while the actual header is
+        // still in flight: only one request may own the validated header.
         assert_eq!(guard.reserve(requested.clone(), now), None);
         assert_eq!(guard.move_reservation(&requested, actual.clone(), now), None);
+        let second_requested = duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([3; 32]));
+        assert_eq!(guard.reserve(second_requested.clone(), later), None);
+        assert_eq!(
+            guard.move_reservation(&second_requested, actual.clone(), later),
+            Some(DuplicateSubmitOutcome::InFlight)
+        );
+        assert_eq!(guard.get(&second_requested, later), None);
+
+        // Once accepted, a correct-job retry and a repeated wrong-job retry
+        // both resolve to the same accepted header without another credit.
         guard.set_outcome(&actual, later, DuplicateSubmitOutcome::Accepted);
         assert_eq!(guard.reserve(actual.clone(), later), Some(DuplicateSubmitOutcome::Accepted));
-        assert_eq!(guard.get(&requested, later), None);
-
-        // The inverse order, and a repeated wrong job ID, must also deduplicate.
         assert_eq!(guard.reserve(requested.clone(), later), None);
         assert_eq!(
             guard.move_reservation(&requested, actual.clone(), later),
