@@ -90,6 +90,9 @@ source = h3["source"]
 assert type(source["mining_run_id"]) is int and source["mining_run_id"] > 0
 assert re.fullmatch(r"[0-9a-f]{40}", source["mining_commit"])
 assert re.fullmatch(r"[0-9a-f]{64}", source["h3_receipt_sha256"])
+original = Path(sys.argv[1]).with_name("h3-receipt.original.json")
+assert original.exists(), "h4_from_artifact.sh keeps Mining's original receipt next to the H4 input"
+assert hashlib.sha256(original.read_bytes()).hexdigest() == source["h3_receipt_sha256"], "the H3 receipt changed"
 assert source["h2"]["batch_digest"] == h2["batch"]["digest"]
 assert source["h2"]["backup_sha256"] == h2["backup"]["sha256"]
 assert hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest() == h2["backup"]["sha256"]

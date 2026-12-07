@@ -716,9 +716,11 @@ mod tests {
         // A current, exact descendant output can prove acceptance after the root's outputs are spent.
         inv.reconcile("a", &NodeEvidence { spent_by_later_operation: true, ..e(false, false, false) }).unwrap();
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
-        // Without current exact evidence an old Accepted marker cannot establish current acceptance.
+        // Once accepted, outputs spent later (the recipient spends, no change) do not reopen it: only an input back
+        // in the UTXO set (a reorg) does. Without that, the paid operation would stay unresolved forever.
         inv.reconcile("a", &e(false, false, false)).unwrap();
-        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        assert!(inv.matching_unresolved("qaspa-dev1x", 100, false).is_none(), "a paid operation does not block its intent");
         inv.reconcile("a", &e(false, true, false)).unwrap();
         // removed by a reorg: its input is back
         inv.reconcile("a", &e(true, false, false)).unwrap();
@@ -1274,8 +1276,9 @@ impl PaymentKeyInventory {
     }
 
     /// Applies current node evidence to a submitted, possibly submitted or accepted operation. Spent inputs alone
-    /// never identify their spender, even without a restore. Require an exact transaction output or a proven
-    /// descendant in the node's UTXO view. Lost evidence reopens an accepted operation; inputs stay reserved.
+    /// never identify their spender, even without a restore: entering Accepted requires an exact transaction output
+    /// or a proven descendant in the node's UTXO view. An accepted operation reopens only when one of its inputs is
+    /// unspent again (a reorg); outputs spent later are not a reason. Inputs stay reserved throughout.
     pub fn reconcile(&mut self, id: &str, evidence: &NodeEvidence) -> Result<()> {
         let op = self.operation_mut(id)?;
         if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
@@ -1285,7 +1288,10 @@ impl PaymentKeyInventory {
         if accepted {
             op.state = OperationState::Accepted;
         } else {
-            if op.state == OperationState::Accepted {
+            // Entering Accepted needs exact evidence. Leaving it needs the reorg signal, an input back in the UTXO
+            // set: once its outputs are spent (by the recipient, or a send-all without change) exact evidence is
+            // gone for good, and dropping back would leave a paid operation unresolved forever and block the intent.
+            if op.state == OperationState::Accepted && evidence.any_input_unspent {
                 op.state = OperationState::Submitted;
             }
             if evidence.in_mempool && op.state == OperationState::Submitting {

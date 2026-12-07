@@ -818,8 +818,9 @@ impl Wallet {
 
     /// Reads the node's current view of a submitted, possibly submitted or accepted operation. Require exact
     /// transaction evidence: an unspent output of this transaction or a descendant whose signed inputs link back
-    /// to it. A conflicting spend, vanished outputs without a known descendant, or a reorg can leave the outcome
-    /// unknown. A mempool entry marks it submitted; absence from the mempool proves nothing.
+    /// to it. A conflicting spend or vanished outputs without a known descendant leave a not-yet-accepted outcome
+    /// unknown; once accepted, only an input back in the UTXO set (a reorg) reopens it. A mempool entry marks it
+    /// submitted; absence from the mempool proves nothing.
     pub async fn pq_reconcile(&self, secret: &Secret, operation: &str) -> Result<PaymentOperation> {
         let inventory = self.pq_inventory(secret).await?;
         let op = inventory.operation(operation)?.clone();
