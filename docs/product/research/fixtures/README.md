@@ -43,3 +43,7 @@ If a fixture changes, record the exact Git SHA, Python interpreter, seed, comman
 ## MuHash baseline and process recovery (2026-12-07)
 
 [Report and commands](../UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md): [C++ MuHash reference](utxo_muhash_reference_spike.cpp), [raw measurements](muhash_reference_results.json), [real process-exit SQLite model](utxo_process_recovery_spike.py), [recovery results](process_recovery_results.json). Source vectors and all 12 benchmark final oracles passed; 10 real process exits and 160 continuation pairs passed. Actual Rust/RocksDB and real consensus still NOT RUN. No 1M result.
+
+## Sorted streaming Patricia opening
+
+[Report and exact limitations](../UTXO_COMMITMENT_STREAMING_IBD_2026-12-07.md). Run `python3 utxo_streaming_trie_spike.py` and `python3 utxo_streaming_trie_spike.py --million` from this directory. Raw [matrix](streaming_trie_results.json) and [million result](streaming_trie_million.json). Assertions enabled. Root validation is not actual node state publication, disk or network qualification.
