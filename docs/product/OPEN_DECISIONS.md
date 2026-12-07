@@ -14,7 +14,7 @@ On 5 December 2026, the owner accepted the recommended choices and plan structur
 
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
 
-## Research overlay — 7 December 2026 (not an accepted new decision)
+## Research overlays — 7–8 December 2026 (not accepted new decisions)
 
 **8 December RQ-18 (source collection only):** [Mining launch distribution, pool concentration and PoW attack economics](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md). No recommendation, new D-item, pool design or consensus change is selected.
 
