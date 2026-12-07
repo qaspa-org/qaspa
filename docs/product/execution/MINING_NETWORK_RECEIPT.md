@@ -1066,3 +1066,38 @@ expected `kaspa-testing-integration` dev-dependency edge for
 commands through step 15; the only incomplete command was the step-16
 integration-test binary compilation stopped by the 45-minute job timeout.
 No dependency was removed and `--locked` remains enabled.
+
+## 39. Current Mining E2E and parent-stack checkpoint — 7 December 2026
+
+Snapshot taken at Mining HEAD `87b7b9f4339c02d365258eb638c5d7957ac49425` (PR #34, Draft). This section supersedes the older live-branch status in §35–38 without rewriting the historical results recorded there.
+
+### Native evidence
+
+- The latest completed **Mining Network Baseline** run is [47814202508](https://github.com/qaspa-org/qaspa/actions/runs/47814202508), on source SHA `fca091622293db94fe9900b0e2778274928a30a4`, conclusion **success**. The job completed the real profile/reopen/replacement, reward reorg, Stratum authorize/submit/reauthorize, signed two-node PQ relay/spend, 20-sample uncached PQ VM calibration, same-source CLI build/version checks, and artifact upload. The failure-only Cargo resolver-diff step was skipped by its `if: failure()` condition; this is expected, not a failed test.
+- The workflow artifact for that run was uploaded. The run is a real PASS for that SHA and that workflow only.
+- No workflow runs are currently returned for the exact Mining HEAD `87b7b9f4339c02d365258eb638c5d7957ac49425`.
+- The separate general **Tests** run [47814202470](https://github.com/qaspa-org/qaspa/actions/runs/47814202470) and **PQ core qualification** run [47814202503](https://github.com/qaspa-org/qaspa/actions/runs/47814202503) remain queued on `fca09162`. Queued is not PASS; neither result is promoted to the current HEAD.
+
+### Source applicability
+
+The compare from `fca09162` to this Mining HEAD contains 26 commits limited to workflow files, README/product/research documentation and the research-only Python hash-queue model fixture. No Rust runtime source or Rust test file changed in that interval. Therefore the Baseline PASS remains relevant evidence for the unchanged Mining implementation, but it is **not** an exact-current-HEAD CI result and does not qualify the changed workflow definitions.
+
+### Parent stack and merge gate
+
+At this snapshot:
+- Sync #29 head: `4d0f2d20fbcb909b5ebd6fb3a88e2974460f52ae`.
+- Core #33 head: `9e89aad7d26a804b29be4f24310e3e4cb42cf144`; Core is 7 commits behind current Sync.
+- Mining #34 head: `87b7b9f4339c02d365258eb638c5d7957ac49425`; Mining is 134 commits behind current Core from merge base `410e883abd4e3fcca85aee551e141291a1381b68`.
+- PR #34 remains Draft and GitHub reports it not mergeable. No independent APPROVED is claimed.
+
+Do not merge or force-update the child around this dependency chain. Reconcile Sync → Core first, then perform the ordinary two-parent Core → Mining intake and resolve the overlapping source files.
+
+### Required Stratum merge invariants
+
+The source review recorded on PR #34 must be preserved during that intake:
+- Wallet-scoped worker statistics and duplicate identity (`wallet|worker`), while retaining Mining's full submitted-header `Hash` rather than reverting to a nonce-only key.
+- Mining's `Unconfirmed` state, actual submitted fallback hash, and atomic unconfirmed claimant/reservation.
+- Sync's timestamp-generation FIFO (`VecDeque<(String, Instant)>`) so outcome refresh/forget does not perform an O(n) `retain` while holding the shared submission mutex.
+- The parent tests for wallet separation, concurrent reservation, refreshed-generation TTL pruning and oldest-live capacity eviction, alongside Mining's fallback/lost-ack tests.
+
+No public-network, funded-wallet H2/H3, production release, or full-PQ-state claim follows from these development-only results.
