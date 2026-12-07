@@ -1954,6 +1954,14 @@ mod retention_tests {
         assert_ne!(first_key, second_key);
         assert_eq!(first_key, reconnect_key);
         assert_ne!(first_key, other_hash_key);
+
+        // The same worker name and submitted block hash on two wallets must
+        // reserve independently; a reconnect to wallet A remains a duplicate.
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 8);
+        let now = Instant::now();
+        assert_eq!(guard.reserve(first_key.clone(), now), None);
+        assert_eq!(guard.reserve(second_key, now), None);
+        assert_eq!(guard.reserve(reconnect_key, now), Some(DuplicateSubmitOutcome::InFlight));
     }
 
     #[test]

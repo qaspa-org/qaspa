@@ -239,7 +239,9 @@ jobs:
           printf '%s\n' 'executables/: exact executed test/calibration binaries' \
             'built-cli/: same-source builds, version smoke only; not external-process qualified' \
             'corpus/: public synthetic contract vectors; never fund these keys' \
-            'reward-checkpoints.jsonl: observed software-only public outpoints, not H2/H3 or a backup' \
+            'reward-checkpoints.jsonl: actual indexed checkpoints; profile-binding qualifies H3 to H2-covered payout; reorg/Stratum rows are disposable' \
+            'H2 backup: public address, batch digest and backup SHA only; encrypted backup and password are not included' \
+            'H4 spend/restore and physical ASIC G5 remain NOT RUN' \
             'Development evidence only; no H6/public-release claim' > mining-network-logs/artifact-scope.txt
           (
             cd mining-network-logs
