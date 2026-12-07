@@ -89,3 +89,7 @@ Boundary verifier: `python3 utxo_queue_boundary_spike.py`, [raw results](queue_b
 ## Native-trace candidate snapshot replay and independent write-count oracle
 
 [Decision evidence](../UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md). Run the two commands there; inputs and exact executed outputs retained. Fresh opening/continuation is a research fixture on native accepted data, not production candidate protocol.
+
+## Completed cross-branch DAA reacceptance
+
+[Exact native artifact](rq01-native-dag-daa-reacceptance.zip), [receipt](rq01_daa_reacceptance_receipt.json), [opening results](rq01_daa_opening_results.json). Run the two independent verifiers as documented in the [decision evidence](../UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md). No candidate production wire or crypto audit claim.

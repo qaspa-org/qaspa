@@ -4,7 +4,7 @@
 
 ## Latest RQ-01 decision-facing summary
 
-[Native evidence, recommendation, candidate snapshot replay and remaining F1–F10 scope](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md). Earlier measurements and statuses are retained below as historical evidence; read this summary for current conclusions.
+[Completed native research evidence, recommendation, DAA reacceptance, candidate snapshot replay and remaining F1–F10 scope](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md). Earlier measurements and statuses are retained below as historical evidence; read this summary for current conclusions.
 
 ## Start here by task
 
