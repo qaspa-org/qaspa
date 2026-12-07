@@ -92,3 +92,13 @@ def test_address_history_lists_only_accepted_transactions():
     with session_maker() as s:
         rewards = {u.transaction_id: u.amount for u in s.execute(select(Utxo).where(Utxo.address == PAYOUT)).scalars()}
     assert {t["transactionId"]: int(t["received"]) for t in rows} == rewards
+
+
+def test_top_addresses_amount_is_exact_sompi():
+    """The rich list reports the payout's exact indexed sompi as a string, not truncated whole KAS."""
+    with session_maker() as s:
+        total = sum(u.amount for u in s.execute(select(Utxo).where(Utxo.address == PAYOUT)).scalars())
+    status, top = get("/addresses/top")
+    assert status == 200
+    entry = next(e for e in top[0]["ranking"] if e["address"] == PAYOUT)
+    assert entry["amount"] == str(total)

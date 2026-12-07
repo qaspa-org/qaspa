@@ -69,7 +69,7 @@ func (h *Handler) GetTopAddresses(w http.ResponseWriter, r *http.Request) {
 		ranking[i] = map[string]interface{}{
 			"rank":    i,
 			"address": addr.Address,
-			"amount":  addr.Amount / 100000000, // Convert sompi to KAS
+			"amount":  types.Sompi(addr.Amount), // exact sompi, decimal string
 		}
 	}
 
