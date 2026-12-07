@@ -1,6 +1,10 @@
 name: Upstream Sync Package Trial
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/upstream-sync-package-trial.yml'
   pull_request:
     branches: [master]
     paths:
@@ -224,3 +228,72 @@ jobs:
         run: cargo test --locked -p kaspa-txscript --release --test integration_mldsa -- --ignored --nocapture
       - name: Run airgap offline delegation integration test
         run: cargo test --locked -p kaspa-testing-integration airgap_mldsa -- --nocapture
+
+  sync-sdk-contract:
+    name: Sync SDK and pool contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC_wasm32_unknown_unknown: clang
+      AR_wasm32_unknown_unknown: llvm-ar
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "27.1"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install stable Rust and WASM target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install WASM build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld gcc-multilib
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the exact Node SDK
+        run: cd wasm && bash build-node
+      - name: Build the exact local simnet daemon
+        run: cargo build --locked --release --bin kaspad
+      - name: Install SDK example dependencies
+        run: npm install --prefix wasm/examples
+      - name: Compile the SDK consumer contract
+        run: |
+          npm exec --prefix wasm/examples --package typescript@5.7.3 -- tsc --strict --skipLibCheck --target ES2022 --module commonjs --noEmitOnError --typeRoots wasm/examples/node_modules/@types wasm/examples/nodejs/typescript/src/sync-rpc-contract.ts
+      - name: Exercise the exact SDK and daemon on local simnet
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          daemon="$GITHUB_WORKSPACE/target/release/kaspad"
+          "$daemon" --simnet --enable-unsynced-mining --unsaferpc --appdir="$fixture/data" --nologfiles --nodnsseed --disable-upnp --listen=127.0.0.1:19511 --rpclisten=127.0.0.1:19510 --rpclisten-borsh=127.0.0.1:19520 --rpclisten-json=127.0.0.1:19521 --outpeers=0 >"$fixture/daemon.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cat "$fixture/daemon.log"; rm -rf "$fixture"' EXIT
+          ready=0
+          for attempt in $(seq 1 60); do
+            kill -0 "$pid"
+            if (echo >/dev/tcp/127.0.0.1/19520) 2>/dev/null && (echo >/dev/tcp/127.0.0.1/19521) 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+          timeout 60s node wasm/examples/nodejs/typescript/src/sync-rpc-contract.js
+      - name: Type-check the pool against the exact generated SDK
+        working-directory: services/pool
+        env:
+          DATABASE_URL: postgresql://qaspa_pool:local_test_only@localhost:5435/qaspa_pool
+          HUSKY: "0"
+        run: |
+          npm ci
+          npm run db:generate
+          npm run type-check
