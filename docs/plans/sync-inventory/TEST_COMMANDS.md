@@ -561,8 +561,9 @@ cargo test --locked -p kaspa-consensus anticone_request_ -- --nocapture
 
 **Source:** consensus/src/processes/pruning_proof/mod.rs and validate.rs.
 
-**Coverage:** Genesis pruning point, insufficient non-genesis depth, selected tip must
-be the final header at its level. The broader integration pruning_test separately
+**Coverage:** Genesis pruning point, insufficient non-genesis depth, successful
+sufficient-depth non-genesis anticone/trusted-data response, and selected tip must be
+the final header at its level. The broader integration pruning_test separately
 qualifies retained context becoming pruned and a later non-genesis trusted-data proof.
 
 ### sync-v2-ibd-guard
