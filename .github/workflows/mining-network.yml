@@ -48,6 +48,7 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_PROFILE_RELEASE_DEBUG: 0
+      QASPA_H3_ARTIFACT_DIR: ${{ github.workspace }}/mining-network-logs/h3
     steps:
       - uses: actions/checkout@v4
         with:
@@ -155,6 +156,15 @@ jobs:
           check pq_stratum_wire_authorize_submit_and_reauthorize stratum-wire
           grep -h '^PQ_REWARD_CHECKPOINT ' "$evidence"/{profile-binding,reorg,stratum-wire}.log |
             sed 's/^PQ_REWARD_CHECKPOINT //' > "$evidence/reward-checkpoints.jsonl"
+      - name: Verify and hash the retained H3 node handoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s mining-network-logs/h3/h3-receipt.json
+          test -d mining-network-logs/h3/node-data
+          find mining-network-logs/h3/node-data -type f -print0 | sort -z | xargs -0 sha256sum > mining-network-logs/h3/node-data.sha256
+          sha256sum mining-network-logs/h3/h3-receipt.json > mining-network-logs/h3/receipt.sha256
+          du -sh mining-network-logs/h3/node-data | tee mining-network-logs/h3/node-data-size.txt
       - name: Measure existing signed PQ relay workload (excluding compilation)
         shell: bash
         run: |
@@ -245,7 +255,7 @@ jobs:
             'Development evidence only; no H6/public-release claim' > mining-network-logs/artifact-scope.txt
           (
             cd mining-network-logs
-            find executables built-cli corpus -type f -print0 | sort -z | xargs -0 sha256sum
+            find executables built-cli corpus h3 -type f -print0 | sort -z | xargs -0 sha256sum
             sha256sum profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
