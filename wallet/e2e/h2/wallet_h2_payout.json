@@ -17,10 +17,11 @@
     "password": "qaspa-h2-public-test-password",
     "password_is_public_test_data": true
   },
-  "custody": "verified by isolated restore; the repository copy is the off-profile copy",
+  "custody": "the batch was covered in the producing profile (artifact verified by isolated restore, custody acknowledged); the repository copy is the off-profile copy",
   "produced_by": {
     "tool": "wallet/e2e/h2_payout.sh via kaspa-cli pq (linux/amd64)",
-    "source": "a36359f5e17b585c8a5cfbb37f97b3c6b83c6436"
+    "source": "a36359f5e17b585c8a5cfbb37f97b3c6b83c6436 (checkout of the producing script; the CLI binary was built from code identical to a36359f5)"
   },
-  "use": "Mining: configure as the miner payout address. Reusing it for many rewards needs no new key or backup and makes no unlinkability claim."
+  "use": "Mining: configure as the miner payout address. Reusing it for many rewards needs no new key or backup and makes no unlinkability claim.",
+  "restored_state": "restoring this backup gives batch 0 uncovered (the artifact predates its own verification) with every key retired: owned and watched, so rewards to the payout address are discovered and spendable, but `pq payout` will not hand the address out again. Configure the address string itself."
 }

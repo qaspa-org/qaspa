@@ -10,7 +10,7 @@
 
 use crate::imports::*;
 use crate::storage::local::interface::LocalStore;
-use crate::storage::payment_keys::{OperationState, PaymentKeyInventory, PaymentOperation, ReservedInput};
+use crate::storage::payment_keys::{NodeEvidence, OperationState, PaymentKeyInventory, PaymentOperation, ReservedInput};
 use crate::tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PqPaymentSigner};
 use kaspa_consensus_core::config::params::{Params, pq_devnet_params};
 use kaspa_consensus_core::tx::Transaction;
@@ -215,7 +215,7 @@ impl Wallet {
         let to = destination.to_string();
         let (operation, change_address) = self
             .pq_update(secret, |inv| {
-                if !separate && let Some(pending) = inv.matching_unresolved(&to, amount) {
+                if !separate && let Some(pending) = inv.matching_unresolved(&to, amount, false) {
                     return Err(Error::custom(format!(
                         "unresolved payment {} ({:?}) already pays {amount} sompi to {to}: resume it, or confirm a separate payment (both may be accepted)",
                         pending.id, pending.state
@@ -227,10 +227,7 @@ impl Wallet {
             })
             .await?;
         if let Err(err) = self.pq_prepare(secret, &operation, destination, amount, Some(change_address)).await {
-            // never signed: an operation the funds cannot cover is cancelled rather than left blocking this intent
-            if matches!(err, Error::InsufficientFunds { .. }) {
-                self.pq_update(secret, |inv| inv.cancel_operation(&operation)).await?;
-            }
+            self.pq_cancel_unsigned(secret, &operation).await;
             return Err(err);
         }
         self.pq_submit(secret, &operation, false).await
@@ -260,16 +257,33 @@ impl Wallet {
         let to = destination.to_string();
         let operation = self
             .pq_update(secret, |inv| {
-                if !separate && let Some(pending) = inv.matching_unresolved(&to, total) {
-                    return Err(Error::custom(format!("unresolved payment {} already pays {total} sompi to {to}", pending.id)));
+                if !separate && let Some(pending) = inv.matching_unresolved(&to, total, true) {
+                    return Err(Error::custom(format!(
+                        "unresolved send-all {} to {to} exists; resume it or confirm a separate one",
+                        pending.id
+                    )));
                 }
                 let id = inv.new_operation_id();
                 inv.begin_sweep(&id, &chain, &to, total, max_fee)?;
                 Ok(id)
             })
             .await?;
-        self.pq_prepare(secret, &operation, destination, total, None).await?;
+        if let Err(err) = self.pq_prepare(secret, &operation, destination, total, None).await {
+            self.pq_cancel_unsigned(secret, &operation).await;
+            return Err(err);
+        }
         self.pq_submit(secret, &operation, false).await
+    }
+
+    /// After a failed preparation: an operation that is still unsigned is cancelled (releasing its change key) rather
+    /// than left blocking the same intent. A crash instead leaves it preparing, and `pq resume` prepares it again.
+    async fn pq_cancel_unsigned(&self, secret: &Secret, operation: &str) {
+        let _ = self
+            .pq_update(secret, |inv| match inv.operation(operation)?.state {
+                OperationState::Preparing => inv.cancel_operation(operation),
+                _ => Ok(()),
+            })
+            .await;
     }
 
     /// Selects mature unreserved inputs, builds and signs the transaction and durably records it as `Signed`.
@@ -452,30 +466,34 @@ impl Wallet {
         }
         self.pq_verify_node().await?;
         let rpc = self.rpc_api();
+        // one query over the inputs' keys, the destination and the change key: inputs and own outputs in one view
         let mut addresses = AHashSet::new();
         for input in &op.inputs {
             let key = inventory.find_key(&input.commitment).ok_or_else(|| Error::custom("an input without its key"))?;
             addresses.insert(key.address(&op.chain)?);
         }
-        let unspent: AHashSet<([u8; 32], u32)> = rpc
-            .get_utxos_by_addresses(addresses.into_iter().collect())
-            .await?
-            .iter()
-            .map(|e| (e.outpoint.transaction_id.as_bytes(), e.outpoint.index))
-            .collect();
-        let accepted = op.inputs.iter().all(|i| !unspent.contains(&(i.transaction_id, i.index)));
-        if accepted {
-            if op.state != OperationState::Accepted {
-                self.pq_update(secret, |inv| inv.mark_accepted(operation)).await?;
-            }
-        } else {
-            if op.state == OperationState::Accepted {
-                self.pq_update(secret, |inv| inv.mark_unaccepted(operation)).await?;
-            }
-            if rpc.get_mempool_entry(txid, false, false).await.is_ok() {
-                self.pq_update(secret, |inv| inv.mark_submitted(operation)).await?;
-            }
+        addresses.insert(Address::try_from(op.destination.as_str())?);
+        if let Some((commitment, _)) = &op.change
+            && let Some(key) = inventory.find_key(commitment)
+        {
+            addresses.insert(key.address(&op.chain)?);
         }
+        let entries = rpc.get_utxos_by_addresses(addresses.into_iter().collect()).await?;
+        let unspent: AHashSet<([u8; 32], u32)> =
+            entries.iter().map(|e| (e.outpoint.transaction_id.as_bytes(), e.outpoint.index)).collect();
+        let mut evidence = NodeEvidence {
+            any_input_unspent: op.inputs.iter().any(|i| unspent.contains(&(i.transaction_id, i.index))),
+            own_output_present: entries.iter().any(|e| e.outpoint.transaction_id == txid),
+            spent_by_later_operation: inventory
+                .operations()
+                .iter()
+                .any(|o| o.id != op.id && o.holds_inputs() && o.inputs.iter().any(|i| i.transaction_id == txid.as_bytes())),
+            in_mempool: false,
+        };
+        if evidence.any_input_unspent || op.restored {
+            evidence.in_mempool = rpc.get_mempool_entry(txid, false, false).await.is_ok();
+        }
+        self.pq_update(secret, |inv| inv.reconcile(operation, &evidence)).await?;
         self.pq_operation(secret, operation).await
     }
 

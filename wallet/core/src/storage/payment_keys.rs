@@ -642,7 +642,7 @@ mod tests {
         inv.begin_operation("sent", &devnet(), "qaspa-dev1z", 100, 50).unwrap();
         signed(&mut inv, "sent", vec![input(2)]).unwrap();
         inv.mark_submitting("sent", false).unwrap();
-        assert_eq!(inv.matching_unresolved("qaspa-dev1y", 100).unwrap().id, "signed");
+        assert_eq!(inv.matching_unresolved("qaspa-dev1y", 100, false).unwrap().id, "signed");
 
         let scope = inv.retry_scope;
         inv.restore_operations(scope + 2);
@@ -672,6 +672,67 @@ mod tests {
     }
 
     #[test]
+    fn reconciliation_follows_the_node_through_a_reorg_and_distrusts_restored_records() {
+        let e = |unspent: bool, output: bool, mempool: bool| NodeEvidence {
+            any_input_unspent: unspent,
+            own_output_present: output,
+            spent_by_later_operation: false,
+            in_mempool: mempool,
+        };
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "a", vec![input(1)]).unwrap();
+        inv.reconcile("a", &e(false, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Signed, "never submitted: evidence does not apply");
+        inv.mark_submitting("a", false).unwrap();
+        inv.reconcile("a", &e(true, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitting, "no evidence: still unknown");
+        inv.reconcile("a", &e(true, false, true)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        inv.reconcile("a", &e(false, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        // removed by a reorg: its input is back
+        inv.reconcile("a", &e(true, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "the inputs stay reserved");
+        assert_eq!(inv.mark_submitting("a", false).unwrap(), tx(1), "the original bytes may go again");
+        inv.reconcile("a", &e(false, true, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted, "re-accepted");
+
+        // a restored record: spent inputs alone do not prove that this transaction spent them
+        inv.begin_operation("b", &devnet(), "qaspa-dev1y", 100, 50).unwrap();
+        signed(&mut inv, "b", vec![input(2)]).unwrap();
+        inv.restore_operations(0);
+        inv.mark_submitting("b", true).unwrap();
+        inv.reconcile("b", &e(false, false, false)).unwrap();
+        assert_eq!(inv.operation("b").unwrap().state, OperationState::Submitting, "inputs spent, outcome unknown");
+        inv.reconcile("b", &e(false, true, false)).unwrap();
+        assert_eq!(inv.operation("b").unwrap().state, OperationState::Accepted, "its own output proves it");
+    }
+
+    #[test]
+    fn every_copy_of_an_exported_artifact_draws_its_own_retry_scope() {
+        let mut exported = with_change_keys(1);
+        exported.new_operation_id();
+        exported.restore_operations(0); // as try_export does
+        let (mut a, mut b) = (exported.clone(), exported.clone());
+        assert_ne!(a.new_operation_id(), b.new_operation_id());
+    }
+
+    #[test]
+    fn cancelling_an_unsigned_operation_returns_its_change_key() {
+        let mut inv = with_change_keys(1);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        inv.cancel_operation("a").unwrap();
+        inv.begin_operation("b", &devnet(), "qaspa-dev1x", 100, 50).expect("the only change key is free again");
+        signed(&mut inv, "b", vec![input(1)]).unwrap();
+        inv.cancel_operation("b").unwrap();
+        assert!(inv.begin_operation("c", &devnet(), "qaspa-dev1x", 100, 50).is_err(), "a signed operation's change key stays");
+        assert!(inv.matching_unresolved("qaspa-dev1x", 100, false).is_some(), "c is preparing");
+        assert!(inv.matching_unresolved("qaspa-dev1x", 7, true).is_none(), "send-all matches only send-all");
+    }
+
+    #[test]
     fn operations_survive_the_version_2_payload() {
         use crate::storage::local::Payload;
         let mut inv = with_change_keys(1);
@@ -698,6 +759,19 @@ mod tests {
 }
 
 // ~~~ ordinary payment operations (P1-05)
+
+/// What the node shows about an operation's transaction, gathered by the wallet backend for [`PaymentKeyInventory::reconcile`].
+#[derive(Clone, Debug, Default)]
+pub struct NodeEvidence {
+    /// one of the operation's inputs is in the node's UTXO set
+    pub any_input_unspent: bool,
+    /// an output of this transaction (payment or change) is in the node's UTXO set
+    pub own_output_present: bool,
+    /// a later operation of this wallet spends an output of this transaction
+    pub spent_by_later_operation: bool,
+    /// the node's mempool holds the transaction
+    pub in_mempool: bool,
+}
 
 /// A spent outpoint and what it held, as the node reported it when the operation was prepared.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
@@ -964,11 +1038,13 @@ impl PaymentKeyInventory {
         format!("{:016x}-{}", self.retry_scope, self.next_operation)
     }
 
-    /// An unresolved operation (not yet known accepted, not cancelled) paying the same destination and amount.
-    pub fn matching_unresolved(&self, destination: &str, amount: u64) -> Option<&PaymentOperation> {
+    /// An unresolved operation (not yet known accepted, not cancelled) with the same intent: an ordinary payment of
+    /// the same amount to the same destination, or (`sweep`) any send-all to the same destination.
+    pub fn matching_unresolved(&self, destination: &str, amount: u64, sweep: bool) -> Option<&PaymentOperation> {
         self.operations.iter().find(|o| {
             o.destination == destination
-                && o.amount == amount
+                && o.sweep == sweep
+                && (sweep || o.amount == amount)
                 && matches!(
                     o.state,
                     OperationState::Preparing | OperationState::Signed | OperationState::Submitting | OperationState::Submitted
@@ -978,8 +1054,9 @@ impl PaymentKeyInventory {
 
     /// After a restore: a new retry scope, and the restored operations marked stale. Unsigned ones are abandoned (their
     /// later fate is unknown and nothing signed survives); signed ones need an explicit request before resubmission.
+    /// `scope` 0 defers the scope to the first new operation, so every copy of an exported artifact draws its own.
     pub fn restore_operations(&mut self, scope: u64) {
-        self.retry_scope = scope | 1;
+        self.retry_scope = scope;
         self.next_operation = 0;
         for op in &mut self.operations {
             op.restored = true;
@@ -987,6 +1064,30 @@ impl PaymentKeyInventory {
                 op.state = OperationState::Abandoned;
             }
         }
+    }
+
+    /// Applies what the node shows about a submitted, possibly submitted or accepted operation. Accepted exactly when
+    /// none of its inputs is unspent; for a restored operation (whose inputs a later, unknown payment may have spent)
+    /// only if the node also shows an output of this very transaction or a later own operation spends one. An input
+    /// back in the UTXO set reopens an accepted operation; a mempool entry marks it submitted. No evidence changes nothing.
+    pub fn reconcile(&mut self, id: &str, evidence: &NodeEvidence) -> Result<()> {
+        let op = self.operation_mut(id)?;
+        if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
+            return Ok(());
+        }
+        let accepted =
+            !evidence.any_input_unspent && (!op.restored || evidence.own_output_present || evidence.spent_by_later_operation);
+        if accepted {
+            op.state = OperationState::Accepted;
+        } else {
+            if op.state == OperationState::Accepted {
+                op.state = OperationState::Submitted;
+            }
+            if evidence.in_mempool && op.state == OperationState::Submitting {
+                op.state = OperationState::Submitted;
+            }
+        }
+        Ok(())
     }
 
     pub fn mark_accepted(&mut self, id: &str) -> Result<()> {
@@ -999,11 +1100,20 @@ impl PaymentKeyInventory {
         }
     }
 
-    /// Cancels an operation that was never handed to a node. Its inputs are released; its change key stays allocated.
+    /// Cancels an operation that was never handed to a node. Its inputs are released. Its change key is released too
+    /// if nothing was ever signed (its destination never left memory); once signed, it stays allocated.
     pub fn cancel_operation(&mut self, id: &str) -> Result<()> {
         let op = self.operation_mut(id)?;
         match op.state {
-            OperationState::Preparing | OperationState::Signed | OperationState::Cancelled => {
+            OperationState::Preparing => {
+                op.state = OperationState::Cancelled;
+                let held = KeyState::Allocated(id.to_string());
+                for key in self.keys.iter_mut().filter(|k| k.state == held && k.role == KeyRole::Change) {
+                    key.state = KeyState::Fresh;
+                }
+                Ok(())
+            }
+            OperationState::Signed | OperationState::Cancelled => {
                 op.state = OperationState::Cancelled;
                 Ok(())
             }

@@ -3,7 +3,7 @@
 # generated batch (receive, change and one payout key), an exported backup read back from a separate directory,
 # restored in isolation and verified, a custody acknowledgement, and the covered payout destination reserved.
 #
-# Writes <out>/wallet_h2_payout.json (public fixture: address, commitment, batch digest, artifact SHA-256, source) and
+# Writes <out>/wallet_h2_payout.json (public fixture: address, batch digest, artifact SHA-256, source) and
 # <out>/wallet_h2_payout.backup (the encrypted backup artifact). The password is PUBLIC TEST DATA: anyone holding the
 # fixture can spend rewards paid to this address on a disposable development chain. Never use it elsewhere.
 #
@@ -56,7 +56,8 @@ json.dump({
     "payout_address": addr,
     "batch": {"id": 0, "digest": digest, "keys": {"receive": 4, "change": 4, "payout": 1}},
     "backup": {"file": "wallet_h2_payout.backup", "sha256": sha, "password": pw, "password_is_public_test_data": True},
-    "custody": "verified by isolated restore; the repository copy is the off-profile copy",
+    "custody": "the batch was covered in the producing profile (artifact verified by isolated restore, custody acknowledged); the repository copy is the off-profile copy",
+    "restored_state": "restoring this backup gives batch 0 uncovered (the artifact predates its own verification) with every key retired: owned and watched, so rewards to the payout address are discovered and spendable, but `pq payout` will not hand the address out again. Configure the address string itself.",
     "produced_by": {"tool": "wallet/e2e/h2_payout.sh via kaspa-cli pq (linux/amd64)", "source": src},
     "use": "Mining: configure as the miner payout address. Reusing it for many rewards needs no new key or backup and makes no unlinkability claim.",
 }, open(out, "w"), indent=2)

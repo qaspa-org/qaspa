@@ -217,7 +217,7 @@ impl LocalStoreInner {
         let mut payment_keys = cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?;
         payment_keys.validate()?;
         payment_keys.retire_fresh_keys();
-        payment_keys.restore_operations(rand::random::<u64>());
+        payment_keys.restore_operations(rand::random::<u64>() | 1);
         cache.payment_keys.replace(payment_keys.encrypt(wallet_secret, cache.encryption_kind)?);
         let cache = Arc::new(RwLock::new(cache));
 
@@ -375,10 +375,15 @@ impl LocalStoreInner {
     /// The exported artifact. Its payment keys that are fresh now are marked retired in the artifact: whatever
     /// restores it (import, or copying it in place of the wallet file) cannot know which of them were handed out later.
     async fn try_export(&self, wallet_secret: &Secret, _options: WalletExportOptions) -> Result<Vec<u8>> {
+        // only durably committed state is exported: nothing a failed write may still roll back
+        let _writer = if let Store::Storage(_) = &*self.storage() { Some(self.writer().await?) } else { None };
+        if self.is_modified() {
+            return Err(Error::custom("the wallet has unsaved changes; commit them before exporting"));
+        }
         let mut wallet = self.cache.read().unwrap().to_wallet(None, wallet_secret)?;
         let mut payload = wallet.payload(wallet_secret)?;
         payload.payment_keys.retire_fresh_keys();
-        payload.payment_keys.restore_operations(rand::random::<u64>());
+        payload.payment_keys.restore_operations(0); // each copy draws its scope at its first new operation
         wallet.payload = payload.encrypt(wallet_secret, wallet.encryption_kind)?;
         Ok(borsh::to_vec(&wallet)?)
     }
