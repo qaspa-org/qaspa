@@ -293,6 +293,12 @@ impl Wallet {
         let deadline = now_ms().saturating_add(seconds.saturating_mul(1000));
         let mut report = PqWatchReport::default();
         let mut view = UtxoView::new();
+        let scope = || kaspa_notify::scope::UtxosChangedScope::new(owned.keys().cloned().collect());
+        // A listener whose connection was lost. It is released only over a live connection: an Unsubscribe queued
+        // on a dead socket blocks the client's subscriber task, and the client's own reconnect (which first stops
+        // its notifier) then never returns. Releasing it before the new registration resets the notifier's counts,
+        // so the new subscription really reaches the node.
+        let mut stale: Option<kaspa_notify::listener::ListenerId> = None;
         loop {
             // (re)subscribe: the connection must be back (re-established here: the client may not retry by itself),
             // and the node synced and on the expected chain
@@ -305,33 +311,26 @@ impl Wallet {
                 }
             }
             let rpc = self.rpc_api();
+            if let Some(old) = stale.take() {
+                let _ = bounded(async { Ok(rpc.stop_notify(old, scope().into()).await?) }, deadline, "stop_notify").await;
+                let _ = bounded(async { Ok(rpc.unregister_listener(old).await?) }, deadline, "unregister_listener").await;
+            }
             let channel = Channel::<Notification>::unbounded();
             let listener =
                 rpc.register_new_listener(ChannelConnection::new("pq watch", channel.sender.clone(), ChannelType::Persistent));
             let outcome =
                 self.pq_watch_subscription(&owned, &channel, listener, &mut view, &mut report, deadline, &mut on_change).await;
-            // the old listener goes in every case: a leaked one keeps the notifier's subscription counts, and a new
-            // registration for the same addresses would then never reach the node. Stop the address scope explicitly
-            // first: unregistering a listener whose UtxosChanged state still selects compact PQ addresses panics in
-            // kaspa_notify (it maps indexes back to Mainnet addresses, which compact PQ scripts are not).
-            let _ = bounded(
-                async {
-                    Ok(rpc
-                        .stop_notify(listener, kaspa_notify::scope::UtxosChangedScope::new(owned.keys().cloned().collect()).into())
-                        .await?)
-                },
-                deadline,
-                "stop_notify",
-            )
-            .await;
-            // The same notify defect exists on the node: if the connection closes while the node still holds this
-            // subscription, the node's own unregistration panics and kaspad exits. stop_notify only queues the remote
-            // Unsubscribe, so give it time to reach the node before the socket can close. This narrows the window;
-            // the fix belongs in kaspa_notify (reported in Wallet PR #37).
-            if self.is_connected() {
+            if !self.is_connected() || matches!(outcome, Ok(WatchEnd::Disconnected)) {
+                // keep it for release after the reconnect (or leave it with the dead connection on the way out)
+                stale = Some(listener);
+            } else {
+                // Stop the address scope explicitly, give the Unsubscribe time to reach the node before the socket
+                // may close (a node without Core's notify fix would otherwise fail its own unregistration), then
+                // release the listener.
+                let _ = bounded(async { Ok(rpc.stop_notify(listener, scope().into()).await?) }, deadline, "stop_notify").await;
                 workflow_core::task::sleep(std::time::Duration::from_millis(1000)).await;
+                let _ = bounded(async { Ok(rpc.unregister_listener(listener).await?) }, deadline, "unregister_listener").await;
             }
-            let _ = bounded(async { Ok(rpc.unregister_listener(listener).await?) }, deadline, "unregister_listener").await;
             match outcome? {
                 WatchEnd::Deadline => break,
                 WatchEnd::Disconnected => {
