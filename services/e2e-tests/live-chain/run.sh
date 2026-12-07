@@ -25,7 +25,11 @@ EXPECTED_GENESIS_HASH=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08
 # public test vector, not a wallet: testing/fixtures/pq_payment_v1.json keys[0].address
 PAYOUT_ADDRESS=${PAYOUT_ADDRESS:-$(python3 -c "import json;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][0]['address'])")}
 
-[[ "$DATABASE_URL" =~ /[A-Za-z0-9_]+_test(\?|$) ]] || { echo "DATABASE_URL database name must end in _test" >&2; exit 2; }
+# the query string is dropped first and every step uses the same URL, so the name checked is the database wiped
+DATABASE_URL=${DATABASE_URL%%\?*}
+[[ "$DATABASE_URL" =~ ^postgres(ql)?://[^/]+/[A-Za-z0-9_]+_test$ ]] \
+    || { echo "DATABASE_URL must be postgresql://host/<name>_test without a query string" >&2; exit 2; }
+export DATABASE_URL
 
 work=$(mktemp -d)
 pids=()
@@ -55,13 +59,14 @@ kill "$miner"; wait "$miner" 2>/dev/null || true
 echo "   miner stopped: $(grep -ci 'block found\|found block\|submitted' "$work/miner.log" || true) block log lines"
 
 echo "== schema: wipe the disposable database, then api migrate"
-(cd "$services/indexer" && SQL_URI="${DATABASE_URL%%\?*}" "$PYTHON" -c \
+(cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c \
     "from dbsession import engine; from sqlalchemy import text
 with engine.begin() as c: c.execute(text('DROP SCHEMA public CASCADE; CREATE SCHEMA public'))")
 (cd "$services/api" && MIGRATIONS_DIR=db/migrations go run ./cmd/api migrate) >"$work/migrate.log" 2>&1 \
     || { cat "$work/migrate.log"; exit 1; }
 
-indexer_env=(env KASPAD_HOST_1="127.0.0.1:$RPC_PORT" SQL_URI="${DATABASE_URL%%\?*}" ENABLE_STEALTH_INDEXING=false)
+indexer_env=(env KASPAD_HOST_1="127.0.0.1:$RPC_PORT" SQL_URI="$DATABASE_URL" ENABLE_STEALTH_INDEXING=false
+    EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH)
 run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s) or KILL (crash)
     local stop=$1
     (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
@@ -103,10 +108,17 @@ run_indexer_until_caught_up TERM
 (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
     LIVE_SNAPSHOT="$work/first.json" LIVE_EXPECT_SAME=1 "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
 
+echo "== indexer: refuses a node without the configured genesis"
+(cd "$services/indexer" && exec "${indexer_env[@]}" EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) "$PYTHON" main.py) \
+    >"$work/indexer-genesis.log" 2>&1 && { echo "indexer accepted a wrong genesis" >&2; exit 1; }
+grep -q 'not on the expected chain' "$work/indexer-genesis.log" || { tail -20 "$work/indexer-genesis.log"; exit 1; }
+grep -q 'Node has the expected genesis' "$work/indexer.log" || { echo "real genesis was not checked" >&2; exit 1; }
+echo "   refused"
+
 echo "== indexer: refuses the node once the stored identity names another network"
 grep -q 'not on the indexed chain' "$work/indexer.log" && { echo "the real node was refused" >&2; exit 1; }
 set_network() {
-    (cd "$services/indexer" && SQL_URI="${DATABASE_URL%%\?*}" "$PYTHON" -c \
+    (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c \
         "import sys; from helper import KeyValueStore; v = KeyValueStore.get('network_name'); KeyValueStore.set('network_name', sys.argv[1]); print(v)" "$1")
 }
 network=$(set_network kaspa-othernet)

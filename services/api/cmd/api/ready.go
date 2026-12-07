@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"sync"
+	"time"
 )
 
 // requiredSchemaVersion is the migration the indexer writes against (services/indexer/dbsession.py).
@@ -156,4 +158,28 @@ func loadIndexState(ctx context.Context, pool *pgxpool.Pool) (indexState, error)
 func isUndefinedTable(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
+}
+
+// daaCache keeps the node's virtual DAA score for a short time, so unauthenticated /ready traffic costs at most one
+// node call per ttl and cannot queue the shared node client behind it. A failed fetch is cached too (as unknown).
+type daaCache struct {
+	mu    sync.Mutex
+	ttl   time.Duration
+	at    time.Time
+	value *uint64
+	now   func() time.Time
+}
+
+func (c *daaCache) get(ctx context.Context, fetch func(context.Context) (uint64, error)) *uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if !c.at.IsZero() && now.Sub(c.at) < c.ttl {
+		return c.value
+	}
+	c.value, c.at = nil, now
+	if v, err := fetch(ctx); err == nil {
+		c.value = &v
+	}
+	return c.value
 }

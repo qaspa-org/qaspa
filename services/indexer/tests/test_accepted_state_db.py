@@ -15,8 +15,10 @@ import pytest
 TEST_URL = os.getenv("INDEXER_TEST_DATABASE_URL")
 if not TEST_URL:
     pytest.skip("INDEXER_TEST_DATABASE_URL not set", allow_module_level=True)
-if not re.search(r"/[A-Za-z0-9_]+_test(\?|$)", TEST_URL):
-    raise RuntimeError("refusing to drop tables: INDEXER_TEST_DATABASE_URL database name must end in _test")
+# no query string: libpq lets ?dbname= / ?host= override the path, so the checked name would not be the dropped one
+if not re.fullmatch(r"postgres(ql)?://[^/?]+/[A-Za-z0-9_]+_test", TEST_URL):
+    raise RuntimeError("refusing to drop tables: INDEXER_TEST_DATABASE_URL must be postgresql://host/<name>_test "
+                       "without a query string")
 
 os.environ["SQL_URI"] = TEST_URL
 

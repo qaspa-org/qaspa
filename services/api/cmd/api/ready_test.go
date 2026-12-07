@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/testutil"
 )
@@ -92,5 +93,29 @@ func TestLoadIndexState_Integration(t *testing.T) {
 	}
 	if r, code := evaluateReadiness(nil, st, genesis, u64(50), 600); code != http.StatusOK {
 		t.Fatalf("want ready: %+v", r)
+	}
+}
+
+func TestDAACache_OneNodeCallPerTTL(t *testing.T) {
+	now := time.Unix(0, 0)
+	c := &daaCache{ttl: 2 * time.Second, now: func() time.Time { return now }}
+	calls := 0
+	fetch := func(context.Context) (uint64, error) { calls++; return uint64(100 + calls), nil }
+	ctx := context.Background()
+	for i := 0; i < 50; i++ {
+		if v := c.get(ctx, fetch); v == nil || *v != 101 {
+			t.Fatalf("got %v", v)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("calls %d", calls)
+	}
+	now = now.Add(2 * time.Second)
+	if v := c.get(ctx, fetch); *v != 102 || calls != 2 {
+		t.Fatalf("after ttl: %v calls %d", *v, calls)
+	}
+	now = now.Add(2 * time.Second)
+	if v := c.get(ctx, func(context.Context) (uint64, error) { calls++; return 0, errors.New("down") }); v != nil {
+		t.Fatalf("failed fetch must be unknown, got %v", *v)
 	}
 }

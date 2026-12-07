@@ -63,6 +63,15 @@ async def main():
         _logger.info('Client not synced yet. Waiting...')
         await asyncio.sleep(60)
 
+    # optional trusted genesis: refuse to index (even the first time) from a node that does not have it
+    expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
+    if expected_genesis:
+        genesis = (await client.request("getBlockRequest", {"hash": expected_genesis, "includeTransactions": False}))
+        genesis = genesis["getBlockResponse"]
+        if genesis.get("error") or genesis.get("block", {}).get("header", {}).get("parents"):
+            raise SystemExit(f"kaspad is not on the expected chain: genesis {expected_genesis} not found")
+        _logger.info(f"Node has the expected genesis {expected_genesis}.")
+
     # find last acceptedTx's block hash, when restarting this tool
     start_hash = KeyValueStore.get("vspc_last_start_hash")
 

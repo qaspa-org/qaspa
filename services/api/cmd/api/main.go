@@ -21,34 +21,34 @@ import (
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/websocket"
 
 	// Blocks
-	blocksApp "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/app"
 	blocksRepo "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/adapters/postgres"
+	blocksApp "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/app"
 	blocksHttp "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/transport/http"
 
 	// Transactions
-	txApp "github.com/qaspa-org/qaspa/services/api/internal/features/transactions/app"
 	txRepo "github.com/qaspa-org/qaspa/services/api/internal/features/transactions/adapters/postgres"
+	txApp "github.com/qaspa-org/qaspa/services/api/internal/features/transactions/app"
 	txHttp "github.com/qaspa-org/qaspa/services/api/internal/features/transactions/transport/http"
 
 	// Addresses
-	addrApp "github.com/qaspa-org/qaspa/services/api/internal/features/addresses/app"
 	addrRepo "github.com/qaspa-org/qaspa/services/api/internal/features/addresses/adapters/postgres"
+	addrApp "github.com/qaspa-org/qaspa/services/api/internal/features/addresses/app"
 	addrHttp "github.com/qaspa-org/qaspa/services/api/internal/features/addresses/transport/http"
 
 	// Stealth
-	stealthApp "github.com/qaspa-org/qaspa/services/api/internal/features/stealth/app"
 	stealthRepo "github.com/qaspa-org/qaspa/services/api/internal/features/stealth/adapters/postgres"
+	stealthApp "github.com/qaspa-org/qaspa/services/api/internal/features/stealth/app"
 	stealthHttp "github.com/qaspa-org/qaspa/services/api/internal/features/stealth/transport/http"
 
 	// Info
-	infoApp "github.com/qaspa-org/qaspa/services/api/internal/features/info/app"
-	infoRepo "github.com/qaspa-org/qaspa/services/api/internal/features/info/adapters/postgres"
 	infoKaspad "github.com/qaspa-org/qaspa/services/api/internal/features/info/adapters/kaspad"
+	infoRepo "github.com/qaspa-org/qaspa/services/api/internal/features/info/adapters/postgres"
+	infoApp "github.com/qaspa-org/qaspa/services/api/internal/features/info/app"
 	infoHttp "github.com/qaspa-org/qaspa/services/api/internal/features/info/transport/http"
 
 	// Mempool
-	mempoolApp "github.com/qaspa-org/qaspa/services/api/internal/features/mempool/app"
 	mempoolKaspad "github.com/qaspa-org/qaspa/services/api/internal/features/mempool/adapters/kaspad"
+	mempoolApp "github.com/qaspa-org/qaspa/services/api/internal/features/mempool/app"
 	mempoolHttp "github.com/qaspa-org/qaspa/services/api/internal/features/mempool/transport/http"
 
 	// Search
@@ -56,8 +56,8 @@ import (
 	searchHttp "github.com/qaspa-org/qaspa/services/api/internal/features/search/transport/http"
 
 	// Stats
-	statsApp "github.com/qaspa-org/qaspa/services/api/internal/features/stats/app"
 	statsRepo "github.com/qaspa-org/qaspa/services/api/internal/features/stats/adapters/postgres"
+	statsApp "github.com/qaspa-org/qaspa/services/api/internal/features/stats/app"
 	statsHttp "github.com/qaspa-org/qaspa/services/api/internal/features/stats/transport/http"
 
 	// Domain types for adapters
@@ -216,6 +216,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 	})
 
 	// Readiness: the indexed view is current for the expected chain (/health and /ping only report liveness)
+	nodeDAACache := &daaCache{ttl: 2 * time.Second, now: time.Now}
 	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		dbErr := database.Health(ctx)
@@ -225,9 +226,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 		}
 		var nodeDAA *uint64
 		if kaspadClient != nil && kaspadClient.IsConnected() {
-			if daa, err := kaspadClient.GetVirtualDAAScore(ctx); err == nil {
-				nodeDAA = &daa
-			}
+			nodeDAA = nodeDAACache.get(ctx, kaspadClient.GetVirtualDAAScore)
 		}
 		body, code := evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
 		httpserver.JSON(w, code, body)
@@ -467,6 +466,6 @@ var _ searchApp.AddressSearcher = (*addressSearcherAdapter)(nil)
 
 // Compile-time check for domain type conversions
 var (
-	_ *blocksDomain.Block      = (*blocksDomain.Block)(nil)
-	_ *txDomain.Transaction    = (*txDomain.Transaction)(nil)
+	_ *blocksDomain.Block   = (*blocksDomain.Block)(nil)
+	_ *txDomain.Transaction = (*txDomain.Transaction)(nil)
 )
