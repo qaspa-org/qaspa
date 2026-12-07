@@ -693,7 +693,7 @@ async fn rq01_native_dag_trace() {
     let independent = fee_transaction(&config.params, funding[1].0, &funding[1].1, 37, &script);
     let conflict_ids = [a.id(), b.id()];
     let independent_id = independent.id();
-    ctx.build_and_insert_row_with_transactions(vec![vec![a], vec![b], vec![independent]]).await;
+    ctx.build_and_insert_row_with_transactions(vec![vec![a], vec![b], vec![independent.clone()]]).await;
     ctx.assert_tips_num(3);
     ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
     let merger = ctx.consensus.get_sink();
@@ -711,7 +711,8 @@ async fn rq01_native_dag_trace() {
     let mut tip = genesis;
     for tag in 1..=12u8 {
         let next = Hash::from_bytes([tag; 32]);
-        let status = ctx.consensus.add_empty_utxo_valid_block_with_parents(next, vec![tip]).await.unwrap();
+        let txs = if tag == 7 { vec![independent.clone()] } else { vec![] };
+        let status = ctx.consensus.add_utxo_valid_block_with_parents(next, vec![tip], txs).await.unwrap();
         assert!(status.has_block_body());
         tip = next;
         observations.push(rq01_capture(&ctx));
@@ -785,11 +786,23 @@ async fn rq01_native_dag_trace() {
         }));
     }
     assert!(rows.len() >= 12);
+    // The same transaction is accepted by two distinct selected-parent histories.
+    // The record must carry the accepting DAA, not the transaction's original block DAA.
+    let reaccepted = TransactionOutpoint::new(independent_id, 0);
+    let old = states.get(&merger).unwrap().get(&reaccepted).expect("A accepted output");
+    let new = states.get(&tip).unwrap().get(&reaccepted).expect("B reaccepted same outpoint");
+    assert_ne!(old.block_daa_score, new.block_daa_score);
+    let mut normalized = new.clone();
+    normalized.block_daa_score = old.block_daa_score;
+    assert_eq!(&normalized, old, "only accepting DAA must differ");
+    println!("RQ01_DAA_REACCEPT old={} new={} PASS", old.block_daa_score, new.block_daa_score);
     let trace = serde_json::json!({
         "schema": "rq01-dag-trace-v1",
         "source": "native TestConsensus / seeded MAINNET_PARAMS / PoW skipped / research only",
         "base": {"hash": genesis.to_string(), "records": rq01_records(base.iter())},
         "blocks": rows,
+        "reaccepted": {"key": rq01_hex(&rq01_key(&reaccepted)), "old_block": merger.to_string(), "new_block": tip.to_string(),
+                       "old": rq01_record(&reaccepted, old), "new": rq01_record(&reaccepted, new)},
         "observations": observations.into_iter().map(|(_, obs)| obs).collect::<Vec<_>>(),
     });
     let path = std::env::var_os("RQ01_TRACE").expect("research output path");

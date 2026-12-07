@@ -32,6 +32,7 @@ jobs:
       - name: Independently reconstruct accepted UTXO effects and both experimental roots
         run: |
           python3 docs/product/research/fixtures/utxo_dag_trace_verify.py "$RUNNER_TEMP/rq01-native-trace.json" | tee "$RUNNER_TEMP/rq01-native-trace-results.json"
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["cross_branch_daa_reacceptances"] == 1' "$RUNNER_TEMP/rq01-native-trace-results.json"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

@@ -103,6 +103,17 @@ def verify(trace):
             raise ValueError('queue replay mismatch')
         states[h] = (expected,node,cq,p,journal)
         changes[h] = rm,ad
+    reaccepted = 0
+    if 'reaccepted' in trace:
+        witness = trace['reaccepted']
+        k = int.from_bytes(bytes.fromhex(witness['key']), 'big')
+        old = states[witness['old_block']][0][k]
+        new = states[witness['new_block']][0][k]
+        if old != bytes.fromhex(witness['old']) or new != bytes.fromhex(witness['new']):
+            raise ValueError('reaccepted witness differs from reconstructed native state')
+        if old[:36] != new[:36] or old[44:] != new[44:] or old[36:44] == new[36:44]:
+            raise ValueError('same outpoint must differ only by accepting DAA')
+        reaccepted = 1
     previous = None; switches = 0; roots = []
     for obs in trace['observations']:
         sink = obs['sink']
@@ -126,7 +137,7 @@ def verify(trace):
     if not trace['blocks'] or not roots or switches < 1 or conflicts_checked < 1:
         raise ValueError('insufficient branch/conflict coverage')
     return dict(source=trace['source'],blocks=len(changes),observations=len(roots),selected_parent_switches=switches,
-                conflict_groups=conflicts_checked,same_outpoint_changes=metadata_changes,roots=roots,result='PASS')
+                conflict_groups=conflicts_checked,same_outpoint_changes=metadata_changes,cross_branch_daa_reacceptances=reaccepted,roots=roots,result='PASS')
 
 
 def self_test():
