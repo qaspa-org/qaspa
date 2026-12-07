@@ -20,7 +20,7 @@
 | Wallet durability, recovery and key lifetime | RQ-06, RQ-13, RQ-15 | W1/W2/H4 have implementation evidence; 1,024-key inventory limit and public lifetime policy remain. | [Wallet recovery/security](PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md) |
 | Wallet acceptance and intent binding | RQ-16, RQ-17 | Source-level adversarial findings; native Rust/selected-chain negative qualification remains. | [Uncertainty/assurance regression](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) |
 | PQ resource economics and history completeness | RQ-07, RQ-10 | Partial measurements and sync evidence exist; final 10-BPS profile and explicit history guarantees remain. | [Consensus resource research](PQ_CONSENSUS_RESOURCE_UPGRADE_RESEARCH_2026-12-07.md) |
-| Mining launch distribution, pool concentration and 51% economics | **RQ-18** | **Source collection v0; no conclusion or design selected.** | [New mining/pool dossier](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) |
+| Mining launch distribution, pool concentration and 51% economics | **RQ-18** | **Source collection v1 checked 8 Dec; no conclusion or design selected.** | [Mining/pool dossier v1 with checked primary sources and dated market snapshots](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) |
 | Stage A receiving privacy and optional extensions | RQ-04, RQ-05, RQ-11, RQ-12 | Deferred/future; do not expand Stage B. | [First comparison](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [second comparison](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) |
 
 RQ-18 is research under existing D07/D17/D18 and R19/R20. It creates no D20, new package, pool implementation branch or mandatory CI gate.
@@ -46,7 +46,7 @@ RQ-18 is research under existing D07/D17/D18 and R19/R20. It creates no D20, new
 | RQ-15 | Wallet key-inventory lifetime | Current cap is 1,024; bound the public profile or qualify lossless expansion/rollover before a lifetime promise. |
 | RQ-16 | Wallet false Accepted inference for conflicting transactions | Source-level counterexample; native Rust/selected-chain negative qualification remains. |
 | RQ-17 | Final signed transaction vs user-confirmed intent | Verify the final C-signed bytes are bound to W's durable intent before broadcast; caller contract remains to qualify. |
-| **RQ-18** | **Fair launch, ASIC/hashpower concentration, pool architecture/payouts and 51% economics** | **Source collection v0; no conclusion. Owner decision under D07/D17/D18 before Mainnet/G9.** |
+| **RQ-18** | **Fair launch, ASIC/hashpower concentration, pool architecture/payouts and 51% economics** | **Source collection v1 checked 8 Dec; no conclusion. Owner decision under D07/D17/D18 before Mainnet/G9.** |
 
 ## RQ-01 — current decision-facing evidence
 

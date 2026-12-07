@@ -23,7 +23,7 @@ All refs below are exact heads observed at this snapshot. Open and Draft are not
 
 | PR | Exact head | State / current evidence | Remaining visible work |
 |---|---|---|---|
-| [#29 Sync](https://github.com/qaspa-org/qaspa/pull/29) | cd2dc8e458ea397428f09bccc2525523b9ab293d | Open, non-draft. Tests, ML-DSA E2E, Services API/Python/Explorer and Windows/TLS checks passed. | Upstream Sync Package Trial run 47922296914 concluded failure because its macOS TLS job was cancelled; remaining jobs in that run passed. Review/qualification/merge still open. |
+| [#29 Sync](https://github.com/qaspa-org/qaspa/pull/29) | cd2dc8e458ea397428f09bccc2525523b9ab293d | Open, non-draft; currently reports mergeable=false against the moving master. Tests, ML-DSA E2E, Services API/Python/Explorer and Windows/TLS checks passed. | Upstream Sync Package Trial run 47922296914 is queued; its macOS TLS job is queued while the other jobs passed. Reconcile the base/mergeability and wait for the queued job before qualification/merge. |
 | [#33 Core](https://github.com/qaspa-org/qaspa/pull/33) | e3a342455fc4011b9ba421f0c7760f6874d0da86 | Open Draft. Tests and PQ Core qualification passed at runs 47923978609 and 47923978977. | Candidate protocol and corpus still need final review/freeze and integration through the selected parent. |
 | [#34 Mining](https://github.com/qaspa-org/qaspa/pull/34) | 672446ebf1cac3779ac2148a53867c5b387ecd35 | Open Draft; mergeable against Core #33 head e3a342455fc4011b9ba421f0c7760f6874d0da86. Previous H3 run 47915825074 passed only on old head af0289a5. | Exact-head Tests 47939638437, PQ qualification 47939638351 and Mining Network Baseline 47939638517 are still in progress. Lints job already failed at cargo clippy: bridge/tests/profile_binding.rs:631 (clippy::op_ref); fix and rerun are required. Prior cargo fmt issue was addressed; do not transfer old H3 PASS to new head. |
 | [#35 Services](https://github.com/qaspa-org/qaspa/pull/35) | 3851a94b0b5d2a6e7bca39c8dd52f21db5511699 | Open Draft. Services API/Python/Explorer, live-chain qualification and PQ Core qualification passed at the listed exact-head runs. | General Tests run 47926508424 failed only at cargo fmt; final integration and review remain. |
@@ -41,7 +41,7 @@ All refs below are exact heads observed at this snapshot. Open and Draft are not
 | RQ-07/D18 resource economics | Benchmarks and source analysis exist. | Measured release profile, 10-BPS workload, fees/mass and reward consolidation budget. |
 | RQ-10 history completeness | Pruned IBD and services evidence exists. | Explicit supported archive/pruned history guarantees and fail-closed recovery behavior. |
 | RQ-16/17 Wallet acceptance/intent | Source-level adversarial findings are recorded. | Native Rust/selected-chain tests for conflicting spend acceptance and exact signed transaction vs user-confirmed intent. |
-| RQ-18 mining launch distribution and pools | New source-collection dossier; no conclusion or design selected. | Collect comparable ASIC, rental-hash, pool, payout and attack-economics evidence; then model options and prepare D17/G9 decision. |
+| RQ-18 mining launch distribution and pools | Source collection v1 checked 8 Dec: primary PoW/pool specs plus timestamped ASIC/rental/pool market snapshots; no conclusion. | Build synchronized raw time series, compare attack/reorg economics and map pool share accounting to Qaspa DAG rewards before the D07/D17/D18 Mainnet decision. |
 
 ## 4. What agents should read before changing anything
 
