@@ -558,7 +558,10 @@ cargo test --locked -p kaspa-consensus merged_reward_queries_ -- --nocapture
 **Coverage:** Zero-reward blue with omitted coinbase output before two paid blues sharing
 one script; distinct fee attribution; zero/positive selected-parent red aggregate;
 captured merger context across a competing-chain reorg. Requires actual populated
-prevouts and retained acceptance data, not mocked reward values.
+prevouts and retained acceptance data, not mocked reward values. The real-daemon RPC
+fixture also separates the current merger's red aggregate (paid to its own miner) from
+sibling Blue payouts, then verifies that aggregate appears in the merger's reward only
+after a child accepts it as selected parent, with gRPC/Borsh/JSON parity.
 
 ### sync-pruning-guards
 
