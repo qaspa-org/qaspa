@@ -16,6 +16,7 @@ on:
       - 'testing/integration/**'
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'
@@ -30,6 +31,7 @@ on:
       - 'testing/integration/**'
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
   workflow_dispatch:
 
 concurrency:

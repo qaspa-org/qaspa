@@ -5,6 +5,7 @@ on:
     branches: [mvp/mining-network]
     paths:
       - '.github/workflows/pq-core.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
       - 'Cargo.*'
       - 'build-info/**'
       - 'crypto/**'
@@ -17,6 +18,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/pq-core.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
       - 'Cargo.*'
       - 'build-info/**'
       - 'crypto/**'
