@@ -41,9 +41,6 @@ jobs:
       - name: Run cargo check
         run: cargo check --tests --workspace --benches
 
-      - name: Run cargo build with devnet-prealloc feature
-        run: cargo build --features devnet-prealloc --workspace --all --tests --benches
-
       - name: Record disk and Rust cache result
         if: ${{ !cancelled() }}
         env:
@@ -144,6 +141,9 @@ jobs:
         with:
           tool: cargo-nextest
 
+      - name: Run cargo build with devnet-prealloc feature
+        run: cargo build --features devnet-prealloc --workspace --all --tests --benches
+
       - name: Run cargo test regular features
         run: cargo nextest run --workspace
 
@@ -156,6 +156,8 @@ jobs:
       - name: Run cargo doc tests with features=no-asm on kaspa-hashes
         run: cargo test --doc -p kaspa-hashes --features=no-asm
 
+      - name: Run cargo doc
+        run: cargo doc --no-deps --workspace
       - name: Run kip-10 example
         run: cargo run --example kip-10
 
@@ -433,11 +435,6 @@ jobs:
         with:
           name: kaspa-wasm32-sdk-${{ env.SHORT_SHA }}
           path: wasm/release/
-
-      # Keep the SDK build/upload independent of native rustdoc failure.
-      - name: Run cargo doc
-        if: ${{ !cancelled() && steps.rust_cache.outcome == 'success' }}
-        run: cargo doc --no-deps --workspace
 
       - name: Record disk and Rust cache result
         if: ${{ !cancelled() }}

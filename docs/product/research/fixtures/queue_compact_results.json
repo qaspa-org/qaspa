@@ -1,0 +1,85 @@
+{
+  "seed": 20261207,
+  "python": "3.13.5",
+  "journals": [
+    {
+      "name": "matched_10k_256_32",
+      "n": 10000,
+      "blocks": 512,
+      "forward": 512,
+      "reverse": 512,
+      "full_audits": 12,
+      "full_journal_bytes": 10219398,
+      "compact_journal_bytes": 4874240,
+      "saving_pct": 52.304,
+      "max_old_prefix_pops": 192,
+      "mean_compact_bytes": 9520.0,
+      "max_single_saving_bytes": 12984,
+      "result": "PASS"
+    },
+    {
+      "name": "full_drain_and_empty",
+      "n": 3,
+      "blocks": 10,
+      "forward": 10,
+      "reverse": 10,
+      "full_audits": 8,
+      "full_journal_bytes": 4390,
+      "compact_journal_bytes": 1806,
+      "saving_pct": 58.861,
+      "max_old_prefix_pops": 3,
+      "mean_compact_bytes": 180.6,
+      "max_single_saving_bytes": 595,
+      "result": "PASS"
+    }
+  ],
+  "checkpoint_cases": [
+    {
+      "interval": 16,
+      "checkpoint_roots": 33,
+      "event_payload_bytes": 20742682,
+      "record_payload_bytes": 31350000,
+      "total_snapshot_payload_bytes": 52092682,
+      "queries": 62,
+      "replayed_blocks": 376,
+      "max_replay_blocks": 15,
+      "build_ms": 304.0,
+      "restore_and_replay_ms": 1810.445,
+      "result": "PASS"
+    },
+    {
+      "interval": 64,
+      "checkpoint_roots": 9,
+      "event_payload_bytes": 5644903,
+      "record_payload_bytes": 8550000,
+      "total_snapshot_payload_bytes": 14194903,
+      "queries": 62,
+      "replayed_blocks": 1432,
+      "max_replay_blocks": 63,
+      "build_ms": 294.513,
+      "restore_and_replay_ms": 2272.027,
+      "result": "PASS"
+    },
+    {
+      "interval": 128,
+      "checkpoint_roots": 5,
+      "event_payload_bytes": 3094037,
+      "record_payload_bytes": 4750000,
+      "total_snapshot_payload_bytes": 7844037,
+      "queries": 62,
+      "replayed_blocks": 3480,
+      "max_replay_blocks": 127,
+      "build_ms": 291.281,
+      "restore_and_replay_ms": 3211.556,
+      "result": "PASS"
+    }
+  ],
+  "negatives": [
+    "truncated",
+    "excess_pops",
+    "excess_tail",
+    "bad_flag",
+    "wrong_parent",
+    "wrong_prefix"
+  ]
+}

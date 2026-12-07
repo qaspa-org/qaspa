@@ -43,3 +43,33 @@ If a fixture changes, record the exact Git SHA, Python interpreter, seed, comman
 ## MuHash baseline and process recovery (2026-12-07)
 
 [Report and commands](../UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md): [C++ MuHash reference](utxo_muhash_reference_spike.cpp), [raw measurements](muhash_reference_results.json), [real process-exit SQLite model](utxo_process_recovery_spike.py), [recovery results](process_recovery_results.json). Source vectors and all 12 benchmark final oracles passed; 10 real process exits and 160 continuation pairs passed. Actual Rust/RocksDB and real consensus still NOT RUN. No 1M result.
+
+## Sorted streaming Patricia opening
+
+[Report and exact limitations](../UTXO_COMMITMENT_STREAMING_IBD_2026-12-07.md). Run `python3 utxo_streaming_trie_spike.py` and `python3 utxo_streaming_trie_spike.py --million` from this directory. Raw [matrix](streaming_trie_results.json) and [million result](streaming_trie_million.json). Assertions enabled. Root validation is not actual node state publication, disk or network qualification.
+
+## Version retention and checkpoint/replay
+
+[Report and limits](../UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md). Run `python3 utxo_trie_retention_spike.py` and `python3 utxo_trie_checkpoint_spike.py`. [Retention results](trie_retention_results.json), [checkpoint results](trie_checkpoint_results.json). In-memory content-addressed node/reference models, synthetic branches, logical byte estimates only. No real pruning, persistence or node E2E.
+
+Matched hash-queue journal fixture: `python3 utxo_queue_retention_spike.py`, [raw results](queue_retention_results.json). 5,936 forward + 5,936 inverse transitions, all roots/journals match; logical payload only.
+
+Compact queue follow-up: `python3 utxo_queue_compact_journal_spike.py`, [raw results](queue_compact_results.json). 522 exact forward/reverse transitions each, six invalid journal cases, 186 checkpoint queries. Root-metadata-only check does not authenticate restored event contents; use full validation in this fixture. No actual node PASS.
+
+Boundary verifier: `python3 utxo_queue_boundary_spike.py`, [raw results](queue_boundary_results.json). Conditional on trusted actual child opening and exact diff, not merely stored roots. 1,802 rollback checks, 1,615 corrupted prefixes and eight other cases rejected; no native DB or node qualification.
+
+## Native DAG trace replay
+
+[Source contract and isolated test](../UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md). `python3 utxo_dag_trace_verify.py --self-test` and [raw local result](dag_trace_selftest.json). Real trace supplied only by native harness; synthetic self-test is not native GHOSTDAG evidence.
+
+## Actual native CI and pruning epoch
+
+[Native runner result and scope](../UTXO_COMMITMENT_NATIVE_RESULTS_IBD_EPOCH_2026-12-07.md). [Selected decoded log evidence and matrix](native_ci_results_47903480502.json), real run SUCCESS at exact HEAD; native RocksDB process-exit smoke 16/16 (not actual consensus crash or power-loss). `python3 utxo_pruning_epoch_spike.py` and [raw model output](pruning_epoch_results.json): 80 schedules, 7 mislabeled pages under modeled marker-only check vs 0 with position guard; not demonstrated native race.
+
+## Receiver stream integrity
+
+[Source audit and candidate guard](../UTXO_COMMITMENT_RECEIVER_INTEGRITY_2026-12-07.md). `python3 rq01_ibd_receiver_spike.py`: [raw result](rq01_ibd_receiver_results.json), 9,724 bounded streams, 0 map/multiset mismatches among guarded accepted streams. Not actual MuHash collisions, network or native RocksDB tests.
+
+## Same-root queue classification
+
+[Report and matched native experiment](../UTXO_COMMITMENT_PARALLEL_AND_NATIVE_COMPARISON_2026-12-07.md). `python3 rq01_queue_parallel_spike.py`: [raw result](rq01_queue_parallel_results.json), 4,936 exact transition matches including guard boundary and fallback. Sequential model, not threaded performance or native consensus.
