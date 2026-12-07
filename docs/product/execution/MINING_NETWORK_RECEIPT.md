@@ -915,3 +915,9 @@ and verify it has no directory side effect; the preallocation guard has a
 feature-gated test. The selected provisional values remain compiled in
 `pq_devnet_params()` and documented in §7; no profile fingerprint, registry
 or new configuration service was introduced.
+
+
+The Mining Baseline workflow's startup-test expected count now includes both
+new PQ override regressions. It also runs the feature-gated
+`devnet-prealloc` rejection test explicitly, rather than leaving that guard
+covered only by a test that may not compile under default features.
