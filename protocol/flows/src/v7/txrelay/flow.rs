@@ -110,9 +110,7 @@ impl RelayTransactionsFlow {
             // trace!("Receive an inv message from {} with {} transaction ids", self.router.identity(), msg.ids.len());
 
             // Bound the item count before converting (and allocating) the ids.
-            if msg.ids.len() > MAX_INV_PER_TX_INV_MSG {
-                return Err(ProtocolError::Other("Number of invs in tx inv message is over the limit"));
-            }
+            ensure_tx_id_count_within_limit(msg.ids.len(), "Number of invs in tx inv message is over the limit")?;
             let inv: Vec<TransactionId> = msg.try_into()?;
 
             let session = self.ctx.consensus().unguarded_session();
@@ -283,9 +281,7 @@ impl RequestTransactionsFlow {
     async fn start_impl(&mut self) -> Result<(), ProtocolError> {
         loop {
             let msg = dequeue!(self.incoming_route, Payload::RequestTransactions)?;
-            if msg.ids.len() > MAX_INV_PER_TX_INV_MSG {
-                return Err(ProtocolError::Other("Number of tx ids in request transactions message is over the limit"));
-            }
+            ensure_tx_id_count_within_limit(msg.ids.len(), "Number of tx ids in request transactions message is over the limit")?;
             let tx_ids: Vec<_> = msg.try_into()?;
             for transaction_id in tx_ids {
                 if let Some(mutable_tx) =
@@ -305,6 +301,11 @@ impl RequestTransactionsFlow {
             }
         }
     }
+}
+
+/// Reject oversized transaction-id lists before their conversion allocates a second vector.
+fn ensure_tx_id_count_within_limit(count: usize, message: &'static str) -> Result<(), ProtocolError> {
+    if count > MAX_INV_PER_TX_INV_MSG { Err(ProtocolError::Other(message)) } else { Ok(()) }
 }
 
 /// If in the last 10 seconds we exceeded the TPS threshold, we will throttle tx relay
@@ -333,6 +334,23 @@ mod tests {
 
     fn create_snapshot(low_priority_tx_counts: u64, elapsed_time: u64) -> P2pTxCountSample {
         P2pTxCountSample { low_priority_tx_counts, elapsed_time: Duration::from_millis(elapsed_time) }
+    }
+
+    #[test]
+    fn transaction_id_message_limits_are_checked_before_conversion() {
+        const INV_ERROR: &str = "Number of invs in tx inv message is over the limit";
+        const REQUEST_ERROR: &str = "Number of tx ids in request transactions message is over the limit";
+
+        assert!(ensure_tx_id_count_within_limit(MAX_INV_PER_TX_INV_MSG, INV_ERROR).is_ok());
+        assert!(matches!(
+            ensure_tx_id_count_within_limit(MAX_INV_PER_TX_INV_MSG + 1, INV_ERROR),
+            Err(ProtocolError::Other(INV_ERROR))
+        ));
+        assert!(ensure_tx_id_count_within_limit(MAX_INV_PER_TX_INV_MSG, REQUEST_ERROR).is_ok());
+        assert!(matches!(
+            ensure_tx_id_count_within_limit(MAX_INV_PER_TX_INV_MSG + 1, REQUEST_ERROR),
+            Err(ProtocolError::Other(REQUEST_ERROR))
+        ));
     }
 
     #[test]
