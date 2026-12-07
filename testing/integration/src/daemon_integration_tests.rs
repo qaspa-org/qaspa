@@ -614,6 +614,13 @@ async fn daemon_block_reward_info_test() {
         "blue reward responses, including the selected parent's red aggregate, must account for the full merger coinbase"
     );
 
+    // The new merger is now the unmerged sink; use it for the cross-transport
+    // Unknown-state check because the previous sink was merged by the siblings.
+    let merger_unmerged = rpc_client.get_block_reward_info(merger_hash).await.unwrap();
+    assert_eq!(merger_unmerged.block_color, RpcBlockColor::Unknown);
+    assert_eq!(merger_unmerged.reward_amount, None);
+    assert!(rpc_client.get_current_block_color(merger_hash).await.is_err());
+
     // Compare all native RPC transports against exactly the same locally mined
     // blocks, using the ports selected by the existing daemon fixture.
     let ports = {
@@ -634,7 +641,7 @@ async fn daemon_block_reward_info_test() {
         };
         tokio::time::timeout(Duration::from_secs(10), wrpc.connect(Some(options))).await.unwrap().unwrap();
 
-        for (hash, expected) in [(hashes[0], &merged), (hashes[2], &unmerged)] {
+        for (hash, expected) in [(hashes[0], &merged), (merger_hash, &merger_unmerged)] {
             let actual = wrpc.get_block_reward_info(hash).await.unwrap();
             assert_eq!(actual.header.hash, expected.header.hash);
             assert_eq!(actual.block_color, expected.block_color);
