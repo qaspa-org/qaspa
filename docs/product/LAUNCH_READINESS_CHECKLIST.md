@@ -53,6 +53,9 @@ The public testnet should use the near-final B transaction/consensus candidate, 
 - [ ] The accepted reward ledger covers all applicable BlockDAG blue/red/non-DAA paths, fees, maturity and reorg effects.
 - [ ] A mature PQ reward is actually spent by the intended wallet; an accepted share or coinbase appearance alone is insufficient.
 - [ ] Three or more independent nodes converge through restart, delayed peer, partition/reconnect and controlled reorg.
+- [ ] Clean nodes bootstrap through the documented public discovery path; seed outage, stale answers and a seed returning only untrusted peers do not leave the node permanently isolated.
+- [ ] Peer gossip/discovery can add independently operated peers after bootstrap; DNS seeds are not the only source of peer knowledge.
+- [ ] Record block/transaction propagation p50/p95/p99 across multiple operator/network paths and compare the observations with the selected GHOSTDAG delay assumptions; a single LAN test is not a network-wide bound.
 - [ ] Fresh-node IBD, pruning proof/snapshot import, cursor/resume and history-completeness boundaries are qualified.
 - [ ] Wrong-network, stale-template, duplicate submission and incompatible database/profile cases fail closed.
 
@@ -99,6 +102,15 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] If Mainnet remains solo-first, explicitly publish that limitation and test reward variance/accessibility for small miners. Do not claim equal hashrate distribution or protection from large farms.
 - [ ] Complete a launch rehearsal with independent operators, at least one intended physical ASIC path, monitoring, incident response, node replacement and key recovery.
 
+### Public network topology and routing resilience — D02/D13/D17, RQ-19
+
+- [ ] Document the public seed providers, operators, update process and incident contact; avoid an undisclosed single seed operator as the only bootstrap dependency.
+- [ ] Verify clean-node recovery when one or more seed providers are unavailable, stale or compromised; peer gossip and network identity checks remain effective.
+- [ ] Measure visible node count separately from unique operators, ASNs, hosting providers, regions and known network paths; unknown ownership/coverage remains explicit.
+- [ ] Record block/transaction propagation p50/p95/p99 and the relevant block size/rate/load; map the observed distribution to the selected GHOSTDAG Dmax/k assumptions without claiming a universal safe delay.
+- [ ] Monitor seed anomalies, peer churn/isolation, routing changes, delayed propagation and partitions; publish response and recovery runbooks.
+- [ ] If pooled mining is selected, qualify authenticated/encrypted miner-to-pool/gateway transport, job freshness, share delivery and failover. Application-layer encryption or Stratum V2 does not by itself prevent routing-level isolation or availability attacks.
+
 ### Mainnet monitoring and incident readiness
 
 - [ ] Dashboard separates network hashrate, pool-attributed hashrate, miner/worker counts, hardware model, template-provider attribution and unknown/unattributed share.
@@ -108,9 +120,11 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] Wallet/Explorer/API distinguish observed confirmations from deterministic finality and show pending/accepted/reversed states honestly.
 - [ ] Release artifacts, genesis manifest, node/miner/bridge versions, source revisions and rollback/incident procedures are reproducible and archived.
 
-## 4. RQ-18 research is deliberately not a design decision
+## 4. RQ-18/RQ-19 research is deliberately not a design decision
 
-The [mining decentralization and pools dossier](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) is currently a source-collection exercise. It compares no solution yet. It does not add a D-item, package, CI gate or mandate to implement a pool. The output expected before the D17/G9 Mainnet decision is a source-backed comparison, measured market/ASIC/hash-rental baseline, quantitative startup/reorg scenarios and a clear statement of what each candidate does not decentralize.
+- [RQ-18 mining launch/pool dossier](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) is source collection for fair launch, ASIC/hashpower, pool accounting, miner incentives, security budget and mining/pool attacks. It does not select a pool, payout scheme, slow-start, whitelist, identity cap or PoW change.
+- [RQ-19 network bootstrap/routing dossier](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) is source collection for peer discovery, topology, propagation and routing resilience. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
+- Neither research lane creates a new D-item, package, CI gate or mandatory implementation branch. The output expected before the relevant D07/D17/G9 decisions is source-backed evidence, Qaspa-specific measurements, a comparison of limitations and explicit unknowns.
 
 ## 5. Existing authority and change control
 
