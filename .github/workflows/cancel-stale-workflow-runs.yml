@@ -89,11 +89,9 @@ jobs:
 
                 if (!samePullRequest && !sameRepositoryPush) return false;
 
-                // Pull-request workflow runs use a synthetic merge SHA in run.head_sha.
-                // Compare the associated PR head SHA instead of that merge SHA.
-                const runHeadSha = samePullRequest
-                  ? associatedPr.head?.sha
-                  : run.head_sha;
+                // The Actions run's head_sha is the source commit for this PR run.
+                // pull_requests[].head.sha can be a stale snapshot after synchronize events.
+                const runHeadSha = run.head_sha;
                 const runBaseSha = samePullRequest ? associatedPr.base?.sha : null;
                 if (samePullRequest && !runHeadSha) return false;
 
