@@ -13,6 +13,7 @@
 | Document | Responsibility |
 |---|---|
 | [Product MVP](QASPA_MVP.md) | Product scope, stages, exclusions and G0–G9 gates |
+| [PQ research library (updated 7 Dec)](research/README.md) | New deep state-root, wallet/backup, resource/version/zk research; RQ-15 1,024-key wallet capacity; branch coherence and read-only Kaspa source pins |
 | [B-to-A compatibility](UPGRADE_COMPATIBILITY.md) | Shared invariants, immutable B behavior, component compatibility and minimal A migration |
 | [Accepted alternatives](OPEN_DECISIONS.md) | Scored options and already accepted engineering direction |
 | [Kaspa PQ technical comparison and research queue](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) | Source-pinned competing accumulator, signature, wallet, receive and resource designs; estimates, risks and research acceptance without activating features |
@@ -20,7 +21,7 @@
 | [Cross-component decision criticality and handoffs](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) | For every RQ: severity, specific affected Core/Wallet/Mining/Services contract, decision moment, alternatives, independent work and anti-refactor guidance |
 | [Decision register](DECISION_REGISTER.md) | Exact remaining definitions, closure evidence and implementation versus qualification boundaries |
 | [Team execution and parallel work](TEAM_EXECUTION.md) | C/W/N/S responsibilities, H0–H7 handoffs, work for teams of two/three/four, shared-file ownership and copyable task brief |
-| [Critical risks and failure behavior](RISK_REGISTER.md) | 21 risk areas, including inherited MuHash PQ-claim gap; controls, stop/recovery boundaries and planning-review findings |
+| [Critical risks and failure behavior](RISK_REGISTER.md) | 22 risk areas, including inherited MuHash PQ-claim gap and Wallet inventory lifetime; controls, stop/recovery boundaries and planning-review findings |
 | [Phase 0 — protocol freeze](phases/PHASE_0_PROTOCOL_FREEZE.md) | Source baseline, security/address/network decisions, supported semantics and shared reference vectors |
 | [Phase 1 — PQ core and wallet](phases/PHASE_1_PQ_WALLET.md) | Output/verifier, real signer, fees, covered key storage, transparent payments and recovery |
 | [Phase 2 — mining and network](phases/PHASE_2_MINING_NETWORK.md) | Independent genesis, complete DAG rewards, Stratum/ASIC, multi-node/reorg/sync |
