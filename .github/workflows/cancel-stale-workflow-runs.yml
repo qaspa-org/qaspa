@@ -4,12 +4,12 @@ name: Cancel stale workflow runs
 
 on:
   push:
-    branches: [master]
+    branches: ['**']
   pull_request:
     types: [opened, synchronize, reopened]
 
 concurrency:
-  group: cancel-stale-${{ github.event.pull_request.number || github.ref_name }}
+  group: cancel-stale-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -28,8 +28,22 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const pullRequest = context.payload.pull_request;
+            let pullRequest = context.payload.pull_request;
             const repository = `${owner}/${repo}`;
+            const eventBranch = context.ref.replace("refs/heads/", "");
+            if (!pullRequest && eventBranch !== context.payload.repository?.default_branch) {
+              const openPullRequests = await github.rest.pulls.list({
+                owner,
+                repo,
+                state: "open",
+                head: `${owner}:${eventBranch}`,
+                per_page: 100,
+              });
+              pullRequest = openPullRequests.data.find(pr =>
+                pr.head.ref === eventBranch &&
+                pr.head.repo?.full_name === repository
+              ) ?? null;
+            }
             // GitHub's run.created_at is second-precision; round down so runs created
             // in the same second are treated conservatively as potentially newer.
             const cleanupStartedAt = Math.floor(Date.now() / 1000) * 1000;
