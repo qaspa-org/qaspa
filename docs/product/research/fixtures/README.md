@@ -2,6 +2,14 @@
 
 **These scripts are independent toy/source-semantic checks, not Qaspa Rust tests, consensus acceptance, formal cryptographic proofs, peer-network E2E or audit certificates.** They use Python 3's standard library and disposable deterministic integers; they do not use private funds or the current wallet storage.
 
+## New independent queue/Merkle and SQLite investigations — 7 December
+
+- [Minimal exact-base hash-queue invariant script](hash_queue_consensus_regressions_min.py): 5,000 deterministic operations, empty-after-drain root, and minimum 6-coin/2-spend batch cleanup root divergence under synthetic records.
+- [Toy SQLite atomic state update](utxo_sqlite_atomicity_spike.py): one DB transaction vs intentionally split UTXO/queue/root writes with reconnect. It is **not RocksDB** and cannot simulate power loss.
+- [Measured 8k/50k/200k Merkle comparison and source assumptions](../UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md). The larger Python prototype and raw JSON samples were supplied as a conversation archive, not automatically accepted as production consensus.
+
+Run the two new repository fixtures with Python 3 (no external packages) from the repository root. They must *not* become required PR CI gates or be described as a Rust/Kaspa/Qaspa network qualification.
+
 ## Reproduce
 
 ```sh
