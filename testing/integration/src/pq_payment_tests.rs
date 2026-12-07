@@ -314,11 +314,7 @@ async fn run_core_payment() {
         invalid.tx.finalize();
         assert_ne!(invalid.tx.id(), signed.tx.id());
         let rejected = client.submit_transaction((&invalid.tx).into(), false).await.unwrap_err();
-        let expected_reason = if bad_signature {
-            "failed to verify the signature script"
-        } else {
-            "calculated contextual mass"
-        };
+        let expected_reason = if bad_signature { "failed to verify the signature script" } else { "calculated contextual mass" };
         assert!(
             rejected.to_string().contains(expected_reason),
             "expected {expected_reason} rejection from the real node, got {rejected}"
