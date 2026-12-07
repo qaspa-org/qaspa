@@ -80,6 +80,8 @@ echo "== $LABEL: work $work; node grpc $NODE_GRPC, wrpc $NODE_URL"
 CHAIN=3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d
 GENESIS=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
 [ "$(field identity.chain_id)" = "$CHAIN" ] && [ "$(field identity.genesis)" = "$GENESIS" ] || fail "H3 names another chain"
+[ "$(observe genesis "$GENESIS")" = '{"found": true, "parentless": true}' ] || fail "the node does not hold the pq-devnet-1 genesis"
+echo "   node genesis $GENESIS present and parentless (chain ID is committed in its payload); the CLI checks verify_pq_identity on every action"
 REWARD=$(field reward.outpoint); REWARD_AMOUNT=$(field reward.amount); REWARD_DAA=$(field reward.block_daa_score)
 MATURITY=$(field maturity.coinbase_maturity_daa)
 observe utxos "$H2_PAYOUT" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin); r=sys.argv[1]
