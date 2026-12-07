@@ -1,0 +1,156 @@
+# Goal: Stage B Wallet — durable ownership, ordinary payments and recovery
+
+**Accountable owner:** Wallet contributor (W). **Repository:** `qaspa-org/qaspa`. **Scope:** existing P1-04–P1-08 only. This is the wallet implementation and qualification goal, not a new product scope, public launch or whole-chain MVP release.
+
+**Authoritative instructions:** [WALLET.md](WALLET.md) for source paths, ownership, exact steps and acceptance; [Phase 1](../phases/PHASE_1_PQ_WALLET.md) for P1 package boundaries; [Wallet Recovery](../details/WALLET_RECOVERY.md) for storage/backup/operation semantics; [H2–H4 handoffs](../details/DELIVERY_HANDOFFS.md); [composed failures](../details/COMPOSED_FAILURES.md); [Core ownership](CORE_FOUNDATION.md); product [scope](../QASPA_MVP.md); repository [AGENTS.md](../../../AGENTS.md). These documents refine the existing plan; do not create new package IDs or a second wallet specification.
+
+## Goal and exact finish line
+
+Deliver one supported native Stage B wallet path that can safely create and own ordinary compact PQ payment keys, receive a real PQ reward/payment, send an ordinary PQ payment with correct change and fee, survive restart and uncertain submission, export and independently restore the covered keys into a clean profile, discover recovered funds and spend them again through the actual client path.
+
+**DONE means:** P1-04–P1-08 are implemented within their stated boundaries; H2 has real generated PQ keys, verified independent backup/import and durable covered-key allocation; P1-05 preserves the original signed operation and never turns an unknown result into a second payment; P1-06/P1-07 restore and use recovered keys through the selected client; H4 proves **mine → mature → pay → receive/change → restart → restore on a clean profile → spend recovered funds** through ordinary node consensus/mempool/P2P. Focused tests actually execute, the integrated funded scenario records real outpoints/amounts and independent node observations, and independent review has no unresolved critical/high findings. Record exact source SHAs, contract/corpus revision, platform, changed files, test commands and executed counts, backup coverage, sanitized artifact references, transactions/outpoints, failures and exclusions in the Wallet PR.
+
+A storage-only pass, successful decryption, generated address, mocked signer, public test-vector seed, screenshot or green parent CI is **not** H2/H4. H2 is an early independently useful wallet result; it does not claim later funded outputs were covered or restored. H4 is the funded wallet recovery result.
+
+**Do not wait idly for C or N.** Begin the independent existing-storage writer slice immediately. When C's exact key-material API is not ready, do not guess a PQ key encoding: finish writer/reopen/locking tests and continue independent restore/client preparation. When N's H3 receipt is not ready, finish H2 and all independent P1-05–P1-07 work whose exact C interfaces are available; mark funded H4 NOT RUN with the exact missing producer input. Do not claim the full wallet goal complete until H4 actually runs.
+
+## Current stacked inputs and branch rules
+
+Snapshot checked 7 December 2026; these are checkpoints, not permission to ignore newer refs. Recheck live PR heads and the branch before work and integration.
+
+- [Sync #29](https://github.com/qaspa-org/qaspa/pull/29), checked `1fec2b64`: upstream synchronization is owned by its owner. Do not edit it or cherry-pick its commits independently into Wallet.
+- [Core #33](https://github.com/qaspa-org/qaspa/pull/33), checked `ad5ca393`: **Wallet is a child of the current `mvp/core` branch.** Consume the actual [PQ payment contract](../../protocol/PQ_PAYMENT_V1.md) and [shared corpus](../../../testing/fixtures/pq_payment_v1.json); check the corpus digest and exact source before use. The contract is a candidate until required qualification/release gates close.
+- [Mining #34](https://github.com/qaspa-org/qaspa/pull/34), checked `88c3dbfa`: sibling of Wallet. Read its live [execution receipt](MINING_NETWORK_RECEIPT.md) and use only the real H3 reward/outpoint/acceptance/maturity handoff when produced. Do not use Mining as the Wallet base or copy its node/bridge/reward implementation.
+- [Services #35](https://github.com/qaspa-org/qaspa/pull/35), checked `7be8d53e`: sibling. Wallet does **not** depend on Indexer, PostgreSQL, API, Socket.IO or Explorer. Use node RPC and the Wallet's declared source/coverage rules. Do not add a Services dependency merely to show balances or transaction status.
+- Revalidate all SHAs at dispatch. The integration owner coordinates parent merge/rebase and final retarget. A historical source receipt never overrides the live branch.
+
+Create branch `mvp/wallet-storage` from the exact current `mvp/core` head. Open one **Draft PR** with base `mvp/core` after the first real bounded implementation/test commit; push incremental commits as ready. Do not open an empty PR. Wallet remains a child contribution: do not merge Wallet back into Core or Sync. Keep the PR diff limited to Wallet-owned changes. After #29/Core merge, the integration owner coordinates retarget/rebase onto current `master`; after squash/rebase verify the diff contains only Wallet's own changes and rerun affected tests.
+
+## Ownership and non-overlap — mandatory
+
+- **W owns:** existing native wallet persistence, one profile writer, typed payment-key storage after C's handoff, verified key inventory/backup coverage, durable operation records and input/change reservations, restore/discovery, and one selected native CLI/API path.
+- **C owns:** `crypto/mldsa/**`, cryptographic key generation/reconstruction/verification contract, compact destination/output/script rules, `wallet/core/src/tx/generator/signer.rs`, transaction mass/resource rules and initial signing integration in `wallet/core/src/tx/generator/generator.rs`.
+- **Generator handoff:** C keeps `wallet/core/src/tx/generator/generator.rs` until it supplies the actual method/error/resource contract and exact source revision and explicitly hands the file to W. W must not edit it concurrently. `signer.rs` and `wallet/core/src/tx/mass.rs` remain C-owned; no ownership of the whole directory is implied.
+- **W's initial safe files:** inspect/change only existing `wallet/core/src/storage/local/{wallet,payload,cache,interface}.rs`, minimal existing storage/key-data interfaces and their owning tests. Name any additional path before editing it in the PR. Do not change shared manifests, lockfiles, generated bindings or parent-owned files without a named integration handoff.
+- One process owns each active native wallet profile. One writer owns each shared source file per change. Coordinate exact file handoffs before a second agent edits.
+
+The Wallet branch must not implement another signer, fee calculator, address codec, consensus rule, indexer, payment database, backup service, distributed coordinator or client journal.
+
+## Execution order — preserve prerequisites
+
+### W0. Intake and source map — P1-04 entry
+
+1. Read this goal, [WALLET.md](WALLET.md), Phase 1, Wallet Recovery, H2–H4 and AGENTS.md. Record actual current `mvp/core`, #29 and #34 SHAs and exact PQ contract/corpus revision.
+2. Inspect the existing native storage path and selected tests: `LocalStore::commit` → inner `store` → `WalletStorage::try_store`, including batch mode, deferred commits, cache publication, export/import, password change, close/reopen and rename. The recorded source review found that batch-mode `commit` may return without writing and native `try_store` creates/truncates the destination; reproduce current behavior before changing it.
+3. Map authoritative encrypted snapshot fields versus derived history/cache. Identify every writer that can mutate the snapshot, exact durable acknowledgement, selected Linux filesystem/profile assumptions and existing export/import format. Do not introduce a second authority.
+4. Record a short source/ownership/input table in the Wallet PR: path, owner, existing behavior, proposed minimal change, producer dependency and exact test. This is not a new tracker.
+
+### W1. First independent delivery — native durable writer, P1-04
+
+This slice **can start now**, before the new PQ key-material tuple is settled.
+
+1. Work only in disposable profiles and isolated test directories. Preserve the original fixture. Never run corruption/loss tests against a user's wallet or shared data directory.
+2. Select the smallest suitable existing native Linux lock/replacement primitives. Use a stable exclusive profile lock unaffected by replacing the wallet-file inode; a second writer must fail clearly. Record actual filesystem assumptions. Do not claim network-share or cross-platform guarantees.
+3. Route authoritative mutations through one existing wallet coordination boundary. Capture profile/session and revision for asynchronous work; reject stale completion after close/reopen, cancellation or password rotation.
+4. Implement the smallest qualified durable replacement: encrypted temporary write on the same filesystem, required file synchronization, atomic replacement and required directory synchronization before acknowledging success. Publish new in-memory committed state only after durable acknowledgement. Preserve a recoverable known-good state.
+5. On uncertain replacement/acknowledgement, stop dependent exposure and reopen/reconcile. Never guess that an older valid snapshot is the current complete state. Do not hold the short state mutex while awaiting user input, backup transport or network I/O.
+6. Test known record A → replacement B → restart at each meaningful boundary; second writer; failed sync/replacement; lost acknowledgement; stale cache completion; process interruption. Distinguish what process-kill tests prove from actual filesystem/power-loss guarantees.
+7. Deliver a reviewable W1 commit with exact behavior, files, commands and real executed assertions. This can be merged independently after its own review/checks; it does not mark H2 or full P1-04 complete.
+
+Use the existing focused test module as a starting point: `cargo test -p kaspa-wallet-core --lib storage::local::interface::tests:: -- --list` enumerates current tests; run intended tests without `-- --list` and add native durability regressions in their owning module. Recheck command validity against actual source before execution; a listed test or two legacy interface tests do not qualify the new durability behavior.
+
+### W2. Typed PQ keys, covered inventory and H2 — P1-04
+
+**Wait only for:** C's P0-05/P0-11 result: exact suite/dependency/features, material kind, encoding version, length, creation/reconstruction/import API, public-key/commitment verification, errors/secret ownership and supported legacy-material disposition; plus agreed chain/account/output interpretation and public vectors. These are producer inputs, not details W should invent.
+
+1. Use the qualified independent per-key representation. Do not serialize an internal Rust object, infer the format from installed crate version, truncate expanded bytes to invent a seed, or assume later independently generated keys can be derived from a master mnemonic.
+2. Extend the existing encrypted typed payload/cache/storage format minimally. Bind owner/account, chain/profile, suite, output association, material kind/version and canonical public commitment. Reject malformed, unknown or conflicting material before exposure; preserve the original recovery artifact.
+3. Create a bounded inventory of independently generated receive/change/configured payout keys. Commit the immutable set as **uncovered**; no address is returned, configured for payout or otherwise exposed yet.
+4. Export using the existing authenticated path. Independently import/verify in an isolated profile and compare the complete recovered key set and public interpretation. Preserve the prior verified artifact until the replacement is actually verified.
+5. Record the exact artifact/key-set coverage receipt and separate independent-copy custody acknowledgement. A second file on the same device alone does not satisfy the selected device-loss failure domain. Do not add a backup provider/cloud.
+6. Reserve a covered key for one logical operation under the writer and durably commit before returning/configuring/using its destination. An intact retry reuses that reservation; another operation cannot consume it as fresh. Keep committed or possibly exposed keys after uncertain outcomes.
+7. Reopen, lock/unlock, export/import and password-change round trips must preserve the same typed keys, commitments, reservations and coverage interpretation. A stale backup cannot mark a different batch covered.
+8. Give N one deliberately configured covered payout destination and a public fixture reference. Reusing it for multiple rewards needs no fresh key/backup per block and makes no Stage A unlinkability claim.
+
+**H2 acceptance:** real disposable PQ keys generated/reconstructed by the selected API; durable storage; verified independent import of the exact set; coverage/custody receipt; concurrent last-key reservation; interruption/lost-acknowledgement cases; covered payout fixture; actual executed tests and source/vector references. Placeholder keys, mocked import or successful decrypt with missing keys do not qualify. H2 is not funded H4.
+
+### W3. Ordinary sending and operation safety — P1-05
+
+**Start design and focused tests early. Integrate real signing/broadcast only after:** W1/P1-04 primitives and C's actual signer, authoritative prevout, resource/mass/fee, supported-shape and error contracts.
+
+1. Use one existing wallet backend for receive, balance, send, send-all and status. Keep minimum authoritative operation/reservation state inside the existing authenticated snapshot; optional history is derived.
+2. Reserve eligible owned inputs and covered fresh change under the same writer. Concurrent local sends cannot independently reserve overlapping inputs or the same change key.
+3. Bind one scoped operation handle to the confirmed destination, amount, chain and fee envelope. Concurrent confirmation and a lost preparation acknowledgement resume the same saved operation, not a second one.
+4. Sign the captured immutable revision through C's real API; recheck session/revision, finalized shape and actual fee before accepting the result. Changed intent/fee requiring confirmation cannot pass through an old acknowledgement.
+5. Durably persist original signed bytes, identifiers, input/change associations and operation state **before** the first broadcast. Preserve exact-byte evidence where transaction ID alone does not cover all witness bytes.
+6. Serialize pre-submission cancellation and the first-attempt transition. Commit the possibly-submitted marker before RPC; release the writer for network I/O. A crash between marker and call is deliberately treated as unknown.
+7. A timeout/lost reply is unknown/pending. Reconcile original identifiers/outpoints; any permitted rebroadcast uses identical original signed bytes. Never automatically re-sign, change inputs/fee, create a replacement or issue a second payment.
+8. Distinguish resuming the original request from a separately confirmed new payment. The latter requires an explicit separate action and disclosure that the first may also be accepted. A matching destination/amount alone is not a global deduplication key.
+9. Release reservations only after documented pre-submission cancellation or definitive reconciliation. Rejection/absence from one endpoint does not prove an earlier attempt never propagated.
+10. Reject unsupported intermediate transaction shapes before any submission. If the selected existing generator includes a multi-step flow, preserve its existing journal and truthful partial completion; do not add a new execution engine.
+
+**Acceptance:** interrupt around every authoritative transition and RPC; duplicate/concurrent confirmation; lost preparation/send reply; cancel/sign/broadcast races; independent simultaneous sends; final-fee change; rejection/conflict/reorg; restart with original bytes intact. Test through the real selected backend/client, not only mocks or disabled buttons.
+
+**First B excludes RBF, fee bump and on-chain abandon.** Keep the accepted prioritization: intended short blocks make their MVP benefit limited, but do not guarantee prompt inclusion. Safe original-operation retry and ambiguity/reorg reconciliation remain mandatory. Do not remove or rewrite inherited node RBF support.
+
+### W4. Restore, discovery and one supported client — P1-06/P1-07
+
+**Start source inspection, isolated import/discovery design and client shell against explicit interfaces now.** Claim funds completeness only after actual key/storage/RPC/source inputs are qualified.
+
+1. Restore into a clean isolated directory using P1-04's verified key-set import. Preserve the original artifact and retire the controlled previous writer; independent active clones remain unsupported.
+2. Recover every covered key and chain/account interpretation without changing key bytes/destinations. Retire uncertain allocations (including zero-balance/unpaid destinations) from fresh issuance; keep them owned/watched for reconciliation.
+3. Report key coverage, operation/journal coverage and historical coverage separately. A backup of keys does not reconstruct a later send intent or original signed bytes it never contained.
+4. Restore surviving outgoing records conservatively. Missing intent/bytes cannot be reconstructed or resent automatically; a stale record is not proof of never-submitted state.
+5. Register and scan every retained destination using actual RPC ordering: registration, initial UTXOs, buffered/live notifications, deduplication and final reconciliation. Do not invent an atomic remote snapshot or an HD gap window for independent keys.
+6. Validate returned outpoints/destinations and expected chain. Reconcile reconnect/restart/reorg. Incomplete/unavailable source coverage stays incomplete, never a verified zero.
+7. Keep current funds distinct from complete historical transaction/lifetime totals. Preserve spent keys for reorgs and late receipts; disclose pruning/source limitations.
+8. Expose create/open/unlock, covered receive/payout, balance, send/status/resume and backup/restore through **one selected native CLI/API path** using the same backend. No graphical/mobile client is implied.
+9. Check expected chain/genesis before constructing payments. Preserve exact atomic values and canonical addresses. Surface locked key, unsupported shape, key exhaustion, unknown send and incomplete scan explicitly.
+
+**Acceptance:** clean-profile restore; wrong password/tampered/truncated/unsupported artifact rejection without replacing the original; watch-only cannot sign; reorg/receipt during initial scan; repeated notifications/reconnect converge to one current record per outpoint; stale journal never triggers automatic second payment; actual client lost-handle/reopen path is exercised.
+
+### W5. Funded wallet join — H4, P1-08 and remaining P1-04/P1-06
+
+This is the final Wallet-owned integration, not a reason to serialize earlier work behind ASIC or Services.
+
+1. Obtain H3 from N: actual dev-chain reward outpoint, accepted context/amount, maturity predicate and exact node/build/network identity. A share, simulated DB row, classical faucet or assumed wall-clock delay is not H3.
+2. Use C's actual compact output builder and W's H2 covered payout key. Verify premature spend rejection, then spend only after the supplied maturity predicate is met.
+3. Through the production wallet CLI/API path, receive and send ordinary PQ payments with real signing, inputs, change and fees. Use a second wallet/address and independently inspect accepted results through the node.
+4. Start from the verified backup made before later receive/change/reward allocations. Remove/close the working profile and restore into a clean profile. Prove the earlier backup actually covers each later exposed key; if it does not, H4 fails.
+5. Discover and spend recovered funds through the ordinary wallet path. Compare the real node's accepted UTXOs/outpoints and exact amounts, not only wallet UI state.
+6. Exercise restart, lost submission acknowledgement, same-byte resume, reorg/removed/reaccepted state, restore and repeated spend. Preserve unknown operations and original signed bytes.
+7. Give the integration owner the H4 receipt with exact source, contract/corpus, H2 artifact/coverage, H3 reward/maturity, transactions/outpoints/amounts, node observations, actual test counts and exclusions.
+
+**Do not wait for:** Services #35, Explorer, a public website, physical ASIC purchase or public-mainnet launch to implement the independent wallet path. The final H4 uses a controlled network with real node consensus, normal PQ validation/mempool/relay and valid PoW. Hardware qualification remains N's separate gate.
+
+## Tests, review and evidence
+
+- Revalidate every command against checked-out source. Begin with existing storage tests; add targeted native persistence tests, then real key API/import/export tests, operation lifecycle tests, scanner/recovery tests and finally real funded H4. Record exact executed/passed/failed/skipped/ignored counts; a skipped test is not PASS.
+- Use disposable profiles, keys and backups. Never commit production secrets, seed material, private backup locations or user data. Public fixtures use disposable test keys and explicit provenance.
+- For each bounded slice, write a short Markdown plan in the Wallet PR: touched files, changed LOC estimate, complexity/reliability/confidence (1–10), concrete acceptance and actual commands. Implement the smallest patch, run focused tests, independently review, fix and rerun; repeat for each slice and then run H4.
+- Use at least one independent storage/security reviewer and one independent transaction/recovery reviewer. Reviewers must not edit the same files while the owner is implementing them. Fix reproducible critical/high findings and rerun affected checks. Never invent an APPROVED review or report queued/skipped CI as PASS.
+- Keep the PR Draft until its owned scope and applicable parent checks/reviews are complete. H2 can be accepted/merged independently on its own evidence without waiting for H3/H4; do not mark all of P1-04 complete on H2 alone.
+- Report current branch/PR/base SHA, exact Core contract/API/vector revision, P1 package statuses, H2/H4 receipts, changed files, actual test invocations/results, independent review findings, unresolved C/N inputs and next independent action.
+
+## Scope exclusions and no-go conditions
+
+- No Stage A invoices, invoice registry, stealth/privacy claims, new derivation/key hierarchy, RBF, fee bump or on-chain abandon in B.
+- No new wallet database, second state store, generic event/backup/provider/migration framework, distributed coordinator, cloud backup provider, mobile/graphical/hardware wallet or offline-signer product.
+- No changes to consensus, node/bridge reward logic, Services/Indexer or parent-owned Core/Mining/Sync files.
+- Do not invent cryptographic/key encoding, signing preimage/modes, output/address bytes, resource formulas, maturity rules or source trust. Stop only the dependent slice and request the exact producer result; continue independent work.
+- If durability/coverage/source identity is uncertain, stop new key exposure or new payment submission, preserve existing ownership and original operations, report uncertainty and reconcile. Never silently fall back to an uncovered key, older assumed-current backup, different chain or second payment.
+
+## Suggested agent allocation
+
+**Recommended root agent: Claude Code Opus 5 / High effort.** The root owns source/contract boundaries, wallet state transitions, integration and final acceptance.
+
+Use at most two parallel implementation/research helpers initially, with non-overlapping files:
+- **Sonnet 5 / High:** independent audit and targeted implementation/test work for native storage durability, profile locking, interruption and backup verification. W remains the only writer for wallet storage files.
+- **Sonnet 5 / Medium:** source/test inventory for existing CLI/API, RPC scanning and recovery fixtures; may implement a bounded non-overlapping client/test slice after W assigns exact files.
+- **Independent final reviewer: Opus 5 / High:** review key ownership, backup coverage, send/cancel/unknown-result/reorg invariants and actual H4 evidence. Do not have the reviewer edit active owner files.
+
+Use only model aliases/effort levels available in the runner. Strong models do not replace actual tests, source checks or independent review.
+
+## Completion report
+
+Wallet DONE only when P1-04–P1-08 have the stated implementation evidence and H4 has run through the real selected wallet client on the controlled chain. If H3 or another producer is not ready, report the exact dependency and keep only the funded join open; do not mark H4 PASS. Public Stage B qualification/launch remains with the integration/release owner and is outside this Wallet goal.

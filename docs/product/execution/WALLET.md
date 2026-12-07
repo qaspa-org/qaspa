@@ -2,7 +2,7 @@
 
 **Owner:** W, assigned to a person when implementation starts. C owns the payment/crypto contract; C/N and the integration owner assemble the money path.
 **State:** documentation-ready assignment; no runtime implementation or qualification is established. H1 is not frozen by this document.
-**Initial source receipt:** sync parent `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`; master/product intake `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`. Refresh through the foundation owner if either changes.
+**Historical source intake:** sync parent `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`; master/product intake `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`. These are provenance, not the active dispatch base. **Dispatch snapshot checked 7 December 2026:** #29 `1fec2b64`, Core #33 `ad5ca393`, Mining #34 `88c3dbfa`, Services #35 `7be8d53e`. Revalidate live PR heads and the actual `mvp/core` branch before creating or updating the wallet branch.
 **Branch when implementation starts:** `mvp/wallet-storage`, based on `mvp/core`; the foundation targets `sync/rusty-kaspa-integration`. Wallet is reviewed as a child, not merged back into either parent branch.
 **Initial execution profile:** native Linux x86_64, controlled local/dev network and separate data directories. W selects and records the actual local filesystem/lock primitives within this profile; public launch and additional-platform support are outside this assignment.
 
@@ -11,7 +11,9 @@
 Deliver the existing B wallet requirements in bounded changes: safe payment-key ownership first, ordinary sending next, then complete restoration and the real funded join.
 B is transparent PQ payment. A is a later invoice feature using the same keys, destinations and storage boundary; this task does not implement A.
 
-Read [foundation execution](CORE_FOUNDATION.md), [Phase 1](../phases/PHASE_1_PQ_WALLET.md), [wallet recovery](../details/WALLET_RECOVERY.md) and [H2–H4](../details/DELIVERY_HANDOFFS.md) together.
+**Executable agent goal:** [WALLET_GOAL.md](WALLET_GOAL.md). Start there, then follow this detailed implementation card and the existing acceptance/failure plans.
+
+Read [foundation execution](CORE_FOUNDATION.md), [Phase 1](../phases/PHASE_1_PQ_WALLET.md), [wallet recovery](../details/WALLET_RECOVERY.md), [composed failures](../details/COMPOSED_FAILURES.md) and [H2–H4](../details/DELIVERY_HANDOFFS.md) together.
 The eventual `docs/protocol/PQ_PAYMENT_V1.md` and shared corpus own exact payment bytes. This card does not allocate constants, Rust types or a second wallet specification.
 Follow [repository instructions](../../../AGENTS.md): publish issues, plans and reviews only in `qaspa-org/qaspa`; no upstream publication/contact or automatic cross-repository references. Record upstream provenance as plain SHAs and paths. Pass this rule to any helper.
 
