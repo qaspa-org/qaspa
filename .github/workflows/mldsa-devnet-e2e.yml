@@ -4,16 +4,6 @@ permissions:
   contents: read
 
 on:
-  push:
-    branches:
-      - docs/pq-stealth-genesis-v1
-    paths:
-      - "crypto/txscript/**"
-      - "consensus/**"
-      - "mining/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/mldsa-devnet-e2e.yml"
   pull_request:
     branches:
       - master
@@ -29,7 +19,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: mldsa-devnet-e2e-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
   cancel-in-progress: true
 
 jobs:
