@@ -626,13 +626,16 @@ Serde round-trip and preservation through the resolver descriptor and wallet par
 ~~~bash
 cargo test --locked -p kaspa-build-info
 cargo package --locked -p kaspa-build-info
+cargo test --locked -p kaspa-wallet-core --no-default-features version_with_git_hash_remains_available
 ~~~
 
-**Source:** build-info/build.rs and build-info/tests/build_script.rs.
+**Source:** build-info/build.rs, build-info/tests/build_script.rs, and wallet/core/src/lib.rs.
 
 **Coverage:** Packed refs, detached HEAD, linked worktree, vendored/no-Git archive
 fallback and explicit disabled-Git metadata. The integration test includes the exact
-build script so its cfg(test) fixtures are actually executed by Cargo.
+build script so its cfg(test) fixtures are actually executed by Cargo. The isolated
+wallet test also proves the existing public `version_with_git_hash()` entry point
+remains available without default-feature unification.
 
 ### sync-coinbase-admission
 
