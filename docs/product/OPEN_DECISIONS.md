@@ -14,7 +14,7 @@ On 5 December 2026, the owner accepted the recommended choices and plan structur
 
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
 
-### 7 December architecture research overlay (not an accepted new decision)
+## Research overlay — 7 December 2026 (not an accepted new decision)
 
 [Detailed source-pinned Kaspa ↔ Qaspa comparison, alternatives, estimated production/test LOC, complexity, practicality, security assumptions, and RQ-01–RQ-12 acceptance questions](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md).
 

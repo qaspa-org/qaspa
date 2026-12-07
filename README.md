@@ -10,7 +10,7 @@ The codebase already spans ML-DSA cryptography, transaction scripts and addresse
 
 **Stage:** active development and end-to-end qualification. [Explore the release milestones](#current-work-and-pull-requests).
 
-[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
+[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [PQ architecture research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
 
 ## Why post-quantum, why now?
 
@@ -46,6 +46,8 @@ Explore the stack, from signatures to services. The following implementations ar
 
 Library support for three ML-DSA parameter sets is distinct from the current direct-address transaction path, which uses ML-DSA-44. Wallet master/delegation support is also distinct from a fully qualified ordinary post-quantum payment and recovery flow.
 
+**Architecture security research (7 December 2026):** inherited UTXO-state commitment still uses MuHash, which must be assessed separately from ML-DSA payment authorization before calling the *whole chain* quantum-resistant. [Read the Kaspa/Qaspa comparison, LOC estimates and RQ-01–RQ-12](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md). These are research options, **not** approved replacements, audits or launch evidence.
+
 ## Current work and pull requests
 
 **Status snapshot: 5 December 2026.** The implementation inventory above is based on default-branch commit [`d32b0316`](https://github.com/qaspa-org/qaspa/commit/d32b0316c63b20b87f9bd3341f498c777317cc72). Open PRs contain additional engineering work; their current heads, reviews and checks are the live status source.
@@ -53,9 +55,12 @@ Library support for three ML-DSA parameter sets is distinct from the current dir
 | Workstream | Progress | Reference |
 | --- | --- | --- |
 | Monorepo and application stack | **Merged:** restored the explorer, API, indexer, socket, pool, faucet and shared tooling alongside the Rust core, with component workflows and source provenance | [PR #17](https://github.com/qaspa-org/qaspa/pull/17), [monorepo guide](docs/monorepo.md) |
-| Upstream synchronization | **Draft PR:** detailed Rusty Kaspa synchronization plan, source inventory and reconciliation of consensus, wallet, network and service changes | [PR #18](https://github.com/qaspa-org/qaspa/pull/18) |
-| Post-quantum private receiving | **Draft PR:** Genesis v1 one-time receive invoice proposal, script-VM proof of concept and supporting key-lifecycle work | [PR #19](https://github.com/qaspa-org/qaspa/pull/19) |
+| Upstream synchronization | **Plan #18 and implementation PR #29:** selected synchronization, preserving Qaspa-specific contract and review ownership | [Plan #18](https://github.com/qaspa-org/qaspa/pull/18), [integration #29](https://github.com/qaspa-org/qaspa/pull/29) |
+| Post-quantum private receiving | **Draft #19:** early invoice/VM PoC and threat model; its original Genesis timing/37-byte v0 script candidate must be reconciled with B-first/A-later and Core #33's 32-byte v1 candidate | [PR #19](https://github.com/qaspa-org/qaspa/pull/19), [research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) |
 | Security and full-stack integration | **Draft PR:** API/readiness improvements, ML-DSA secret-handling hardening, and an automated live-devnet → indexer → database → API → Socket.IO → browser test pipeline | [PR #20](https://github.com/qaspa-org/qaspa/pull/20), [checks](https://github.com/qaspa-org/qaspa/pull/20/checks) |
+| Compact PQ payments | **Draft Core #33:** ML-DSA-44 B candidate and 32-byte ScriptPublicKey-v1 commitment, not a frozen release format | [Core #33](https://github.com/qaspa-org/qaspa/pull/33) |
+| Network, software PoW, miner bridge | **Draft Mining #34:** reorg/reward/profile work; hardware and fully backup-covered H2–H4 remain separate gates | [Mining #34](https://github.com/qaspa-org/qaspa/pull/34) |
+| Accepted-state public services | **Draft Services #35:** indexer → DB → API/socket → explorer; full money path requires actual H3/H4 | [Services #35](https://github.com/qaspa-org/qaspa/pull/35) |
 
 **Development phase: implementation and end-to-end qualification.** The next release milestones are independent network/genesis identity; post-quantum coinbase and normal wallet spending with recovery; compatible relay, fee and resource accounting; and independent review of the finalized security design.
 
