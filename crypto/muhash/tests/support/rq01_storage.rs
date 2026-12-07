@@ -86,9 +86,9 @@ fn load_node<'a>(db:&DB,d:D,live:&Live<'a>,count:&mut usize,depth:usize)->Box<No
     };
     assert_eq!(n.digest,d); n.persisted=true; n
 }
-fn verify_tree(n:&Node<'_>, expected:&mut impl Iterator<Item=impl AsRef<[u8]>>) {
+fn verify_tree<'a>(n:&Node<'_>, expected:&mut impl Iterator<Item=&'a [u8]>) {
     match &n.kind {
-        Kind::Leaf=>assert_eq!(n.repr,expected.next().unwrap().as_ref()),
+        Kind::Leaf=>assert_eq!(n.repr,expected.next().unwrap()),
         Kind::Branch{left,right,..}=>{verify_tree(left,expected);verify_tree(right,expected);}
     }
 }
@@ -153,7 +153,7 @@ impl<'a> State<'a> {
                     q.events.pop_back().unwrap();w.del(&indexed(b'q',i));
                 }
                 let prefix=old_start..(*start).min(old_end);
-                assert_eq!(extra.len(),prefix.len()*49);
+                assert_eq!(extra.len(),usize::try_from(prefix.end-prefix.start).unwrap()*49);
                 for (i,b) in prefix.rev().zip(extra.rchunks_exact(49)){
                     q.events.push_front(event(b));w.put(&indexed(b'q',i),b);
                 }
@@ -293,8 +293,9 @@ fn rq01_storage(){
         samples.push(t.elapsed().as_secs_f64()*1000.);bytes+=b;puts+=p;deletes+=d;change_live(&mut live,rm,ad);
     }
     let original=s.meta();check_map(&db,&live);
-    let reopen=Instant::now();drop(s);db.flush().unwrap();db.compact_range(None::<&[u8]>,None::<&[u8]>);drop(db);
-    let disk_bytes=total_bytes(&path);db=db_open(&path);s=State::reopen(&alg,&db,&live);assert_eq!(s.meta(),original);
+    let compact=Instant::now();drop(s);db.flush().unwrap();db.compact_range(None::<&[u8]>,None::<&[u8]>);drop(db);
+    let compact_ms=compact.elapsed().as_secs_f64()*1000.;let disk_bytes=total_bytes(&path);
+    let reopen=Instant::now();db=db_open(&path);s=State::reopen(&alg,&db,&live);assert_eq!(s.meta(),original);
     let reopen_ms=reopen.elapsed().as_secs_f64()*1000.;
     let mut rollback_ms=0.;
     for i in (BLOCKS-16..BLOCKS).rev(){
@@ -320,6 +321,6 @@ fn rq01_storage(){
     assert_eq!(s.meta(),original);
     drop(s);drop(db);db=db_open(&path);s=State::reopen(&alg,&db,&live);assert_eq!(s.meta(),original);
     let total:f64=samples.iter().sum();samples.sort_by(f64::total_cmp);let p99=samples[(99*samples.len()).div_ceil(100)-1];
-    println!("RQ01_STORAGE alg={alg} n={n} sync={sync} blocks={BLOCKS} build_ms={build_ms:.3} hot_ms={total:.3} p99_ms={p99:.6} logical_bytes={bytes} puts={puts} deletes={deletes} disk_bytes={disk_bytes} reopen_compact_ms={reopen_ms:.3} rollback16_ms={rollback_ms:.3} rss_kib={} crashes={crash} alternate_diff={} replay=PASS",
+    println!("RQ01_STORAGE alg={alg} n={n} sync={sync} blocks={BLOCKS} build_ms={build_ms:.3} hot_ms={total:.3} p99_ms={p99:.6} logical_bytes={bytes} puts={puts} deletes={deletes} disk_bytes={disk_bytes} compact_ms={compact_ms:.3} reopen_ms={reopen_ms:.3} rollback16_ms={rollback_ms:.3} rss_kib={} crashes={crash} alternate_diff={} replay=PASS",
              rss_kib(),alternate!=original);
 }
