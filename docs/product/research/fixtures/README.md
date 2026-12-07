@@ -1,0 +1,23 @@
+# Qaspa PQ research-only executable fixtures
+
+**These scripts are independent toy/source-semantic checks, not Qaspa Rust tests, consensus acceptance, formal cryptographic proofs, peer-network E2E or audit certificates.** They use Python 3's standard library and disposable deterministic integers; they do not use private funds or the current wallet storage.
+
+## Reproduce
+
+```sh
+python3 docs/product/research/fixtures/hash_queue_model.py
+python3 docs/product/research/fixtures/hash_queue_adversarial_checks.py
+python3 docs/product/research/fixtures/wallet_acceptance_counterexample.py
+```
+
+**`hash_queue_model.py`:** seed `20261207`, 100,000 creates/spends, 55,126 creates / 44,874 spends, 10,252 remaining live UTXOs, 13,506 queued events, max observed queue bound occupancy 0.697531, 101 full-chain/last-sign checkpoints, 1,223,959 SHA-384 calls **including check/recompute costs**. Uses a deliberately O(N) live oracle and simplified record identity. No real node/DB, selected-parent ordering or fee benchmark.
+
+**`hash_queue_adversarial_checks.py`:** depth-14 unique symbolic reachable-state enumeration: 119,323 checked states, 258,533 transitions, no `len(queue) > 2*N+2` or reconstructed-set mismatch. Synthetic newest/oldest/alternating/random creates/spends over five cycles of 2,500 steps each, plus full drains, gave peak occupancy ratios 0.760870 / 0.842995 / 0.792793 / 0.839286. Newest-first **in-memory** batch checks linked 27 events across seven batches and rejected a mutated last event. **Finite symbolic experiments do not prove the unbounded size theorem, cryptographic security, valid Kaspa record encoding, atomic rollback, or BlockDAG correctness.**
+
+**`wallet_acceptance_counterexample.py`:** source-level Boolean `PaymentKeyInventory::reconcile` condition admits a false `Accepted` outcome for an ordinary non-restored TxA when a distinct valid TxB spent the same outpoint. Independent selected-chain oracle says TxA was never accepted. The script's `PASS` means **the model exposes an incorrect inference**, not that Qaspa Rust/real network reproduced a bug. The follow-up belongs to Wallet #37 P1-05/H4's negative tests on actual trusted node accepted-tx identities. It is not a reason to hold W1 durability or H2 key-coverage slices.
+
+## Reading
+
+[Assurance and regression research](../PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md), [existing original Kaspa hash-queue design analysis](../UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md), [MVP research index](../README.md).
+
+If a fixture changes, record the exact Git SHA, Python interpreter, seed, commands, observed output and a clear statement of which *real consensus or wallet claim it did not validate*. Never treat source/model `PASS` as genuine Rust CI/E2E or independent PQ cryptography certification. More realistic tests should be implemented in the **existing owning PR** when their exact dependency is ready, not in a second production test harness.
