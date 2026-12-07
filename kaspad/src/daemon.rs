@@ -866,6 +866,21 @@ mod pq_startup_tests {
     }
 
     #[test]
+    fn external_consensus_override_is_rejected_before_creating_any_profile_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let appdir = temp.path().join("unused");
+        let args = Args {
+            pq_devnet: true,
+            appdir: Some(appdir.to_str().unwrap().into()),
+            override_params_file: Some("not-read.toml".into()),
+            ..Default::default()
+        };
+        let error = validate_startup(&args).unwrap_err();
+        assert!(error.to_string().contains("override-params-file"));
+        assert!(!appdir.exists());
+    }
+
+    #[test]
     fn public_endpoint_is_rejected_before_creating_any_profile_directory() {
         let temp = tempfile::tempdir().unwrap();
         let appdir = temp.path().join("unused");

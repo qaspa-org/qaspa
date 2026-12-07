@@ -899,3 +899,19 @@ targets; those changes must therefore trigger the same locked build/test
 gates rather than relying only on a generic Tests workflow. The change is
 limited to existing workflow filters; no new job, dependency or service was
 introduced.
+
+
+## 28. Immutable profile override boundary (7 December 2026)
+
+A final P2-01 review found that the generic `override_params_file` path can
+change consensus parameters such as blockrate, maturity, emission, DAA and
+pruning while leaving the compiled Chain ID and genesis hash unchanged. That
+would let two nodes pass the existing identity check while running different
+rules. The PQ devnet startup now rejects external parameter override files
+before creating or opening its profile directory. Builds with
+`devnet-prealloc` also reject preallocated UTXOs for this profile, preserving
+the no-premine boundary. Regression tests cover the CLI override rejection
+and verify it has no directory side effect; the preallocation guard has a
+feature-gated test. The selected provisional values remain compiled in
+`pq_devnet_params()` and documented in §7; no profile fingerprint, registry
+or new configuration service was introduced.

@@ -182,6 +182,19 @@ impl Args {
         if !self.pq_devnet {
             return Ok(());
         }
+        if self.override_params_file.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "PQ devnet uses compiled immutable consensus parameters; --override-params-file is not permitted",
+            ));
+        }
+        #[cfg(feature = "devnet-prealloc")]
+        if self.num_prealloc_utxos.is_some() || self.prealloc_address.is_some() || self.prealloc_amount != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "PQ devnet does not permit preallocated UTXOs",
+            ));
+        }
         let loopback = |address: &ContextualNetAddress| address.normalize(0).ip.is_loopback();
         let wrpc_loopback = |address: &WrpcNetAddress| match address {
             WrpcNetAddress::Default => true,
@@ -673,6 +686,31 @@ mod pq_network_tests {
             mutate(&mut invalid);
             assert!(invalid.validate_pq_network().is_err());
         }
+    }
+
+    #[test]
+    fn pq_profile_rejects_external_consensus_parameter_overrides() {
+        let args = Args {
+            pq_devnet: true,
+            override_params_file: Some("untracked-params.toml".into()),
+            ..Default::default()
+        };
+        let error = args.validate_pq_network().unwrap_err();
+        assert!(error.to_string().contains("override-params-file"));
+    }
+
+    #[cfg(feature = "devnet-prealloc")]
+    #[test]
+    fn pq_profile_rejects_preallocated_utxos() {
+        let args = Args {
+            pq_devnet: true,
+            num_prealloc_utxos: Some(1),
+            prealloc_address: Some("unused".into()),
+            prealloc_amount: 1,
+            ..Default::default()
+        };
+        let error = args.validate_pq_network().unwrap_err();
+        assert!(error.to_string().contains("preallocated UTXOs"));
     }
 
     #[test]
