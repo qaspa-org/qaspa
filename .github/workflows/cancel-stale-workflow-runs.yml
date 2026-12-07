@@ -85,13 +85,31 @@ jobs:
               return;
             }
 
-            // Read the branch's run history once. Completed PR runs are also
-            // needed to recognize an equivalent same-head push.
-            const runs = await github.paginate(
+            const activeStatuses = ["queued", "in_progress", "pending", "waiting", "requested"];
+            const runPages = await Promise.all(activeStatuses.map(status =>
+              github.paginate(
+                github.rest.actions.listWorkflowRunsForRepo,
+                { owner, repo, branch: current.branch, status, per_page: 100 },
+                response => Array.isArray(response.data?.workflow_runs) ? response.data.workflow_runs : []
+              )
+            ));
+            // Discover replacements only on the current SHA; do not scan branch history.
+            const replacementPage = await github.paginate(
               github.rest.actions.listWorkflowRunsForRepo,
-              { owner, repo, branch: current.branch, per_page: 100 },
+              { owner, repo, branch: current.branch, head_sha: current.headSha, per_page: 100 },
               response => Array.isArray(response.data?.workflow_runs) ? response.data.workflow_runs : []
             );
+            const currentRuns = Array.isArray(replacementPage) ? replacementPage : [];
+            const invalidPages = runPages.filter(page => !Array.isArray(page)).length;
+            if (invalidPages > 0) {
+              core.warning(`Ignored ${invalidPages} invalid active-run page response(s); no runs from those pages will be cancelled.`);
+            }
+            const runs = [...new Map(
+              runPages
+                .flatMap(page => Array.isArray(page) ? page : [])
+                .filter(run => run && run.id != null)
+                .map(run => [run.id, run])
+            ).values()];
 
             const latest = await getLatestState();
             if (latest.branch !== current.branch || latest.headSha !== current.headSha || latest.baseSha !== current.baseSha || latest.headRepository !== current.headRepository) {
@@ -99,9 +117,26 @@ jobs:
               return;
             }
 
+            function hasReplacement(run, event, requireSuccess = false) {
+              return currentRuns.some(candidate => {
+                if (!candidate || candidate.id === run.id || run.workflow_id == null ||
+                    candidate.workflow_id !== run.workflow_id ||
+                    candidate.head_sha !== current.headSha ||
+                    candidate.head_branch !== current.branch ||
+                    candidate.head_repository?.full_name !== repository ||
+                    candidate.event !== event) return false;
+                if (event === "pull_request" &&
+                    !pullRequest?.number) return false;
+                if (event === "pull_request" &&
+                    !candidate.pull_requests?.some(pr => pr.number === pullRequest.number)) return false;
+                const success = candidate.status === "completed" && candidate.conclusion === "success";
+                return success || (!requireSuccess && activeStatuses.includes(candidate.status));
+              });
+            }
+
             const staleRuns = runs.filter((run) => {
               if (run.id === context.runId) return false;
-              // Let other small cleanup jobs finish their reconciliation; don't cancel each other.
+              // Let older cleanup jobs finish their small reconciliation; don't cancel each other.
               if (run.name === "Cancel stale workflow runs") return false;
               // This workflow mutates a stable release tag; never cancel its publish run.
               if (run.name === "Build musl toolchain") return false;
@@ -129,58 +164,22 @@ jobs:
                 if (samePullRequest && !runHeadSha) return false;
 
                 const staleHead = runHeadSha !== current.headSha;
-                const currentHeadRunExists = runs.some(candidate => {
-                  if (run.workflow_id == null ||
-                      candidate.workflow_id !== run.workflow_id ||
-                      candidate.head_sha !== current.headSha ||
-                      candidate.head_branch !== current.branch ||
-                      !["push", "pull_request"].includes(candidate.event)) return false;
-                  if (candidate.status === "completed" && ["cancelled", "skipped"].includes(candidate.conclusion)) return false;
-                  if (candidate.event === "pull_request") {
-                    return candidate.pull_requests?.some(pr => pr.number === pullRequest.number) ?? false;
-                  }
-                  return current.headRepository === repository &&
-                    candidate.head_repository?.full_name === repository;
-                });
-                // Path-filtered workflows have no replacement on docs-only or
-                // unrelated changes. Preserve their existing run instead of
-                // cancelling the only applicable qualification.
-                if (staleHead && !currentHeadRunExists) return false;
-
-                const equivalentPullRequestRun = runs.some(candidate =>
-                  candidate.event === "pull_request" &&
-                  candidate.workflow_id === run.workflow_id &&
-                  candidate.status === "completed" &&
-                  candidate.conclusion === "success" &&
-                  candidate.head_sha === current.headSha &&
-                  candidate.pull_requests?.some(pr => pr.number === pullRequest.number)
-                );
-                // Keep a same-head push until the equivalent PR run has succeeded.
-                // Shared concurrency can cancel either event; an unfinished or
-                // cancelled PR run is not proof of qualification.
                 const duplicatePush = sameRepositoryPush &&
                   run.head_sha === current.headSha &&
-                  equivalentPullRequestRun;
+                  hasReplacement(run, "pull_request", true);
 
                 // A run created after discovery may belong to a newer head while
                 // GitHub's branch/PR API snapshot is catching up. Never cancel it.
                 if (createdDuringCleanup && staleHead) return false;
-                return staleHead || duplicatePush;
+                // Path-filtered workflows may have no replacement for the new head.
+                const replacementExists = hasReplacement(run, run.event) ||
+                  (sameRepositoryPush && hasReplacement(run, "pull_request", true));
+                return (staleHead && replacementExists) || duplicatePush;
               }
 
-              const staleHead = run.head_sha !== current.headSha;
-              if (createdDuringCleanup && staleHead) return false;
-              const currentHeadRunExists = runs.some(candidate =>
-                run.workflow_id != null &&
-                candidate.workflow_id === run.workflow_id &&
-                candidate.event === "push" &&
-                candidate.head_branch === current.branch &&
-                candidate.head_sha === current.headSha &&
-                candidate.head_repository?.full_name === repository &&
-                !(candidate.status === "completed" && ["cancelled", "skipped"].includes(candidate.conclusion))
-              );
-              if (staleHead && !currentHeadRunExists) return false;
-              return run.event === "push" && staleHead;
+              if (createdDuringCleanup && run.head_sha !== current.headSha) return false;
+              return run.event === "push" && run.head_sha !== current.headSha &&
+                run.head_repository?.full_name === repository && hasReplacement(run, "push");
             });
 
             let cancelled = 0;
