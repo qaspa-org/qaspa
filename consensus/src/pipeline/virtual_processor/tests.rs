@@ -589,3 +589,209 @@ fn new_miner_data() -> MinerData {
     let script = ScriptVec::from_slice(&pk.serialize());
     MinerData::new(ScriptPublicKey::new(0, script), vec![])
 }
+
+// RQ01 research-only trace. This isolated test does not alter consensus rules.
+fn rq01_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(&mut s, "{byte:02x}").unwrap();
+    }
+    s
+}
+
+fn rq01_key(outpoint: &TransactionOutpoint) -> Vec<u8> {
+    let mut bytes = outpoint.transaction_id.as_bytes().to_vec();
+    bytes.extend(outpoint.index.to_le_bytes());
+    bytes
+}
+
+fn rq01_record(outpoint: &TransactionOutpoint, entry: &UtxoEntry) -> String {
+    let mut bytes = rq01_key(outpoint);
+    bytes.extend(entry.block_daa_score.to_le_bytes());
+    bytes.extend(entry.amount.to_le_bytes());
+    bytes.push(u8::from(entry.is_coinbase));
+    bytes.extend(entry.script_public_key.version().to_le_bytes());
+    let script = entry.script_public_key.script();
+    bytes.extend((script.len() as u64).to_le_bytes());
+    bytes.extend(script);
+    rq01_hex(&bytes)
+}
+
+fn rq01_records<'a>(records: impl Iterator<Item = (&'a TransactionOutpoint, &'a UtxoEntry)>) -> Vec<String> {
+    let mut rows: Vec<_> = records.map(|(o, e)| rq01_record(o, e)).collect();
+    rows.sort_unstable();
+    rows
+}
+
+fn rq01_rebuild(records: &kaspa_consensus_core::utxo::utxo_collection::UtxoCollection) -> Hash {
+    let mut acc = kaspa_muhash::MuHash::new();
+    for (outpoint, entry) in records {
+        acc.add_utxo(outpoint, entry);
+    }
+    acc.finalize()
+}
+
+fn rq01_capture(ctx: &TestContext) -> (Hash, serde_json::Value) {
+    let stores = ctx.consensus.virtual_stores();
+    let view = stores.read();
+    let state = view.state.get().unwrap();
+    let records: kaspa_consensus_core::utxo::utxo_collection::UtxoCollection = view
+        .utxo_set
+        .iterator()
+        .map(|r| {
+            let (o, e) = r.unwrap();
+            (o, e.as_ref().clone())
+        })
+        .collect();
+    let rebuilt = rq01_rebuild(&records);
+    let root = state.multiset.clone().finalize();
+    assert_eq!(root, rebuilt);
+    let sink = state.ghostdag_data.selected_parent;
+    (sink, serde_json::json!({
+        "sink": sink.to_string(),
+        "native_root": root.to_string(),
+        "rebuilt_root": rebuilt.to_string(),
+        "remove": rq01_records(state.utxo_diff.remove.iter()),
+        "add": rq01_records(state.utxo_diff.add.iter()),
+        "records": rq01_records(records.iter()),
+    }))
+}
+
+#[tokio::test]
+#[ignore = "isolated RQ01 research trace, no new required gate"]
+async fn rq01_native_dag_trace() {
+    use crate::model::stores::utxo_diffs::UtxoDiffsStoreReader;
+    use kaspa_consensus_core::utxo::utxo_collection::UtxoCollection;
+    use std::collections::{HashMap, HashSet};
+
+    let config = ConfigBuilder::new(MAINNET_PARAMS)
+        .skip_proof_of_work()
+        .edit_consensus_params(|p| {
+            p.blockrate.ghostdag_k = 1;
+            p.blockrate.max_block_parents = 4;
+            p.blockrate.mergeset_size_limit = 10;
+            p.blockrate.coinbase_maturity = 0;
+        })
+        .build();
+    let mut ctx = TestContext::new(TestConsensus::new(&config));
+    let script = ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x51]));
+    ctx.miner_data = MinerData::new(script.clone(), vec![]);
+    let genesis = ctx.consensus.params().genesis.hash;
+    // Existing test-only seeding mechanism; not a claim of public-genesis validity or PQ spend.
+    let funding: Vec<_> = (1..=2u8).map(|tag| {
+        (TransactionOutpoint::new(Hash::from_bytes([tag; 32]), 0),
+         UtxoEntry::new(1_000_000, script.clone(), config.genesis.daa_score, false))
+    }).collect();
+    seed_test_utxos(&ctx.consensus, &funding);
+    let base: UtxoCollection = funding.iter().cloned().collect();
+    assert_eq!(ctx.consensus.utxo_multisets_store.get(genesis).unwrap().finalize(), rq01_rebuild(&base));
+    let mut observations = vec![rq01_capture(&ctx)];
+
+    let a = fee_transaction(&config.params, funding[0].0, &funding[0].1, 11, &script);
+    let b = fee_transaction(&config.params, funding[0].0, &funding[0].1, 23, &script);
+    let independent = fee_transaction(&config.params, funding[1].0, &funding[1].1, 37, &script);
+    let conflict_ids = [a.id(), b.id()];
+    let independent_id = independent.id();
+    ctx.build_and_insert_row_with_transactions(vec![vec![a], vec![b], vec![independent]]).await;
+    ctx.assert_tips_num(3);
+    ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+    let merger = ctx.consensus.get_sink();
+    let ghostdag = ctx.consensus.get_ghostdag_data(merger).unwrap();
+    assert!(!ghostdag.mergeset_reds.is_empty());
+    let accepted = ctx.consensus.get_block_acceptance_data(merger).unwrap();
+    let ids: HashSet<_> = accepted.iter().flat_map(|m| m.accepted_transactions.iter().map(|a| a.transaction_id)).collect();
+    assert_eq!(conflict_ids.iter().filter(|id| ids.contains(*id)).count(), 1);
+    assert!(ids.contains(&independent_id));
+    observations.push(rq01_capture(&ctx));
+    ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+    observations.push(rq01_capture(&ctx));
+
+    // Same explicit competing-chain pattern as existing merged-reward/reorg regression.
+    let mut tip = genesis;
+    for tag in 1..=12u8 {
+        let next = Hash::from_bytes([tag; 32]);
+        let status = ctx.consensus.add_empty_utxo_valid_block_with_parents(next, vec![tip]).await.unwrap();
+        assert!(status.has_block_body());
+        tip = next;
+        observations.push(rq01_capture(&ctx));
+    }
+    assert_eq!(ctx.consensus.get_sink(), tip);
+    assert!(!ctx.consensus.is_chain_block(merger).unwrap());
+
+    // Export only native UTXO-valid selected-parent paths (lazy-computed other tips are not required).
+    let mut seen = HashSet::from([genesis]);
+    let mut order = Vec::new();
+    for (sink, _) in &observations {
+        let mut current = *sink;
+        let mut path = Vec::new();
+        while !seen.contains(&current) {
+            path.push(current);
+            current = ctx.consensus.get_ghostdag_data(current).unwrap().selected_parent;
+        }
+        for hash in path.into_iter().rev() {
+            assert!(seen.insert(hash));
+            order.push(hash);
+        }
+    }
+    let mut states = HashMap::from([(genesis, base.clone())]);
+    let mut rows = Vec::new();
+    for hash in order {
+        assert_eq!(ctx.consensus.block_status(hash), BlockStatus::StatusUTXOValid);
+        let parent = ctx.consensus.get_ghostdag_data(hash).unwrap().selected_parent;
+        let block = ctx.consensus.get_block(hash).unwrap();
+        let diff = ctx.consensus.utxo_diffs_store.get(hash).unwrap();
+        let mut live = states.get(&parent).unwrap().clone();
+        for (o, e) in &diff.remove {
+            assert_eq!(live.remove(o).as_ref(), Some(e));
+        }
+        for (o, e) in &diff.add {
+            assert!(live.insert(*o, e.clone()).is_none());
+        }
+        let rebuilt = rq01_rebuild(&live);
+        let stored = ctx.consensus.utxo_multisets_store.get(hash).unwrap().finalize();
+        assert_eq!(rebuilt, stored);
+        assert_eq!(stored, block.header.utxo_commitment);
+        assert!(states.insert(hash, live).is_none());
+
+        let mut accepted_txs = Vec::new();
+        for item in ctx.consensus.get_block_acceptance_data(hash).unwrap().iter() {
+            let source = ctx.consensus.get_block(item.block_hash).unwrap();
+            for tx_ref in &item.accepted_transactions {
+                let tx = &source.transactions[tx_ref.index_within_block as usize];
+                assert_eq!(tx.id(), tx_ref.transaction_id);
+                accepted_txs.push(serde_json::json!({
+                    "source_block": item.block_hash.to_string(),
+                    "source_index": tx_ref.index_within_block,
+                    "id": rq01_hex(&tx.id().as_bytes()),
+                    "coinbase": tx.is_coinbase(),
+                    "inputs": tx.inputs.iter().map(|i| rq01_hex(&rq01_key(&i.previous_outpoint))).collect::<Vec<_>>(),
+                    "outputs": tx.outputs.iter().map(|o| serde_json::json!({
+                        "amount": o.value,
+                        "version": o.script_public_key.version(),
+                        "script": rq01_hex(o.script_public_key.script()),
+                    })).collect::<Vec<_>>(),
+                }));
+            }
+        }
+        let groups = if hash == merger {
+            vec![conflict_ids.iter().map(|id| rq01_hex(&id.as_bytes())).collect::<Vec<_>>()]
+        } else { Vec::new() };
+        rows.push(serde_json::json!({
+            "hash": hash.to_string(), "parent": parent.to_string(), "daa_score": block.header.daa_score,
+            "header_root": block.header.utxo_commitment.to_string(), "store_root": stored.to_string(), "rebuilt_root": rebuilt.to_string(),
+            "remove": rq01_records(diff.remove.iter()), "add": rq01_records(diff.add.iter()),
+            "accepted": accepted_txs, "conflict_groups": groups,
+        }));
+    }
+    assert!(rows.len() >= 12);
+    let trace = serde_json::json!({
+        "schema": "rq01-dag-trace-v1",
+        "source": "native TestConsensus / seeded MAINNET_PARAMS / PoW skipped / research only",
+        "base": {"hash": genesis.to_string(), "records": rq01_records(base.iter())},
+        "blocks": rows,
+        "observations": observations.into_iter().map(|(_, obs)| obs).collect::<Vec<_>>(),
+    });
+    let path = std::env::var_os("RQ01_TRACE").expect("research output path");
+    std::fs::write(path, serde_json::to_vec_pretty(&trace).unwrap()).unwrap();
+}

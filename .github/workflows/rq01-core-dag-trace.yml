@@ -1,0 +1,40 @@
+name: RQ01 isolated Core DAG trace
+on:
+  push:
+    branches: [research/rq01-core-dag-trace-20261207]
+permissions:
+  contents: read
+concurrency:
+  group: rq01-isolated-core-dag-trace
+  cancel-in-progress: true
+jobs:
+  trace:
+    name: RQ01 native accepted-diff trace and independent replay (research only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libssl-dev protobuf-compiler
+          rustc +1.93.0 --version
+      - name: Verify independent replay harness
+        run: python3 docs/product/research/fixtures/utxo_dag_trace_verify.py --self-test
+      - name: Export actual Core selected-parent and virtual trace
+        run: |
+          export RQ01_TRACE="$RUNNER_TEMP/rq01-native-trace.json"
+          cargo +1.93.0 test --locked -p kaspa-consensus --lib rq01_native_dag_trace -- --ignored --exact pipeline::virtual_processor::tests::rq01_native_dag_trace --nocapture
+          test -s "$RQ01_TRACE"
+      - name: Independently reconstruct accepted UTXO effects and both experimental roots
+        run: |
+          python3 docs/product/research/fixtures/utxo_dag_trace_verify.py "$RUNNER_TEMP/rq01-native-trace.json" | tee "$RUNNER_TEMP/rq01-native-trace-results.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: rq01-native-dag-trace
+          path: ${{ runner.temp }}/rq01-native-trace*.json
+          if-no-files-found: warn
