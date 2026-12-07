@@ -93,19 +93,29 @@ jobs:
               return;
             }
 
+            // Octokit normalizes paginated list responses to an array in response.data.
+            // Accept a raw envelope defensively; never interpret malformed pages as runs.
+            function workflowRunsFromPage(response) {
+              const data = response?.data;
+              if (Array.isArray(data)) return data;
+              if (Array.isArray(data?.workflow_runs)) return data.workflow_runs;
+              core.warning("Ignored malformed workflow-run page.");
+              return [];
+            }
+
             const activeStatuses = ["queued", "in_progress", "pending", "waiting", "requested"];
             const runPages = await Promise.all(activeStatuses.map(status =>
               github.paginate(
                 github.rest.actions.listWorkflowRunsForRepo,
                 { owner, repo, branch: current.branch, status, per_page: 100 },
-                response => Array.isArray(response.data?.workflow_runs) ? response.data.workflow_runs : []
+                workflowRunsFromPage
               )
             ));
             // Discover replacements only on the current SHA; do not scan branch history.
             const replacementPage = await github.paginate(
               github.rest.actions.listWorkflowRunsForRepo,
               { owner, repo, branch: current.branch, head_sha: current.headSha, per_page: 100 },
-              response => Array.isArray(response.data?.workflow_runs) ? response.data.workflow_runs : []
+              workflowRunsFromPage
             );
             const currentRuns = Array.isArray(replacementPage) ? replacementPage : [];
             const invalidPages = runPages.filter(page => !Array.isArray(page)).length;
