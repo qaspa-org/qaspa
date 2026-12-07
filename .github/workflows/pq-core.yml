@@ -1,6 +1,18 @@
 name: PQ core qualification
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/pq-core.yml'
+      - 'Cargo.*'
+      - 'crypto/**'
+      - 'consensus/**'
+      - 'mining/**'
+      - 'wallet/**'
+      - 'kaspad/**'
+      - 'rpc/**'
+      - 'testing/**'
   pull_request:
     paths:
       - '.github/workflows/pq-core.yml'

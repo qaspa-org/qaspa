@@ -20,6 +20,7 @@ on:
 permissions:
   contents: read
   actions: read
+  checks: read
   pull-requests: read
 
 concurrency:
@@ -121,12 +122,33 @@ jobs:
           set -euo pipefail
           wallet_head="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
           mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
-          runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f status=success -f per_page=100 --jq '.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .conclusion == "success") | .id')"
-          run=""
-          for candidate in $runs; do
-            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts" --jq "[.artifacts[] | select(.name == \"wallet-h4-$wallet_head\" and .expired == false)] | length")"
-            if [ "$count" = 1 ]; then run="$candidate"; break; fi
-          done
+          find_h4_run() {
+            local runs candidate count
+            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f status=success -f per_page=100 --jq '.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .conclusion == "success") | .id')"
+            for candidate in $runs; do
+              count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts" --jq "[.artifacts[] | select(.name == \"wallet-h4-$wallet_head\" and .expired == false)] | length")"
+              if [ "$count" = 1 ]; then printf '%s\n' "$candidate"; return; fi
+            done
+          }
+          run="$(find_h4_run)"
+          if [ -z "$run" ]; then
+            # All independent service checks have finished. Wait once for the exact already-active producer,
+            # rather than discarding the built candidate or repeatedly starting new workflows.
+            active="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .status != "completed")] | first | .id // empty')"
+            if [ -n "$active" ]; then
+              echo "Watching exact Wallet run $active (head $wallet_head), no restart"
+              if ! timeout 30m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60; then
+                echo "Wallet run did not finish successfully within the bounded watch; verify available artifacts"
+              fi
+              current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+              current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+              if [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
+                printf 'H5_JOIN=NOT_RUN (producer head changed during the watch)\n' | tee services-evidence/h5-status.txt
+                exit 0
+              fi
+              run="$(find_h4_run)"
+            fi
+          fi
           if [ -z "$run" ]; then
             printf 'H5_JOIN=NOT_RUN (no genuine H4 artifact at %s)\n' "$wallet_head" | tee services-evidence/h5-status.txt
             exit 0
