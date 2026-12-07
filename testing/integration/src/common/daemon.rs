@@ -244,6 +244,15 @@ impl Daemon {
         Self::with_directory(client_manager, appdir_tempdir, fd_total_budget)
     }
 
+    /// Release the daemon and its DB handles before inspecting the retained
+    /// directory. Keep the existing failure-preservation and TempDir ownership.
+    pub fn with_stopped_directory(mut self, inspect: impl FnOnce(&std::path::Path)) {
+        self.shutdown();
+        let directory = self.appdir_tempdir.take().unwrap();
+        drop(self);
+        inspect(directory.0.as_ref().unwrap().path());
+    }
+
     pub fn shutdown(&mut self) {
         self.core.shutdown();
         self.join();

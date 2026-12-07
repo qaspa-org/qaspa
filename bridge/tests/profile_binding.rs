@@ -781,50 +781,58 @@ async fn run_profile_binding() {
     replacement_args.pq_devnet = false;
     replacement_args.simnet = true;
     client.disconnect().await.unwrap();
-    node.shutdown();
-    if let Ok(artifact_dir) = std::env::var("QASPA_H3_ARTIFACT_DIR") {
-        let artifact_dir = Path::new(&artifact_dir);
-        let node_data_dir = artifact_dir.join("node-data");
-        copy_h3_node_data(Path::new(&directory), &node_data_dir).expect("preserve the H3 node data directory");
-        let h3_receipt = serde_json::json!({
-            "schema": "qaspa.mining.h3-node.v1",
-            "network": "pq-devnet-1",
-            "chain_id": expected.chain_id.to_string(),
-            "genesis_hash": expected.genesis_hash.to_string(),
-            "node_rpc_endpoint_at_capture": format!("127.0.0.1:{}", node.rpc_port),
-            "node_version_artifact": "../kaspad-version.txt",
-            "node_data_directory": "node-data",
-            "wallet": {
-                "payout_address": payout,
-                "batch_id": 0,
-                "batch_digest": batch_digest,
-                "backup_sha256": backup_sha256,
-                "wallet_source_commit": wallet_source
-            },
-            "reward": {
-                "source_block_hash": source_hash.to_string(),
-                "coinbase_producing_block_hash": producing_hash.to_string(),
-                "accepting_block_hash": advanced_hash.to_string(),
-                "transaction_id": outpoint.transaction_id.to_string(),
-                "output_index": outpoint.index,
-                "amount_sompi": accepted.amount.to_string(),
-                "is_coinbase": accepted.is_coinbase,
-                "script_version": accepted.script_public_key.version(),
-                "script_hex": hex::encode(accepted.script_public_key.script()),
-                "entry_daa_score": accepted.block_daa_score.to_string(),
-                "accepting_virtual_daa_score": advanced.0.to_string(),
-                "maturity_daa_score": eligible_at.to_string()
-            },
-            "qualification": "real kHeavyHash and production bridge submission; accepted UTXO index, persistence and three-node convergence verified; no H4 spend or physical ASIC G5 claim"
-        });
-        fs::create_dir_all(artifact_dir).expect("create H3 artifact directory");
-        fs::write(artifact_dir.join("h3-receipt.json"), serde_json::to_vec_pretty(&h3_receipt).unwrap())
-            .expect("write H3 receipt");
-        eprintln!("H3_NODE_DATA_DIR {}", node_data_dir.display());
-        eprintln!("H3_RECEIPT {}", artifact_dir.join("h3-receipt.json").display());
-    }
+    drop(client);
+    let capture_rpc_port = node.rpc_port;
+    let old_core = Arc::downgrade(&node.core);
+    node.with_stopped_directory(|stopped_directory| {
+        assert!(old_core.upgrade().is_none(), "H3 snapshot must not retain the old daemon core");
+        assert_eq!(stopped_directory, Path::new(&directory));
+        if let Ok(artifact_dir) = std::env::var("QASPA_H3_ARTIFACT_DIR") {
+            let artifact_dir = Path::new(&artifact_dir);
+            let node_data_dir = artifact_dir.join("node-data");
+            copy_h3_node_data(stopped_directory, &node_data_dir).expect("preserve the H3 node data directory");
+            let h3_receipt = serde_json::json!({
+                "schema": "qaspa.mining.h3-node.v1",
+                "network": "pq-devnet-1",
+                "chain_id": expected.chain_id.to_string(),
+                "genesis_hash": expected.genesis_hash.to_string(),
+                "node_rpc_endpoint_at_capture": format!("127.0.0.1:{capture_rpc_port}"),
+                "node_version_artifact": "../kaspad-version.txt",
+                "node_data_directory": "node-data",
+                "wallet": {
+                    "payout_address": payout,
+                    "batch_id": 0,
+                    "batch_digest": batch_digest,
+                    "backup_sha256": backup_sha256,
+                    "wallet_source_commit": wallet_source
+                },
+                "reward": {
+                    "source_block_hash": source_hash.to_string(),
+                    "coinbase_producing_block_hash": producing_hash.to_string(),
+                    "accepting_block_hash": advanced_hash.to_string(),
+                    "transaction_id": outpoint.transaction_id.to_string(),
+                    "output_index": outpoint.index,
+                    "amount_sompi": accepted.amount.to_string(),
+                    "is_coinbase": accepted.is_coinbase,
+                    "script_version": accepted.script_public_key.version(),
+                    "script_hex": hex::encode(accepted.script_public_key.script()),
+                    "entry_daa_score": accepted.block_daa_score.to_string(),
+                    "containing_header_daa_score": reward_work.header.daa_score.to_string(),
+                    "initial_virtual_daa_score": initial.0.to_string(),
+                    "accepting_virtual_daa_score": advanced.0.to_string(),
+                    "coinbase_maturity_daa_blocks": params.coinbase_maturity().to_string(),
+                    "maturity_daa_score": eligible_at.to_string()
+                },
+                "qualification": "real kHeavyHash and production bridge submission; accepted UTXO index, persistence and three-node convergence verified; no H4 spend or physical ASIC G5 claim"
+            });
+            fs::create_dir_all(artifact_dir).expect("create H3 artifact directory");
+            fs::write(artifact_dir.join("h3-receipt.json"), serde_json::to_vec_pretty(&h3_receipt).unwrap())
+                .expect("write H3 receipt");
+            eprintln!("H3_NODE_DATA_DIR {}", node_data_dir.display());
+            eprintln!("H3_RECEIPT {}", artifact_dir.join("h3-receipt.json").display());
+        }
+    });
     eprintln!("H3 PASS: H2-covered payout reward persisted and converged across three independent nodes; H4 spend and physical ASIC G5 not run");
-    drop(node);
     // Reuse the exact port on a new directory with a different immutable chain.
     let mut replacement = Daemon::with_manager(Arc::new(ClientManager::new(replacement_args)), 32);
     let replacement_client = replacement.start().await;

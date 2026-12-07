@@ -295,7 +295,12 @@ impl DuplicateSubmitGuard {
             return None;
         }
         self.forget(requested);
-        self.reserve(actual, now)
+        self.reserve_or_claim(actual, now)
+    }
+
+    /// Claim an uncertain submission atomically, even through a fallback job.
+    fn reserve_or_claim(&mut self, key: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
+        if let Some(outcome) = self.claim_unconfirmed(&key, now) { Some(outcome) } else { self.reserve(key, now) }
     }
 
     fn get(&mut self, key: &str, now: Instant) -> Option<DuplicateSubmitOutcome> {
@@ -460,6 +465,70 @@ impl ShareHandler {
                 ))
             );
         });
+    }
+
+    /// A returned Unconfirmed outcome is owned by this caller: both initial
+    /// and fallback reservations claim it under the guard before reaching here.
+    async fn reply_duplicate_submission(
+        &self,
+        ctx: &StratumContext,
+        event: &JsonRpcEvent,
+        kaspa_api: &Arc<dyn KaspaApiTrait + Send + Sync>,
+        submit_key: &str,
+        outcome: DuplicateSubmitOutcome,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        match outcome {
+            DuplicateSubmitOutcome::Accepted => {
+                ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
+                    .await?;
+            }
+            DuplicateSubmitOutcome::InFlight => {
+                // The first attempt is still processing. No second block submission.
+                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
+            }
+            DuplicateSubmitOutcome::Unconfirmed { actual_hash, was_duplicate, nonce, blue_score } => {
+                // The ASIC compatibility path may have selected an earlier job.
+                // Reconcile the actual submitted block, never the requested job's hash.
+                let block_hash = actual_hash.to_string();
+                if matches!(kaspa_api.block_observed(&block_hash).await, Ok(true)) {
+                    if was_duplicate {
+                        // A local duplicate guard means another request already
+                        // attempted this exact block; observing it must not credit
+                        // a second share to this worker.
+                        self.duplicate_submit_guard.lock().set_outcome(submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
+                        let stats = self.get_create_stats(ctx);
+                        *stats.stale_shares.lock() += 1;
+                        *self.overall.stale_shares.lock() += 1;
+                        record_stale_share(&self.worker_prom_context(ctx, ""));
+                        ctx.reply_stale_share(event.id.clone()).await?;
+                    } else {
+                        info!("[BLOCK] reconciled previously unconfirmed block {block_hash}");
+                        self.duplicate_submit_guard.lock().set_outcome(submit_key, Instant::now(), DuplicateSubmitOutcome::Accepted);
+                        let stats = self.get_create_stats(ctx);
+                        self.record_accepted_share(ctx, &stats);
+                        self.record_block_accepted(ctx, stats, Arc::clone(kaspa_api), block_hash, nonce, blue_score);
+                        ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
+                            .await?;
+                    }
+                } else {
+                    // Release the reconciliation claim so a later retry can
+                    // observe the node once it recovers.
+                    self.duplicate_submit_guard.lock().set_outcome(
+                        submit_key,
+                        Instant::now(),
+                        DuplicateSubmitOutcome::Unconfirmed { actual_hash, was_duplicate, nonce, blue_score },
+                    );
+                    ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
+                }
+            }
+            DuplicateSubmitOutcome::Stale => {
+                ctx.reply_stale_share(event.id.clone()).await?;
+            }
+            DuplicateSubmitOutcome::Bad => {
+                ctx.reply_bad_share(event.id.clone()).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn handle_submit(
@@ -642,70 +711,11 @@ impl ShareHandler {
         let duplicate_outcome = {
             let now = Instant::now();
             let mut guard = self.duplicate_submit_guard.lock();
-            if let Some(outcome) = guard.claim_unconfirmed(&submit_key, now) {
-                Some(outcome)
-            } else {
-                guard.reserve(submit_key.clone(), now)
-            }
+            guard.reserve_or_claim(submit_key.clone(), now)
         };
 
         if let Some(outcome) = duplicate_outcome {
-            match outcome {
-                DuplicateSubmitOutcome::Accepted => {
-                    ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
-                        .await?;
-                    return Ok(());
-                }
-                DuplicateSubmitOutcome::InFlight => {
-                    // The first attempt is still processing. No second block submission.
-                    ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
-                    return Ok(());
-                }
-                DuplicateSubmitOutcome::Unconfirmed { actual_hash, was_duplicate, nonce, blue_score } => {
-                    // The ASIC compatibility path may have selected an earlier job.
-                    // Reconcile the actual submitted block, never the requested job's hash.
-                    let block_hash = actual_hash.to_string();
-                    if matches!(kaspa_api.block_observed(&block_hash).await, Ok(true)) {
-                        if was_duplicate {
-                            // A local duplicate guard means another request already
-                            // attempted this exact block; observing it must not credit
-                            // a second share to this worker.
-                            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
-                            let stats = self.get_create_stats(&ctx);
-                            *stats.stale_shares.lock() += 1;
-                            *self.overall.stale_shares.lock() += 1;
-                            record_stale_share(&self.worker_prom_context(&ctx, ""));
-                            ctx.reply_stale_share(event.id.clone()).await?;
-                        } else {
-                            info!("[BLOCK] reconciled previously unconfirmed block {block_hash}");
-                            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Accepted);
-                            let stats = self.get_create_stats(&ctx);
-                            self.record_accepted_share(&ctx, &stats);
-                            self.record_block_accepted(&ctx, stats, Arc::clone(&kaspa_api), block_hash, nonce, blue_score);
-                            ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
-                                .await?;
-                        }
-                    } else {
-                        // Release the reconciliation claim so a later retry can
-                        // observe the node once it recovers.
-                        self.duplicate_submit_guard.lock().set_outcome(
-                            &submit_key,
-                            Instant::now(),
-                            DuplicateSubmitOutcome::Unconfirmed { actual_hash, was_duplicate, nonce, blue_score },
-                        );
-                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
-                    }
-                    return Ok(());
-                }
-                DuplicateSubmitOutcome::Stale => {
-                    ctx.reply_stale_share(event.id.clone()).await?;
-                    return Ok(());
-                }
-                DuplicateSubmitOutcome::Bad => {
-                    ctx.reply_bad_share(event.id.clone()).await?;
-                    return Ok(());
-                }
-            }
+            return self.reply_duplicate_submission(&ctx, &event, &kaspa_api, &submit_key, outcome).await;
         }
 
         // PoW validation with job ID workaround
@@ -1007,30 +1017,9 @@ impl ShareHandler {
                 // reservation to the actual submitted header before the RPC so a
                 // correct-job retry can reconcile a lost acknowledgement.
                 if actual_key != submit_key {
-                    let outcome = self.duplicate_submit_guard.lock().move_reservation(
-                        &submit_key,
-                        actual_key.clone(),
-                        Instant::now(),
-                    );
+                    let outcome = self.duplicate_submit_guard.lock().move_reservation(&submit_key, actual_key.clone(), Instant::now());
                     if let Some(outcome) = outcome {
-                        match outcome {
-                            DuplicateSubmitOutcome::Accepted => {
-                                ctx.reply(JsonRpcResponse {
-                                    id: event.id.clone(),
-                                    result: Some(serde_json::Value::Bool(true)),
-                                    error: None,
-                                }).await?;
-                            }
-                            DuplicateSubmitOutcome::InFlight => {
-                                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
-                            }
-                            DuplicateSubmitOutcome::Unconfirmed { .. } => {
-                                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
-                            }
-                            DuplicateSubmitOutcome::Stale => ctx.reply_stale_share(event.id.clone()).await?,
-                            DuplicateSubmitOutcome::Bad => ctx.reply_bad_share(event.id.clone()).await?,
-                        }
-                        return Ok(());
+                        return self.reply_duplicate_submission(&ctx, &event, &kaspa_api, &actual_key, outcome).await;
                     }
                     submit_key = actual_key;
                 }
@@ -1312,21 +1301,7 @@ impl ShareHandler {
             let outcome =
                 self.duplicate_submit_guard.lock().move_reservation(&submit_key, actual_key.clone(), Instant::now());
             if let Some(outcome) = outcome {
-                match outcome {
-                    DuplicateSubmitOutcome::Accepted => {
-                        ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
-                            .await?;
-                    }
-                    DuplicateSubmitOutcome::InFlight => {
-                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
-                    }
-                    DuplicateSubmitOutcome::Unconfirmed { .. } => {
-                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
-                    }
-                    DuplicateSubmitOutcome::Stale => ctx.reply_stale_share(event.id.clone()).await?,
-                    DuplicateSubmitOutcome::Bad => ctx.reply_bad_share(event.id.clone()).await?,
-                }
-                return Ok(());
+                return self.reply_duplicate_submission(&ctx, &event, &kaspa_api, &actual_key, outcome).await;
             }
             actual_key
         } else {
@@ -2315,8 +2290,17 @@ mod duplicate_guard_tests {
         };
         guard.set_outcome(&actual_key, now, outcome);
         assert_eq!(guard.get(&requested_key, now), None);
-        assert_eq!(guard.claim_unconfirmed(&actual_key, now), Some(outcome));
-        assert_eq!(guard.get(&actual_key, now), Some(DuplicateSubmitOutcome::InFlight));
+
+        // The original wrong job ID must reconcile the same actual block.
+        let retry = now + Duration::from_secs(1);
+        assert_eq!(guard.reserve_or_claim(requested_key.clone(), retry), None);
+        assert_eq!(guard.move_reservation(&requested_key, actual_key.clone(), retry), Some(outcome));
+        assert_eq!(guard.get(&requested_key, retry), None);
+        assert_eq!(guard.reserve_or_claim(actual_key.clone(), retry), Some(DuplicateSubmitOutcome::InFlight));
+        guard.set_outcome(&actual_key, retry, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.reserve_or_claim(actual_key.clone(), retry), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.reserve_or_claim(requested_key.clone(), retry), None);
+        assert_eq!(guard.move_reservation(&requested_key, actual_key, retry), Some(DuplicateSubmitOutcome::Accepted));
     }
 
     #[test]
