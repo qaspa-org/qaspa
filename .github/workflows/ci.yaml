@@ -6,6 +6,13 @@ on:
     paths-ignore:
       - 'services/**'
       - 'docs/monorepo.md'
+      # Research-only evidence and product registers are not Rust build inputs.
+      # Leave PR/manual qualification unchanged and keep mixed pushes eligible.
+      - 'docs/product/research/**'
+      - 'docs/product/OPEN_DECISIONS.md'
+      - 'docs/product/RISK_REGISTER.md'
+      - 'docs/product/DECISION_REGISTER.md'
+      - 'docs/product/README.md'
   pull_request:
     paths-ignore:
       - 'services/**'

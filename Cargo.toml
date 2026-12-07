@@ -378,6 +378,9 @@ opt-level = 2
 [profile.dev.package.kaspa-txscript]
 opt-level = 2
 
+[profile.dev.package.kaspa-stealth]
+opt-level = 2
+
 # External crates used heavily by consensus/crypto
 [profile.dev.package.blake2b_simd]
 opt-level = 2
@@ -392,6 +395,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.secp256k1]
+opt-level = 2
+
+[profile.dev.package.secp256k1-sys]
 opt-level = 2
 
 [profile.dev.package.sha2]
