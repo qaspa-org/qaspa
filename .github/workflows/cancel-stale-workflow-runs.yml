@@ -1,5 +1,7 @@
 name: Cancel stale workflow runs
 
+# Deliberately has no paths filter: every PR head/base update must reconcile stale runs.
+
 on:
   push:
     branches: [master]
