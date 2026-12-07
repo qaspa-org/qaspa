@@ -19,6 +19,7 @@ serde.workspace = true
 rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
+blake2b_simd.workspace = true
 criterion.workspace = true
 rand.workspace = true
 
