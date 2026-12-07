@@ -126,6 +126,10 @@ A wallet cannot prove that an external RPC is honest, complete or current merely
 
 The same facts must be represented in S's API/Explorer as history coverage and accepted-state provenance. S must not implement a second key store or trustless proof system to satisfy W. W/N/S can use existing RPC/SQL and honest unknown-state errors pending a separately designed light-client proof.
 
+### FIPS 204 security-category qualification is conditional on random-bit generation
+
+**Additional primary-source finding (7 December):** [FIPS 204 §3.6.1](https://csrc.nist.gov/pubs/fips/204/final) requires a **fresh 256-bit keygen seed** from an **approved RBG**; for ML-DSA-44 its security strength **should be at least 192 bits** and **shall be at least 128 bits**. If an approved RBG provides only `128 ≤ strength < 192`, the ML-DSA-44 **claimed category drops from 2 to 1**. The [October 2026 NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final) repeats this conditional rating. A Linux `OsRng` interface, successful hedged signature test or seed length **alone does not demonstrate** a validated NIST-approved RBG or certified module. C/W must describe the actual supported entropy/qualification profile and distinguish *algorithm category under its conditions* from an asserted certified product. This is an existing **R04/D05** evidence question, not a new signature suite, new key store or a mandatory stall of W2 H2's controlled development profile.
+
 ## 9. Crypto library, secret lifecycle and platform gates
 
 The current RustCrypto `ml-dsa` dependency and W `PaymentKey` API should be treated as a **pinned qualified input**, not a permanently stable in-memory object encoding. It is acceptable to back up a known canonical 32-byte seed if Core's exact `from_seed` and commitment reconstruction are pinned/tested. Do not persist expanded signing key struct bytes, infer suite from installed crate version or truncate expanded bytes into guessed seeds.
