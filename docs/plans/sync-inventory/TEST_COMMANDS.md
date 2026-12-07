@@ -638,7 +638,9 @@ cargo test --locked -p kaspa-testing-integration daemon_block_reward_info_test -
 
 **Coverage:** All priority/orphan/RBF modes, standard and nonstandard policy, batch
 P2P admission, gRPC submit/replacement, no mempool insertion, and acceptance of the
-same coinbase inside a valid block.
+same coinbase inside a valid block. The real-daemon RPC fixture also verifies Unknown,
+Blue and Red reward responses, Borsh/JSON parity, and selected-parent red aggregation
+against the actual merger coinbase outputs.
 
 ### sync-sdk-and-msrv
 
