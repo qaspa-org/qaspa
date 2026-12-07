@@ -287,9 +287,10 @@ impl DuplicateSubmitGuard {
         None
     }
 
-    /// A non-block share accepted through ASIC job fallback belongs to the
-    /// actual validated header, not to the incorrectly supplied job ID.
-    fn move_pool_share_reservation(&mut self, requested: &str, actual: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
+    /// Work accepted through ASIC job fallback belongs to the actual validated
+    /// header, not to the incorrectly supplied job ID. Move the in-flight claim
+    /// before either block submission or ordinary share accounting.
+    fn move_reservation(&mut self, requested: &str, actual: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
         if requested == actual.as_str() {
             return None;
         }
@@ -636,7 +637,7 @@ impl ShareHandler {
         // Pre-PoW hash omits timestamp and nonce; full submitted-header hash does not.
         let submitted_hash = submitted_block_hash(&job.block, nonce_val);
         let wallet_addr = ctx.wallet_addr.lock().clone();
-        let submit_key = duplicate_submission_key(&wallet_addr, &worker_id, &submitted_hash);
+        let mut submit_key = duplicate_submission_key(&wallet_addr, &worker_id, &submitted_hash);
 
         let duplicate_outcome = {
             let now = Instant::now();
@@ -954,7 +955,9 @@ impl ShareHandler {
                 use kaspa_consensus_core::hashing::header;
                 let actual_hash = header::hash(&block.header);
                 debug_assert_eq!(block.hash(), actual_hash, "submitted block header cache must be finalized");
+                debug_assert_eq!(actual_hash, submitted_block_hash(&current_job.block, nonce_val));
                 let block_hash = actual_hash.to_string();
+                let actual_key = duplicate_submission_key(&wallet_addr, &worker_id, &actual_hash);
 
                 // Log prominent "Block Found" message with hash
                 info!("{} {} {}", prefix, LogColors::block("BLOCK FOUND!"), format!("Hash: {}", block_hash));
@@ -997,6 +1000,39 @@ impl ShareHandler {
                     self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
                     ctx.reply_stale_share(event.id.clone()).await?;
                     return Ok(());
+                }
+
+                // A previous-job fallback can find a real network block even when
+                // the requested job's header did not pass the pool target. Move the
+                // reservation to the actual submitted header before the RPC so a
+                // correct-job retry can reconcile a lost acknowledgement.
+                if actual_key != submit_key {
+                    let outcome = self.duplicate_submit_guard.lock().move_reservation(
+                        &submit_key,
+                        actual_key.clone(),
+                        Instant::now(),
+                    );
+                    if let Some(outcome) = outcome {
+                        match outcome {
+                            DuplicateSubmitOutcome::Accepted => {
+                                ctx.reply(JsonRpcResponse {
+                                    id: event.id.clone(),
+                                    result: Some(serde_json::Value::Bool(true)),
+                                    error: None,
+                                }).await?;
+                            }
+                            DuplicateSubmitOutcome::InFlight => {
+                                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
+                            }
+                            DuplicateSubmitOutcome::Unconfirmed { .. } => {
+                                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
+                            }
+                            DuplicateSubmitOutcome::Stale => ctx.reply_stale_share(event.id.clone()).await?,
+                            DuplicateSubmitOutcome::Bad => ctx.reply_bad_share(event.id.clone()).await?,
+                        }
+                        return Ok(());
+                    }
+                    submit_key = actual_key;
                 }
 
                 // Submit block to node
@@ -1275,7 +1311,7 @@ impl ShareHandler {
             let actual_hash = submitted_block_hash(&current_job.block, nonce_val);
             let actual_key = duplicate_submission_key(&wallet_addr, &worker_id, &actual_hash);
             let outcome =
-                self.duplicate_submit_guard.lock().move_pool_share_reservation(&submit_key, actual_key.clone(), Instant::now());
+                self.duplicate_submit_guard.lock().move_reservation(&submit_key, actual_key.clone(), Instant::now());
             if let Some(outcome) = outcome {
                 match outcome {
                     DuplicateSubmitOutcome::Accepted => {
@@ -2234,7 +2270,7 @@ mod duplicate_guard_tests {
 
         // Wrong job ID first, then correct ID: only the validated header is credited.
         assert_eq!(guard.reserve(requested.clone(), now), None);
-        assert_eq!(guard.move_pool_share_reservation(&requested, actual.clone(), now), None);
+        assert_eq!(guard.move_reservation(&requested, actual.clone(), now), None);
         guard.set_outcome(&actual, later, DuplicateSubmitOutcome::Accepted);
         assert_eq!(guard.reserve(actual.clone(), later), Some(DuplicateSubmitOutcome::Accepted));
         assert_eq!(guard.get(&requested, later), None);
@@ -2242,7 +2278,7 @@ mod duplicate_guard_tests {
         // The inverse order, and a repeated wrong job ID, must also deduplicate.
         assert_eq!(guard.reserve(requested.clone(), later), None);
         assert_eq!(
-            guard.move_pool_share_reservation(&requested, actual.clone(), later),
+            guard.move_reservation(&requested, actual.clone(), later),
             Some(DuplicateSubmitOutcome::Accepted)
         );
         assert_eq!(guard.get(&requested, later), None);
@@ -2258,18 +2294,22 @@ mod duplicate_guard_tests {
         let requested_hash = submitted_block_hash(&requested, 17);
         let actual_hash = submitted_block_hash(&earlier, 17);
         assert_ne!(requested_hash, actual_hash);
-        let key = duplicate_submission_key("wallet-a", "worker", &requested_hash);
+        let requested_key = duplicate_submission_key("wallet-a", "worker", &requested_hash);
+        let actual_key = duplicate_submission_key("wallet-a", "worker", &actual_hash);
         let now = Instant::now();
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
-        assert_eq!(guard.reserve(key.clone(), now), None);
+        assert_eq!(guard.reserve(requested_key.clone(), now), None);
+        assert_eq!(guard.move_reservation(&requested_key, actual_key.clone(), now), None);
         let outcome = DuplicateSubmitOutcome::Unconfirmed {
             actual_hash,
             was_duplicate: false,
             nonce: 17,
             blue_score: earlier.header.blue_score,
         };
-        guard.set_outcome(&key, now, outcome);
-        assert_eq!(guard.get(&key, now), Some(outcome));
+        guard.set_outcome(&actual_key, now, outcome);
+        assert_eq!(guard.get(&requested_key, now), None);
+        assert_eq!(guard.claim_unconfirmed(&actual_key, now), Some(outcome));
+        assert_eq!(guard.get(&actual_key, now), Some(DuplicateSubmitOutcome::InFlight));
     }
 
     #[test]
