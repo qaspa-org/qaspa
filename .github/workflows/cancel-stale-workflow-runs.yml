@@ -27,6 +27,17 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
+            // Fork pull_request payloads can be empty; workflow-level concurrency still
+            // protects those PR runs, but there is no safe source ref to reconcile here.
+            if (context.eventName === "pull_request" && !context.payload.pull_request) {
+              core.info("Fork pull_request payload is empty; skipping cancellation. Per-workflow concurrency handles superseded PR runs.");
+              return;
+            }
+            // A deleted branch has no live head to query or stale runs to reconcile.
+            if (context.eventName === "push" && context.payload.deleted === true) {
+              core.info("Deleted branch; there is no live head to reconcile.");
+              return;
+            }
             let pullRequest = context.payload.pull_request;
             const repository = `${owner}/${repo}`;
             const eventBranch = context.ref.replace("refs/heads/", "");
