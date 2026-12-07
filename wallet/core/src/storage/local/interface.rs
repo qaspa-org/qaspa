@@ -1312,6 +1312,35 @@ mod tests {
             })
         }
 
+        /// The public H2 fixture handed to Mining (wallet/e2e/h2): its backup restores through the ordinary import, holds
+        /// the covered batch it names, and the payout address is a key of that batch (retired by the restore, so it
+        /// stays owned and watched for rewards).
+        #[test]
+        fn h2_payout_fixture_restores_its_payout_key() -> Result<()> {
+            let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../e2e/h2/wallet_h2_payout.json")).unwrap();
+            let artifact = include_bytes!("../../../../e2e/h2/wallet_h2_payout.backup");
+            let sha: [u8; 32] = sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(artifact)).into();
+            assert_eq!(sha.as_slice().to_hex(), fixture["backup"]["sha256"].as_str().unwrap());
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = store_at(dir.path());
+                let secret = pw(fixture["backup"]["password"].as_str().unwrap());
+                let descriptor = store.wallet_import(&secret, artifact).await?;
+                store.open(&secret, OpenArgs::new(Some(descriptor.filename))).await?;
+                let inventory = store.payment_keys(&secret).await?;
+                let batch = inventory.batch(0)?;
+                assert_eq!(batch.digest().as_slice().to_hex(), fixture["batch"]["digest"].as_str().unwrap());
+                assert_eq!(batch.coverage().map(|c| c.artifact_sha256), None, "the artifact predates its own verification");
+                let payout = Address::try_from(fixture["payout_address"].as_str().unwrap())?;
+                let key = inventory.keys().iter().find(|k| k.commitment.as_slice() == payout.payload.as_slice()).expect("payout key");
+                assert_eq!((key.role, key.batch, key.state().clone()), (KeyRole::Payout, 0, KeyState::Retired));
+                key.reconstruct()?;
+                assert_eq!(inventory.keys().len(), 9);
+                store.close().await?;
+                Ok(())
+            })
+        }
+
         /// Kills and reaps the child if a test fails before waiting for it.
         struct Child(std::process::Child);
 
