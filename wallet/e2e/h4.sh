@@ -274,4 +274,8 @@ if [ -n "${H4_RECEIPT_OUT:-}" ]; then
     # Only the public receipt, not wallet profiles, backup material or transcripts.
     cp "$work/h4-receipt.json" "$H4_RECEIPT_OUT"
 fi
+if [ -n "${H4_WORK_DIR_OUT:-}" ]; then
+    # Private local path only; never upload wallet profiles, keys or this pointer.
+    printf '%s\n' "$work" >"$H4_WORK_DIR_OUT"
+fi
 echo "== $LABEL PASS (receipt $work/h4-receipt.json, transcript $work/transcript.jsonl)"

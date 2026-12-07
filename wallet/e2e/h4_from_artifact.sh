@@ -5,6 +5,7 @@
 #   h4_from_artifact.sh --run <Mining Network Baseline run id>    download, then run
 #   h4_from_artifact.sh <extracted artifact root>                 replay only, not qualified H4
 # Optional H4_OUTPUT_DIR: new directory for public receipt and stopped node for H5.
+# RUN_H4_SUPPLEMENT=1 also verifies lost-acknowledgement recovery on private copies of that checkpoint.
 #
 # With --run, the run must be a SUCCESSFUL "Mining Network Baseline" run whose head is the current head of PR #34; a
 # failed or cancelled run's always() upload is diagnostic, not H3. The artifact's checksums and Mining's offline
@@ -53,7 +54,8 @@ else
 fi
 cp -a h3/node-data "$work/appdir"
 node="qaspa-wallet-h3node-$$"
-trap 'docker rm -f "$node" >/dev/null 2>&1 || true' EXIT
+h4_work_pointer="$(mktemp)"
+trap 'rm -f "$h4_work_pointer"; docker rm -f "$node" >/dev/null 2>&1 || true' EXIT
 GRPC_PORT=${H4_GRPC_PORT:-26110}; BORSH_PORT=${H4_BORSH_PORT:-27110}
 # Mining's binary was built on its CI runner; a current Debian base provides a new enough glibc and Python
 user_args=()
@@ -90,7 +92,8 @@ PY
 fi
 
 OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
-H4_LABEL="$label" H4_RECEIPT_OUT="$work/h4-receipt.json" H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" "$here/h4.sh" "$work/h4-input.json"
+H4_LABEL="$label" H4_RECEIPT_OUT="$work/h4-receipt.json" H4_WORK_DIR_OUT="$h4_work_pointer" \
+    H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" "$here/h4.sh" "$work/h4-input.json"
 # the same disposable chain stays available for Services (H5): the node's database after H4 is kept, never reset
 # Stop the actual node via its handled SIGINT, not the shell hosting its background process.
 docker exec "$node" bash -c 'kill -INT "$(cat /work/node.pid)"'
@@ -117,4 +120,11 @@ with (root / "h4-artifact.sha256").open("w") as out:
         out.write(f"{digest}  {path.relative_to(root)}\n")
 PY
 (cd "$work" && shasum -a 256 -c h4-artifact.sha256 >/dev/null)
+if [ "${RUN_H4_SUPPLEMENT:-0}" = 1 ]; then
+    [ "$label" = H4 ] || fail "supplement requires qualified H3, not a replay"
+    h4_private_work="$(cat "$h4_work_pointer")"
+    [ -d "$h4_private_work/alice2" ] || fail "restored H4 profile missing"
+    KASPAD_BIN="$work/kaspad" "$here/h4_supplement.sh" "$work" "$h4_private_work"
+    (cd "$work" && shasum -a 256 -c h4-artifact.sha256 >/dev/null) || fail "supplement modified H5 handoff"
+fi
 echo "== $label chain retained for Services: $work (public receipt, exact node binary, closed appdir, checksums)"

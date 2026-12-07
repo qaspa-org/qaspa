@@ -22,9 +22,15 @@ PW=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/h2/wall
 work="$(mktemp -d)"
 ctr="qaspa-wallet-h4s-$$"
 pids=()
+held=""
 cleanup() {
-    for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || true; done
     docker rm -f "$ctr" >/dev/null 2>&1 || true
+    for p in ${pids[@]+"${pids[@]}"}; do
+        kill -TERM "$p" 2>/dev/null || true
+        kill -CONT "$p" 2>/dev/null || true
+    done
+    for p in ${pids[@]+"${pids[@]}"}; do wait "$p" 2>/dev/null || true; done
+    if [ -n "$held" ]; then wait "$held" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
 NODE_GRPC="127.0.0.1:$RPC_PORT"
@@ -39,10 +45,12 @@ BOB=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$h4work"'/h4-r
     >"$work/node.log" 2>&1 &
 pids+=($!)
 for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
+observe dag >/dev/null || { tail -20 "$work/node.log"; fail "resumed H4 node not ready"; }
 OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
 "$MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" --threads 2 --target-bps 1 --stats-port 0 >"$work/miner.log" 2>&1 &
 miner=$!; pids+=($miner)
 for _ in $(seq 120); do [ "$(observe synced)" = '{"synced": true}' ] && break; sleep 1; done
+[ "$(observe synced)" = '{"synced": true}' ] || fail "resumed H4 node not synced"
 kill -STOP "$miner"   # no blocks while the held submission is in flight
 start_cli_container
 NODE_URL="ws://host.docker.internal:$BORSH_PORT"; PROXY_URL="ws://host.docker.internal:$PROXY_PORT"
@@ -57,8 +65,9 @@ sleep 1
 held=$!
 for _ in $(seq 120); do [ -f "$work/held" ] && break; sleep 1; done
 [ -f "$work/held" ] || fail "the submission never reached the proxy"
-docker exec "$ctr" pkill -9 -f /work/cli/kaspa-cli || true
+kill_cli
 wait "$held" 2>/dev/null || true
+held=""
 kill "$proxy" 2>/dev/null || true
 
 SESSION_PW=$PW session s2 alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq status" "possibly submitted" \
@@ -71,7 +80,9 @@ HASH=$(grab s2 'possibly submitted .*full_hash=(\w+)'); WIT=$(grab s2 'possibly 
 # operation exists after the attempt
 [ "$("$OBSERVER_PYTHON" -c 'import json,re,sys
 outs=[json.loads(l)["output"] for l in open(sys.argv[1])]
-print(len(re.findall(r"^operation \S+ ", outs[-1], re.M)) == len(re.findall(r"^operation \S+ ", outs[3], re.M)))' "$work/s2.out")" = True ] \
+before = sorted(re.findall(r"^operation (\S+) ", outs[3], re.M))
+after = sorted(re.findall(r"^operation (\S+) ", outs[-1], re.M))
+print(bool(before) and before == after)' "$work/s2.out")" = True ] \
     || fail "a second operation was created"
 echo "   $OP ($TX) possibly submitted after the kill, never reached the node; a second payment was refused"
 
