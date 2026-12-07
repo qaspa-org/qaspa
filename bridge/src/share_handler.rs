@@ -309,8 +309,8 @@ impl DuplicateSubmitGuard {
             e.ts = now;
             e.outcome = outcome;
             self.order.push_back((key.to_owned(), now));
-            self.compact_order_if_needed();
         }
+        self.compact_order_if_needed();
     }
 
     /// A node-confirmed temporary refusal has no monetary effect; allow retry.
