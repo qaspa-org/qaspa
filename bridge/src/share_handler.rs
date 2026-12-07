@@ -287,6 +287,16 @@ impl DuplicateSubmitGuard {
         None
     }
 
+    /// A non-block share accepted through ASIC job fallback belongs to the
+    /// actual validated header, not to the incorrectly supplied job ID.
+    fn move_pool_share_reservation(&mut self, requested: &str, actual: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
+        if requested == actual.as_str() {
+            return None;
+        }
+        self.forget(requested);
+        self.reserve(actual, now)
+    }
+
     fn get(&mut self, key: &str, now: Instant) -> Option<DuplicateSubmitOutcome> {
         self.prune(now);
         self.entries.get(key).map(|e| e.outcome)
@@ -1257,6 +1267,37 @@ impl ShareHandler {
             return Ok(());
         }
 
+        // An ASIC can report the wrong job ID for an ordinary pool share.
+        // Deduplicate the header that actually passed validation, so retrying
+        // with the correct ID cannot credit the same share a second time.
+        // Keep the existing requested-key/actual-hash lost-ACK path for blocks.
+        let submit_key = if !pow_passed {
+            let actual_hash = submitted_block_hash(&current_job.block, nonce_val);
+            let actual_key = duplicate_submission_key(&wallet_addr, &worker_id, &actual_hash);
+            let outcome =
+                self.duplicate_submit_guard.lock().move_pool_share_reservation(&submit_key, actual_key.clone(), Instant::now());
+            if let Some(outcome) = outcome {
+                match outcome {
+                    DuplicateSubmitOutcome::Accepted => {
+                        ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
+                            .await?;
+                    }
+                    DuplicateSubmitOutcome::InFlight => {
+                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
+                    }
+                    DuplicateSubmitOutcome::Unconfirmed { .. } => {
+                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
+                    }
+                    DuplicateSubmitOutcome::Stale => ctx.reply_stale_share(event.id.clone()).await?,
+                    DuplicateSubmitOutcome::Bad => ctx.reply_bad_share(event.id.clone()).await?,
+                }
+                return Ok(());
+            }
+            actual_key
+        } else {
+            submit_key
+        };
+
         // Record valid share
         //   stats.SharesFound.Add(1)
         //   stats.VarDiffSharesFound.Add(1)
@@ -2181,6 +2222,31 @@ mod duplicate_guard_tests {
         assert_ne!(a, b);
         assert_ne!(a, other_wallet);
         assert_eq!(a, duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([1; 32])));
+    }
+
+    #[test]
+    fn fallback_pool_share_and_correct_job_share_one_reservation() {
+        let requested = duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([1; 32]));
+        let actual = duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([2; 32]));
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
+
+        // Wrong job ID first, then correct ID: only the validated header is credited.
+        assert_eq!(guard.reserve(requested.clone(), now), None);
+        assert_eq!(guard.move_pool_share_reservation(&requested, actual.clone(), now), None);
+        guard.set_outcome(&actual, later, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.reserve(actual.clone(), later), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.get(&requested, later), None);
+
+        // The inverse order, and a repeated wrong job ID, must also deduplicate.
+        assert_eq!(guard.reserve(requested.clone(), later), None);
+        assert_eq!(
+            guard.move_pool_share_reservation(&requested, actual.clone(), later),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
+        assert_eq!(guard.get(&requested, later), None);
+        assert_eq!(guard.get(&actual, later), Some(DuplicateSubmitOutcome::Accepted));
     }
 
     #[test]
