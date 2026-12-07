@@ -39,3 +39,7 @@ If a fixture changes, record the exact Git SHA, Python interpreter, seed, comman
 ## Native cross-check and fresh snapshot (2026-12-07)
 
 [Report, commands and qualification limits](../UTXO_COMMITMENT_NATIVE_SNAPSHOT_2026-12-07.md). New fixtures: [C++17](utxo_native_spike.cpp), [Python cross-check](utxo_native_verify.py), [native raw measurements](utxo_native_results_2026-12-07.json), [snapshot import](utxo_snapshot_spike.py), [snapshot raw results](utxo_snapshot_results_2026-12-07.json). All 6,588 paired roots, hash counters, 20 negative cases and 256 continuation roots passed on x86_64. C++/libsodium is native algorithm evidence only, not Qaspa Rust/RocksDB or real network qualification. Do not disable assertions.
+
+## MuHash baseline and process recovery (2026-12-07)
+
+[Report and commands](../UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md): [C++ MuHash reference](utxo_muhash_reference_spike.cpp), [raw measurements](muhash_reference_results.json), [real process-exit SQLite model](utxo_process_recovery_spike.py), [recovery results](process_recovery_results.json). Source vectors and all 12 benchmark final oracles passed; 10 real process exits and 160 continuation pairs passed. Actual Rust/RocksDB and real consensus still NOT RUN. No 1M result.
