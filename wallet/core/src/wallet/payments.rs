@@ -751,11 +751,10 @@ impl Wallet {
         Ok(self.pq_inventory(secret).await?.operation(operation)?.clone())
     }
 
-    /// Reads the node's current view of a submitted, possibly submitted or accepted operation. Its transaction is
-    /// accepted in that view exactly when none of its inputs is in the node's UTXO set (they are reserved by this
-    /// operation, so only it can have spent them; independent active copies of a wallet are unsupported). An input
-    /// back in the UTXO set (a reorg) reopens an accepted operation; a mempool entry marks it submitted. Absence from
-    /// the mempool never proves that it was not submitted.
+    /// Reads the node's current view of a submitted, possibly submitted or accepted operation. Require exact
+    /// transaction evidence: an unspent output of this transaction or a descendant whose signed inputs link back
+    /// to it. A conflicting spend, vanished outputs without a known descendant, or a reorg can leave the outcome
+    /// unknown. A mempool entry marks it submitted; absence from the mempool proves nothing.
     pub async fn pq_reconcile(&self, secret: &Secret, operation: &str) -> Result<PaymentOperation> {
         let inventory = self.pq_inventory(secret).await?;
         let op = inventory.operation(operation)?.clone();
@@ -777,19 +776,28 @@ impl Wallet {
         {
             addresses.insert(key.address(&op.chain)?);
         }
+        // A stored descendant can have been signed but never accepted. Observe exact descendant outputs in
+        // the same RPC snapshot; a local reservation or a historical Accepted marker alone is not proof.
+        let descendants = inventory.descendant_operations(&op);
+        for descendant in &descendants {
+            addresses.insert(Address::try_from(descendant.destination.as_str())?);
+            if let Some((commitment, _)) = &descendant.change
+                && let Some(key) = inventory.find_key(commitment)
+            {
+                addresses.insert(key.address(&descendant.chain)?);
+            }
+        }
         let entries = rpc.get_utxos_by_addresses(addresses.into_iter().collect()).await?;
         let unspent: AHashSet<([u8; 32], u32)> =
             entries.iter().map(|e| (e.outpoint.transaction_id.as_bytes(), e.outpoint.index)).collect();
+        let visible_txids: AHashSet<TransactionId> = entries.iter().map(|e| e.outpoint.transaction_id).collect();
         let mut evidence = NodeEvidence {
             any_input_unspent: op.inputs.iter().any(|i| unspent.contains(&(i.transaction_id, i.index))),
-            own_output_present: entries.iter().any(|e| e.outpoint.transaction_id == txid),
-            spent_by_later_operation: inventory
-                .operations()
-                .iter()
-                .any(|o| o.id != op.id && o.holds_inputs() && o.inputs.iter().any(|i| i.transaction_id == txid.as_bytes())),
+            own_output_present: visible_txids.contains(&txid),
+            spent_by_later_operation: descendants.iter().any(|o| o.txid().is_some_and(|id| visible_txids.contains(&id))),
             in_mempool: false,
         };
-        if evidence.any_input_unspent || op.restored {
+        if evidence.any_input_unspent || !(evidence.own_output_present || evidence.spent_by_later_operation) {
             evidence.in_mempool = rpc.get_mempool_entry(txid, false, false).await.is_ok();
         }
         self.pq_update(secret, |inv| inv.reconcile(operation, &evidence)).await?;

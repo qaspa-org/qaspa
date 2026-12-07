@@ -707,8 +707,19 @@ mod tests {
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitting, "no evidence: still unknown");
         inv.reconcile("a", &e(true, false, true)).unwrap();
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        // A conflicting transaction may consume the input. Without exact evidence this payment stays unknown.
         inv.reconcile("a", &e(false, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)));
+        inv.reconcile("a", &e(false, true, false)).unwrap();
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        // A current, exact descendant output can prove acceptance after the root's outputs are spent.
+        inv.reconcile("a", &NodeEvidence { spent_by_later_operation: true, ..e(false, false, false) }).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        // Without current exact evidence an old Accepted marker cannot establish current acceptance.
+        inv.reconcile("a", &e(false, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        inv.reconcile("a", &e(false, true, false)).unwrap();
         // removed by a reorg: its input is back
         inv.reconcile("a", &e(true, false, false)).unwrap();
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
@@ -726,6 +737,36 @@ mod tests {
         assert_eq!(inv.operation("b").unwrap().state, OperationState::Submitting, "inputs spent, outcome unknown");
         inv.reconcile("b", &e(false, true, false)).unwrap();
         assert_eq!(inv.operation("b").unwrap().state, OperationState::Accepted, "its own output proves it");
+    }
+
+    #[test]
+    fn descendants_follow_exact_signed_inputs_not_local_reservations() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+        let spending = |parent: TransactionId, marker: u8| {
+            Transaction::new(
+                0,
+                vec![TransactionInput::new(TransactionOutpoint::new(parent, 0), vec![marker; 8], 0, 1)],
+                vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(1, vec![marker; 32]))],
+                0,
+                SUBNETWORK_ID_NATIVE,
+                0,
+                vec![],
+            )
+        };
+        let mut inv = with_change_keys(3);
+        inv.begin_operation("root", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "root", vec![input(1)]).unwrap();
+        let root = inv.operation("root").unwrap().clone();
+        let root_id = root.txid().unwrap();
+        inv.begin_operation("child", &devnet(), "qaspa-dev1y", 100, 50).unwrap();
+        let child = spending(root_id, 2);
+        let child_id = child.id();
+        inv.attach_signed("child", vec![input(2)], None, 10, child).unwrap();
+        inv.begin_operation("grandchild", &devnet(), "qaspa-dev1z", 100, 50).unwrap();
+        inv.attach_signed("grandchild", vec![input(3)], None, 10, spending(child_id, 3)).unwrap();
+        let descendants = inv.descendant_operations(&root);
+        assert_eq!(descendants.iter().map(|op| op.id.as_str()).collect::<Vec<_>>(), vec!["child", "grandchild"]);
+        assert!(descendants.iter().all(|op| op.state == OperationState::Signed), "local candidates are not acceptance");
     }
 
     #[test]
@@ -878,7 +919,7 @@ pub struct NodeEvidence {
     pub any_input_unspent: bool,
     /// an output of this transaction (payment or change) is in the node's UTXO set
     pub own_output_present: bool,
-    /// a later operation of this wallet spends an output of this transaction
+    /// a descendant's exact transaction output is present in the current node UTXO view
     pub spent_by_later_operation: bool,
     /// the node's mempool holds the transaction
     pub in_mempool: bool,
@@ -977,6 +1018,34 @@ impl PaymentOperation {
 impl PaymentKeyInventory {
     pub fn operations(&self) -> &[PaymentOperation] {
         &self.operations
+    }
+
+    /// Candidate descendants from the original signed transactions, not cached status or reservation metadata.
+    /// Their presence in storage is not acceptance evidence; the caller must observe an exact descendant output
+    /// in the same current node snapshot as the root's inputs.
+    pub(crate) fn descendant_operations(&self, root: &PaymentOperation) -> Vec<&PaymentOperation> {
+        let Some(root_txid) = root.txid() else { return Vec::new() };
+        let mut reachable = std::collections::HashSet::from([root_txid]);
+        let mut descendants = Vec::new();
+        loop {
+            let count = descendants.len();
+            for op in &self.operations {
+                if op.chain != root.chain || !op.holds_inputs() {
+                    continue;
+                }
+                let Some(tx) = &op.transaction else { continue };
+                let txid = tx.id();
+                if !reachable.contains(&txid)
+                    && tx.inputs.iter().any(|input| reachable.contains(&input.previous_outpoint.transaction_id))
+                {
+                    reachable.insert(txid);
+                    descendants.push(op);
+                }
+            }
+            if descendants.len() == count {
+                return descendants;
+            }
+        }
     }
 
     pub fn operation(&self, id: &str) -> Result<&PaymentOperation> {
@@ -1202,17 +1271,16 @@ impl PaymentKeyInventory {
         }
     }
 
-    /// Applies what the node shows about a submitted, possibly submitted or accepted operation. Accepted exactly when
-    /// none of its inputs is unspent; for a restored operation (whose inputs a later, unknown payment may have spent)
-    /// only if the node also shows an output of this very transaction or a later own operation spends one. An input
-    /// back in the UTXO set reopens an accepted operation; a mempool entry marks it submitted. No evidence changes nothing.
+    /// Applies current node evidence to a submitted, possibly submitted or accepted operation. Spent inputs alone
+    /// never identify their spender, even without a restore. Require an exact transaction output or a proven
+    /// descendant in the node's UTXO view. Lost evidence reopens an accepted operation; inputs stay reserved.
     pub fn reconcile(&mut self, id: &str, evidence: &NodeEvidence) -> Result<()> {
         let op = self.operation_mut(id)?;
         if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
             return Ok(());
         }
         let accepted =
-            !evidence.any_input_unspent && (!op.restored || evidence.own_output_present || evidence.spent_by_later_operation);
+            !evidence.any_input_unspent && (evidence.own_output_present || evidence.spent_by_later_operation);
         if accepted {
             op.state = OperationState::Accepted;
         } else {
