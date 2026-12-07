@@ -667,10 +667,8 @@ async fn daemon_block_reward_info_test() {
     let before_siblings = rpc_client.get_block_dag_info().await.unwrap().block_count;
     let mut sibling_templates = Vec::with_capacity(5);
     for index in 0..5u8 {
-        let template = rpc_client
-            .get_block_template(miner_address.clone(), format!("reward-info-red-{index}").into_bytes())
-            .await
-            .unwrap();
+        let template =
+            rpc_client.get_block_template(miner_address.clone(), format!("reward-info-red-{index}").into_bytes()).await.unwrap();
         let header: Header = (&template.block.header).try_into().unwrap();
         sibling_templates.push((header.hash, template.block));
     }
@@ -702,10 +700,7 @@ async fn daemon_block_reward_info_test() {
 
     let merger_address = Address::new(kaspad.network.into(), kaspa_addresses::Version::PubKey, &[9; 32]);
     let merger_script = pay_to_address_script(&merger_address).unwrap();
-    let merger_template = rpc_client
-        .get_block_template(merger_address.clone(), b"reward-info-merger".to_vec())
-        .await
-        .unwrap();
+    let merger_template = rpc_client.get_block_template(merger_address.clone(), b"reward-info-merger".to_vec()).await.unwrap();
     let merger_header: Header = (&merger_template.block.header).try_into().unwrap();
     let merger_hash = merger_header.hash;
     let submitted = rpc_client.submit_block(merger_template.block, false).await.unwrap();

@@ -1533,17 +1533,10 @@ async fn test_get_block_template_multiple_red_aggregation() {
     // aggregated red reward to the selected parent, not to a red block or the merger.
     let final_header: Header = (&final_template.block.header).try_into().unwrap();
     let merging_hash = final_header.hash;
-    let selected_parent_hash = *final_header
-        .parents_by_level
-        .first()
-        .and_then(|parents| parents.first())
-        .expect("merging block must have a selected parent");
+    let selected_parent_hash =
+        *final_header.parents_by_level.get(0).and_then(|parents| parents.first()).expect("merging block must have a selected parent");
     assert!(competing_hashes.contains(&selected_parent_hash));
-    let coinbase_total = final_coinbase
-        .outputs
-        .iter()
-        .map(|output| output.value)
-        .sum::<u64>();
+    let coinbase_total = final_coinbase.outputs.iter().map(|output| output.value).sum::<u64>();
 
     let submit = client.submit_block(final_template.block, false).await.unwrap();
     assert_eq!(submit.report, SubmitBlockReport::Success);
@@ -1563,50 +1556,29 @@ async fn test_get_block_template_multiple_red_aggregation() {
     let mut red_count = 0;
     let mut blue_reward_total = 0u64;
     for hash in competing_hashes {
-        let reward = client
-            .get_block_reward_info_call(None, GetBlockRewardInfoRequest { hash })
-            .await
-            .unwrap();
+        let reward = client.get_block_reward_info_call(None, GetBlockRewardInfoRequest { hash }).await.unwrap();
         assert_eq!(reward.merging_chain_block_hash, Some(merging_hash));
 
         match reward.block_color {
             RpcBlockColor::Blue => {
                 blue_count += 1;
                 let amount = reward.reward_amount.expect("blue block must expose its coinbase reward");
-                let expected = if hash == selected_parent_hash {
-                    expected_subsidy + expected_red_reward
-                } else {
-                    expected_subsidy
-                };
-                assert_eq!(
-                    amount, expected,
-                    "selected-parent red aggregation must be included exactly once"
-                );
-                blue_reward_total = blue_reward_total
-                    .checked_add(amount)
-                    .expect("reward total must not overflow");
+                let expected = if hash == selected_parent_hash { expected_subsidy + expected_red_reward } else { expected_subsidy };
+                assert_eq!(amount, expected, "selected-parent red aggregation must be included exactly once");
+                blue_reward_total = blue_reward_total.checked_add(amount).expect("reward total must not overflow");
             }
             RpcBlockColor::Red => {
                 red_count += 1;
-                assert!(
-                    reward.reward_amount.is_none(),
-                    "red blocks must not receive a separate blue reward"
-                );
+                assert!(reward.reward_amount.is_none(), "red blocks must not receive a separate blue reward");
             }
             _ => panic!("merged sibling must be classified as blue or red"),
         }
     }
     assert_eq!(blue_count, 3, "k=2 with five siblings must select three blue blocks");
     assert_eq!(red_count, 2, "k=2 with five siblings must classify two red blocks");
-    assert_eq!(
-        blue_reward_total, coinbase_total,
-        "RPC reward attribution must equal actual coinbase outputs"
-    );
+    assert_eq!(blue_reward_total, coinbase_total, "RPC reward attribution must equal actual coinbase outputs");
 
-    let unmerged = client
-        .get_block_reward_info_call(None, GetBlockRewardInfoRequest { hash: merging_hash })
-        .await
-        .unwrap();
+    let unmerged = client.get_block_reward_info_call(None, GetBlockRewardInfoRequest { hash: merging_hash }).await.unwrap();
     assert_eq!(unmerged.block_color, RpcBlockColor::Unknown);
     assert!(unmerged.reward_amount.is_none());
     assert!(unmerged.merging_chain_block_hash.is_none());
