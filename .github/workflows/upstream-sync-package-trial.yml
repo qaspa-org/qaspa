@@ -202,3 +202,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Exercise real loopback TLS and HTTP2 transport
         run: cargo test --locked -p kaspa-grpc-core --test tls_transport
+
+  mldsa-compatibility:
+    name: ML-DSA and airgap compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "27.1"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Run ML-DSA unit tests
+        run: cargo test --locked -p kaspa-mldsa --release
+      - name: Run wallet key tests
+        run: cargo test --locked -p kaspa-wallet-keys --release
+      - name: Run ignored ML-DSA txscript integration tests
+        run: cargo test --locked -p kaspa-txscript --release --test integration_mldsa -- --ignored --nocapture
+      - name: Run airgap offline delegation integration test
+        run: cargo test --locked -p kaspa-testing-integration airgap_mldsa -- --nocapture
