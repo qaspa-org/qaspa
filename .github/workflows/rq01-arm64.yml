@@ -1,0 +1,52 @@
+name: RQ01 isolated ARM64 cross-architecture comparison
+on:
+  push:
+    branches: [research/rq01-arm64-20261207]
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native ARM64 toolchain and vectors
+        run: |
+          test "$(uname -m)" = aarch64
+          rustup toolchain install 1.88.0 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libsodium-dev
+          rustc +1.88.0 -Vv
+          cargo +1.88.0 test --locked --release -p kaspa-muhash --lib
+      - name: Existing three-way Rust workload and exact x64 root comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RQ01_DATA="$RUNNER_TEMP/rq01-records.bin"
+          python3 docs/product/research/fixtures/rq01_generate_native_records.py "$RQ01_DATA"
+          cargo +1.88.0 test --locked --release -p kaspa-muhash --test rq01_rust_three_way -- --ignored --exact rq01_rust_three_way --nocapture 2>&1 | tee "$RUNNER_TEMP/rq01-arm64.log"
+          grep -Fx 'RQ01_RUST3 COMPLETE rows=13' "$RUNNER_TEMP/rq01-arm64.log"
+          grep '^RQ01_ROOT ' "$RUNNER_TEMP/rq01-arm64.log" > "$RUNNER_TEMP/rq01-arm64-roots.txt"
+          test "$(wc -l < "$RUNNER_TEMP/rq01-arm64-roots.txt")" = 65
+          diff -u docs/product/research/fixtures/rq01_x64_roots_47915515173.txt "$RUNNER_TEMP/rq01-arm64-roots.txt"
+          echo 'RQ01_ARM64_X64_ROOTS PASS roots=65'
+          rm "$RQ01_DATA"
+      - name: Independent C++ cross-check on ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd docs/product/research/fixtures
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror utxo_native_spike.cpp -lsodium -o "$RUNNER_TEMP/rq01-cpp"
+          "$RUNNER_TEMP/rq01-cpp" 10000 32 1 > "$RUNNER_TEMP/rq01-cpp.log"
+          python3 rq01_rust_three_way_verify.py "$RUNNER_TEMP/rq01-arm64.log" "$RUNNER_TEMP/rq01-cpp.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rq01-arm64
+          path: |
+            ${{ runner.temp }}/rq01-arm64.log
+            ${{ runner.temp }}/rq01-arm64-roots.txt
+            ${{ runner.temp }}/rq01-cpp.log
+          if-no-files-found: warn
