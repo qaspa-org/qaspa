@@ -28,7 +28,9 @@ jobs:
             const { owner, repo } = context.repo;
             const pullRequest = context.payload.pull_request;
             const repository = `${owner}/${repo}`;
-            const cleanupStartedAt = Date.now();
+            // GitHub's run.created_at is second-precision; round down so runs created
+            // in the same second are treated conservatively as potentially newer.
+            const cleanupStartedAt = Math.floor(Date.now() / 1000) * 1000;
 
             async function getLatestState() {
               if (pullRequest) {
@@ -77,6 +79,8 @@ jobs:
               if (!["push", "pull_request"].includes(run.event)) return false;
               if (!["queued", "in_progress", "pending", "waiting", "requested"].includes(run.status)) return false;
               if (run.head_branch !== current.branch) return false;
+              const runCreatedAt = Date.parse(run.created_at ?? "");
+              const createdDuringCleanup = !Number.isFinite(runCreatedAt) || runCreatedAt >= cleanupStartedAt;
 
               if (pullRequest) {
                 const associatedPr = run.event === "pull_request"
@@ -100,12 +104,11 @@ jobs:
 
                 // A run created after discovery may belong to a newer head while
                 // GitHub's branch/PR API snapshot is catching up. Never cancel it.
-                if (Date.parse(run.created_at) > cleanupStartedAt && staleHead) return false;
+                if (createdDuringCleanup && staleHead) return false;
                 return staleHead || duplicatePush;
               }
 
-              if (Date.parse(run.created_at) > cleanupStartedAt &&
-                  run.head_sha !== current.headSha) return false;
+              if (createdDuringCleanup && run.head_sha !== current.headSha) return false;
               return run.event === "push" && run.head_sha !== current.headSha;
             });
 
