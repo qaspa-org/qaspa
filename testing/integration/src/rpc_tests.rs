@@ -1539,7 +1539,11 @@ async fn test_get_block_template_multiple_red_aggregation() {
         .and_then(|parents| parents.first())
         .expect("merging block must have a selected parent");
     assert!(competing_hashes.contains(&selected_parent_hash));
-    let coinbase_total = final_coinbase.outputs.iter().map(|output| output.value).sum::<u64>();
+    let coinbase_total = final_coinbase
+        .outputs
+        .iter()
+        .map(|output| output.value)
+        .sum::<u64>();
 
     let submit = client.submit_block(final_template.block, false).await.unwrap();
     assert_eq!(submit.report, SubmitBlockReport::Success);
@@ -1574,19 +1578,30 @@ async fn test_get_block_template_multiple_red_aggregation() {
                 } else {
                     expected_subsidy
                 };
-                assert_eq!(amount, expected, "selected-parent red aggregation must be included exactly once");
-                blue_reward_total = blue_reward_total.checked_add(amount).expect("reward total must not overflow");
+                assert_eq!(
+                    amount, expected,
+                    "selected-parent red aggregation must be included exactly once"
+                );
+                blue_reward_total = blue_reward_total
+                    .checked_add(amount)
+                    .expect("reward total must not overflow");
             }
             RpcBlockColor::Red => {
                 red_count += 1;
-                assert!(reward.reward_amount.is_none(), "red blocks must not receive a separate blue reward");
+                assert!(
+                    reward.reward_amount.is_none(),
+                    "red blocks must not receive a separate blue reward"
+                );
             }
             _ => panic!("merged sibling must be classified as blue or red"),
         }
     }
     assert_eq!(blue_count, 3, "k=2 with five siblings must select three blue blocks");
     assert_eq!(red_count, 2, "k=2 with five siblings must classify two red blocks");
-    assert_eq!(blue_reward_total, coinbase_total, "RPC reward attribution must equal actual coinbase outputs");
+    assert_eq!(
+        blue_reward_total, coinbase_total,
+        "RPC reward attribution must equal actual coinbase outputs"
+    );
 
     let unmerged = client
         .get_block_reward_info_call(None, GetBlockRewardInfoRequest { hash: merging_hash })
