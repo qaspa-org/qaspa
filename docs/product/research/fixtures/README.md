@@ -65,3 +65,7 @@ Boundary verifier: `python3 utxo_queue_boundary_spike.py`, [raw results](queue_b
 ## Actual native CI and pruning epoch
 
 [Native runner result and scope](../UTXO_COMMITMENT_NATIVE_RESULTS_IBD_EPOCH_2026-12-07.md). [Selected decoded log evidence and matrix](native_ci_results_47903480502.json), real run SUCCESS at exact HEAD; native RocksDB process-exit smoke 16/16 (not actual consensus crash or power-loss). `python3 utxo_pruning_epoch_spike.py` and [raw model output](pruning_epoch_results.json): 80 schedules, 7 mislabeled pages under modeled marker-only check vs 0 with position guard; not demonstrated native race.
+
+## Receiver stream integrity
+
+[Source audit and candidate guard](../UTXO_COMMITMENT_RECEIVER_INTEGRITY_2026-12-07.md). `python3 rq01_ibd_receiver_spike.py`: [raw result](rq01_ibd_receiver_results.json), 9,724 bounded streams, 0 map/multiset mismatches among guarded accepted streams. Not actual MuHash collisions, network or native RocksDB tests.
