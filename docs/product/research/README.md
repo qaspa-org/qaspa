@@ -7,6 +7,7 @@
 | You are working on… | Read first | Decision/owner boundary |
 |---|---|---|
 | General architecture and variants | [Kaspa vs Qaspa first pass](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [second pass](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) | Comparison, not automatic new protocol |
+| **New primary-source audit (MuHash theorem, commitment threat, NIST/RFC, Shorless and Wallet code)** | [Third-pass security review](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md) | Formal DLP-based MuHash assumption, fixed-root vs full history, hash-queue real costs, exact 256-bit threat games and optional source-specific hygiene; research only |
 | **Critical RQ-01 MuHash/state proof** | [UTXO security deep dive](UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md), [reproducible queue toy](fixtures/hash_queue_model.py) | C/N; reviewed full-L1 PQ-state promise before public Genesis, not before unrelated Core/Mining E2E; script is algorithmic sanity only, not audited Rust/BlockDAG |
 | **Wallet W #37, RQ-06/RQ-13/RQ-15** | [Signing/backup/lifetime research](PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md) | W1/W2 implementation proceeds; H2 covered key + eventual H4 real restored spend; backup-format and 1,024-key lifetime choice before public user guarantee |
 | **Core #33 / Sync #29 / Mining #34 / Services #35** | [PQ mass, KIP versioning and proof-system safety](PQ_CONSENSUS_RESOURCE_UPGRADE_RESEARCH_2026-12-07.md) | One C-owned byte contract, strict PQ monetary eligibility, tested resource/profile; no generic script/zk import |
@@ -21,7 +22,7 @@
 - **Critical / real wallet funding:** RQ-06 covered keys, atomic writer and same-signed-bytes retry; separate H2 and H4 facts. Independent W1/W2 work must continue.
 - **High / before declared wallet public lifetime:** RQ-13 random backed batches vs reviewed hardened derivation; **RQ-15 newly observed `MAX_INVENTORY_KEYS=1024`**, immutable spent-key retention and recoverability. Current cap is not an H2 stopper.
 - **High / measured launch economics and honest history:** RQ-07 mass/fee/p99/10BPS/reward consolidation, RQ-10 node/pruned source vs wallet/explorer history completeness.
-- **Stage A later:** RQ-04 static vs one-time receive and RQ-11 receiver graph/RPC privacy.
+- **Stage A later:** RQ-04 static vs one-time receive and RQ-11 receiver graph/RPC privacy. The [7 Dec Shorless primary-site comparison](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md#4-new-kaspa-wallet-reference-announced-7-december-shorless-vs-qaspa) illustrates OTS state rollback, seedless non-recovery and public RPC metadata exposure, **not** a consensus change request.
 - **Future optional:** RQ-05 sponsor signing and RQ-12 ZK app lanes.
 
 Every item must document **source revision, actual affected money/safety property, options, decision deadline, evidence required, specific C/W/N/S owner and unaffected work**. Marginal LOC in earlier reports are not additive. No speculative header/opcode/seed format changes are authorized from an open RQ.
