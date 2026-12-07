@@ -1,0 +1,96 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/qaspa-org/qaspa/services/api/internal/testutil"
+)
+
+const genesis = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8" // pq-devnet-1 genesis observed by the live run
+
+func u64(v uint64) *uint64 { return &v }
+
+func goodState() indexState {
+	return indexState{SchemaVersion: 3, Cursor: "c", CursorStored: true, CursorDAAScore: 1000,
+		HistoryStart: genesis, HistoryFromGenes: true}
+}
+
+func TestEvaluateReadiness(t *testing.T) {
+	cases := []struct {
+		name    string
+		dbErr   error
+		mutate  func(*indexState)
+		expect  string
+		nodeDAA *uint64
+		check   string
+		state   string
+	}{
+		{"ready", nil, nil, genesis, u64(1100), "", ""},
+		{"database down", errors.New("down"), nil, genesis, u64(1100), "database", "unavailable"},
+		{"schema outdated", nil, func(s *indexState) { s.SchemaVersion = 2 }, genesis, u64(1100), "schema", "outdated"},
+		{"indexer not started", nil, func(s *indexState) { s.Cursor, s.CursorStored = "", false }, genesis, u64(1100), "index_progress", "not_started"},
+		{"cursor block missing", nil, func(s *indexState) { s.CursorStored = false }, genesis, u64(1100), "index_progress", "cursor_block_missing"},
+		{"chain unconfigured", nil, nil, "", u64(1100), "chain", "unconfigured"},
+		{"history not from genesis", nil, func(s *indexState) { s.HistoryFromGenes = false; s.HistoryStart = "aa" }, genesis, u64(1100), "chain", "unverified"},
+		{"wrong chain", nil, func(s *indexState) { s.HistoryStart = "bb" }, genesis, u64(1100), "chain", "wrong_chain"},
+		{"node unknown", nil, nil, genesis, nil, "freshness", "unknown"},
+		{"stale", nil, nil, genesis, u64(1601), "freshness", "stale"},
+		{"lag at bound", nil, nil, genesis, u64(1600), "", ""},
+		{"node behind index", nil, nil, genesis, u64(900), "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := goodState()
+			if tc.mutate != nil {
+				tc.mutate(&st)
+			}
+			r, code := evaluateReadiness(tc.dbErr, st, tc.expect, tc.nodeDAA, 600)
+			if tc.check == "" {
+				if code != http.StatusOK || r.Status != "ready" {
+					t.Fatalf("want ready, got %d %+v", code, r)
+				}
+				return
+			}
+			if code != http.StatusServiceUnavailable || r.Status != "not_ready" || r.Checks[tc.check] != tc.state {
+				t.Fatalf("want %s=%s not_ready, got %d %+v", tc.check, tc.state, code, r)
+			}
+		})
+	}
+}
+
+func TestLoadIndexState_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := testutil.NewTestDB(t)
+	defer db.Close(t)
+	ctx := context.Background()
+
+	st, err := loadIndexState(ctx, db.Pool)
+	if err != nil || st.SchemaVersion < requiredSchemaVersion || st.Cursor != "" {
+		t.Fatalf("fresh migrated DB: %+v %v", st, err)
+	}
+
+	db.InsertBlock(t, genesis, 0, 0)
+	db.InsertBlock(t, "cc", 42, 42)
+	for k, v := range map[string]string{"vspc_last_start_hash": "cc", "history_start_hash": genesis, "history_from_genesis": "true"} {
+		if _, err := db.Pool.Exec(ctx, `INSERT INTO vars(key, value) VALUES ($1, $2)`, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err = loadIndexState(ctx, db.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := indexState{SchemaVersion: st.SchemaVersion, Cursor: "cc", CursorStored: true, CursorDAAScore: 42,
+		HistoryStart: genesis, HistoryFromGenes: true}
+	if st != want {
+		t.Fatalf("got %+v want %+v", st, want)
+	}
+	if r, code := evaluateReadiness(nil, st, genesis, u64(50), 600); code != http.StatusOK {
+		t.Fatalf("want ready: %+v", r)
+	}
+}

@@ -207,6 +207,24 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 		})
 	})
 
+	// Readiness: the indexed view is current for the expected chain (/health and /ping only report liveness)
+	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		dbErr := database.Health(ctx)
+		var st indexState
+		if dbErr == nil {
+			st, dbErr = loadIndexState(ctx, database.Pool)
+		}
+		var nodeDAA *uint64
+		if kaspadClient != nil && kaspadClient.IsConnected() {
+			if daa, err := kaspadClient.GetVirtualDAAScore(ctx); err == nil {
+				nodeDAA = &daa
+			}
+		}
+		body, code := evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
+		httpserver.JSON(w, code, body)
+	})
+
 	// WebSocket stats endpoint
 	if wsBroadcaster != nil {
 		r.Get("/ws/stats", func(w http.ResponseWriter, r *http.Request) {

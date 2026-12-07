@@ -295,6 +295,26 @@ func (c *Client) GetNetworkHashRate(ctx context.Context, windowSize uint32) (uin
 	return hashRateResp.NetworkHashesPerSecond, nil
 }
 
+// GetVirtualDAAScore returns the node's current virtual DAA score.
+func (c *Client) GetVirtualDAAScore(ctx context.Context) (uint64, error) {
+	resp, err := c.send(&protowire.KaspadMessage{
+		Payload: &protowire.KaspadMessage_GetBlockDagInfoRequest{
+			GetBlockDagInfoRequest: &protowire.GetBlockDagInfoRequestMessage{},
+		},
+	})
+	if err != nil {
+		return 0, err
+	}
+	info := resp.GetGetBlockDagInfoResponse()
+	if info == nil {
+		return 0, fmt.Errorf("unexpected response type")
+	}
+	if info.Error != nil {
+		return 0, fmt.Errorf("kaspad error: %s", info.Error.Message)
+	}
+	return info.VirtualDaaScore, nil
+}
+
 // Close closes the connection to kaspad.
 func (c *Client) Close() error {
 	// Signal receiveLoop to stop
