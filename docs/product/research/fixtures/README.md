@@ -53,3 +53,5 @@ If a fixture changes, record the exact Git SHA, Python interpreter, seed, comman
 [Report and limits](../UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md). Run `python3 utxo_trie_retention_spike.py` and `python3 utxo_trie_checkpoint_spike.py`. [Retention results](trie_retention_results.json), [checkpoint results](trie_checkpoint_results.json). In-memory content-addressed node/reference models, synthetic branches, logical byte estimates only. No real pruning, persistence or node E2E.
 
 Matched hash-queue journal fixture: `python3 utxo_queue_retention_spike.py`, [raw results](queue_retention_results.json). 5,936 forward + 5,936 inverse transitions, all roots/journals match; logical payload only.
+
+Compact queue follow-up: `python3 utxo_queue_compact_journal_spike.py`, [raw results](queue_compact_results.json). 522 exact forward/reverse transitions each, six invalid journal cases, 186 checkpoint queries. Root-metadata-only check does not authenticate restored event contents; use full validation in this fixture. No actual node PASS.
