@@ -78,6 +78,19 @@ def test_transaction_detail_has_exact_amount_and_actual_script():
     assert tx["is_accepted"] is True
 
 
+def test_api_connected_to_other_node_is_not_ready():
+    url = os.getenv("LIVE_WRONG_NODE_API_URL")
+    if not url:
+        pytest.skip("LIVE_WRONG_NODE_API_URL not set")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(url + "/ready", timeout=30)
+    body = json.loads(e.value.read())
+    assert (e.value.code, body["status"]) == (503, "not_ready")
+    assert body["checks"]["chain"] == "ok", body
+    assert body["checks"]["node_chain"] == "unverified", body
+    assert body["checks"]["freshness"] == "unknown", body
+
+
 def test_address_history_lists_only_accepted_transactions():
     """Every accepted reward to the payout is one received history row; the unaccepted sink coinbase is not listed."""
     with session_maker() as s:

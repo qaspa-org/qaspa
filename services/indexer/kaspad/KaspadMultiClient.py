@@ -53,9 +53,13 @@ class KaspadMultiClient(object):
     @classmethod
     async def _verify_genesis(cls, k, expected_genesis):
         if expected_genesis:
-            block = await cls._require_block(k, expected_genesis)
-            if block["header"].get("parents"):
-                raise RuntimeError("Expected genesis is not a parentless block")
+            try:
+                block = await cls._require_block(k, expected_genesis)
+                if block["header"].get("parents"):
+                    raise RuntimeError("Expected genesis is not a parentless block")
+            except RuntimeError as exc:
+                raise RuntimeError(f"kaspad is not on the expected chain: {exc}") from exc
+            _logger.info("Node has the expected genesis %s.", expected_genesis)
 
     async def verify_expected_genesis(self, expected_genesis):
         await self._verify_genesis(self.__get_kaspad(), expected_genesis)

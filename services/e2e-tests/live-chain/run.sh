@@ -93,7 +93,20 @@ run_indexer_until_caught_up TERM
 (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
     LIVE_SNAPSHOT="$work/first.json" "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
 
-echo "== api: /ready, balance, UTXOs and a transaction over REST; a second instance expecting another chain"
+echo "== api: /ready, balance, UTXOs, transaction, wrong configured genesis and wrong live node"
+# The wrong-node API must use the correct indexed DB and expected genesis, but a separate real simnet node.
+wrong_rpc=$((RPC_PORT + 20))
+"$KASPAD_BIN" --simnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+    --appdir="$work/wrong-node" --rpclisten=127.0.0.1:$wrong_rpc --listen=127.0.0.1:$((wrong_rpc + 1)) \
+    >"$work/wrong-node.log" 2>&1 &
+wrong_node=$!
+pids+=($wrong_node)
+wait_for 60 "wrong node rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$wrong_rpc"
+(cd "$services/indexer" && INDEXER_LIVE_RPC="127.0.0.1:$wrong_rpc" "$PYTHON" -c '
+from tests.live_check import rpc
+d = rpc("getBlockDagInfoRequest")["getBlockDagInfoResponse"]
+assert not d.get("error") and "simnet" in d["networkName"], d
+')
 (cd "$services/api" && go build -o "$work/api" ./cmd/api)
 api_env=(env DATABASE_URL="$DATABASE_URL" HOST=127.0.0.1 KASPAD_ENABLED=true KASPAD_RPC_ADDRESS="127.0.0.1:$RPC_PORT"
     RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
@@ -103,9 +116,16 @@ pids+=($!)
 pids+=($!)
 wait_for 30 "api" curl -fsS "http://127.0.0.1:$API_PORT/ping"
 wait_for 30 "wrong-chain api" curl -fsS "http://127.0.0.1:$((API_PORT + 1))/ping"
+"${api_env[@]}" PORT=$((API_PORT + 3)) EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH \
+    KASPAD_RPC_ADDRESS="127.0.0.1:$wrong_rpc" "$work/api" >"$work/api-wrong-node.log" 2>&1 &
+wrong_api=$!
+pids+=($wrong_api)
+wait_for 30 "wrong-node api" curl -fsS "http://127.0.0.1:$((API_PORT + 3))/ping"
 (cd "$services/indexer" && "${indexer_env[@]}" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" LIVE_API_URL="http://127.0.0.1:$API_PORT" \
-    LIVE_WRONG_CHAIN_API_URL="http://127.0.0.1:$((API_PORT + 1))" "$PYTHON" -m pytest -q -rs tests/test_live_api.py) \
-    || { tail -20 "$work/api.log"; exit 1; }
+    LIVE_WRONG_CHAIN_API_URL="http://127.0.0.1:$((API_PORT + 1))" \
+    LIVE_WRONG_NODE_API_URL="http://127.0.0.1:$((API_PORT + 3))" "$PYTHON" -m pytest -q -rs tests/test_live_api.py) \
+    || { tail -20 "$work/api.log"; tail -20 "$work/api-wrong-node.log"; exit 1; }
+kill "$wrong_api" "$wrong_node"; wait "$wrong_api" "$wrong_node" 2>/dev/null || true
 
 echo "== indexer: restart over the same database, then crash (SIGKILL), restart again"
 run_indexer_until_caught_up KILL
