@@ -7,10 +7,10 @@
 | You are working on… | Read first | Decision/owner boundary |
 |---|---|---|
 | General architecture and variants | [Kaspa vs Qaspa first pass](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [second pass](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) | Comparison, not automatic new protocol |
-| **Critical RQ-01 MuHash/state proof** | [UTXO security deep dive](UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md) | C/N; reviewed full-L1 PQ-state promise before public Genesis, not before unrelated Core/Mining E2E |
+| **Critical RQ-01 MuHash/state proof** | [UTXO security deep dive](UTXO_COMMITMENT_SECURITY_RESEARCH_2026-12-07.md), [reproducible queue toy](fixtures/hash_queue_model.py) | C/N; reviewed full-L1 PQ-state promise before public Genesis, not before unrelated Core/Mining E2E; script is algorithmic sanity only, not audited Rust/BlockDAG |
 | **Wallet W #37, RQ-06/RQ-13/RQ-15** | [Signing/backup/lifetime research](PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md) | W1/W2 implementation proceeds; H2 covered key + eventual H4 real restored spend; backup-format and 1,024-key lifetime choice before public user guarantee |
 | **Core #33 / Sync #29 / Mining #34 / Services #35** | [PQ mass, KIP versioning and proof-system safety](PQ_CONSENSUS_RESOURCE_UPGRADE_RESEARCH_2026-12-07.md) | One C-owned byte contract, strict PQ monetary eligibility, tested resource/profile; no generic script/zk import |
-| **Which risk is critical, and when?** | [RQ-01–RQ-14 impact and handoffs](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) | Severity is different from "blocks this PR"; only affected consumer or irreversible release claim waits |
+| **Which risk is critical, and when?** | [RQ-01–RQ-15 impact and handoffs](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) | Severity is different from "blocks this PR"; only affected consumer or irreversible release claim waits |
 | **Do the active branches have the same plans?** | [Branch plan integrity](BRANCH_PLAN_INTEGRITY_2026-12-07.md) | Existing research was same blob across six branches; preserve local execution docs/receipt, don't force-merge master into child |
 | Future private invoices A | [B-to-A compatibility](../UPGRADE_COMPATIBILITY.md), original research RQ-03/04/11 | Released B output, verifier, node/relay stay unchanged; old #19 v0 opcode PoC not current B normative bytes |
 
