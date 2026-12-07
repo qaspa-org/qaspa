@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/pq-core.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
       - 'Cargo.*'
       - 'crypto/**'
       - 'consensus/**'
