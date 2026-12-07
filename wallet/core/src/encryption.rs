@@ -146,8 +146,10 @@ where
     }
 
     pub fn encrypt(&self, secret: &Secret, encryption_kind: EncryptionKind) -> Result<Encrypted> {
-        // the serialized plaintext holds every secret of the payload: wiped when dropped
-        let bytes = zeroize::Zeroizing::new(borsh::to_vec(&self.0)?);
+        // the serialized plaintext holds every secret of the payload: written into one allocation of the exact size
+        // (no growth leaving freed partial copies) and wiped when dropped
+        let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(borsh::object_length(&self.0)?));
+        BorshSerialize::serialize(&self.0, &mut *bytes)?;
         let encrypted = match encryption_kind {
             EncryptionKind::XChaCha20Poly1305 => encrypt_xchacha20poly1305(bytes.as_slice(), secret)?,
         };
@@ -285,6 +287,17 @@ mod tests {
             assert_eq!(buffer.as_ptr(), before, "the plaintext allocation was replaced at length {len}");
             assert_eq!(buffer.len(), len + 16);
         }
+    }
+
+    #[test]
+    fn encrypt_serializes_into_one_exact_allocation() {
+        // the same sizing Decrypted::encrypt uses: serialization never grows (and frees) the plaintext buffer
+        let value = (vec![7u8; 100_000], String::from("x"), vec![[1u8; 32]; 1000]);
+        let len = borsh::object_length(&value).unwrap();
+        let mut bytes = Vec::with_capacity(len);
+        let before = bytes.as_ptr();
+        BorshSerialize::serialize(&value, &mut bytes).unwrap();
+        assert_eq!((bytes.as_ptr(), bytes.len(), bytes.capacity()), (before, len, len));
     }
 
     #[test]

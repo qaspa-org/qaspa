@@ -60,7 +60,8 @@ pub struct PaymentKeyRecord {
     pub material: u8,
     pub version: u8,
     pub suite: u8,
-    seed: [u8; PAYMENT_SEED_LEN],
+    /// boxed: moving or reallocating records moves the pointer, never copies of the seed
+    seed: Box<[u8; PAYMENT_SEED_LEN]>,
     pub commitment: [u8; 32],
     pub role: KeyRole,
     pub batch: u32,
@@ -86,8 +87,11 @@ impl Drop for PaymentKeyRecord {
 
 impl PaymentKeyRecord {
     fn new(key: &PaymentKey, role: KeyRole, batch: u32) -> Result<Self> {
-        let seed: [u8; PAYMENT_SEED_LEN] =
+        let mut seed: [u8; PAYMENT_SEED_LEN] =
             key.seed().try_into().map_err(|_| Error::custom("payment key seed has an unexpected length"))?;
+        let boxed = Box::new(seed);
+        seed.zeroize();
+        let seed = boxed;
         let commitment = payment_commitment(key.public_key().as_bytes()).map_err(mldsa)?;
         Ok(Self {
             material: MATERIAL_ML_DSA_SEED,
@@ -113,7 +117,7 @@ impl PaymentKeyRecord {
                 self.material, self.version, self.suite
             )));
         }
-        let key = PaymentKey::from_seed(&self.seed).map_err(mldsa)?;
+        let key = PaymentKey::from_seed(self.seed.as_slice()).map_err(mldsa)?;
         if payment_commitment(key.public_key().as_bytes()).map_err(mldsa)? != self.commitment {
             return Err(Error::custom(format!("payment key {} does not match its commitment", self.commitment.as_slice().to_hex())));
         }
@@ -542,7 +546,7 @@ mod tests {
         back.validate().unwrap();
         let view = |i: &PaymentKeyInventory| {
             (
-                i.keys.iter().map(|k| (k.commitment, k.seed, k.role, k.batch, k.state.clone())).collect::<Vec<_>>(),
+                i.keys.iter().map(|k| (k.commitment, *k.seed, k.role, k.batch, k.state.clone())).collect::<Vec<_>>(),
                 i.batches.iter().map(|b| (b.id, b.chain, b.digest, b.coverage.clone())).collect::<Vec<_>>(),
             )
         };
@@ -834,9 +838,9 @@ mod tests {
         use crate::storage::local::Payload;
         let mut payload = Payload::new(vec![], vec![], vec![]);
         payload.payment_keys = inventory(&[(KeyRole::Receive, 2), (KeyRole::Payout, 1)]);
-        assert!(payload.payment_keys.keys.iter().all(|k| k.seed != [0; 32]));
+        assert!(payload.payment_keys.keys.iter().all(|k| *k.seed != [0; 32]));
         payload.zeroize();
-        assert!(payload.payment_keys.keys.iter().all(|k| k.seed == [0; 32]), "Payload::zeroize left payment key seeds");
+        assert!(payload.payment_keys.keys.iter().all(|k| *k.seed == [0; 32]), "Payload::zeroize left payment key seeds");
     }
 
     #[test]

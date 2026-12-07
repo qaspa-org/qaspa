@@ -84,8 +84,10 @@ GENESIS=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
 echo "   node genesis $GENESIS present and parentless (chain ID is committed in its payload); the CLI checks verify_pq_identity on every action"
 REWARD=$(field reward.outpoint); REWARD_AMOUNT=$(field reward.amount); REWARD_DAA=$(field reward.block_daa_score)
 MATURITY=$(field maturity.coinbase_maturity_daa)
+[ "$MATURITY" = 10 ] || fail "the receipt's maturity $MATURITY is not Core's pq-devnet-1 coinbase maturity (10)"
 observe utxos "$H2_PAYOUT" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin); r=sys.argv[1]
-assert r in u and u[r][0]==int(sys.argv[2]) and u[r][2], (r, u.get(r))' "$REWARD" "$REWARD_AMOUNT" || fail "the node does not hold the H3 reward"
+assert r in u and u[r][0]==int(sys.argv[2]) and u[r][1]==int(sys.argv[3]) and u[r][2], (r, u.get(r))' \
+    "$REWARD" "$REWARD_AMOUNT" "$REWARD_DAA" || fail "the node does not hold the H3 reward (outpoint, amount, DAA score, coinbase)"
 echo "   H3 reward $REWARD = $REWARD_AMOUNT sompi (coinbase, daa $REWARD_DAA, maturity $MATURITY) is on the node"
 
 if [ -n "${H4_MINER_BIN:-}" ]; then
@@ -98,7 +100,7 @@ start_cli_container
 echo "== restore the H2 backup into a clean profile; the reward is discovered"
 SESSION_PW=$PW session w1 alice "$NODE_URL" \
     "pq restore /drv/h2/wallet_h2_payout.backup" "restored h2-payout" "pq keys list" "batch 0" "pq balance" "^balance total="
-grep -q "^utxo ${REWARD%:*}:${REWARD#*:} $REWARD_AMOUNT " <("$OBSERVER_PYTHON" -c 'import json,sys
+grep -q "^utxo $REWARD $REWARD_AMOUNT " <("$OBSERVER_PYTHON" -c 'import json,sys
 for l in open(sys.argv[1]): print(json.loads(l)["output"])' "$work/w1.out") || fail "the wallet does not list the H3 reward"
 consistent_with_node w1
 
@@ -117,8 +119,8 @@ echo "== maturity: the reward is spent only once the supplied predicate holds"
 PREMATURE="not observed: the reward was already mature when H4 started"
 if [ "$(dag)" -lt $((REWARD_DAA + MATURITY)) ]; then
     SESSION_PW=$PW session m1 alice "$NODE_URL" "pq open h2-payout" "opened" "pq balance" "^balance total=" \
-        "pq send $BOB $REWARD_AMOUNT 1000000" "Insufficient funds"
-    grep -q "^utxo ${REWARD%:*}:${REWARD#*:} .*immature" <("$OBSERVER_PYTHON" -c 'import json,sys
+        "pq send $BOB $((REWARD_AMOUNT / 2)) 1000000 from=$REWARD" "Insufficient funds"
+    grep -q "^utxo $REWARD .*immature" <("$OBSERVER_PYTHON" -c 'import json,sys
 for l in open(sys.argv[1]): print(json.loads(l)["output"])' "$work/m1.out") || fail "the immature reward was not flagged"
     PREMATURE="refused while virtual daa < $((REWARD_DAA + MATURITY))"
 fi
@@ -135,10 +137,17 @@ SESSION_PW=$PW session w3 alice "$NODE_URL" "pq open h2-payout" "opened" \
 
 echo "== pay bob from the reward, with change"
 PAY1=$(( REWARD_AMOUNT / 4 ))
-SESSION_PW=$PW session w4 alice "$NODE_URL" "pq open h2-payout" "opened" "pq send $BOB $PAY1 1000000" "^operation $ID [a-z]"
+SESSION_PW=$PW session w4 alice "$NODE_URL" "pq open h2-payout" "opened" "pq send $BOB $PAY1 1000000 from=$REWARD" "^operation $ID [a-z]"
 P1_ID=$(grab w4 "^operation ($ID) submitted"); P1=$(grab w4 'submitted: txid=(\w+)')
+[ "$(grab w4 'submitted: .* inputs=([0-9a-f:,]+)')" = "$REWARD" ] || fail "p1 does not spend exactly the H3 reward"
 wait_accepted alice "$PW" h2-payout "$P1_ID" w5
 P1_FEE=$(grab w5 'accepted .*: .* fee=(\d+)'); P1_CHANGE=$(grab w5 'accepted .*: .* change=(\d+)')
+[ $((PAY1 + P1_FEE + P1_CHANGE)) = "$REWARD_AMOUNT" ] || fail "p1 amounts do not add up to the reward"
+observe utxos "$H2_PAYOUT" | "$OBSERVER_PYTHON" -c 'import json,sys; assert sys.argv[1] not in json.load(sys.stdin)' "$REWARD" \
+    || fail "the H3 reward is still unspent on the node"
+observe utxos "$BOB" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin)
+assert u.get(sys.argv[1]+":0", [0])[0] == int(sys.argv[2]), u' "$P1" "$PAY1" || fail "bob does not hold p1 on the node"
+echo "   H3 reward $REWARD spent by p1 $P1: bob $PAY1 + fee $P1_FEE + change $P1_CHANGE = $REWARD_AMOUNT, confirmed on the node"
 
 echo "== receive: bob pays alice back to a receive address allocated after B1"
 SESSION_PW=$PW session w6 alice "$NODE_URL" "pq open h2-payout" "opened" "pq receive h4" "^(qaspa-dev1[0-9a-z]+)"
@@ -171,12 +180,14 @@ consistent_with_node w7
 echo "== spend the recovered funds (a new covered batch for change)"
 SESSION_PW=$PW session w8 alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq keys generate 0 2 0" "batch 2 generated" \
     "pq backup export /work/offline/alice-b2.wallet" "sha256 [0-9a-f]{64}"
-PAY3=$(( PAY2 + PAY2 / 2 ))
+PAY3=$(( P1_CHANGE + PAY2 / 2 ))   # needs both recovered outputs
 SESSION_PW=$PW session w9 alice2 "$NODE_URL" "pq open h2-payout" "opened" \
     "pq backup verify 2 /work/offline/alice-b2.wallet" "restores exactly" \
     "pq backup custody 2 $(grab w8 'sha256 ([0-9a-f]{64})') h4: copy in a separate directory" "batch 2 covered" \
-    "pq send $BOB2 $PAY3 1000000" "^operation $ID [a-z]"
+    "pq send $BOB2 $PAY3 1000000 from=$P1:1,$P2:0" "^operation $ID [a-z]"
 P3_ID=$(grab w9 "^operation ($ID) submitted"); P3=$(grab w9 'submitted: txid=(\w+)'); P3_INPUTS=$(grab w9 'submitted: .* inputs=([0-9a-f:,]+)')
+[ "$(echo "$P3_INPUTS" | tr ',' '\n' | sort | tr '\n' ' ')" = "$(printf '%s\n' "$P1:1" "$P2:0" | sort | tr '\n' ' ')" ] \
+    || fail "p3 does not spend exactly the recovered change and receipt ($P3_INPUTS)"
 wait_accepted alice2 "$PW" h2-payout "$P3_ID" w10
 observe utxos "$BOB2" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin)
 assert {k: v[0] for k, v in u.items()} == {sys.argv[1]+":0": int(sys.argv[2])}, u' "$P3" "$PAY3" || fail "bob's recovered-funds payment on the node"

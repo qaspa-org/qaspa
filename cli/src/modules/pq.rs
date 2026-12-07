@@ -24,7 +24,7 @@ pq receive <operation>                a covered receive address for this operati
 pq payout                             the configured covered payout address
 pq balance                            the node's current view of every owned destination
 pq watch <seconds>                    follow the node's notifications for every owned destination
-pq send <address> <amount-sompi> <max-fee-sompi> [separate]
+pq send <address> <amount-sompi> <max-fee-sompi> [separate] [from=<txid:index>,...]
                                       a new payment; prints its operation id. Refused while an unresolved
                                       payment has the same destination and amount, unless `separate`
 pq send-all <address> <max-fee-sompi> [separate]
@@ -205,14 +205,28 @@ impl Pq {
             }
             "send" => {
                 let (address, amount, max_fee) = (Address::try_from(arg(0)?.as_str())?, int(1)?, int(2)?);
-                let separate = argv.get(3).map(|a| a == "separate").unwrap_or(false);
+                let separate = argv.iter().skip(3).any(|a| a == "separate");
+                // coin control: spend only these outputs (they must be mature and unreserved)
+                let from = match argv.iter().skip(3).find_map(|a| a.strip_prefix("from=")) {
+                    Some(list) => Some(
+                        list.split(',')
+                            .map(|op| -> Result<(TransactionId, u32)> {
+                                let (txid, index) =
+                                    op.rsplit_once(':').ok_or_else(|| Error::custom(format!("from: {op} is not txid:index")))?;
+                                let txid = txid.parse::<TransactionId>().map_err(|e| Error::custom(e.to_string()))?;
+                                Ok((txid, index.parse::<u32>().map_err(|e| Error::custom(e.to_string()))?))
+                            })
+                            .collect::<Result<Vec<_>>>()?,
+                    ),
+                    None => None,
+                };
                 tprintln!(
                     ctx,
                     "pay {amount} sompi to {address}, fee at most {max_fee} sompi{}",
                     if separate { " (a separate payment)" } else { "" }
                 );
                 let secret = self.secret(&ctx).await?;
-                match wallet.pq_send(&secret, &address, amount, max_fee, separate).await {
+                match wallet.pq_send(&secret, &address, amount, max_fee, separate, from.as_deref()).await {
                     Ok(op) => self.print(&ctx, &op),
                     Err(err) => {
                         tprintln!(ctx, "send: {err}");
