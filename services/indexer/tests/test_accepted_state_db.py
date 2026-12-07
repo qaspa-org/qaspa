@@ -26,7 +26,7 @@ from sqlalchemy import select  # noqa: E402
 
 import BlocksProcessor as bp_module  # noqa: E402
 from BlocksProcessor import BlocksProcessor  # noqa: E402
-from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_response, CURSOR_KEY  # noqa: E402
+from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_response, CURSOR_KEY, INCOMPLETE_KEY  # noqa: E402
 from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
 from models import AddressTx, Transaction, TxInput, TxOutput, Utxo  # noqa: E402
@@ -259,6 +259,8 @@ def test_incomplete_prefix_stops_and_resumes():
     assert st["accepted"] == {h("cb1"): h("B2")}
     assert st["cursor"] == h("B2")
 
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "missing_accepting_block"
+
     # B3 stored but the transaction it accepts is not: still stops at B2
     store_blocks(("B3", block("B3", 3, [], "B2")))
     with session_maker() as s:  # as if the block that includes pay had not been stored yet
@@ -267,9 +269,11 @@ def test_incomplete_prefix_stops_and_resumes():
         s.commit()
     assert apply(accepted(("B3", ["pay"]))) is None
     assert state()["cursor"] == h("B2")
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "missing_accepted_transactions"
 
     store_blocks(*BLOCKS)
     apply(accepted(("B3", ["pay"]), ("B4", ["spend"])))
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
     assert state()["balances"] == {ADDR_MINER: 19_000, ADDR_BOB: 29_000}
 
 
@@ -369,3 +373,46 @@ def test_address_history_follows_acceptance_with_received_and_spent_rows():
     store_blocks(("B3c", block("B3c", 3, [], "B2")))
     apply(accepted(("B3c", []), removed=["B3b"]))
     assert history() == {(ADDR_MINER, h("cb1"), False): (50_000, 2)}
+
+
+def test_legacy_identity_is_not_bound_to_an_arbitrary_node():
+    KeyValueStore.set(CURSOR_KEY, h("B2"))
+    with pytest.raises(RuntimeError, match="explicit reindex"):
+        KeyValueStore.chain_identity()
+    with pytest.raises(RuntimeError, match="explicit reindex"):
+        KeyValueStore.initialize_chain_identity("test", h("genesis"), True)
+    assert KeyValueStore.get("network_name") is None
+    assert KeyValueStore.get(CURSOR_KEY) == h("B2")
+
+
+def test_unbound_observed_data_is_not_a_fresh_index():
+    store_blocks(*BLOCKS[:1])
+    with pytest.raises(RuntimeError, match="explicit reindex"):
+        KeyValueStore.chain_identity()
+
+
+def test_new_identity_is_bound_once_and_retains_cursor():
+    assert KeyValueStore.chain_identity() is None
+    KeyValueStore.initialize_chain_identity("test", h("genesis"), True)
+    assert KeyValueStore.chain_identity() == ("test", h("genesis"))
+    assert KeyValueStore.get("history_from_genesis") == "true"
+    with pytest.raises(RuntimeError, match="already bound"):
+        KeyValueStore.initialize_chain_identity("other", h("other"), True)
+    KeyValueStore.set(CURSOR_KEY, h("B2"))
+    assert KeyValueStore.chain_identity() == ("test", h("B2"))
+
+
+def test_incomplete_rpc_never_moves_cursor_or_claims_complete_history():
+    store_blocks(*BLOCKS)
+    apply(accepted(("B2", ["cb1"])))
+    before = state()
+    for response, reason in [
+        ({"error": {"message": "unavailable"}}, "acceptance_rpc_unavailable"),
+        ({"addedChainBlockHashes": [h("B3")], "acceptedTransactionIds": []}, "acceptance_data_incomplete"),
+    ]:
+        assert apply(response) is None
+        assert state() == before
+        assert KeyValueStore.get(INCOMPLETE_KEY) == reason
+    apply(accepted(("B3", ["pay"])))
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+    assert state()["cursor"] == h("B3")

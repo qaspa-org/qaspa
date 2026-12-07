@@ -47,26 +47,25 @@ class VirtualChainProcessor(object):
         """
         Add known blocks to database
         """
-        resp = await self.client.request("getVirtualSelectedParentChainFromBlockRequest",
-                                         {"startHash": self.start_point,
-                                          "includeAcceptedTransactionIds": True},
-                                         timeout=240)
+        try:
+            resp = await self.client.request("getVirtualSelectedParentChainFromBlockRequest",
+                                             {"startHash": self.start_point,
+                                              "includeAcceptedTransactionIds": True},
+                                             timeout=240)
+        except Exception:
+            KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable")
+            raise
 
-        # if there is a response, add to queue and set new startpoint
-        if resp["getVirtualSelectedParentChainFromBlockResponse"]:
-            _logger.debug(f'Got response with '
-                          f'{len(resp["getVirtualSelectedParentChainFromBlockResponse"]["addedChainBlockHashes"])}'
-                          f' addedChainBlockHashes')
-            self.virtual_chain_response = resp["getVirtualSelectedParentChainFromBlockResponse"]
-        else:
-            _logger.debug('Empty response.')
-            self.virtual_chain_response = None
-
+        self.virtual_chain_response = resp.get("getVirtualSelectedParentChainFromBlockResponse")
+        if self.virtual_chain_response is None:
+            KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable")
+            return
         await self.__update_transactions_in_db()
 
 
 COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
 CURSOR_KEY = "vspc_last_start_hash"
+INCOMPLETE_KEY = "index_incomplete_reason"
 MAX_ACCEPTED_BLOCKS_PER_BATCH = 5000
 
 
@@ -80,22 +79,40 @@ def apply_virtual_chain_response(s, response):
     it accepts are already stored; the first block that is not stops the prefix so it is retried later. Repeating a
     response does not apply an effect twice.
     """
-    accepted = response.get('acceptedTransactionIds', [])[:MAX_ACCEPTED_BLOCKS_PER_BATCH]
+    # Do not mistake a failed/pruned RPC or incomplete acceptance data for an empty successful response.
+    if response.get("error"):
+        KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable", session=s)
+        return None
+    all_accepted = response.get("acceptedTransactionIds") or []
+    if [item.get("acceptingBlockHash") for item in all_accepted] != (response.get("addedChainBlockHashes") or []):
+        KeyValueStore.set(INCOMPLETE_KEY, "acceptance_data_incomplete", session=s)
+        return None
+    accepted = all_accepted[:MAX_ACCEPTED_BLOCKS_PER_BATCH]
     accepting_hashes = [x['acceptingBlockHash'] for x in accepted]
     blocks = {b.hash: b for b in s.execute(select(Block).where(Block.hash.in_(accepting_hashes))).scalars()} \
         if accepting_hashes else {}
 
     # the stored prefix of added chain blocks: each block and every transaction it accepts must be stored
     prefix = []
+    incomplete = ""
     for item in accepted:
         block = blocks.get(item['acceptingBlockHash'])
         tx_ids = item.get('acceptedTransactionIds') or []
-        if block is None or not _all_transactions_stored(s, tx_ids):
-            break  # incomplete: keep it for the next round
+        if block is None:
+            incomplete = "missing_accepting_block"
+            break
+        if not _all_transactions_stored(s, tx_ids):
+            incomplete = "missing_accepted_transactions"
+            break
         prefix.append((block, tx_ids))
 
-    # Without an applicable added block the cursor cannot move past the removed blocks, so apply nothing, not even
-    # the removals: the same response is requested again from the same cursor.
+    # Without an applicable added block the cursor cannot move past removed blocks. Preserve all monetary effects,
+    # expose the coverage gap (including when a pruned source can never supply it) and retry the same cursor.
+    if not prefix and response.get("removedChainBlockHashes") and not incomplete:
+        incomplete = "acceptance_data_incomplete"
+    KeyValueStore.set(INCOMPLETE_KEY, incomplete, session=s)
+    if incomplete:
+        _logger.warning("Incomplete index coverage: %s; preserving the accepted prefix", incomplete)
     if not prefix:
         return None
 

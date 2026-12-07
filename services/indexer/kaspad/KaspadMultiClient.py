@@ -32,13 +32,47 @@ class KaspadMultiClient(object):
     async def initialize_all(self):
         tasks = [asyncio.create_task(k.ping()) for k in self.kaspads]
 
-        for t in tasks:
-            await t
-
+        results = await asyncio.gather(*tasks)
         identity = self.identity()
-        for k in self.kaspads:
-            if identity is not None and k.is_synced:
-                k.same_chain = await self._on_chain(k, *identity)
+        for k, result in zip(self.kaspads, results):
+            k.same_chain = bool(result) and bool(k.is_synced) and (
+                identity is None or await self._on_chain(k, *identity))
+            if not result:
+                k.is_synced = k.is_utxo_indexed = False
+
+    @staticmethod
+    async def _require_block(k, block_hash):
+        response = (await k.request("getBlockRequest",
+                                    {"hash": block_hash, "includeTransactions": False}))["getBlockResponse"]
+        block = response.get("block") or {}
+        if (response.get("error") or not isinstance(block.get("header"), dict)
+                or block.get("verboseData", {}).get("hash") != block_hash):
+            raise RuntimeError(f"Node cannot verify block {block_hash}")
+        return block
+
+    @classmethod
+    async def _verify_genesis(cls, k, expected_genesis):
+        if expected_genesis:
+            block = await cls._require_block(k, expected_genesis)
+            if block["header"].get("parents"):
+                raise RuntimeError("Expected genesis is not a parentless block")
+
+    async def verify_expected_genesis(self, expected_genesis):
+        await self._verify_genesis(self.__get_kaspad(), expected_genesis)
+
+    async def bootstrap_identity(self, expected_genesis):
+        """Read bootstrap metadata from one selected endpoint, not a mixture of failover responses."""
+        k = self.__get_kaspad()
+        await self._verify_genesis(k, expected_genesis)
+        dag = (await k.request("getBlockDagInfoRequest", {}))["getBlockDagInfoResponse"]
+        network, start = dag.get("networkName"), dag.get("pruningPointHash")
+        if dag.get("error") or not network or not start:
+            raise RuntimeError("Node cannot establish initial index identity")
+        block = await self._require_block(k, start)
+        from_genesis = not block["header"].get("parents")
+        if expected_genesis and from_genesis and start != expected_genesis:
+            raise RuntimeError("Initial history belongs to another genesis")
+        return network, start, from_genesis
 
     @staticmethod
     async def _on_chain(k, network, anchor_hash):

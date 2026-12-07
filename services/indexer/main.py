@@ -44,53 +44,28 @@ task_runner = None
 shutdown_event = threading.Event()
 
 
-def chain_identity():
-    # the network and the newest block the index is built on (the cursor, else where history starts)
-    network = KeyValueStore.get("network_name")
-    anchor = KeyValueStore.get("vspc_last_start_hash") or KeyValueStore.get("history_start_hash")
-    return (network, anchor) if network and anchor else None
-
-
-client.identity = chain_identity
+client.identity = KeyValueStore.chain_identity
 
 
 async def main():
-    # initialize kaspads; a node on another chain than the index is never used (KaspadMultiClient)
+    # Reject legacy/partial metadata before the first node request or any identity write.
+    identity = KeyValueStore.chain_identity()
     await client.initialize_all()
-
-    # wait for client to be synced
-    while client.kaspads[0].is_synced == False:
-        _logger.info('Client not synced yet. Waiting...')
+    while not any(k.is_synced and k.is_utxo_indexed for k in client.kaspads):
+        _logger.info('No synced indexed node yet. Waiting...')
         await asyncio.sleep(60)
+        await client.initialize_all()
 
-    # optional trusted genesis: refuse to index (even the first time) from a node that does not have it
     expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
-    if expected_genesis:
-        genesis = (await client.request("getBlockRequest", {"hash": expected_genesis, "includeTransactions": False}))
-        genesis = genesis["getBlockResponse"]
-        if genesis.get("error") or genesis.get("block", {}).get("header", {}).get("parents"):
-            raise SystemExit(f"kaspad is not on the expected chain: genesis {expected_genesis} not found")
-        _logger.info(f"Node has the expected genesis {expected_genesis}.")
-
-    # find last acceptedTx's block hash, when restarting this tool
-    start_hash = KeyValueStore.get("vspc_last_start_hash")
-
-    # empty database: backfill from the earliest block the node retains and record where history starts, once (a
-    # restart before the first cursor commit must not move it forward). Starting at the tip would silently drop all
-    # earlier history.
-    if not start_hash:
-        start_hash = KeyValueStore.get("history_start_hash")
-    if not start_hash:
-        daginfo = await client.request("getBlockDagInfoRequest", {})
-        start_hash = daginfo["getBlockDagInfoResponse"]["pruningPointHash"]
-        start_block = await client.request("getBlockRequest", {"hash": start_hash, "includeTransactions": False})
-        from_genesis = not start_block["getBlockResponse"]["block"]["header"].get("parents")
-        KeyValueStore.set("history_from_genesis", "true" if from_genesis else "false")
-        KeyValueStore.set("history_start_hash", start_hash)
-
-    if not KeyValueStore.get("network_name"):  # first start, or a database from before the identity check
-        daginfo = await client.request("getBlockDagInfoRequest", {})
-        KeyValueStore.set("network_name", daginfo["getBlockDagInfoResponse"]["networkName"])
+    if identity is None:
+        # Choose the history start and verify the expected genesis on the same node.
+        network, start_hash, from_genesis = await client.bootstrap_identity(expected_genesis)
+        KeyValueStore.initialize_chain_identity(network, start_hash, from_genesis)
+        # All subsequent failovers must match the identity just committed.
+        await client.initialize_all()
+    else:
+        _, start_hash = identity
+    await client.verify_expected_genesis(expected_genesis)
 
     _logger.info(f"Start hash: {start_hash}, network: {KeyValueStore.get('network_name')}")
 

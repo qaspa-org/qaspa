@@ -20,10 +20,10 @@ class FakeNode:
 
     async def request(self, command, params=None, timeout=60, retry=0):
         if command == "getBlockDagInfoRequest":
-            return {"getBlockDagInfoResponse": {"networkName": self.network}}
+            return {"getBlockDagInfoResponse": {"networkName": self.network, "pruningPointHash": ANCHOR}}
         if command == "getBlockRequest":
             if self.knows_anchor and params["hash"] == ANCHOR:
-                return {"getBlockResponse": {"block": {"verboseData": {"hash": ANCHOR}}}}
+                return {"getBlockResponse": {"block": {"header": {}, "verboseData": {"hash": ANCHOR}}}}
             return {"getBlockResponse": {"error": {"message": "block not found"}}}
         return {"node": self.kaspad_host}
 
@@ -69,3 +69,11 @@ def test_before_the_first_start_any_synced_node_is_used():
     c = client(FakeNode("any", network="whatever"), identity=None)
     asyncio.run(c.initialize_all())
     assert used(c) == "any"
+
+
+def test_bootstrap_verifies_exact_genesis_on_selected_node():
+    c = client(FakeNode("good"), identity=None)
+    asyncio.run(c.initialize_all())
+    assert asyncio.run(c.bootstrap_identity(ANCHOR)) == ("kaspa-devnet", ANCHOR, True)
+    with pytest.raises(RuntimeError, match="cannot verify block"):
+        asyncio.run(c.bootstrap_identity("bb" * 32))
