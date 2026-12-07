@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# H4 supplement (WALLET_GOAL W5.6): lost submission acknowledgement and same-byte resume on the chain H4 left
+# behind, with the wallet H4 restored. Not a substitute for H4 itself; it extends it on the same chain.
+#
+#   h4_supplement.sh <h4 output dir (H4_OUTPUT_DIR of h4_from_artifact.sh)> <h4.sh work dir>
+#
+# The retained node database and wallet profiles are copied first: the H5 handoff stays untouched. The node runs the
+# same-source kaspad (KASPAD_BIN) on loopback; MINER_BIN advances the chain paying a public corpus address.
+# A send from the restored wallet commits its possibly-submitted marker, its submission frame is held by a proxy (it
+# never reaches the node) and the CLI is killed; after restart the operation is possibly submitted, a second payment
+# with the same intent is refused, `pq resume` sends the original bytes (same txid, same full hash, the node's mempool
+# witnesses equal the saved ones) and the payment is accepted with the exact amount on the node.
+#
+# Needs: KASPAD_BIN, MINER_BIN, CLI_LINUX_BIN, OBSERVER_PYTHON, Docker with linux/amd64.
+set -euo pipefail
+: "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}"
+out="$(cd "${1:?usage: h4_supplement.sh <h4 output dir> <h4 work dir>}" && pwd)"
+h4work="$(cd "${2:?usage}" && pwd)"
+here="$(cd "$(dirname "$0")" && pwd)"
+RPC_PORT=${RPC_PORT:-26130}; BORSH_PORT=${BORSH_PORT:-27130}; P2P_PORT=${P2P_PORT:-26131}; PROXY_PORT=${PROXY_PORT:-27199}
+PW=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/h2/wallet_h2_payout.json"))["backup"]["password"])')
+work="$(mktemp -d)"
+ctr="qaspa-wallet-h4s-$$"
+pids=()
+cleanup() {
+    for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || true; done
+    docker rm -f "$ctr" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+NODE_GRPC="127.0.0.1:$RPC_PORT"
+# shellcheck source=lib.sh
+source "$here/lib.sh"
+
+cp -a "$out/appdir" "$work/appdir"
+cp -a "$h4work/alice2" "$work/alice2"
+BOB=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$h4work"'/h4-receipt.json"))["spend_recovered"]["to"])')
+"$KASPAD_BIN" --pq-devnet --appdir="$work/appdir" --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp \
+    --nodnsseed --rpclisten=127.0.0.1:$RPC_PORT --rpclisten-borsh=127.0.0.1:$BORSH_PORT --listen=127.0.0.1:$P2P_PORT \
+    >"$work/node.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
+OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
+"$MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" --threads 2 --target-bps 1 --stats-port 0 >"$work/miner.log" 2>&1 &
+miner=$!; pids+=($miner)
+for _ in $(seq 120); do [ "$(observe synced)" = '{"synced": true}' ] && break; sleep 1; done
+kill -STOP "$miner"   # no blocks while the held submission is in flight
+start_cli_container
+NODE_URL="ws://host.docker.internal:$BORSH_PORT"; PROXY_URL="ws://host.docker.internal:$PROXY_PORT"
+echo "== supplement on the H4 chain: work $work"
+
+AMOUNT=100000000
+rm -f "$work/held"
+"$OBSERVER_PYTHON" "$here/hold_proxy.py" "$PROXY_PORT" "127.0.0.1:$BORSH_PORT" 3000 "$work/held" 2>/dev/null &
+proxy=$!; pids+=($proxy)
+sleep 1
+( KILLED_SESSION=1 SESSION_PW=$PW session s1 alice2 "$PROXY_URL" "pq open h2-payout" "opened" "pq send $BOB $AMOUNT 1000000" "never" ) &
+held=$!
+for _ in $(seq 120); do [ -f "$work/held" ] && break; sleep 1; done
+[ -f "$work/held" ] || fail "the submission never reached the proxy"
+docker exec "$ctr" pkill -9 -f /work/cli/kaspa-cli || true
+wait "$held" 2>/dev/null || true
+kill "$proxy" 2>/dev/null || true
+
+SESSION_PW=$PW session s2 alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq status" "possibly submitted" \
+    "pq send $BOB $AMOUNT 1000000" "unresolved payment $ID|Insufficient funds" "pq status" "possibly submitted"
+OP=$(grab s2 "^operation ($ID) possibly submitted"); TX=$(grab s2 'possibly submitted [^:]*: txid=(\w+)')
+HASH=$(grab s2 'possibly submitted .*full_hash=(\w+)'); WIT=$(grab s2 'possibly submitted .*witness_sha256=(\w+)')
+[ "$(observe mempool "$TX" | "$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["found"])')" = False ] \
+    || fail "the held submission reached the node"
+# refused either because the intent matches the unresolved payment or because its inputs are reserved by it: no new
+# operation exists after the attempt
+[ "$("$OBSERVER_PYTHON" -c 'import json,re,sys
+outs=[json.loads(l)["output"] for l in open(sys.argv[1])]
+print(len(re.findall(r"^operation \S+ ", outs[-1], re.M)) == len(re.findall(r"^operation \S+ ", outs[3], re.M)))' "$work/s2.out")" = True ] \
+    || fail "a second operation was created"
+echo "   $OP ($TX) possibly submitted after the kill, never reached the node; a second payment was refused"
+
+SESSION_PW=$PW session s3 alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq resume $OP" "^operation $ID [a-z]"
+[ "$(grab s3 'txid=(\w+)')" = "$TX" ] && [ "$(grab s3 'full_hash=(\w+)')" = "$HASH" ] || fail "resume changed the signed bytes"
+observe mempool "$TX" | "$OBSERVER_PYTHON" -c '
+import hashlib, json, sys
+m = json.load(sys.stdin)
+assert m["found"], "not in the mempool"
+assert hashlib.sha256(b"".join(bytes.fromhex(s) for s in m["signature_scripts"])).hexdigest() == sys.argv[1]' "$WIT" \
+    || fail "the node holds other witnesses than the saved bytes"
+kill -CONT "$miner"
+for i in $(seq 40); do
+    SESSION_PW=$PW session "s4-$i" alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq status $OP" "^operation $ID [a-z]"
+    [ "$(op_state "s4-$i" "$OP")" = accepted ] && break
+    sleep 10
+done
+[ "$(op_state "s4-$i" "$OP")" = accepted ] || fail "$OP not accepted"
+observe utxos "$BOB" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin)
+assert u.get(sys.argv[1]+":0", [0])[0] == int(sys.argv[2]), u' "$TX" "$AMOUNT" || fail "bob's output on the node"
+echo "   resumed with the same txid, full hash and witnesses; accepted; bob holds $AMOUNT on the node"
+cat "$work"/*.out >"$work/transcript.jsonl"
+echo "== H4 SUPPLEMENT PASS (op $OP, tx $TX, transcript $work/transcript.jsonl)"
