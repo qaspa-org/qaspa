@@ -69,3 +69,7 @@ Boundary verifier: `python3 utxo_queue_boundary_spike.py`, [raw results](queue_b
 ## Receiver stream integrity
 
 [Source audit and candidate guard](../UTXO_COMMITMENT_RECEIVER_INTEGRITY_2026-12-07.md). `python3 rq01_ibd_receiver_spike.py`: [raw result](rq01_ibd_receiver_results.json), 9,724 bounded streams, 0 map/multiset mismatches among guarded accepted streams. Not actual MuHash collisions, network or native RocksDB tests.
+
+## Same-root queue classification
+
+[Report and matched native experiment](../UTXO_COMMITMENT_PARALLEL_AND_NATIVE_COMPARISON_2026-12-07.md). `python3 rq01_queue_parallel_spike.py`: [raw result](rq01_queue_parallel_results.json), 4,936 exact transition matches including guard boundary and fallback. Sequential model, not threaded performance or native consensus.
