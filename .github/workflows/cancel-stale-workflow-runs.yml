@@ -88,10 +88,19 @@ jobs:
               github.paginate(
                 github.rest.actions.listWorkflowRunsForRepo,
                 { owner, repo, branch: current.branch, status, per_page: 100 },
-                response => response.data.workflow_runs
+                response => Array.isArray(response.data?.workflow_runs) ? response.data.workflow_runs : []
               )
             ));
-            const runs = [...new Map(runPages.flat().map(run => [run.id, run])).values()];
+            const invalidPages = runPages.filter(page => !Array.isArray(page)).length;
+            if (invalidPages > 0) {
+              core.warning(`Ignored ${invalidPages} invalid active-run page response(s); no runs from those pages will be cancelled.`);
+            }
+            const runs = [...new Map(
+              runPages
+                .flatMap(page => Array.isArray(page) ? page : [])
+                .filter(run => run && run.id != null)
+                .map(run => [run.id, run])
+            ).values()];
 
             const latest = await getLatestState();
             if (latest.branch !== current.branch || latest.headSha !== current.headSha || latest.baseSha !== current.baseSha || latest.headRepository !== current.headRepository) {
