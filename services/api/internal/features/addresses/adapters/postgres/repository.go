@@ -98,6 +98,8 @@ func (r *Repository) GetUTXOs(ctx context.Context, address string, limit, offset
 			Index:         int(row.OutputIndex),
 			Amount:        row.Amount,
 			ScriptType:    row.ScriptType,
+			Script:        row.ScriptPublicKey,
+			ScriptVersion: uint16(row.ScriptVersion),
 			IsCoinbase:    row.IsCoinbase,
 			BlockDAAScore: uint64(row.BlockDaaScore),
 		}

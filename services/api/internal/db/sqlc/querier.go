@@ -43,6 +43,7 @@ type Querier interface {
 	// Транзакции адреса с пагинацией
 	GetAddressTransactions(ctx context.Context, arg GetAddressTransactionsParams) ([]*GetAddressTransactionsRow, error)
 	// UTXO адреса с пагинацией
+	// script bytes and version are the actual output script (tx_outputs keeps the version)
 	GetAddressUTXOs(ctx context.Context, arg GetAddressUTXOsParams) ([]*GetAddressUTXOsRow, error)
 	// =============================================================================
 	// BLOCKS QUERIES

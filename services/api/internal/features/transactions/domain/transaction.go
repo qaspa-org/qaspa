@@ -32,6 +32,10 @@ type TxInput struct {
 	Sequence                uint64
 	PreviousOutpointAmount  *uint64
 	PreviousOutpointAddress *string
+	// set together with PreviousOutpointAmount when the previous output is indexed
+	PreviousOutpointScript        []byte
+	PreviousOutpointScriptVersion uint16
+	PreviousOutpointScriptType    string
 }
 
 // TxOutput represents a transaction output.

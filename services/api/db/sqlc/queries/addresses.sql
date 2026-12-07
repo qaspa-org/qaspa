@@ -23,16 +23,20 @@ WHERE address = $1;
 
 -- name: GetAddressUTXOs :many
 -- UTXO адреса с пагинацией
+-- script bytes and version are the actual output script (tx_outputs keeps the version)
 SELECT
-    transaction_id,
-    output_index,
-    amount,
-    script_type,
-    is_coinbase,
-    block_daa_score
-FROM utxos
-WHERE address = $1
-ORDER BY amount DESC
+    u.transaction_id,
+    u.output_index,
+    u.amount,
+    u.script_type,
+    u.script_public_key,
+    o.script_version,
+    u.is_coinbase,
+    u.block_daa_score
+FROM utxos u
+JOIN tx_outputs o ON o.transaction_id = u.transaction_id AND o.output_index = u.output_index
+WHERE u.address = $1
+ORDER BY u.amount DESC, u.transaction_id, u.output_index
 LIMIT $2 OFFSET $3;
 
 -- name: CountAddressTransactions :one

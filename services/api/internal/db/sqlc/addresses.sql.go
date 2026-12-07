@@ -212,15 +212,18 @@ func (q *Queries) GetAddressTransactions(ctx context.Context, arg GetAddressTran
 
 const getAddressUTXOs = `-- name: GetAddressUTXOs :many
 SELECT
-    transaction_id,
-    output_index,
-    amount,
-    script_type,
-    is_coinbase,
-    block_daa_score
-FROM utxos
-WHERE address = $1
-ORDER BY amount DESC
+    u.transaction_id,
+    u.output_index,
+    u.amount,
+    u.script_type,
+    u.script_public_key,
+    o.script_version,
+    u.is_coinbase,
+    u.block_daa_score
+FROM utxos u
+JOIN tx_outputs o ON o.transaction_id = u.transaction_id AND o.output_index = u.output_index
+WHERE u.address = $1
+ORDER BY u.amount DESC, u.transaction_id, u.output_index
 LIMIT $2 OFFSET $3
 `
 
@@ -231,15 +234,18 @@ type GetAddressUTXOsParams struct {
 }
 
 type GetAddressUTXOsRow struct {
-	TransactionID string `json:"transaction_id"`
-	OutputIndex   int32  `json:"output_index"`
-	Amount        uint64 `json:"amount"`
-	ScriptType    string `json:"script_type"`
-	IsCoinbase    bool   `json:"is_coinbase"`
-	BlockDaaScore int64  `json:"block_daa_score"`
+	TransactionID   string `json:"transaction_id"`
+	OutputIndex     int32  `json:"output_index"`
+	Amount          uint64 `json:"amount"`
+	ScriptType      string `json:"script_type"`
+	ScriptPublicKey []byte `json:"script_public_key"`
+	ScriptVersion   int16  `json:"script_version"`
+	IsCoinbase      bool   `json:"is_coinbase"`
+	BlockDaaScore   int64  `json:"block_daa_score"`
 }
 
 // UTXO адреса с пагинацией
+// script bytes and version are the actual output script (tx_outputs keeps the version)
 func (q *Queries) GetAddressUTXOs(ctx context.Context, arg GetAddressUTXOsParams) ([]*GetAddressUTXOsRow, error) {
 	rows, err := q.db.Query(ctx, getAddressUTXOs, arg.Address, arg.Limit, arg.Offset)
 	if err != nil {
@@ -254,6 +260,8 @@ func (q *Queries) GetAddressUTXOs(ctx context.Context, arg GetAddressUTXOsParams
 			&i.OutputIndex,
 			&i.Amount,
 			&i.ScriptType,
+			&i.ScriptPublicKey,
+			&i.ScriptVersion,
 			&i.IsCoinbase,
 			&i.BlockDaaScore,
 		); err != nil {

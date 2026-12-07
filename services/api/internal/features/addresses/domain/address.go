@@ -12,6 +12,8 @@ type UTXO struct {
 	Index         int
 	Amount        uint64
 	ScriptType    string
+	Script        []byte
+	ScriptVersion uint16
 	IsCoinbase    bool
 	BlockDAAScore uint64
 }
