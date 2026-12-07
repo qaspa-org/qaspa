@@ -65,3 +65,6 @@ cp h3/h3-receipt.json "$work/h3-receipt.original.json"
 
 OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
 H4_LABEL=H4 H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" "$here/h4.sh" "$work/h4-input.json"
+# the same disposable chain stays available for Services (H5): the node's database after H4 is kept, never reset
+docker stop "$node" >/dev/null 2>&1 || true
+echo "== chain after H4 preserved for Services: $work/appdir (resume with Mining's built-cli/kaspad as in the README)"
