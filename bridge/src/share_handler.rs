@@ -264,14 +264,27 @@ impl DuplicateSubmitGuard {
         }
     }
 
+    /// Bound lazy timestamp generations. A refreshed key can sit behind an older
+    /// live FIFO entry, so its stale generations cannot be pruned from the front
+    /// until that older entry expires. Compact only after the queue exceeds 2x
+    /// the live-entry limit; ordinary share submissions remain O(1).
+    fn compact_order_if_needed(&mut self) {
+        if self.order.len() <= self.max_entries.saturating_mul(2) {
+            return;
+        }
+        self.order.retain(|(key, timestamp)| self.entries.get(key).is_some_and(|entry| entry.ts == *timestamp));
+    }
+
     fn reserve(&mut self, key: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
         self.prune(now);
+        self.compact_order_if_needed();
         if let Some(entry) = self.entries.get(&key) {
             return Some(entry.outcome);
         }
         self.entries.insert(key.clone(), DuplicateSubmitEntry { ts: now, outcome: DuplicateSubmitOutcome::InFlight });
         self.order.push_back((key, now));
         self.prune(now);
+        self.compact_order_if_needed();
         None
     }
 
@@ -296,12 +309,14 @@ impl DuplicateSubmitGuard {
             e.ts = now;
             e.outcome = outcome;
             self.order.push_back((key.to_owned(), now));
+            self.compact_order_if_needed();
         }
     }
 
     /// A node-confirmed temporary refusal has no monetary effect; allow retry.
     fn forget(&mut self, key: &str) {
         self.entries.remove(key);
+        self.compact_order_if_needed();
     }
 }
 
@@ -1988,6 +2003,42 @@ mod retention_tests {
         guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
         assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(101)), None);
         assert_eq!(guard.reserve(first, start + Duration::from_secs(102)), Some(DuplicateSubmitOutcome::Accepted));
+    }
+
+    #[test]
+    fn duplicate_guard_bounds_stale_generations_under_hot_refresh_and_forget() {
+        let start = Instant::now();
+        let mut refreshed = DuplicateSubmitGuard::new(Duration::from_secs(180), 2);
+        assert_eq!(refreshed.reserve("old-live".into(), start), None);
+        assert_eq!(refreshed.reserve("hot-retry".into(), start + Duration::from_secs(1)), None);
+        for second in 2..=100u64 {
+            refreshed.set_outcome(
+                "hot-retry",
+                start + Duration::from_secs(second),
+                DuplicateSubmitOutcome::Unconfirmed {
+                    actual_hash: Hash::from_bytes([9; 32]),
+                    was_duplicate: false,
+                    nonce: 17,
+                    blue_score: 0,
+                },
+            );
+        }
+        assert!(refreshed.order.len() <= refreshed.max_entries.saturating_mul(2));
+        assert_eq!(refreshed.get("old-live", start + Duration::from_secs(101)), Some(DuplicateSubmitOutcome::InFlight));
+        assert!(matches!(
+            refreshed.get("hot-retry", start + Duration::from_secs(101)),
+            Some(DuplicateSubmitOutcome::Unconfirmed { .. })
+        ));
+
+        let mut forgotten = DuplicateSubmitGuard::new(Duration::from_secs(180), 2);
+        assert_eq!(forgotten.reserve("old-live".into(), start), None);
+        for index in 0..100u64 {
+            let key = format!("temporary-{index}");
+            assert_eq!(forgotten.reserve(key.clone(), start + Duration::from_secs(index + 1)), None);
+            forgotten.forget(&key);
+        }
+        assert!(forgotten.order.len() <= forgotten.max_entries.saturating_mul(2));
+        assert_eq!(forgotten.get("old-live", start + Duration::from_secs(101)), Some(DuplicateSubmitOutcome::InFlight));
     }
 
     #[test]
