@@ -1,0 +1,43 @@
+name: RQ01 isolated native research
+on:
+  push:
+    branches: [research/rq01-native-qualification-20261207]
+permissions:
+  contents: read
+concurrency:
+  group: rq01-isolated-native-research
+  cancel-in-progress: true
+jobs:
+  native-research:
+    name: RQ01 reference and WriteBatch smoke (research only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare native toolchain
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libsodium-dev libssl-dev
+          rustc +1.88.0 --version
+          cargo +1.88.0 --version
+      - name: Native source-vector tests
+        run: cargo +1.88.0 test --locked --release -p kaspa-muhash --lib
+      - name: Native MuHash control
+        run: |
+          export RQ01_DATA="$RUNNER_TEMP/rq01-records.bin"
+          python3 docs/product/research/fixtures/rq01_generate_native_records.py "$RQ01_DATA"
+          cargo +1.88.0 test --locked --release -p kaspa-muhash --test rq01_native_reference -- --ignored --exact rq01_same_workload --nocapture
+          rm "$RQ01_DATA"
+      - name: Compiled reference on same runner
+        run: |
+          cd docs/product/research/fixtures
+          g++ -O3 -std=c++17 -Wall -Wextra -Werror utxo_muhash_reference_spike.cpp -lsodium -lcrypto -o "$RUNNER_TEMP/rq01-reference"
+          "$RUNNER_TEMP/rq01-reference" 10000 1
+          "$RUNNER_TEMP/rq01-reference" 10000 32
+          "$RUNNER_TEMP/rq01-reference" 200000 32
+          "$RUNNER_TEMP/rq01-reference" 200000 128
+      - name: Native RocksDB process recovery
+        run: cargo +1.88.0 test --locked -p kaspa-database --test rq01_writebatch_recovery -- --ignored --exact rq01_writebatch_recovery --nocapture
