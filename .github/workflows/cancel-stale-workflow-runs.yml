@@ -69,8 +69,8 @@ jobs:
             );
 
             const latest = await getLatestState();
-            if (latest.branch !== current.branch || latest.headSha !== current.headSha || latest.baseSha !== current.baseSha) {
-              core.info("A newer commit arrived during discovery; its run will perform cleanup.");
+            if (latest.branch !== current.branch || latest.headSha !== current.headSha || latest.baseSha !== current.baseSha || latest.headRepository !== current.headRepository) {
+              core.info("PR/branch state changed during discovery; the newer run will perform cleanup.");
               return;
             }
 
@@ -121,8 +121,9 @@ jobs:
               const latestBeforeCancel = await getLatestState();
               if (latestBeforeCancel.branch !== current.branch ||
                   latestBeforeCancel.headSha !== current.headSha ||
-                  latestBeforeCancel.baseSha !== current.baseSha) {
-                core.info("Branch head/base moved before the next cancellation; stopping cleanup.");
+                  latestBeforeCancel.baseSha !== current.baseSha ||
+                  latestBeforeCancel.headRepository !== current.headRepository) {
+                core.info("PR/branch head, base, or source repository changed before the next cancellation; stopping cleanup.");
                 stoppedBecauseStateChanged = true;
                 break;
               }
