@@ -3,7 +3,8 @@
 # ("Resume the retained H3 node for Wallet H4").
 #
 #   h4_from_artifact.sh --run <Mining Network Baseline run id>    download, then run
-#   h4_from_artifact.sh <extracted artifact root>                 run on an already extracted artifact
+#   h4_from_artifact.sh <extracted artifact root>                 replay only, not qualified H4
+# Optional H4_OUTPUT_DIR: new directory for public receipt and stopped node for H5.
 #
 # With --run, the run must be a SUCCESSFUL "Mining Network Baseline" run whose head is the current head of PR #34; a
 # failed or cancelled run's always() upload is diagnostic, not H3. The artifact's checksums and Mining's offline
@@ -19,6 +20,8 @@ set -euo pipefail
 : "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}" "${MINER_BIN:?}"
 here="$(cd "$(dirname "$0")" && pwd)"
 fail() { echo "FAIL: $*"; exit 1; }
+label=H4-REPLAY
+run=""
 if [ "${1:-}" = "--run" ]; then
     run=${2:?run id}
     meta=$(gh run view "$run" -R qaspa-org/qaspa --json name,status,conclusion,headSha -q '"\(.name)|\(.status)|\(.conclusion)|\(.headSha)"')
@@ -29,6 +32,8 @@ if [ "${1:-}" = "--run" ]; then
     [ "$sha" = "$head" ] || fail "run $run is for $sha, but PR #34's head is $head"
     art="$(mktemp -d)"
     gh run download "$run" -R qaspa-org/qaspa -n "mining-network-$sha" -D "$art"
+    [ "$(cat "$art/source.txt")" = "$sha" ] || fail "artifact source differs from successful run"
+    label=H4
     echo "== H3 artifact of successful run $run at $sha in $art"
 else
     art="$(cd "${1:?usage: h4_from_artifact.sh --run <id> | <artifact root>}" && pwd)"
@@ -40,11 +45,15 @@ shasum -a 256 -c artifact-inputs.sha256 >/dev/null || fail "artifact-inputs.sha2
 python3 h3/pq_mining_h3_handoff.py h3/h3-receipt.json --check || fail "Mining's offline H3 check"
 echo "== artifact checksums and Mining's offline H3 check pass"
 
-work="$(mktemp -d)"
+if [ -n "${H4_OUTPUT_DIR:-}" ]; then
+    mkdir -m 700 "$H4_OUTPUT_DIR"
+    work="$(cd "$H4_OUTPUT_DIR" && pwd)"
+else
+    work="$(mktemp -d)"
+fi
 cp -a h3/node-data "$work/appdir"
 node="qaspa-wallet-h3node-$$"
-miner=""
-trap 'docker rm -f "$node" >/dev/null 2>&1 || true; [ -n "$miner" ] && kill "$miner" 2>/dev/null || true' EXIT
+trap 'docker rm -f "$node" >/dev/null 2>&1 || true' EXIT
 GRPC_PORT=${H4_GRPC_PORT:-26110}; BORSH_PORT=${H4_BORSH_PORT:-27110}
 # Mining's binary was built on its CI runner; a current Debian base provides a new enough glibc and Python
 docker run -d --platform linux/amd64 --name "$node" -v "$art:/art:ro" -v "$work:/work" -v "$here:/drv:ro" \
@@ -52,9 +61,11 @@ docker run -d --platform linux/amd64 --name "$node" -v "$art:/art:ro" -v "$work:
     cp /art/built-cli/kaspad /work/kaspad && chmod +x /work/kaspad
     /work/kaspad --pq-devnet --appdir /work/appdir --utxoindex --enable-unsynced-mining --nologfiles \
         --rpclisten=127.0.0.1:16110 --rpclisten-borsh=127.0.0.1:17110 --listen=127.0.0.1:16111 >/work/node.log 2>&1 &
+    node_pid=$!
+    echo "$node_pid" >/work/node.pid
     python3 /drv/hold_proxy.py 26110 127.0.0.1:16110 1000000000000 /work/never-held &
     python3 /drv/hold_proxy.py 27110 127.0.0.1:17110 1000000000000 /work/never-held &
-    wait' >/dev/null
+    wait "$node_pid"' >/dev/null
 for _ in $(seq 120); do "$OBSERVER_PYTHON" "$here/observe.py" "127.0.0.1:$GRPC_PORT" dag >/dev/null 2>&1 && break; sleep 1; done
 "$OBSERVER_PYTHON" "$here/observe.py" "127.0.0.1:$GRPC_PORT" dag >/dev/null || { tail -20 "$work/node.log"; fail "the retained node did not start"; }
 echo "== retained H3 node resumed from a copy of its database (log $work/node.log)"
@@ -62,9 +73,44 @@ echo "== retained H3 node resumed from a copy of its database (log $work/node.lo
 python3 h3/pq_mining_h3_handoff.py h3/h3-receipt.json --grpc "127.0.0.1:$GRPC_PORT" \
     --wrpc-borsh "ws://host.docker.internal:$BORSH_PORT" >"$work/h4-input.json" || fail "Mining's converter"
 cp h3/h3-receipt.json "$work/h3-receipt.original.json"
+if [ "$label" = H4 ]; then
+    python3 - "$work/h4-input.json" "$run" "$sha" <<'PY'
+import json,sys
+from pathlib import Path
+p = Path(sys.argv[1])
+data = json.loads(p.read_text())
+assert data["source"]["mining_commit"] == sys.argv[3]
+data["source"]["mining_run_id"] = int(sys.argv[2])
+p.write_text(json.dumps(data, indent=2) + "\n")
+PY
+fi
 
 OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
-H4_LABEL=H4 H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" "$here/h4.sh" "$work/h4-input.json"
+H4_LABEL="$label" H4_RECEIPT_OUT="$work/h4-receipt.json" H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" "$here/h4.sh" "$work/h4-input.json"
 # the same disposable chain stays available for Services (H5): the node's database after H4 is kept, never reset
-docker stop "$node" >/dev/null 2>&1 || true
-echo "== chain after H4 preserved for Services: $work/appdir (resume with Mining's built-cli/kaspad as in the README)"
+# Stop the actual node via its handled SIGINT, not the shell hosting its background process.
+docker exec "$node" bash -c 'kill -INT "$(cat /work/node.pid)"'
+for _ in $(seq 120); do
+    [ "$(docker inspect -f '{{.State.Running}}' "$node")" = false ] && break
+    sleep 1
+done
+[ "$(docker inspect -f '{{.State.Running}}' "$node")" = false ] || fail "node did not close its database"
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$node")" = 0 ] || fail "node did not exit cleanly"
+grep -Fq 'Kaspad has stopped' "$work/node.log" || fail "no graceful kaspad shutdown evidence"
+# Bind the public receipt, original H3 metadata, binary and closed node snapshot.
+python3 - "$work" <<'PY'
+from pathlib import Path
+import hashlib, sys
+root = Path(sys.argv[1])
+files = [root / name for name in ("h4-receipt.json", "h3-receipt.original.json", "kaspad")]
+files += sorted(p for p in (root / "appdir").rglob("*") if p.is_file())
+assert len(files) > 3
+with (root / "h4-artifact.sha256").open("w") as out:
+    for path in files:
+        assert not path.is_symlink()
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        out.write(f"{digest}  {path.relative_to(root)}\n")
+PY
+(cd "$work" && shasum -a 256 -c h4-artifact.sha256 >/dev/null)
+echo "== $label chain retained for Services: $work (public receipt, exact node binary, closed appdir, checksums)"

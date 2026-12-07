@@ -47,6 +47,18 @@ def main():
         r = rpc(target, "getBlockRequest", {"hash": args[0], "includeTransactions": False})["getBlockResponse"]
         header = r.get("block", {}).get("header", {})
         print(json.dumps({"found": not r.get("error") and bool(header), "parentless": not header.get("parents")}))
+    elif what == "selected":
+        genesis, *txids = args
+        r = rpc(target, "getVirtualSelectedParentChainFromBlockRequest",
+                {"startHash": genesis, "includeAcceptedTransactionIds": True})["getVirtualSelectedParentChainFromBlockResponse"]
+        if r.get("error"):
+            raise SystemExit(r["error"])
+        added = r.get("addedChainBlockHashes", [])
+        acceptance = r.get("acceptedTransactionIds", [])
+        if not added or [item.get("acceptingBlockHash") for item in acceptance] != added:
+            raise SystemExit("missing retained selected-chain acceptance")
+        accepted = {txid for item in acceptance for txid in item.get("acceptedTransactionIds", [])}
+        print(json.dumps({"sink": added[-1], "accepted": sorted(set(txids) & accepted)}))
     elif what == "dag":
         r = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
         # this proto copy has no `sink`: block count and tips identify the DAG view

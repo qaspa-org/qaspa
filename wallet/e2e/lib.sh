@@ -7,12 +7,41 @@ observe() { "$OBSERVER_PYTHON" "$here/observe.py" "$NODE_GRPC" "$@"; }
 start_cli_container() {
     mkdir -p "$work/cli" "$work/offline"
     cp "$CLI_LINUX_BIN" "$work/cli/kaspa-cli"
-    docker run -d --platform linux/amd64 --name "$ctr" --add-host host.docker.internal:host-gateway -v "$work:/work" -v "$here:/drv:ro" rust:1-bookworm sleep infinity >/dev/null
+    # Linux Docker bridge cannot reach a host service bound to 127.0.0.1. Keep the devnet private.
+    local network=(--add-host host.docker.internal:host-gateway)
+    WALLET_CLI_HOST_NET=0
+    if [[ "$(uname -s)" == Linux ]]; then
+        network=(--network host)
+        WALLET_CLI_HOST_NET=1
+    fi
+    # Support binaries built against the newer native CI glibc; Python drives the existing PTY harness.
+    docker run -d --platform linux/amd64 --name "$ctr" "${network[@]}" -v "$work:/work" -v "$here:/drv:ro" python:3.13-slim-trixie sleep infinity >/dev/null
+}
+
+# Kill the exact CLI executable in this disposable container, never a host process.
+kill_cli() {
+    docker exec "$ctr" python3 -c '
+import os, signal
+killed = 0
+for pid in os.listdir("/proc"):
+    if not pid.isdecimal():
+        continue
+    try:
+        if os.readlink(f"/proc/{pid}/exe") == "/work/cli/kaspa-cli":
+            os.kill(int(pid), signal.SIGKILL)
+            killed += 1
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        pass
+assert killed == 1, f"expected one held CLI process, killed {killed}"
+'
 }
 
 # session <name> <home> <url> <command> <expect> [<command> <expect>]...: one fresh kaspa-cli process
 session() {
     local name=$1 home=$2 url=$3; shift 3
+    if [[ "${WALLET_CLI_HOST_NET:-0}" == 1 && "$url" == ws://host.docker.internal:* ]]; then
+        url="ws://127.0.0.1:${url##*:}"
+    fi
     "$OBSERVER_PYTHON" - "$work/$name.json" "$url" "$@" <<'PY'
 import json, sys
 out, url, rest = sys.argv[1], sys.argv[2], sys.argv[3:]

@@ -139,7 +139,7 @@ sleep 1
 held_session=$!
 for _ in $(seq 120); do [ -f "$work/held" ] && break; sleep 1; done
 [ -f "$work/held" ] || fail "the submission never reached the proxy"
-docker exec "$ctr" pkill -9 -f /work/cli/kaspa-cli || true
+kill_cli
 wait "$held_session" 2>/dev/null || true
 kill "$proxy" 2>/dev/null || true
 wait "$proxy" 2>/dev/null || true

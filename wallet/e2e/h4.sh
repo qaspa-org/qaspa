@@ -22,12 +22,16 @@ set -euo pipefail
 : "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}"
 receipt=$(cd "$(dirname "${1:?usage: h4.sh <h3-receipt.json>}")" && pwd)/$(basename "$1")
 here="$(cd "$(dirname "$0")" && pwd)"
-LABEL=${H4_LABEL:-H4}
+LABEL=${H4_LABEL:-H4-REPLAY}
 work="$(mktemp -d)"
 ctr="qaspa-wallet-h4-$$"
 pids=()
 cleanup() {
-    for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || true; done
+    for p in ${pids[@]+"${pids[@]}"}; do
+        kill -TERM "$p" 2>/dev/null || true
+        kill -CONT "$p" 2>/dev/null || true
+        wait "$p" 2>/dev/null || true
+    done
     docker rm -f "$ctr" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -77,6 +81,20 @@ PY
 
 echo "== $LABEL: work $work; node grpc $NODE_GRPC, wrpc $NODE_URL"
 [ "$(field payout_address)" = "$H2_PAYOUT" ] || fail "the H3 reward is not paid to the H2 payout address"
+if [ "$LABEL" = H4 ]; then
+    "$OBSERVER_PYTHON" - "$receipt" "$here/h2/wallet_h2_payout.json" "$here/h2/wallet_h2_payout.backup" <<'PY' || fail "H3/H2 provenance"
+import hashlib, json, re, sys
+from pathlib import Path
+h3, h2 = (json.loads(Path(p).read_text()) for p in sys.argv[1:3])
+source = h3["source"]
+assert type(source["mining_run_id"]) is int and source["mining_run_id"] > 0
+assert re.fullmatch(r"[0-9a-f]{40}", source["mining_commit"])
+assert re.fullmatch(r"[0-9a-f]{64}", source["h3_receipt_sha256"])
+assert source["h2"]["batch_digest"] == h2["batch"]["digest"]
+assert source["h2"]["backup_sha256"] == h2["backup"]["sha256"]
+assert hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest() == h2["backup"]["sha256"]
+PY
+fi
 CHAIN=3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d
 GENESIS=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
 [ "$(field identity.chain_id)" = "$CHAIN" ] && [ "$(field identity.genesis)" = "$GENESIS" ] || fail "H3 names another chain"
@@ -167,7 +185,10 @@ ALICE_R=$(grab w6 '^(qaspa-dev1[0-9a-z]+)')
 PAY2=$(( PAY1 / 2 ))
 SESSION_PW=$BOB_PW session b3 bob "$NODE_URL" "pq open bob" "opened bob" "pq send $ALICE_R $PAY2 1000000" "^operation $ID [a-z]"
 P2_ID=$(grab b3 "^operation ($ID) submitted"); P2=$(grab b3 'submitted: txid=(\w+)')
+[ "$(grab b3 'submitted: .* inputs=([0-9a-f:,]+)')" = "$P1:0" ] || fail "p2 does not spend exactly the p1 receipt"
 wait_accepted bob "$BOB_PW" bob "$P2_ID" b4
+P2_FEE=$(grab b4 'accepted .*: .* fee=(\d+)'); P2_CHANGE=$(grab b4 'accepted .*: .* change=(\d+)')
+[ $((PAY2 + P2_FEE + P2_CHANGE)) = "$PAY1" ] || fail "p2 amounts do not add up"
 observe utxos "$ALICE_R" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin)
 assert {k: v[0] for k, v in u.items()} == {sys.argv[1]+":0": int(sys.argv[2])}, u' "$P2" "$PAY2" || fail "alice's receive on the node"
 
@@ -201,20 +222,49 @@ P3_ID=$(grab w9 "^operation ($ID) submitted"); P3=$(grab w9 'submitted: txid=(\w
 [ "$(echo "$P3_INPUTS" | tr ',' '\n' | sort | tr '\n' ' ')" = "$(printf '%s\n' "$P1:1" "$P2:0" | sort | tr '\n' ' ')" ] \
     || fail "p3 does not spend exactly the recovered change and receipt ($P3_INPUTS)"
 wait_accepted alice2 "$PW" h2-payout "$P3_ID" w10
+P3_FEE=$(grab w10 'accepted .*: .* fee=(\d+)'); P3_CHANGE=$(grab w10 'accepted .*: .* change=(\d+)')
+[ $((PAY3 + P3_FEE + P3_CHANGE)) = $((P1_CHANGE + PAY2)) ] || fail "p3 amounts do not add up"
 observe utxos "$BOB2" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin)
 assert {k: v[0] for k, v in u.items()} == {sys.argv[1]+":0": int(sys.argv[2])}, u' "$P3" "$PAY3" || fail "bob's recovered-funds payment on the node"
+
+# A virtual-only acceptance is not the closed prefix that Services indexes.
+selected_checkpoint() {
+    observe selected "$GENESIS" "${REWARD%:*}" "$P1" "$P2" "$P3" | "$OBSERVER_PYTHON" -c '
+import json,sys
+r=json.load(sys.stdin)
+assert set(r["accepted"]) == set(sys.argv[1:]), r
+print(json.dumps(r, sort_keys=True))' "${REWARD%:*}" "$P1" "$P2" "$P3"
+}
+for _ in $(seq 60); do
+    selected_checkpoint >"$work/selected.json" 2>/dev/null && break
+    sleep 2
+done
+selected_checkpoint >"$work/selected.json" || fail "H4 is not selected-chain accepted"
+if [ -n "$miner" ]; then
+    kill -TERM "$miner"
+    wait "$miner" 2>/dev/null || true
+    pids=()
+    miner=""
+fi
+selected_checkpoint >"$work/selected.json" || fail "H4 lost selected-chain acceptance at the paused checkpoint"
 
 "$OBSERVER_PYTHON" - "$work/h4-receipt.json" <<PY
 import json
 json.dump({
     "label": "$LABEL", "h3_receipt": json.load(open("$receipt")),
+    "wallet_commit": "$(git -C "$here" rev-parse HEAD)",
+    "selected_checkpoint": json.load(open("$work/selected.json")),
     "h2_fixture": "wallet/e2e/h2/wallet_h2_payout.json",
     "reward": {"outpoint": "$REWARD", "amount": $REWARD_AMOUNT, "premature_spend": "$PREMATURE"},
     "pay_with_change": {"operation": "$P1_ID", "txid": "$P1", "to": "$BOB", "amount": $PAY1, "fee": $P1_FEE, "change": $P1_CHANGE},
-    "receive_after_backup": {"txid": "$P2", "to": "$ALICE_R", "amount": $PAY2},
+    "receive_after_backup": {"txid": "$P2", "to": "$ALICE_R", "amount": $PAY2, "fee": $P2_FEE, "change": $P2_CHANGE},
     "restore": {"backup": "B1 (batch 1, made before the change and receive allocations)", "recovered": ["$P1:1", "$P2:0"]},
-    "spend_recovered": {"operation": "$P3_ID", "txid": "$P3", "to": "$BOB2", "amount": $PAY3, "inputs": "$P3_INPUTS"},
+    "spend_recovered": {"operation": "$P3_ID", "txid": "$P3", "to": "$BOB2", "amount": $PAY3, "fee": $P3_FEE, "change": $P3_CHANGE, "inputs": "$P3_INPUTS"},
 }, open("$work/h4-receipt.json", "w"), indent=2)
 PY
 cat "$work"/*.out >"$work/transcript.jsonl"
+if [ -n "${H4_RECEIPT_OUT:-}" ]; then
+    # Only the public receipt, not wallet profiles, backup material or transcripts.
+    cp "$work/h4-receipt.json" "$H4_RECEIPT_OUT"
+fi
 echo "== $LABEL PASS (receipt $work/h4-receipt.json, transcript $work/transcript.jsonl)"

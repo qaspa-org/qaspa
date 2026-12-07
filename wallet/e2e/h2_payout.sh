@@ -18,7 +18,7 @@ ctr="qaspa-wallet-h2-$$"
 trap 'docker rm -f "$ctr" >/dev/null 2>&1 || true' EXIT
 mkdir -p "$work/cli" "$work/offline"
 cp "$CLI_LINUX_BIN" "$work/cli/kaspa-cli"
-docker run -d --platform linux/amd64 --name "$ctr" -v "$work:/work" -v "$here:/drv:ro" rust:1-bookworm sleep infinity >/dev/null
+docker run -d --platform linux/amd64 --name "$ctr" -v "$work:/work" -v "$here:/drv:ro" python:3.13-slim-trixie sleep infinity >/dev/null
 
 session() { # name, then command/expect pairs
     local name=$1; shift
