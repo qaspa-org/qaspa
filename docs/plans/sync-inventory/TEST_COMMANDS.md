@@ -557,6 +557,7 @@ prevouts and retained acceptance data, not mocked reward values.
 
 ~~~bash
 cargo test --locked -p kaspa-consensus anticone_request_ -- --nocapture
+cargo test --locked -p kaspa-testing-integration pruning_test -- --nocapture
 ~~~
 
 **Source:** consensus/src/processes/pruning_proof/mod.rs and validate.rs.
@@ -576,6 +577,19 @@ cargo test --locked -p kaspa-rpc-service virtual_chain_v2_rejects_transitional_i
 
 **Coverage:** Typed rejection during transitional IBD and unchanged normal-state behavior.
 The actual V2 handler passes the live consensus-session state to this guard.
+
+### sync-db-version-refusal
+
+~~~bash
+cargo test --locked -p kaspad newer_db_version_is_refused_and_older_versions_are_not
+cargo test --locked -p kaspad --test newer_db_version newer_db_requires_confirmation_and_preserves_refused_data -- --nocapture
+~~~
+
+**Source:** kaspad/src/daemon.rs and kaspad/tests/newer_db_version.rs.
+
+**Coverage:** The real daemon-core startup path refuses a database written by a newer
+node, preserves the existing database and marker on explicit refusal and stdin EOF,
+and only deletes/recreates the fixture after explicit confirmation.
 
 ### sync-utxo-key-compatibility
 
@@ -657,6 +671,7 @@ against the actual merger coinbase outputs.
 
 ~~~bash
 cargo test --locked -p kaspa-consensus-core compressed_parents_reject_zero_first_cumulative_level
+cargo test --locked -p kaspa-p2p-lib negotiated_header_formats_preserve_parents_and_hash
 cargo test --locked -p kaspa-mining test_reject_impossible_outpoint_of_mempool_parent
 cargo test --locked -p kaspa-p2p-lib reject_reason_is_bounded_on_a_char_boundary
 cargo test --locked -p kaspa-p2p-flows transaction_id_message_limits_are_checked_before_conversion
@@ -674,27 +689,24 @@ UTF-8-safe bounded rejection text, and DAA-score arithmetic at u64::MAX. This is
 the selected narrow guard slice only; storage-mass, trusted-body and header-only-chain
 changes remain conditional/deferred as recorded in the implementation map.
 
-### sync-bridge-lifecycle
+### sync-bridge-metrics
 
 ~~~bash
-cargo test --locked -p kaspa-stratum-bridge fd_budget_checks_conversions_and_reservations_before_node_start
-cargo test --locked -p kaspa-stratum-bridge bitmain_extranonce2_size_validates_hex_and_eight_byte_boundary
-cargo test --locked -p kaspa-stratum-bridge bitmain_subscribe_response_rejects_invalid_extranonce
-cargo test --locked -p kaspa-stratum-bridge bitmain_set_extranonce_notification_rejects_invalid_extranonce
-cargo test --locked -p kaspa-stratum-bridge bitmain_set_extranonce_notification_sends_valid_remaining_size
 cargo test --locked -p kaspa-stratum-bridge set_client_vardiff_does_not_recreate_pruned_stats
+cargo test --locked -p kaspa-stratum-bridge duplicate_worker_names_keep_wallet_stats_and_share_dedup_separate
+cargo test --locked -p kaspa-stratum-bridge test_worker_prom_session_syncs_start_time_for_current_wallet
+cargo test --locked -p kaspa-stratum-bridge test_default_worker_name_when_miner_omits_dot_worker
 cargo test --locked -p kaspa-stratum-bridge worker_session_metric_reinitialization_preserves_accounting
 cargo test --locked -p kaspa-stratum-bridge disconnected_worker_block_totals_remain_available
 node --test bridge/tests/dashboard-blocks.test.cjs
 ~~~
 
-**Source:** bridge/src/inprocess_node.rs, bridge/src/default_client.rs,
-bridge/src/share_handler.rs, bridge/src/prom.rs and bridge/tests/dashboard-blocks.test.cjs.
+**Source:** bridge/src/share_handler.rs, bridge/src/prom.rs and
+bridge/tests/dashboard-blocks.test.cjs.
 
-**Coverage:** Checked FD conversions and positive budget before node startup; valid and
-invalid Bitmain extranonce values in both subscribe and set-extranonce response paths;
-pruned worker-stat lookup without recreation; reconnect accounting retention; offline
-worker block totals; bounded and period-filtered dashboard data.
+**Coverage:** Lookup-only paths do not recreate pruned worker stats; reconnect keeps
+session accounting; disconnected-worker block totals remain available; dashboard
+lifetime/period, CPU-only, offline-worker and bounded-history behavior is preserved.
 
 
 

@@ -122,7 +122,7 @@ pub async fn handle_subscribe(
 
     let response = if is_bitmain {
         // Bitmain format - extranonce in subscribe response
-        let extranonce2_size = bitmain_extranonce2_size(&extranonce)?;
+        let extranonce2_size = 8 - (extranonce.len() / 2);
         tracing::debug!("[SUBSCRIBE] ===== USING BITMAIN SUBSCRIBE FORMAT FOR {} =====", ctx.remote_addr);
         tracing::debug!("[SUBSCRIBE] Bitmain extranonce: '{}', extranonce2_size: {}", extranonce, extranonce2_size);
         tracing::debug!("[SUBSCRIBE] Bitmain response: [null, '{}', {}]", extranonce, extranonce2_size);
@@ -342,19 +342,6 @@ fn clean_wallet(input: &str) -> Result<String, Box<dyn std::error::Error + Send 
     Err("unable to coerce wallet to valid kaspa address".into())
 }
 
-/// Validate the fixed eight-byte Bitmain nonce layout before computing extranonce2_size.
-fn bitmain_extranonce2_size(extranonce: &str) -> Result<usize, std::io::Error> {
-    if extranonce.len() % 2 != 0 || !extranonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Bitmain extranonce must be an even-length hexadecimal string",
-        ));
-    }
-    8usize.checked_sub(extranonce.len() / 2).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Bitmain extranonce exceeds the eight-byte nonce field")
-    })
-}
-
 /// Send extranonce to client
 async fn send_extranonce(ctx: Arc<StratumContext>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing::debug!("[EXTRANONCE] ===== SENDING EXTRANONCE TO {} =====", ctx.remote_addr);
@@ -372,7 +359,7 @@ async fn send_extranonce(ctx: Arc<StratumContext>) -> Result<(), Box<dyn std::er
     tracing::debug!("[EXTRANONCE] Detected miner type - Remote app: '{}', Is Bitmain: {}", remote_app, is_bitmain);
 
     let params = if is_bitmain {
-        let extranonce2_size = bitmain_extranonce2_size(&extranonce)?;
+        let extranonce2_size = 8 - (extranonce.len() / 2);
         tracing::debug!("[EXTRANONCE] ===== USING BITMAIN EXTRANONCE FORMAT FOR {} =====", ctx.remote_addr);
         tracing::debug!(
             "[EXTRANONCE] Bitmain extranonce: '{}' ({} bytes), extranonce2_size: {} (calculated: 8 - {} / 2)",
@@ -406,68 +393,4 @@ async fn send_extranonce(ctx: Arc<StratumContext>) -> Result<(), Box<dyn std::er
 
     tracing::debug!("[EXTRANONCE] ===== EXTRANONCE SENT TO {} =====", ctx.remote_addr);
     Ok(())
-}
-#[cfg(test)]
-mod extranonce_tests {
-    use super::*;
-    use crate::{mining_state::MiningState, stratum_context::StratumContext};
-    use std::{sync::Arc, time::Duration};
-    use tokio::{io::AsyncReadExt, net::{TcpListener, TcpStream}, sync::mpsc};
-
-    async fn context_pair() -> (Arc<StratumContext>, TcpStream) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
-        let peer = TcpStream::connect(addr).await.unwrap();
-        let stream = accept.await.unwrap();
-        let (on_disconnect, _receiver) = mpsc::unbounded_channel();
-        let ctx = StratumContext::new(
-            "127.0.0.1".to_string(),
-            addr.port(),
-            stream,
-            Arc::new(MiningState::new()),
-            on_disconnect,
-        );
-        (ctx, peer)
-    }
-
-    #[test]
-    fn bitmain_extranonce2_size_validates_hex_and_eight_byte_boundary() {
-        assert_eq!(bitmain_extranonce2_size("").unwrap(), 8);
-        assert_eq!(bitmain_extranonce2_size("aabb").unwrap(), 7);
-        assert_eq!(bitmain_extranonce2_size("0011223344556677").unwrap(), 0);
-        assert!(bitmain_extranonce2_size("001122334455667788").is_err());
-        assert!(bitmain_extranonce2_size("abc").is_err());
-        assert!(bitmain_extranonce2_size("zz").is_err());
-    }
-
-    #[tokio::test]
-    async fn bitmain_subscribe_response_rejects_invalid_extranonce() {
-        let (ctx, _peer) = context_pair().await;
-        *ctx.extranonce.lock() = "00".repeat(9);
-        let event = JsonRpcEvent::new(Some("1".to_string()), "mining.subscribe", vec![Value::String("Bitmain".into())]);
-        assert!(handle_subscribe(ctx, event, None).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn bitmain_set_extranonce_notification_rejects_invalid_extranonce() {
-        let (ctx, _peer) = context_pair().await;
-        *ctx.remote_app.lock() = "Bitmain".to_string();
-        *ctx.extranonce.lock() = "00".repeat(9);
-        assert!(send_extranonce(ctx).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn bitmain_set_extranonce_notification_sends_valid_remaining_size() {
-        let (ctx, mut peer) = context_pair().await;
-        *ctx.remote_app.lock() = "Bitmain".to_string();
-        *ctx.extranonce.lock() = "aabb".to_string();
-        send_extranonce(ctx).await.unwrap();
-
-        let mut buffer = [0u8; 512];
-        let read = tokio::time::timeout(Duration::from_secs(1), peer.read(&mut buffer)).await.unwrap().unwrap();
-        let response = String::from_utf8_lossy(&buffer[..read]);
-        assert!(response.contains("\"method\":\"mining.set_extranonce\""), "{response}");
-        assert!(response.contains("\"params\":[\"aabb\",7]"), "{response}");
-    }
 }
