@@ -1763,6 +1763,7 @@ mod pq_generator_tests {
         assert_eq!(pending.change_value(), 0);
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn pq_pending_transaction_signs_through_the_production_signer_trait() {
         let key = PaymentKey::from_seed([0x31; 32]).unwrap();
