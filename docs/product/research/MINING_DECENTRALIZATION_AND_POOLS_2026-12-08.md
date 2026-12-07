@@ -1,6 +1,6 @@
 # RQ-18 — Mining launch distribution, pool concentration and PoW attack economics
 
-**Status:** source collection v0, 8 December 2026. **No recommendation or design selected.** This dossier gathers and classifies sources before a deeper comparison. It does not add a D-item, MVP package, implementation assignment, CI gate or approved consensus change.
+**Status:** source collection v1, 8 December 2026. The additional source notes below were checked against primary project/paper pages and market-source snapshots on 8 December; they remain non-conclusive. **No recommendation or design selected.** This dossier gathers and classifies sources before a deeper comparison. It does not add a D-item, MVP package, implementation assignment, CI gate or approved consensus change.
 
 **Existing authority:** [QASPA MVP](../QASPA_MVP.md), [OPEN_DECISIONS §6 and §17](../OPEN_DECISIONS.md), [D07/D17/D18](../DECISION_REGISTER.md), [R19/R20](../RISK_REGISTER.md), [Phase 2](../phases/PHASE_2_MINING_NETWORK.md), [Launch Readiness Checklist](../LAUNCH_READINESS_CHECKLIST.md).
 
@@ -136,6 +136,63 @@ The first snapshot is a data-quality example, not a concentration conclusion. Th
 | [Fork After Withholding (FAW) attacks on Bitcoin pools, ACM CCS 2017](https://doi.org/10.1145/3133956.3134019) | Peer-reviewed analysis of block-withholding and strategic fork behavior across pools; provides attack classes to map to share accounting and pool coordination. | Bitcoin pool model and assumptions; not a direct attack result for Qaspa/GHOSTDAG. |
 | [PPLNS reward optimization under block-withholding attacks (Blockchain: Research and Applications, 22 July 2026)](https://doi.org/10.1016/j.bcra.2026.100540) | Recent model of strategic block-withholding/delay under PPLNS and proposed reward-accounting countermeasures. | Uses Bitcoin parameters and numerical analysis; not a ready-made payout formula or independently validated Qaspa defense. |
 | [Blockstream mining-pool primer](https://help.blockstream.com/education/mining/mining-basics/what-are-bitcoin-mining-pools) | Accessible description of pool operation and payout models such as PPS/PPLNS. | Educational overview, not a consensus/security specification. |
+
+### Additional primary-source findings and dated market snapshots — checked 8 December 2026
+
+This subsection records what the sources themselves describe. It is not a Qaspa threat-model result, not a forecast and not a recommendation.
+
+#### Consensus and PoW assumptions
+
+| Source | Source-grounded detail | Limits / next use |
+|---|---|---|
+| [PHANTOM/GHOSTDAG paper, ePrint 2018/104](https://eprint.iacr.org/2018/104.pdf) | The paper's model assumes honest miners hold more than 50% of hashpower and communicate recent blocks within a bounded propagation delay. Its GHOSTDAG parameterization relates the anticone parameter (k) to block rate, a delay bound and a target failure probability. | This is a formal model, not a live Qaspa estimate. Map the current Qaspa parameters and measured propagation distribution to the assumptions; do not translate a paper threshold into a universal confirmation count. |
+| [MIT DCI — 51% Attacks](https://www.dci.mit.edu/projects/51-percent-attacks) | The project describes how compatible miners switching from larger networks and rentable hashpower can change attack economics for smaller PoW networks. It monitors transient reorganizations and estimates attack cost using rental prices observed at the time. | The cases and monitoring system are not a Qaspa/kHeavyHash forecast. Use the method as a source for time-stamped rental-capacity and reorg observations, not as a probability model without Qaspa inputs. |
+| [MIT DCI — Pool Detective](https://www.dci.mit.edu/projects/pool-detective-mining-pool-monitoring) | The project treats pool-issued work as a control surface and describes monitoring actual pool-to-miner jobs alongside full-node validation and P2P propagation. Its historical project page reports monitoring 25 pools across 10 PoW networks and archiving nearly 28 million jobs. | Historical research (launched 2019); not current kHeavyHash telemetry. It demonstrates why block coinbase tags alone are not enough to audit template behavior. |
+
+#### Hardware and rentable hashpower — snapshot data, not guaranteed capacity
+
+| Source | Observed source data | Limits |
+|---|---|---|
+| [BITMAIN KS7 official shop listing](https://shop.bitmain.com/product/detail?pid=00020260117112013790E51Wz5930608) | KS7 kHeavyHash listing: 40 TH/s, 3,080 W, 77 J/TH. | Manufacturer specification, not independent field measurement or proof of deployed fleet size. |
+| [BITMAIN KS5 official specifications](https://support.bitmain.com/hc/en-us/articles/29471533336345-KS5-Specifications) | KS5 kHeavyHash listing: 20 TH/s, 3,000 W, 150 J/TH. | Older model specification; do not infer how much active hardware remains in service. |
+| [Mining Rig Rentals — kHeavyHash market](https://www.miningrigrentals.com/rigs/kheavyhash) | Search snapshot retrieved 8 Dec showed page data timestamped 6 Dec 2026 22:07 UTC: 88 available rigs, 39.69 PH/s listed available, 19 rigs rented and 286.21 TH/s rented at that snapshot. | Marketplace listings and quoted supply are volatile; listed capacity is not proof every order can be filled for the desired duration/region or that all listed rigs are independent. Capture raw snapshots and order-fill evidence for a real model. |
+| [NiceHash — kHeavyHash market](https://www.nicehash.com/algorithm/kheavyhash) | Public algorithm/marketplace page exposes hashrate, price and 24-hour volume indicators and offers a buy-hashrate path. | Values are live/rolling and search/open snapshots can differ. Record a timestamped raw observation before using any number in attack-cost calculations. |
+
+#### Pool attribution — one explicitly partial Kaspa snapshot
+
+[Hashly's Kaspa kHeavyHash pool overview](https://app.hashly.net/projects/kaspa?algorithm=kHeavyHash) returned the following source snapshot at **7 Dec 2026 21:55 UTC**:
+
+| Metric / pool | Source-reported value |
+|---|---:|
+| Network hashrate estimate | 230 PH/s |
+| Pools listed | 15 (explicitly a partial list) |
+| Sum of available listed pool shares | approximately 81.7% |
+| Unrepresented share | approximately 18.3% (unassigned; do not redistribute) |
+| F2Pool | 25.5% |
+| Humpool | 23.4% |
+| ViaBTC | 9.8% |
+| K1Pool | 7.2% |
+| WhalePool | 4.2% |
+| KaspaPool | 3.8% |
+
+**Interpretation is intentionally withheld.** Hashly says values may have different observation windows, many pool readings are operator-reported, and its list is partial. These percentages are pool-attribution proxies, not verified physical-owner shares; workers are not necessarily unique miners. Preserve the raw page/snapshot and source time if using it in a later time series.
+
+#### Pool economics and share/template protocols
+
+| Source | Source-grounded detail | Limits / next use |
+|---|---|---|
+| [Cong, He & Li — Decentralized Mining in Centralized Pools (NBER WP 25592)](https://www.nber.org/papers/w25592) and [Review of Financial Studies publication](https://doi.org/10.1093/rfs/hhaa040) | The model studies risk-sharing, pool fees, miner allocation and cross-pool diversification. Its abstract argues that centralized pools do not necessarily undermine miner decentralization under the model's assumptions, while increasing the mining arms race/energy use. | The model and empirical evidence concern Bitcoin; it is not a Qaspa-specific result and should be compared with the possibility of passive-miner friction, switching costs and operator/template control. |
+| [Stratum V2 Job Declaration Protocol](https://stratumprotocol.org/specification/06-job-declaration-protocol/) | JDP supports miner-declared custom jobs. Its spec describes the pool/JDS role in share accounting and reward distribution, with a client-side fallback to another pool or solo mode if a pool rejects acknowledged valid custom work. It distinguishes Coinbase-only and Full-Template modes. | It changes template authority, not underlying hardware ownership or the pool's share/payout role. The spec is Bitcoin-oriented; Qaspa coinbase, DAG reward and PQ payout rules need separate adaptation and qualification. |
+| [OCEAN DATUM Gateway](https://github.com/OCEAN-xyz/datum_gateway) | Its README describes templates built from the miner's local Bitcoin node and submitted to the network directly, while a DATUM-supporting pool can coordinate reward splits. The same README states that the current implementation is Bitcoin-only, its protocol is evolving, and the pool still performs block validation in the described current version. | This is a useful responsibility split, not a drop-in Qaspa bridge or evidence that pool accounting/custody is decentralized. Its README also documents stale-work and pool-connection failover caveats. |
+| [P2Poolv2 sharechain](https://docs.p2poolv2.org/architecture/sharechain.html), [PPLNS accounting](https://docs.p2poolv2.org/architecture/pplns_accounting.html), [coinbase payouts](https://docs.p2poolv2.org/payouts/coinbase.html) | The docs describe a separate P2P sharechain whose converged view lets nodes validate share payout distributions, plus a PPLNS accounting window and direct coinbase payouts. | This introduces its own consensus/sharechain, reorg, availability and payout semantics. The documented parameters are Bitcoin-specific; the known-attacks page is not a completed security audit. No formula or sharechain is selected for Qaspa. |
+
+#### What the collection does not establish
+
+- It does not reveal actual kHeavyHash hardware ownership or the fraction of ASICs that can/will switch to Qaspa.
+- A pool-share snapshot is not an ownership census; a rental listing is not guaranteed attack capacity.
+- Stratum V2 Job Declaration and DATUM-style local templates concern work/template authority; they do not cap total hashpower or automatically remove pool payout/custody risk.
+- A P2Pool-like sharechain decentralizes some share accounting only if its own consensus, anti-withholding, reorg and payout rules hold; it does not prevent one industrial owner from operating across many identities/pools.
+- The GHOSTDAG paper's assumptions must be mapped to Qaspa's selected baseline, parameters and measured network. No paper or market snapshot here yields a Qaspa-safe confirmation depth.
 
 ## 4. Existing Qaspa decisions that this research must preserve
 
