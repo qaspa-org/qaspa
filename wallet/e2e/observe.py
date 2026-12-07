@@ -3,7 +3,7 @@
 
 usage: observe.py <host:port> utxos <address>...      -> JSON {"txid:index": [amount, daa, is_coinbase], ...}
        observe.py <host:port> mempool <txid>           -> JSON {"found": bool, "signature_scripts": [...]}
-       observe.py <host:port> dag                      -> JSON {"virtual_daa": n, "sink": hash}
+       observe.py <host:port> dag                      -> JSON {"virtual_daa": n, "blocks": n, "tips": [...]}
 
 The gRPC client is the generic one under services/indexer/kaspad (a test tool here; the wallet does not use it).
 """
@@ -40,7 +40,9 @@ def main():
         print(json.dumps({"found": found, "signature_scripts": [i.get("signatureScript", "") for i in tx.get("inputs", [])]}))
     elif what == "dag":
         r = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
-        print(json.dumps({"virtual_daa": int(r.get("virtualDaaScore", 0)), "sink": r.get("sink", "")}))
+        # this proto copy has no `sink`: block count and tips identify the DAG view
+        print(json.dumps({"virtual_daa": int(r.get("virtualDaaScore", 0)), "blocks": int(r.get("blockCount", 0)),
+                          "tips": sorted(r.get("tipHashes", []))}))
     else:
         raise SystemExit(__doc__)
 

@@ -261,5 +261,61 @@ want = 1234567891 + 200000000 + 300000000 - int(sys.argv[3])
 assert {k: v[0] for k, v in u.items()} == {f"{sys.argv[2]}:0": want}, (u, want)
 PY
 echo "   send-all $SW: 3 inputs, one output of $(( 1734567891 - SW_FEE )) (fee $SW_FEE) on the node"
+echo "== reorg: node B forks from A before a wallet payment, mines a heavier branch alone, then reconnects"
+B_RPC=$((RPC_PORT + 10)); B_P2P=$((P2P_PORT + 10)); B_P2P_ALONE=$((P2P_PORT + 12))
+start_b() { # p2p port, extra kaspad args
+    "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+        --appdir="$work/nodeB" --rpclisten=127.0.0.1:$B_RPC --listen=127.0.0.1:$1 "${@:2}" >>"$work/nodeB.log" 2>&1 &
+    b=$!; pids+=($b)
+}
+stop_b() { kill "$b"; wait "$b" 2>/dev/null || true; }
+sink() { "$OBSERVER_PYTHON" "$here/observe.py" "127.0.0.1:$1" dag | "$OBSERVER_PYTHON" -c 'import json,sys; d=json.load(sys.stdin); print(d["blocks"], *d["tips"])'; }
+same_dag() { local a b_; a=$(sink $RPC_PORT 2>/dev/null) b_=$(sink $B_RPC 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b_" ]; }
+start_b $B_P2P --connect=127.0.0.1:$P2P_PORT
+for _ in $(seq 120); do same_dag && break; sleep 1; done
+same_dag || fail "node B did not sync"
+stop_b
+
+session g1 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq send $BOB 400000000 1000000" "^operation $ID [a-z]"
+PR_ID=$(grab g1 "^operation ($ID) submitted")
+PR=$(grab g1 'submitted: txid=(\w+)')
+mine 8
+session g2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PR_ID" "^operation $ID [a-z]"
+[ "$(op_state g2 "$PR_ID")" = "accepted" ] || fail "pR not accepted before the reorg"
+
+start_b $B_P2P_ALONE   # A cannot dial this port: B mines alone
+for _ in $(seq 60); do sink $B_RPC >/dev/null 2>&1 && break; sleep 1; done
+"$MINER_BIN" --node-url "grpc://127.0.0.1:$B_RPC" --payout-address "$PAYOUT" --threads 2 --target-bps 1 \
+    --stats-port 0 >>"$work/miner.log" 2>&1 &
+mb=$!; sleep 40; kill "$mb"; wait "$mb" 2>/dev/null || true
+stop_b
+start_b $B_P2P_ALONE --connect=127.0.0.1:$P2P_PORT
+for _ in $(seq 180); do same_dag && break; sleep 1; done
+same_dag || fail "A and B did not converge after the reorg"
+SINK_AFTER=$(sink $RPC_PORT)
+
+# the wallet's state must agree with the node's view of the payment's inputs at this point, whatever it is
+session g3 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PR_ID" "^operation $ID [a-z]" "pq keys list" "batch 1"
+STATE=$(op_state g3 "$PR_ID")
+INPUTS=$(grab g3 'inputs=([0-9a-f:,]+)')
+"$OBSERVER_PYTHON" - "$work/g3.out" "$here/observe.py" "127.0.0.1:$RPC_PORT" "$INPUTS" "$STATE" <<'PY' || fail "wallet state after the reorg disagrees with the node"
+import json, re, subprocess, sys
+out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
+addresses = sorted(set(re.findall(r"(qaspa-dev1[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M)))
+node = json.loads(subprocess.check_output([sys.executable, sys.argv[2], sys.argv[3], "utxos", *addresses]))
+inputs, state = sys.argv[4].split(","), sys.argv[5]
+accepted_on_node = not any(i in node for i in inputs)
+assert (state == "accepted") == accepted_on_node, (state, inputs, accepted_on_node)
+print(f"   node view: inputs {'spent' if accepted_on_node else 'unspent'}; wallet: {state}")
+PY
+echo "   after the reorg (A and B agree: $(echo "$SINK_AFTER" | cut -c1-40)...) the wallet reports pR $STATE"
+mine 10
+session g4 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PR_ID" "^operation $ID [a-z]"
+[ "$(op_state g4 "$PR_ID")" = "accepted" ] || fail "pR not accepted after the reorg"
+[ "$(grab g4 'txid=(\w+)')" = "$PR" ] || fail "the reorg changed pR's transaction"
+observe utxos "$BOB" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin); assert u.get(sys.argv[1]+":0",[0])[0]==400000000, u' "$PR" \
+    || fail "bob's pR output after the reorg"
+echo "   pR $PR accepted again after the reorg; bob holds its 400000000 on the node; never re-signed"
+
 cat "$work"/*.out >"$work/transcript.jsonl"
 echo "== PASS (transcript $work/transcript.jsonl)"
