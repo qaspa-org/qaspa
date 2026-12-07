@@ -14,8 +14,21 @@ On 5 December 2026, the owner accepted the recommended choices and plan structur
 
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
 
-**7 Dec 2026 shared MVP research (not a new agreed protocol):** Read [Kaspa/Qaspa alternatives](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper PQ trade-offs](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md), and [RQ-01–14 criticality, owners and non-blocking decision deadlines](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). RQ-01 MuHash/UTXO-root is relevant before a public *full PQ state* claim/Genesis, **not** a new prerequisite for this selected upstream Sync PR. RQ-08/RQ-14 requires reviewing any newly available script/txv1/ZK classes against the Core strict B monetary eligibility; no new suite or general script execution is approved. Preserve the accepted B-first/A-later direction.
+## Research overlay — 7 December 2026 (not an accepted new decision)
 
+[Original source-pinned Kaspa ↔ Qaspa comparison, estimates and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md). [Second-pass practical security study](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) adds source-specific NIST SLH/LMS/XMSS limits, the November RISC Zero advisory and December BN254 warning, authenticated snapshot vs full replay, a 32- vs 48-byte commitment trade-off, full transaction costs and RQ-13/RQ-14. All estimates are research, not qualified measurements or approved changes.
+
+**Highest-priority open question RQ-01:** inherited `kaspa_muhash::MuHash` remains the Qaspa UTXO-set commitment, including the current Core candidate. Kaspa's 6 December hash-queue design is a **proposal**, not an established replacement. Compare its history-dependent root, rollback/reorg/pruning and bounded streaming opening against canonical sparse Merkle and partitioned hash-only commitments; obtain an independent threat model and measurements before claiming the *whole L1* is PQ-secure. Record the eventual owner-approved decision under D19/P0-15; do **not** silently add an accumulator, alter protocol bytes, or block unrelated work.
+
+**Remaining research, not preapproved features:** RQ-02 ML-DSA category/commitment vs OTS/SLH-DSA; RQ-03 #19's older v0 37-byte script versus #33's v1 32-byte commitment and B→A staging; RQ-04 stable public receive identity versus one-time private invoices; RQ-05 fee sponsor/payment-intent signature replay; RQ-06 journal/backup and OTS rollback distinction; RQ-07 common-hardware PQ mass/verification measurements; RQ-08 KIP-17/20/21/24/25 source integration without weakening strict-PQ B; RQ-09 full-PQ trust/claim inventory; RQ-10 authenticated pruning/snapshot; RQ-11 receiver-linkage limits; RQ-12 deferred ZK lanes. All preserve the 49 current work packages unless owner later approves a specific amendment.
+
+**RQ-13 — wallet key recovery architecture (new research, NOT a changed owner decision):** compare the existing independently random **backup-covered key batches** against a rigorously domain-separated deterministic ML-DSA child-seed scheme. FIPS 204 supports reproducible internal KeyGen from a seed, but NIST does **not** standardize our wallet KDF, index/gap scanning or multi-device rollback semantics. Score backup completeness, compromised-root blast radius, pre-exposure guarantees, cost and migration; retain W0 until owner/crypto review and H2 evidence. Owners C+W, D08–D10. [Detailed trade-offs](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md#6-a-real-qaspa-architecture-trade-off-independently-random-wallet-keys-vs-deterministic-derived-keys).
+
+**RQ-14 — verification alternatives and unsafe proof inheritance (new research, NOT a new verifier):** compare native ML-DSA with Kaspa KOC1 OTS, LMS, NIST FIPS 205 SLH, draft SP 800-230 limited-use SLH, custom XMSS and proof-wrapped PQ. Kaspa's native RISC Zero STARK tag `0x21` remains **unsound/deprecated** despite SDK patch, while generic BN254 Groth16 is not PQ and carries a separate classical security warning. Check #29 strict B eligibility without enabling arbitrary script/zk spending. Owner C+integration, D04/D05/D19. [Sources and comparison](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md#4-more-kaspa-signature-candidates-actual-full-spend-cost).
+
+**Decision timing and affected owners:** [RQ-01–RQ-14 impact matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) records severity, exact Core/Wallet/Mining/Explorer consequence, latest responsible decision moment, alternatives and continue-now paths. Research does **not** create 14 new mandatory merge gates, freeze active PRs, or authorize a new crypto/root scheme.
+
+**7 Dec 2026 shared MVP research (not a new agreed protocol):** Read [Kaspa/Qaspa alternatives](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper PQ trade-offs](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md), and [RQ-01–14 criticality, owners and non-blocking decision deadlines](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). RQ-01 MuHash/UTXO-root is relevant before a public *full PQ state* claim/Genesis, **not** a new prerequisite for this selected upstream Sync PR. RQ-08/RQ-14 requires reviewing any newly available script/txv1/ZK classes against the Core strict B monetary eligibility; no new suite or general script execution is approved. Preserve the accepted B-first/A-later direction.
 ## 1. Spending policy: strict PQ-only or mixed cryptography
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
@@ -152,11 +165,11 @@ Specify the supported monetary output/script versions at consensus creation and 
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
 |---|---|---:|---:|---:|---:|
-| A — 32-byte digest | Compact BLAKE2b-256 commitment with documented quantum second-preimage analysis and domain separation | 8.5 | 7 | 4 | 100–250 |
-| B — 64-byte digest | Larger BLAKE2b-512 commitment to increase generic quantum second-preimage margin | 9 | 7.5 | 5 | 120–300 |
-| C — Reviewed alternative commitment | Select a construction after formal threat analysis and independent cryptographic review | 9.5 | 6 | 9 | 250–700 |
+| A — 32-byte digest | Preferred compact candidate with reviewed authorization model, exact BLAKE2b parameters/input and domain treatment | Pending D03 | Pending D03 | 4 | 100–250 |
+| B — 64-byte digest | Larger BLAKE2b digest increases some bare-hash margins; signature, seed/derivation and accepted-key assumptions still limit complete authorization. Requires a compatible different destination encoding | Pending D03 | Pending D03 | 5 | 120–300 |
+| C — Reviewed alternative commitment | Select another construction only if the candidate review establishes a concrete need | Pending D03 | Pending D03 | 9 | 250–700 |
 
-**Recommendation: C as the review process; A or B only after the reviewer signs off.** Do not assign a NIST security category to BLAKE2b-256/512 or equate digest length directly with ML-DSA's category. The trade-off affects script size, address format, mass, wallet and indexer compatibility; freeze it before genesis.
+**Recommendation: review A first; retain the independent review process before freezing any candidate.** No finding here justifies a blanket upgrade to 64 bytes. Reliability/confidence remain unqualified; the complexity/LOC entries are planning estimates, not cryptographic evidence. Do not assign a NIST security category to BLAKE2b-256/512 or equate digest length directly with ML-DSA's category. The trade-off affects script size, address format, mass, wallet and indexer compatibility; freeze it before genesis.
 
 The digest and address choices are coupled: the 64-byte option does not fit an ordinary standard-length Bech32m address as a raw payload. Evaluate the compact candidate against the reviewed security target and the complete encoding; if the target needs a different length/format, document that concrete tradeoff before B. This plan does not choose a digest unilaterally, compress away security assumptions or introduce another cryptographic algorithm. [Decision D03](DECISION_REGISTER.md#d03--commitment-security-address-encoding-and-length) records the closure work and common vectors.
 
@@ -182,6 +195,8 @@ Retaining a historical legacy bound does not enable that monetary class in publi
 
 **Recommendation: A for a Category 2 claim; B is an acceptable engineering fallback only if the public security claim is reduced.** C must not be a silent fallback. PR #19 records that FIPS 204/NIST IR 8547 require an approved RBG of at least 192-bit strength for the ML-DSA-44 Category 2 claim; an ordinary OS RNG call alone does not establish that qualification.
 
+The strength condition here concerns key generation for the intended claim. Qualify hedged-signature randomness and its failure behavior separately; a 32-byte buffer alone establishes neither source entropy nor approved-generator assurance. [Protocol assurance](details/PROTOCOL_BOUNDARIES.md#6-crypto-dependency-and-platform-assurance) owns these distinct evidence requirements.
+
 ## 16. ML-DSA dependency line and secret-key lifecycle
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
@@ -191,6 +206,8 @@ Retaining a historical legacy bound does not enable that monetary class in publi
 | C — Replace implementation | Evaluate another maintained implementation with compatible FIPS vectors and review evidence | 8.5 | 5.5 | 10 | 700–2,000 |
 
 **Recommendation: A.** Do not perform a blind version bump. The PR #19 source audit identifies prerelease API and raw-seed/zeroization questions; verify the exact dependency source, stable API behavior, test vectors and secret lifetime. A dependency version alone is not an audit.
+
+The 6 December intake identified stable `ml-dsa 0.1.2` as the first API candidate to qualify, not an automatic production pin. Freeze the [new-key representation and supported import transition](details/WALLET_RECOVERY.md#33-key-material-format-and-dependency-transition) before wallet storage implementation: the current expanded secret cannot be assumed convertible back to its original generation seed. Reuse the same payment authority through any supported transition.
 
 ## 17. Early PoW security and miner concentration
 
