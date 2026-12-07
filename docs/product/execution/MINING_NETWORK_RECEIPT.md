@@ -961,3 +961,8 @@ nominal table-slot total and rounding delta. It does not call
 output and hashes both the script and result; `testing/fixtures/**` now
 triggers that workflow. This is still nominal schedule arithmetic, not
 accepted/spendable supply, DAG reward attribution or a public D07 decision.
+
+
+The source-input digest also covers the frozen payment schema and both
+independent genesis/emission reference scripts, so the retained evidence
+identifies the executable references as well as their data inputs.
