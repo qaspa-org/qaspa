@@ -146,7 +146,8 @@ where
     }
 
     pub fn encrypt(&self, secret: &Secret, encryption_kind: EncryptionKind) -> Result<Encrypted> {
-        let bytes = borsh::to_vec(&self.0)?;
+        // the serialized plaintext holds every secret of the payload: wiped when dropped
+        let bytes = zeroize::Zeroizing::new(borsh::to_vec(&self.0)?);
         let encrypted = match encryption_kind {
             EncryptionKind::XChaCha20Poly1305 => encrypt_xchacha20poly1305(bytes.as_slice(), secret)?,
         };
@@ -233,11 +234,18 @@ pub fn encrypt_xchacha20poly1305(data: &[u8], secret: &Secret) -> Result<Vec<u8>
     let key = Key::from_slice(private_key_bytes.as_ref());
     let cipher = XChaCha20Poly1305::new(key);
     let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng); // 96-bits; unique per message
-    let mut buffer = data.to_vec();
-    buffer.reserve(16);
+    let mut buffer = plaintext_buffer(data);
     cipher.encrypt_in_place(&nonce, &[], &mut buffer)?;
     buffer.splice(0..0, nonce.iter().cloned());
     Ok(buffer)
+}
+
+/// A copy of `data` with room for the 16-byte tag, so encrypting in place never reallocates and leaves no freed,
+/// unwiped copy of the plaintext behind.
+fn plaintext_buffer(data: &[u8]) -> Vec<u8> {
+    let mut buffer = Vec::with_capacity(data.len() + 16);
+    buffer.extend_from_slice(data);
+    buffer
 }
 
 /// Decrypts the given data using `XChaCha20Poly1305` algorithm.
@@ -263,6 +271,20 @@ mod tests {
         let hash_hex = hash.as_ref().to_hex();
         // println!("argon2hash: {:?}", hash_hex);
         assert_eq!(hash_hex, "a79b661f0defd1960a4770889e19da0ce2fde1e98ca040f84ab9b2519ca46234");
+    }
+
+    #[test]
+    fn encryption_never_reallocates_the_plaintext() {
+        let key = Key::from_slice(&[7u8; 32]);
+        let cipher = XChaCha20Poly1305::new(key);
+        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+        for len in [0, 1, 31, 4096, 100_000] {
+            let mut buffer = plaintext_buffer(&vec![0xab; len]);
+            let before = buffer.as_ptr();
+            cipher.encrypt_in_place(&nonce, &[], &mut buffer).unwrap();
+            assert_eq!(buffer.as_ptr(), before, "the plaintext allocation was replaced at length {len}");
+            assert_eq!(buffer.len(), len + 16);
+        }
     }
 
     #[test]

@@ -191,6 +191,15 @@ pub struct PaymentKeyInventory {
     pub(crate) next_operation: u64,
 }
 
+/// Wipes every payment key seed (the records also wipe their own seed when dropped).
+impl Zeroize for PaymentKeyInventory {
+    fn zeroize(&mut self) {
+        for key in &mut self.keys {
+            key.seed.zeroize();
+        }
+    }
+}
+
 impl PaymentKeyInventory {
     pub fn batches(&self) -> &[KeyBatch] {
         &self.batches
@@ -777,7 +786,9 @@ mod tests {
         let largest = Transaction::new(
             0,
             (0..6u8)
-                .map(|i| TransactionInput::new(TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([i; 32]), 0), vec![0; 3739], 0, 1))
+                .map(|i| {
+                    TransactionInput::new(TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([i; 32]), 0), vec![0; 3739], 0, 1)
+                })
                 .collect(),
             vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(1, vec![0; 34])); 2],
             0,
@@ -807,7 +818,8 @@ mod tests {
         payload.payment_keys = inv;
         let full = borsh::to_vec(&payload).unwrap().len();
         let start = std::time::Instant::now();
-        let encrypted = crate::encryption::Decrypted::new(payload).encrypt(&Secret::from("x"), EncryptionKind::XChaCha20Poly1305).unwrap();
+        let encrypted =
+            crate::encryption::Decrypted::new(payload).encrypt(&Secret::from("x"), EncryptionKind::XChaCha20Poly1305).unwrap();
         let elapsed = start.elapsed();
         drop(encrypted);
         println!(
@@ -815,6 +827,16 @@ mod tests {
         );
         assert!(keys_only < 200 * 1024, "{keys_only}");
         assert!(full < 32 * 1024 * 1024, "{full}");
+    }
+
+    #[test]
+    fn payload_zeroize_wipes_payment_key_seeds() {
+        use crate::storage::local::Payload;
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = inventory(&[(KeyRole::Receive, 2), (KeyRole::Payout, 1)]);
+        assert!(payload.payment_keys.keys.iter().all(|k| k.seed != [0; 32]));
+        payload.zeroize();
+        assert!(payload.payment_keys.keys.iter().all(|k| k.seed == [0; 32]), "Payload::zeroize left payment key seeds");
     }
 
     #[test]
