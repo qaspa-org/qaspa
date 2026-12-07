@@ -8,6 +8,11 @@ on:
     branches:
       - master
 
+# Serialize stable-tag publication; never interrupt a release replacement.
+concurrency:
+  group: musl-toolchain-release
+  cancel-in-progress: false
+
 jobs:
   build-toolchain:
     runs-on: ubuntu-latest

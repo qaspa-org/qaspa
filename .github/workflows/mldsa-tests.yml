@@ -2,7 +2,7 @@ name: ML-DSA E2E Tests
 
 on:
   push:
-    branches: [ main, master, claude/kaspa-rust-quantum-* ]
+    branches: [ main, master ]
     paths:
       - 'crypto/mldsa/**'
       - 'crypto/txscript/**'
@@ -20,9 +20,17 @@ on:
       - 'crypto/addresses/**'
       - 'testing/integration/**'
       - 'tests/**'
+      - 'Dockerfile.test'
+      - 'docker-compose.test.yml'
+      - '.github/workflows/mldsa-tests.yml'
   workflow_dispatch:
   schedule:
     - cron: "0 3 * * *"
+
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
+  cancel-in-progress: true
 
 jobs:
   # Job 1: Unit Tests (fast)

@@ -1,0 +1,240 @@
+name: Cancel stale workflow runs
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  # Push and PR reconciliations must not replace each other's pending run.
+  group: cancel-stale-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+jobs:
+  cancel-stale:
+    name: Cancel superseded push and PR runs
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+    steps:
+      - name: Cancel stale runs for this branch
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            // Fork pull_request payloads can be empty; workflow-level concurrency still
+            // protects those PR runs, but there is no safe source ref to reconcile here.
+            if (context.eventName === "pull_request" && !context.payload.pull_request) {
+              core.info("Fork pull_request payload is empty; skipping cancellation. Per-workflow concurrency handles superseded PR runs.");
+              return;
+            }
+            // A deleted branch has no live head to query or stale runs to reconcile.
+            if (context.eventName === "push" && context.payload.deleted === true) {
+              core.info("Deleted branch; there is no live head to reconcile.");
+              return;
+            }
+            let pullRequest = context.payload.pull_request;
+            const repository = `${owner}/${repo}`;
+            const eventBranch = context.ref.replace("refs/heads/", "");
+            if (!pullRequest && eventBranch !== context.payload.repository?.default_branch) {
+              const openPullRequests = await github.rest.pulls.list({
+                owner,
+                repo,
+                state: "open",
+                head: `${owner}:${eventBranch}`,
+                per_page: 100,
+              });
+              pullRequest = openPullRequests.data.find(pr =>
+                pr.head.ref === eventBranch &&
+                pr.head.repo?.full_name === repository
+              ) ?? null;
+            }
+            // GitHub's run.created_at is second-precision; round down so runs created
+            // in the same second are treated conservatively as potentially newer.
+            const cleanupStartedAt = Math.floor(Date.now() / 1000) * 1000;
+
+            async function getLatestState() {
+              if (pullRequest) {
+                const response = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: pullRequest.number,
+                });
+                return {
+                  branch: response.data.head.ref,
+                  headSha: response.data.head.sha,
+                  baseSha: response.data.base.sha,
+                  headRepository: response.data.head.repo?.full_name ?? null,
+                };
+              }
+
+              const branch = context.ref.replace("refs/heads/", "");
+              const response = await github.rest.repos.getBranch({
+                owner,
+                repo,
+                branch,
+              });
+              return {
+                branch,
+                headSha: response.data.commit.sha,
+                baseSha: null,
+                headRepository: repository,
+              };
+            }
+
+            const current = await getLatestState();
+            if (pullRequest && current.headRepository !== repository) {
+              core.info("Fork PR: Actions cancellation is skipped because pull_request tokens are read-only for forked repositories; per-workflow concurrency handles superseded PR runs.");
+              return;
+            }
+
+            // Octokit normalizes paginated list responses to an array in response.data.
+            // Accept a raw envelope defensively; never interpret malformed pages as runs.
+            function workflowRunsFromPage(response) {
+              const data = response?.data;
+              if (Array.isArray(data)) return data;
+              if (Array.isArray(data?.workflow_runs)) return data.workflow_runs;
+              core.warning("Ignored malformed workflow-run page.");
+              return [];
+            }
+
+            const activeStatuses = ["queued", "in_progress", "pending", "waiting", "requested"];
+            const runPages = await Promise.all(activeStatuses.map(status =>
+              github.paginate(
+                github.rest.actions.listWorkflowRunsForRepo,
+                { owner, repo, branch: current.branch, status, per_page: 100 },
+                workflowRunsFromPage
+              )
+            ));
+            // Discover replacements only on the current SHA; do not scan branch history.
+            const replacementPage = await github.paginate(
+              github.rest.actions.listWorkflowRunsForRepo,
+              { owner, repo, branch: current.branch, head_sha: current.headSha, per_page: 100 },
+              workflowRunsFromPage
+            );
+            const currentRuns = Array.isArray(replacementPage) ? replacementPage : [];
+            const invalidPages = runPages.filter(page => !Array.isArray(page)).length;
+            if (invalidPages > 0) {
+              core.warning(`Ignored ${invalidPages} invalid active-run page response(s); no runs from those pages will be cancelled.`);
+            }
+            const runs = [...new Map(
+              runPages
+                .flatMap(page => Array.isArray(page) ? page : [])
+                .filter(run => run && run.id != null)
+                .map(run => [run.id, run])
+            ).values()];
+
+            const latest = await getLatestState();
+            if (latest.branch !== current.branch || latest.headSha !== current.headSha || latest.baseSha !== current.baseSha || latest.headRepository !== current.headRepository) {
+              core.info("PR/branch state changed during discovery; the newer run will perform cleanup.");
+              return;
+            }
+
+            function hasReplacement(run, event, requireSuccess = false) {
+              return currentRuns.some(candidate => {
+                if (!candidate || candidate.id === run.id || run.workflow_id == null ||
+                    candidate.workflow_id !== run.workflow_id ||
+                    candidate.head_sha !== current.headSha ||
+                    candidate.head_branch !== current.branch ||
+                    candidate.head_repository?.full_name !== repository ||
+                    candidate.event !== event) return false;
+                if (event === "pull_request" &&
+                    !pullRequest?.number) return false;
+                if (event === "pull_request" &&
+                    !candidate.pull_requests?.some(pr => pr.number === pullRequest.number)) return false;
+                const success = candidate.status === "completed" && candidate.conclusion === "success";
+                return success || (!requireSuccess && activeStatuses.includes(candidate.status));
+              });
+            }
+
+            const staleRuns = runs.filter((run) => {
+              if (run.id === context.runId) return false;
+              // Let older cleanup jobs finish their small reconciliation; don't cancel each other.
+              if (run.name === "Cancel stale workflow runs") return false;
+              // This workflow mutates a stable release tag; never cancel its publish run.
+              if (run.name === "Build musl toolchain") return false;
+              if (!["push", "pull_request"].includes(run.event)) return false;
+              if (!["queued", "in_progress", "pending", "waiting", "requested"].includes(run.status)) return false;
+              if (run.head_branch !== current.branch) return false;
+              if (!run.head_sha) return false;
+              const runCreatedAt = Date.parse(run.created_at ?? "");
+              const createdDuringCleanup = !Number.isFinite(runCreatedAt) || runCreatedAt >= cleanupStartedAt;
+
+              if (pullRequest) {
+                const associatedPr = run.event === "pull_request"
+                  ? run.pull_requests?.find(pr => pr.number === pullRequest.number)
+                  : null;
+                const samePullRequest = Boolean(associatedPr);
+                const sameRepositoryPush = run.event === "push" &&
+                  current.headRepository === repository &&
+                  run.head_repository?.full_name === repository;
+
+                if (!samePullRequest && !sameRepositoryPush) return false;
+
+                // The embedded pull_requests[].head is the live PR snapshot, not the
+                // head that triggered this run. run.head_sha is the run's actual source SHA.
+                const runHeadSha = run.head_sha;
+                if (samePullRequest && !runHeadSha) return false;
+
+                const staleHead = runHeadSha !== current.headSha;
+                const duplicatePush = sameRepositoryPush &&
+                  run.head_sha === current.headSha &&
+                  hasReplacement(run, "pull_request", true);
+
+                // A run created after discovery may belong to a newer head while
+                // GitHub's branch/PR API snapshot is catching up. Never cancel it.
+                if (createdDuringCleanup && staleHead) return false;
+                // Path-filtered workflows may have no replacement for the new head.
+                // An old-head push is obsolete once a current-head PR run is active.
+                // A same-head push duplicate is cancelled only after the PR run succeeds.
+                const requireSuccessfulPullRequestReplacement = !staleHead;
+                const replacementExists = hasReplacement(run, run.event) ||
+                  (sameRepositoryPush && hasReplacement(run, "pull_request", requireSuccessfulPullRequestReplacement));
+                return (staleHead && replacementExists) || duplicatePush;
+              }
+
+              if (createdDuringCleanup && run.head_sha !== current.headSha) return false;
+              return run.event === "push" && run.head_sha !== current.headSha &&
+                run.head_repository?.full_name === repository && hasReplacement(run, "push");
+            });
+
+            let cancelled = 0;
+            let couldNotCancel = 0;
+            let stoppedBecauseStateChanged = false;
+            for (const run of staleRuns) {
+              // Re-read the PR/branch immediately before every cancellation. If a
+              // newer head or base arrived during this loop, leave remaining runs alone.
+              const latestBeforeCancel = await getLatestState();
+              if (latestBeforeCancel.branch !== current.branch ||
+                  latestBeforeCancel.headSha !== current.headSha ||
+                  latestBeforeCancel.baseSha !== current.baseSha ||
+                  latestBeforeCancel.headRepository !== current.headRepository) {
+                core.info("PR/branch head, base, or source repository changed before the next cancellation; stopping cleanup.");
+                stoppedBecauseStateChanged = true;
+                break;
+              }
+
+              try {
+                await github.rest.actions.cancelWorkflowRun({
+                  owner,
+                  repo,
+                  run_id: run.id,
+                });
+                cancelled += 1;
+                core.info(`Cancelled stale ${run.event} run ${run.id} (${run.head_sha})`);
+              } catch (error) {
+                if ([404, 409, 422].includes(error.status)) {
+                  couldNotCancel += 1;
+                  core.warning(`Could not cancel run ${run.id}: ${error.message}`);
+                } else {
+                  throw error;
+                }
+              }
+            }
+
+            core.notice(`Cancelled ${cancelled} stale run(s); ${couldNotCancel} could not be cancelled for ${current.branch}${stoppedBecauseStateChanged ? "; stopped because the branch/PR state changed" : ""}`);
