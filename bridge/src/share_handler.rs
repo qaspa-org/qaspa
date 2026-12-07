@@ -244,14 +244,20 @@ impl DuplicateSubmitGuard {
                 Some(entry) if entry.ts == *front_ts => now.duration_since(entry.ts) > self.ttl,
                 Some(_) | None => true,
             };
-            if !remove_front { break; }
-            let Some((key, timestamp)) = self.order.pop_front() else { break; };
+            if !remove_front {
+                break;
+            }
+            let Some((key, timestamp)) = self.order.pop_front() else {
+                break;
+            };
             if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp && now.duration_since(entry.ts) > self.ttl) {
                 self.entries.remove(&key);
             }
         }
         while self.entries.len() > self.max_entries {
-            let Some((key, timestamp)) = self.order.pop_front() else { break; };
+            let Some((key, timestamp)) = self.order.pop_front() else {
+                break;
+            };
             if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp) {
                 self.entries.remove(&key);
             }
@@ -260,7 +266,9 @@ impl DuplicateSubmitGuard {
 
     fn reserve(&mut self, key: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
         self.prune(now);
-        if let Some(entry) = self.entries.get(&key) { return Some(entry.outcome); }
+        if let Some(entry) = self.entries.get(&key) {
+            return Some(entry.outcome);
+        }
         self.entries.insert(key.clone(), DuplicateSubmitEntry { ts: now, outcome: DuplicateSubmitOutcome::InFlight });
         self.order.push_back((key, now));
         self.prune(now);
@@ -282,15 +290,6 @@ impl DuplicateSubmitGuard {
         Some(outcome)
     }
 
-    fn insert_inflight(&mut self, key: String, now: Instant) {
-        self.prune(now);
-        if self.entries.contains_key(&key) {
-            return;
-        }
-        self.entries.insert(key.clone(), DuplicateSubmitEntry { ts: now, outcome: DuplicateSubmitOutcome::InFlight });
-        self.order.push_back((key, now));
-    }
-
     fn set_outcome(&mut self, key: &str, now: Instant, outcome: DuplicateSubmitOutcome) {
         self.prune(now);
         if let Some(e) = self.entries.get_mut(key) {
@@ -301,7 +300,9 @@ impl DuplicateSubmitGuard {
     }
 
     /// A node-confirmed temporary refusal has no monetary effect; allow retry.
-    fn forget(&mut self, key: &str) { self.entries.remove(key); }
+    fn forget(&mut self, key: &str) {
+        self.entries.remove(key);
+    }
 }
 
 pub struct ShareHandler {
@@ -619,8 +620,7 @@ impl ShareHandler {
             if let Some(outcome) = guard.claim_unconfirmed(&submit_key, now) {
                 Some(outcome)
             } else {
-                guard.insert_inflight(submit_key.clone(), now);
-                None
+                guard.reserve(submit_key.clone(), now)
             }
         };
 
@@ -2056,10 +2056,10 @@ mod node_submit_outcome_tests {
 
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 5);
         let now = Instant::now();
-        guard.insert_inflight("retry-after-ibd".into(), now);
+        assert_eq!(guard.reserve("retry-after-ibd".into(), now), None);
         guard.forget("retry-after-ibd");
         assert!(guard.get("retry-after-ibd", now).is_none());
-        guard.insert_inflight("retry-after-ibd".into(), now);
+        assert_eq!(guard.reserve("retry-after-ibd".into(), now), None);
         assert!(matches!(guard.get("retry-after-ibd", now), Some(DuplicateSubmitOutcome::InFlight)));
     }
 }
@@ -2125,8 +2125,8 @@ mod duplicate_guard_tests {
         let later = Block::from_header(later_header);
         assert_ne!(first, submitted_block_hash(&later, 17));
         assert_ne!(
-            duplicate_submission_key("worker", 1, &first),
-            duplicate_submission_key("worker", 1, &submitted_block_hash(&later, 17))
+            duplicate_submission_key("wallet-a", "worker", &first),
+            duplicate_submission_key("wallet-a", "worker", &submitted_block_hash(&later, 17))
         );
     }
 
@@ -2152,7 +2152,7 @@ mod duplicate_guard_tests {
         let key = duplicate_submission_key("wallet-a", "worker", &requested_hash);
         let now = Instant::now();
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
-        guard.insert_inflight(key.clone(), now);
+        assert_eq!(guard.reserve(key.clone(), now), None);
         let outcome = DuplicateSubmitOutcome::Unconfirmed {
             actual_hash,
             was_duplicate: false,
@@ -2168,7 +2168,7 @@ mod duplicate_guard_tests {
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
         let now = Instant::now();
         let key = "worker|3|0001".to_string();
-        guard.insert_inflight(key.clone(), now);
+        assert_eq!(guard.reserve(key.clone(), now), None);
         assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight)));
         let outcome = DuplicateSubmitOutcome::Unconfirmed {
             actual_hash: Hash::from_bytes([3; 32]),
@@ -2191,8 +2191,8 @@ mod duplicate_guard_tests {
     fn refreshed_outcome_moves_to_fifo_tail_for_ttl_pruning() {
         let start = Instant::now();
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(10), 10);
-        guard.insert_inflight("a".into(), start);
-        guard.insert_inflight("b".into(), start + Duration::from_secs(1));
+        assert_eq!(guard.reserve("a".into(), start), None);
+        assert_eq!(guard.reserve("b".into(), start + Duration::from_secs(1)), None);
         guard.set_outcome("a", start + Duration::from_secs(9), DuplicateSubmitOutcome::Accepted);
         assert_eq!(guard.order.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), vec!["a", "b", "a"]);
         assert_eq!(guard.get("b", start + Duration::from_secs(12)), None);
