@@ -451,4 +451,42 @@ mod tests {
         let result = consensus.get_pruning_point_anticone_and_trusted_data();
         assert!(matches!(result, Err(ConsensusError::PruningPointInsufficientDepth)));
     }
+
+    #[tokio::test]
+    async fn anticone_request_accepts_non_genesis_point_at_sufficient_depth() {
+        // Keep this fixture small and deterministic while exercising the normal
+        // successful non-genesis path, not only the early error branches.
+        let config = ConfigBuilder::new(MAINNET_PARAMS)
+            .skip_proof_of_work()
+            .edit_consensus_params(|params| params.blockrate.pruning_depth = 1)
+            .build();
+        let consensus = TestConsensus::new(&config);
+        let wait_handles = consensus.init();
+
+        let child: Hash = 1u64.into();
+        let grandchild: Hash = 2u64.into();
+        assert!(
+            consensus
+                .add_empty_utxo_valid_block_with_parents(child, vec![config.genesis.hash])
+                .await
+                .unwrap()
+                .has_block_body()
+        );
+        assert!(
+            consensus
+                .add_empty_utxo_valid_block_with_parents(grandchild, vec![child])
+                .await
+                .unwrap()
+                .has_block_body()
+        );
+        consensus.shutdown(wait_handles);
+
+        // The child is a real non-genesis ancestor of the current virtual state.
+        consensus.pruning_point_store.write().set(child, 1).unwrap();
+        let trusted = consensus
+            .get_pruning_point_anticone_and_trusted_data()
+            .expect("a sufficiently deep non-genesis pruning point must be served");
+        assert_eq!(trusted.anticone.first(), Some(&child));
+        assert!(!trusted.daa_window_blocks.is_empty());
+    }
 }

@@ -561,8 +561,9 @@ cargo test --locked -p kaspa-consensus anticone_request_ -- --nocapture
 
 **Source:** consensus/src/processes/pruning_proof/mod.rs and validate.rs.
 
-**Coverage:** Genesis pruning point, insufficient non-genesis depth, selected tip must
-be the final header at its level. The broader integration pruning_test separately
+**Coverage:** Genesis pruning point, insufficient non-genesis depth, successful
+sufficient-depth non-genesis anticone/trusted-data response, and selected tip must be
+the final header at its level. The broader integration pruning_test separately
 qualifies retained context becoming pruned and a later non-genesis trusted-data proof.
 
 ### sync-v2-ibd-guard
@@ -651,6 +652,51 @@ P2P admission, gRPC submit/replacement, no mempool insertion, and acceptance of 
 same coinbase inside a valid block. The real-daemon RPC fixture also verifies Unknown,
 Blue and Red reward responses, Borsh/JSON parity, and selected-parent red aggregation
 against the actual merger coinbase outputs.
+
+### sync-selected-boundary-guards
+
+~~~bash
+cargo test --locked -p kaspa-consensus-core compressed_parents_reject_zero_first_cumulative_level
+cargo test --locked -p kaspa-mining test_reject_impossible_outpoint_of_mempool_parent
+cargo test --locked -p kaspa-p2p-lib reject_reason_is_bounded_on_a_char_boundary
+cargo test --locked -p kaspa-p2p-flows transaction_id_message_limits_are_checked_before_conversion
+cargo test --locked -p kaspa-p2p-flows ibd_orphan_window_handles_daa_score_overflow
+cargo test --locked -p kaspa-p2p-flows progress_reporter_handles_maximum_daa_scores_without_overflow
+~~~
+
+**Source:** consensus/core/src/header.rs, mining/src/manager_tests.rs,
+protocol/p2p/src/common.rs, protocol/flows/src/v7/txrelay/flow.rs,
+protocol/flows/src/v7/blockrelay/flow.rs and protocol/flows/src/ibd/progress.rs.
+
+**Coverage:** Zero first cumulative parent level, impossible mempool-parent output index,
+both inbound and outbound transaction-id list limits before conversion/allocation,
+UTF-8-safe bounded rejection text, and DAA-score arithmetic at u64::MAX. This is
+the selected narrow guard slice only; storage-mass, trusted-body and header-only-chain
+changes remain conditional/deferred as recorded in the implementation map.
+
+### sync-bridge-lifecycle
+
+~~~bash
+cargo test --locked -p kaspa-stratum-bridge fd_budget_checks_conversions_and_reservations_before_node_start
+cargo test --locked -p kaspa-stratum-bridge bitmain_extranonce2_size_validates_hex_and_eight_byte_boundary
+cargo test --locked -p kaspa-stratum-bridge bitmain_subscribe_response_rejects_invalid_extranonce
+cargo test --locked -p kaspa-stratum-bridge bitmain_set_extranonce_notification_rejects_invalid_extranonce
+cargo test --locked -p kaspa-stratum-bridge bitmain_set_extranonce_notification_sends_valid_remaining_size
+cargo test --locked -p kaspa-stratum-bridge set_client_vardiff_does_not_recreate_pruned_stats
+cargo test --locked -p kaspa-stratum-bridge worker_session_metric_reinitialization_preserves_accounting
+cargo test --locked -p kaspa-stratum-bridge disconnected_worker_block_totals_remain_available
+node --test bridge/tests/dashboard-blocks.test.cjs
+~~~
+
+**Source:** bridge/src/inprocess_node.rs, bridge/src/default_client.rs,
+bridge/src/share_handler.rs, bridge/src/prom.rs and bridge/tests/dashboard-blocks.test.cjs.
+
+**Coverage:** Checked FD conversions and positive budget before node startup; valid and
+invalid Bitmain extranonce values in both subscribe and set-extranonce response paths;
+pruned worker-stat lookup without recreation; reconnect accounting retention; offline
+worker block totals; bounded and period-filtered dashboard data.
+
+
 
 ### sync-sdk-and-msrv
 
