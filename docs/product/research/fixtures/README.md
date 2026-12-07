@@ -81,3 +81,7 @@ Boundary verifier: `python3 utxo_queue_boundary_spike.py`, [raw results](queue_b
 ## Queue full-record identity prerequisite
 
 [Report](../UTXO_COMMITMENT_QUEUE_IDENTITY_AND_STORAGE_2026-12-07.md). Run `python3 rq01_queue_identity_spike.py`; [exact executed result](rq01_queue_identity_results.json). Abstract exact identity reuse witness exceeds 2N+2; 150,000 fresh-accepting-DAA controls PASS. No production reachability or crypto exploit claimed. Matched native storage pilot prepared on isolated branch.
+
+## Completed native storage and P2P results
+
+[Report](../UTXO_COMMITMENT_STORAGE_TRANSPORT_RESULTS_2026-12-07.md), [decoded job evidence](rq01_storage_transport_results.json). Test sources and artifacts are pinned in the report. Existing MuHash transport vs isolated candidate storage; not selected candidate networking or release proof.

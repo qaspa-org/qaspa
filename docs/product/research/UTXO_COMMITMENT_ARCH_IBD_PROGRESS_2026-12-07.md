@@ -29,3 +29,5 @@ Total per 4,096 synthetic mutations, not time per block or sustained BPS. Each r
 ## Remaining assurance
 
 F1 cross-platform candidate root evidence now exists; real same-outpoint DAA replacement traces and a selected consensus wire contract remain. F5 real proof/import path observed but full equality/continuation is not yet qualified. F7 native ARM64 and x64 total/p99 comparison is available; larger repetitions and target workload/thread scales still unqualified. F6 independent cryptographic review and F10 owner D19 remain distinct prerequisites for any full-state PQ release claim. No new merge blockers for current unrelated MVP branches.
+
+**Later verified result:** [completed native storage and transport pilots](UTXO_COMMITMENT_STORAGE_TRANSPORT_RESULTS_2026-12-07.md) — storage 15/15 and 12 process-exit controls PASS; real three-node existing MuHash P2P IBD and continuation PASS. Earlier prepared/pending statements are historical.
