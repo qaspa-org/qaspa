@@ -173,6 +173,10 @@ jobs:
         run: cargo check --locked --workspace --tests
       - name: Execute build metadata archive and ref tests at declared MSRV
         run: cargo test --locked -p kaspa-build-info
+      - name: Verify the build-info crate packages from the workspace
+        run: cargo package --locked -p kaspa-build-info
+      - name: Verify the wallet version API without default-feature unification
+        run: cargo test --locked -p kaspa-wallet-core --no-default-features version_with_git_hash_remains_available
 
   transport-platforms:
     name: Sync TLS transport (${{ matrix.os }})
