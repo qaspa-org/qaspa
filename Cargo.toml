@@ -404,3 +404,9 @@ opt-level = 2
 [workspace.lints.clippy]
 empty_docs = "allow"
 uninlined_format_args = "allow"
+
+[profile.dev.package.kaspa-stealth]
+opt-level = 2
+
+[profile.dev.package.secp256k1-sys]
+opt-level = 2

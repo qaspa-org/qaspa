@@ -6,6 +6,13 @@ on:
     paths-ignore:
       - 'services/**'
       - 'docs/monorepo.md'
+      # Research-only evidence and product registers are not Rust build inputs.
+      # Leave PR/manual qualification unchanged and keep mixed pushes eligible.
+      - 'docs/product/research/**'
+      - 'docs/product/OPEN_DECISIONS.md'
+      - 'docs/product/RISK_REGISTER.md'
+      - 'docs/product/DECISION_REGISTER.md'
+      - 'docs/product/README.md'
   pull_request:
     paths-ignore:
       - 'services/**'
@@ -35,10 +42,19 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up cache
+        id: rust_cache
         uses: Swatinem/rust-cache@v2
 
       - name: Run cargo check
         run: cargo check --tests --workspace --benches
+
+      - name: Record disk and Rust cache result
+        if: ${{ !cancelled() }}
+        env:
+          RUST_CACHE_HIT: ${{ steps.rust_cache.outputs.cache-hit }}
+        run: |
+          printf 'Rust cache exact hit: %s\n' "${RUST_CACHE_HIT:-unknown}"
+          df -h "$GITHUB_WORKSPACE" || true
 
   test:
     name: Test Suite
@@ -50,7 +66,24 @@ jobs:
       #   os: [ ubuntu-latest, macos-latest, windows-latest ]
     steps:
       # Clean unnecessary files to save disk space
+      - name: Check available disk space before cleanup
+        id: disk_space
+        shell: bash
+        run: |
+          # Preserve the existing cleanup fallback on smaller runner images.
+          # 80 GiB is an initial conservative threshold, to be qualified on CI.
+          minimum_kib=$((80 * 1024 * 1024))
+          free_kib=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}') || free_kib=0
+          cleanup=true
+          if [[ "$free_kib" =~ ^[0-9]+$ ]] && (( free_kib >= minimum_kib )); then
+            cleanup=false
+          fi
+          echo "cleanup=$cleanup" >> "$GITHUB_OUTPUT"
+          printf 'Available KiB: %s; cleanup needed: %s\n' "${free_kib:-unknown}" "$cleanup"
+          df -h "$GITHUB_WORKSPACE" || true
+
       - name: clean unnecessary files to save space
+        if: steps.disk_space.outputs.cleanup == 'true'
         run: |
           if [ "$(docker images -q)" ]; then
             docker rmi $(docker images -q)
@@ -77,6 +110,7 @@ jobs:
 
       # Free up disk space on Ubuntu
       - name: Free Disk Space (Ubuntu)
+        if: steps.disk_space.outputs.cleanup == 'true'
         uses: jlumbroso/free-disk-space@main
         with:
           # This might remove tools that are actually needed, if set to "true" but frees about 6 GB
@@ -106,6 +140,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up cache
+        id: rust_cache
         uses: Swatinem/rust-cache@v2
 
       - name: Install cargo-nextest
@@ -132,6 +167,14 @@ jobs:
         run: cargo doc --no-deps --workspace
       - name: Run kip-10 example
         run: cargo run --example kip-10
+
+      - name: Record disk and Rust cache result
+        if: ${{ !cancelled() }}
+        env:
+          RUST_CACHE_HIT: ${{ steps.rust_cache.outputs.cache-hit }}
+        run: |
+          printf 'Rust cache exact hit: %s\n' "${RUST_CACHE_HIT:-unknown}"
+          df -h "$GITHUB_WORKSPACE" || true
 
 
   # test-release:
@@ -384,6 +427,7 @@ jobs:
         run: npm install --global typedoc typescript
 
       - name: Set up cache
+        id: rust_cache
         uses: Swatinem/rust-cache@v2
 
       - name: Build wasm release
@@ -398,12 +442,37 @@ jobs:
         with:
           name: kaspa-wasm32-sdk-${{ env.SHORT_SHA }}
           path: wasm/release/
+
+      - name: Record disk and Rust cache result
+        if: ${{ !cancelled() }}
+        env:
+          RUST_CACHE_HIT: ${{ steps.rust_cache.outputs.cache-hit }}
+        run: |
+          printf 'Rust cache exact hit: %s\n' "${RUST_CACHE_HIT:-unknown}"
+          df -h "$GITHUB_WORKSPACE" || true
   build-release:
     name: Build Linux Release
     runs-on: ubuntu-latest
     steps:
       # Clean unnecessary files to save disk space
+      - name: Check available disk space before cleanup
+        id: disk_space
+        shell: bash
+        run: |
+          # Preserve the existing cleanup fallback on smaller runner images.
+          # 80 GiB is an initial conservative threshold, to be qualified on CI.
+          minimum_kib=$((80 * 1024 * 1024))
+          free_kib=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $4}') || free_kib=0
+          cleanup=true
+          if [[ "$free_kib" =~ ^[0-9]+$ ]] && (( free_kib >= minimum_kib )); then
+            cleanup=false
+          fi
+          echo "cleanup=$cleanup" >> "$GITHUB_OUTPUT"
+          printf 'Available KiB: %s; cleanup needed: %s\n' "${free_kib:-unknown}" "$cleanup"
+          df -h "$GITHUB_WORKSPACE" || true
+
       - name: Clean unnecessary files to save space
+        if: steps.disk_space.outputs.cleanup == 'true'
         run: |
           if [ "$(docker images -q)" ]; then
             docker rmi $(docker images -q)
@@ -430,6 +499,7 @@ jobs:
 
       # Free up disk space on Ubuntu
       - name: Free Disk Space (Ubuntu)
+        if: steps.disk_space.outputs.cleanup == 'true'
         uses: jlumbroso/free-disk-space@main
         with:
           tool-cache: false
@@ -449,6 +519,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Rust cache
+        id: rust_cache
         uses: Swatinem/rust-cache@v2
 
       - name: Cache Toolchain
@@ -479,3 +550,11 @@ jobs:
 
           # Build other binaries first (without the allow-multiple-definition flag)
           cargo build --bin kaspad --bin rothschild --bin kaspa-wallet --bin stratum-bridge --release --target x86_64-unknown-linux-musl
+
+      - name: Record disk and Rust cache result
+        if: ${{ !cancelled() }}
+        env:
+          RUST_CACHE_HIT: ${{ steps.rust_cache.outputs.cache-hit }}
+        run: |
+          printf 'Rust cache exact hit: %s\n' "${RUST_CACHE_HIT:-unknown}"
+          df -h "$GITHUB_WORKSPACE" || true
