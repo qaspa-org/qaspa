@@ -931,3 +931,16 @@ feature-gated and runs in its own explicit `--features devnet-prealloc`
 invocation. The default invocation therefore expects six executed tests, not
 seven; its workflow assertion has been corrected so a passing test run is not
 misreported as a CI failure.
+
+
+## 31. Corrected reorganization payout oracle (7 December 2026)
+
+The real-PoW competing-branch fixture requested payout A for the old sibling
+and payout B for both the replacement sibling and its winning child. Its
+assertion previously decoded the replacement coinbase as A and associated
+that outpoint with A, contradicting the actual template request. The fixture
+now asserts the replacement's B script and maps both winning-branch outpoints
+to B. The old A outpoint must disappear after reorganization; the two distinct
+B outpoints must remain, with the existing virtual-entry/maturity score checks
+unchanged. This corrects the test oracle only; consensus/reward code is not
+changed.

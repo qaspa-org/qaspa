@@ -209,12 +209,12 @@ async fn run_reward_reorg() {
     assert!(common.transactions[0].outputs.is_empty(), "genesis supplies no premine");
     admit_local_block(&r, &common).await;
 
-    // Two blocks share the same parent and reward the same common miner, but
-    // carry different current payout commitments, hence different coinbase IDs.
+    // Two blocks share the same parent but carry different payout commitments,
+    // hence distinct coinbase IDs and independently attributable outputs.
     let old = mine_branch_block(&l, &addresses[0], common.hash()).await;
     let replacement = mine_branch_block(&r, &addresses[1], common.hash()).await;
     let old_outpoint = single_reward(&old, &[7; 32]);
-    let replacement_outpoint = single_reward(&replacement, &[7; 32]);
+    let replacement_outpoint = single_reward(&replacement, &[8; 32]);
     assert_ne!(old.hash(), replacement.hash());
     assert_ne!(old_outpoint, replacement_outpoint);
     let old_view = reward_checkpoint(&l, &addresses, old.hash(), &[(old_outpoint, &addresses[0])]).await;
@@ -226,7 +226,7 @@ async fn run_reward_reorg() {
     let winner = mine_branch_block(&r, &addresses[1], replacement.hash()).await;
     assert!(winner.header.blue_work > old.header.blue_work);
     let winner_outpoint = single_reward(&winner, &[8; 32]);
-    let expected = [(replacement_outpoint, &addresses[0]), (winner_outpoint, &addresses[1])];
+    let expected = [(replacement_outpoint, &addresses[1]), (winner_outpoint, &addresses[1])];
     let isolated = reward_checkpoint(&r, &addresses, winner.hash(), &expected).await;
 
     admit_local_block(&l, &replacement).await;
@@ -246,10 +246,10 @@ async fn run_reward_reorg() {
     }));
     assert!(chain.accepted_transaction_ids.iter().all(|entry| !entry.accepted_transaction_ids.contains(&old_outpoint.transaction_id)));
 
-    // The old branch's coinbase is absent from the exact ledger. The common
-    // source reward is now represented by replacement's ID; winner's own
-    // coinbase remains virtual, with the accepting score recalculated for
-    // the extra eligible blue block in the merged DAG.
+    // The old branch's coinbase is absent from the exact ledger. The winning
+    // branch has two distinct B-payout coinbases: the replacement and its child.
+    // The child's virtual entry score is recalculated for the extra eligible
+    // blue block in the merged DAG.
     assert_eq!(reconciled.1[0], isolated.1[0]);
     assert_eq!(reconciled.1[1].amount, isolated.1[1].amount);
     assert_eq!(reconciled.1[1].script_public_key, isolated.1[1].script_public_key);
