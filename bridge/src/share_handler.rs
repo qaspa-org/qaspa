@@ -180,12 +180,7 @@ fn worker_stats_key(ctx: &StratumContext) -> String {
 
 /// Deduplicate the same submitted work by its actual template identity, not the
 /// connection-local Stratum job counter (which resets on reconnect).
-fn duplicate_submit_key(
-    ctx: &StratumContext,
-    worker_id: &str,
-    job_identity: &str,
-    nonce: &str,
-) -> String {
+fn duplicate_submit_key(ctx: &StratumContext, worker_id: &str, job_identity: &str, nonce: &str) -> String {
     let wallet = ctx.wallet_addr.lock().clone();
     format!("{wallet}|{worker_id}|{job_identity}|{nonce}")
 }
@@ -1739,17 +1734,11 @@ mod retention_tests {
         let now = Instant::now();
         let first_key = duplicate_submit_key(&first, "rig-01", "template-a", "0011223344556677");
         let second_key = duplicate_submit_key(&second, "rig-01", "template-a", "0011223344556677");
-        let reconnect_key =
-            duplicate_submit_key(&reconnect, "rig-01", "template-a", "0011223344556677");
-        let next_job_key =
-            duplicate_submit_key(&reconnect, "rig-01", "template-b", "0011223344556677");
+        let reconnect_key = duplicate_submit_key(&reconnect, "rig-01", "template-a", "0011223344556677");
+        let next_job_key = duplicate_submit_key(&reconnect, "rig-01", "template-b", "0011223344556677");
         assert_ne!(first_key, second_key);
         assert_eq!(first_key, reconnect_key);
-        assert_ne!(
-            first_key,
-            next_job_key,
-            "a new template must not collide with a reused job counter and nonce"
-        );
+        assert_ne!(first_key, next_job_key, "a new template must not collide with a reused job counter and nonce");
 
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 32);
         assert_eq!(guard.reserve(first_key.clone(), now), None);
@@ -1773,10 +1762,7 @@ mod retention_tests {
 
         assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(191)), None);
         assert_eq!(guard.reserve(second, start + Duration::from_secs(192)), None);
-        assert_eq!(
-            guard.reserve(first, start + Duration::from_secs(192)),
-            Some(DuplicateSubmitOutcome::Accepted)
-        );
+        assert_eq!(guard.reserve(first, start + Duration::from_secs(192)), Some(DuplicateSubmitOutcome::Accepted));
     }
 
     #[test]
@@ -1790,10 +1776,7 @@ mod retention_tests {
         guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
 
         assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(101)), None);
-        assert_eq!(
-            guard.reserve(first, start + Duration::from_secs(102)),
-            Some(DuplicateSubmitOutcome::Accepted)
-        );
+        assert_eq!(guard.reserve(first, start + Duration::from_secs(102)), Some(DuplicateSubmitOutcome::Accepted));
     }
 
     #[test]
@@ -1815,10 +1798,7 @@ mod retention_tests {
 
         let outcomes: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
         assert_eq!(outcomes.iter().filter(|outcome| outcome.is_none()).count(), 1);
-        assert_eq!(
-            outcomes.iter().filter(|outcome| **outcome == Some(DuplicateSubmitOutcome::InFlight)).count(),
-            SUBMITTERS - 1
-        );
+        assert_eq!(outcomes.iter().filter(|outcome| **outcome == Some(DuplicateSubmitOutcome::InFlight)).count(), SUBMITTERS - 1);
 
         let now = Instant::now();
         guard.lock().set_outcome("same-wallet|same-worker|7|0011223344556677", now, DuplicateSubmitOutcome::Accepted);

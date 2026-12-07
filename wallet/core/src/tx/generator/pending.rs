@@ -4,11 +4,11 @@
 //!
 #![allow(unused_imports)]
 
+use super::signer::reject_pq_classical_fallback;
 use crate::imports::*;
 use crate::result::Result;
 use crate::rpc::DynRpcApi;
 use crate::tx::generator::stealth_change::PendingStealthChange;
-use super::signer::reject_pq_classical_fallback;
 use crate::tx::{DataKind, Generator, MAXIMUM_STANDARD_TRANSACTION_MASS};
 use crate::utxo::{UtxoContext, UtxoEntryId, UtxoEntryReference, UtxoIterator};
 use kaspa_consensus_core::hashing::sighash_type::SigHashType;
