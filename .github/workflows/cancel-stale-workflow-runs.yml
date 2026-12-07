@@ -20,7 +20,7 @@ permissions:
 jobs:
   cancel-stale:
     name: Cancel superseded push and PR runs
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 15
     steps:
       - name: Cancel stale runs for this branch
@@ -69,11 +69,15 @@ jobs:
               return;
             }
 
-            const runs = await github.paginate(
-              github.rest.actions.listWorkflowRunsForRepo,
-              { owner, repo, branch: current.branch, per_page: 100 },
-              response => response.data.workflow_runs
-            );
+            const activeStatuses = ["queued", "in_progress", "pending", "waiting", "requested"];
+            const runPages = await Promise.all(activeStatuses.map(status =>
+              github.paginate(
+                github.rest.actions.listWorkflowRunsForRepo,
+                { owner, repo, branch: current.branch, status, per_page: 100 },
+                response => response.data.workflow_runs
+              )
+            ));
+            const runs = [...new Map(runPages.flat().map(run => [run.id, run])).values()];
 
             const latest = await getLatestState();
             if (latest.branch !== current.branch || latest.headSha !== current.headSha || latest.baseSha !== current.baseSha || latest.headRepository !== current.headRepository) {
