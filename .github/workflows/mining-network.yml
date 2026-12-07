@@ -109,7 +109,7 @@ jobs:
           cargo test --release --locked -p kaspad --lib profile::tests -- --nocapture 2>&1 | tee mining-network-logs/profile-directory.log
           grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/profile-directory.log
           cargo test --release --locked -p kaspad --lib pq_ -- --nocapture 2>&1 | tee mining-network-logs/profile-startup.log
-          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored;' mining-network-logs/profile-startup.log
+          grep -F 'test result: ok. 7 passed; 0 failed; 0 ignored;' mining-network-logs/profile-startup.log
           cargo test --release --locked -p kaspad --lib --features devnet-prealloc args::pq_network_tests::pq_profile_rejects_preallocated_utxos -- --exact --nocapture 2>&1 | tee mining-network-logs/profile-prealloc.log
           grep -F 'test args::pq_network_tests::pq_profile_rejects_preallocated_utxos ... ok' mining-network-logs/profile-prealloc.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/profile-prealloc.log
