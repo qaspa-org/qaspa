@@ -71,7 +71,8 @@ with engine.begin() as c: c.execute(text('DROP SCHEMA public CASCADE; CREATE SCH
 indexer_env=(env KASPAD_HOST_1="127.0.0.1:$RPC_PORT" SQL_URI="$DATABASE_URL" ENABLE_STEALTH_INDEXING=false
     EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH)
 run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s) or KILL (crash)
-    local stop=$1
+    local stop=$1 log_start
+    log_start=$(($(wc -c <"$work/indexer.log" 2>/dev/null || echo 0) + 1)) # this run's part of the appended log
     (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
     local p=$!
     pids+=($p)
@@ -81,7 +82,8 @@ run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s)
     kill -"$stop" "$p"
     if [[ $stop == TERM ]]; then
         wait_for 30 "graceful indexer exit" bash -c "! kill -0 $p"
-        grep -q 'Shutdown complete' "$work/indexer.log" || { echo "no graceful shutdown" >&2; exit 1; }
+        tail -c +"$log_start" "$work/indexer.log" | grep -q 'Shutdown complete' \
+            || { echo "no graceful shutdown" >&2; exit 1; }
     fi
     wait "$p" 2>/dev/null || true
 }
@@ -191,7 +193,7 @@ if [[ -n "${PQ_PAY_BIN:-}" ]]; then
     }
     dag() { (cd "$services/indexer" && INDEXER_LIVE_RPC="127.0.0.1:$1" "$PYTHON" -c "from tests.live_check import rpc
 d = rpc('getBlockDagInfoRequest')['getBlockDagInfoResponse']; print(d['blockCount'], d['virtualDaaScore'], sorted(d['tipHashes']))"); }
-    same_dag() { [[ "$(dag "$RPC_PORT")" == "$(dag "$b_rpc")" ]]; }
+    same_dag() { local a b; a=$(dag "$RPC_PORT") && b=$(dag "$b_rpc") && [[ -n "$a" && "$a" == "$b" ]]; }
     reorg_check() {
         (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
             LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_MONEY="$money_json" LIVE_REORG_STAGE="$1" \

@@ -101,5 +101,7 @@ test("a real PQ payment: the recipient shows the exact amount and the transactio
   );
   await page.goto(`/transactions/${pay1.txid}`);
   await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay1.fee)));
+  await page.goto(`/transactions/${pay1.txid}?tab=inputs`); // the per-input amounts live on the inputs tab
+  await expect(page.getByText("Sig Op Count").first()).toBeVisible(); // the inputs table rendered, so the count below is real
   await expect(page.getByTestId("input-amount-unknown")).toHaveCount(0);
 });

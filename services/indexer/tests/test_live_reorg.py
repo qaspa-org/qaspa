@@ -52,9 +52,11 @@ def test_index_equals_node_view(key):
         virtual_daa = int(rpc("getBlockDagInfoRequest")["getBlockDagInfoResponse"]["virtualDaaScore"])
         tail3 = {k: v for k, v in node_utxos(KEYS[3]).items() if v[1] == virtual_daa}
         assert (pay3["txid"], 0) in tail3, "pay3 must be accepted only by the virtual at this point"
-        spent = (pay2["txid"], 0)
+        [spent] = [(op.rsplit(":", 1)[0], int(op.rsplit(":", 1)[1])) for op in pay3["spent"]]
         assert spent not in node_utxos(KEYS[2]) and spent in db_utxos(KEYS[2])
-        expected[spent] = db_utxos(KEYS[2])[spent]
+        amount, daa, is_coinbase = db_utxos(KEYS[2])[spent]
+        assert (amount, is_coinbase) == (int(pay2["amount"]), False)  # independent of the DB: pay2's recorded output
+        expected[spent] = (amount, daa, is_coinbase)
     assert db_utxos(KEYS[key]) == expected
 
 
@@ -63,7 +65,7 @@ def test_pay3_state():
     k2, k3 = db_utxos(pay2["to"]), db_utxos(pay3["to"])
     spent = (pay2["txid"], 0)
     if STAGE == "removed":
-        assert not is_accepted
+        assert is_accepted is False  # the row exists and is unaccepted, not missing
         assert k3 == {}
         assert spent in k2 and k2[spent][0] == int(pay2["amount"])  # the spent output is back
     else:
