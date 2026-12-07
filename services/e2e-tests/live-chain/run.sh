@@ -338,8 +338,16 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     pids+=($!)
     (cd "$services/explorer" && CI=1 TEST_BASE_URL=http://127.0.0.1:5174 LIVE_PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
         LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_WRONG_CHAIN_BASE_URL=http://127.0.0.1:5175 LIVE_MONEY="$live_money" LIVE_H4_RECEIPT="$h4_receipt" \
-        npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --reporter=line) \
+        PLAYWRIGHT_JSON_OUTPUT_FILE="$work/browser-results.json" \
+        npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --forbid-only --reporter=line,json) \
         || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; exit 1; }
+    "$PYTHON" - "$work/browser-results.json" <<'PY'
+import json,sys
+stats=json.load(open(sys.argv[1]))["stats"]
+# A money or socket skip is not a successful pipeline qualification.
+assert stats["expected"] >= 7 and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
+print(f"Browser qualification: {stats['expected']} passed, 0 skipped, 0 failed, 0 flaky")
+PY
 fi
 
 if [[ -n "$h4_receipt" ]]; then

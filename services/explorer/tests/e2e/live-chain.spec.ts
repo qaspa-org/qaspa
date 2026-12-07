@@ -70,6 +70,33 @@ test("socket block hints refresh the balance without a reload", async ({ page, r
   expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
 });
 
+test("missed real socket hints recover from the authoritative API without reloading", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  let drop = true;
+  let dropped = 0;
+  await page.routeWebSocket("**/ws/socket.io/**", (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      if (drop && typeof message === "string" && message.includes('"new-block"')) {
+        dropped += 1;
+        return;
+      }
+      socket.send(message);
+    });
+  });
+  await page.goto(`/addresses/${address}`);
+  await expect(page.getByTestId("balance")).toBeVisible();
+  const before = await page.getByTestId("balance").textContent();
+  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+  await expect.poll(() => dropped, { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect.poll(() => apiBalance(request), { timeout: 60_000 }).not.toBe(before);
+  drop = false;
+  await expect(async () => {
+    expect(await page.getByTestId("balance").textContent()).toBe(await apiBalance(request));
+  }).toPass({ timeout: 30_000 });
+  expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
+});
+
 test("an explorer whose API expects another chain says so and does not verify the balance", async ({ page }) => {
   test.skip(!wrongChainBase, "no wrong-chain explorer");
   await page.goto(`${wrongChainBase}/addresses/${address}`);
