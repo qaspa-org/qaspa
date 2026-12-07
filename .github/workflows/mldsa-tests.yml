@@ -2,7 +2,7 @@ name: ML-DSA E2E Tests
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, 'sync/rusty-kaspa-integration' ]
     paths:
       - 'crypto/mldsa/**'
       - 'crypto/txscript/**'
