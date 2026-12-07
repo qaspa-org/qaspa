@@ -60,7 +60,8 @@ async fn standalone_grpc_core_tls_roundtrip() {
     assert!(rejected.is_err(), "hostname mismatch must be rejected");
 
     // The public roots must not trust this private, loopback-only test CA.
-    let rejected = endpoint.clone().tls_config(ClientTlsConfig::new().with_webpki_roots().domain_name("localhost")).unwrap().connect().await;
+    let rejected =
+        endpoint.clone().tls_config(ClientTlsConfig::new().with_webpki_roots().domain_name("localhost")).unwrap().connect().await;
     assert!(rejected.is_err(), "a private CA must not be implicitly trusted");
 
     let malformed = Certificate::from_pem("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----");

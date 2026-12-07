@@ -8,19 +8,24 @@
 
 **Execution start, 6 December 2026:** use the [selected foundation and parallel assignments](execution/README.md) for the actual sync → MVP → contribution bases, current source intake, first Linux x86_64 profile and precise start/wait boundaries. The owner keeps core/mining/integration; wallet and services have separate task briefs. Earlier inspection SHAs below remain historical evidence.
 
-**Architecture and cross-agent handoff refresh (7 December 2026):** [Kaspa PQ alternatives](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper technical trade-offs](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) and the [RQ-01–14 criticality / affected-component / decision-timing matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) are now carried **inside this foundation branch**, not just `master`. C's current candidate H1 remains the sole payment-byte authority; W/N/S can use it without waiting on speculative accumulator/HD/ZK research. Public full-PQ state/root safety and final backup-format options have separate **future decision moments**, not new required checks for this PR.
+**7 December 2026 architecture research update:** [First-pass Kaspa PQ comparison and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) plus the [second-pass security/practicality analysis with RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). They analyze authenticated UTXO history vs snapshots, hash queue vs canonical Merkle/Utreexo, full script costs, NIST parameter limitations, unsafe legacy ZK verifiers, address hash security, wallet random batches vs deterministic keys and real throughput. **Research is not protocol approval**, is not additional MVP packages, and does not alter Stage B→A. The [RQ-01–RQ-15 criticality and C/W/N/S handoff matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes the actual decision deadline from a universal PR/CI gate.
 
 ## 1. Where each decision and step lives
 
 | Document | Responsibility |
 |---|---|
 | [Product MVP](QASPA_MVP.md) | Product scope, stages, exclusions and G0–G9 gates |
+| [PQ research library (updated 7 Dec)](research/README.md) | New deep state-root, wallet/backup, resource/version/zk research; RQ-15 1,024-key wallet capacity; branch coherence and read-only Kaspa source pins |
 | [B-to-A compatibility](UPGRADE_COMPATIBILITY.md) | Shared invariants, immutable B behavior, component compatibility and minimal A migration |
 | [Accepted alternatives](OPEN_DECISIONS.md) | Scored options and already accepted engineering direction |
+| [Kaspa PQ technical comparison and research queue](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) | Source-pinned competing accumulator, signature, wallet, receive and resource designs; estimates, risks and research acceptance without activating features |
+| [Critical PQ third-pass primary-source audit](research/PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md) | Original MuHash theorem and exact attack game; Kaspa hash-queue snapshot caveats; 256-bit hash security; NIST/RFC guidance; 7 Dec Shorless wallet; bounded PQ seed zeroization review |
+| [Deeper PQ design trade-offs and new evidence](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) | Security games; Kaspa SLH/LMS/XMSS/ZK experiments; NIST profile limits; wallet key derivation; 10-BPS size arithmetic; exact decision-changing experiments and RQ-13/RQ-14 |
+| [Cross-component decision criticality and handoffs](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) | For every RQ: severity, specific affected Core/Wallet/Mining/Services contract, decision moment, alternatives, independent work and anti-refactor guidance |
 | [Decision register](DECISION_REGISTER.md) | Exact remaining definitions, closure evidence and implementation versus qualification boundaries |
 | [Team execution and parallel work](TEAM_EXECUTION.md) | C/W/N/S responsibilities, H0–H7 handoffs, work for teams of two/three/four, shared-file ownership and copyable task brief |
 | [Current foundation and assignment cards](execution/README.md) | Selected baseline; bounded core PR; separate wallet, mining/network and services/release tasks; exact missing inputs and independent starts |
-| [Critical risks and failure behavior](RISK_REGISTER.md) | 20 risk areas, minimum controls, stop/recovery boundaries and planning-review findings |
+| [Critical risks and failure behavior](RISK_REGISTER.md) | 22 risk areas, including inherited MuHash PQ-claim gap and Wallet inventory lifetime; controls, stop/recovery boundaries and planning-review findings |
 | [Phase 0 — protocol freeze](phases/PHASE_0_PROTOCOL_FREEZE.md) | Source baseline, security/address/network decisions, supported semantics and shared reference vectors |
 | [Phase 1 — PQ core and wallet](phases/PHASE_1_PQ_WALLET.md) | Output/verifier, real signer, fees, covered key storage, transparent payments and recovery |
 | [Phase 2 — mining and network](phases/PHASE_2_MINING_NETWORK.md) | Independent genesis, complete DAG rewards, Stratum/ASIC, multi-node/reorg/sync |
@@ -30,7 +35,7 @@
 | [Qualification plan](QUALIFICATION_PLAN.md) | Concrete environments, B/A scenarios, compatibility matrix and evidence |
 | [Implementation matrix](IMPLEMENTATION_MATRIX.md) | Current source status and missing/unverified behavior |
 
-These are complementary planning documents, not independent protocols with competing constants. The implementation should create one **planned** `docs/protocol/PQ_PAYMENT_V1.md` contract and a shared **planned** `testing/fixtures/pq_payment_v1.json` corpus with a small schema/README. Phase 0 defines their contents. This PR does not claim those implementation artifacts or their passing results already exist.
+These are complementary planning documents, not independent protocols with competing constants. Draft [Core #33](https://github.com/qaspa-org/qaspa/pull/33) now carries a **candidate** `docs/protocol/PQ_PAYMENT_V1.md` and a shared `testing/fixtures/pq_payment_v1.json` corpus; their presence is not an accepted public protocol freeze or final-SHA PASS. Phase 0/D19 still own review and release qualification. The new research report is non-normative and must not allocate competing bytes.
 
 Read the product scope and compatibility contract before a phase. Resolve its applicable decision-register items, then implement the numbered work packages and record qualification evidence. A phase cannot silently override the accepted product direction.
 
@@ -118,6 +123,7 @@ A feature needing changed output validation, witness interpretation, consensus o
 | First A forces unnecessary migration/reindex | Conditional small local changes only; unchanged public representation | P3/P4; D12/D16 |
 | E2E succeeds without required fixtures | Real manifest, mandatory assertions and fail-closed prerequisites | P3 and qualification plan |
 | Upstream import changes frozen semantics | Selected-baseline reconciliation and affected-gate requalification | P0/P2; D01 |
+| Strict PQ wallet authorization is mistaken for full PQ state commitment | Research MuHash exposure; compare hash-only alternatives and qualify an explicit PQ-claim boundary before freeze/public messaging | P0/D19/P0-15; R21; C+N |
 
 Exact definitions unblock implementation. Runtime measurements and required review close qualification before the relevant release. A date, hosting choice, hardware booking or review result can remain pending while independent work proceeds.
 

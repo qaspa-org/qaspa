@@ -1,16 +1,15 @@
 name: Cancel stale workflow runs
 
-# Deliberately has no paths filter: every PR head/base update must reconcile stale runs.
-
 on:
   push:
     branches: ['**']
   pull_request:
     types: [opened, synchronize, reopened]
 
+# Cleanup runs revalidate the live PR/branch before every cancellation. A unique
+# group prevents an older pending cleanup from blocking the latest reconciliation.
 concurrency:
-  # Push and PR reconciliations must not replace each other's pending run.
-  group: cancel-stale-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.event_name }}
+  group: cancel-stale-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.run_id }}
   cancel-in-progress: false
 
 permissions:

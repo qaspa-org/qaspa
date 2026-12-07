@@ -107,7 +107,8 @@ impl TestContext {
         let mut blocks = Vec::with_capacity(transactions.len());
         for (nonce, txs) in transactions.into_iter().enumerate() {
             self.simulated_time += self.consensus.params().target_time_per_block();
-            let mut block = self.consensus.build_utxo_valid_block_with_parents(blockhash::NONE, parents.clone(), self.miner_data.clone(), txs);
+            let mut block =
+                self.consensus.build_utxo_valid_block_with_parents(blockhash::NONE, parents.clone(), self.miner_data.clone(), txs);
             block.header.timestamp = self.simulated_time;
             block.header.nonce = nonce as u64;
             block.header.finalize();
@@ -328,7 +329,7 @@ async fn merged_reward_queries_preserve_omitted_blue_output_positions_and_distin
     let funding = (1..=2u8)
         .map(|tag| {
             let outpoint = TransactionOutpoint::new(Hash::from_bytes([tag; 32]), 0);
-            let entry = UtxoEntry::new(1_000, payout_script.clone(), config.genesis.daa_score, false);
+            let entry = UtxoEntry::new(1_000_000, payout_script.clone(), config.genesis.daa_score, false);
             (outpoint, entry)
         })
         .collect::<Vec<_>>();
@@ -389,7 +390,7 @@ async fn merged_reward_queries_include_zero_and_positive_selected_parent_red_agg
         let funding = (1..=3u8)
             .map(|tag| {
                 let outpoint = TransactionOutpoint::new(Hash::from_bytes([tag; 32]), 0);
-                let entry = UtxoEntry::new(1_000, payout_script.clone(), config.genesis.daa_score, false);
+                let entry = UtxoEntry::new(1_000_000, payout_script.clone(), config.genesis.daa_score, false);
                 (outpoint, entry)
             })
             .collect::<Vec<_>>();
