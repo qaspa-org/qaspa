@@ -29,6 +29,10 @@ pub const MAX_BATCH_KEYS: usize = 64;
 /// Keys in one wallet. One record is about 110 bytes, so a full inventory adds about 110 KiB to the snapshot. Spent
 /// and allocated keys are never removed; generation stops here instead.
 pub const MAX_INVENTORY_KEYS: usize = 1024;
+/// Payment operation records in one wallet, resolved ones included: they keep the original signed bytes for reorgs
+/// and are never dropped to make room. At the limit new payments stop (existing ones can still be resumed, reconciled
+/// and cancelled). Measured by `snapshot_bounds_are_measured`.
+pub const MAX_OPERATIONS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -750,6 +754,69 @@ mod tests {
         assert_eq!(borsh::to_vec(a.transaction.as_ref().unwrap()).unwrap(), borsh::to_vec(b.transaction.as_ref().unwrap()).unwrap());
     }
 
+    /// Measures the encrypted-payload size of a full wallet: MAX_INVENTORY_KEYS keys and MAX_OPERATIONS operations of
+    /// the largest supported shape (6 inputs with full 3,739-byte witnesses, 2 outputs). Every write re-encrypts the
+    /// whole payload, so this is also the per-write cost bound.
+    #[test]
+    fn snapshot_bounds_are_measured() {
+        use crate::storage::local::Payload;
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+        let mut inv = PaymentKeyInventory::default();
+        for batch in 0..MAX_INVENTORY_KEYS / MAX_BATCH_KEYS {
+            let mut n = 0u32;
+            inv.generate_batch_with(&devnet(), &[(KeyRole::Change, MAX_BATCH_KEYS)], || {
+                n += 1;
+                let mut seed = [0u8; 32];
+                seed[..4].copy_from_slice(&(batch as u32 * 1000 + n).to_le_bytes());
+                PaymentKey::from_seed(&seed).map_err(mldsa)
+            })
+            .unwrap();
+        }
+        assert!(inv.generate_batch_with(&devnet(), &[(KeyRole::Receive, 1)], || unreachable!()).is_err(), "key limit");
+        let keys_only = borsh::to_vec(&inv).unwrap().len();
+        let largest = Transaction::new(
+            0,
+            (0..6u8)
+                .map(|i| TransactionInput::new(TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([i; 32]), 0), vec![0; 3739], 0, 1))
+                .collect(),
+            vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(1, vec![0; 34])); 2],
+            0,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        );
+        for i in 0..MAX_OPERATIONS {
+            inv.operations.push(PaymentOperation {
+                id: format!("{:016x}-{i}", 1u64),
+                chain: devnet(),
+                destination: "qaspa-dev1".to_string() + &"q".repeat(60),
+                amount: 1,
+                sweep: false,
+                max_fee: 1,
+                state: OperationState::Accepted,
+                inputs: (0..6).map(input).collect(),
+                change: Some(([0; 32], 1)),
+                fee: 1,
+                transaction: Some(largest.clone()),
+                attempts: 1,
+                restored: false,
+            });
+        }
+        assert!(inv.begin_operation("over", &devnet(), "qaspa-dev1x", 1, 1).is_err(), "operation limit");
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = inv;
+        let full = borsh::to_vec(&payload).unwrap().len();
+        let start = std::time::Instant::now();
+        let encrypted = crate::encryption::Decrypted::new(payload).encrypt(&Secret::from("x"), EncryptionKind::XChaCha20Poly1305).unwrap();
+        let elapsed = start.elapsed();
+        drop(encrypted);
+        println!(
+            "snapshot bounds: {MAX_INVENTORY_KEYS} keys = {keys_only} bytes; + {MAX_OPERATIONS} largest operations = {full} bytes; serialize+encrypt {elapsed:?}"
+        );
+        assert!(keys_only < 200 * 1024, "{keys_only}");
+        assert!(full < 32 * 1024 * 1024, "{full}");
+    }
+
     #[test]
     fn inventory_is_bounded() {
         let mut inv = PaymentKeyInventory::default();
@@ -892,6 +959,7 @@ impl PaymentKeyInventory {
             }
             Some(_) => {}
             None => {
+                self.check_operation_capacity()?;
                 if amount == 0 {
                     return Err(Error::custom("the payment amount must be positive"));
                 }
@@ -931,6 +999,7 @@ impl PaymentKeyInventory {
             Some(_) => Ok(()),
             None if total <= max_fee => Err(Error::custom("the spendable total does not exceed the fee envelope")),
             None => {
+                self.check_operation_capacity()?;
                 self.operations.push(PaymentOperation {
                     id: id.to_string(),
                     chain: *chain,
@@ -949,6 +1018,15 @@ impl PaymentKeyInventory {
                 Ok(())
             }
         }
+    }
+
+    fn check_operation_capacity(&self) -> Result<()> {
+        if self.operations.len() >= MAX_OPERATIONS {
+            return Err(Error::custom(format!(
+                "the wallet holds its maximum of {MAX_OPERATIONS} payment records; new payments are stopped (existing ones stay available)"
+            )));
+        }
+        Ok(())
     }
 
     /// Records the signed transaction of a `Preparing` operation. Refuses a cancelled or already signed operation,

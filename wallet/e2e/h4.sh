@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# H4: the funded Wallet join on Mining's chain, through the supported CLI path only.
+#
+#   h4.sh <h3-receipt.json>
+#
+# Consumes Mining's H3 receipt for a real reward paid to the H2 covered payout address (wallet/e2e/h2) and proves:
+# mine (H3) -> mature -> pay with change -> receive -> restart -> restore an EARLIER verified backup into a clean
+# profile -> the backup covers every later exposed key -> discover the recovered funds -> spend them. Every amount
+# and outpoint is checked against the node over gRPC by observe.py (no wallet code). Writes h4-receipt.json.
+#
+# H3 receipt (JSON, produced by Mining; fields not listed are kept as provenance):
+#   {"node": {"grpc": "host:port", "wrpc_borsh": "ws://host:port"},     grpc from this host, wRPC from the container
+#    "identity": {"chain_id": hex, "genesis": hex},
+#    "payout_address": "qaspa-dev1...",                                   must equal the H2 fixture
+#    "reward": {"outpoint": "txid:index", "amount": sompi, "block_daa_score": n},
+#    "maturity": {"coinbase_maturity_daa": n},
+#    "source": {...}}
+# The chain must keep producing blocks while this runs (Mining's miner, or H4_MINER_BIN/H4_MINER_PAYOUT to run one).
+#
+# Needs: CLI_LINUX_BIN (linux/amd64 kaspa-cli), OBSERVER_PYTHON, Docker with linux/amd64.
+set -euo pipefail
+: "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}"
+receipt=$(cd "$(dirname "${1:?usage: h4.sh <h3-receipt.json>}")" && pwd)/$(basename "$1")
+here="$(cd "$(dirname "$0")" && pwd)"
+LABEL=${H4_LABEL:-H4}
+work="$(mktemp -d)"
+ctr="qaspa-wallet-h4-$$"
+pids=()
+cleanup() {
+    for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
+    docker rm -f "$ctr" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+field() { "$OBSERVER_PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("."): d=d[k]
+print(d)' "$receipt" "$1"; }
+
+NODE_GRPC=$(field node.grpc)
+NODE_URL=$(field node.wrpc_borsh)
+PW=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/h2/wallet_h2_payout.json"))["backup"]["password"])')
+H2_PAYOUT=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/h2/wallet_h2_payout.json"))["payout_address"])')
+BOB_PW=disposable-h4-bob-password
+# shellcheck source=lib.sh
+source "$here/lib.sh"
+dag() { observe dag | "$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["virtual_daa"])'; }
+
+# wait_accepted <home> <password> <wallet> <operation> <label>: polls `pq status` (each poll is a fresh CLI process)
+wait_accepted() {
+    local home=$1 pw=$2 wallet=$3 op=$4 label=$5 state=none
+    for i in $(seq 40); do
+        SESSION_PW=$pw session "$label-$i" "$home" "$NODE_URL" "pq open $wallet" "opened" "pq status $op" "^operation $ID [a-z]"
+        state=$(op_state "$label-$i" "$op")
+        [ "$state" = "accepted" ] && { cp "$work/$label-$i.out" "$work/$label.out"; return 0; }
+        sleep 15
+    done
+    fail "$op not accepted (last state $state)"
+}
+
+# consistent_with_node <session>: the session ran `pq keys list` and `pq balance`. Every wallet output is on the node
+# with the same amount, and every node output of those keys at a DAA score below the wallet's virtual score is in the
+# wallet (newer rewards may arrive between the two queries on a live chain).
+consistent_with_node() {
+    "$OBSERVER_PYTHON" - "$work/$1.out" "$here/observe.py" "$NODE_GRPC" <<'PY' || fail "wallet view of $1 differs from the node"
+import json, re, subprocess, sys
+out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
+addresses = sorted(set(re.findall(r"(qaspa-dev1[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M)))
+node = json.loads(subprocess.check_output([sys.executable, sys.argv[2], sys.argv[3], "utxos", *addresses]))
+wallet = {f"{m[0]}:{m[1]}": (int(m[2]), int(m[3])) for m in re.findall(r"^utxo (\w+):(\d+) (\d+) \S+ daa=(\d+)", out, re.M)}
+virtual = int(re.search(r"virtual_daa=(\d+)", out).group(1))
+for k, (amount, _) in wallet.items():
+    assert k in node and node[k][0] == amount, ("wallet output missing on node", k, amount, node.get(k))
+older = {k for k, v in node.items() if v[1] < virtual}
+assert older <= set(wallet), ("node outputs missing in the wallet", sorted(older - set(wallet))[:5])
+print(f"   wallet consistent with node: {len(wallet)} outputs, {sum(a for a, _ in wallet.values())} sompi over {len(addresses)} keys")
+PY
+}
+
+echo "== $LABEL: work $work; node grpc $NODE_GRPC, wrpc $NODE_URL"
+[ "$(field payout_address)" = "$H2_PAYOUT" ] || fail "the H3 reward is not paid to the H2 payout address"
+CHAIN=3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d
+GENESIS=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
+[ "$(field identity.chain_id)" = "$CHAIN" ] && [ "$(field identity.genesis)" = "$GENESIS" ] || fail "H3 names another chain"
+REWARD=$(field reward.outpoint); REWARD_AMOUNT=$(field reward.amount); REWARD_DAA=$(field reward.block_daa_score)
+MATURITY=$(field maturity.coinbase_maturity_daa)
+observe utxos "$H2_PAYOUT" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin); r=sys.argv[1]
+assert r in u and u[r][0]==int(sys.argv[2]) and u[r][2], (r, u.get(r))' "$REWARD" "$REWARD_AMOUNT" || fail "the node does not hold the H3 reward"
+echo "   H3 reward $REWARD = $REWARD_AMOUNT sompi (coinbase, daa $REWARD_DAA, maturity $MATURITY) is on the node"
+
+if [ -n "${H4_MINER_BIN:-}" ]; then
+    "$H4_MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "${H4_MINER_PAYOUT:?}" --threads 2 --target-bps 1 \
+        --stats-port 0 >"$work/miner.log" 2>&1 &
+    pids+=($!)
+fi
+start_cli_container
+
+echo "== restore the H2 backup into a clean profile; the reward is discovered"
+SESSION_PW=$PW session w1 alice "$NODE_URL" \
+    "pq restore /drv/h2/wallet_h2_payout.backup" "restored h2-payout" "pq keys list" "batch 0" "pq balance" "^balance total="
+grep -q "^utxo ${REWARD%:*}:${REWARD#*:} $REWARD_AMOUNT " <("$OBSERVER_PYTHON" -c 'import json,sys
+for l in open(sys.argv[1]): print(json.loads(l)["output"])' "$work/w1.out") || fail "the wallet does not list the H3 reward"
+consistent_with_node w1
+
+echo "== bob: a separate wallet with a covered receive address"
+SESSION_PW=$BOB_PW session b1 bob "$NODE_URL" "pq create bob" "created wallet" "pq keys generate 3 2 0" "batch 0 generated" \
+    "pq backup export /work/offline/bob-b0.wallet" "sha256 [0-9a-f]{64}"
+SESSION_PW=$BOB_PW session b2 bob "$NODE_URL" "pq open bob" "opened bob" \
+    "pq backup verify 0 /work/offline/bob-b0.wallet" "restores exactly" \
+    "pq backup custody 0 $(grab b1 'sha256 ([0-9a-f]{64})') h4: separate directory" "batch 0 covered" \
+    "pq receive r1" "^(qaspa-dev1[0-9a-z]+)" "pq receive r2" "^(qaspa-dev1[0-9a-z]+)"
+BOB=$(grab b2 '^(qaspa-dev1[0-9a-z]+)')
+BOB2=$("$OBSERVER_PYTHON" -c 'import json,re,sys
+print([m for l in open(sys.argv[1]) for m in re.findall(r"^(qaspa-dev1[0-9a-z]+)$", json.loads(l)["output"], re.M)][-1])' "$work/b2.out")
+
+echo "== maturity: the reward is spent only once the supplied predicate holds"
+PREMATURE="not observed: the reward was already mature when H4 started"
+if [ "$(dag)" -lt $((REWARD_DAA + MATURITY)) ]; then
+    SESSION_PW=$PW session m1 alice "$NODE_URL" "pq open h2-payout" "opened" "pq balance" "^balance total=" \
+        "pq send $BOB $REWARD_AMOUNT 1000000" "Insufficient funds"
+    grep -q "^utxo ${REWARD%:*}:${REWARD#*:} .*immature" <("$OBSERVER_PYTHON" -c 'import json,sys
+for l in open(sys.argv[1]): print(json.loads(l)["output"])' "$work/m1.out") || fail "the immature reward was not flagged"
+    PREMATURE="refused while virtual daa < $((REWARD_DAA + MATURITY))"
+fi
+for _ in $(seq 120); do [ "$(dag)" -ge $((REWARD_DAA + MATURITY)) ] && break; sleep 5; done
+[ "$(dag)" -ge $((REWARD_DAA + MATURITY)) ] || fail "the chain did not reach the reward's maturity"
+echo "   premature spend: $PREMATURE"
+
+echo "== backup B1 BEFORE any later allocation: a new batch for change and receive, verified, custody"
+SESSION_PW=$PW session w2 alice "$NODE_URL" "pq open h2-payout" "opened" "pq keys generate 2 2 0" "batch 1 generated" \
+    "pq backup export /work/offline/alice-b1.wallet" "sha256 [0-9a-f]{64}"
+SESSION_PW=$PW session w3 alice "$NODE_URL" "pq open h2-payout" "opened" \
+    "pq backup verify 1 /work/offline/alice-b1.wallet" "restores exactly" \
+    "pq backup custody 1 $(grab w2 'sha256 ([0-9a-f]{64})') h4: copy in a separate directory" "batch 1 covered"
+
+echo "== pay bob from the reward, with change"
+PAY1=$(( REWARD_AMOUNT / 4 ))
+SESSION_PW=$PW session w4 alice "$NODE_URL" "pq open h2-payout" "opened" "pq send $BOB $PAY1 1000000" "^operation $ID [a-z]"
+P1_ID=$(grab w4 "^operation ($ID) submitted"); P1=$(grab w4 'submitted: txid=(\w+)')
+wait_accepted alice "$PW" h2-payout "$P1_ID" w5
+P1_FEE=$(grab w5 'accepted .*: .* fee=(\d+)'); P1_CHANGE=$(grab w5 'accepted .*: .* change=(\d+)')
+
+echo "== receive: bob pays alice back to a receive address allocated after B1"
+SESSION_PW=$PW session w6 alice "$NODE_URL" "pq open h2-payout" "opened" "pq receive h4" "^(qaspa-dev1[0-9a-z]+)"
+ALICE_R=$(grab w6 '^(qaspa-dev1[0-9a-z]+)')
+PAY2=$(( PAY1 / 2 ))
+SESSION_PW=$BOB_PW session b3 bob "$NODE_URL" "pq open bob" "opened bob" "pq send $ALICE_R $PAY2 1000000" "^operation $ID [a-z]"
+P2_ID=$(grab b3 "^operation ($ID) submitted"); P2=$(grab b3 'submitted: txid=(\w+)')
+wait_accepted bob "$BOB_PW" bob "$P2_ID" b4
+observe utxos "$ALICE_R" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin)
+assert {k: v[0] for k, v in u.items()} == {sys.argv[1]+":0": int(sys.argv[2])}, u' "$P2" "$PAY2" || fail "alice's receive on the node"
+
+echo "== device loss: remove alice's profile; restore B1 into a clean profile"
+rm -rf "$work/alice"
+SESSION_PW=$PW session w7 alice2 "$NODE_URL" \
+    "pq restore /work/offline/alice-b1.wallet" "restored h2-payout" "pq keys list" "batch 1" "pq balance" "^balance total=" \
+    "pq resume $P1_ID" "no payment operation"
+"$OBSERVER_PYTHON" - "$work/w7.out" "$ALICE_R" "$P1" "$P1_CHANGE" "$P2" "$PAY2" <<'PY' || fail "B1 does not cover a later exposed key"
+import json, re, sys
+out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
+alice_r, p1, p1_change, p2, pay2 = sys.argv[2:]
+keys = set(re.findall(r"(qaspa-dev1[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M))
+assert alice_r in keys, "the receive address handed out after B1 is not in B1"
+utxos = {f"{m[0]}:{m[1]}": int(m[2]) for m in re.findall(r"^utxo (\w+):(\d+) (\d+) ", out, re.M)}
+assert utxos.get(f"{p1}:1") == int(p1_change), ("p1's change (a key allocated after B1) was not recovered", utxos.get(f"{p1}:1"))
+assert utxos.get(f"{p2}:0") == int(pay2), "the payment received after B1 was not recovered"
+print(f"   B1 covers the later change {p1}:1 = {p1_change} and receive {p2}:0 = {pay2}")
+PY
+consistent_with_node w7
+
+echo "== spend the recovered funds (a new covered batch for change)"
+SESSION_PW=$PW session w8 alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq keys generate 0 2 0" "batch 2 generated" \
+    "pq backup export /work/offline/alice-b2.wallet" "sha256 [0-9a-f]{64}"
+PAY3=$(( PAY2 + PAY2 / 2 ))
+SESSION_PW=$PW session w9 alice2 "$NODE_URL" "pq open h2-payout" "opened" \
+    "pq backup verify 2 /work/offline/alice-b2.wallet" "restores exactly" \
+    "pq backup custody 2 $(grab w8 'sha256 ([0-9a-f]{64})') h4: copy in a separate directory" "batch 2 covered" \
+    "pq send $BOB2 $PAY3 1000000" "^operation $ID [a-z]"
+P3_ID=$(grab w9 "^operation ($ID) submitted"); P3=$(grab w9 'submitted: txid=(\w+)'); P3_INPUTS=$(grab w9 'submitted: .* inputs=([0-9a-f:,]+)')
+wait_accepted alice2 "$PW" h2-payout "$P3_ID" w10
+observe utxos "$BOB2" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin)
+assert {k: v[0] for k, v in u.items()} == {sys.argv[1]+":0": int(sys.argv[2])}, u' "$P3" "$PAY3" || fail "bob's recovered-funds payment on the node"
+
+"$OBSERVER_PYTHON" - "$work/h4-receipt.json" <<PY
+import json
+json.dump({
+    "label": "$LABEL", "h3_receipt": json.load(open("$receipt")),
+    "h2_fixture": "wallet/e2e/h2/wallet_h2_payout.json",
+    "reward": {"outpoint": "$REWARD", "amount": $REWARD_AMOUNT, "premature_spend": "$PREMATURE"},
+    "pay_with_change": {"operation": "$P1_ID", "txid": "$P1", "to": "$BOB", "amount": $PAY1, "fee": $P1_FEE, "change": $P1_CHANGE},
+    "receive_after_backup": {"txid": "$P2", "to": "$ALICE_R", "amount": $PAY2},
+    "restore": {"backup": "B1 (batch 1, made before the change and receive allocations)", "recovered": ["$P1:1", "$P2:0"]},
+    "spend_recovered": {"operation": "$P3_ID", "txid": "$P3", "to": "$BOB2", "amount": $PAY3, "inputs": "$P3_INPUTS"},
+}, open("$work/h4-receipt.json", "w"), indent=2)
+PY
+cat "$work"/*.out >"$work/transcript.jsonl"
+echo "== $LABEL PASS (receipt $work/h4-receipt.json, transcript $work/transcript.jsonl)"
