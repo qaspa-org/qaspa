@@ -58,6 +58,9 @@ The [compact journal follow-up](research/UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2
 
 [Conditional boundary verification](research/UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md#8-bounded-rollback-boundary-verification-conditional-on-trusted-child-and-diff) reduces local journal checks under trusted-child and exact-diff preconditions. Cannot authenticate unrelated corruption in an untrusted current state. Real durable authentication/restart, candidate publication and crypto review required. No production vulnerability or new gate.
 
+[Native trace research](research/UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md) clarifies selected-parent versus virtual and block-contained transaction semantics, including acceptance-point DAA and cancellation of transient outputs. Test-only native branch and independently exercised replay harness prepared; real trace run still pending. R21 production/crypto qualification remains open.
+
+
 **R21 follow-up evidence (same scope):** [Independent MuHash reference and actual process-exit model](research/UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md) separates reference update/finalize and compares Q/T with inherited known-vector-compatible MuHash. Ten SQLite pre/postcommit child exits produced coherent old/new snapshots and 160 continuation pairs; not actual RocksDB, power-loss or production reorg. Native criteria remain open; no new mandatory PR check.
 
 **Theory/evidence distinction for R21:** the [original MuHash collision-resistance theorem](https://cseweb.ucsd.edu/~mihir/papers/inchash.pdf) assumes hard discrete logarithms; this assumption does not survive a large quantum discrete-log adversary, but **a successful valid-UTXO fixed-header second-opening is not thereby demonstrated**. [Detailed threat model and comparison](research/PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md). This is a pre-public state-security/claim decision, not a blanket interruption of draft E2E.

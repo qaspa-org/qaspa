@@ -57,3 +57,7 @@ Matched hash-queue journal fixture: `python3 utxo_queue_retention_spike.py`, [ra
 Compact queue follow-up: `python3 utxo_queue_compact_journal_spike.py`, [raw results](queue_compact_results.json). 522 exact forward/reverse transitions each, six invalid journal cases, 186 checkpoint queries. Root-metadata-only check does not authenticate restored event contents; use full validation in this fixture. No actual node PASS.
 
 Boundary verifier: `python3 utxo_queue_boundary_spike.py`, [raw results](queue_boundary_results.json). Conditional on trusted actual child opening and exact diff, not merely stored roots. 1,802 rollback checks, 1,615 corrupted prefixes and eight other cases rejected; no native DB or node qualification.
+
+## Native DAG trace replay
+
+[Source contract and isolated test](../UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md). `python3 utxo_dag_trace_verify.py --self-test` and [raw local result](dag_trace_selftest.json). Real trace supplied only by native harness; synthetic self-test is not native GHOSTDAG evidence.
