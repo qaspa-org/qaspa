@@ -112,7 +112,7 @@ OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../.
 synced() { [ "$(observe synced)" = '{"synced": true}' ]; }
 miner=""
 if [ -n "${H4_MINER_BIN:-}" ]; then
-    "$H4_MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "${H4_MINER_PAYOUT:?}" --threads 2 --target-bps 1 \
+    "$H4_MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "${H4_MINER_PAYOUT:?}" --threads 2 --target-bps 0.25 \
         --stats-port 0 >"$work/miner.log" 2>&1 &
     miner=$!; pids+=($miner)
 fi
@@ -140,6 +140,9 @@ for l in open(sys.argv[1]): print(json.loads(l)["output"])' "$work/m1.out") || f
     observe utxos "$H2_PAYOUT" | "$OBSERVER_PYTHON" -c 'import json,sys; assert sys.argv[1] in json.load(sys.stdin)' "$REWARD" \
         || fail "the reward left the node during the premature attempt"
     PREMATURE="refused while virtual daa < $((REWARD_DAA + MATURITY)); the reward stayed unspent on the node"
+fi
+if [ "$LABEL" = H4 ] && [[ "$PREMATURE" != refused* ]]; then
+    fail "the genuine H3 reward became mature before the required premature-spend assertion"
 fi
 [ -n "$miner" ] && kill -CONT "$miner"
 

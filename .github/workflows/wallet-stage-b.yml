@@ -67,11 +67,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked -p kaspa-wallet-core --lib -- --test-threads=1 2>&1 | tee wallet-evidence/unit.log
+          cargo test --release --locked -p kaspa-wallet-core --lib -- --test-threads=1 2>&1 | tee wallet-evidence/unit.log
           grep -F 'reconciliation_follows_the_node_through_a_reorg_and_distrusts_restored_records ... ok' wallet-evidence/unit.log
           grep -F 'descendants_follow_exact_signed_inputs_not_local_reservations ... ok' wallet-evidence/unit.log
           grep -F 'h2_payout_fixture_restores_its_payout_key ... ok' wallet-evidence/unit.log
-          cargo test --locked -p kaspa-wallet-core --test pq_payment -- --test-threads=1 2>&1 | tee wallet-evidence/pq-payment.log
+          cargo test --release --locked -p kaspa-wallet-core --test pq_payment -- --test-threads=1 2>&1 | tee wallet-evidence/pq-payment.log
           grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' wallet-evidence/pq-payment.log
       - name: Build exact wallet, node and software miner
         shell: bash
