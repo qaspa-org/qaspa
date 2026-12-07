@@ -489,9 +489,15 @@ impl ShareHandler {
 
         if let Some(outcome) = duplicate_outcome {
             match outcome {
-                DuplicateSubmitOutcome::Accepted | DuplicateSubmitOutcome::InFlight => {
+                DuplicateSubmitOutcome::Accepted => {
                     ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
                         .await?;
+                    return Ok(());
+                }
+                DuplicateSubmitOutcome::InFlight => {
+                    // Do not acknowledge success before the owner of this reservation
+                    // has completed validation and accepted-share accounting.
+                    ctx.reply_dupe_share(event.id.clone()).await?;
                     return Ok(());
                 }
                 DuplicateSubmitOutcome::Stale => {
