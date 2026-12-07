@@ -171,6 +171,17 @@ struct DuplicateSubmitEntry {
     outcome: DuplicateSubmitOutcome,
 }
 
+/// Key in the in-memory worker table: stable across reconnects, distinct across wallets.
+fn worker_stats_key(ctx: &StratumContext) -> String {
+    format!("{}|{}", ctx.wallet_addr.lock().as_str(), ctx.effective_worker_name())
+}
+
+/// Deduplicate the same submitted share for one wallet/worker identity without
+/// letting identical explicit worker names on different wallets suppress each other.
+fn duplicate_submit_key(ctx: &StratumContext, worker_id: &str, job_id: u64, nonce: &str) -> String {
+    format!("{}|{}|{}|{}", ctx.wallet_addr.lock().as_str(), worker_id, job_id, nonce)
+}
+
 struct DuplicateSubmitGuard {
     ttl: Duration,
     max_entries: usize,
@@ -273,8 +284,7 @@ impl ShareHandler {
 
     /// Return in-memory stats for a worker when already registered (authorize/submit lifecycle).
     fn get_stats_if_exists(&self, ctx: &StratumContext) -> Option<WorkStats> {
-        let worker_id = ctx.effective_worker_name();
-        self.stats.lock().get(&worker_id).cloned()
+        self.stats.lock().get(&worker_stats_key(ctx)).cloned()
     }
 
     fn current_stratum_diff(ctx: &StratumContext) -> f64 {
@@ -283,21 +293,22 @@ impl ShareHandler {
 
     pub fn get_create_stats(&self, ctx: &StratumContext) -> WorkStats {
         let worker_id = ctx.effective_worker_name();
+        let stats_key = worker_stats_key(ctx);
 
         let stats = {
             let mut stats_map = self.stats.lock();
 
-            if let Some(stats) = stats_map.get(&worker_id) {
+            if let Some(stats) = stats_map.get(&stats_key) {
                 stats.clone()
             } else {
-                let stats = WorkStats::new(worker_id.clone());
+                let stats = WorkStats::new(worker_id);
                 // Seed per-worker displayed diff from current mining state so recreated
                 // entries do not start at 0.0 and get stuck in terminal/UI.
                 let seeded_diff = GetMiningState(ctx).stratum_diff().map(|d| d.diff_value).unwrap_or(0.0);
                 if seeded_diff > 0.0 {
                     *stats.min_diff.lock() = seeded_diff;
                 }
-                stats_map.insert(worker_id.clone(), stats.clone());
+                stats_map.insert(stats_key, stats.clone());
                 stats
             }
         };
@@ -471,7 +482,7 @@ impl ShareHandler {
         debug!("[SUBMIT] Nonce hex: {:016x}", nonce_val);
 
         let worker_id = ctx.effective_worker_name();
-        let submit_key = format!("{}|{}|{}", worker_id, job_id, final_nonce_str);
+        let submit_key = duplicate_submit_key(&ctx, &worker_id, job_id, &final_nonce_str);
 
         let duplicate_outcome = {
             let now = Instant::now();
@@ -1682,6 +1693,46 @@ mod retention_tests {
             let (tx, _rx) = mpsc::unbounded_channel();
             StratumContext::new("127.0.0.1".to_string(), 12345, accepted_stream, state, tx)
         })
+    }
+
+    #[test]
+    fn duplicate_worker_names_keep_wallet_stats_and_share_dedup_separate() {
+        let handler = ShareHandler::new("test-instance".to_string());
+        let first = test_ctx();
+        *first.worker_name.lock() = "rig-01".to_string();
+        *first.wallet_addr.lock() = "kaspatest:wallet-a".to_string();
+
+        let second = test_ctx();
+        *second.worker_name.lock() = "rig-01".to_string();
+        *second.wallet_addr.lock() = "kaspatest:wallet-b".to_string();
+
+        let first_stats = handler.get_create_stats(&first);
+        let second_stats = handler.get_create_stats(&second);
+        assert_eq!(handler.stats.lock().len(), 2);
+        assert!(!Arc::ptr_eq(&first_stats.shares_found, &second_stats.shares_found));
+
+        *first_stats.shares_found.lock() = 1;
+        *second_stats.shares_found.lock() = 2;
+        assert_eq!(*first_stats.shares_found.lock(), 1);
+        assert_eq!(*second_stats.shares_found.lock(), 2);
+
+        let reconnect = test_ctx();
+        *reconnect.worker_name.lock() = "rig-01".to_string();
+        *reconnect.wallet_addr.lock() = "kaspatest:wallet-a".to_string();
+        let reconnect_stats = handler.get_create_stats(&reconnect);
+        assert!(Arc::ptr_eq(&first_stats.shares_found, &reconnect_stats.shares_found));
+
+        let now = Instant::now();
+        let first_key = duplicate_submit_key(&first, "rig-01", 7, "0011223344556677");
+        let second_key = duplicate_submit_key(&second, "rig-01", 7, "0011223344556677");
+        let reconnect_key = duplicate_submit_key(&reconnect, "rig-01", 7, "0011223344556677");
+        assert_ne!(first_key, second_key);
+        assert_eq!(first_key, reconnect_key);
+
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 32);
+        guard.insert_inflight(first_key.clone(), now);
+        assert_eq!(guard.get(&first_key, now), Some(DuplicateSubmitOutcome::InFlight));
+        assert_eq!(guard.get(&second_key, now), None);
     }
 
     #[test]
