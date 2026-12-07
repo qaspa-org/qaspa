@@ -62,6 +62,11 @@ jobs:
             }
 
             const current = await getLatestState();
+            if (pullRequest && current.headRepository !== repository) {
+              core.info("Fork PR: Actions cancellation is skipped because pull_request tokens are read-only for forked repositories; per-workflow concurrency handles superseded PR runs.");
+              return;
+            }
+
             const runs = await github.paginate(
               github.rest.actions.listWorkflowRunsForRepo,
               { owner, repo, branch: current.branch, per_page: 100 },
