@@ -2,7 +2,7 @@ name: Upstream Sync Package Trial
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, sync/rusty-kaspa-integration]
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
