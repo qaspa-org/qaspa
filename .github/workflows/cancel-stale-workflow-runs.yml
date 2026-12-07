@@ -13,6 +13,7 @@ concurrency:
 permissions:
   actions: write
   contents: read
+  pull-requests: read
 
 jobs:
   cancel-stale:
@@ -108,7 +109,7 @@ jobs:
                 });
                 core.info(`Cancelled stale ${run.event} run ${run.id} (${run.head_sha})`);
               } catch (error) {
-                if ([403, 404, 409].includes(error.status)) {
+                if ([403, 404, 409, 422].includes(error.status)) {
                   core.warning(`Could not cancel run ${run.id}: ${error.message}`);
                 } else {
                   throw error;
