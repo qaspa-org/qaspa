@@ -595,6 +595,12 @@ async fn rq01_pruned_transport_probe() {
                 && a.async_get_block_status(first).await.is_some_and(|s| s.has_block_body())
         }, "source must actually prune old body while archive retains full replay").await;
 
+        // The normal relay-request flow announces the current sink on connection
+        // (v7/blockrelay/handle_requests.rs::send_sink). Do not mine while initial
+        // IBD is in progress: an out-of-sync receiver may intentionally ignore
+        // relay inventory during IBD. Freeze the exact independently replayed tip.
+        let tip = source_rpc.get_block_dag_info().await.unwrap().sink;
+        assert_eq!(archive_rpc.get_block_dag_info().await.unwrap().sink, tip);
         let receiver_rpc = receiver.start().await;
         assert_eq!(receiver_rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
         assert_eq!(resets.0.load(Ordering::SeqCst), 0);
@@ -603,21 +609,30 @@ async fn rq01_pruned_transport_probe() {
             source_rpc.get_connected_peer_info().await.unwrap().peer_info.len() == 1
                 && receiver_rpc.get_connected_peer_info().await.unwrap().peer_info.len() == 1
         }, "late receiver did not connect").await;
-        // Relay another block through the ordinary P2P flow, then stop advancing all chains.
-        let tip = submit_same(&source_rpc, &archive_rpc, &payout).await;
-        tokio::time::timeout(Duration::from_secs(180), async {
+        let ready = tokio::time::timeout(Duration::from_secs(180), async {
             loop {
                 let c = receiver_m.consensus().session().await;
                 let rpp = c.async_pruning_point().await;
-                let ready = c.async_get_sink().await == tip
+                let state_ready = c.async_get_sink().await == tip
                     && rpp != params.genesis.hash
                     && !c.async_is_consensus_in_transitional_ibd_state().await
                     && resets.0.load(Ordering::SeqCst) >= 2;
                 drop(c);
-                if ready { break; }
+                // RpcPeerInfo.is_ibd_peer is derived from the actual FlowContext
+                // IBD running guard; a stable snapshot alone can precede the guard's drop.
+                let peers = receiver_rpc.get_connected_peer_info().await.unwrap().peer_info;
+                if state_ready && peers.len() == 1 && !peers[0].is_ibd_peer { break; }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("late receiver did not complete staging swap and stable UTXO import");
+        }).await;
+        if ready.is_err() {
+            let c = receiver_m.consensus().session().await;
+            panic!("late receiver did not complete IBD: expected={tip} actual={} pp={} transitional={} resets={} tip_status={:?}",
+                c.async_get_sink().await, c.async_pruning_point().await,
+                c.async_is_consensus_in_transitional_ibd_state().await,
+                resets.0.load(Ordering::SeqCst), c.async_get_block_status(tip).await);
+        }
+        println!("RQ01_PRUNED_INITIAL_IBD tip={tip} resets={} PASS", resets.0.load(Ordering::SeqCst));
 
         // A sink match alone is insufficient. Compare full values, metadata, scripts and roots.
         let expected = virtual_records(&archive_m).await;
@@ -634,10 +649,15 @@ async fn rq01_pruned_transport_probe() {
         assert_eq!(snapshot_records(&source_m, pp).await, snapshot);
         assert_eq!(snapshot_records(&receiver_m, pp).await, snapshot);
         assert_eq!(receiver_rpc.get_utxos_by_addresses(vec![payout.clone()]).await.unwrap().len(), expected.len());
-        // One subsequent ordinary block must extend the synchronized receiver.
+        // One subsequent ordinary block must extend the synchronized receiver,
+        // after initial IBD has finished, without another staging reset.
+        let reset_count = resets.0.load(Ordering::SeqCst);
         let next = submit_same(&source_rpc, &archive_rpc, &payout).await;
         eventually(|| async { receiver_rpc.get_block_dag_info().await.unwrap().sink == next }, "receiver did not extend after IBD").await;
-        assert_eq!(virtual_records(&receiver_m).await, virtual_records(&archive_m).await);
+        assert_eq!(resets.0.load(Ordering::SeqCst), reset_count);
+        let continued = virtual_records(&archive_m).await;
+        assert_eq!(virtual_records(&source_m).await, continued);
+        assert_eq!(virtual_records(&receiver_m).await, continued);
         println!("RQ01_PRUNED_TRANSPORT pp={pp} snapshot_records={} snapshot_root={} virtual_records={} resets={} continued_tip={next} PASS",
                  snapshot.len(), root(&snapshot), expected.len(), resets.0.load(Ordering::SeqCst));
         for rpc in [&source_rpc, &archive_rpc, &receiver_rpc] { rpc.disconnect().await.unwrap(); }
