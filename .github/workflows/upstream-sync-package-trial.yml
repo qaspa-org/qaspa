@@ -1,10 +1,6 @@
 name: Upstream Sync Package Trial
 
 on:
-  push:
-    branches:
-      - sync/upstream-spin-0.9.9-masm-package
-      - sync/rusty-kaspa-integration
   pull_request:
     branches: [master]
     paths:
@@ -30,6 +26,11 @@ on:
 
 permissions:
   contents: read
+
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
+  cancel-in-progress: true
 
 jobs:
   hashes-package:
