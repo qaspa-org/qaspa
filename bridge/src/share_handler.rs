@@ -178,11 +178,16 @@ fn worker_stats_key(ctx: &StratumContext) -> String {
     format!("{wallet}|{worker}")
 }
 
-/// Deduplicate the same submitted share for one wallet/worker identity without
-/// letting identical explicit worker names on different wallets suppress each other.
-fn duplicate_submit_key(ctx: &StratumContext, worker_id: &str, job_id: u64, nonce: &str) -> String {
+/// Deduplicate the same submitted work by its actual template identity, not the
+/// connection-local Stratum job counter (which resets on reconnect).
+fn duplicate_submit_key(
+    ctx: &StratumContext,
+    worker_id: &str,
+    job_identity: &str,
+    nonce: &str,
+) -> String {
     let wallet = ctx.wallet_addr.lock().clone();
-    format!("{wallet}|{worker_id}|{job_id}|{nonce}")
+    format!("{wallet}|{worker_id}|{job_identity}|{nonce}")
 }
 
 struct DuplicateSubmitGuard {
@@ -493,7 +498,8 @@ impl ShareHandler {
         debug!("[SUBMIT] Nonce hex: {:016x}", nonce_val);
 
         let worker_id = ctx.effective_worker_name();
-        let submit_key = duplicate_submit_key(&ctx, &worker_id, job_id, &final_nonce_str);
+        let job_identity = job.pre_pow_hash.to_string();
+        let submit_key = duplicate_submit_key(&ctx, &worker_id, &job_identity, &final_nonce_str);
 
         let duplicate_outcome = self.duplicate_submit_guard.lock().reserve(submit_key.clone(), Instant::now());
 
@@ -1731,11 +1737,19 @@ mod retention_tests {
         assert!(Arc::ptr_eq(&first_stats.shares_found, &reconnect_stats.shares_found));
 
         let now = Instant::now();
-        let first_key = duplicate_submit_key(&first, "rig-01", 7, "0011223344556677");
-        let second_key = duplicate_submit_key(&second, "rig-01", 7, "0011223344556677");
-        let reconnect_key = duplicate_submit_key(&reconnect, "rig-01", 7, "0011223344556677");
+        let first_key = duplicate_submit_key(&first, "rig-01", "template-a", "0011223344556677");
+        let second_key = duplicate_submit_key(&second, "rig-01", "template-a", "0011223344556677");
+        let reconnect_key =
+            duplicate_submit_key(&reconnect, "rig-01", "template-a", "0011223344556677");
+        let next_job_key =
+            duplicate_submit_key(&reconnect, "rig-01", "template-b", "0011223344556677");
         assert_ne!(first_key, second_key);
         assert_eq!(first_key, reconnect_key);
+        assert_ne!(
+            first_key,
+            next_job_key,
+            "a new template must not collide with a reused job counter and nonce"
+        );
 
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 32);
         assert_eq!(guard.reserve(first_key.clone(), now), None);
