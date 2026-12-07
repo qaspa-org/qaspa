@@ -76,3 +76,14 @@ def test_transaction_detail_has_exact_amount_and_actual_script():
     assert (out["script_version"], out["script_public_key"], out["script_public_key_type"]) == \
         (1, bytes(u.script_public_key).hex(), "pubkey_mldsa_hash")
     assert tx["is_accepted"] is True
+
+
+def test_address_history_lists_only_accepted_transactions():
+    """Every accepted reward to the payout is one received history row; the unaccepted sink coinbase is not listed."""
+    with session_maker() as s:
+        n = len(s.execute(select(Utxo).where(Utxo.address == PAYOUT)).scalars().all())
+    status, count = get(f"/addresses/{PAYOUT}/transactions-count")
+    assert status == 200 and count["total"] == n, count
+    status, page = get(f"/addresses/{PAYOUT}/full-transactions?limit=100")
+    assert status == 200 and page["total"] == n
+    assert all(t["isInput"] is False and int(t["amount"]) > 0 for t in page["transactions"])

@@ -27,7 +27,7 @@ from BlocksProcessor import BlocksProcessor  # noqa: E402
 from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_response, CURSOR_KEY  # noqa: E402
 from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
-from models import Transaction, TxInput, TxOutput, Utxo  # noqa: E402
+from models import AddressTx, Transaction, TxInput, TxOutput, Utxo  # noqa: E402
 
 COINBASE = "0100000000000000000000000000000000000000"
 NATIVE = "0000000000000000000000000000000000000000"
@@ -123,7 +123,6 @@ def store_blocks(*named_blocks):
         await processor.commit_block_parents()
         await processor.commit_txs()
         await processor.commit_transaction_blocks()
-        await processor.commit_address_txs()
 
     asyncio.run(run())
 
@@ -340,3 +339,31 @@ def test_compact_pq_output_keeps_script_bytes_version_and_class():
         u = s.execute(select(Utxo).where(Utxo.transaction_id == h("cb1"))).scalar_one()
     assert (o.script_version, o.script_type, bytes(o.script_public_key)) == (1, "pubkey_mldsa_hash", b"\x11" * 32)
     assert (u.script_type, bytes(u.script_public_key)) == ("pubkey_mldsa_hash", b"\x11" * 32)
+
+
+def history():
+    with session_maker() as s:
+        return {(a.address, a.transaction_id, a.is_input): (a.amount, a.block_daa_score)
+                for a in s.execute(select(AddressTx)).scalars()}
+
+
+def test_address_history_follows_acceptance_with_received_and_spent_rows():
+    store_blocks(*BLOCKS, ("B3b", block("B3b", 3, [], "B2")))
+    assert history() == {}  # observation alone writes no history
+
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"])))
+    assert history() == {
+        (ADDR_MINER, h("cb1"), False): (50_000, 2),
+        (ADDR_MINER, h("pay"), True): (50_000, 3),    # spent the coinbase output
+        (ADDR_MINER, h("pay"), False): (19_000, 3),   # change
+        (ADDR_ALICE, h("pay"), False): (30_000, 3),
+    }
+    apply(accepted(("B3", ["pay"])))  # repeat: no duplicate rows
+    assert len(history()) == 4
+
+    # pay moves to B3b: its rows follow, at the new accepting block
+    apply(accepted(("B3b", ["pay"]), removed=["B3"]))
+    assert history()[(ADDR_ALICE, h("pay"), False)] == (30_000, 3)
+    store_blocks(("B3c", block("B3c", 3, [], "B2")))
+    apply(accepted(("B3c", []), removed=["B3b"]))
+    assert history() == {(ADDR_MINER, h("cb1"), False): (50_000, 2)}

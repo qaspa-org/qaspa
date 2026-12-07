@@ -11,7 +11,7 @@ from models.Block import Block
 from models.BlockParent import BlockParent
 from models.Transaction import Transaction, TxOutput, TxInput
 from models.TransactionBlock import TransactionBlock
-from models.Stealth import StealthOutput, AddressTx, SCRIPT_VERSION_STEALTH
+from models.Stealth import StealthOutput, SCRIPT_VERSION_STEALTH
 from stealth_enricher import StealthEnricher, is_stealth_output, get_script_type
 from config import config
 from utils.Event import Event
@@ -43,9 +43,8 @@ class BlocksProcessor(object):
         self.txs_input = []
         self.tx_blocks_to_add = []
 
-        # Stealth/AddressTx queues
+        # Stealth queue
         self.stealth_outputs = []
-        self.address_txs = []
 
         # Stealth enricher for RPC calls
         self.stealth_enricher = StealthEnricher(client) if config.ENABLE_STEALTH_INDEXING else None
@@ -82,7 +81,6 @@ class BlocksProcessor(object):
         await self.commit_txs()
         await self.commit_transaction_blocks()
         await self.commit_stealth_outputs()
-        await self.commit_address_txs()
         await self.on_commited()
 
     async def blockiter(self, start_point):
@@ -161,9 +159,6 @@ class BlocksProcessor(object):
                     block_hash=block_hash
                 ))
 
-                # Track addresses for address_tx
-                address_amounts = {}
-
                 # Add transactions output
                 for index, out in enumerate(transaction.get("outputs", [])):
                     script_public_key = out["scriptPublicKey"]
@@ -192,13 +187,8 @@ class BlocksProcessor(object):
                         if stealth_data:
                             self.stealth_outputs.append(stealth_data)
 
-                    # Non-stealth addressable outputs. The UTXO table is derived from accepted transactions by
-                    # VirtualChainProcessor, not from observed ones.
-                    elif config.ENABLE_UTXO_TABLE and address:
-                        # Track for address_tx (received)
-                        if config.ENABLE_ADDRESS_TX:
-                            key = (address, False)
-                            address_amounts[key] = address_amounts.get(key, 0) + amount
+                    # Non-stealth addressable outputs: the UTXO table and the address history (address_tx) are
+                    # derived from accepted transactions by VirtualChainProcessor, not from observed ones.
 
                 # Add transactions input
                 for index, tx_in in enumerate(transaction.get("inputs", [])):
@@ -215,17 +205,6 @@ class BlocksProcessor(object):
                         sig_op_count=tx_in.get("sigOpCount", 0),
                         sequence=tx_in.get("sequence", 0)))
 
-                # Create address_tx entries
-                if config.ENABLE_ADDRESS_TX:
-                    for (addr, is_input), total_amount in address_amounts.items():
-                        self.address_txs.append(AddressTx(
-                            address=addr,
-                            transaction_id=tx_id,
-                            is_input=is_input,
-                            amount=total_amount,
-                            block_daa_score=block_daa_score,
-                            block_time=block_time
-                        ))
             else:
                 # If the TX is already in the Queue, just add another transaction-block relationship
                 self.tx_blocks_to_add.append(TransactionBlock(
@@ -483,43 +462,6 @@ class BlocksProcessor(object):
             except IntegrityError:
                 session.rollback()
                 _logger.error('Error adding stealth outputs to database')
-                raise
-
-    async def commit_address_txs(self):
-        """
-        Insert queued address_tx entries to database.
-        """
-        if not config.ENABLE_ADDRESS_TX or not self.address_txs:
-            return
-
-        with session_maker() as session:
-            # Check for duplicates (same address + tx_id + is_input)
-            existing = set()
-            for atx in self.address_txs:
-                key = (atx.address, atx.transaction_id, atx.is_input)
-                if key in existing:
-                    continue
-                existing.add(key)
-
-                # Check if already in DB
-                exists = session.query(AddressTx).filter(
-                    AddressTx.address == atx.address,
-                    AddressTx.transaction_id == atx.transaction_id,
-                    AddressTx.is_input == atx.is_input
-                ).first()
-
-                if not exists:
-                    session.add(atx)
-
-            try:
-                session.commit()
-                count = len(self.address_txs)
-                if count > 0:
-                    _logger.debug(f'Added {count} address_tx entries to database')
-                self.address_txs = []
-            except IntegrityError:
-                session.rollback()
-                _logger.error('Error adding address_tx entries to database')
                 raise
 
     async def mark_stealth_spent(self, tx_id: str, output_index: int):

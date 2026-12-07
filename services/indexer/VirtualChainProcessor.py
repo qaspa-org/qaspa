@@ -7,7 +7,7 @@ from config import config
 from dbsession import session_maker
 from helper import KeyValueStore
 from models.Block import Block
-from models.Stealth import Utxo, SCRIPT_VERSION_STEALTH
+from models.Stealth import AddressTx, Utxo, SCRIPT_VERSION_STEALTH
 from models.Transaction import Transaction, TxInput, TxOutput
 
 _logger = logging.getLogger(__name__)
@@ -119,6 +119,7 @@ def apply_virtual_chain_response(s, response):
                 accepting_block_blue_score=block.blue_score,
                 accepting_block_time=block.timestamp))
             _create_utxos(s, new_ids)
+            _add_address_history(s, new_ids, block)
             newly_accepted.extend(new_ids)
     last_known_chain_block = prefix[-1][0].hash
 
@@ -149,8 +150,9 @@ def _unaccept(s, tx_ids):
         accepting_block_blue_score=None,
         accepting_block_time=None))
 
-    # outputs they created are no longer unspent
+    # outputs they created are no longer unspent, and they leave the address history
     s.execute(delete(Utxo).where(Utxo.transaction_id.in_(tx_ids)))
+    s.execute(delete(AddressTx).where(AddressTx.transaction_id.in_(tx_ids)))
 
     # outputs they spent become unspent again
     restored = list(s.execute(select(TxOutput.transaction_id, TxOutput.output_index)
@@ -205,3 +207,35 @@ def _spend_inputs_of(s, tx_ids):
                                          TxOutput.output_index == prev_index).values(
             is_spent=True, spending_tx_id=tx_id, spending_input_index=input_index))
         s.execute(delete(Utxo).where(Utxo.transaction_id == prev_hash, Utxo.output_index == prev_index))
+
+
+def _add_address_history(s, tx_ids, block):
+    """
+    Address history rows for accepted transactions, at the accepting block: per address, the amount received by its
+    outputs (is_input False) and the amount of its previous outputs spent by the inputs (is_input True). A previous
+    output older than the indexed history has no row and contributes nothing.
+    """
+    if not config.ENABLE_ADDRESS_TX or not tx_ids:
+        return
+    totals = {}
+    received = s.execute(select(TxOutput.transaction_id, TxOutput.script_public_key_address, TxOutput.amount)
+                         .where(TxOutput.transaction_id.in_(tx_ids),
+                                TxOutput.script_public_key_address.is_not(None),
+                                TxOutput.script_version != SCRIPT_VERSION_STEALTH))
+    for tx_id, address, amount in received:
+        totals[(address, tx_id, False)] = totals.get((address, tx_id, False), 0) + amount
+    spent = s.execute(select(TxInput.transaction_id, TxOutput.script_public_key_address, TxOutput.amount)
+                      .join(TxOutput, (TxOutput.transaction_id == TxInput.previous_outpoint_hash) &
+                            (TxOutput.output_index == TxInput.previous_outpoint_index))
+                      .where(TxInput.transaction_id.in_(tx_ids),
+                             TxOutput.script_public_key_address.is_not(None),
+                             TxOutput.script_version != SCRIPT_VERSION_STEALTH))
+    for tx_id, address, amount in spent:
+        totals[(address, tx_id, True)] = totals.get((address, tx_id, True), 0) + amount
+    for (address, tx_id, is_input), amount in totals.items():
+        exists = s.execute(select(AddressTx.id).where(AddressTx.address == address, AddressTx.transaction_id == tx_id,
+                                                      AddressTx.is_input == is_input)).first()
+        if not exists:
+            s.add(AddressTx(address=address, transaction_id=tx_id, is_input=is_input, amount=amount,
+                            block_daa_score=block.daa_score, block_time=block.timestamp))
+    s.flush()
