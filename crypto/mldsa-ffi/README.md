@@ -265,7 +265,8 @@ Benchmarks on Intel Core i7 @ 3.5GHz:
 
 ## License
 
-ISC License (same as kaspa-mldsa)
+[Apache License, Version 2.0](../../LICENSE) (same as kaspa-mldsa).
+See [NOTICE](../../NOTICE) for the retained Kaspa copyright and ISC license notice.
 
 ## Related
 
