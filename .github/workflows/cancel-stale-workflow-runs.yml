@@ -28,6 +28,7 @@ jobs:
             const { owner, repo } = context.repo;
             const pullRequest = context.payload.pull_request;
             const repository = `${owner}/${repo}`;
+            const cleanupStartedAt = Date.now();
 
             async function getLatestState() {
               if (pullRequest) {
@@ -97,23 +98,32 @@ jobs:
                 const duplicatePush = sameRepositoryPush &&
                   run.head_sha === current.headSha;
 
+                // A run created after discovery may belong to a newer head while
+                // GitHub's branch/PR API snapshot is catching up. Never cancel it.
+                if (Date.parse(run.created_at) > cleanupStartedAt && staleHead) return false;
                 return staleHead || duplicatePush;
               }
 
+              if (Date.parse(run.created_at) > cleanupStartedAt &&
+                  run.head_sha !== current.headSha) return false;
               return run.event === "push" && run.head_sha !== current.headSha;
             });
 
-            const latestBeforeCancel = await getLatestState();
-            if (latestBeforeCancel.branch !== current.branch ||
-                latestBeforeCancel.headSha !== current.headSha ||
-                latestBeforeCancel.baseSha !== current.baseSha) {
-              core.info("Branch head moved before cancellation; the newer run will clean up.");
-              return;
-            }
-
             let cancelled = 0;
             let couldNotCancel = 0;
+            let stoppedBecauseStateChanged = false;
             for (const run of staleRuns) {
+              // Re-read the PR/branch immediately before every cancellation. If a
+              // newer head or base arrived during this loop, leave remaining runs alone.
+              const latestBeforeCancel = await getLatestState();
+              if (latestBeforeCancel.branch !== current.branch ||
+                  latestBeforeCancel.headSha !== current.headSha ||
+                  latestBeforeCancel.baseSha !== current.baseSha) {
+                core.info("Branch head/base moved before the next cancellation; stopping cleanup.");
+                stoppedBecauseStateChanged = true;
+                break;
+              }
+
               try {
                 await github.rest.actions.cancelWorkflowRun({
                   owner,
@@ -132,4 +142,4 @@ jobs:
               }
             }
 
-            core.notice(`Cancelled ${cancelled} stale run(s); ${couldNotCancel} could not be cancelled for ${current.branch}`);
+            core.notice(`Cancelled ${cancelled} stale run(s); ${couldNotCancel} could not be cancelled for ${current.branch}${stoppedBecauseStateChanged ? "; stopped because the branch/PR state changed" : ""}`);
