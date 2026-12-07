@@ -77,3 +77,7 @@ Boundary verifier: `python3 utxo_queue_boundary_spike.py`, [raw results](queue_b
 ## Native DAG artifact, independent MuHash replay and matched Rust results
 
 [Latest scope and exact run references](../UTXO_COMMITMENT_NATIVE_E2E_RESULTS_2026-12-07.md). Run `python3 rq01_native_muhash_verify.py rq01-native-dag-trace.zip` with assertions enabled. Original CI archive preserved; 30 independently recomputed native roots, 2 source vectors, 6 mutated trace negatives. [Matched Rust measurements and receiver log excerpts](rq01_native_e2e_results.json) are decoded from the exact completed native jobs; no full node or cryptographic proof claim.
+
+## Queue full-record identity prerequisite
+
+[Report](../UTXO_COMMITMENT_QUEUE_IDENTITY_AND_STORAGE_2026-12-07.md). Run `python3 rq01_queue_identity_spike.py`; [exact executed result](rq01_queue_identity_results.json). Abstract exact identity reuse witness exceeds 2N+2; 150,000 fresh-accepting-DAA controls PASS. No production reachability or crypto exploit claimed. Matched native storage pilot prepared on isolated branch.
