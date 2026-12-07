@@ -19,7 +19,7 @@ jobs:
   cancel-stale:
     name: Cancel superseded push and PR runs
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Cancel stale runs for this branch
         uses: actions/github-script@v7
@@ -28,6 +28,7 @@ jobs:
             const { owner, repo } = context.repo;
             const pullRequest = context.payload.pull_request;
             const repository = `${owner}/${repo}`;
+            const cleanupStartedAt = Date.now();
 
             async function getLatestState() {
               if (pullRequest) {
@@ -72,7 +73,7 @@ jobs:
             const staleRuns = runs.filter((run) => {
               if (run.id === context.runId) return false;
               if (!["push", "pull_request"].includes(run.event)) return false;
-              if (!["queued", "in_progress", "pending", "waiting"].includes(run.status)) return false;
+              if (!["queued", "in_progress", "pending", "waiting", "requested"].includes(run.status)) return false;
               if (run.head_branch !== current.branch) return false;
 
               if (pullRequest) {
@@ -87,36 +88,46 @@ jobs:
                 if (!samePullRequest && !sameRepositoryPush) return false;
 
                 // Pull-request workflow runs use a synthetic merge SHA in run.head_sha.
-                // Use the associated PR head SHA to distinguish stale from current runs.
+                // Compare the associated PR head SHA instead of that merge SHA.
                 const runHeadSha = samePullRequest
                   ? associatedPr.head?.sha
                   : run.head_sha;
                 const staleCommit = runHeadSha !== current.headSha;
                 const duplicatePush = sameRepositoryPush &&
                   run.head_sha === current.headSha;
+
+                // Do not cancel a different head created after this cleanup started.
+                if (Date.parse(run.created_at) > cleanupStartedAt &&
+                    runHeadSha !== current.headSha) return false;
                 return staleCommit || duplicatePush;
               }
 
+              if (Date.parse(run.created_at) > cleanupStartedAt &&
+                  run.head_sha !== current.headSha) return false;
               return run.event === "push" && run.head_sha !== current.headSha;
             });
 
-            for (const run of staleRuns) {
-              const latestBeforeCancel = await getLatestState();
-              if (latestBeforeCancel.branch !== current.branch ||
-                  latestBeforeCancel.headSha !== current.headSha) {
-                core.info("Branch head moved before cancellation; stopping to protect newer runs.");
-                break;
-              }
+            const latestBeforeCancel = await getLatestState();
+            if (latestBeforeCancel.branch !== current.branch ||
+                latestBeforeCancel.headSha !== current.headSha) {
+              core.info("Branch head moved before cancellation; the newer run will clean up.");
+              return;
+            }
 
+            let cancelled = 0;
+            let couldNotCancel = 0;
+            for (const run of staleRuns) {
               try {
                 await github.rest.actions.cancelWorkflowRun({
                   owner,
                   repo,
                   run_id: run.id,
                 });
+                cancelled += 1;
                 core.info(`Cancelled stale ${run.event} run ${run.id} (${run.head_sha})`);
               } catch (error) {
-                if ([403, 404, 409].includes(error.status)) {
+                if ([403, 404, 409, 422].includes(error.status)) {
+                  couldNotCancel += 1;
                   core.warning(`Could not cancel run ${run.id}: ${error.message}`);
                 } else {
                   throw error;
@@ -124,4 +135,4 @@ jobs:
               }
             }
 
-            core.notice(`Cancelled ${staleRuns.length} stale run(s) for ${current.branch}`);
+            core.notice(`Cancelled ${cancelled} stale run(s); ${couldNotCancel} could not be cancelled for ${current.branch}`);
