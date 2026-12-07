@@ -7,7 +7,8 @@ on:
     types: [opened, synchronize, reopened]
 
 concurrency:
-  group: cancel-stale-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  # Push and PR reconciliations must not replace each other's pending run.
+  group: cancel-stale-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:
@@ -89,6 +90,13 @@ jobs:
                 response => Array.isArray(response.data?.workflow_runs) ? response.data.workflow_runs : []
               )
             ));
+            // Discover replacements only on the current SHA; do not scan branch history.
+            const replacementPage = await github.paginate(
+              github.rest.actions.listWorkflowRunsForRepo,
+              { owner, repo, branch: current.branch, head_sha: current.headSha, per_page: 100 },
+              response => Array.isArray(response.data?.workflow_runs) ? response.data.workflow_runs : []
+            );
+            const currentRuns = Array.isArray(replacementPage) ? replacementPage : [];
             const invalidPages = runPages.filter(page => !Array.isArray(page)).length;
             if (invalidPages > 0) {
               core.warning(`Ignored ${invalidPages} invalid active-run page response(s); no runs from those pages will be cancelled.`);
@@ -104,6 +112,23 @@ jobs:
             if (latest.branch !== current.branch || latest.headSha !== current.headSha || latest.baseSha !== current.baseSha || latest.headRepository !== current.headRepository) {
               core.info("PR/branch state changed during discovery; the newer run will perform cleanup.");
               return;
+            }
+
+            function hasReplacement(run, event, requireSuccess = false) {
+              return currentRuns.some(candidate => {
+                if (!candidate || candidate.id === run.id || run.workflow_id == null ||
+                    candidate.workflow_id !== run.workflow_id ||
+                    candidate.head_sha !== current.headSha ||
+                    candidate.head_branch !== current.branch ||
+                    candidate.head_repository?.full_name !== repository ||
+                    candidate.event !== event) return false;
+                if (event === "pull_request" &&
+                    !pullRequest?.number) return false;
+                if (event === "pull_request" &&
+                    !candidate.pull_requests?.some(pr => pr.number === pullRequest.number)) return false;
+                const success = candidate.status === "completed" && candidate.conclusion === "success";
+                return success || (!requireSuccess && activeStatuses.includes(candidate.status));
+              });
             }
 
             const staleRuns = runs.filter((run) => {
@@ -137,16 +162,21 @@ jobs:
 
                 const staleHead = runHeadSha !== current.headSha;
                 const duplicatePush = sameRepositoryPush &&
-                  run.head_sha === current.headSha;
+                  run.head_sha === current.headSha &&
+                  hasReplacement(run, "pull_request", true);
 
                 // A run created after discovery may belong to a newer head while
                 // GitHub's branch/PR API snapshot is catching up. Never cancel it.
                 if (createdDuringCleanup && staleHead) return false;
-                return staleHead || duplicatePush;
+                // Path-filtered workflows may have no replacement for the new head.
+                const replacementExists = hasReplacement(run, run.event) ||
+                  (sameRepositoryPush && hasReplacement(run, "pull_request", true));
+                return (staleHead && replacementExists) || duplicatePush;
               }
 
               if (createdDuringCleanup && run.head_sha !== current.headSha) return false;
-              return run.event === "push" && run.head_sha !== current.headSha;
+              return run.event === "push" && run.head_sha !== current.headSha &&
+                run.head_repository?.full_name === repository && hasReplacement(run, "push");
             });
 
             let cancelled = 0;
