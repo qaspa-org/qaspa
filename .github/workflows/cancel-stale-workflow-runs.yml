@@ -9,8 +9,8 @@ on:
 # Cleanup runs revalidate the live PR/branch before every cancellation. A unique
 # group prevents an older pending cleanup from blocking the latest reconciliation.
 concurrency:
-  group: cancel-stale-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.run_id }}
-  cancel-in-progress: false
+  group: cancel-stale-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   actions: write
@@ -145,8 +145,6 @@ jobs:
 
             const staleRuns = runs.filter((run) => {
               if (run.id === context.runId) return false;
-              // Let older cleanup jobs finish their small reconciliation; don't cancel each other.
-              if (run.name === "Cancel stale workflow runs") return false;
               // This workflow mutates a stable release tag; never cancel its publish run.
               if (run.name === "Build musl toolchain") return false;
               if (!["push", "pull_request"].includes(run.event)) return false;
