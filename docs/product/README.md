@@ -6,6 +6,8 @@
 
 **Current result:** Detailed planning and source review. Implementation, runtime qualification and launch remain separate completion states.
 
+**7 December 2026 architecture research update:** [Kaspa PQ architecture comparison and 12 open R&D questions](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md). Includes the inherited MuHash threat/UTXO-commitment alternatives, OTS vs ML-DSA, Kaspa covenants, fee sponsorship, invoice receive and concrete LOC/complexity trade-offs. **Research is not protocol approval**; Stage B→A, package ownership and existing PR boundaries remain unchanged.
+
 ## 1. Where each decision and step lives
 
 | Document | Responsibility |
@@ -13,9 +15,10 @@
 | [Product MVP](QASPA_MVP.md) | Product scope, stages, exclusions and G0–G9 gates |
 | [B-to-A compatibility](UPGRADE_COMPATIBILITY.md) | Shared invariants, immutable B behavior, component compatibility and minimal A migration |
 | [Accepted alternatives](OPEN_DECISIONS.md) | Scored options and already accepted engineering direction |
+| [Kaspa PQ technical comparison and research queue](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) | Source-pinned competing accumulator, signature, wallet, receive and resource designs; estimates, risks and research acceptance without activating features |
 | [Decision register](DECISION_REGISTER.md) | Exact remaining definitions, closure evidence and implementation versus qualification boundaries |
 | [Team execution and parallel work](TEAM_EXECUTION.md) | C/W/N/S responsibilities, H0–H7 handoffs, work for teams of two/three/four, shared-file ownership and copyable task brief |
-| [Critical risks and failure behavior](RISK_REGISTER.md) | 20 risk areas, minimum controls, stop/recovery boundaries and planning-review findings |
+| [Critical risks and failure behavior](RISK_REGISTER.md) | 21 risk areas, including inherited MuHash PQ-claim gap; controls, stop/recovery boundaries and planning-review findings |
 | [Phase 0 — protocol freeze](phases/PHASE_0_PROTOCOL_FREEZE.md) | Source baseline, security/address/network decisions, supported semantics and shared reference vectors |
 | [Phase 1 — PQ core and wallet](phases/PHASE_1_PQ_WALLET.md) | Output/verifier, real signer, fees, covered key storage, transparent payments and recovery |
 | [Phase 2 — mining and network](phases/PHASE_2_MINING_NETWORK.md) | Independent genesis, complete DAG rewards, Stratum/ASIC, multi-node/reorg/sync |
@@ -25,7 +28,7 @@
 | [Qualification plan](QUALIFICATION_PLAN.md) | Concrete environments, B/A scenarios, compatibility matrix and evidence |
 | [Implementation matrix](IMPLEMENTATION_MATRIX.md) | Current source status and missing/unverified behavior |
 
-These are complementary planning documents, not independent protocols with competing constants. The implementation should create one **planned** `docs/protocol/PQ_PAYMENT_V1.md` contract and a shared **planned** `testing/fixtures/pq_payment_v1.json` corpus with a small schema/README. Phase 0 defines their contents. This PR does not claim those implementation artifacts or their passing results already exist.
+These are complementary planning documents, not independent protocols with competing constants. Draft [Core #33](https://github.com/qaspa-org/qaspa/pull/33) now carries a **candidate** `docs/protocol/PQ_PAYMENT_V1.md` and a shared `testing/fixtures/pq_payment_v1.json` corpus; their presence is not an accepted public protocol freeze or final-SHA PASS. Phase 0/D19 still own review and release qualification. The new research report is non-normative and must not allocate competing bytes.
 
 Read the product scope and compatibility contract before a phase. Resolve its applicable decision-register items, then implement the numbered work packages and record qualification evidence. A phase cannot silently override the accepted product direction.
 
@@ -113,6 +116,7 @@ A feature needing changed output validation, witness interpretation, consensus o
 | First A forces unnecessary migration/reindex | Conditional small local changes only; unchanged public representation | P3/P4; D12/D16 |
 | E2E succeeds without required fixtures | Real manifest, mandatory assertions and fail-closed prerequisites | P3 and qualification plan |
 | Upstream import changes frozen semantics | Selected-baseline reconciliation and affected-gate requalification | P0/P2; D01 |
+| Strict PQ wallet authorization is mistaken for full PQ state commitment | Research MuHash exposure; compare hash-only alternatives and qualify an explicit PQ-claim boundary before freeze/public messaging | P0/D19/P0-15; R21; C+N |
 
 Exact definitions unblock implementation. Runtime measurements and required review close qualification before the relevant release. A date, hosting choice, hardware booking or review result can remain pending while independent work proceeds.
 

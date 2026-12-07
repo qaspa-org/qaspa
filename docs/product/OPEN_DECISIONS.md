@@ -14,6 +14,14 @@ On 5 December 2026, the owner accepted the recommended choices and plan structur
 
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
 
+### 7 December architecture research overlay (not an accepted new decision)
+
+[Detailed source-pinned Kaspa ↔ Qaspa comparison, alternatives, estimated production/test LOC, complexity, practicality, security assumptions, and RQ-01–RQ-12 acceptance questions](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md).
+
+**Highest-priority open question RQ-01:** inherited `kaspa_muhash::MuHash` remains the Qaspa UTXO-set commitment, including the current Core candidate. Kaspa's 6 December hash-queue design is a **proposal**, not an established replacement. Compare its history-dependent root, rollback/reorg/pruning and bounded streaming opening against canonical sparse Merkle and partitioned hash-only commitments; obtain an independent threat model and measurements before claiming the *whole L1* is PQ-secure. Record the eventual owner-approved decision under D19/P0-15; do **not** silently add an accumulator, alter protocol bytes, or block unrelated work.
+
+**Remaining research, not preapproved features:** RQ-02 ML-DSA category/commitment vs OTS/SLH-DSA; RQ-03 #19's older v0 37-byte script versus #33's v1 32-byte commitment and B→A staging; RQ-04 stable public receive identity versus one-time private invoices; RQ-05 fee sponsor/payment-intent signature replay; RQ-06 journal/backup and OTS rollback distinction; RQ-07 common-hardware PQ mass/verification measurements; RQ-08 KIP-17/20/21/24/25 source integration without weakening strict-PQ B; RQ-09 full-PQ trust/claim inventory; RQ-10 authenticated pruning/snapshot; RQ-11 receiver-linkage limits; RQ-12 deferred ZK lanes. All preserve the 49 current work packages unless owner later approves a specific amendment.
+
 ## 1. Spending policy: strict PQ-only or mixed cryptography
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
