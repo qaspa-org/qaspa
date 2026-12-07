@@ -136,7 +136,7 @@ jobs:
                 cancelled += 1;
                 core.info(`Cancelled stale ${run.event} run ${run.id} (${run.head_sha})`);
               } catch (error) {
-                if ([403, 404, 409, 422].includes(error.status)) {
+                if ([404, 409, 422].includes(error.status)) {
                   couldNotCancel += 1;
                   core.warning(`Could not cancel run ${run.id}: ${error.message}`);
                 } else {
