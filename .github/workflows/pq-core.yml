@@ -107,7 +107,7 @@ jobs:
           )
           for name in required:
               assert re.search(rf"test {name} \.\.\. ok", text), f"legacy compatibility test did not pass: {name}"
-          results = re.findall(r'test result: ok\. (\\d+) passed; (\\d+) failed; (\\d+) ignored;', text)
+          results = re.findall(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;', text)
           assert results and sum(int(p) for p, _, _ in results) >= len(required), "zero or incomplete legacy compatibility assertions"
           assert all(int(f) == 0 and int(i) == 0 for _, f, i in results), "failed or ignored legacy compatibility test"
           PY
