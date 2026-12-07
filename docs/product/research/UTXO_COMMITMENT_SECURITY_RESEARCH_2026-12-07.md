@@ -1,6 +1,11 @@
 # RQ-01 — quantum-resilient UTXO commitments and Kaspa BlockDAG state security
 
+> **Historical snapshot (8 Dec 2026):** Historical first security study. Use the later [primary-source assurance audit](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md) and [decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md) for current threat-model wording.
+
+
 **Research snapshot:** 7 December 2026. **Class:** Critical *if* the product promises PQ protection of state-commitment verification/pruned bootstrap. **Owner of any eventual consensus decision:** C+N and product owner, under D19/P0-15/R21. **Not a new feature/CI requirement for current Core #33, Mining #34, Services #35 or Wallet #37.** Read with [overall MVP impact](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md), [first technical comparison](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) and [second-pass trade-offs](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md).
+
+**Additional focused engineering spike (7 December, no selection):** [measured hash queue vs naive SMT256 vs bucketed/cached Merkle, test-only snapshot/rollback and minimal 6-coin/2-spend consensus-root divergence](UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md). The queue's history-dependent root persists after returning to an empty live set; cached bucket hashes shrink the naïve hash-call gap but still hash substantially more bytes in the toy. These results **do not** prove actual Kaspa/Qaspa RocksDB cost, selected-parent correctness, cryptographic security or 10-BPS throughput. They refine RQ-01/R21 only.
 
 **Decision status:** OPEN. This is an engineering/security research document with alternatives and falsifiable tests, not a consensus spec, cryptographic proof, external audit, selected accumulator, mainnet date or commitment to change Genesis. Preserve the accepted Stage B transparent PQ payment and Stage A unchanged-B wallet-only invoice scopes.
 
