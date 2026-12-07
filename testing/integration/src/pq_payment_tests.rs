@@ -270,8 +270,15 @@ async fn run_core_payment() {
         wrong.tx.inputs[index].signature_script =
             pq_signature_script(signature.as_bytes(), wrong_domain_key.public_key().as_bytes()).unwrap();
     }
+    let wrong_resources = MassCalculator::new(&params).assess_pq_transaction(&wrong.as_verifiable()).unwrap();
+    wrong.tx.set_mass(wrong_resources.contextual_masses.storage_mass);
+    assert_eq!(wrong.tx.mass(), wrong_resources.contextual_masses.storage_mass);
     wrong.tx.finalize();
-    assert!(client.submit_transaction((&wrong.tx).into(), false).await.is_err(), "cross-chain payment signature was accepted");
+    let wrong_rejection = client.submit_transaction((&wrong.tx).into(), false).await.unwrap_err();
+    assert!(
+        wrong_rejection.to_string().contains("failed to verify the signature script"),
+        "expected cross-chain signature rejection after correct mass, got {wrong_rejection}"
+    );
     assert!(peer_client.get_mempool_entry(wrong.tx.id(), false, false).await.is_err());
     let legacy = unsigned_payment(
         &funding,
