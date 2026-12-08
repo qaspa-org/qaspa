@@ -312,5 +312,6 @@ This subsection records what the sources themselves describe. It is not a Qaspa 
 9. A Qaspa-specific attack matrix/simulation for GHOSTDAG, the selected DAA, propagation delay, pool infiltration/withholding and controlled reorgs; imported Bitcoin thresholds are not accepted as results.
 10. A multi-operator P2P bootstrap, topology and propagation evidence package under [RQ-19](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md).
 11. A pool implementation comparison grounded in open-source Kaspa code and operator documentation: template authority, share validation, DAA/blue-score/maturity handling, payout accounting, custody, failover, observability and known limits.
+12. A launch-mechanism evidence matrix distinguishing no-premine/open start, slow-start issuance ramp, difficulty ramp, ASIC-resistance attempts and identity/whitelist caps; record original goals, side effects, trust assumptions and evidence without selecting one.
 
 **Until those outputs exist:** do not select a pool protocol, promise equal hashrate distribution, introduce whitelist/identity mining, alter PoW, change emission/difficulty, or create a pool implementation branch. Continue existing solo/ASIC/reward E2E work under Phase 2.
