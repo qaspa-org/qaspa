@@ -78,6 +78,15 @@ async fn bounded<T>(step: impl std::future::Future<Output = Result<T>>, deadline
     }
 }
 
+/// A cancelled connect/identity check must still stop the temporary RPC client's background services.
+/// Cleanup is deliberately awaited even after the watch deadline; dropping it would leak the temporary client.
+async fn disconnect_after_watch_error<T>(error: Error, disconnect: impl std::future::Future<Output = Result<()>>) -> Result<T> {
+    match disconnect.await {
+        Ok(()) => Err(error),
+        Err(cleanup) => Err(Error::custom(format!("{error}; failed to stop temporary watch client: {cleanup}"))),
+    }
+}
+
 /// Validate the identity and readiness advertised by the exact RPC connection being used.
 /// The expected chain and genesis come from trusted client configuration, never from the response.
 fn verify_pq_server_info(info: &kaspa_rpc_core::GetServerInfoResponse) -> Result<()> {
@@ -407,10 +416,7 @@ impl Wallet {
             ..Default::default()
         };
         if let Err(err) = bounded(async { Ok(watch.connect(Some(options)).await.map(|_| ())?) }, deadline, "watch connect").await {
-            return match watch.disconnect().await {
-                Ok(()) => Err(err),
-                Err(cleanup) => Err(Error::custom(format!("{err}; failed to stop temporary watch client: {cleanup}"))),
-            };
+            return disconnect_after_watch_error(err, watch.disconnect()).await;
         }
         // This is a distinct transport: the wallet's earlier identity check does not establish this socket's peer.
         let identity = bounded(
@@ -423,10 +429,7 @@ impl Wallet {
         )
         .await;
         if let Err(err) = identity {
-            return match watch.disconnect().await {
-                Ok(()) => Err(err),
-                Err(cleanup) => Err(Error::custom(format!("{err}; failed to stop temporary watch client: {cleanup}"))),
-            };
+            return disconnect_after_watch_error(err, watch.disconnect()).await;
         }
         Ok(watch)
     }
@@ -1097,6 +1100,62 @@ mod tests {
             genesis_hash: Some(params.genesis.hash),
             pq_payment_version: Some(1),
         }
+    }
+
+    #[test]
+    fn timed_out_watch_connect_is_cancelled_and_temporary_client_cleanup_is_awaited() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let connect_dropped = Arc::new(AtomicBool::new(false));
+        let disconnect_called = Arc::new(AtomicBool::new(false));
+        let dropped = connect_dropped.clone();
+        let disconnected = disconnect_called.clone();
+        let result = futures::executor::block_on(async move {
+            let connect_error = bounded(
+                async move {
+                    let _guard = DropFlag(dropped);
+                    futures::future::pending::<Result<()>>().await
+                },
+                now_ms() + 1,
+                "watch connect",
+            )
+            .await
+            .expect_err("a stalled connect must be bounded");
+            assert!(connect_dropped.load(Ordering::SeqCst), "the timed-out connect future was cancelled");
+
+            let cleanup_error = disconnect_after_watch_error::<()>(
+                connect_error,
+                async move {
+                    disconnected.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await
+            .expect_err("a failed connect remains an error after cleanup");
+            assert!(disconnect_called.load(Ordering::SeqCst), "temporary client disconnect must be awaited");
+            cleanup_error
+        });
+        assert!(result.to_string().contains("watch connect did not return"));
+    }
+
+    #[test]
+    fn watch_disconnect_failure_is_preserved_with_the_connect_error() {
+        let result = futures::executor::block_on(disconnect_after_watch_error::<()>(
+            Error::custom("connect timed out"),
+            async { Err(Error::custom("broken transport")) },
+        ))
+        .expect_err("cleanup failure must not be hidden");
+        assert!(result.to_string().contains("connect timed out"));
+        assert!(result.to_string().contains("failed to stop temporary watch client"));
+        assert!(result.to_string().contains("broken transport"));
     }
 
     #[test]
