@@ -29,7 +29,7 @@ from BlocksProcessor import BlocksProcessor  # noqa: E402
 from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_response, CURSOR_KEY, INCOMPLETE_KEY  # noqa: E402
 from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
-from models import AddressTx, Transaction, TxInput, TxOutput, Utxo  # noqa: E402
+from models import AddressTx, StealthOutput, Transaction, TxInput, TxOutput, Utxo  # noqa: E402
 
 COINBASE = "0100000000000000000000000000000000000000"
 NATIVE = "0000000000000000000000000000000000000000"
@@ -373,6 +373,49 @@ def test_address_history_follows_acceptance_with_received_and_spent_rows():
     store_blocks(("B3c", block("B3c", 3, [], "B2")))
     apply(accepted(("B3c", []), removed=["B3b"]))
     assert history() == {(ADDR_MINER, h("cb1"), False): (50_000, 2)}
+
+
+
+def test_stealth_outputs_follow_selected_chain_acceptance_spends_and_reorgs():
+    # The row is first observed with its transaction, but is not wallet-visible until selected-chain acceptance.
+    store_blocks(*BLOCKS, ("B3b", block("B3b", 3, [], "B2")),
+                 ("B3c", block("B3c", 3, [], "B2")),
+                 ("B4b", block("B4b", 4, [], "B3")))
+    with session_maker() as s:
+        s.add(StealthOutput(
+            transaction_id=h("pay"), output_index=0, view_tag=7,
+            ephemeral_pubkey="02" + "11" * 32, destination_pubkey="22" * 32,
+            amount=30_000, block_hash=h("B2"), block_daa_score=2,
+            block_time=1_700_000_000_002, is_coinbase=False,
+            is_accepted=False, is_spent=False,
+        ))
+        s.commit()
+
+    def stealth_state():
+        with session_maker() as s:
+            row = s.execute(select(StealthOutput).where(
+                StealthOutput.transaction_id == h("pay"),
+                StealthOutput.output_index == 0,
+            )).scalar_one()
+            return row.is_accepted, row.is_spent
+
+    assert stealth_state() == (False, False)
+
+    # pay is accepted and spend consumes its stealth output in the same selected-chain batch.
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
+    assert stealth_state() == (True, True)
+
+    # Only the spender is removed: the still-accepted stealth output becomes unspent again.
+    apply(accepted(("B4b", []), removed=["B4"]))
+    assert stealth_state() == (True, False)
+
+    # The creator is removed and reaccepted on a competing selected-chain block; its row follows it.
+    apply(accepted(("B3b", ["pay"]), removed=["B4b", "B3"]))
+    assert stealth_state() == (True, False)
+
+    # The transaction finally leaves the selected chain. Its observed row remains for history but is no longer exposed.
+    apply(accepted(("B3c", []), removed=["B3b"]))
+    assert stealth_state() == (False, False)
 
 
 def test_legacy_identity_is_not_bound_to_an_arbitrary_node():
