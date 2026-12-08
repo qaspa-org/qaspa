@@ -40,6 +40,9 @@ class StealthOutput(Base):
     # Is coinbase?
     is_coinbase = Column(Boolean, nullable=False, default=False)
 
+    # Selected-chain membership. Observed-only and orphaned outputs are not wallet-visible.
+    is_accepted = Column(Boolean, nullable=False, default=False)
+
     # Spending info
     is_spent = Column(Boolean, nullable=False, default=False)
 
