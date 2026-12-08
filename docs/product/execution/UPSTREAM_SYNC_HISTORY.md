@@ -19,22 +19,23 @@ This journal records what was synchronized, adapted, retained, deferred or rejec
 | Final Sync #29 source head | 0ac74c4309c040119a25bb30437275b64126687f | Exact source parent used by the Sync merge |
 | Sync #29 merge commit | 9997a346e848ca256df853244f53c9aaf878c8c7 | Normal two-parent merge into Qaspa master, 8 December 2026 03:52:05 UTC |
 | Qaspa source snapshot before journal docs | ae341d771216d7c165e356e673a3cf06b1b9cdfa | Master after Core #33; exact source snapshot used for the original 799-ahead / 172-behind comparison |
-| Current Qaspa master after journal docs | 8637c6b2d6e921886ff0a428152384c03b9fbad1 | Current master after the two documentation-only journal commits described below |
+| Qaspa master at latest recorded comparison | a5a8d75fdceb4a370dceeb27ea4727299ba46820 | Master after three documentation-only journal commits; exact Qaspa ref for the 802/172 comparison below |
 
 The pinned inventory contains **172 upstream commits** and **225 Qaspa-side commits**: 397 commit-ledger rows total. Its path comparison records 669 upstream-side changed paths, 2,495 Qaspa-side changed paths and 141 overlapping paths. All 172 upstream-side commits have explicit decisions; all 225 Qaspa-side rows have commit-level review; the inventory reports zero unreviewed commit rows and zero unresolved overlap rows. These are structural/source-review results, not proof that every possible runtime behavior or deferred change has been implemented.
 
 ### Why GitHub shows 799 ahead / 172 behind
 
-At the source snapshot immediately before this journal was added, GitHub compared Qaspa master **ae341d771216d7c165e356e673a3cf06b1b9cdfa** with upstream and reported **799 ahead / 172 behind**. The journal then added two documentation-only commits:
+At the source snapshot immediately before this journal was added, GitHub compared Qaspa master **ae341d771216d7c165e356e673a3cf06b1b9cdfa** with upstream and reported **799 ahead / 172 behind**. The journal then added three documentation-only commits:
 - **4d25bfee1c38f7845beefcf1374832b3da14fea4** — create this synchronization history document.
 - **8637c6b2d6e921886ff0a428152384c03b9fbad1** — add its link to the execution README.
+- **a5a8d75fdceb4a370dceeb27ea4727299ba46820** — expand the journal with the complete plan/sidecar links and current comparison details.
 
-The current master after those two documentation-only commits is **8637c6b2d6e921886ff0a428152384c03b9fbad1**. A fresh comparison now reports **801 ahead / 172 behind**; the extra two ahead commits are only this journal and its README link. The behind count and upstream source pin have not changed.
+At Qaspa master **a5a8d75fdceb4a370dceeb27ea4727299ba46820**, a fresh comparison reports **802 ahead / 172 behind**. The three extra ahead commits since ae341d are documentation-only; none changes runtime source. The behind count and upstream source pin have not changed. This is a frozen comparison snapshot; always fetch live refs for the next refresh because this journal itself may receive later documentation-only updates.
 
 - Common ancestor: **3be6630fea6eccc87c906b632f3cd1ec2152907a**.
 - Upstream head: **68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1**.
 - Qaspa source snapshot for the original 799/172 comparison: **ae341d771216d7c165e356e673a3cf06b1b9cdfa**.
-- Current Qaspa master: **8637c6b2d6e921886ff0a428152384c03b9fbad1**.
+- Qaspa master at the 802/172 comparison: **a5a8d75fdceb4a370dceeb27ea4727299ba46820**.
 
 These are Git ancestry counts, not a code-completion score. A Qaspa adaptation can implement the intent of an upstream commit under a new Qaspa SHA; Git still counts the original upstream SHA as absent from Qaspa ancestry. The 799 Qaspa-side commits include fork-specific history, not 799 unreviewed upstream changes.
 
@@ -155,7 +156,7 @@ Exact final-source checks on Sync head 0ac74c43:
 Post-merge verification:
 - [Master push Tests run 47982141812](https://github.com/qaspa-org/qaspa/actions/runs/47982141812), exact merge SHA 9997a346: **8/8 jobs successful**.
 
-The later Core #33 merge advanced Qaspa master to **ae341d771216d7c165e356e673a3cf06b1b9cdfa**. That is a downstream Qaspa product integration after Sync #29; it does not change the historical identity of the Sync #29 merge commit or imply a new upstream refresh. The subsequent journal commits 4d25bfee and 8637c6b2 are documentation-only and do not change runtime source. The next synchronization snapshot must use current master **8637c6b2d6e921886ff0a428152384c03b9fbad1** as the Qaspa-side ref.
+The later Core #33 merge advanced Qaspa master to **ae341d771216d7c165e356e673a3cf06b1b9cdfa**. That is a downstream Qaspa product integration after Sync #29; it does not change the historical identity of the Sync #29 merge commit or imply a new upstream refresh. The subsequent journal commits 4d25bfee, 8637c6b2 and a5a8d75f are documentation-only and do not change runtime source. The next synchronization snapshot must use the live master SHA at capture time; the latest recorded comparison here used **a5a8d75fdceb4a370dceeb27ea4727299ba46820**.
 
 ## 5. What is complete, deferred, rejected, or still open
 
@@ -185,7 +186,7 @@ A DEFER trigger is permission to re-evaluate, not automatic permission to import
 
 For each new upstream update, create a new dated snapshot rather than moving old pins in place.
 
-1. **Freeze inputs.** Record current common ancestor, upstream master SHA/tree, Qaspa master SHA/tree and capture time. The next Qaspa baseline must start from actual current master (at this update: 8637c6b2d6e921886ff0a428152384c03b9fbad1), not the old 625fba69 source baseline.
+1. **Freeze inputs.** Record current common ancestor, upstream master SHA/tree, Qaspa master SHA/tree and capture time. The next Qaspa baseline must start from actual current master (latest recorded comparison: a5a8d75fdceb4a370dceeb27ea4727299ba46820; re-fetch live master before running the tool), not the old 625fba69 source baseline.
 2. **Refresh the inventory.** Use the reviewed inventory tool and workflow described in the pinned [sync-inventory README](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/README.md) and [tool usage](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/scripts/upstream-sync/README.md). Regenerate commit ancestry, changed-path manifests and overlap checks from exact Git refs.
 3. **Preserve decisions by identity.** Carry a prior decision only when commit/path identity and relevant base/upstream/Qaspa blob identities still match. New commits, changed patches, changed overlapping blobs or changed applicability require review. Never assign a new commit the old decision just because its message or path looks similar.
 4. **Review new and changed rows.** For each new upstream SHA, record PORT/ADAPT/DEFER/REJECT, reason, selected hunks/files, dependencies, Qaspa owner, entry trigger where deferred and concrete acceptance. Re-check existing equivalents before creating code.
