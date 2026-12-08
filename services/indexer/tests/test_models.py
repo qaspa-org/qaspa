@@ -5,6 +5,15 @@ These tests verify model structure without requiring a database connection.
 import pytest
 
 
+class TestSchemaContract:
+    """The indexer must refuse to write against an API schema missing required columns."""
+
+    def test_requires_selected_chain_stealth_migration(self):
+        from dbsession import REQUIRED_SCHEMA_VERSION
+
+        assert REQUIRED_SCHEMA_VERSION == 4
+
+
 class TestModelConstants:
     """Tests for model constants."""
 
