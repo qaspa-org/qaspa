@@ -1078,7 +1078,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     mod durability {
         use super::*;
-        use crate::storage::local::wallet::durable::{Stage, hook, temp_path};
+        use crate::storage::local::wallet::durable::{Stage, hook};
         use crate::storage::payment_keys;
         use std::path::{Path, PathBuf};
         use std::time::{Duration, Instant};
@@ -1103,6 +1103,21 @@ mod tests {
 
         fn wallet_path(folder: &Path) -> PathBuf {
             folder.join(format!("{NAME}.wallet"))
+        }
+
+        /// Enumerates the actual random temporary files for this wallet; temp_path() intentionally returns a new name.
+        fn temp_paths(wallet: &Path) -> Vec<PathBuf> {
+            let parent = wallet.parent().unwrap_or(Path::new("."));
+            let prefix = format!("{}.", wallet.file_name().unwrap().to_string_lossy());
+            let mut paths = std::fs::read_dir(parent).unwrap()
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| {
+                    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false; };
+                    name.starts_with(&prefix) && name.ends_with(".tmp")
+                })
+                .collect::<Vec<_>>();
+            paths.sort();
+            paths
         }
 
         async fn add_key(store: &LocalStore, secret: &Secret, n: u8) -> Result<()> {
@@ -1152,7 +1167,7 @@ mod tests {
                 let err = store.commit(&pw("a")).await.expect_err("injected failure");
                 assert!(!matches!(err, Error::WalletStorageUncertain(_)), "the old file was never touched: {err}");
                 assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1]), "A survives");
-                assert!(!temp_path(&wallet_path(dir.path())).exists(), "the partial temporary file is removed");
+                assert!(temp_paths(&wallet_path(dir.path())).is_empty(), "the failed write removes its owned temporary file");
                 assert!(store.inner()?.is_modified(), "B is not acknowledged");
 
                 store.commit(&pw("a")).await?;
@@ -1609,9 +1624,12 @@ mod tests {
                             .unwrap();
                     assert!(!status.success(), "{stage:?}: the child must die mid-write");
                     assert_eq!(disk_keys(dir.path(), &pw("a")).await?, expect, "{stage:?}");
-                    assert_eq!(temp_path(&wallet_path(dir.path())).exists(), stage == Stage::TempSynced, "{stage:?}");
+                    let wallet = wallet_path(dir.path());
+                    let orphaned = temp_paths(&wallet);
+                    assert_eq!(orphaned.len(), if stage == Stage::TempSynced { 1 } else { 0 }, "{stage:?}");
 
-                    // the dead writer's lock is gone; the next write replaces any leftover temporary file
+                    // A fresh exclusive random path is used after the crash. A TempSynced orphan is harmless,
+                    // remains untouched, and is not mistaken for the new write's temporary file.
                     let store = open(dir.path(), &pw("a")).await?;
                     add_key(&store, &pw("a"), 3).await?;
                     store.commit(&pw("a")).await?;
@@ -1619,7 +1637,7 @@ mod tests {
                     want.extend(ids(&[3]));
                     want.sort();
                     assert_eq!(disk_keys(dir.path(), &pw("a")).await?, want, "{stage:?}");
-                    assert!(!temp_path(&wallet_path(dir.path())).exists());
+                    assert_eq!(temp_paths(&wallet), orphaned, "{stage:?}: recovery never overwrites the crashed writer's orphan");
                     store.close().await?;
                 }
                 Ok(())
