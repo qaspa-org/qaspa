@@ -68,6 +68,27 @@ This is a valuable primary proposal and a more rigorous argument than saying "2^
 
 Primary proposal: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0215-accounts-lattice-hash.md
 
+### Solana SIMD-0215 is stronger evidence than the secondary summary — and still not a Qaspa design decision
+
+I inspected the current primary proposal itself (SIMD-0215, blob `e1a275311c0297d8b7e024be968a350f219fcf01`) and its merged security-clarification PR #669. The proposal is marked **Activated**, not merely Draft/Proposed.
+
+Exact construction:
+- BLAKE3 XOF produces 2,048 bytes per account.
+- The 2,048 bytes are interpreted as 1,024 little-endian `u16` lanes; updates use wrapping add/sub modulo 2^16.
+- Each account digest commits to lamports, account data, executable flag, owner and pubkey; zero-lamport accounts contribute the zero vector.
+- The aggregate is the modular sum of all account digests. It is mixed into every block's bank hash instead of the epoch account hash.
+- The SIMD explicitly says the scheme does **not** provide inclusion/exclusion proofs and is consensus-incompatible at activation; nodes must precompute the state and snapshots should carry the aggregate.
+
+The merged clarification for ePrint 2026/2083 records the attack cost (~2^81 hash queries, upper bounds ~2^101 scalar work and ~2^88.45 bits peak memory) and the support bound: two colliding states need at least 550^8 items total. Solana argues its u64 total-capitalization invariant bounds each state to fewer than 2^64 nonzero accounts, hence fewer than 2^65 across two states. This is the exact invariant chain behind its conclusion, not just a generic claim that its account count is "small".
+
+**Qaspa transfer test:** this reasoning only transfers if Qaspa can prove the analogous invariants at consensus level: total spendable supply is fixed and bounded; every included UTXO has positive value; each UTXO maps to exactly one LtHash element; no tombstones, metadata, historical events or auxiliary records are included in the support set; and the attacker cannot make a single UTXO expand into multiple elements. Current Qaspa D07 does not yet fix the total supply, so the Solana proof cannot be copied today.
+
+Solana's "Activated" status is meaningful precedent for an account-state accumulator, but it is not proof that the same primitive is correct for a GHOSTDAG UTXO set. Solana's bank/account transition model differs from Qaspa's selected-parent DAG, reward blue/red handling, pruning-point history and reorg journal. Qaspa must still solve those semantics and its own fixed-header attack game.
+
+Primary sources:
+- SIMD-0215 activated proposal: https://github.com/solana-foundation/solana-improvement-documents/blob/e1a275311c0297d8b7e024be968a350f219fcf01/proposals/0215-accounts-lattice-hash.md
+- Merged clarification PR #669: https://github.com/solana-foundation/solana-improvement-documents/pull/669
+
 ## 2.6 Kaspa's tentative PQ plan — do not mistake it for an adopted roadmap
 
 The 6 December R&D Weekly report records a tentative sequence: review/publish the Argent vault as a KCC; research faster opcode versions; implement "QuHash" on testnet-11 (not defined in the report); consider a SPHINCS+/SLH-DSA opcode; and consider Starknet STARK support. It also records debate about native versus covenant verification and whether to expose hash-chain and flexible sighash opcodes.
