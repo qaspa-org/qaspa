@@ -39,6 +39,18 @@ Kaspa's native RISC Zero STARK verifier tag `0x21` is documented as **unsound an
 
 Do not select a state-commitment digest by output length alone. NIST IR 8547 distinguishes collision and preimage strength; IETF RFC 9958 separates the quantum threat to public-key schemes from hash primitives; the BLAKE3 specification targets 128-bit security for all stated goals despite its 256-bit default output. The exact hash-queue commitment game and digest composition need independent review before parameters are frozen. See [RQ Deep Review §2.9](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
 
+### Read the existing uncertainty and implementation evidence alongside RQ Deep Review
+
+The new upstream comparison is a synthesis, not a replacement for the deeper Qaspa-specific experiments. Read these together:
+- [Primary-source assurance audit](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md) — MuHash theorem assumptions vs fixed-header valid-UTXO opening, ML-DSA entropy/commitment games and exact trust boundary.
+- [Uncertainty/assurance regression](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) — RQ-16 wallet Accepted-state counterexample and exact selected-chain negative tests.
+- [Controlled UTXO commitment spikes](UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md) — history-dependent queue roots, smallest consensus-divergence fixtures, cached Merkle comparison and limitations of toy durability tests.
+- [Kaspa ↔ Qaspa deep trade-offs](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) — exact full-spend cost, 32-byte commitment attack games, random vs deterministic wallet keys, and the distinction between signature, state and economic reorg security.
+- [RQ-18 mining/pool dossier](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — source collection v10; FAW/FWAP/eclipsing, miner ownership vs pool share, and Qaspa-native DAG reward simulation gaps.
+- [RQ-19 network resilience dossier](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) — identity/bootstrap, ASN diversity, eclipse/BGP and routing resilience.
+
+**Priority rule:** do not repeat source collection where the register already has a current dossier. Spend new effort on a falsifiable missing proof or Qaspa-specific measurement: D19 fixed-header UTXO opening, D07 supply-bound support count, D17 GHOSTDAG/DAA reward/attack simulation, and RQ-16 real Wallet/selected-chain E2E. The research set is broad; the highest uncertainty is now in these concrete proof obligations, not in accumulating more generic PQ articles.
+
 ## How agents should use this library
 
 **Authority and evidence states**
