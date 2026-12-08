@@ -24,7 +24,7 @@ This phase owns G1, mining/network qualification for G3, G5 and G7. The canonica
 
 ## 2. Source evidence and assumptions
 
-The source snapshot is `master` at `66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Observed inherited values are not approved Qaspa launch parameters.
+The inspected source baseline is pinned at commit `66aef64f3830a4b5bdc5431bdf27c54f59c43fca` (8 Dec 2026). Observed inherited values are not approved Qaspa launch parameters.
 
 | Observed boundary | Planning consequence | Pinned source |
 |---|---|---|
