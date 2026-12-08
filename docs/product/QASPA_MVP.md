@@ -52,7 +52,7 @@ The priority labels P0/P1/P2 below describe product scope. They are separate fro
 
 | Workstream | Included | Completion evidence |
 |---|---|---|
-| Network identity | Unique immutable Qaspa identity, genesis commitment, network-specific address/signing binding, P2P/RPC defaults and seed configuration | Fresh nodes reject wrong-network peers/data where applicable; every participating wallet, miner and service verifies the same expected identity |
+| Network identity | Unique immutable Qaspa identity, genesis commitment, network-specific address/signing binding, P2P/RPC defaults and Qaspa seed configuration | Fresh nodes reject wrong-network peers before address gossip/IBD/relay; every participating wallet, miner and service verifies the same expected identity; Qaspa↔Kaspa negative tests and public/private peer-address admission are qualified |
 | Genesis and consensus | Independently reproducible genesis, explicit consensus parameters, DAA/emission schedule and activation policy | Independent builds produce identical genesis and parameters; consensus tests cover boundary conditions |
 | PQ transaction contract | Reviewed compact PQ output for ordinary payments and rewards, versioned spend semantics, chain-bound signing domain, context/signing mode, canonical serialization and strict validation | Positive and negative consensus vectors; cross-language vectors where clients use different implementations |
 | Mempool and fees | Class-aware standardness, script/witness limits, mass, sigop cost, dust and fee estimation | Exact boundary tests; valid PQ transaction relays; legacy limits are not globally weakened |
@@ -62,7 +62,7 @@ The priority labels P0/P1/P2 below describe product scope. They are separate fro
 | Mining compatibility | kHeavyHash and Stratum Bridge adapted to Qaspa identity and payout contract | At least one named physical ASIC/firmware configuration mines an accepted Qaspa block; configuration is published |
 | Explorer and services | Minimum network status, accepted transactions, exact amounts, history/balance/UTXO and explicit index coverage | Node, indexer, DB, API, socket and browser agree through mining/restart/reorg; incomplete history is not a false zero balance |
 | Release operations | Reproducible binaries/configuration, secure RPC exposure, monitoring, backups, runbook and rollback/recovery procedure | Clean-machine rehearsal succeeds; release artifacts and parameters are reproducible |
-| Fair launch / mining decentralization | Published genesis, supply/emission rules, no hidden premine or privileged allocation, public miner software and start procedure; measure hardware, pool and rental-hash concentration | Independent reviewer reproduces genesis/supply; G9 publishes launch assumptions, source coverage, confirmation limits, pool/solo policy and monitoring/runbook. Equal hashrate distribution is not promised; see RQ-18 |
+| Fair launch / mining decentralization | Published genesis, supply/emission rules, no hidden premine or privileged allocation, public miner software and one public start procedure; measure hardware, pool and rental-hash concentration | Independent reviewer reproduces genesis/supply; G9 publishes launch assumptions, source coverage, confirmation limits, pool/solo policy and monitoring/runbook. Equal hashrate distribution is not promised; slow-start, whitelisting and PoW changes are not approved defaults and require separate owner decision; see RQ-18 |
 
 ### P1 — after Stage B, including the Stage A privacy update
 

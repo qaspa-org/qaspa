@@ -57,6 +57,7 @@ The public testnet should use the near-final B transaction/consensus candidate, 
 - [ ] Three or more independent nodes converge through restart, delayed peer, partition/reconnect and controlled reorg.
 - [ ] Clean nodes bootstrap through the documented public discovery path; seed outage, stale answers and a seed returning only untrusted peers do not leave the node permanently isolated.
 - [ ] Peer gossip/discovery can add independently operated peers after bootstrap; DNS seeds are not the only source of peer knowledge.
+- [ ] Public-profile peer-address admission explicitly handles loopback, unspecified, private, link-local, documentation, multicast and reserved ranges; private/dev profiles retain only explicitly configured local peers. Test the policy against peer-gossiped addresses and record the source-provenance/trust limitation.
 - [ ] Record block/transaction propagation p50/p95/p99 across multiple operator/network paths and compare the observations with the selected GHOSTDAG delay assumptions; a single LAN test is not a network-wide bound.
 - [ ] Fresh-node IBD, pruning proof/snapshot import, cursor/resume and history-completeness boundaries are qualified.
 - [ ] Wrong-network, stale-template, duplicate submission and incompatible database/profile cases fail closed.
@@ -87,6 +88,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 ### Fair launch, early hashrate and 51% risk — D07/D17, R19, RQ-18
 
 - [ ] Reproduce the final genesis and full supply from public source/parameters; no hidden premine or unaccounted spendable allocation.
+- [ ] Confirm the open-launch procedure publishes the same genesis, consensus parameters, node/miner/bridge artifacts and start schedule under the same public conditions; do not promise equal hashrate. Any slow-start/difficulty ramp, whitelist/identity cap or PoW change requires Qaspa-specific D07/D17 evidence and explicit owner approval.
 - [ ] Publish a single launch schedule and make source, binaries, miner/bridge instructions and consensus parameters available under the same public conditions; disclose any unavoidable delivery/availability asymmetry.
 - [ ] Collect a time-stamped, multi-source baseline for kHeavyHash network hashrate, ASIC models/efficiency/availability, manufacturer concentration, firmware, hosting/power geography and secondary-market availability.
 - [ ] Measure hashpower-rental availability and price at several windows. Compare rentable capacity with the expected early Qaspa network hashrate; do not assume hardware ownership costs make an attack impossible.
@@ -124,8 +126,8 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 
 ## 4. RQ-18/RQ-19 research is deliberately not a design decision
 
-- [RQ-18 mining launch/pool dossier](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) is source collection for fair launch, ASIC/hashpower, pool accounting and production pool case studies, DAG-aware share-to-payout handling, miner incentives, security budget and mining/pool attacks. It does not select a pool, payout scheme, slow-start, whitelist, identity cap or PoW change.
-- [RQ-19 network bootstrap/routing dossier](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) is source collection for peer discovery, topology, propagation and routing resilience. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
+- [RQ-18 mining launch/pool dossier v5](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) compares fair-launch levers, ASIC/hashpower, pool accounting, DAG-aware payout, miner incentives, security budget and mining/pool attacks. It does not select slow-start, whitelisting, a pool or a PoW change. It does not select a pool, payout scheme, slow-start, whitelist, identity cap or PoW change.
+- [RQ-19 network bootstrap/routing dossier v2](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) includes the source audit of inherited Kaspa identity/seeds, P2P handshake, peer-address provenance/admission and the multi-operator topology evidence plan. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
 - Neither research lane creates a new D-item, package, CI gate or mandatory implementation branch. The output expected before the relevant D07/D17/G9 decisions is source-backed evidence, Qaspa-specific measurements, a comparison of limitations and explicit unknowns.
 
 ## 5. Existing authority and change control
