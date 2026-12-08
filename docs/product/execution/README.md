@@ -1,12 +1,14 @@
 # MVP B — Execution Start and Parallel Assignments
 
-**Prepared:** 6 December 2026. **Current delivery:** a Draft foundation PR and executable task briefs. No new production implementation, frozen wire contract, runtime qualification or network launch is established by these documents.
+**Prepared / live documentation checkpoint:** 8 December 2026, 16:02 EET. Sync #29 and Core #33 are merged to master. Mining PR #34 is the active N implementation/qualification branch; this directory still refines the existing 49 packages and creates no extra product scope or mandatory PR per package.
 
-**Accepted topology:** synchronization PR #29 → MVP foundation PR → independent wallet, mining/network and service contributions. The owner keeps C, N and integration. W and S can be assigned separately. This directory refines the existing 49 packages; it creates no additional product scope or mandatory PR per package.
+**Accepted topology:** synchronization PR #29 → merged Core foundation → independent Wallet, Mining/Network and Services contributions. The project owner retains C, cross-lane integration and consensus/economics/release decisions; N implementation may be delegated through the existing Mining PR #34; W and S remain separately assignable.
 
 For a delegated end-to-end Wallet owner, start with [WALLET_GOAL.md](WALLET_GOAL.md), then the [Wallet implementation card](WALLET.md). The goal does not transfer Core's crypto/signer ownership or public release authorization.
 
 For a delegated end-to-end Services owner, start with [SERVICES_GOAL.md](SERVICES_GOAL.md), then the [Services/release implementation card](SERVICES_RELEASE.md). The goal does not assign public release authorization or merge of its parents.
+
+For a delegated Mining/Network implementer, use the existing [Mining execution card](MINING_NETWORK.md) as the scope and acceptance source, then the append-only [Mining execution receipt](MINING_NETWORK_RECEIPT.md) for exact SHA/CI/artifact evidence. Work in [PR #34](https://github.com/qaspa-org/qaspa/pull/34) on `mvp/mining-network`; do not create a second PR or change Core, Wallet or Services ownership. The project owner retains consensus, D07 economics and public-release decisions. The current live checkpoint is at the top of MINING_NETWORK.md and in receipt §41.
 
 Read the repository [agent instructions](../../../AGENTS.md), [product scope](../QASPA_MVP.md), [team rules](../TEAM_EXECUTION.md) and the relevant phase before starting. Keep publication and discussion in qaspa-org/qaspa. Do not publish in upstream repositories or create upstream cross-references revealing this fork; record upstream provenance as plain SHAs and paths. Pass this boundary to every helper.
 
@@ -136,4 +138,4 @@ Record **Defined**, **Implemented** and **Qualified** separately. Accepting an e
 
 For a filtered test invocation, verify that the intended tests actually ran; zero matching tests, disabled assertions or successful cleanup do not establish acceptance. Existing regression tests retain their actual input profile and guarantee. In particular, simulation, classical payout or skipped proof-of-work cannot stand in for the normal B funding/relay result; see the core and mining cards for source-checked entry points and their limits.
 
-The next core result is H0/H1 plus real primitives; the next W result is H2; the next S result is an authoritative component path ready to consume the shared ledger. All final protocol values, measured limits and full MVP runtime claims remain subject to the existing [qualification plan](../QUALIFICATION_PLAN.md).
+For Mining, H0/H1 and H2 are consumed, H3/H4 have qualified on the earlier combined candidate, and the current Mining HEAD is requalifying its H3 artifact and exact CI; see [MINING_NETWORK.md](MINING_NETWORK.md) and receipt §41. Physical ASIC G5, full selected-profile pruning/history recovery, public D07 economics, Services H5 and public H6 remain separate open gates. Wallet and Services continue to own their respective consumers; do not transfer their implementation into Mining. All final protocol values, measured limits and full MVP runtime claims remain subject to the existing [qualification plan](../QUALIFICATION_PLAN.md).

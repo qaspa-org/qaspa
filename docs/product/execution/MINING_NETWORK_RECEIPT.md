@@ -12,6 +12,8 @@ and follows [execution coordination](README.md). It belongs to P2-01/P2-02 prepa
 and P2-03/P2-07 reward-source qualification. It does not close those full packages,
 H3/H4, D07, G1/G5/G7 or public B. Keep publication inside `qaspa-org/qaspa`.
 
+**Current-state rule:** §§1–40 below are historical, append-only implementation and qualification snapshots. Earlier uses of “current” refer to their dated source SHA, not today's branch. The latest live Mining checkpoint is §41; never promote a PASS from an older SHA to a newer candidate without matching source/artifact evidence.
+
 ## 1. Initial intake: source, scope and ordered implementation
 
 | Input | Selected revision / disposition |
@@ -1113,3 +1115,55 @@ Snapshot at Mining PR #34 head `38a8b0233ddd97005943af746fbf072306292a16`.
 - The prior Mining Baseline PASS on `fca09162` remains the latest real native evidence; it does not qualify current workflow changes or the current exact head. The general Tests and PQ core runs remain queued on that older SHA.
 
 Next required operation: refresh PR #34's base snapshot against current `mvp/core`, then use the resulting exact two-parent merge context to reconcile shared files. Preserve the Stratum invariants in §39 and run the current-head gates before removing Draft status.
+
+
+## 41. Current exact-head checkpoint — 8 December 2026, 16:02 EET
+
+This section is the latest live snapshot and supersedes the older current-state descriptions in §§39–40 and earlier PR-body checkpoints. It does not rewrite historical results.
+
+### Source, parent and review state
+
+- Repository: `qaspa-org/qaspa`; PR [#34](https://github.com/qaspa-org/qaspa/pull/34), branch `mvp/mining-network`, base `master`.
+- Current code-bearing HEAD: **`27ea2316ae354b98570e910aa986eac87d793b36`**. Base/master: **`ae341d771216d7c165e356e673a3cf06b1b9cdfa`**. Git compare: **203 ahead / 0 behind**, merge base is the current master commit. GitHub reports the PR open, ready for review and mergeable at this snapshot.
+- All **4/4 inline review threads are resolved** (3 outdated, 1 current). There is **no independent APPROVED review** yet. Do not merge or bypass required review/branch protection.
+- The standalone PR diff at this snapshot contains 33 implementation/fixture paths. This documentation update adds the Mining execution card and execution navigation as documentation-only paths; it does not change runtime source, test code, manifests or workflows.
+
+### Changes after the previously qualified combined candidate
+
+- `f2fb51aa` classifies reconnect/identity failures that occur before submission as `BLOCK_NOT_SENT`. Those failures release the reservation for a genuine retry; a block actually sent with an ambiguous/lost acknowledgement must still remain `Unconfirmed` and reconcile by the original full header hash.
+- `32f6e17a` changes the profile-binding test's error assertion to `.expect_err()` after strict Clippy rejected `.err().expect()`; it does not weaken the assertion or change production behavior.
+- `27ea2316` hardens the H3 offline converter. It now verifies `receipt.sha256`, requires `node-data.sha256` to enumerate exactly the retained files with matching hashes, and binds the sole `pq-profile` marker to the receipt's Chain ID/genesis. Synthetic tests cover changed, missing and extra files, a bad receipt hash, an empty manifest and a foreign marker. The retained older H3 artifact passes the converter; a one-byte node-data mutation is rejected.
+
+### Exact-head CI at this snapshot
+
+| Gate | Run | State at capture |
+|---|---:|---|
+| General Tests | [48077578467](https://github.com/qaspa-org/qaspa/actions/runs/48077578467) | In progress. WASM32 test, no_std and WASM32 check passed; Lints, Test Suite, WASM SDK build, Check and Linux Release were still running. |
+| Mining Network Baseline / H3 | [48077578698](https://github.com/qaspa-org/qaspa/actions/runs/48077578698) | In progress; local profile/bridge/persistence/reward job running. No new exact-head H3 PASS yet. |
+| PQ Core | [48077578600](https://github.com/qaspa-org/qaspa/actions/runs/48077578600) | Native qualification in progress. |
+| ML-DSA E2E | [48077578454](https://github.com/qaspa-org/qaspa/actions/runs/48077578454) | Unit tests passed; integration tests running; nightly Wallet Core Fuzz skipped by its schedule condition (not a PASS). |
+| Sync Package Trial | [48077578647](https://github.com/qaspa-org/qaspa/actions/runs/48077578647) | **7/7 PASS**, including Rust 1.88 MSRV, Linux/Windows package builds, macOS/Windows TLS, SDK/pool contracts and ML-DSA/airgap. |
+| Stale-run cleanup | [48077578887](https://github.com/qaspa-org/qaspa/actions/runs/48077578887) | Success. |
+
+The current candidate is not fully qualified while Tests, Mining Baseline, PQ and ML-DSA integration are running. Queue/in-progress/skipped is never promoted to PASS.
+
+### Previously qualified H3/H4 — exact source limits
+
+The last fully qualified combined Mining/Wallet candidate remains:
+
+- Mining source: **`d7079f7ffcedb45ec83fa376702c71f8d395acb6`**.
+- Mining Baseline [48046976893](https://github.com/qaspa-org/qaspa/actions/runs/48046976893) — PASS; H3 artifact [16165891400](https://github.com/qaspa-org/qaspa/actions/runs/48046976893/artifacts/16165891400). Independently verified 66/66 artifact-input hashes and 34/34 node-data hashes; real kHeavyHash/production-bridge accepted reward of 4,400,000,000 sompi to the H2-covered payout, entry DAA 2, maturity DAA 12.
+- Mining PQ [48046976758](https://github.com/qaspa-org/qaspa/actions/runs/48046976758) — PASS; general Tests [48046976908](https://github.com/qaspa-org/qaspa/actions/runs/48046976908) — 8/8 PASS; ML-DSA [48046977009](https://github.com/qaspa-org/qaspa/actions/runs/48046977009) — unit/integration/Docker E2E PASS, nightly fuzz skipped; Package Trial [48046976812](https://github.com/qaspa-org/qaspa/actions/runs/48046976812) — 7/7 PASS.
+- Paired Wallet H4 run [48047112333](https://github.com/qaspa-org/qaspa/actions/runs/48047112333) — PASS; H4 artifact [16165529796](https://github.com/qaspa-org/qaspa/actions/runs/48047112333/artifacts/16165529796), 42/42 manifest hashes verified. The real-node rehearsal covered reconnect/resubscribe, reorg, immature-spend refusal, mature spend, receive, backup restore and spending recovered outputs.
+
+These results are valid for the exact `d7079f7` Mining source and its paired Wallet source only. They are not current-head H3/H4 results for `27ea2316`.
+
+### Required continuation and remaining gates
+
+1. Finish the exact-head checks above without cancelling healthy jobs or weakening commands/assertions.
+2. Inspect the newly generated H3 artifact from `27ea2316`; verify its receipt and complete node-data manifests with the hardened converter, exact profile marker, covered payout, accepted outpoint, amount and maturity. Record its artifact ID and SHA256.
+3. Hand that exact artifact to Wallet #37 and obtain a new H4 result bound to the same Mining SHA/artifact. Do not modify Wallet from this PR.
+4. Keep H5 Services under S ownership; it does not block Mining's own bounded completion.
+5. Keep these gates explicitly open until separately evidenced: physical ASIC P2-06/G5; full selected-profile pruning/archive-history recovery (short-depth pruning is not full-history qualification); public D07 economics; H6 and public release. No public Mainnet/testnet launch is authorized by this software PR.
+
+This checkpoint distinguishes previous qualified evidence from the current candidate. The next receipt entry must append the actual terminal results and exact artifact identities; do not edit this snapshot after later checks finish.
