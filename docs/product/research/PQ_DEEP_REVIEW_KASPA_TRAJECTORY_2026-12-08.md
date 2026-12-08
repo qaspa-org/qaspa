@@ -95,6 +95,8 @@ The 6 December R&D Weekly report records a tentative sequence: review/publish th
 
 The report explicitly calls this plan tentative. The official KIP index does not show a finalized PQ transaction-signature or UTXO replacement KIP at the inspected revision. Track each step by primary KIP/PR/commit and distinguish author proposal, KCC draft, merged code, testnet deployment, mainnet activation and independent audit.
 
+**Upstream activity re-check (8 December 2026):** the official `kaspanet/kips` master remains pinned at `d832dbd89347dcb16d3d83bf6755b081714cbcb2`; KIPs PR #50 remains open against master `e4ae2332117b5cb68bd6188e065ef885b6d17939`, so its epoch-bound LtHash/count-binding proposal is still not adopted. The newest relevant-looking `rusty-kaspa` PR #1192 (opened 7 December; draft) adds native SDK helpers for Schnorr signature-hash/input verification. Its stated algorithm remains Schnorr and it does not add a PQ signature or PQ transaction authorization. This is useful client-verification work, not evidence of PQ migration. Primary sources: https://github.com/kaspanet/kips/pull/50 and https://github.com/kaspanet/rusty-kaspa/pull/1192.
+
 ## 2.7 Critical upstream security correction: legacy RISC Zero STARK tag 0x21 is deprecated for new deployments
 
 The earlier summary that treated tag `0x21` as an unqualified, currently recommended PQ verifier was too broad. KIP-16 remains marked Active in the official KIP index and its general OpZkPrecompile framework remains live; the specific legacy RISC Zero STARK implementation is a separate matter.
