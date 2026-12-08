@@ -1167,3 +1167,91 @@ These results are valid for the exact `d7079f7` Mining source and its paired Wal
 5. Keep these gates explicitly open until separately evidenced: physical ASIC P2-06/G5; full selected-profile pruning/archive-history recovery (short-depth pruning is not full-history qualification); public D07 economics; H6 and public release. No public Mainnet/testnet launch is authorized by this software PR.
 
 This checkpoint distinguishes previous qualified evidence from the current candidate. The next receipt entry must append the actual terminal results and exact artifact identities; do not edit this snapshot after later checks finish.
+
+
+
+## 42. Exact-head Mining and Wallet E2E qualification — 8 December 2026, 23:56 EET
+
+This entry supersedes §41's in-progress snapshot without rewriting it. The code-bearing
+Mining candidate is PR #34 HEAD `a73bdaa29371cc02828b87c1e5f2888ae4fc1b48`.
+The branch was subsequently integrated with current master
+`8b8133efa56d998b0e3ad20af5dc639f5e4b9865` by a normal two-parent merge. That
+integration and this receipt/card refresh change docs and workflow files only; no
+Mining Rust runtime or test source changed. H3/H4 below remain explicitly bound to
+the code-bearing SHA, not silently promoted to the later documentation merge head.
+
+### Exact-head CI
+
+On Mining code-bearing SHA `a73bdaa2`:
+
+| Gate | Run | Result |
+|---|---:|---|
+| Mining Network Baseline / H3 | [48148614571](https://github.com/qaspa-org/qaspa/actions/runs/48148614571) | **SUCCESS** |
+| General Tests | [48148615018](https://github.com/qaspa-org/qaspa/actions/runs/48148615018) | **SUCCESS** |
+| PQ Core | [48148614988](https://github.com/qaspa-org/qaspa/actions/runs/48148614988) | **SUCCESS** |
+| ML-DSA E2E | [48148614904](https://github.com/qaspa-org/qaspa/actions/runs/48148614904) | **SUCCESS** for unit/integration/Docker; nightly fuzz is schedule-skipped |
+| Sync Package Trial | [48148614590](https://github.com/qaspa-org/qaspa/actions/runs/48148614590) | **7/7 PASS**, including MSRV and Linux/Windows/macOS package/TLS gates |
+| Stale-run cleanup | [48148614676](https://github.com/qaspa-org/qaspa/actions/runs/48148614676) | **SUCCESS** |
+
+The Mining Baseline completed the immutable profile/reopen/replacement, real kHeavyHash
+reward, three-node convergence/reopen, signed PQ relay, conflict reorg, Stratum
+authorize/submit/reauthorize, short-depth pruning component, 20-sample uncached PQ VM
+calibration and artifact retention. The native job's skipped failure-only resolver
+diagnostic is conditional cleanup, not a failed test. The short-depth pruning case
+does not qualify the selected profile's full 1,080,000-DAA pruning/archive recovery.
+
+### H3 — genuine Mining-to-Wallet handoff
+
+- Mining source: `a73bdaa29371cc02828b87c1e5f2888ae4fc1b48`.
+- Baseline run: `48148614571`; artifact: `16213810749`.
+- ZIP SHA-256: `e20a43971f58432b9e3f0033422b319959c95e34303004c5a93b3823a309670e`.
+- Artifact-input manifest: **66/66** hashes verified.
+- Node-data manifest: **34/34** hashes verified; exact file membership, with no missing or extra files.
+- H3 receipt SHA-256: `d9db4ea4cac8668e5443da27550c3515d6acb64e3176b229f245d9429f824a4a`; receipt manifest matches.
+- Immutable profile marker matches Chain ID `3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d` and genesis `1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8`.
+- Actual accepted H2-covered reward: outpoint `ab377766780fecb5e52a449e7574a9f5a96cc80c44741903df69f8833fe6e2c7:0`, amount **4,400,000,000 sompi**, entry DAA 2, containing-header DAA 1, maturity DAA 12.
+- Baseline log records `H3 PASS`, persisted snapshot reopen and three-node reward convergence. The retained artifact explicitly labels H4 spend and physical ASIC G5 as outside H3.
+
+The downloaded artifact was independently checked in this run: the ZIP hash, all 66
+artifact-input entries, all 34 node-data entries and exact membership, and receipt
+hash all match. This is not inferred from a green workflow alone.
+
+### H4 — exact consumer of this H3
+
+- Wallet PR #37 code-bearing HEAD: `edc3abde030008399ce777712b2f2384eea62f70`.
+- Wallet Stage B run: [48144353071](https://github.com/qaspa-org/qaspa/actions/runs/48144353071), success.
+- H4 artifact: `16214861521`; ZIP SHA-256:
+  `386f50c59630a61fa081e4a09f4b004018e3a71711c4d1abc773b99f4748ce8c`.
+- H4 manifest: **42/42** hashes verified; embedded H3 receipt SHA equals the exact
+  Mining receipt SHA above.
+- H4 receipt binds Mining run `48148614571`, Mining SHA `a73bdaa2`, Wallet SHA
+  `edc3abde`, the same chain/genesis, payout address and 4,400,000,000-sompi reward.
+- Real-node rehearsal: immature spend refused before virtual DAA 12; mature reward
+  spent; ordinary pay-with-change and receive succeeded; backup restore recovered
+  the expected outputs; recovered outputs were spent. The lost-ack supplement resumed
+  the same txid/full hash/witnesses and passed. Wallet's selected-chain watch/reorg
+  regression also passed.
+
+The H4 artifact was downloaded and independently checked: all 42 manifest hashes
+match, the H3 receipt SHA is exact, and the Mining run/SHA and Wallet SHA in the
+receipt are the intended pair. This is H4 for this exact pair only.
+
+### Review and remaining acceptance
+
+All 4/4 inline PR #34 review threads are resolved. Reviewer `artemrootman` is
+requested, but no independent `APPROVED` review is present. No self-approval or
+branch-protection bypass is claimed.
+
+The following remain deliberately open and are not represented as software CI failures:
+- P2-06/G5 physical ASIC: no named authorized model/firmware and real-device evidence.
+- P2-08/G7 full selected-profile pruning/archive-history, fresh-node IBD and cursor
+  recovery: the short-depth component test is narrower and cannot substitute.
+- D07 public numerical economics/release manifest: owner decision and independent
+  derivation remain separate from local software qualification.
+- H5 Services: separately owned by S; exact-current H5 join remains outside this PR.
+- H6/public release: no public launch or release approval is implied.
+
+The latest master refresh also advances CI workflow definitions and the package-trial
+path scope. Those workflow changes require their own exact-merge-head checks; they do
+not alter the code-bearing Mining/H3/H4 sources above. Do not merge PR #34 until its
+required independent review is recorded and current merge-head checks satisfy policy.
