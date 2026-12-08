@@ -82,6 +82,25 @@ Primary sources:
 - Current script pricing/deprecation warning: https://docs.kaspa.org/programmability/script-pricing
 - Current ZK guidance: https://docs.kaspa.org/programmability/inline-zk
 
+## 2.9 Hash security: choose the attack game and target, not just a digest length
+
+A further review is needed before selecting BLAKE2b/BLAKE3/SHA-2/SHA-3 parameters for a state commitment.
+
+- IETF [RFC 9958 (June 2026)](https://datatracker.ietf.org/doc/html/rfc9958) distinguishes the quantum impact on public-key cryptography from symmetric/hash primitives: Shor threatens discrete-log/factoring assumptions, while hash functions face a lower and different quantum threat, principally search speedups. It explicitly warns that "PQC" normally refers to asymmetric algorithms, not hash functions.
+- NIST [IR 8547 (October 2026)](https://csrc.nist.gov/pubs/ir/8547/final) uses security categories based on concrete attack types. Its table classifies collision search on SHA-256 as category 2 and SHA3-384 as category 4; its hash table lists classical collision strengths 128 bits for SHA-256/SHA-512/256, 192 bits for SHA-384, and 256 bits for SHA-512. Do not mix these classical strengths with a claimed quantum query complexity or with a particular commitment's full attack game.
+- The BLAKE3 specification says BLAKE3 targets **128-bit security for all its stated goals** (preimage, second-preimage, collision and indifferentiability), despite a 256-bit default output and 256-bit key. Therefore, choosing a 48-byte BLAKE3 XOF output does not automatically establish 192-bit collision security. The output length, internal construction, proof model and target security must be reviewed together. Source: https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.tex
+- Hash-queue note's suggestion of BLAKE2b-384 outer record/link hashes and BLAKE2b-256 root is a proposal, not a proven parameter choice. Evaluate the exact domain-separated composition and whether the outer root, record links and header commitment require collision, second-preimage, preimage or binding security under different adversarial capabilities.
+
+**Required common hash analysis for Qaspa**
+1. Separate collision resistance, second-preimage resistance, preimage resistance, target collision, chosen-prefix collision, and binding to a previously fixed accepted header. The attacker's goal and whether they can choose both states before or after a header is fixed materially changes the relevant game.
+2. Model quantum oracle access, query complexity, circuit depth, serial quantum time, memory, parallelization and classical preprocessing. Do not report only a single (2^{n/3}) or (2^{n/2}) exponent as if it were a practical wall-clock estimate.
+3. Include multi-target effects across many headers, snapshots, queue records and years of operation; include domain separation and cross-protocol/cross-chain reuse.
+4. Compare BLAKE2b-256/384/512, SHA-384/512, SHA3-384/512 and any BLAKE3 XOF variant against the same formal goal and implementation profile. Treat the BLAKE3 spec's own 128-bit target as an important counterweight to "longer output means more security".
+5. Measure performance on Qaspa minimum hardware and verify exact consensus encoding, endianness, personalization/keyed mode and domain tags with independent vectors.
+6. Ask an independent cryptographer to review the concrete construction and target security; standards tables alone do not prove a custom accumulator secure.
+
+**Provisional implication:** do not freeze hash-queue digest choices or advertise a quantum security level until the exact commitment security game and hash composition are independently reviewed. This is a research/parameter question, not a request to replace the current MVP hash functions automatically.
+
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
 Inspected repository: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
@@ -279,6 +298,9 @@ Every finding must be labelled **PRIMARY FACT**, **AUTHOR CLAIM**, **INDEPENDENT
 - NIST FIPS 204/errata: https://csrc.nist.gov/pubs/fips/204/final
 - NIST FIPS 205: https://csrc.nist.gov/pubs/fips/205/final
 - NIST SP 800-208: https://csrc.nist.gov/pubs/sp/800/208/final
+- NIST IR 8547 (Oct 2026): https://csrc.nist.gov/pubs/ir/8547/final
+- IETF RFC 9958 (June 2026): https://datatracker.ietf.org/doc/html/rfc9958
+- BLAKE3 specification: https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.tex
 
 ### Secondary discovery only
 - Kaspa R&D weekly, 6 Dec: https://kaspa-lens.com/kaspa/rnd-weekly/quantum-resistant-vault-prototype-needs-no-hard-fork-2026-w49
