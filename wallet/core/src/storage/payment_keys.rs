@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(inv.operation("b").unwrap().attempts, 2);
         inv.mark_submitted("b").unwrap();
         assert!(inv.cancel_operation("b").is_err());
-        inv.mark_accepted("b").unwrap();
+        inv.reconcile("b", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([2; 32])), ..Default::default() }).unwrap();
         assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "accepted inputs are spent, never offered again");
         assert!(inv.mark_submitting("b", false).is_err());
     }
@@ -690,8 +690,8 @@ mod tests {
         assert!(inv.mark_submitting("signed", false).is_err(), "a restored signed operation needs an explicit request");
         assert_eq!(inv.mark_submitting("signed", true).unwrap(), tx(1));
         assert_eq!(inv.mark_submitting("sent", false).unwrap(), tx(1), "possibly submitted: the same bytes may always go again");
-        inv.mark_accepted("sent").unwrap();
-        inv.mark_unaccepted("sent").unwrap();
+        inv.reconcile("sent", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([3; 32])), ..Default::default() }).unwrap();
+        inv.reconcile("sent", &NodeEvidence { chain: Some(ChainAcceptance::NotAccepted), ..Default::default() }).unwrap();
         assert_eq!(inv.operation("sent").unwrap().state, OperationState::Submitted, "a reorg reopens it");
     }
 
