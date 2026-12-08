@@ -1,4 +1,7 @@
-use kaspa_consensus::{consensus::factory::{LATEST_DB_VERSION, MultiConsensusManagementStore}, params::Params};
+use kaspa_consensus::{
+    consensus::factory::{LATEST_DB_VERSION, MultiConsensusManagementStore},
+    params::Params,
+};
 use kaspa_consensus_core::config::ConfigBuilder;
 use kaspa_database::{
     prelude::{ConnBuilder, DbWriter, DirectDbWriter},
@@ -56,27 +59,23 @@ fn relation_key(prefix: DatabaseStorePrefixes, level: u8) -> Vec<u8> {
 
 fn assert_v6_migration_fixture(root: &Path, max_level: u8) {
     let metadata = open_metadata(root);
-    assert_eq!(metadata.version(), LATEST_DB_VERSION);
+    assert_eq!(metadata.version().unwrap(), LATEST_DB_VERSION);
     let directory = metadata.active_consensus_dir_name().unwrap().expect("migrated DB must retain its active consensus");
     drop(metadata);
 
-    let consensus_db = ConnBuilder::default()
-        .with_db_path(db_path(root).join("consensus").join(directory))
-        .with_files_limit(10)
-        .build()
-        .unwrap();
+    let consensus_db =
+        ConnBuilder::default().with_db_path(db_path(root).join("consensus").join(directory)).with_files_limit(10).build().unwrap();
+    let end_level = max_level.checked_add(1).expect("maximum block level must leave an exclusive end level");
     for prefix in [DatabaseStorePrefixes::RelationsParents, DatabaseStorePrefixes::RelationsChildren] {
-        assert!(
-            consensus_db.get_pinned(relation_key(prefix, 0)).unwrap().is_some(),
-            "level zero must be retained for {prefix:?}"
-        );
-        assert!(
-            consensus_db.get_pinned(relation_key(prefix, 1)).unwrap().is_none(),
-            "level one must be removed for {prefix:?}"
-        );
+        assert!(consensus_db.get_pinned(relation_key(prefix, 0)).unwrap().is_some(), "level zero must be retained for {prefix:?}");
+        assert!(consensus_db.get_pinned(relation_key(prefix, 1)).unwrap().is_none(), "level one must be removed for {prefix:?}");
         assert!(
             consensus_db.get_pinned(relation_key(prefix, max_level)).unwrap().is_none(),
             "maximum level must be removed for {prefix:?}"
+        );
+        assert!(
+            consensus_db.get_pinned(relation_key(prefix, end_level)).unwrap().is_some(),
+            "exclusive end level must be preserved for {prefix:?}"
         );
     }
 }
@@ -138,16 +137,15 @@ fn newer_db_requires_confirmation_and_preserves_refused_data() {
             assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
             assert!(stdout.contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"));
             assert!(!marker.exists(), "approved reset did not replace the database");
-            assert_eq!(open_metadata(root).version(), LATEST_DB_VERSION);
+            assert_eq!(open_metadata(root).version().unwrap(), LATEST_DB_VERSION);
         } else {
             assert_eq!(output.status.code(), Some(1), "{stdout}");
             assert!(!stdout.contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"));
             assert_eq!(fs::read(marker).unwrap(), b"test-only database data");
-            assert_eq!(open_metadata(root).version(), LATEST_DB_VERSION + 1);
+            assert_eq!(open_metadata(root).version().unwrap(), LATEST_DB_VERSION + 1);
         }
     }
 }
-
 
 #[test]
 fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
@@ -174,7 +172,7 @@ fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
     let consensus_db = ConnBuilder::default().with_db_path(consensus_path).with_files_limit(10).build().unwrap();
     let mut writer = DirectDbWriter::new(&consensus_db);
     for prefix in [DatabaseStorePrefixes::RelationsParents, DatabaseStorePrefixes::RelationsChildren] {
-        for level in [0, 1, max_level] {
+        for level in [0, 1, max_level, end_level] {
             writer.put(relation_key(prefix, level), b"legacy relation".to_vec()).unwrap();
         }
     }

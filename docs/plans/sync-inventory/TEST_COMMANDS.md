@@ -615,8 +615,8 @@ cargo test --locked -p kaspad --test newer_db_version v5_database_migrates_and_r
 **Source:** kaspad/src/daemon.rs and kaspad/tests/newer_db_version.rs.
 
 **Coverage:** The actual simnet daemon startup migrates a v5 fixture, preserves level-zero RelationsParents/RelationsChildren, removes levels 1 and the
-configured maximum level, commits version 6, and reopens the same database on a
-second daemon startup. The unit fixture also verifies an unrelated non-relation key is untouched and simulates
+configured maximum level, preserves the exclusive end boundary, commits version 6,
+and reopens the same database on a second daemon startup. The unit fixture also verifies an unrelated non-relation key is untouched and simulates
 interruption after range deletion but before the version metadata update, proving the
 repeated migration is idempotent.
 
