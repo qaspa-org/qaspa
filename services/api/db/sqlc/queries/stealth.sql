@@ -22,7 +22,7 @@ SELECT
     anchor_hint,
     is_spent
 FROM stealth_outputs
-WHERE block_hash = $1
+WHERE is_accepted = TRUE AND block_hash = $1
 ORDER BY transaction_id, output_index;
 
 -- name: ScanByViewTag :many
@@ -41,7 +41,7 @@ SELECT
     is_coinbase,
     is_spent
 FROM stealth_outputs
-WHERE view_tag = $1 AND block_daa_score >= $2
+WHERE is_accepted = TRUE AND view_tag = $1 AND block_daa_score >= $2
 ORDER BY block_daa_score ASC
 LIMIT $3;
 
@@ -52,7 +52,7 @@ SELECT
     COUNT(*) FILTER (WHERE NOT is_spent)::bigint AS total_unspent,
     COALESCE(SUM(amount), 0)::bigint AS total_amount,
     COALESCE(SUM(amount) FILTER (WHERE NOT is_spent), 0)::bigint AS unspent_amount
-FROM stealth_outputs;
+FROM stealth_outputs WHERE is_accepted = TRUE;
 
 -- =============================================================================
 -- LIST OUTPUTS - Static queries for different filter combinations
@@ -74,6 +74,7 @@ SELECT
     is_coinbase,
     is_spent
 FROM stealth_outputs
+WHERE is_accepted = TRUE
 ORDER BY block_daa_score DESC, transaction_id
 LIMIT $1;
 
@@ -93,7 +94,8 @@ SELECT
     is_coinbase,
     is_spent
 FROM stealth_outputs
-WHERE (block_daa_score < $1 OR (block_daa_score = $1 AND transaction_id > $2))
+WHERE is_accepted = TRUE
+  AND (block_daa_score < $1 OR (block_daa_score = $1 AND transaction_id > $2))
 ORDER BY block_daa_score DESC, transaction_id
 LIMIT $3;
 
@@ -113,7 +115,7 @@ SELECT
     is_coinbase,
     is_spent
 FROM stealth_outputs
-WHERE is_spent = FALSE
+WHERE is_accepted = TRUE AND is_spent = FALSE
 ORDER BY block_daa_score DESC, transaction_id
 LIMIT $1;
 
@@ -133,7 +135,7 @@ SELECT
     is_coinbase,
     is_spent
 FROM stealth_outputs
-WHERE is_spent = FALSE
+WHERE is_accepted = TRUE AND is_spent = FALSE
   AND (block_daa_score < $1 OR (block_daa_score = $1 AND transaction_id > $2))
 ORDER BY block_daa_score DESC, transaction_id
 LIMIT $3;
@@ -154,7 +156,7 @@ SELECT
     is_coinbase,
     is_spent
 FROM stealth_outputs
-WHERE anchor_hint = $1
+WHERE is_accepted = TRUE AND anchor_hint = $1
 ORDER BY block_daa_score DESC, transaction_id
 LIMIT $2;
 
@@ -174,7 +176,7 @@ SELECT
     is_coinbase,
     is_spent
 FROM stealth_outputs
-WHERE anchor_hint = $1
+WHERE is_accepted = TRUE AND anchor_hint = $1
   AND (block_daa_score < $2 OR (block_daa_score = $2 AND transaction_id > $3))
 ORDER BY block_daa_score DESC, transaction_id
 LIMIT $4;
@@ -195,7 +197,7 @@ SELECT
     is_coinbase,
     is_spent
 FROM stealth_outputs
-WHERE is_spent = FALSE AND anchor_hint = $1
+WHERE is_accepted = TRUE AND is_spent = FALSE AND anchor_hint = $1
 ORDER BY block_daa_score DESC, transaction_id
 LIMIT $2;
 
@@ -215,7 +217,7 @@ SELECT
     is_coinbase,
     is_spent
 FROM stealth_outputs
-WHERE is_spent = FALSE
+WHERE is_accepted = TRUE AND is_spent = FALSE
   AND anchor_hint = $1
   AND (block_daa_score < $2 OR (block_daa_score = $2 AND transaction_id > $3))
 ORDER BY block_daa_score DESC, transaction_id
