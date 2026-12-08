@@ -230,6 +230,7 @@ assert {k: v[0] for k, v in u.items()} == {f"{sys.argv[2]}:0": want}, (u, want)
 PY
 echo "   send-all $SW: 3 inputs, one output of $(( 1734567891 - SW_FEE )) (fee $SW_FEE) on the node"
 echo "== notifications: pq watch while rewards arrive and node A restarts (the CLI reconnects and resubscribes)"
+watch_end=$(( $(date +%s) + 75 ))
 ( session w1 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq watch 75" "^watch done" ) &
 watcher=$!
 sleep 25
@@ -261,7 +262,9 @@ if [ "$grpc_ready" -ne 1 ] || [ "$wrpc_ready" -ne 1 ]; then
     tail -n 120 "$work/node.log"
     fail "node A did not restore both gRPC and wRPC listeners (gRPC=$grpc_ready, wRPC=$wrpc_ready)"
 fi
-mine 8
+# The wallet resubscribes after its own reconnect, which takes a variable time. Keep rewards arriving until shortly
+# before the watch ends, so the new subscription has blocks to report, then leave it quiet for its final check.
+mine $(( watch_end - $(date +%s) - 12 > 8 ? watch_end - $(date +%s) - 12 : 8 ))
 wait "$watcher" || fail "pq watch session"
 "$OBSERVER_PYTHON" - "$work/w1.out" <<'PY' || fail "pq watch did not converge through the reconnect"
 import json, re, sys
