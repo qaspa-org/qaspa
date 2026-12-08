@@ -339,6 +339,7 @@ echo "== conflicting reorg: pC is accepted and bob spends its output; a heavier 
 echo "   conflicting payment signed by a copy of alice's wallet. pC's input stays spent and no output of it remains:"
 echo "   only the selected chain shows that pC is no longer accepted"
 B_URL="ws://host.docker.internal:$B_BORSH"
+stop_b   # the previous section's B, still connected to A
 start_b $B_P2P --connect=127.0.0.1:$P2P_PORT
 for _ in $(seq 120); do same_dag && break; sleep 1; done
 same_dag || fail "node B did not sync before the conflict"
