@@ -7,6 +7,8 @@ on:
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/src/processes/difficulty.rs'
       - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
+      - 'consensus/src/consensus/**'
+      - 'consensus/src/pipeline/virtual_processor/**'
       - 'consensus/core/**'
       - 'build-info/**'
       - 'mining/**'
@@ -25,6 +27,8 @@ on:
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/src/processes/difficulty.rs'
       - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
+      - 'consensus/src/consensus/**'
+      - 'consensus/src/pipeline/virtual_processor/**'
       - 'consensus/core/**'
       - 'build-info/**'
       - 'mining/**'
@@ -85,6 +89,14 @@ jobs:
           cargo test --release --locked -p kaspa-consensus --lib processes::coinbase::tests -- --nocapture 2>&1 | tee mining-network-logs/coinbase.log
           grep -F 'test processes::coinbase::tests::reward_ledger_filters_blues_and_preserves_red_contributions ... ok' mining-network-logs/coinbase.log
           grep -F 'test processes::coinbase::tests::reward_ledger_omits_zero_red_aggregate ... ok' mining-network-logs/coinbase.log
+      - name: Pruning UTXO import integrity regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p kaspa-consensus --lib pruning_point_utxo_import_tests -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-import.log
+          grep -F 'test result: ok. 4 passed; 0 failed; 0 ignored;' mining-network-logs/pruning-utxo-import.log
+          cargo test --release --locked -p kaspa-consensus --lib pruning_utxo_multiset_tests -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-multiset.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/pruning-utxo-multiset.log
       - name: Selected-profile sampled DAA and index failure contract
         run: |
           set -o pipefail

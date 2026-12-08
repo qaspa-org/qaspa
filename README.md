@@ -340,6 +340,10 @@ Network, fuzz, service and hardware scenarios have their own prerequisites. Cons
 
 The inherited [Simpa framework](simpa/) supports network simulation and validation benchmarking. Use `cargo run --release --bin simpa -- --help` to inspect its options. Simulation results and upstream Kaspa throughput should be attributed to the configuration and code actually tested.
 
+## Project communication boundary
+
+Do not tag, @mention, notify, or directly address the original Kaspa organization or its maintainers in Qaspa issues, pull requests, reviews, review threads, or comments. Do not add upstream issue/PR/discussion links or cross-references that notify upstream or expose Qaspa activity. Keep inherited-source provenance inside this repository as plain-text commit SHAs and repository-relative paths only. Reading upstream source and history is allowed; contacting or tagging upstream is not. An exception requires an explicit owner instruction for the exact recipient and action.
+
 ## Upstream and licensing
 
 Qaspa builds on the engineering of [Rusty Kaspa](https://github.com/kaspanet/rusty-kaspa). GHOSTDAG, the inherited Rust node and upstream release history remain attributable to Kaspa; Qaspa's network configuration, cryptographic extensions and release qualification are maintained here.
