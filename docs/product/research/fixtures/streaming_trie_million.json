@@ -1,0 +1,18 @@
+{
+  "name": "random_1m",
+  "n": 1000000,
+  "payload_bytes": 95000000,
+  "root": "a020e5fb815ab4fc22c79d604815dd7183eab2f53c5f88036fb81241faa5f036",
+  "bulk_ms": 15037.513,
+  "runs": [
+    {
+      "chunk": 8192,
+      "ms": 3124.336,
+      "max_stack": 21,
+      "calls": 2000000,
+      "hashed_bytes": 252999953,
+      "logical_frontier_bytes": 1134
+    }
+  ],
+  "result": "PASS"
+}

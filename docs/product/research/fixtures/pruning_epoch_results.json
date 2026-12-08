@@ -1,0 +1,85 @@
+{
+  "source": "synthetic source-shaped interleaving model only",
+  "single_page": [
+    {
+      "expected": 0,
+      "guard": "marker_only",
+      "schedules": 20,
+      "correct": 1,
+      "mislabeled": 0,
+      "rejected": 19,
+      "witness": null
+    },
+    {
+      "expected": 0,
+      "guard": "marker+position",
+      "schedules": 20,
+      "correct": 1,
+      "mislabeled": 0,
+      "rejected": 19,
+      "witness": null
+    },
+    {
+      "expected": 2,
+      "guard": "marker_only",
+      "schedules": 20,
+      "correct": 3,
+      "mislabeled": 7,
+      "rejected": 10,
+      "witness": {
+        "schedule": "WWRRWR",
+        "advertised": 2,
+        "actual_position": 1
+      }
+    },
+    {
+      "expected": 2,
+      "guard": "marker+position",
+      "schedules": 20,
+      "correct": 3,
+      "mislabeled": 0,
+      "rejected": 17,
+      "witness": null
+    }
+  ],
+  "multiple_pages": {
+    "mixed_indices": [
+      1,
+      2,
+      5,
+      6
+    ],
+    "expected_indices": [
+      1,
+      4,
+      5,
+      6
+    ],
+    "root_mismatch": true,
+    "strict_cursor_rejects": true,
+    "stable_exact_root": true
+  },
+  "transitional_import": [
+    {
+      "stable": false,
+      "position_matches": false,
+      "guard_allows": false
+    },
+    {
+      "stable": false,
+      "position_matches": true,
+      "guard_allows": false
+    },
+    {
+      "stable": true,
+      "position_matches": true,
+      "guard_allows": true
+    },
+    {
+      "stable": true,
+      "position_matches": false,
+      "guard_allows": false
+    }
+  ],
+  "result": "PASS"
+}

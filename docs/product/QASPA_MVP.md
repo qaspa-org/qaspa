@@ -2,8 +2,9 @@
 
 **Status:** Owner-accepted release direction; implementation and protocol qualification pending
 
-**Planning baseline:** 5 December 2026  
-**Architecture research addendum:** 7 December 2026 — [critical original-source assurance review](research/PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md), [research library and branch distribution](research/README.md), [initial comparison, RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper study, RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) and [criticality, refactor impact and non-blocking decision timing](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). All are research overlays, not changes to accepted B-first/A-later, final public protocol bytes, required PR checks or a release-date promise.
+**Planning baseline:** 8 December 2026  
+**Architecture research addendum:** 8 December 2026 — [current research index](research/README.md), [RQ-18 mining launch/pool source collection](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md), [RQ-19 network bootstrap/routing and inherited-identity source audit](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md), [current status](STATUS.md) and [Testnet/Mainnet checklist](LAUNCH_READINESS_CHECKLIST.md). These are non-normative evidence dossiers; RQ-19 identifies an existing P0-03/G1 source-level identity/bootstrap gap but does not select a fix or change accepted direction.  
+**Historical 7 December research batch:** [critical original-source assurance review](research/PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md), [research library and branch distribution](research/README.md), [initial comparison, RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [deeper study, RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) and [criticality, refactor impact and non-blocking decision timing](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). All are research overlays, not changes to accepted B-first/A-later, final public protocol bytes, required PR checks or a release-date promise.
 **Owner update:** Transparent PQ payments first (Stage B), optional receiver unlinkability in a later update (Stage A). The other recommendations and plan structure are accepted as engineering direction, retaining their stated review/evidence conditions. The full B scope includes mining, explorer/services and release preparation. CLI-only or software-mining-only testnets are possible earlier milestones; they have not replaced the accepted full B scope.
 
 **Canonical repository:** `qaspa-org/qaspa`  
@@ -12,7 +13,7 @@
 
 This document is the product-level source of truth for the first Qaspa network release and its receiver-privacy follow-up. The protocol specification, research reports and implementation PRs remain supporting sources. Accepted direction does not settle unspecified protocol constants or establish implementation, audit or launch readiness. Record the remaining freeze items in [OPEN_DECISIONS.md](OPEN_DECISIONS.md); do not ask the owner to reapprove the accepted release sequence.
 
-Use the [execution map](README.md) to navigate the detailed implementation phases. The [compatibility contract](UPGRADE_COMPATIBILITY.md) fixes the first A boundary, the [decision register](DECISION_REGISTER.md) defines remaining closure obligations, and the [qualification plan](QUALIFICATION_PLAN.md) maps work to observable E2E evidence. These documents expand this scope; they do not claim that the planned implementation exists.
+Use the [execution map](README.md) to navigate the detailed implementation phases. Use [STATUS.md](STATUS.md) for current PR/check state and [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md) for the concrete pre-Testnet/pre-Mainnet roll-up. The [compatibility contract](UPGRADE_COMPATIBILITY.md) fixes the first A boundary, the [decision register](DECISION_REGISTER.md) defines remaining closure obligations, and the [qualification plan](QUALIFICATION_PLAN.md) maps work to observable E2E evidence. These documents expand this scope; they do not claim that the planned implementation exists.
 
 [Team execution](TEAM_EXECUTION.md) gives bounded assignments, parallel lanes, shared-file ownership and handoff artifacts for agents or teammates. The [risk register](RISK_REGISTER.md) specifies failure/recovery behavior and release stop conditions. This detail refines the same 49 work packages; it adds no invoice prerequisite to B, orchestration platform or mandatory first-A migration. **Critical research severity does not imply holding every implementation PR**: only the named consumer operation or irreversible public claim requires the corresponding decision. See the [component decision-impact matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md).
 
@@ -51,7 +52,7 @@ The priority labels P0/P1/P2 below describe product scope. They are separate fro
 
 | Workstream | Included | Completion evidence |
 |---|---|---|
-| Network identity | Unique immutable Qaspa identity, genesis commitment, network-specific address/signing binding, P2P/RPC defaults and seed configuration | Fresh nodes reject wrong-network peers/data where applicable; every participating wallet, miner and service verifies the same expected identity |
+| Network identity | Unique immutable Qaspa identity, genesis commitment, network-specific address/signing binding, P2P/RPC defaults and Qaspa seed configuration | Fresh nodes reject wrong-network peers before address gossip/IBD/relay; every participating wallet, miner and service verifies the same expected identity; Qaspa↔Kaspa negative tests and public/private peer-address admission are qualified |
 | Genesis and consensus | Independently reproducible genesis, explicit consensus parameters, DAA/emission schedule and activation policy | Independent builds produce identical genesis and parameters; consensus tests cover boundary conditions |
 | PQ transaction contract | Reviewed compact PQ output for ordinary payments and rewards, versioned spend semantics, chain-bound signing domain, context/signing mode, canonical serialization and strict validation | Positive and negative consensus vectors; cross-language vectors where clients use different implementations |
 | Mempool and fees | Class-aware standardness, script/witness limits, mass, sigop cost, dust and fee estimation | Exact boundary tests; valid PQ transaction relays; legacy limits are not globally weakened |
@@ -61,7 +62,7 @@ The priority labels P0/P1/P2 below describe product scope. They are separate fro
 | Mining compatibility | kHeavyHash and Stratum Bridge adapted to Qaspa identity and payout contract | At least one named physical ASIC/firmware configuration mines an accepted Qaspa block; configuration is published |
 | Explorer and services | Minimum network status, accepted transactions, exact amounts, history/balance/UTXO and explicit index coverage | Node, indexer, DB, API, socket and browser agree through mining/restart/reorg; incomplete history is not a false zero balance |
 | Release operations | Reproducible binaries/configuration, secure RPC exposure, monitoring, backups, runbook and rollback/recovery procedure | Clean-machine rehearsal succeeds; release artifacts and parameters are reproducible |
-| Fair launch | Published genesis, supply/emission rules, no premine, mining software/bridge and start procedure available under equal conditions | Independent reviewer can reproduce genesis and calculate supply from public rules |
+| Fair launch / mining decentralization | Published genesis, supply/emission rules, no hidden premine or privileged allocation, public miner software and one public start procedure; measure hardware, pool and rental-hash concentration | Independent reviewer reproduces genesis/supply; G9 publishes launch assumptions, source coverage, confirmation limits, pool/solo policy and monitoring/runbook. Equal hashrate distribution is not promised; slow-start, whitelisting and PoW changes are not approved defaults and require separate owner decision; see RQ-18 |
 
 ### P1 — after Stage B, including the Stage A privacy update
 
@@ -71,6 +72,8 @@ The priority labels P0/P1/P2 below describe product scope. They are separate fro
 - Additional ASIC families and firmware combinations.
 - Expanded operational dashboards, alerting and public node/operator documentation.
 - Additional wallet platforms and packaging.
+
+Pool accounting/share handling remains P1 after the Stage B solo reward path is qualified. This accepted sequencing is not a final decision that Mainnet should launch solo-only. RQ-18 must inform the D17/G9 owner decision on whether pooled mining is needed at public Mainnet and, if so, which architecture. Do not silently promote a pool implementation into Stage B or assume it is unnecessary for Mainnet.
 
 P1 must not be represented as complete merely because source code or a development Compose service exists.
 
@@ -205,6 +208,8 @@ The owner's accepted direction is recorded here and in the decisions document. U
 - [PR #20 security/service work](https://github.com/qaspa-org/qaspa/pull/20) — separate agent's implementation branch; not the complete PQ payment lifecycle.
 - [PR #18 upstream migration](https://github.com/qaspa-org/qaspa/pull/18) — separate agent's upstream responsibility.
 - [PR #21 README/vision](https://github.com/qaspa-org/qaspa/pull/21) — merged project presentation, not the implementation roadmap.
+- [Current status](STATUS.md)
+- [Testnet/Mainnet readiness checklist](LAUNCH_READINESS_CHECKLIST.md)
 - [MVP acceptance and E2E contract](MVP_ACCEPTANCE.md)
 - [Open Genesis decisions](OPEN_DECISIONS.md)
 - [Implementation evidence matrix](IMPLEMENTATION_MATRIX.md)
