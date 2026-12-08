@@ -59,6 +59,7 @@ use kaspa_consensus_core::{
     header::Header,
     merkle::calc_hash_merkle_root,
     mining_rules::MiningRules,
+    muhash::MuHashExtensions,
     pruning::PruningPointsList,
     tx::{MutableTransaction, Transaction},
     utxo::{
@@ -1148,13 +1149,36 @@ impl VirtualStateProcessor {
         }
 
         {
-            // Copy the pruning-point UTXO set into virtual's UTXO set
+            // Copy the pruning-point UTXO set into virtual's UTXO set while
+            // independently recomputing the multiset from the materialized store.
+            // This uses the existing bounded copy chunks, so no second full UTXO
+            // set is retained in memory and no additional DB scan is required.
             let pruning_meta_read = self.pruning_meta_stores.read();
             let mut virtual_write = self.virtual_stores.write();
+            let mut persisted_multiset = MuHash::new();
 
             virtual_write.utxo_set.clear().unwrap();
-            for chunk in &pruning_meta_read.utxo_set.iterator().map(|iter_result| iter_result.unwrap()).chunks(1000) {
-                virtual_write.utxo_set.write_from_iterator_without_cache(chunk).unwrap();
+            for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
+                let entries: Vec<_> = chunk
+                    .collect::<Result<_, _>>()
+                    .map_err(|error: Box<dyn std::error::Error>| PruningImportError::UtxoSetImportError(error.to_string()))?;
+
+                for (outpoint, entry) in &entries {
+                    persisted_multiset.combine(&MuHash::from_utxo(outpoint, entry));
+                }
+
+                virtual_write
+                    .utxo_set
+                    .write_from_iterator_without_cache(entries.into_iter())
+                    .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            }
+
+            let persisted_multiset_hash = persisted_multiset.finalize();
+            if persisted_multiset_hash != imported_utxo_multiset_hash {
+                return Err(PruningImportError::PersistedMultisetHashMismatch(
+                    imported_utxo_multiset_hash,
+                    persisted_multiset_hash,
+                ));
             }
         }
 
