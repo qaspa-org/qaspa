@@ -373,6 +373,8 @@ Primary sources:
 - P2MR proposal PR #37 and discussion: https://github.com/kaspanet/kips/pull/37
 - P2SH/P2PKH Draft KIP PR #48: https://github.com/kaspanet/kips/pull/48
 - Falcon-512 padded verifier Draft PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
+- NIST FIPS 206 team's revised FN-DSA fixed-point/KAT plan (28 September 2026): https://groups.google.com/a/list.nist.gov/g/pqc-forum/c/7z-y5qp-W2Y/m/hzMIayRCBQAJ
+- NIST IR 8547 transition report: https://csrc.nist.gov/pubs/ir/8547/final
 - Official KIP index: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/README.md
 
 ## 2.15 What Kaspa is actually prioritizing — a source-based trajectory snapshot
