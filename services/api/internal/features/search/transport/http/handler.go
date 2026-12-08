@@ -11,7 +11,6 @@ import (
 	"github.com/qaspa-org/qaspa/services/api/internal/features/search/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/search/domain"
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/httpserver"
-	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 
 	blocksDomain "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/domain"
 	blocksHttp "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/transport/http"
@@ -102,7 +101,7 @@ func (h *Handler) toDTO(r *domain.SearchResult) (*SearchResultDTO, error) {
 		}
 		dto.Address = &AddressInfoDTO{
 			Address:          r.Address.Address,
-			Balance:          types.Sompi(r.Address.Balance),
+			Balance:          r.Address.Balance,
 			TransactionCount: r.Address.TransactionCount,
 		}
 	}

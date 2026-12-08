@@ -2,18 +2,6 @@
 # Подключается к уже запущенному testnet
 
 services:
-  # schema migrations are owned by the API; the indexer refuses to start without them
-  migrate:
-    build:
-      context: ../../api
-      dockerfile: Dockerfile
-    command: ["migrate"]
-    environment:
-      DATABASE_URL: "postgresql://qaspa:qaspa_dev@172.28.0.5:5432/qaspa_testnet"
-    networks:
-      - qaspa_testnet_net
-    restart: "no"
-
   # db-filler для индексации блоков
   db-filler:
     build:
@@ -28,9 +16,6 @@ services:
       ENABLE_UTXO_TABLE: "true"
       ENABLE_ADDRESS_TX: "true"
       LOG_LEVEL: "DEBUG"
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
     networks:
       - qaspa_testnet_net
     restart: unless-stopped
@@ -49,9 +34,6 @@ services:
       LOG_LEVEL: "debug"
       RATE_LIMIT_RPS: "1000"
       RATE_LIMIT_BURST: "2000"
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
     ports:
       - "8080:8080"
     networks:

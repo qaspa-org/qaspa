@@ -1,7 +1,5 @@
 package websocket
 
-import "github.com/qaspa-org/qaspa/services/api/internal/shared/types"
-
 // Room represents a subscription channel
 type Room string
 
@@ -34,8 +32,8 @@ type BlockEvent struct {
 	IsChainBlock       bool            `json:"isChainBlock"`
 	Difficulty         float64         `json:"difficulty"`
 	StealthOutputCount int             `json:"stealthOutputCount"`
-	StealthAmount      types.Sompi     `json:"stealthAmount"`
-	TotalAmount        types.Sompi     `json:"totalAmount"`
+	StealthAmount      uint64          `json:"stealthAmount"`
+	TotalAmount        uint64          `json:"totalAmount"`
 	Txs                []TxSummary     `json:"txs"`
 }
 
@@ -48,7 +46,7 @@ type TxSummary struct {
 // TxOutput represents a transaction output
 type TxOutput struct {
 	Address   *string `json:"address"`
-	Amount    types.Sompi `json:"amount"`
+	Amount    uint64  `json:"amount"`
 	IsStealth bool    `json:"isStealth"`
 }
 
@@ -56,7 +54,7 @@ type TxOutput struct {
 type StealthStatsEvent struct {
 	PeriodStartDAA      uint64 `json:"periodStartDaa"`
 	TotalStealthOutputs int    `json:"totalStealthOutputs"`
-	TotalStealthAmount  types.Sompi `json:"totalStealthAmount"`
+	TotalStealthAmount  uint64 `json:"totalStealthAmount"`
 	BlockCount          int    `json:"blockCount"`
 }
 

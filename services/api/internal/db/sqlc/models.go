@@ -14,13 +14,12 @@ import (
 type ScriptType string
 
 const (
-	ScriptTypePubkey          ScriptType = "pubkey"
-	ScriptTypePubkeyEcdsa     ScriptType = "pubkey_ecdsa"
-	ScriptTypePubkeyMldsa     ScriptType = "pubkey_mldsa"
-	ScriptTypeScriptHash      ScriptType = "script_hash"
-	ScriptTypeStealth         ScriptType = "stealth"
-	ScriptTypeNonStandard     ScriptType = "non_standard"
-	ScriptTypePubkeyMldsaHash ScriptType = "pubkey_mldsa_hash"
+	ScriptTypePubkey      ScriptType = "pubkey"
+	ScriptTypePubkeyEcdsa ScriptType = "pubkey_ecdsa"
+	ScriptTypePubkeyMldsa ScriptType = "pubkey_mldsa"
+	ScriptTypeScriptHash  ScriptType = "script_hash"
+	ScriptTypeStealth     ScriptType = "stealth"
+	ScriptTypeNonStandard ScriptType = "non_standard"
 )
 
 func (e *ScriptType) Scan(src interface{}) error {

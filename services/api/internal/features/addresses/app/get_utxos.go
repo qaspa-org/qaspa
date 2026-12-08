@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/domain"
 )
@@ -31,9 +32,9 @@ type GetUtxosOutput struct {
 
 // Execute gets UTXOs for an address.
 func (uc *GetUtxosUseCase) Execute(ctx context.Context, input GetUtxosInput) (*GetUtxosOutput, error) {
-	address, err := canonicalAddress(input.Address)
-	if err != nil {
-		return nil, err
+	// Reject stealth addresses
+	if strings.HasPrefix(input.Address, "qs:") || strings.HasPrefix(input.Address, "qstest:") {
+		return nil, domain.ErrStealthAddress
 	}
 
 	if input.Limit <= 0 {
@@ -43,6 +44,7 @@ func (uc *GetUtxosUseCase) Execute(ctx context.Context, input GetUtxosInput) (*G
 		input.Limit = 500
 	}
 
+	address := normalizeAddress(input.Address)
 	utxos, total, err := uc.repo.GetUTXOs(ctx, address, input.Limit, input.Offset)
 	if err != nil {
 		return nil, err

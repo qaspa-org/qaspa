@@ -22,9 +22,8 @@ export interface Utxo {
     index: number;
   };
   utxoEntry: {
-    amount: string; // sompi, canonical decimal string
-    scriptPublicKey: { version: number; scriptPublicKey: string }; // actual output script, hex
-    scriptType: string;
+    amount: number;
+    scriptPublicKey: string;
     blockDaaScore: number;
     isCoinbase: boolean;
   };

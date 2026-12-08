@@ -1,29 +1,26 @@
 package http
 
 import (
-	"encoding/hex"
-
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/domain"
-	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // BalanceDTO represents balance response.
 type BalanceDTO struct {
-	Address string      `json:"address"`
-	Balance types.Sompi `json:"balance"`
+	Address string `json:"address"`
+	Balance uint64 `json:"balance"`
 }
 
 // BalanceToDTO converts domain Balance to DTO.
 func BalanceToDTO(b *domain.Balance) *BalanceDTO {
 	return &BalanceDTO{
 		Address: b.Address,
-		Balance: types.Sompi(b.Balance),
+		Balance: b.Balance,
 	}
 }
 
 // UTXODTO represents UTXO response.
 type UTXODTO struct {
-	Outpoint  OutpointDTO  `json:"outpoint"`
+	Outpoint OutpointDTO `json:"outpoint"`
 	UTXOEntry UTXOEntryDTO `json:"utxoEntry"`
 }
 
@@ -33,20 +30,12 @@ type OutpointDTO struct {
 	Index         int    `json:"index"`
 }
 
-// UTXOEntryDTO represents UTXO entry data. scriptPublicKey has the node's shape (version + script hex); scriptType
-// is the stored class label.
+// UTXOEntryDTO represents UTXO entry data.
 type UTXOEntryDTO struct {
-	Amount          types.Sompi        `json:"amount"`
-	ScriptPublicKey ScriptPublicKeyDTO `json:"scriptPublicKey"`
-	ScriptType      string             `json:"scriptType"`
-	BlockDAAScore   uint64             `json:"blockDaaScore"`
-	IsCoinbase      bool               `json:"isCoinbase"`
-}
-
-// ScriptPublicKeyDTO is an output script: its version and its bytes as hex.
-type ScriptPublicKeyDTO struct {
-	Version         uint16 `json:"version"`
+	Amount          uint64 `json:"amount"`
 	ScriptPublicKey string `json:"scriptPublicKey"`
+	BlockDAAScore   uint64 `json:"blockDaaScore"`
+	IsCoinbase      bool   `json:"isCoinbase"`
 }
 
 // UTXOListDTO represents list of UTXOs.
@@ -65,9 +54,8 @@ func UTXOsToDTO(utxos []domain.UTXO) []UTXODTO {
 				Index:         u.Index,
 			},
 			UTXOEntry: UTXOEntryDTO{
-				Amount:          types.Sompi(u.Amount),
-				ScriptPublicKey: ScriptPublicKeyDTO{Version: u.ScriptVersion, ScriptPublicKey: hex.EncodeToString(u.Script)},
-				ScriptType:      u.ScriptType,
+				Amount:          u.Amount,
+				ScriptPublicKey: u.ScriptType,
 				BlockDAAScore:   u.BlockDAAScore,
 				IsCoinbase:      u.IsCoinbase,
 			},
@@ -78,11 +66,11 @@ func UTXOsToDTO(utxos []domain.UTXO) []UTXODTO {
 
 // AddressTxDTO represents address transaction response.
 type AddressTxDTO struct {
-	TransactionID string      `json:"transactionId"`
-	BlockDAAScore uint64      `json:"blockDaaScore"`
-	BlockTime     int64       `json:"blockTime"`
-	Received      types.Sompi `json:"received"` // paid to the address by this transaction
-	Spent         types.Sompi `json:"spent"`    // the address's outputs spent by this transaction
+	TransactionID string `json:"transactionId"`
+	BlockDAAScore uint64 `json:"blockDaaScore"`
+	BlockTime     int64  `json:"blockTime"`
+	IsInput       bool   `json:"isInput"`
+	Amount        uint64 `json:"amount"`
 }
 
 // AddressTxListDTO represents list of address transactions.
@@ -99,8 +87,8 @@ func AddressTxsToDTO(txs []domain.AddressTransaction) []AddressTxDTO {
 			TransactionID: t.TransactionID,
 			BlockDAAScore: t.BlockDAAScore,
 			BlockTime:     t.BlockTime,
-			Received:      types.Sompi(t.Received),
-			Spent:         types.Sompi(t.Spent),
+			IsInput:       t.IsInput,
+			Amount:        t.Amount,
 		}
 	}
 	return dtos

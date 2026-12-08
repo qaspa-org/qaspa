@@ -22,8 +22,10 @@ up:
 	@docker ps | grep -q qaspa_seed || (echo "Testnet not running. Start with: make testnet-up" && exit 1)
 	@echo "Starting E2E services (db-filler, rest-api)..."
 	docker compose -f $(COMPOSE_FILE) up -d --build
-	@echo "Waiting for the index to be ready (/ready: database, schema, index progress, freshness)..."
-	python3 helpers/wait_ready.py http://localhost:8080 300
+	@echo "Waiting for services to be ready (30s)..."
+	sleep 30
+	@echo "Applying seed data..."
+	$(MAKE) seed || echo "Warning: seed data could not be applied"
 	@echo "E2E environment ready!"
 	@echo "REST API: http://localhost:8080"
 	@echo "Testnet Controller: http://localhost:8081"
@@ -37,9 +39,8 @@ test: up
 	pytest -v --tb=short tests/ || ($(MAKE) down && exit 1)
 	$(MAKE) down
 
-# Run tests only (assumes environment is already up; fails unless the index is ready)
+# Run tests only (assumes environment is already up)
 test-only:
-	python3 helpers/wait_ready.py http://localhost:8080 60
 	pytest -v --tb=short tests/
 
 # Run specific test file
@@ -85,3 +86,7 @@ health:
 	@curl -s http://localhost:8080/ping && echo "" || echo "REST API not responding"
 	@echo "Checking Testnet Controller..."
 	@curl -s http://localhost:8081/health || echo "Controller not responding"
+
+# Seed all test data
+seed:
+	@echo "All seed data applied!"

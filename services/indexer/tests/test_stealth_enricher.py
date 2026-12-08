@@ -20,7 +20,7 @@ class TestStealthScriptParsing:
 
     def test_coinbase_subnetwork_constant(self):
         """Verify coinbase subnetwork ID."""
-        assert COINBASE_SUBNETWORK == "0100000000000000000000000000000000000000"
+        assert COINBASE_SUBNETWORK == "0000000000000000000000000000000000000001"
 
     def test_parse_valid_stealth_script(self):
         """Test parsing a valid 66-byte stealth script."""

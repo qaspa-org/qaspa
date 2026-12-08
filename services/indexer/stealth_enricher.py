@@ -10,7 +10,7 @@ _logger = logging.getLogger(__name__)
 SCRIPT_VERSION_STEALTH = 16
 
 # Coinbase subnetwork ID
-COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
+COINBASE_SUBNETWORK = "0000000000000000000000000000000000000001"
 
 
 class StealthEnricher:
@@ -198,13 +198,12 @@ def get_script_type(output: dict) -> str:
         Script type string (pubkey, pubkey_ecdsa, pubkey_mldsa, script_hash, stealth, non_standard)
     """
     verbose_data = output.get("verboseData", {})
+    script_type = verbose_data.get("scriptPublicKeyType", "non_standard")
+
+    # Check for stealth
     script_public_key = output.get("scriptPublicKey", {})
-    return normalize_script_type(verbose_data.get("scriptPublicKeyType", "non_standard"),
-                                 script_public_key.get("version", 0))
+    version = script_public_key.get("version", 0)
 
-
-def normalize_script_type(script_type, version) -> str:
-    """Map a node script class label and script version to the stored script_type enum."""
     if version == SCRIPT_VERSION_STEALTH:
         return "stealth"
 
@@ -213,8 +212,7 @@ def normalize_script_type(script_type, version) -> str:
         "pubkey": "pubkey",
         "pubkeyecdsa": "pubkey_ecdsa",
         "pubkeymldsa": "pubkey_mldsa",
-        "pubkeymldsahash": "pubkey_mldsa_hash",
         "scripthash": "script_hash",
     }
 
-    return type_map.get((script_type or "").lower(), "non_standard")
+    return type_map.get(script_type.lower(), "non_standard")

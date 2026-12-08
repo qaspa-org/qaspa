@@ -1,6 +1,7 @@
-import { config } from "../config";
 import { useEffect, useState } from "react";
 import { io } from "socket.io-client";
+
+import { config } from "../config";
 
 // Event types
 export interface BlockAddedEvent {
@@ -12,13 +13,13 @@ export interface BlockAddedEvent {
   isChainBlock: boolean;
   difficulty: number;
   stealthOutputCount: number;
-  stealthAmount: string; // sompi decimal strings
-  totalAmount: string;
+  stealthAmount: number;
+  totalAmount: number;
   txs: Array<{
     txId: string;
     outputs: Array<{
       address: string | null;
-      amount: string;
+      amount: number | string;
       isStealth: boolean;
     }>;
   }>;
@@ -33,7 +34,7 @@ export interface VirtualChainChangedEvent {
 export interface StealthStatsEvent {
   periodStartDaa: number;
   totalStealthOutputs: number;
-  totalStealthAmount: string;
+  totalStealthAmount: number;
   blockCount: number;
 }
 
@@ -67,12 +68,16 @@ export function onNewBlock(callback: (event: BlockAddedEvent) => void): () => vo
   return () => socket.off("new-block", callback);
 }
 
-export function onVirtualChainChanged(callback: (event: VirtualChainChangedEvent) => void): () => void {
+export function onVirtualChainChanged(
+  callback: (event: VirtualChainChangedEvent) => void
+): () => void {
   socket.on("virtual-chain-changed", callback);
   return () => socket.off("virtual-chain-changed", callback);
 }
 
-export function onStealthStats(callback: (event: StealthStatsEvent) => void): () => void {
+export function onStealthStats(
+  callback: (event: StealthStatsEvent) => void
+): () => void {
   socket.on("stealth-stats", callback);
   return () => socket.off("stealth-stats", callback);
 }

@@ -7,7 +7,6 @@ import { StealthScanner, parseStealthAddressPayload } from "../crypto/stealth-sc
 import { decodeStealthAddress } from "../crypto/bech32";
 import { StealthOutputCard } from "../components/stealth";
 import FooterHelper from "../layout/FooterHelper";
-import { formatSompi, parseSompi } from "../utils/sompi";
 
 export function meta() {
   return [
@@ -193,13 +192,16 @@ export default function StealthScanRoute() {
     abortRef.current = true;
   }, []);
 
-  const formatAmount = (sompi: bigint) => {
-    return formatSompi(sompi, { group: true, minDecimals: 2 });
+  const formatAmount = (sompi: number) => {
+    return (sompi / 100_000_000).toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 8,
+    });
   };
 
   const totalBalance = myOutputs
     .filter((o) => !o.is_spent)
-    .reduce((sum, o) => sum + parseSompi(o.amount), 0n);
+    .reduce((sum, o) => sum + o.amount, 0);
 
   const isScanning = progress.status === "scanning";
 

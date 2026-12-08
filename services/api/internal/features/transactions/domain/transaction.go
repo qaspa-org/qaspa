@@ -32,10 +32,6 @@ type TxInput struct {
 	Sequence                uint64
 	PreviousOutpointAmount  *uint64
 	PreviousOutpointAddress *string
-	// set together with PreviousOutpointAmount when the previous output is indexed
-	PreviousOutpointScript        []byte
-	PreviousOutpointScriptVersion uint16
-	PreviousOutpointScriptType    string
 }
 
 // TxOutput represents a transaction output.
@@ -62,7 +58,7 @@ type StealthData struct {
 
 // IsCoinbase returns true if transaction is a coinbase.
 func (t *Transaction) IsCoinbase() bool {
-	return t.SubnetworkID == "0100000000000000000000000000000000000000"
+	return t.SubnetworkID == "0000000000000000000000000000000000000001"
 }
 
 // TotalInputAmount returns sum of all input amounts (if resolved).

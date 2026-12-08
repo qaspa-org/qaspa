@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "rows": [
+    {
+      "n": 10000,
+      "blocks": 64,
+      "queue_event_puts": 14961,
+      "queue_event_deletes": 12288,
+      "original_prefix_events": 12288,
+      "patricia_fresh_branches": 30355,
+      "patricia_fresh_leaves": 2048,
+      "mu": {
+        "logical_bytes": 790272,
+        "puts": 2304,
+        "deletes": 2048
+      },
+      "queue": {
+        "logical_bytes": 2335898,
+        "puts": 17265,
+        "deletes": 14336
+      },
+      "trie": {
+        "logical_bytes": 5536764,
+        "puts": 34707,
+        "deletes": 2048
+      }
+    },
+    {
+      "n": 200000,
+      "blocks": 64,
+      "queue_event_puts": 16320,
+      "queue_event_deletes": 12288,
+      "original_prefix_events": 12288,
+      "patricia_fresh_branches": 47920,
+      "patricia_fresh_leaves": 2048,
+      "mu": {
+        "logical_bytes": 790272,
+        "puts": 2304,
+        "deletes": 2048
+      },
+      "queue": {
+        "logical_bytes": 2414720,
+        "puts": 18624,
+        "deletes": 14336
+      },
+      "trie": {
+        "logical_bytes": 8136384,
+        "puts": 52272,
+        "deletes": 2048
+      }
+    },
+    {
+      "n": 1000000,
+      "blocks": 64,
+      "queue_event_puts": 16369,
+      "queue_event_deletes": 12288,
+      "original_prefix_events": 12288,
+      "patricia_fresh_branches": 56653,
+      "patricia_fresh_leaves": 2048,
+      "mu": {
+        "logical_bytes": 790272,
+        "puts": 2304,
+        "deletes": 2048
+      },
+      "queue": {
+        "logical_bytes": 2417562,
+        "puts": 18673,
+        "deletes": 14336
+      },
+      "trie": {
+        "logical_bytes": 9428868,
+        "puts": 61005,
+        "deletes": 2048
+      }
+    }
+  ]
+}

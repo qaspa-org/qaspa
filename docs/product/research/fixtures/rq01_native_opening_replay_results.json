@@ -1,0 +1,20 @@
+{
+  "artifact_sha256": "e3a75c05af68422de71b250f5e03eff79b6d72808b788eecc799f004274bc681",
+  "trace_sha256": "e9c039ade3fbf88ef360f4efcf5a1e4fef803c1beac2a38b2cc860450638faab",
+  "blocks": 15,
+  "observations": 15,
+  "fresh_openings": 93,
+  "continuations": 30,
+  "negative_cases_rejected": 217,
+  "negative_breakdown": {
+    "wrong_root": 31,
+    "missing_prefix": 31,
+    "repeated_batch": 31,
+    "bad_sign": 31,
+    "duplicate_record": 31,
+    "changed_daa": 31,
+    "missing_record": 31
+  },
+  "candidate_root_pairs_matched": 15,
+  "result": "PASS"
+}

@@ -20,9 +20,8 @@ type Client struct {
 	stream protowire.RPC_MessageStreamClient
 	logger *zap.Logger
 
-	mu              sync.Mutex
-	connected       bool
-	connectionEpoch uint64
+	mu        sync.Mutex
+	connected bool
 
 	// Serialize RPC calls - one request at a time to ensure correct response routing
 	callMu   sync.Mutex
@@ -75,7 +74,6 @@ func (c *Client) connect() error {
 	c.mu.Lock()
 	c.stream = stream
 	c.connected = true
-	c.connectionEpoch++
 	c.mu.Unlock()
 
 	return nil
@@ -295,82 +293,6 @@ func (c *Client) GetNetworkHashRate(ctx context.Context, windowSize uint32) (uin
 	}
 
 	return hashRateResp.NetworkHashesPerSecond, nil
-}
-
-func (c *Client) getBlockDagInfo() (*protowire.GetBlockDagInfoResponseMessage, error) {
-	resp, err := c.send(&protowire.KaspadMessage{
-		Payload: &protowire.KaspadMessage_GetBlockDagInfoRequest{
-			GetBlockDagInfoRequest: &protowire.GetBlockDagInfoRequestMessage{},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	info := resp.GetGetBlockDagInfoResponse()
-	if info == nil {
-		return nil, fmt.Errorf("unexpected response type")
-	}
-	if info.Error != nil {
-		return nil, fmt.Errorf("kaspad error: %s", info.Error.Message)
-	}
-	return info, nil
-}
-
-// GetVirtualDAAScore observes freshness only; it does not verify the node's identity.
-func (c *Client) GetVirtualDAAScore(ctx context.Context) (uint64, error) {
-	info, err := c.getBlockDagInfo()
-	if err != nil {
-		return 0, err
-	}
-	return info.VirtualDaaScore, nil
-}
-
-// ConnectionEpoch identifies a connected RPC stream; zero means disconnected.
-func (c *Client) ConnectionEpoch() uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.connected || c.stream == nil {
-		return 0
-	}
-	return c.connectionEpoch
-}
-
-// GetVerifiedVirtualDAAScore uses the API's own RPC connection and the configured genesis.
-// Reject any reconnection between the identity and freshness observations.
-func (c *Client) GetVerifiedVirtualDAAScore(ctx context.Context, network, genesis string, epoch uint64) (uint64, error) {
-	if network == "" || genesis == "" || epoch == 0 || c.ConnectionEpoch() != epoch {
-		return 0, fmt.Errorf("node identity unavailable")
-	}
-	resp, err := c.send(&protowire.KaspadMessage{
-		Payload: &protowire.KaspadMessage_GetBlockRequest{
-			GetBlockRequest: &protowire.GetBlockRequestMessage{Hash: genesis, IncludeTransactions: false},
-		},
-	})
-	if err != nil {
-		return 0, err
-	}
-	info, err := c.getBlockDagInfo()
-	if err != nil {
-		return 0, err
-	}
-	if c.ConnectionEpoch() != epoch {
-		return 0, fmt.Errorf("node connection changed during verification")
-	}
-	return verifiedNodeDAA(info, resp.GetGetBlockResponse(), network, genesis)
-}
-
-func verifiedNodeDAA(info *protowire.GetBlockDagInfoResponseMessage, genesisResponse *protowire.GetBlockResponseMessage, network, genesis string) (uint64, error) {
-	if network == "" || genesis == "" || info == nil || info.Error != nil || info.NetworkName != network {
-		return 0, fmt.Errorf("node network identity mismatch")
-	}
-	if genesisResponse == nil || genesisResponse.Error != nil || genesisResponse.Block == nil {
-		return 0, fmt.Errorf("expected genesis unavailable")
-	}
-	block := genesisResponse.Block
-	if block.Header == nil || len(block.Header.Parents) != 0 || block.VerboseData == nil || block.VerboseData.Hash != genesis {
-		return 0, fmt.Errorf("node genesis identity mismatch")
-	}
-	return info.VirtualDaaScore, nil
 }
 
 // Close closes the connection to kaspad.

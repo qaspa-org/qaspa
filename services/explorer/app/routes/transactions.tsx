@@ -13,7 +13,6 @@ import CardContainer from "../layout/CardContainer";
 import FooterHelper from "../layout/FooterHelper";
 import HelperBox from "../layout/HelperBox";
 import MainBox from "../layout/MainBox";
-import { formatSompi } from "../utils/sompi";
 import numeral from "numeral";
 import { useContext } from "react";
 
@@ -37,10 +36,9 @@ export default function Transactions() {
   const { data: transactionsCountTotal, isLoading: isLoadingTxCountTotal } = useTransactionsCount();
   const { mempoolSize: mempoolSize } = useMempoolSize();
 
-  const totalTxCount =
-    isLoadingTxCountTotal || !transactionsCountTotal
-      ? ""
-      : Math.floor((transactionsCountTotal.regular + transactionsCountTotal.coinbase) / 1_000_000).toString();
+  const totalTxCount = isLoadingTxCountTotal || !transactionsCountTotal
+    ? ""
+    : Math.floor((transactionsCountTotal.regular + transactionsCountTotal.coinbase) / 1_000_000).toString();
 
   const txCount =
     transactionCount && transactionCount.length > 0
@@ -66,7 +64,10 @@ export default function Transactions() {
             subtext={`${numeral(regularFeeUsd).format("0,0.00[000000]")} $`}
             loading={isLoadingFee}
           />
-          <Card title="Mempool size" value={<AnimatedValue value={String(mempoolSize)} duration={600} />} />
+          <Card
+            title="Mempool size"
+            value={<AnimatedValue value={String(mempoolSize)} duration={600} />}
+          />
         </CardContainer>
       </MainBox>
 
@@ -81,9 +82,8 @@ export default function Transactions() {
             "a moment ago",
             <KasLink linkType="transaction" link to={transaction.txId} mono />,
             <>
-              {formatSompi(
-                transaction.outputs.reduce((acc, output) => acc + getOutputAmount(output), 0n),
-                { group: true, maxDecimals: 2 },
+              {numeral(transaction.outputs.reduce((acc, output) => acc + getOutputAmount(output), 0) / 1_0000_0000).format(
+                "0,0.[00]",
               )}
               <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
             </>,

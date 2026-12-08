@@ -211,9 +211,6 @@ func (r *Repository) resolvePreviousOutpoint(ctx context.Context, input *domain.
 		return
 	}
 	input.PreviousOutpointAmount = &row.Amount
-	input.PreviousOutpointScript = row.ScriptPublicKey
-	input.PreviousOutpointScriptVersion = uint16(row.ScriptVersion)
-	input.PreviousOutpointScriptType = row.ScriptType
 	if row.ScriptPublicKeyAddress.Valid {
 		input.PreviousOutpointAddress = &row.ScriptPublicKeyAddress.String
 	}

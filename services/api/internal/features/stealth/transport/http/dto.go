@@ -1,7 +1,6 @@
 package http
 
 import (
-	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/stealth/domain"
 )
 
@@ -12,7 +11,7 @@ type ViewTagDTO struct {
 	ViewTag           uint8  `json:"view_tag"`
 	EphemeralPubkey   string `json:"ephemeral_pubkey"`
 	DestinationPubkey string `json:"destination_pubkey"`
-	Amount            types.Sompi `json:"amount"`
+	Amount            uint64 `json:"amount"`
 	IsCoinbase        bool   `json:"is_coinbase"`
 	AnchorHint        string `json:"anchor_hint,omitempty"`
 }
@@ -35,7 +34,7 @@ func ViewTagsToDTO(outputs []domain.ViewTagOutput) []ViewTagDTO {
 			ViewTag:           o.ViewTag,
 			EphemeralPubkey:   o.EphemeralPubkey,
 			DestinationPubkey: o.DestinationPubkey,
-			Amount:            types.Sompi(o.Amount),
+			Amount:            o.Amount,
 			IsCoinbase:        o.IsCoinbase,
 			AnchorHint:        o.AnchorHint,
 		}
@@ -50,7 +49,7 @@ type StealthOutputDTO struct {
 	ViewTag           uint8  `json:"view_tag"`
 	EphemeralPubkey   string `json:"ephemeral_pubkey"`
 	DestinationPubkey string `json:"destination_pubkey"`
-	Amount            types.Sompi `json:"amount"`
+	Amount            uint64 `json:"amount"`
 	BlockHash         string `json:"block_hash"`
 	BlockDAAScore     uint64 `json:"block_daa_score"`
 	BlockTime         int64  `json:"block_time"`
@@ -79,7 +78,7 @@ func StealthOutputsToDTO(outputs []domain.StealthOutput) []StealthOutputDTO {
 			ViewTag:           o.ViewTag,
 			EphemeralPubkey:   o.EphemeralPubkey,
 			DestinationPubkey: o.DestinationPubkey,
-			Amount:            types.Sompi(o.Amount),
+			Amount:            o.Amount,
 			BlockHash:         o.BlockHash,
 			BlockDAAScore:     o.BlockDAAScore,
 			BlockTime:         o.BlockTime,
@@ -102,6 +101,6 @@ type ScanResultDTO struct {
 type StatsDTO struct {
 	TotalOutputs       int64  `json:"total_outputs"`
 	TotalUnspent       int64  `json:"total_unspent"`
-	TotalAmountSompi   types.Sompi `json:"total_amount_sompi"`
-	UnspentAmountSompi types.Sompi `json:"unspent_amount_sompi"`
+	TotalAmountSompi   uint64 `json:"total_amount_sompi"`
+	UnspentAmountSompi uint64 `json:"unspent_amount_sompi"`
 }

@@ -2,12 +2,10 @@ package postgres
 
 import (
 	"context"
-	"fmt"
 
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/domain"
-	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // Repository implements AddressRepository using sqlc.
@@ -29,14 +27,9 @@ func (r *Repository) GetBalance(ctx context.Context, address string) (*domain.Ba
 		return nil, err
 	}
 
-	sompi, err := types.SompiFromInt64(balance)
-	if err != nil {
-		return nil, fmt.Errorf("balance for %s: %w", address, err)
-	}
-
 	return &domain.Balance{
 		Address: address,
-		Balance: uint64(sompi),
+		Balance: uint64(balance),
 	}, nil
 }
 
@@ -54,11 +47,7 @@ func (r *Repository) GetBalances(ctx context.Context, addresses []string) ([]*do
 	// Create a map to store balances by address
 	balanceMap := make(map[string]uint64, len(rows))
 	for _, row := range rows {
-		sompi, err := types.SompiFromInt64(row.Balance)
-		if err != nil {
-			return nil, fmt.Errorf("balance for %s: %w", row.Address, err)
-		}
-		balanceMap[row.Address] = uint64(sompi)
+		balanceMap[row.Address] = uint64(row.Balance)
 	}
 
 	// Return balances in the same order as input, with 0 for missing addresses
@@ -98,8 +87,6 @@ func (r *Repository) GetUTXOs(ctx context.Context, address string, limit, offset
 			Index:         int(row.OutputIndex),
 			Amount:        row.Amount,
 			ScriptType:    row.ScriptType,
-			Script:        row.ScriptPublicKey,
-			ScriptVersion: uint16(row.ScriptVersion),
 			IsCoinbase:    row.IsCoinbase,
 			BlockDAAScore: uint64(row.BlockDaaScore),
 		}
@@ -132,8 +119,8 @@ func (r *Repository) GetTransactions(ctx context.Context, address string, limit,
 			TransactionID: row.TransactionID,
 			BlockDAAScore: uint64(row.BlockDaaScore),
 			BlockTime:     row.BlockTime,
-			Received:      uint64(row.Received),
-			Spent:         uint64(row.Spent),
+			IsInput:       row.IsInput,
+			Amount:        row.Amount,
 		}
 	}
 
@@ -169,13 +156,9 @@ func (r *Repository) GetTopAddresses(ctx context.Context, limit int) ([]TopAddre
 
 	addresses := make([]TopAddress, len(rows))
 	for i, row := range rows {
-		sompi, err := types.SompiFromInt64(row.TotalAmount)
-		if err != nil {
-			return nil, fmt.Errorf("top address %s: %w", row.Address, err)
-		}
 		addresses[i] = TopAddress{
 			Address: row.Address,
-			Amount:  uint64(sompi),
+			Amount:  uint64(row.TotalAmount),
 		}
 	}
 
@@ -220,14 +203,10 @@ func (r *Repository) GetAddressDistribution(ctx context.Context) ([]AddressDistr
 	for _, row := range rows {
 		tier := int(row.Tier)
 		if tier >= 0 && tier < 4 {
-			sompi, err := types.SompiFromInt64(row.TotalAmount)
-			if err != nil {
-				return nil, fmt.Errorf("distribution tier %d: %w", tier, err)
-			}
 			tiers[tier] = AddressDistributionTier{
 				Tier:   tier,
 				Count:  int(row.Count),
-				Amount: uint64(sompi),
+				Amount: uint64(row.TotalAmount),
 			}
 		}
 	}

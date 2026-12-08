@@ -2,6 +2,20 @@
 
 These rules apply throughout this repository and to every delegated agent.
 
+## Qaspa plan and research navigation
+
+Before starting an implementation, review the current repository-local source of truth:
+
+1. `docs/product/STATUS.md` — dated PR heads, exact checks and accepted/open directions. Re-check moving PRs and exact SHAs before acting.
+2. `docs/product/QASPA_MVP.md` and the relevant `docs/product/phases/PHASE_*.md` — accepted scope and implementation order.
+3. `docs/product/LAUNCH_READINESS_CHECKLIST.md` — what must be evidenced before Public Testnet and Mainnet.
+4. `docs/product/DECISION_REGISTER.md`, `OPEN_DECISIONS.md` and `RISK_REGISTER.md` — owner decisions, closure evidence and failure boundaries.
+5. `docs/product/research/README.md` — current research register, decision-facing reports and historical/superseded experiments.
+
+Research reports are evidence, not normative protocol specifications. Do not turn a research question or recommendation into a new D-item, package, CI gate, consensus field or implementation branch without an explicit owner decision. Preserve historical reports for provenance, but use the current index and decision-facing evidence instead of stale queued/failed status lines.
+
+**RQ-18 mining launch/pool research and RQ-19 network bootstrap/routing research are source collection only.** The accepted Stage B sequence remains solo-first, with pool accounting later after the PQ reward E2E. Do not infer that solo-only Mainnet is approved, and do not build a pool/sharechain, slow-start, whitelist, identity cap, new PoW mitigation, seed infrastructure or peer allowlist before the relevant owner decision. Distinguish pool-operator share, template authority, underlying hardware ownership, rented hashpower, node count, operator/ASN diversity and actual network paths. Bitcoin/Kaspa sources are comparison evidence, not Qaspa-specific thresholds. **Do not treat inherited Kaspa GENESIS, DNS seeders, NetworkId/HRP, ports or the current P2P network-name handshake as Qaspa's independent launch identity.** The 8 Dec RQ-19 source audit records this as an existing P0-03/G1 gap; agents must not claim Public Testnet/Mainnet readiness until the approved fresh-genesis/Chain-ID contract, Qaspa-specific seeds and cross-network rejection evidence are qualified. Do not invent or independently redesign that contract; follow the normative P0-03/Decision Register. The Research Library and Public Testnet/Mainnet checklist record the source evidence and release decision boundary.
+
 ## Upstream communication boundary
 
 - Keep issues, bug reports, reviews, plans, and implementation discussions in

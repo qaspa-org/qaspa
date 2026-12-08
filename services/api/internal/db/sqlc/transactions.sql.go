@@ -523,7 +523,7 @@ func (q *Queries) GetTransactionsOutputs(ctx context.Context, txIds []string) ([
 }
 
 const resolvePreviousOutpoint = `-- name: ResolvePreviousOutpoint :one
-SELECT amount, script_public_key_address, script_public_key, script_version, script_type
+SELECT amount, script_public_key_address
 FROM tx_outputs
 WHERE transaction_id = $1 AND output_index = $2
 `
@@ -536,21 +536,12 @@ type ResolvePreviousOutpointParams struct {
 type ResolvePreviousOutpointRow struct {
 	Amount                 uint64      `json:"amount"`
 	ScriptPublicKeyAddress pgtype.Text `json:"script_public_key_address"`
-	ScriptPublicKey        []byte      `json:"script_public_key"`
-	ScriptVersion          int16       `json:"script_version"`
-	ScriptType             string      `json:"script_type"`
 }
 
 // Получение amount и address для previous outpoint
 func (q *Queries) ResolvePreviousOutpoint(ctx context.Context, arg ResolvePreviousOutpointParams) (*ResolvePreviousOutpointRow, error) {
 	row := q.db.QueryRow(ctx, resolvePreviousOutpoint, arg.TransactionID, arg.OutputIndex)
 	var i ResolvePreviousOutpointRow
-	err := row.Scan(
-		&i.Amount,
-		&i.ScriptPublicKeyAddress,
-		&i.ScriptPublicKey,
-		&i.ScriptVersion,
-		&i.ScriptType,
-	)
+	err := row.Scan(&i.Amount, &i.ScriptPublicKeyAddress)
 	return &i, err
 }

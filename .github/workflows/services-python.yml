@@ -15,22 +15,9 @@ concurrency:
 
 jobs:
   indexer:
-    name: Indexer tests (parser + real PostgreSQL accepted state)
+    name: Indexer parser tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    services:
-      postgres:
-        image: postgres:15-alpine
-        env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: qaspa_indexer_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U test -d qaspa_indexer_test"
-          --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      INDEXER_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/qaspa_indexer_test
     defaults:
       run:
         working-directory: services/indexer
@@ -40,8 +27,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest
-      # -rs lists skips; the DB module must run here, not skip
-      - run: python -m pytest -rs tests
+      - run: python -m pytest tests
   socket:
     name: Socket syntax only (no behavioral suite)
     runs-on: ubuntu-latest

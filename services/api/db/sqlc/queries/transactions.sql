@@ -114,7 +114,7 @@ ORDER BY o.transaction_id, o.output_index;
 
 -- name: ResolvePreviousOutpoint :one
 -- Получение amount и address для previous outpoint
-SELECT amount, script_public_key_address, script_public_key, script_version, script_type
+SELECT amount, script_public_key_address
 FROM tx_outputs
 WHERE transaction_id = $1 AND output_index = $2;
 

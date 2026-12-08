@@ -1,12 +1,6 @@
 from sqlalchemy import Column, String, Integer, BigInteger, Boolean, SmallInteger, Index, LargeBinary
 
-from sqlalchemy.dialects.postgresql import ENUM
-
 from dbsession import Base
-
-# the script_type enum of the API migrations (services/api/db/migrations/001_init_schema.sql)
-ScriptType = ENUM('pubkey', 'pubkey_ecdsa', 'pubkey_mldsa', 'script_hash', 'stealth', 'non_standard',
-                  'pubkey_mldsa_hash', name='script_type')
 
 
 class Transaction(Base):
@@ -42,7 +36,7 @@ class TxOutput(Base):
     amount = Column(BigInteger)
     script_public_key = Column(LargeBinary)
     script_version = Column(SmallInteger, default=0)
-    script_type = Column(ScriptType)
+    script_type = Column(String(20))
     script_public_key_address = Column(String(128), nullable=True)
     is_spent = Column(Boolean, default=False)
     spending_tx_id = Column(String(64), nullable=True)

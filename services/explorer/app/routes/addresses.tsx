@@ -10,7 +10,6 @@ import Card from "../layout/Card";
 import CardContainer from "../layout/CardContainer";
 import FooterHelper from "../layout/FooterHelper";
 import MainBox from "../layout/MainBox";
-import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 import numeral from "numeral";
 
 export function meta() {
@@ -44,13 +43,13 @@ export default function Addresses() {
     return addressDistribution[0].tiers?.reduce((acc, curr) => acc + (curr.tier > 0 ? curr.count : 0), 0) ?? 0;
   };
 
-  const calculateSum = (top: number) =>
-    topAddresses.ranking.slice(0, top).reduce((acc, curr) => acc + sompiToApproxKas(parseSompi(curr.amount)), 0);
+  const calculateSum = (top: number) => topAddresses.ranking.slice(0, top).reduce((acc, curr) => acc + curr.amount, 0);
 
   // Get circulating supply in KAS for percentage calculations
   // circulatingSupply from API is in KAS units (already divided by sompiPerKAS)
-  const circSupplyKAS =
-    coinSupply?.circulatingSupply && coinSupply.circulatingSupply > 0 ? coinSupply.circulatingSupply : null;
+  const circSupplyKAS = coinSupply?.circulatingSupply && coinSupply.circulatingSupply > 0
+    ? coinSupply.circulatingSupply
+    : null;
 
   const formatPercentage = (amountKAS: number) => {
     if (!circSupplyKAS) return "—";
@@ -102,11 +101,11 @@ export default function Addresses() {
               </div>
             ),
             <span className="text-nowrap">
-              {formatSompi(parseSompi(addressInfo.amount), { group: true, minDecimals: 2 })}
+              {numeral(addressInfo.amount).format("0,0")}
               <span className="text-gray-500 text-nowrap"> KAS</span>
             </span>,
             <>
-              {formatPercentage(sompiToApproxKas(parseSompi(addressInfo.amount)))}
+              {formatPercentage(addressInfo.amount)}
               <span className="text-gray-500">&nbsp;%</span>
             </>,
           ])}

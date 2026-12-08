@@ -12,8 +12,6 @@ type UTXO struct {
 	Index         int
 	Amount        uint64
 	ScriptType    string
-	Script        []byte
-	ScriptVersion uint16
 	IsCoinbase    bool
 	BlockDAAScore uint64
 }
@@ -24,6 +22,6 @@ type AddressTransaction struct {
 	BlockHash     string
 	BlockDAAScore uint64
 	BlockTime     int64
-	Received      uint64 // sompi this transaction paid to the address
-	Spent         uint64 // sompi of the address's outputs this transaction spent
+	IsInput       bool
+	Amount        uint64
 }

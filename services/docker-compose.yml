@@ -45,23 +45,6 @@ services:
       - qaspa-network
 
   # ============================================================
-  # Schema migrations (owned by the API; the indexer refuses to start without them)
-  # ============================================================
-  migrate:
-    build:
-      context: ./api
-      dockerfile: Dockerfile
-    command: ["migrate"]
-    environment:
-      DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa?sslmode=disable
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: "no"
-    networks:
-      - qaspa-network
-
-  # ============================================================
   # Database Indexer (fills PostgreSQL from qaspad)
   # ============================================================
   db-filler:
@@ -70,7 +53,7 @@ services:
       dockerfile: Dockerfile
     container_name: qaspa-db-filler
     environment:
-      KASPAD_HOST_1: qaspad:16110
+      KASPAD_HOST: qaspad:16110
       DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa
       ENABLE_STEALTH_INDEXING: "true"
       ENABLE_UTXO_TABLE: "true"
@@ -78,8 +61,8 @@ services:
       BATCH_SIZE: "100"
       LOG_LEVEL: info
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       qaspad:
         condition: service_started
     restart: unless-stopped
@@ -104,8 +87,8 @@ services:
     ports:
       - "8080:8080"
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/ping"]
       interval: 10s
@@ -124,7 +107,7 @@ services:
       dockerfile: Dockerfile
     container_name: qaspa-socket-server
     environment:
-      KASPAD_HOST_1: qaspad:16110
+      KASPAD_HOST: qaspad:16110
       HOST: "0.0.0.0"
       PORT: "8081"
       CORS_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"

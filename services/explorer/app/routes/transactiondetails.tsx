@@ -12,16 +12,17 @@ import Swap from "../assets/swap.svg";
 import Transaction from "../assets/transaction.svg";
 import { MarketDataContext } from "../context/MarketDataProvider";
 import { useTransactionById } from "../hooks/useTransactionById";
+import { useTransactionCount } from "../hooks/useTransactionCount";
 import { useVirtualChainBlueScore } from "../hooks/useVirtualChainBlueScore";
 import FooterHelper from "../layout/FooterHelper";
-import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 import type { Route } from "./+types/transactiondetails";
+import { isStealthAddress } from "../utils/address";
 import dayjs from "dayjs";
 import localeData from "dayjs/plugin/localeData";
 import localizedFormat from "dayjs/plugin/localizedFormat";
 import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
-import { useContext } from "react";
+import { useContext, useMemo } from "react";
 import { NavLink, useLocation } from "react-router";
 
 dayjs().locale("en");
@@ -70,39 +71,41 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
   }
 
   const confirmations = (virtualChainBlueScore ?? 0) - (transaction?.accepting_block_blue_score || 0);
-  const transactionSum = (transaction?.outputs ?? []).reduce((sum, output) => sum + parseSompi(output.amount), 0n);
-  const displayKAS = (x: bigint) => formatSompi(x, { group: true, minDecimals: 2 });
+  const transactionSum = (transaction?.outputs ?? []).reduce((sum, output) => sum + output.amount, 0);
+  const displayKAS = (x: number) => numeral((x || 0) / 1_0000_0000).format("0,0.00[000000]");
   const displaySum = displayKAS(transactionSum);
-  // An input whose previous output is not indexed has no known amount: the input sum and fee are then unknown,
-  // never computed as if that input were zero.
-  const inputs = transaction?.inputs ?? [];
-  const inputSum: bigint | null = inputs.every((input) => input.previous_outpoint_amount != null)
-    ? inputs.reduce((sum, input) => sum + parseSompi(input.previous_outpoint_amount!), 0n)
-    : null;
+  const inputSum = transaction?.inputs?.reduce((sum, input) => sum + input.previous_outpoint_amount, 0) || 0;
 
-  // Plain values, not hooks: this code runs after the early returns above, and a hook here changes the hook count
-  // between the loading and loaded renders (React error #310, the page crashed for every transaction).
-  const uniqueInputAddresses = [
-    ...new Set(
-      (transaction.inputs ?? [])
-        .map((input) => input.previous_outpoint_address)
-        .filter((addr): addr is string => Boolean(addr)),
-    ),
-  ];
+  // Memoize unique addresses to avoid recreating Set on every render
+  // Filter out undefined/null addresses
+  const uniqueInputAddresses = useMemo(
+    () => [
+      ...new Set(
+        (transaction.inputs ?? [])
+          .map((input) => input.previous_outpoint_address)
+          .filter((addr): addr is string => Boolean(addr))
+      ),
+    ],
+    [transaction.inputs],
+  );
 
-  const stealthOutputs = (transaction.outputs ?? []).filter((o) => o.stealth_data || !o.script_public_key_address);
-  const regularAddresses = [
-    ...new Set(
-      (transaction.outputs ?? [])
-        .filter((o) => o.script_public_key_address && !o.stealth_data)
-        .map((o) => o.script_public_key_address)
-        .filter((addr): addr is string => Boolean(addr)),
-    ),
-  ];
+  const { regularAddresses, stealthOutputs } = useMemo(() => {
+    const outputs = transaction.outputs ?? [];
+    const stealthOutputs = outputs.filter((o) => o.stealth_data || !o.script_public_key_address);
+    const regularAddresses = [
+      ...new Set(
+        outputs
+          .filter((o) => o.script_public_key_address && !o.stealth_data)
+          .map((o) => o.script_public_key_address)
+          .filter((addr): addr is string => Boolean(addr))
+      ),
+    ];
+    return { regularAddresses, stealthOutputs };
+  }, [transaction.outputs]);
 
   const blockTime = dayjs(transaction?.block_time);
 
-  const feeSompi = inputSum === null ? null : inputSum - transactionSum;
+  const fee = (inputSum - transactionSum) / 1_0000_0000;
 
   return (
     <>
@@ -115,12 +118,11 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
         <span className="mt-4 mb-0">Transfer details</span>
 
         <span className="flex flex-row items-center text-[32px]">
-          {displaySum.split(".")[0]}.
-          <span className="self-end pb-[0.4rem] text-2xl">{displaySum.split(".")[1] ?? "00"}</span>
+          {displaySum.split(".")[0]}.<span className="self-end pb-[0.4rem] text-2xl">{displaySum.split(".")[1] ?? "00"}</span>
           <Kaspa className="fill-primary ml-1 h-8 w-8" />
         </span>
         <span className="ml-1 text-gray-500 dark:text-gray-400">
-          {numeral(sompiToApproxKas(transactionSum) * (marketData?.price || 0)).format("$0,0.00")}
+          {numeral(((transactionSum || 0) / 1_0000_0000) * (marketData?.price || 0)).format("$0,0.00")}
         </span>
         {/*horizontal rule*/}
         <div className={`my-4 h-[1px] bg-gray-100 dark:bg-slate-700 sm:col-span-2`} />
@@ -230,7 +232,7 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
               infoText="The computed mass / weight of a transaction. It's used to determine the fee of a transaction."
             />
 
-            <FieldValue value={inputSum === 0n ? 0 : transaction.mass} />
+            <FieldValue value={inputSum === 0 ? 0 : transaction.mass} />
             {/*horizontal rule*/}
             <div className={`my-4 h-[1px] bg-gray-100 dark:bg-slate-700 sm:col-span-2`} />
             <FieldName name="Block hashes" infoText="Blocks, in which this transaction was included." />
@@ -284,19 +286,11 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
                 <FieldValue
                   value={
                     <>
-                      {feeSompi === null ? (
-                        <span className="text-gray-500 dark:text-gray-400">unknown (previous output not indexed)</span>
-                      ) : (
-                        <>
-                          <span data-testid="tx-fee">{formatSompi(feeSompi)}</span>
-                          <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
-                          <div className="text-gray-500 dark:text-gray-400">
-                            {numeral((sompiToApproxKas(feeSompi) * (marketData?.price || 0)).toFixed(6)).format(
-                              "$0,0.00[000000]",
-                            )}
-                          </div>
-                        </>
-                      )}
+                      <span>{fee}</span>
+                      <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
+                      <div className="text-gray-500 dark:text-gray-400">
+                        {numeral((fee * (marketData?.price || 0)).toFixed(6)).format("$0,0.00[000000]")}
+                      </div>
                     </>
                   }
                 />
@@ -320,21 +314,13 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
                       </>,
                       <KasLink linkType="address" shorten link to={input.previous_outpoint_address} />,
                       <>
-                        {input.previous_outpoint_amount == null ? (
-                          <span className="text-gray-400 dark:text-gray-500 italic" data-testid="input-amount-unknown">
-                            unknown (previous output not indexed)
+                        <span className="text-nowrap">
+                          {displayKAS(input.previous_outpoint_amount).split(".")[0]}.
+                          <span className="self-end pb-[0.4rem]">
+                            {displayKAS(input.previous_outpoint_amount).split(".")[1] ?? "00"}
                           </span>
-                        ) : (
-                          <>
-                            <span className="text-nowrap">
-                              {displayKAS(parseSompi(input.previous_outpoint_amount)).split(".")[0]}.
-                              <span className="self-end pb-[0.4rem]">
-                                {displayKAS(parseSompi(input.previous_outpoint_amount)).split(".")[1] ?? "00"}
-                              </span>
-                            </span>
-                            <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
-                          </>
-                        )}
+                        </span>
+                        <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
                       </>,
                     ];
                   })}
@@ -387,10 +373,8 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
                 ),
                 <span className="text-nowrap">
                   <span>
-                    {displayKAS(parseSompi(output.amount)).split(".")[0]}.
-                    <span className="self-end pb-[0.4rem]">
-                      {displayKAS(parseSompi(output.amount)).split(".")[1] ?? "00"}
-                    </span>
+                    {displayKAS(output.amount).split(".")[0]}.
+                    <span className="self-end pb-[0.4rem]">{displayKAS(output.amount).split(".")[1] ?? "00"}</span>
                   </span>
                   <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
                 </span>,
@@ -408,9 +392,7 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
 }
 
 const FieldName = ({ name, infoText, className }: { name: string; infoText?: string; className?: string }) => (
-  <div
-    className={`flex flex-row items-start fill-gray-500 dark:fill-gray-400 text-gray-500 dark:text-gray-400 sm:col-start-1 ${className ? className : ""}`}
-  >
+  <div className={`flex flex-row items-start fill-gray-500 dark:fill-gray-400 text-gray-500 dark:text-gray-400 sm:col-start-1 ${className ? className : ""}`}>
     <div className="flex flex-row items-center">
       <Tooltip message={infoText || ""} display={TooltipDisplayMode.Hover} multiLine>
         <InfoIcon className="h-4 w-4" />
@@ -426,5 +408,9 @@ const FieldValue = ({ value, className }: { value: string | React.ReactNode; cla
 
 // Error boundary for React Router
 export function ErrorBoundary() {
-  return <ErrorMessage>An error occurred while loading this transaction. Please try again later.</ErrorMessage>;
+  return (
+    <ErrorMessage>
+      An error occurred while loading this transaction. Please try again later.
+    </ErrorMessage>
+  );
 }

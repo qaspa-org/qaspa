@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 	"regexp"
 	"strings"
 
@@ -54,15 +53,6 @@ func (uc *SearchUseCase) Execute(ctx context.Context, input SearchInput) (*domai
 	// 64 hex characters = block hash or transaction ID
 	if hashRegex.MatchString(query) {
 		return uc.searchByHash(ctx, strings.ToLower(query))
-	}
-
-	// pq-devnet-1 address: strict Core codec, never the legacy pattern
-	if types.IsPQAddressCandidate(query) {
-		canonical, _, err := types.ParsePQAddress(query)
-		if err != nil {
-			return nil, domain.ErrInvalidQueryFormat
-		}
-		return uc.searchByAddress(ctx, canonical)
 	}
 
 	// Check if it's an address (normalize to lowercase for bech32 compatibility)

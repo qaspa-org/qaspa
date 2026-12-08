@@ -30,27 +30,6 @@ def create_all(drop=False):
     Base.metadata.create_all(engine)
 
 
-# version of services/api/db/migrations the indexer writes against
-REQUIRED_SCHEMA_VERSION = 3
-
-
-def require_schema(min_version=REQUIRED_SCHEMA_VERSION):
-    """
-    The schema is owned by the API goose migrations (`api migrate`). Creating tables from these models instead would
-    produce a schema the API cannot read and the migrations cannot later apply to, so refuse to start without it.
-    """
-    from sqlalchemy import text
-    from sqlalchemy.exc import ProgrammingError
-    with engine.connect() as c:
-        try:
-            version = c.execute(text("SELECT max(version_id) FROM goose_db_version WHERE is_applied")).scalar()
-        except ProgrammingError:
-            version = None
-    if version is None or version < min_version:
-        raise RuntimeError(f"database schema version {version} < {min_version}: run `api migrate` first")
-    return version
-
-
 def dispose_engine():
     """Dispose the database engine, closing all connections."""
     global engine

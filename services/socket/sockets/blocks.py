@@ -58,15 +58,14 @@ async def config():
             'txCount': len(block_info.get("transactions", [])),
             'isChainBlock': block_info["verboseData"].get("isChainBlock", True),
             'stealthOutputCount': stealth_count,
-            # sompi as decimal strings: amounts exceed JavaScript's 2^53
-            'stealthAmount': str(stealth_amount),
-            'totalAmount': str(total_amount),
+            'stealthAmount': stealth_amount,
+            'totalAmount': total_amount,
             'txs': [{
                 'txId': x["verboseData"]["transactionId"],
                 'outputs': [
                     {
                         'address': output.get("verboseData", {}).get("scriptPublicKeyAddress"),
-                        'amount': str(output["amount"]),
+                        'amount': output["amount"],
                         'isStealth': output.get("scriptPublicKey", {}).get("version", 0) == SCRIPT_VERSION_STEALTH
                     }
                     for output in x.get("outputs", [])[-20:]

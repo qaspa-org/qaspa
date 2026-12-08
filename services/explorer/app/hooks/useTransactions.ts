@@ -1,5 +1,5 @@
-import { api } from "../api/http";
 import { useQuery } from "@tanstack/react-query";
+import { api } from "../api/http";
 
 export const useTransactions = (
   address: string,
@@ -29,7 +29,7 @@ export const useTransactions = (
         },
       });
 
-      const data = response.data as { transactions: AddressTransaction[]; total: number };
+      const data = response.data as { transactions: Transaction[]; total: number };
       const total = data.total || 0;
       const transactions = data.transactions || [];
       const currentOffset = offset;
@@ -51,19 +51,10 @@ export const useTransactions = (
     },
   });
 
-/** One accepted transaction in an address's history: what it paid to the address and what it spent from it. */
-export interface AddressTransaction {
-  transactionId: string;
-  blockDaaScore: number;
-  blockTime: number; // ms
-  received: string; // sompi, canonical decimal string
-  spent: string; // sompi, canonical decimal string
-}
-
 export interface PreviousOutpointResolved {
   transaction_id: string;
   index: number;
-  amount: string; // sompi, canonical decimal string
+  amount: number;
   script_public_key: string;
   script_public_key_address: string;
   script_public_key_type: string;
@@ -77,7 +68,7 @@ export interface Input {
   previous_outpoint_index: string;
   previous_outpoint_resolved?: PreviousOutpointResolved;
   previous_outpoint_address?: string;
-  previous_outpoint_amount?: string; // sompi, canonical decimal string
+  previous_outpoint_amount?: number;
   signature_script: string;
   sig_op_count: string;
 }
@@ -85,7 +76,7 @@ export interface Input {
 export interface Output {
   transaction_id: string;
   index: number;
-  amount: string; // sompi, canonical decimal string
+  amount: number;
   script_public_key: string;
   script_public_key_address: string;
   script_public_key_type: string;

@@ -15,14 +15,6 @@ _logger = logging.getLogger(__name__)
 MAX_MESSAGE_LENGTH = 1024 * 1024 * 1024  # 1GB
 
 
-
-def _to_dict(message):
-    """MessageToDict keeping zero-valued scalars (genesis blueScore 0 etc.), so a missing key never means zero."""
-    try:
-        return json_format.MessageToDict(message, always_print_fields_with_no_presence=True)
-    except TypeError:  # protobuf < 5.26
-        return json_format.MessageToDict(message, including_default_value_fields=True)
-
 class KaspadCommunicationError(Exception): pass
 
 
@@ -82,7 +74,7 @@ class KaspadThread(object):
             try:
                 async for resp in self.stub.MessageStream(self.yield_cmd(command, params), timeout=timeout):
                     self.__queue.put_nowait("done")
-                    return _to_dict(resp)
+                    return json_format.MessageToDict(resp)
             except grpc.aio._call.AioRpcError as e:
                 raise KaspadCommunicationError(str(e))
 
@@ -91,7 +83,7 @@ class KaspadThread(object):
             async for resp in self.stub.MessageStream(self.yield_cmd(command, params)):
                 # self.__queue.put_nowait("done")
                 if callback_func:
-                    await callback_func(_to_dict(resp))
+                    await callback_func(json_format.MessageToDict(resp))
 
             _logger.debug("Notification stream ended")
 

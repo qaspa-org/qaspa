@@ -11,7 +11,7 @@ import (
 )
 
 type Querier interface {
-	// Number of transactions for the address (one row per transaction in GetAddressTransactions)
+	// Количество записей транзакций для адреса
 	CountAddressTransactions(ctx context.Context, address string) (int32, error)
 	// Количество UTXO для адреса
 	CountAddressUTXOs(ctx context.Context, address string) (int32, error)
@@ -40,11 +40,9 @@ type Querier interface {
 	GetAddressDistribution(ctx context.Context, arg GetAddressDistributionParams) ([]*GetAddressDistributionRow, error)
 	// Количество уникальных транзакций для адреса
 	GetAddressTransactionCount(ctx context.Context, address string) (int32, error)
-	// One row per transaction: what the address received and spent in it. address_tx holds up to two rows per
-	// transaction (spent and received), so pages and totals count transactions, with a stable tiebreak.
+	// Транзакции адреса с пагинацией
 	GetAddressTransactions(ctx context.Context, arg GetAddressTransactionsParams) ([]*GetAddressTransactionsRow, error)
 	// UTXO адреса с пагинацией
-	// script bytes and version are the actual output script (tx_outputs keeps the version)
 	GetAddressUTXOs(ctx context.Context, arg GetAddressUTXOsParams) ([]*GetAddressUTXOsRow, error)
 	// =============================================================================
 	// BLOCKS QUERIES
@@ -98,7 +96,7 @@ type Querier interface {
 	// STATS QUERIES
 	// =============================================================================
 	// Константа для исключения coinbase
-	// coinbaseSubnetworkID = "0100000000000000000000000000000000000000"
+	// coinbaseSubnetworkID = "0000000000000000000000000000000000000001"
 	// Количество транзакций за период (исключая coinbase)
 	GetTransactionCountInRange(ctx context.Context, arg GetTransactionCountInRangeParams) (int64, error)
 	// Количество regular и coinbase транзакций
