@@ -11,6 +11,9 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'crypto/**'
+      # Crypto property-test-only edits still run the full Rust Tests workflow,
+      # but do not change the upstream package/transport compatibility surface.
+      - '!crypto/stealth/tests/**'
       - 'build-info/**'
       - 'bridge/**'
       - 'components/**'
@@ -25,7 +28,7 @@ on:
       - 'wallet/**'
       - 'wasm/**'
       - 'services/pool/**'
-      - '.github/workflows/**'
+      - '.github/workflows/upstream-sync-package-trial.yml'
   workflow_dispatch:
 
 permissions:
