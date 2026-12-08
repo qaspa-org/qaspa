@@ -1,10 +1,12 @@
 """Synthetic contract regression only; no mining or funding claims."""
 import copy
+import hashlib
 import json
 from pathlib import Path
+import tempfile
 import unittest
 
-from pq_mining_h3_handoff import endpoint, validate
+from pq_mining_h3_handoff import endpoint, validate, verify_snapshot
 from pq_payment_v1 import bech32m, decode_address
 
 
@@ -67,6 +69,45 @@ class HandoffTest(unittest.TestCase):
         receipt["reward"]["script_hex"] = "08" * 32
         with self.assertRaisesRegex(ValueError, "reward script does not match H2 payout"):
             validate(receipt, h2, self.genesis, "12" * 20)
+
+    def snapshot(self, root):
+        h3 = Path(root)
+        data = json.dumps(self.receipt).encode()
+        (h3 / "h3-receipt.json").write_bytes(data)
+        datadir = h3 / "node-data" / "qaspa-pq-devnet-1" / "datadir"
+        (datadir / "consensus").mkdir(parents=True)
+        marker = f"chain-id={'01' * 32}\ngenesis-hash={'02' * 32}\npayment-version=1\n"
+        (datadir / "pq-profile").write_text(marker)
+        (datadir / "consensus" / "000001.sst").write_bytes(b"rows")
+        files = sorted(p for p in (h3 / "node-data").rglob("*") if p.is_file())
+        (h3 / "node-data.sha256").write_text("".join(
+            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(h3).as_posix()}\n" for p in files))
+        (h3 / "receipt.sha256").write_text(f"{hashlib.sha256(data).hexdigest()}  h3-receipt.json\n")
+        return h3, data, datadir
+
+    def test_snapshot_binds_manifests_and_profile_marker(self):
+        with tempfile.TemporaryDirectory() as root:
+            h3, data, _ = self.snapshot(root)
+            verify_snapshot(h3, data, self.receipt)
+        tampering = {
+            "changed file": lambda h3, d: (d / "consensus" / "000001.sst").write_bytes(b"other"),
+            "missing file": lambda h3, d: (d / "consensus" / "000001.sst").unlink(),
+            "extra file": lambda h3, d: (d / "consensus" / "000002.sst").write_bytes(b"x"),
+            "receipt": lambda h3, d: (h3 / "receipt.sha256").write_text("00" * 32 + "  h3-receipt.json\n"),
+            "empty manifest": lambda h3, d: (h3 / "node-data.sha256").write_text(""),
+        }
+        for name, tamper in tampering.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as root:
+                h3, data, datadir = self.snapshot(root)
+                tamper(h3, datadir)
+                with self.assertRaises(ValueError):
+                    verify_snapshot(h3, data, self.receipt)
+        with tempfile.TemporaryDirectory() as root:
+            h3, data, _ = self.snapshot(root)
+            other = copy.deepcopy(self.receipt)
+            other["genesis_hash"] = "09" * 32
+            with self.assertRaisesRegex(ValueError, "profile marker"):
+                verify_snapshot(h3, data, other)
 
     def test_endpoints_require_explicit_ports(self):
         self.assertEqual(endpoint("127.0.0.1:16110", False), "127.0.0.1:16110")

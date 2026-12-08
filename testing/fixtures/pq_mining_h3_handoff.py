@@ -75,6 +75,39 @@ def validate(receipt, h2, genesis, source):
     }
 
 
+def sha256_manifest(path):
+    entries = {}
+    for line in path.read_text().splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  (\S.*)", line)
+        require(match and match[2] not in entries, f"malformed {path.name}")
+        entries[match[2]] = match[1]
+    require(entries, f"empty {path.name}")
+    return entries
+
+
+def file_sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_snapshot(h3, data, receipt):
+    """Bind the retained receipt and every node-data file to the artifact's manifests and identity."""
+    require(sha256_manifest(h3 / "receipt.sha256") == {"h3-receipt.json": hashlib.sha256(data).hexdigest()},
+            "receipt does not match receipt.sha256")
+    node_data = h3 / "node-data"
+    require(node_data.is_dir() and not node_data.is_symlink(), "missing retained node-data")
+    files = {p.relative_to(h3).as_posix(): p for p in node_data.rglob("*") if not p.is_dir() or p.is_symlink()}
+    manifest = sha256_manifest(h3 / "node-data.sha256")
+    require(set(manifest) == set(files), "node-data files differ from node-data.sha256")
+    for name, path in files.items():
+        require(path.is_file() and not path.is_symlink() and file_sha256(path) == manifest[name],
+                "node-data file does not match node-data.sha256: " + name)
+    markers = [path for name, path in files.items() if path.name == "pq-profile"]
+    require(len(markers) == 1, "node-data must hold exactly one pq-profile marker")
+    expected = f"chain-id={receipt['chain_id']}\ngenesis-hash={receipt['genesis_hash']}\npayment-version=1\n"
+    require(markers[0].read_bytes() == expected.encode(), "node-data profile marker does not match the receipt identity")
+
+
 def endpoint(value, websocket):
     parsed = urlsplit(value if websocket else "//" + value)
     require(parsed.scheme == ("ws" if websocket else "") and parsed.hostname and parsed.port
@@ -93,9 +126,10 @@ def main():
     try:
         root = args.receipt.parent.parent
         data = args.receipt.read_bytes()
-        require((args.receipt.parent / "node-data").is_dir(), "missing retained node-data")
-        converted = validate(json.loads(data), load(root / "corpus/pq_mining_h2_payout.json"),
+        receipt = json.loads(data)
+        converted = validate(receipt, load(root / "corpus/pq_mining_h2_payout.json"),
                              load(root / "genesis.json"), (root / "source.txt").read_text().strip())
+        verify_snapshot(args.receipt.parent, data, receipt)
         if args.check:
             require(not args.grpc and not args.wrpc_borsh, "--check does not bind endpoints")
             print("H3 offline contract OK; node liveness and H4 spend not checked")

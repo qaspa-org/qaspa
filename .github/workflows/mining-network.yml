@@ -178,15 +178,14 @@ jobs:
           mkdir -p mining-network-logs/corpus
           cp testing/fixtures/pq_mining_h2_payout.json mining-network-logs/corpus/
           cp testing/fixtures/{pq_mining_h3_handoff.py,pq_payment_v1.py} mining-network-logs/h3/
-          python3 -B mining-network-logs/h3/pq_mining_h3_handoff.py mining-network-logs/h3/h3-receipt.json --check
           (
             cd mining-network-logs/h3
             find node-data -type f -print0 | sort -z | xargs -0 -r sha256sum > node-data.sha256
             test -s node-data.sha256
             sha256sum h3-receipt.json > receipt.sha256
-            sha256sum -c node-data.sha256 > /dev/null
-            sha256sum -c receipt.sha256
           )
+          # The converter recomputes both manifests and binds node-data's profile marker to the receipt.
+          python3 -B mining-network-logs/h3/pq_mining_h3_handoff.py mining-network-logs/h3/h3-receipt.json --check
           du -sh mining-network-logs/h3/node-data | tee mining-network-logs/h3/node-data-size.txt
       - name: Qualify and measure signed PQ relay and three-node reopen (excluding compilation)
         shell: bash
