@@ -539,7 +539,9 @@ wasm-pack test --node consensus/core
 
 **Source:** .github/workflows/ci.yaml executes this existing target; consensus/core/Cargo.toml has wasm-bindgen-test
 
-**Coverage limit:** Add the six-value WASM sighash regression to the appropriate test target; current tests do not imply that new assertion already exists.
+**Coverage:** `wasm_sighash_mapping_preserves_all_six_consensus_values` is annotated with
+`wasm_bindgen_test` on wasm32. The exact Test WASM32 log records it as PASS; the
+consensus/core WASM target ran 4 tests with 0 failures.
 
 ## Selected migration follow-up gates (PR #29)
 
@@ -600,7 +602,23 @@ cargo test --locked -p kaspad --test newer_db_version newer_db_requires_confirma
 
 **Coverage:** The real daemon-core startup path refuses a database written by a newer
 node, preserves the existing database and marker on explicit refusal and stdin EOF,
-and only deletes/recreates the fixture after explicit confirmation.
+and only deletes/recreates the fixture after explicit confirmation. This is distinct
+from the in-place v5-to-v6 migration below.
+
+### sync-db-v5-migration
+
+~~~bash
+cargo test --locked -p kaspad db_version_tests::v5_relation_cleanup_is_idempotent_after_interrupted_version_update -- --nocapture
+cargo test --locked -p kaspad --test newer_db_version v5_database_migrates_and_reopens_preserving_level_zero_relations -- --nocapture
+~~~
+
+**Source:** kaspad/src/daemon.rs and kaspad/tests/newer_db_version.rs.
+
+**Coverage:** The actual simnet daemon startup migrates a v5 fixture, preserves level-zero RelationsParents/RelationsChildren, removes levels 1 and the
+configured maximum level, commits version 6, and reopens the same database on a
+second daemon startup. The unit fixture also preserves an unrelated pruning-proof
+metadata key and simulates interruption after range deletion but before the version
+metadata update, proving the repeated migration is idempotent.
 
 ### sync-utxo-key-compatibility
 
