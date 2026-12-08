@@ -61,7 +61,7 @@ use kaspa_consensus_core::{
     mining_rules::MiningRules,
     muhash::MuHashExtensions,
     pruning::PruningPointsList,
-    tx::{MutableTransaction, Transaction},
+    tx::{MutableTransaction, Transaction, TransactionOutpoint, UtxoEntry},
     utxo::{
         utxo_diff::UtxoDiff,
         utxo_view::{UtxoView, UtxoViewComposition},
@@ -100,6 +100,50 @@ use std::{
     ops::Deref,
     sync::{Arc, atomic::Ordering},
 };
+
+fn combine_pruning_utxo_entries(multiset: &mut MuHash, entries: &[(TransactionOutpoint, Arc<UtxoEntry>)]) {
+    for (outpoint, entry) in entries {
+        multiset.combine(&MuHash::from_utxo(outpoint, entry));
+    }
+}
+
+fn verify_persisted_pruning_utxo_multiset(expected: Hash, actual: Hash) -> PruningImportResult<()> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(PruningImportError::PersistedMultisetHashMismatch(expected, actual))
+    }
+}
+
+#[cfg(test)]
+mod pruning_utxo_multiset_tests {
+    use super::*;
+
+    #[test]
+    fn persisted_store_multiset_matches_the_exact_imported_outpoint_set() {
+        let entries = vec![
+            (TransactionOutpoint::new(1.into(), 0), Arc::new(UtxoEntry::default())),
+            (TransactionOutpoint::new(2.into(), 1), Arc::new(UtxoEntry::default())),
+        ];
+
+        let mut imported = MuHash::new();
+        combine_pruning_utxo_entries(&mut imported, &entries);
+        let expected_hash = imported.finalize();
+
+        let mut persisted = MuHash::new();
+        combine_pruning_utxo_entries(&mut persisted, &entries);
+        let persisted_hash = persisted.finalize();
+
+        assert!(verify_persisted_pruning_utxo_multiset(expected_hash, persisted_hash).is_ok());
+
+        let mut incomplete_store = MuHash::new();
+        combine_pruning_utxo_entries(&mut incomplete_store, &entries[..1]);
+        assert!(matches!(
+            verify_persisted_pruning_utxo_multiset(expected_hash, incomplete_store.finalize()),
+            Err(PruningImportError::PersistedMultisetHashMismatch(_, _))
+        ));
+    }
+}
 
 pub struct VirtualStateProcessor {
     // Channels
@@ -1163,9 +1207,7 @@ impl VirtualStateProcessor {
                     .collect::<Result<_, _>>()
                     .map_err(|error: Box<dyn std::error::Error>| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
-                for (outpoint, entry) in &entries {
-                    persisted_multiset.combine(&MuHash::from_utxo(outpoint, entry));
-                }
+                combine_pruning_utxo_entries(&mut persisted_multiset, &entries);
 
                 virtual_write
                     .utxo_set
@@ -1174,12 +1216,7 @@ impl VirtualStateProcessor {
             }
 
             let persisted_multiset_hash = persisted_multiset.finalize();
-            if persisted_multiset_hash != imported_utxo_multiset_hash {
-                return Err(PruningImportError::PersistedMultisetHashMismatch(
-                    imported_utxo_multiset_hash,
-                    persisted_multiset_hash,
-                ));
-            }
+            verify_persisted_pruning_utxo_multiset(imported_utxo_multiset_hash, persisted_multiset_hash)?;
         }
 
         let virtual_read = self.virtual_stores.upgradable_read();
