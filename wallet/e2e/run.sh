@@ -344,6 +344,14 @@ start_b $B_P2P --connect=127.0.0.1:$P2P_PORT
 for _ in $(seq 120); do same_dag && break; sleep 1; done
 same_dag || fail "node B did not sync before the conflict"
 stop_b
+# change keys for pC and for the conflicting payment: a new covered batch, made before the copy so both hold it
+session c0 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq keys generate 0 2 0" "batch 2 generated" \
+    "pq backup export /work/alice-b2.wallet" "sha256 [0-9a-f]{64}"
+SHA_A2=$(grab c0 'sha256 ([0-9a-f]{64})')
+cp "$work/alice-b2.wallet" "$work/offline/"
+session c0v alice2 "$NODE_URL" "pq open alice" "opened alice" \
+    "pq backup verify 2 /work/offline/alice-b2.wallet" "restores exactly" \
+    "pq backup custody 2 $SHA_A2 test: disposable copy in a separate offline directory" "batch 2 covered"
 rm -rf "$work/alice2c" && cp -a "$work/alice2" "$work/alice2c"   # the same keys, as on another device
 session c1 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq balance" "^balance total="
 X=$("$OBSERVER_PYTHON" - "$work/c1.out" <<'PY'
