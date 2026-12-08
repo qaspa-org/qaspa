@@ -94,6 +94,14 @@ Do not normalize partial pool lists to 100%. Keep raw source snapshots and obser
 - Which security-budget indicators are measurable for Qaspa without pretending that market capitalization equals attack cost?
 - How do Qaspa's GHOSTDAG/BlockDAG reward paths differ from Bitcoin's single-chain assumptions in these models?
 
+### RQ-18H — Adversarial mining, pool and transport behavior
+
+- Which selfish-mining, block-withholding, fork-after-withholding (FAW), pool-hopping, miner-migration and power-adjusting-withholding (PAW) strategies apply under the relevant Qaspa reward and DAA rules?
+- Which assumptions in Bitcoin attack models fail or change under GHOSTDAG, mergeset rewards, blue/red accounting and Qaspa's DAA?
+- How can eclipse, BGP/routing, Stratum hijacking or miner-to-pool connection disruption reduce honest effective work without an attacker owning most ASICs?
+- Which responsibilities are controlled by a pool operator, a template provider, a local miner node, a Stratum bridge or a sharechain?
+- What is the smallest Qaspa-specific simulator/test matrix needed before discussing a mitigation?
+
 ### RQ-18I — Real pool implementations and DAG-aware reward accounting
 
 - Which production Kaspa pool implementations are open source and inspectable, and which parts do they actually own: Stratum, template construction, share validation, block submission, share windows, accounting, maturity tracking, treasury custody, payouts and observability?
@@ -102,14 +110,6 @@ Do not normalize partial pool lists to 100%. Keep raw source snapshots and obser
 - What trust remains centralized in a pool operator even when the pool code is open source or uses multiple TCP edge regions?
 - What historical failure modes appeared in decentralized sharechains: share variance, coinbase/output bloat, dust, sharechain reorganizations, payout proofs and small-miner participation?
 - Which pieces are useful reference implementations only, and which would require a new Qaspa-specific protocol/security review?
-
-### RQ-18H — Adversarial mining, pool and transport behavior
-
-- Which selfish-mining, block-withholding, fork-after-withholding (FAW), pool-hopping, miner-migration and power-adjusting-withholding (PAW) strategies apply under the relevant Qaspa reward and DAA rules?
-- Which assumptions in Bitcoin attack models fail or change under GHOSTDAG, mergeset rewards, blue/red accounting and Qaspa's DAA?
-- How can eclipse, BGP/routing, Stratum hijacking or miner-to-pool connection disruption reduce honest effective work without an attacker owning most ASICs?
-- Which responsibilities are controlled by a pool operator, a template provider, a local miner node, a Stratum bridge or a sharechain?
-- What is the smallest Qaspa-specific simulator/test matrix needed before discussing a mitigation?
 
 ## 3. First source collection (classified, not conclusions)
 
