@@ -57,9 +57,9 @@ Primary source:
 
 ### 2.1 What the header authenticates
 
-Qaspa's block-header hash includes `header.utxo_commitment` as a header field. A peer cannot simply substitute an arbitrary UTXO root for an already accepted header without changing the header hash and its PoW/chain context.
+Qaspa's block-header hash includes `header.utxo_commitment` as a header field. The PoW path also binds the field: `State::new` computes the pre-PoW hash from the header with timestamp and nonce zeroed, then the PoW hasher incorporates that pre-PoW hash, timestamp and nonce. A peer cannot simply substitute an arbitrary UTXO root for an already accepted header without changing the header hash and PoW context. The attack in this report does **not** alter the header or its PoW; it seeks a different imported UTXO record set with the same committed MuHash value.
 
-Source: [header hashing](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/core/src/hashing/header.rs).
+Sources: [header hashing](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/core/src/hashing/header.rs), [PoW pre-hash construction](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/pow/src/lib.rs), and [PowHash input](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/crypto/hashes/src/pow_hashers.rs).
 
 ### 2.2 What the IBD importer verifies
 
