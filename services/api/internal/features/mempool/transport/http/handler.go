@@ -8,6 +8,7 @@ import (
 
 	"github.com/qaspa-org/qaspa/services/api/internal/features/mempool/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/httpserver"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // Handler handles HTTP requests for mempool.
@@ -66,7 +67,7 @@ func (h *Handler) GetTransactions(w http.ResponseWriter, r *http.Request) {
 	// Convert to DTO
 	dto := MempoolInfoDTO{
 		Size:         info.Size,
-		TotalFees:    info.TotalFees,
+		TotalFees:    types.Sompi(info.TotalFees),
 		Transactions: make([]MempoolTransactionDTO, len(info.Transactions)),
 		LastUpdated:  info.LastUpdated,
 	}
@@ -74,12 +75,12 @@ func (h *Handler) GetTransactions(w http.ResponseWriter, r *http.Request) {
 	for i, tx := range info.Transactions {
 		dto.Transactions[i] = MempoolTransactionDTO{
 			TxID:         tx.TxID,
-			Fee:          tx.Fee,
+			Fee:          types.Sompi(tx.Fee),
 			Mass:         tx.Mass,
 			FeeRate:      tx.FeeRate,
 			InputsCount:  tx.InputsCount,
 			OutputsCount: tx.OutputsCount,
-			TotalAmount:  tx.TotalAmount,
+			TotalAmount:  types.Sompi(tx.TotalAmount),
 			IsOrphan:     tx.IsOrphan,
 			ReceivedAt:   tx.ReceivedAt,
 		}

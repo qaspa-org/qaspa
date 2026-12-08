@@ -17,7 +17,7 @@ class TestModelConstants:
     def test_coinbase_subnetwork_value(self):
         """Verify COINBASE_SUBNETWORK constant."""
         from stealth_enricher import COINBASE_SUBNETWORK
-        assert COINBASE_SUBNETWORK == "0000000000000000000000000000000000000001"
+        assert COINBASE_SUBNETWORK == "0100000000000000000000000000000000000000"
 
 
 class TestStealthDataStructures:

@@ -129,7 +129,8 @@ CREATE TYPE script_type AS ENUM (
     'pubkey_mldsa',
     'script_hash',
     'stealth',
-    'non_standard'
+    'non_standard',
+    'pubkey_mldsa_hash'  -- added by migration 003
 );
 
 CREATE TABLE tx_outputs (
