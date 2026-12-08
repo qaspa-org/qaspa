@@ -404,7 +404,7 @@ This subsection records what the sources themselves describe. It is not a Qaspa 
 
 ## 4.1 Exact Qaspa mining-source re-check — 8 December 2026
 
-Historical source snapshot for the following audit: Qaspa master `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` after PR #45's CI-only devnet-prealloc scope change; Mining #34 was then `a73bdaa29371cc02828b87c1e5f2888ae4fc1b48`. These SHAs are historical, not the current branch heads.
+Historical source snapshot for the following audit: Qaspa master `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` after PR #45's CI-only devnet-prealloc scope change; Mining #34 was then `a73bdaa29371cc02828b87c1e5f2888ae4fc1b48`. These SHAs are historical, not the current branch heads.\n\n**Live qualification boundary — 8 Dec 2026 later snapshot:** Mining #34 has since advanced to `8fb8d6eaf84d0905c2a13ad69150ed9bd86000f1`; exact-head Mining Baseline run `48171042107` is `in_progress` (not PASS). The successful funded H3 run `48148614571` and paired Wallet H4 run `48144353071` are valid historical evidence for the earlier exact Mining head `a73bdaa29371cc02828b87c1e5f2888ae4fc1b48`, not for `8fb8d6ea`. Do not carry those receipts forward to the newer head or claim public ASIC readiness. The later exact-head run must produce and retain its own H3 artifact, and Wallet must bind H4 to that exact source.
 
 The exact source comparison confirms:
 - `consensus/core/src/config/params.rs` is identical on master and #34 (blob `7b98ffc7587baf7731dcb974a3017a6b8ee02a74`). The current 10-BPS profile and its 100-block/1,000-DAA-score coinbase maturity configuration are not changed by #34.
