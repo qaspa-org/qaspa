@@ -82,6 +82,42 @@ Primary sources:
 - Current script pricing/deprecation warning: https://docs.kaspa.org/programmability/script-pricing
 - Current ZK guidance: https://docs.kaspa.org/programmability/inline-zk
 
+## 2.8 Hash-queue UTXO commitment — primary design note and unresolved proof obligations
+
+The design is now available as a primary author gist: https://gist.github.com/someone235/cdaec4cd48a3447621f0e70f77769bd0. Treat it as a proposal, not a consensus specification or independent audit.
+
+The note specifies:
+- append `+x` for creation and `-x` for spend, where x commits to outpoint and complete UTXO encoding;
+- each spend inspects at most six queue-front entries, drops stale negative/positive pairs and rotates still-live positives to the tail;
+- the header root combines head hash, queue length and tail hash; the note suggests BLAKE2b-256 outer root plus BLAKE2b-384 record/link hashes;
+- pruning-point sync opens the ordered event history and live records batchwise, newest-first, checking each batch boundary against the committed root;
+- a stated bound of at most 2N+2 queue entries for N live UTXOs, under the note's assumptions;
+- initial queue creation in outpoint order; each block starts from selected parent's queue and applies net removals then net additions in outpoint order;
+- two materialized queues, virtual/pruning-point UTXO sets and a per-block journal; queue and UTXO updates must commit atomically.
+
+**Strong properties:** the fixed-root opening argument is hash-based; batch verification can reject a bad snapshot earlier than a whole-list download; the cleanup work per spend is bounded in the proposed rule; a deterministic selected-parent/order rule is explicitly described.
+
+**Critical open obligations before calling it consensus-ready:**
+1. Prove the 2N+2 bound for all valid sequences and define exact assumptions (one create/one spend per outpoint, no zero/duplicate semantics, netting rules). The gist provides an induction sketch, not independent proof.
+2. Prove queue state is a deterministic function of the full consensus history including selected-parent transitions, mergeset ordering, blue/red rewards, multiple spends/creates in one block and reorgs. Same live UTXO set can intentionally have different roots; this is a history commitment, not a set-only accumulator.
+3. Define the activation boundary: how new nodes validate old MuHash commitments and how old nodes behave after activation. Preserve historical header validation; prove no attacker can exploit an unverified bridge from old commitment to new queue root.
+4. Prove queue journal rollback/forward is atomic across crash, pruning-point advancement and selected-parent reorg. Specify retained consumed-prefix bytes/reference lifetime and database batch boundaries.
+5. Verify snapshot opening is complete and canonical: every live digest maps to exactly one unique outpoint/full UTXO; no omitted live entries, duplicate records, alternate encodings, malformed lengths or cross-domain ambiguity.
+6. Evaluate adversarial queue growth near the claimed 2N+2 bound, including spend-near-tail patterns, mass spends, low churn and long periods without cleanup. Confirm worst-case disk and replay time, not only average traffic.
+7. Benchmark full-history event storage, two materialized queues, rollback journal, snapshot bandwidth and CPU against MuHash and SMT using identical retention policies and realistic UTXO distributions.
+8. Independently audit the cryptographic reduction for a fixed accepted header/root and the consensus encoding/domain separation. A hash-only design still relies on collision/second-preimage properties and correct state transition logic.
+9. Clarify the suggested BLAKE2b-384 vs BLAKE3 options: BLAKE3's 48-byte output does not imply a 384-bit internal chaining state. Select a hash based on a stated quantum/classical security target and implementation analysis, not digest output length alone.
+
+### External reproduction and independent criticism (secondary evidence)
+
+A 6 December 2026 Kaspa News investigation describes a separate small program built from the proposal note. It reports more than 900,000 create/spend operations across random, bursty and steady traffic plus full drains; reconstructed coin lists and both endpoint hashes matched in those tests. The article reports normal queue occupancy at 68–84% of the stated limit and a deliberately adverse spend-near-tail pattern at 99.3% (888 entries for 446 live coins). It also calls out the history-dependent root, two queue copies and rollback log as storage costs. This is useful independent reproduction evidence for the algorithmic invariants, but it is not production Rust/RocksDB, formal verification, adversarial cryptanalysis or a consensus audit. Source: https://kaspa.news/articles/hash-it-out-inside-the-hash-queue-designed-to-replace-muhash-in-kaspa-and-the-push-for-january
+
+The same article records public criticism from Kaspa cryptographer Shai Wyborski: the goal and MuHash-to-new-root transition must be defined, and old blocks' MuHash fingerprints must remain safely verifiable so an attacker cannot forge a chain by exploiting the transition. Treat this as an attributed expert concern reported by a secondary outlet, not as a completed formal review. It reinforces obligations 2–4 above.
+
+**Provisional view:** hash queue is a serious and unusually concrete candidate, and its bounded cleanup/snapshot design merits a reproducible Rust/RocksDB prototype. It is not yet demonstrated to be safer/faster end-to-end than MuHash or a Merkle design. The unresolved history/activation/reorg/journal proof obligations are consensus-critical. Do not select it for Qaspa or the MVP from the gist or a synthetic Python test alone.
+
+Primary design note: https://gist.github.com/someone235/cdaec4cd48a3447621f0e70f77769bd0
+
 ## 2.9 Hash security: choose the attack game and target, not just a digest length
 
 A further review is needed before selecting BLAKE2b/BLAKE3/SHA-2/SHA-3 parameters for a state commitment.
@@ -129,42 +165,6 @@ Primary sources:
 - https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/contracts/receive_vault.ag
 - https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/docs/cryptography.md
 - https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/docs/wallet.md
-
-## 2.8 Hash-queue UTXO commitment — primary design note and unresolved proof obligations
-
-The design is now available as a primary author gist: https://gist.github.com/someone235/cdaec4cd48a3447621f0e70f77769bd0. Treat it as a proposal, not a consensus specification or independent audit.
-
-The note specifies:
-- append `+x` for creation and `-x` for spend, where x commits to outpoint and complete UTXO encoding;
-- each spend inspects at most six queue-front entries, drops stale negative/positive pairs and rotates still-live positives to the tail;
-- the header root combines head hash, queue length and tail hash; the note suggests BLAKE2b-256 outer root plus BLAKE2b-384 record/link hashes;
-- pruning-point sync opens the ordered event history and live records batchwise, newest-first, checking each batch boundary against the committed root;
-- a stated bound of at most 2N+2 queue entries for N live UTXOs, under the note's assumptions;
-- initial queue creation in outpoint order; each block starts from selected parent's queue and applies net removals then net additions in outpoint order;
-- two materialized queues, virtual/pruning-point UTXO sets and a per-block journal; queue and UTXO updates must commit atomically.
-
-**Strong properties:** the fixed-root opening argument is hash-based; batch verification can reject a bad snapshot earlier than a whole-list download; the cleanup work per spend is bounded in the proposed rule; a deterministic selected-parent/order rule is explicitly described.
-
-**Critical open obligations before calling it consensus-ready:**
-1. Prove the 2N+2 bound for all valid sequences and define exact assumptions (one create/one spend per outpoint, no zero/duplicate semantics, netting rules). The gist provides an induction sketch, not independent proof.
-2. Prove queue state is a deterministic function of the full consensus history including selected-parent transitions, mergeset ordering, blue/red rewards, multiple spends/creates in one block and reorgs. Same live UTXO set can intentionally have different roots; this is a history commitment, not a set-only accumulator.
-3. Define the activation boundary: how new nodes validate old MuHash commitments and how old nodes behave after activation. Preserve historical header validation; prove no attacker can exploit an unverified bridge from old commitment to new queue root.
-4. Prove queue journal rollback/forward is atomic across crash, pruning-point advancement and selected-parent reorg. Specify retained consumed-prefix bytes/reference lifetime and database batch boundaries.
-5. Verify snapshot opening is complete and canonical: every live digest maps to exactly one unique outpoint/full UTXO; no omitted live entries, duplicate records, alternate encodings, malformed lengths or cross-domain ambiguity.
-6. Evaluate adversarial queue growth near the claimed 2N+2 bound, including spend-near-tail patterns, mass spends, low churn and long periods without cleanup. Confirm worst-case disk and replay time, not only average traffic.
-7. Benchmark full-history event storage, two materialized queues, rollback journal, snapshot bandwidth and CPU against MuHash and SMT using identical retention policies and realistic UTXO distributions.
-8. Independently audit the cryptographic reduction for a fixed accepted header/root and the consensus encoding/domain separation. A hash-only design still relies on collision/second-preimage properties and correct state transition logic.
-9. Clarify the suggested BLAKE2b-384 vs BLAKE3 options: BLAKE3's 48-byte output does not imply a 384-bit internal chaining state. Select a hash based on a stated quantum/classical security target and implementation analysis, not digest output length alone.
-
-### External reproduction and independent criticism (secondary evidence)
-
-A 6 December 2026 Kaspa News investigation describes a separate small program built from the proposal note. It reports more than 900,000 create/spend operations across random, bursty and steady traffic plus full drains; reconstructed coin lists and both endpoint hashes matched in those tests. The article reports normal queue occupancy at 68–84% of the stated limit and a deliberately adverse spend-near-tail pattern at 99.3% (888 entries for 446 live coins). It also calls out the history-dependent root, two queue copies and rollback log as storage costs. This is useful independent reproduction evidence for the algorithmic invariants, but it is not production Rust/RocksDB, formal verification, adversarial cryptanalysis or a consensus audit. Source: https://kaspa.news/articles/hash-it-out-inside-the-hash-queue-designed-to-replace-muhash-in-kaspa-and-the-push-for-january
-
-The same article records public criticism from Kaspa cryptographer Shai Wyborski: the goal and MuHash-to-new-root transition must be defined, and old blocks' MuHash fingerprints must remain safely verifiable so an attacker cannot forge a chain by exploiting the transition. Treat this as an attributed expert concern reported by a secondary outlet, not as a completed formal review. It reinforces obligations 2–4 above.
-
-**Provisional view:** hash queue is a serious and unusually concrete candidate, and its bounded cleanup/snapshot design merits a reproducible Rust/RocksDB prototype. It is not yet demonstrated to be safer/faster end-to-end than MuHash or a Merkle design. The unresolved history/activation/reorg/journal proof obligations are consensus-critical. Do not select it for Qaspa or the MVP from the gist or a synthetic Python test alone.
-
-Primary design note: https://gist.github.com/someone235/cdaec4cd48a3447621f0e70f77769bd0
 
 ## 4. RQ-01/RQ-09 — expand UTXO-state comparison
 
