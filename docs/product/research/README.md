@@ -1,6 +1,6 @@
 # Qaspa Research Library
 
-**Updated:** 8 December 2026. **Repository snapshot:** master `cc6c26cdac4b94893aa173c37cde4cf9a4d49e56`. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate a feature, add a release gate or replace the MVP/Decision Register.
+**Updated:** 8 December 2026. **Code-audit baseline:** `cc6c26cdac4b94893aa173c37cde4cf9a4d49e56` (the subsequent master refresh in this documentation batch is docs-only). **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate a feature, add a release gate or replace the MVP/Decision Register.
 
 ## Read this first
 
