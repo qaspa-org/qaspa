@@ -7,7 +7,7 @@ from config import config
 from dbsession import session_maker
 from helper import KeyValueStore
 from models.Block import Block
-from models.Stealth import AddressTx, Utxo, SCRIPT_VERSION_STEALTH
+from models.Stealth import AddressTx, StealthOutput, Utxo, SCRIPT_VERSION_STEALTH
 from models.Transaction import Transaction, TxInput, TxOutput
 
 _logger = logging.getLogger(__name__)
@@ -135,6 +135,7 @@ def apply_virtual_chain_response(s, response):
                 accepting_block_hash=block.hash,
                 accepting_block_blue_score=block.blue_score,
                 accepting_block_time=block.timestamp))
+            s.execute(update(StealthOutput).where(StealthOutput.transaction_id.in_(new_ids)).values(is_accepted=True))
             _create_utxos(s, new_ids)
             _add_address_history(s, new_ids, block)
             newly_accepted.extend(new_ids)
@@ -166,6 +167,7 @@ def _unaccept(s, tx_ids):
         accepting_block_hash=None,
         accepting_block_blue_score=None,
         accepting_block_time=None))
+    s.execute(update(StealthOutput).where(StealthOutput.transaction_id.in_(tx_ids)).values(is_accepted=False))
 
     # outputs they created are no longer unspent, and they leave the address history
     s.execute(delete(Utxo).where(Utxo.transaction_id.in_(tx_ids)))
@@ -177,6 +179,10 @@ def _unaccept(s, tx_ids):
     s.execute(update(TxOutput).where(TxOutput.spending_tx_id.in_(tx_ids)).values(
         is_spent=False, spending_tx_id=None, spending_input_index=None))
     for creating_tx_id, output_index in restored:
+        s.execute(update(StealthOutput).where(
+            StealthOutput.transaction_id == creating_tx_id,
+            StealthOutput.output_index == output_index,
+        ).values(is_spent=False))
         _create_utxos(s, [creating_tx_id], output_index=output_index)
 
 
@@ -223,6 +229,10 @@ def _spend_inputs_of(s, tx_ids):
         s.execute(update(TxOutput).where(TxOutput.transaction_id == prev_hash,
                                          TxOutput.output_index == prev_index).values(
             is_spent=True, spending_tx_id=tx_id, spending_input_index=input_index))
+        s.execute(update(StealthOutput).where(
+            StealthOutput.transaction_id == prev_hash,
+            StealthOutput.output_index == prev_index,
+        ).values(is_spent=True))
         s.execute(delete(Utxo).where(Utxo.transaction_id == prev_hash, Utxo.output_index == prev_index))
 
 
