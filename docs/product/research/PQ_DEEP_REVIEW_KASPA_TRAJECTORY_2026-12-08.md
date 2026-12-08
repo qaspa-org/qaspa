@@ -190,6 +190,45 @@ This changes how Qaspa should discuss Groth16:
 
 Secondary reporting about broader BLS12-381 concerns and alleged undisclosed cryptanalytic advances remains unverified public reporting; do not promote it to a primary security fact or alter Qaspa consensus based on rumor alone.
 
+## 2.10 Cross-chain comparison: Bitcoin and Ethereum show different migration trade-offs
+
+Kaspa should not be evaluated in isolation. The current primary/official public directions illustrate three different approaches, none of which Qaspa should copy blindly.
+
+### Bitcoin — reduce long-exposure key risk before PQ signatures exist
+
+- [BIP-360 P2MR](https://bitcoin.org/bip/360/) is a **Draft** output type that removes Taproot's quantum-vulnerable key-path spend while retaining script-tree spending. It is intended to reduce long-exposure public-key risk; it does not provide a PQ signature and does not stop short-exposure attacks during the mempool window.
+- [BIP-361](https://bitcoin.org/bips/) is also listed as Draft and proposes a phased legacy signature migration/sunset; the tracker says neither BIP is activated and a separate PQ signature proposal remains necessary.
+- The trade-off: a migration-friendly output type can reduce exposure without inventing a new signature, but it does not make the chain fully PQ-safe and may add script/witness and wallet migration complexity.
+
+Qaspa relevance: our address/key design should distinguish public-key exposure, long-lived outputs and short-lived spend authorization. However, Qaspa's Stage B uses explicit PQ authorization, so a Bitcoin-style script-only mitigation is not a substitute. Consider it only as a layered defense if a concrete exposure gap is found.
+
+### Ethereum — multi-layer migration with hash-based signatures and aggregation
+
+- The Ethereum Foundation's [PQ team roadmap](https://pq.ethereum.org/) treats the transition as several independent layers: execution/account signatures, validator consensus signatures, data-availability commitments and ZK proof systems.
+- The current direction includes leanXMSS hash-based validator signatures plus leanVM aggregation, account abstraction/Frame Transactions for wallet migration, and hash-based commitments for blobs. The EF's 2 December 2026 goal is to help reach PQ security before end-2027; it is a goal, not a confirmed upgrade date.
+- The EF's 23 November 2026 [PQAI post](https://blog.ethereum.org/2026/11/23/pqai-0) explicitly prioritizes hash-based cryptography and formal verification, noting the size/aggregation burden and the need to verify core components against specifications.
+
+Trade-offs for Qaspa:
+- Hash-based stateful signatures can reduce reliance on lattice assumptions but create strict one-time state, rollback, backup, multi-device and aggregation burdens. leanXMSS is not a drop-in replacement for ML-DSA-44.
+- leanVM aggregation may reduce bandwidth/verification burden but adds a proof system, verifier and circuit security surface. Do not introduce it unless Qaspa actually needs validator signature aggregation; Qaspa is PoW, not a large BLS validator set.
+- Ethereum's four-layer framing is useful: Qaspa must state separately what protects spending authorization, consensus/reward validity, UTXO state, network bootstrap and any future proof systems.
+
+### Comparative maturity snapshot (8 Dec 2026)
+
+| Ecosystem | Public direction | Maturity evidenced | What it does NOT prove |
+|---|---|---|---|
+| Kaspa | Covenant OTS prototype; tentative native hash-signature/STARK work; hash queue/LtHash experiments; legacy STARK 0x21 deprecated. | Public experimental repos, active KIPs and merged SDK/security response; no final PQ signature/UTXO replacement migration evidenced. | Not a complete PQ network migration or an adopted final architecture. |
+| Bitcoin | BIP-360 P2MR and BIP-361 legacy signature migration proposals. | Draft proposals; not activated. | No deployed PQ signatures or complete protection from short-exposure attacks. |
+| Ethereum | leanXMSS/leanVM, account abstraction, hash-based blob commitments and multi-client interop. | Dedicated EF PQ team, public repos/devnets and multi-year roadmap; end-2027 is a goal. | Not yet completed production-wide PQ migration; individual milestones remain proposals/roadmap. |
+| Qaspa | ML-DSA-44 Stage B candidate; separate research on state commitment and chain identity. | Candidate implementation plus open independent review/qualification; no public Mainnet launch. | Cannot claim full-L1 PQ security from payment signatures alone. |
+
+Primary sources:
+- Bitcoin BIP-360: https://bitcoin.org/bip/360/
+- Bitcoin BIP index (BIP-360 and BIP-361 statuses): https://bitcoin.org/bips/
+- Ethereum PQ roadmap: https://pq.ethereum.org/
+- Ethereum PQAI post, 23 Nov 2026: https://blog.ethereum.org/2026/11/23/pqai-0
+- Ethereum quantum-resistance roadmap: https://ethereum.org/roadmap/security/quantum-resistance/
+
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
 Inspected repository: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
