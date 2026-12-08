@@ -82,7 +82,11 @@ const WATCH_CLEANUP_MS: u64 = 2_000;
 
 /// A cancelled connect/identity check must still stop the temporary RPC client's background services.
 /// Disconnect is bounded; a broken socket is aborted once before one bounded shutdown retry.
-async fn disconnect_after_watch_error<T, F, Fut, A>(error: Error, mut disconnect: F, abort: A) -> Result<T>
+async fn disconnect_after_watch_error<T, F, Fut, A>(
+    error: Error,
+    mut disconnect: F,
+    abort: A,
+) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<()>>,
@@ -99,10 +103,16 @@ where
                     "{error}; watch cleanup required a forced transport abort after: {first_cleanup}{}",
                     abort_result.err().map(|e| format!(" (abort: {e})")).unwrap_or_default()
                 ))),
-                Err(retry_cleanup) => Err(Error::custom(format!(
-                    "{error}; failed to stop temporary watch client after forced transport abort                      (first cleanup: {first_cleanup}; abort: {}; retry: {retry_cleanup})",
-                    abort_result.err().map(|e| e.to_string()).unwrap_or_else(|| "requested".to_string())
-                ))),
+                Err(retry_cleanup) => {
+                    let abort_status = abort_result
+                        .err()
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "requested".to_string());
+                    Err(Error::custom(format!(
+                        "{error}; failed to stop temporary watch client after forced transport abort \
+                         (first cleanup: {first_cleanup}; abort: {abort_status}; retry: {retry_cleanup})"
+                    )))
+                },
             }
         }
     }
