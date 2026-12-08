@@ -42,6 +42,8 @@ R_i=s_iP_i+10\left\lceil\frac{s_i}{10}\right\rceil Q_i,
 \]
 where \(s_i\) is the source table entry. Sum \(R_i\) over all 426 entries and add the pre-deflationary amount. This reproduces the exact sompi total above. It also catches a two-sompi decimal transcription error that was corrected in the companion mining dossier.
 
+**Multi-target oracle cost caveat:** the (2^{97.35}) figure counts ideal Grover oracle queries only. It assumes a coherent membership oracle for the set of up to (Nle2^{61.30}) existing 256-bit element digests. Materializing the maximum theoretical target set would require (32Napprox9.08	imes10^{19}) bytes (~90.8 exabytes) just for raw digests, before indexing or coherent-access overhead. The actual live/eligible target count is unknown and almost certainly far below the one-sompi supply ceiling. Without a practical QRAM/coherent lookup, a naive per-query scan of the target set changes the wall-clock/resource cost substantially. Therefore (2^{97.35}) is an attacker-favorable oracle-query bound, not a physical attack estimate; it must not be compared directly with ASIC hashes per second.
+
 This is **not a practical attack demonstration**, a break of BLAKE2b, or evidence that a present-day attacker can steal funds. The demonstrated consequence at source level is a poisoned snapshot / divergent local UTXO view: a spend relying on a fabricated outpoint can be rejected by honest full-history peers. The inspected path does not establish theft from the canonical chain or a consensus-wide break. The query estimate is a generic bound for a specific fixed-header snapshot-import game and deserves independent cryptographic review before Qaspa claims PQ-secure UTXO state.
 
 ## 1. Exact construction in Qaspa source
