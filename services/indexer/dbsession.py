@@ -31,7 +31,7 @@ def create_all(drop=False):
 
 
 # version of services/api/db/migrations the indexer writes against
-REQUIRED_SCHEMA_VERSION = 3
+REQUIRED_SCHEMA_VERSION = 4  # migration 004 adds selected-chain acceptance to stealth_outputs
 
 
 def require_schema(min_version=REQUIRED_SCHEMA_VERSION):
