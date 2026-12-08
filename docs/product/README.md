@@ -1,6 +1,6 @@
 # Qaspa Product Plan — Execution Map
 
-**Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md).
+**Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md); the residual LOC and acceptance ledger is [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md).
 
 **Accepted direction:** Stage B first; Stage A later on the same chain. B includes the common compact PQ payment, change and reward format. The first A release adds invoice behavior over the unchanged released B consensus and relay rules.
 
@@ -17,6 +17,7 @@
 | Document | Responsibility |
 |---|---|
 | [Current status](STATUS.md) | Exact PR heads/checks, accepted directions and open research snapshot |
+| [Remaining work & acceptance ledger](REMAINING_WORK_LEDGER.md) | Residual LOC by existing package, exact acceptance order, Testnet/Mainnet split, current evidence and conditional scope |
 | [Launch readiness checklist](LAUNCH_READINESS_CHECKLIST.md) | Agent-facing checklist for Public Testnet and Mainnet, mapped to existing G0–G9 and D-items |
 | [Product MVP](QASPA_MVP.md) | Product scope, stages, exclusions and G0–G9 gates |
 | [PQ research library (updated 8 Dec)](research/README.md) | Current RQ-01–RQ-18 index, decision-facing evidence, wallet/state-root research, mining/pool source collection and historical report archive |
@@ -41,7 +42,7 @@
 | [Qualification plan](QUALIFICATION_PLAN.md) | Concrete environments, B/A scenarios, compatibility matrix and evidence |
 | [Implementation matrix](IMPLEMENTATION_MATRIX.md) | Current source status and missing/unverified behavior |
 
-These are complementary planning documents, not independent protocols with competing constants. Draft [Core #33](https://github.com/qaspa-org/qaspa/pull/33) now carries a **candidate** `docs/protocol/PQ_PAYMENT_V1.md` and a shared `testing/fixtures/pq_payment_v1.json` corpus; their presence is not an accepted public protocol freeze or final-SHA PASS. Phase 0/D19 still own review and release qualification. The new research report is non-normative and must not allocate competing bytes.
+These are complementary planning documents, not independent protocols with competing constants. Core [#33](https://github.com/qaspa-org/qaspa/pull/33) is merged into master and carries the **candidate** `docs/protocol/PQ_PAYMENT_V1.md` plus the shared `testing/fixtures/pq_payment_v1.json` corpus; their presence is not the final public protocol freeze or final-SHA PASS. Phase 0/D19 still own review and release qualification. The research reports are non-normative and must not allocate competing bytes.
 
 Read the product scope and compatibility contract before a phase. Resolve its applicable decision-register items, then implement the numbered work packages and record qualification evidence. A phase cannot silently override the accepted product direction.
 
@@ -137,7 +138,7 @@ The full [risk register](RISK_REGISTER.md) assigns critical failure behavior and
 
 ## 6. Estimates
 
-Scores and LOC in the phase files are subjective capacity judgments, not security proofs, deadlines or actual completed changes.
+Scores and LOC in the phase files are subjective capacity judgments, not security proofs, deadlines or actual completed changes. For the residual estimate after current implementation, use [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md). The phase envelopes below describe the original full plan; they are not the remaining LOC.
 
 | Phase | Estimate | Counting boundary |
 |---|---:|---|
@@ -151,7 +152,7 @@ P1–P3 sum to **6,600–14,000 changed handwritten implementation/test/configur
 
 Do not add this breakdown on top of the earlier broad 8–16.5k combined reference. It replaces that historical estimate. Copied upstream code, generated bindings, lockfile churn, broad formatting and these product-plan pages are excluded. Review, hardware and hosting time/cost are separate from LOC.
 
-Re-estimate after shared storage/coverage and signer prototypes, joint address/security resolution, the reward-funded payment path and reconciliation of existing work. A scope change must name which package gains work instead of silently counting the same foundation twice.
+The current residual estimate is **900–2,500 LOC to Public Testnet**, plus a provisional **300–900 LOC** of Mainnet-only simulation/monitoring/operational work. Conditional pool implementation and UTXO commitment replacement are excluded unless separately selected. See the ledger for package-level ranges, confidence, exact PR evidence and acceptance criteria. Re-estimate after the current Wallet/Mining/Services integration and independent identity/genesis prototype; a scope change must name which existing package gains work instead of silently counting the same foundation twice.
 
 ## 7. Source snapshots and neighboring work
 
