@@ -88,8 +88,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 ### Fair launch, early hashrate and 51% risk — D07/D17, R19, RQ-18
 
 - [ ] Reproduce the final genesis and full supply from public source/parameters; no hidden premine or unaccounted spendable allocation.
-- [ ] Confirm the open-launch procedure publishes the same genesis, consensus parameters, node/miner/bridge artifacts and start schedule under the same public conditions; do not promise equal hashrate. Any slow-start/difficulty ramp, whitelist/identity cap or PoW change requires Qaspa-specific D07/D17 evidence and explicit owner approval.
-- [ ] Publish a single launch schedule and make source, binaries, miner/bridge instructions and consensus parameters available under the same public conditions; disclose any unavoidable delivery/availability asymmetry.
+- [ ] Publish one open-launch schedule; make genesis, consensus parameters, node/miner/bridge source and binaries, and miner instructions available under the same public conditions; disclose unavoidable delivery/availability asymmetry and do not promise equal hashrate. Any slow-start/difficulty ramp, whitelist/identity cap or PoW change requires Qaspa-specific D07/D17 evidence and explicit owner approval.
 - [ ] Collect a time-stamped, multi-source baseline for kHeavyHash network hashrate, ASIC models/efficiency/availability, manufacturer concentration, firmware, hosting/power geography and secondary-market availability.
 - [ ] Measure hashpower-rental availability and price at several windows. Compare rentable capacity with the expected early Qaspa network hashrate; do not assume hardware ownership costs make an attack impossible.
 - [ ] Measure pool-operator concentration separately from underlying miner/farm ownership, template-selection authority and reward-accounting control. Publish data coverage and unattributed share; do not infer that a pool's coinbase tag reveals the ultimate hardware owner.
@@ -126,7 +125,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 
 ## 4. RQ-18/RQ-19 research is deliberately not a design decision
 
-- [RQ-18 mining launch/pool dossier v5](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) compares fair-launch levers, ASIC/hashpower, pool accounting, DAG-aware payout, miner incentives, security budget and mining/pool attacks. It does not select slow-start, whitelisting, a pool or a PoW change. It does not select a pool, payout scheme, slow-start, whitelist, identity cap or PoW change.
+- [RQ-18 mining launch/pool dossier v6](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) compares fair-launch levers, ASIC/hashpower, pool accounting, DAG-aware payout, miner incentives, security budget, attacks and solo-variance evidence. It selects no launch mechanism, pool, payout scheme, identity cap or PoW change.
 - [RQ-19 network bootstrap/routing dossier v2](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) includes the source audit of inherited Kaspa identity/seeds, P2P handshake, peer-address provenance/admission and the multi-operator topology evidence plan. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
 - Neither research lane creates a new D-item, package, CI gate or mandatory implementation branch. The output expected before the relevant D07/D17/G9 decisions is source-backed evidence, Qaspa-specific measurements, a comparison of limitations and explicit unknowns.
 
