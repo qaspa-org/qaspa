@@ -90,6 +90,7 @@ pub struct StealthTestEnv {
     miner_utxo_cache: Mutex<VecDeque<(TransactionOutpoint, UtxoEntry)>>,
     pending_miner_spends: Mutex<HashSet<TransactionOutpoint>>,
     spent_miner_utxos: Mutex<HashSet<TransactionOutpoint>>,
+    block_added_listener: Listener,
     _event_receiver: async_channel::Receiver<Notification>,
 }
 
@@ -104,19 +105,20 @@ impl StealthTestEnv {
         let total_fd_limit = 10;
 
         let mut daemon = Daemon::new_random_with_args(args, total_fd_limit);
-        // Start daemon
+        // Start daemon. The multi-listener client retries its real gRPC handshake
+        // until the server is ready, avoiding a fixed startup delay.
         daemon.run();
-        // Wait for the node to initialize before connecting to RPC
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let rpc_client = daemon.new_multi_listener_client().await;
 
         // Use multi-listener client so that UtxoProcessor can register its own listeners
         // Direct mode ignores listener registration which breaks notification flow
-        let rpc_client = daemon.new_multi_listener_client().await;
-
         // Setup notifications for multi-listener mode
         // In multi-listener mode, we don't pass a callback - listeners register themselves
         rpc_client.start(None).await;
         rpc_client.start_notify(Default::default(), VirtualDaaScoreChangedScope {}.into()).await.unwrap();
+        let block_added_listener = Listener::subscribe(rpc_client.clone(), BlockAddedScope::default().into())
+            .await
+            .expect("Failed to subscribe to BlockAdded readiness notifications");
 
         // Create a placeholder event receiver (not used in multi-listener mode)
         let (_sender, event_receiver) = async_channel::unbounded::<kaspa_rpc_core::Notification>();
@@ -157,6 +159,7 @@ impl StealthTestEnv {
             miner_utxo_cache: Mutex::new(VecDeque::new()),
             pending_miner_spends: Mutex::new(HashSet::new()),
             spent_miner_utxos: Mutex::new(HashSet::new()),
+            block_added_listener,
             _event_receiver: event_receiver,
         }
     }
@@ -188,18 +191,30 @@ impl StealthTestEnv {
         Self::from_args(args).await
     }
 
-    /// Mines N blocks and waits for VirtualDaaScoreChanged notification
+    /// Mines N blocks and waits for each block's accepted notification.
     pub async fn mine_blocks(&self, count: u64) {
-        const BLOCK_MINE_DELAY_MS: u64 = 5;
         for _ in 0..count {
             let template =
                 self.rpc_client.get_block_template(self.miner.address.clone(), vec![]).await.expect("Failed to get block template");
             let block = template.block.clone();
             let header: Header = (&block.header).try_into().expect("Failed to convert raw header");
+            let expected_hash = header.hash;
+            self.block_added_listener.drain();
             self.rpc_client.submit_block(template.block, false).await.expect("Failed to submit block");
             self.cache_coinbase_from_block(&block, header.daa_score).await;
-            // Brief wait for notification processing
-            tokio::time::sleep(Duration::from_millis(BLOCK_MINE_DELAY_MS)).await;
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let notification = self.block_added_listener.receiver.recv().await.expect("BlockAdded listener closed");
+                    if let Notification::BlockAdded(block_added) = notification
+                        && block_added.block.header.hash == expected_hash
+                    {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("Timed out waiting for the mined block's BlockAdded notification");
         }
         self.clear_pending_miner_spends().await;
     }

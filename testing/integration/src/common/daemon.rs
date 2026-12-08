@@ -63,18 +63,36 @@ impl ClientManager {
     }
 
     pub async fn new_multi_listener_client(&self) -> GrpcClient {
-        GrpcClient::connect_with_args(
-            NotificationMode::MultiListeners,
-            format!("grpc://localhost:{}", self.rpc_port),
-            Some(self.context.clone()),
-            true,
-            None,
-            false,
-            Some(500_000),
-            Default::default(),
-        )
-        .await
-        .unwrap()
+        let url = format!("grpc://localhost:{}", self.rpc_port);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut last_error = "no connection attempt completed".to_string();
+
+        loop {
+            match tokio::time::timeout(
+                Duration::from_secs(1),
+                GrpcClient::connect_with_args(
+                    NotificationMode::MultiListeners,
+                    url.clone(),
+                    Some(self.context.clone()),
+                    true,
+                    None,
+                    false,
+                    Some(500_000),
+                    Default::default(),
+                ),
+            )
+            .await
+            {
+                Ok(Ok(client)) => return client,
+                Ok(Err(error)) => last_error = error.to_string(),
+                Err(_) => last_error = "connection attempt timed out".to_string(),
+            }
+
+            if tokio::time::Instant::now() >= deadline {
+                panic!("Failed to connect to gRPC server at {url} within 10 seconds: {last_error}");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 
     pub async fn new_client_pool<T: Send + 'static>(&self, pool_size: usize, distribution_channel_capacity: usize) -> ClientPool<T> {
