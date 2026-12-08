@@ -47,6 +47,8 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 - How do miners fail over after pool/bridge disconnection, stale jobs, share submission loss or a network partition?
 - If a pool protocol is selected later, what is its actual trust boundary for job creation, share accounting, block validation, block submission and payouts?
 
+### RQ-19E — Public network operations
+
 ### RQ-19F — Immutable chain identity and cross-network isolation
 
 - Is one immutable Qaspa Chain ID bound non-circularly to the independently reproducible genesis and included in the peer-handshake trust decision?
@@ -54,8 +56,6 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 - Do Testnet profiles have unique identities beyond a suffix/display name, and do wallets, RPC, miners, services and on-disk data paths all map to the same expected identity?
 - Are DNS-seeded and peer-gossiped addresses accepted only after the peer's immutable network identity has been checked?
 - Does a cross-network negative E2E prove rejection before address gossip, IBD, block relay, mining or wallet signing can consume the wrong network's state?
-
-### RQ-19E — Public network operations
 
 - What minimum operator diversity, seed redundancy, version reporting and incident response are needed for Public Testnet and Mainnet?
 - How are seed records and peer addresses updated, checked and withdrawn after compromise or prolonged outage?
