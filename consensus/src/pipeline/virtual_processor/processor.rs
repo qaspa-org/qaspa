@@ -1205,7 +1205,9 @@ impl VirtualStateProcessor {
             for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
                 let entries: Vec<_> = chunk
                     .collect::<Result<_, _>>()
-                    .map_err(|error: Box<dyn std::error::Error>| PruningImportError::UtxoSetImportError(error.to_string()))?;
+                    .map_err(|error: Box<dyn std::error::Error>| {
+                        PruningImportError::UtxoSetImportError(error.to_string())
+                    })?;
 
                 combine_pruning_utxo_entries(&mut persisted_multiset, &entries);
 

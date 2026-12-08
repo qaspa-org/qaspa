@@ -162,14 +162,19 @@ impl Deref for Consensus {
 /// Validate a streamed pruning-point UTXO chunk before either persisting it or
 /// incorporating it into the authenticated MuHash. The caller supplies a lookup
 /// against the already imported prefix, keeping memory bounded to this chunk.
-fn validate_pruning_point_utxo_chunk<I, F>(outpoints: I, mut is_already_imported: F) -> PruningImportResult<()>
+fn validate_pruning_point_utxo_chunk<I, F>(
+    outpoints: I,
+    mut is_already_imported: F,
+) -> PruningImportResult<()>
 where
     I: IntoIterator<Item = TransactionOutpoint>,
     F: FnMut(&TransactionOutpoint) -> Result<bool, String>,
 {
     let mut chunk_outpoints = HashSet::new();
     for outpoint in outpoints {
-        if !chunk_outpoints.insert(outpoint) || is_already_imported(&outpoint).map_err(PruningImportError::UtxoSetImportError)? {
+        if !chunk_outpoints.insert(outpoint)
+            || is_already_imported(&outpoint).map_err(PruningImportError::UtxoSetImportError)?
+        {
             return Err(PruningImportError::DuplicateUtxoOutpoint(outpoint.to_string()));
         }
     }
@@ -187,8 +192,12 @@ mod pruning_point_utxo_import_tests {
     #[test]
     fn rejects_duplicate_outpoints_within_one_chunk() {
         let duplicate = outpoint(1, 0);
-        let result = validate_pruning_point_utxo_chunk([duplicate, duplicate], |_| Ok(false));
-        assert!(matches!(result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+        let result =
+            validate_pruning_point_utxo_chunk([duplicate, duplicate], |_| Ok(false));
+        assert!(matches!(
+            result,
+            Err(PruningImportError::DuplicateUtxoOutpoint(_))
+        ));
     }
 
     #[test]
