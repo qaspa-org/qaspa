@@ -174,7 +174,7 @@ fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
     let mut writer = DirectDbWriter::new(&consensus_db);
     for prefix in [DatabaseStorePrefixes::RelationsParents, DatabaseStorePrefixes::RelationsChildren] {
         for level in [0, 1, max_level, end_level] {
-            writer.put(relation_key(prefix, level), b"legacy relation".to_vec()).unwrap();
+            writer.put(relation_key(prefix, level), b"legacy relation").unwrap();
         }
     }
     drop(writer);
