@@ -23,7 +23,7 @@ This journal records what was synchronized, adapted, retained, deferred or rejec
 
 The pinned inventory contains **172 upstream commits** and **225 Qaspa-side commits**: 397 commit-ledger rows total. Its path comparison records 669 upstream-side changed paths, 2,495 Qaspa-side changed paths and 141 overlapping paths. All 172 upstream-side commits have explicit decisions; all 225 Qaspa-side rows have commit-level review; the inventory reports zero unreviewed commit rows and zero unresolved overlap rows. These are structural/source-review results, not proof that every possible runtime behavior or deferred change has been implemented.
 
-### Why GitHub shows 799 ahead / 172 behind
+### Why GitHub shows divergent ahead/behind counters
 
 At the source snapshot immediately before this journal was added, GitHub compared Qaspa master **ae341d771216d7c165e356e673a3cf06b1b9cdfa** with upstream and reported **799 ahead / 172 behind**. The journal then added three documentation-only commits:
 - **4d25bfee1c38f7845beefcf1374832b3da14fea4** — create this synchronization history document.
@@ -75,6 +75,8 @@ The detailed inventory is maintained on the current Draft PR #18 branch at exact
 - [IMPLEMENTATION — 172 upstream SHAs, package routes, prerequisites and acceptance](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/IMPLEMENTATION.md)
 - [Commit review ledger — 397 commit rows and their decisions/evidence](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/commit-review-ledger.tsv)
 - [Implementation map — one route per upstream SHA](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/implementation-map.tsv)
+- [PR #29 target-side commit history — 223 PR commits plus merge](UPSTREAM_SYNC_PR29_COMMITS.tsv)
+- [55-row source-to-target provenance crosswalk](UPSTREAM_SYNC_SOURCE_TARGET_CROSSWALK.tsv)
 - [VALIDATION — inventory, review-depth contract and exact-source evidence](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/VALIDATION.md)
 - [TEST_COMMANDS — selected regression commands and their limits](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/TEST_COMMANDS.md)
 - [Dependency refresh review](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/dependency-refresh-review.tsv)
@@ -134,7 +136,7 @@ These 20/20 job results qualify the exact 153e6d92 source, not every later PR #2
 - Merge method: normal two-parent merge commit; no squash and no force-push.
 - [Complete PR #29 commit history](https://github.com/qaspa-org/qaspa/pull/29/commits).
 
-The final integration retained the selected 55-row scope. It included the bounded package trial and selected fixes/adaptations across planned consumers, with exact upstream-to-Qaspa mapping in the pinned implementation map and commit ledger. The PR history is the chronological commit list; the row-level TSV ledger is the authoritative per-source-commit mapping. This journal intentionally does not duplicate hundreds of commit rows into a second hand-maintained table.
+The final integration retained the selected 55-row scope. The pinned implementation map records each upstream SHA's canonical decision, package, handling, prerequisites, acceptance and evidence digests; the commit-review ledger separately records 172 upstream-side and 225 Qaspa-side commits with their review dispositions. **Neither file has a structured one-to-one upstream-SHA → Qaspa-implementation-SHA column.** The [PR #29 target-side commit snapshot](UPSTREAM_SYNC_PR29_COMMITS.tsv) freezes all 223 PR commits in GitHub's returned order plus the merge commit. The [55-row source-to-target provenance crosswalk](UPSTREAM_SYNC_SOURCE_TARGET_CROSSWALK.tsv) records only explicit references found in PR #29 commit messages or the PR #23 handoff: 29/34 selected implement rows have at least one explicit target SHA; one retain row has a target test/compatibility reference; five implement rows have no explicit target SHA; and 20 retain rows have no new implementation commit by design. The crosswalk is provenance evidence, not proof that every source hunk was fully ported or that a target commit implements the entire source patch. Unmapped rows remain visible; do not infer target SHAs from similar subjects or dates.
 
 Notable selected implementation areas include:
 - spin and MASM packaging compatibility;
@@ -216,6 +218,8 @@ Never delete or silently rewrite an earlier decision or receipt. If a prior deci
 
 - [Sync #29 — merged selected integration](https://github.com/qaspa-org/qaspa/pull/29)
 - [Sync #29 merge commit 9997a346](https://github.com/qaspa-org/qaspa/commit/9997a346e848ca256df853244f53c9aaf878c8c7)
+- [Sync #29 complete target commit list](UPSTREAM_SYNC_PR29_COMMITS.tsv)
+- [Sync #29 source-to-target provenance crosswalk](UPSTREAM_SYNC_SOURCE_TARGET_CROSSWALK.tsv)
 - [Sync #29 final PR Tests](https://github.com/qaspa-org/qaspa/actions/runs/47968235688)
 - [Sync #29 final package trial](https://github.com/qaspa-org/qaspa/actions/runs/47968235347)
 - [Sync #29 post-merge master Tests](https://github.com/qaspa-org/qaspa/actions/runs/47982141812)
