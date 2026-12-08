@@ -100,9 +100,9 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 
 ## Source coverage snapshot — 8 December 2026
 
-- **RQ-18:** 81 unique external references across academic papers, protocol specifications, source repositories, manufacturer listings, operator documentation and timestamped market snapshots.
+- **RQ-18:** 82 unique external URLs across academic papers, protocol specifications, source repositories, manufacturer listings, operator documentation and timestamped market snapshots.
 - **RQ-19:** 34 unique external URLs across peer-reviewed network/routing research, P2P/DNS-seed implementation guidance, pinned Qaspa/upstream source files and local network-test evidence.
-- **Combined:** 107 unique external URLs after de-duplication. This is a source count, not a quality score or proof of completeness. Peer-reviewed research, primary specifications/code, vendor claims, operator data and secondary aggregators remain separately labelled in the dossiers.
+- **Combined:** 108 unique external URLs after de-duplication. This is a source count, not a quality score or proof of completeness. Peer-reviewed research, primary specifications/code, vendor claims, operator data and secondary aggregators remain separately labelled in the dossiers.
 
 ## Next research passes — no new implementation scope
 
