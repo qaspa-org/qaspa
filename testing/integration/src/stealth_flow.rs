@@ -203,6 +203,8 @@ impl StealthTestEnv {
             self.rpc_client.submit_block(template.block, false).await.expect("Failed to submit block");
             self.cache_coinbase_from_block(&block, header.daa_score).await;
 
+            // BlockAdded confirms DAG acceptance for this exact hash; wallet/UTXO
+            // convergence remains covered by each scenario's existing wait_for assertions.
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     let notification = self.block_added_listener.receiver.recv().await.expect("BlockAdded listener closed");
