@@ -23,6 +23,14 @@ Use only these evidence states:
 
 A check is complete only with repository, exact SHA, workflow/command, environment, artifact/log, expected result and reviewer. Queued, in_progress, cancelled, skipped, an old SHA or a green build alone is not PASS.
 
+**Work-type labels for agents:**
+
+- **IMPLEMENT** — code, configuration, manifests, runbooks or monitoring that must exist.
+- **QUALIFY** — exact-head tests, simulations, measurements, audits or operator evidence that prove the behavior.
+- **OWNER DECISION** — an irreversible product/security choice; prepare evidence/options, do not choose on the owner's behalf.
+- **RESEARCH ONLY** — collect sources and unknowns; do not turn it into a new MVP feature or package.
+
+One checklist item may require more than one type. A research report is not implementation evidence, and a code path existing is not qualification.
 ## 2. Before a Public Testnet
 
 The public testnet should use the near-final B transaction/consensus candidate, but with a clearly separate testnet genesis, supply, keys and operational profile. These checks are the existing MVP/G0–G8 scope organized as a testnet milestone, not new gate IDs.
@@ -70,7 +78,7 @@ The public testnet should use the near-final B transaction/consensus candidate, 
 - [ ] Testnet-only overrides are explicit and cannot be mistaken for production values.
 - [ ] Public testnet documentation states that coins have no production value, how to obtain test funds, what is monitored and where to report failures.
 
-**Current snapshot:** the current PRs have useful Core, H3/H4 and Services evidence, but remain open/draft or have exact-head checks in progress/failing. See [STATUS.md](STATUS.md). Do not declare Public Testnet ready from those partial results.
+**Current snapshot:** Sync #29 and Core #33 are merged. Mining #34 has exact-head PQ/Mining qualification running and Tests/ML-DSA/Sync trial queued; Services #35 has H5 join PASS but review actions remain; Wallet #37 has Tests/PQ/H4 PASS but two material review findings remain. See [STATUS.md](STATUS.md). None of these states declares Public Testnet ready.
 
 ## 3. Before Mainnet
 
@@ -125,8 +133,8 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 
 ## 4. RQ-18/RQ-19 research is deliberately not a design decision
 
-- [RQ-18 mining launch/pool dossier v8](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) compares fair-launch levers, ASIC/hashpower, pool accounting, DAG-aware payout, miner incentives, security budget, attacks and solo-variance evidence. It selects no launch mechanism, pool, payout scheme, identity cap or PoW change.
-- [RQ-19 network bootstrap/routing dossier v5](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) includes the source audit of inherited Kaspa identity/seeds, P2P handshake, peer-address provenance/admission and the multi-operator topology evidence plan. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
+- [RQ-18 mining launch/pool dossier v9](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) compares fair-launch levers, ASIC/hashpower, pool accounting, DAG-aware payout, miner incentives, security budget, attacks and solo-variance evidence. It selects no launch mechanism, pool, payout scheme, identity cap or PoW change.
+- [RQ-19 network bootstrap/routing dossier v6](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) includes the source audit of inherited Kaspa identity/seeds, P2P handshake, peer-address provenance/admission and the multi-operator topology evidence plan. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
 - Neither research lane creates a new D-item, package, CI gate or mandatory implementation branch. The output expected before the relevant D07/D17/G9 decisions is source-backed evidence, Qaspa-specific measurements, a comparison of limitations and explicit unknowns.
 
 ## 5. Existing authority and change control
