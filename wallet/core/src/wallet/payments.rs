@@ -184,11 +184,12 @@ impl Wallet {
     pub async fn pq_export_backup(&self, secret: &Secret, path: &std::path::Path) -> Result<[u8; 32]> {
         use sha2::{Digest, Sha256};
         use std::io::Write;
-        if path.exists() {
+        // early answer only; publish_new is what guarantees that an existing file, however recent, stays untouched
+        if std::fs::symlink_metadata(path).is_ok() {
             return Err(Error::custom(format!("{} exists; a backup never overwrites a file", path.display())));
         }
         let artifact = self.store().wallet_export(secret, WalletExportOptions { include_transactions: false }).await?;
-        crate::storage::local::wallet::durable::replace(path, |file| Ok(file.write_all(&artifact)?))?;
+        crate::storage::local::wallet::durable::publish_new(path, |file| Ok(file.write_all(&artifact)?))?;
         Ok(Sha256::digest(&artifact).into())
     }
 

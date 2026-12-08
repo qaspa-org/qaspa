@@ -155,6 +155,55 @@ pub(crate) mod durable {
         after_rename.map_err(|err| Error::WalletStorageUncertain(format!("{}: {err}", path.display())))
     }
 
+    /// Publishes a new file at `path` and never replaces one, for a caller-chosen destination such as a backup.
+    ///
+    /// The content goes to a uniquely named temporary file in the same directory, created exclusively (so an existing
+    /// file or symlink there is never opened, let alone followed) with mode 0600, and synchronized. It is then
+    /// published by a hard link, which fails if `path` exists at that moment however recently it appeared, and the
+    /// directory is synchronized. An error after the link means the file may exist: `WalletStorageUncertain`.
+    pub fn publish_new(path: &Path, write: impl FnOnce(&mut BufWriter<&File>) -> Result<()>) -> Result<()> {
+        use rand::RngCore;
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let name = path.file_name().ok_or_else(|| Error::custom(format!("{} has no file name", path.display())))?;
+        let mut nonce = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        let temp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), faster_hex::hex_string(&nonce)));
+        let before_link = (|| -> Result<()> {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let file = options.open(&temp)?;
+            let mut writer = BufWriter::new(&file);
+            write(&mut writer)?;
+            writer.flush()?;
+            drop(writer);
+            file.sync_all()?;
+            hook::at(Stage::TempSynced)?;
+            std::fs::hard_link(&temp, path).map_err(|err| match err.kind() {
+                std::io::ErrorKind::AlreadyExists => {
+                    Error::custom(format!("{} exists; a backup never overwrites a file", path.display()))
+                }
+                _ => err.into(),
+            })
+        })();
+        if let Err(err) = before_link {
+            let _ = std::fs::remove_file(&temp);
+            return Err(err);
+        }
+        let after_link = (|| -> Result<()> {
+            std::fs::remove_file(&temp)?;
+            hook::at(Stage::Renamed)?;
+            #[cfg(unix)]
+            File::open(dir)?.sync_all()?;
+            hook::at(Stage::DirSynced)
+        })();
+        after_link.map_err(|err| Error::WalletStorageUncertain(format!("{}: {err}", path.display())))
+    }
+
     /// Test seam: fail, or abort the process, at a write boundary. A no-op outside tests.
     pub mod hook {
         use super::Stage;
@@ -242,6 +291,89 @@ impl BorshDeserialize for WalletStorage {
 mod tests {
     use super::*;
     use crate::tests::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod publish_new {
+        use super::super::durable::{Stage, hook, publish_new};
+        use crate::result::Result;
+        use std::io::Write;
+
+        fn publish(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+            publish_new(path, |file| Ok(file.write_all(bytes)?))
+        }
+
+        fn leftovers(dir: &std::path::Path) -> Vec<String> {
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
+        }
+
+        #[test]
+        fn publishes_a_private_new_file_and_leaves_no_temporary() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wallet.backup");
+            publish(&path, b"backup").unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"backup");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+            assert_eq!(leftovers(dir.path()), vec!["wallet.backup".to_string()]);
+        }
+
+        #[test]
+        fn a_destination_that_appears_before_publication_is_never_overwritten() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wallet.backup");
+            // The destination appears after any earlier existence check, while the temporary is being written.
+            let err = publish_new(&path, |file| {
+                std::fs::write(&path, b"someone else's file").unwrap();
+                Ok(file.write_all(b"backup")?)
+            })
+            .unwrap_err();
+            assert!(err.to_string().contains("never overwrites"), "{err}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"someone else's file");
+            assert_eq!(leftovers(dir.path()), vec!["wallet.backup".to_string()]);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_planted_temporary_symlink_is_never_followed() {
+            let dir = tempfile::tempdir().unwrap();
+            let victim = dir.path().join("victim");
+            std::fs::write(&victim, b"victim bytes").unwrap();
+            let path = dir.path().join("wallet.backup");
+            // The temporary name the replace helper would have used, and a dangling one to the destination itself.
+            std::os::unix::fs::symlink(&victim, dir.path().join("wallet.backup.tmp")).unwrap();
+            publish(&path, b"backup").unwrap();
+            assert_eq!(std::fs::read(&victim).unwrap(), b"victim bytes");
+            assert_eq!(std::fs::read(&path).unwrap(), b"backup");
+            assert!(!std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+
+            let linked = dir.path().join("linked.backup");
+            std::os::unix::fs::symlink(&victim, &linked).unwrap();
+            assert!(publish(&linked, b"backup").is_err());
+            assert_eq!(std::fs::read(&victim).unwrap(), b"victim bytes");
+        }
+
+        #[test]
+        fn a_failure_before_publication_leaves_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wallet.backup");
+            hook::fail_at(Some(Stage::TempSynced));
+            assert!(publish(&path, b"backup").is_err());
+            assert!(leftovers(dir.path()).is_empty());
+        }
+
+        #[test]
+        fn a_failure_after_publication_is_uncertain() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wallet.backup");
+            hook::fail_at(Some(Stage::Renamed));
+            let err = publish(&path, b"backup").unwrap_err();
+            assert!(matches!(err, crate::error::Error::WalletStorageUncertain(_)), "{err}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"backup");
+        }
+    }
 
     #[test]
     fn test_storage_wallet_storage() -> Result<()> {
