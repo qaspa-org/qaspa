@@ -185,6 +185,8 @@ where
 #[cfg(test)]
 mod pruning_point_utxo_import_tests {
     use super::*;
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
+    use kaspa_consensus_core::config::params::pq_devnet_params;
 
     fn outpoint(tx_id: u64, index: u32) -> TransactionOutpoint {
         TransactionOutpoint::new(tx_id.into(), index)
@@ -253,6 +255,47 @@ mod pruning_point_utxo_import_tests {
             result,
             Err(PruningImportError::UtxoSetImportError(_))
         ));
+    }
+
+    #[test]
+    fn production_append_rejects_duplicates_before_store_or_multiset_mutation() {
+        let config = ConfigBuilder::new(pq_devnet_params())
+            .skip_proof_of_work()
+            .build();
+        let consensus = TestConsensus::new(&config);
+        let first = outpoint(1, 0);
+        let second = outpoint(2, 0);
+        let entry = UtxoEntry::default();
+        let mut multiset = MuHash::new();
+
+        consensus
+            .append_imported_pruning_point_utxos(&[(first, entry.clone())], &mut multiset)
+            .unwrap();
+        let accepted_prefix_hash = multiset.clone().finalize();
+
+        let cross_chunk_duplicate = consensus.append_imported_pruning_point_utxos(
+            &[(first, entry.clone())],
+            &mut multiset,
+        );
+        assert!(matches!(
+            cross_chunk_duplicate,
+            Err(PruningImportError::DuplicateUtxoOutpoint(_))
+        ));
+        assert_eq!(multiset.clone().finalize(), accepted_prefix_hash);
+
+        let same_chunk_duplicate = [(second, entry.clone()), (second, entry.clone())];
+        let same_chunk_result =
+            consensus.append_imported_pruning_point_utxos(&same_chunk_duplicate, &mut multiset);
+        assert!(matches!(
+            same_chunk_result,
+            Err(PruningImportError::DuplicateUtxoOutpoint(_))
+        ));
+        assert_eq!(multiset.clone().finalize(), accepted_prefix_hash);
+
+        // The rejected same-chunk write must not have inserted its first entry.
+        consensus
+            .append_imported_pruning_point_utxos(&[(second, entry)], &mut multiset)
+            .unwrap();
     }
 }
 
