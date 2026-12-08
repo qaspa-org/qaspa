@@ -63,7 +63,7 @@ impl ClientManager {
     }
 
     pub async fn new_multi_listener_client(&self) -> GrpcClient {
-        let url = format!("grpc://localhost:{}", self.rpc_port);
+        let url = format!("grpc://127.0.0.1:{}", self.rpc_port);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
 
         loop {
