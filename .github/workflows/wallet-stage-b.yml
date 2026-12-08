@@ -3,9 +3,7 @@ name: Wallet Stage B qualification
 on:
   pull_request:
     paths:
-      - 'wallet/core/src/storage/**'
-      - 'wallet/core/src/encryption.rs'
-      - 'wallet/core/src/wallet/**'
+      - 'wallet/core/src/**'
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
@@ -14,9 +12,7 @@ on:
   push:
     branches: [master]
     paths:
-      - 'wallet/core/src/storage/**'
-      - 'wallet/core/src/encryption.rs'
-      - 'wallet/core/src/wallet/**'
+      - 'wallet/core/src/**'
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
