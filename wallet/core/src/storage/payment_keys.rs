@@ -194,10 +194,25 @@ pub struct PaymentKeyInventory {
     /// this profile's local retry scope: every operation id is `<scope>-<sequence>`; a restore starts a new scope
     pub(crate) retry_scope: u64,
     pub(crate) next_operation: u64,
-    /// each submitted operation's place on the selected chain; stored after the inventory (payload version 3), so a
-    /// version 2 payload reads with none
-    #[borsh(skip)]
+    /// each submitted operation's place on the selected chain (payload version 3; a version 2 payload reads with none)
     pub(crate) chain: Vec<OperationChain>,
+}
+
+/// The inventory as payload version 2 stored it, before chain records.
+#[derive(BorshDeserialize)]
+pub(crate) struct PaymentKeyInventoryV2 {
+    batches: Vec<KeyBatch>,
+    keys: Vec<PaymentKeyRecord>,
+    operations: Vec<PaymentOperation>,
+    retry_scope: u64,
+    next_operation: u64,
+}
+
+impl From<PaymentKeyInventoryV2> for PaymentKeyInventory {
+    fn from(v2: PaymentKeyInventoryV2) -> Self {
+        let PaymentKeyInventoryV2 { batches, keys, operations, retry_scope, next_operation } = v2;
+        Self { batches, keys, operations, retry_scope, next_operation, chain: vec![] }
+    }
 }
 
 /// Wipes every payment key seed (the records also wipe their own seed when dropped).

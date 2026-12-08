@@ -1626,6 +1626,26 @@ mod tests {
             })
         }
 
+        /// The in-memory cache re-encrypts the inventory on every update and the file is reopened from disk: chain
+        /// records must survive both, not only a payload round trip.
+        #[test]
+        fn operation_chain_records_survive_updates_and_reopen() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let record = payment_keys::OperationChain { id: "s-1".into(), anchor: Some([1; 32]), accepting_block: Some([2; 32]) };
+                let pushed = record.clone();
+                store.inner()?.update_payment_keys(&pw("a"), |inv| Ok(inv.chain.push(pushed))).await?;
+                store.inner()?.update_payment_keys(&pw("a"), |_| Ok(())).await?;
+                assert_eq!(store.inner()?.payment_keys(&pw("a"))?.operation_chain("s-1"), Some(&record));
+                store.close().await?;
+                let store = open(dir.path(), &pw("a")).await?;
+                assert_eq!(store.inner()?.payment_keys(&pw("a"))?.operation_chain("s-1"), Some(&record));
+                store.close().await?;
+                Ok(())
+            })
+        }
+
         #[test]
         fn second_writer_process_is_refused_while_the_first_holds_the_profile() -> Result<()> {
             futures::executor::block_on(async {

@@ -66,7 +66,6 @@ impl BorshSerialize for Payload {
         BorshSerialize::serialize(&self.address_book, writer)?;
         BorshSerialize::serialize(&self.encrypt_transactions, writer)?;
         BorshSerialize::serialize(&self.payment_keys, writer)?;
-        BorshSerialize::serialize(&self.payment_keys.chain, writer)?;
 
         Ok(())
     }
@@ -83,11 +82,11 @@ impl BorshDeserialize for Payload {
         let accounts = BorshDeserialize::deserialize_reader(reader)?;
         let address_book = BorshDeserialize::deserialize_reader(reader)?;
         let encrypt_transactions = if version >= 1 { BorshDeserialize::deserialize_reader(reader)? } else { None };
-        let mut payment_keys: PaymentKeyInventory =
-            if version >= 2 { BorshDeserialize::deserialize_reader(reader)? } else { Default::default() };
-        if version >= 3 {
-            payment_keys.chain = BorshDeserialize::deserialize_reader(reader)?;
-        }
+        let payment_keys: PaymentKeyInventory = match version {
+            0 | 1 => Default::default(),
+            2 => crate::storage::payment_keys::PaymentKeyInventoryV2::deserialize_reader(reader)?.into(),
+            _ => BorshDeserialize::deserialize_reader(reader)?,
+        };
 
         Ok(Self { prv_key_data, accounts, address_book, encrypt_transactions, payment_keys })
     }
