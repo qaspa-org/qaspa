@@ -401,6 +401,18 @@ This subsection records what the sources themselves describe. It is not a Qaspa 
 - D17/R19 require explicit hashrate assumptions, confirmation guidance and honest limits. No finite depth is a universal guarantee against sustained dominant effective hashrate.
 - D07 owns monetary/emission/difficulty parameters; D18 owns measured throughput/bandwidth/reward budget. RQ-18 informs these existing decisions; it creates no D20.
 
+## 4.1 Exact Qaspa mining-source re-check — 8 December 2026
+
+Qaspa master is now `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` after PR #45's CI-only devnet-prealloc scope change. Mining #34 is open at `a73bdaa29371cc02828b87c1e5f2888ae4fc1b48`.
+
+The exact source comparison confirms:
+- `consensus/core/src/config/params.rs` is identical on master and #34 (blob `7b98ffc7587baf7731dcb974a3017a6b8ee02a74`). The current 10-BPS profile and its 100-block/1,000-DAA-score coinbase maturity configuration are not changed by #34.
+- #34's `consensus/src/processes/coinbase.rs` diff adds two synthetic reward-ledger tests only; it does not change the production reward implementation. The tests explicitly mark their opaque scripts/synthetic mergeset as construction-only, not accepted UTXO, B or H3 evidence.
+- #34's `rpc/service/src/service.rs` does change production behavior: it makes UTXO-index query failures propagate as errors and restricts non-loopback peer admission when a PQ chain identity is configured. This is an RPC/service guard, not a P2P version-message Chain ID/genesis handshake; see RQ-19.
+- The reward-accounting semantics in the current master remain the baseline: source blue rewards go to their source payout scripts; eligible red rewards are aggregated to the merging block's miner payout; non-DAA red blocks contribute fees only, not subsidy. The new tests improve regression evidence but do not prove real ASIC/Stratum payouts or long-run DAG reward fairness.
+
+This re-check prevents a common overclaim: a synthetic reward ledger test passing in Mining #34 is not evidence that pool shares, accepted blue blocks, red-block aggregation, maturity and spendable rewards have been qualified end-to-end.
+
 ## 5. Research outputs expected before a recommendation
 
 1. A source ledger with pinned primary references, dates, units and source-quality labels.
