@@ -1,6 +1,6 @@
 # RQ-01 / D19 — MuHash fixed-header opening and post-quantum assurance
 
-**Snapshot:** 9 December 2026. **Qaspa master:** `90cc09675cacd4bd4ab76c443c513b3ca5028747` (the intervening master update is CI-only; the MuHash/import source paths audited below are pinned to this exact tree).  
+**Snapshot:** 9 December 2026. **Qaspa master:** `bc8f0e04983adb68fb9f4f6d0d1bff3ff7835f75` (master advanced from `90cc0967` with execution-plan documentation only; all MuHash/import/emission source paths audited below were rechecked and remain pinned to `90cc0967`).  
 **Status:** non-normative cryptographic research supplement. It does not select a replacement accumulator, change protocol bytes, create a new D-item or authorize a full-L1 PQ claim.
 
 ## Executive conclusion
