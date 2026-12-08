@@ -29,12 +29,12 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 
 ## Deep review — Kaspa PQ trajectory and unresolved Qaspa choices
 
-- [RQ Deep Review](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) covers Kaspa's historical KIP-16 verifier path and its current STARK 0x21 deprecation/unsound status, KOC, signature families, UTXO commitment alternatives and adversarial test requirements. No usable native PQ ZK verifier is evidenced for new Kaspa deployments. Non-normative.
+- [RQ Deep Review](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) covers Kaspa's KIP-16 Active opcode framework and the separate deprecation of its legacy RISC Zero STARK 0x21 verifier for new deployments, plus KIP-22 P2MR, KOC, signature families, UTXO commitment alternatives and adversarial test requirements. Official high-level docs and the merged verifier deprecation guidance are inconsistent; this discrepancy is recorded. Non-normative.
 - **LtHash caution:** ePrint 2026/2083 reports ~2^81 queries for LtHash16 but also a parameter-specific support requirement around 550^8 elements across two colliding states. Qaspa must derive its own maximum from final D07 supply/minimum-output rules before deciding; do not infer safety or infeasibility from query complexity alone.
 
 ## Critical upstream security update — RISC Zero / KIP-16
 
-Kaspa's native RISC Zero STARK verifier tag `0x21` is documented as **unsound and deprecated**. Merged rusty-kaspa PR #1176 preserves the legacy 4.0.4 circuit only for consensus compatibility and separately updates the RISC Zero Groth16 SDK to patched 3.1.0/3.0.6. Important distinction: GHSA's detailed claim-substitution flaw concerns RISC Zero's Groth16 wrapper/recursion path; PR #1176 independently labels the legacy STARK circuit unsound. Generic BN254 Groth16 tag `0x20` is active but not PQ-safe. Do not describe Kaspa as offering a usable native PQ ZK verifier for new deployments. See [deep review §2.7](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md). The older RQ-14 row below refers to historical source discovery; its current status is superseded by this correction.
+Kaspa's KIP-16 remains **Active** as a general ZK precompile framework, but the specific legacy RISC Zero STARK verifier tag `0x21` is marked deprecated/unsound for new deployments by merged rusty-kaspa PR #1176. Merged rusty-kaspa PR #1176 preserves the legacy 4.0.4 circuit only for consensus compatibility and separately updates the RISC Zero Groth16 SDK to patched 3.1.0/3.0.6. Important distinction: GHSA's detailed claim-substitution flaw concerns RISC Zero's Groth16 wrapper/recursion path; PR #1176 independently labels the legacy STARK circuit unsound. Generic BN254 Groth16 tag `0x20` is active but not PQ-safe. Do not treat legacy tag 0x21 as a recommended new-deployment verifier. The official high-level Toccata docs still list it as a PQ STARK mode, so this is a documentation inconsistency that should be resolved with maintainers. See [deep review §2.7](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md). The older RQ-14 row below refers to historical source discovery; its current status is superseded by this correction.
 
 ## Proof-of-work quantum risk
 
@@ -62,7 +62,7 @@ The Ethereum Foundation's 6 Dec 2026 warning says BN254 should be treated as ins
 
 ## Cross-chain PQ migration comparison
 
-The deep review now compares Kaspa with Bitcoin BIP-360/BIP-361 (draft output/migration proposals) and Ethereum's leanXMSS/leanVM, account abstraction and hash-based commitment roadmap. Use these as comparative design evidence, not as Qaspa decisions. Bitcoin's P2MR mitigates long-exposure key risk but is not a PQ signature; Ethereum's hash-based validator signatures introduce state/aggregation costs; Kaspa's current native STARK 0x21 is deprecated. See [RQ Deep Review §2.10](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+The deep review now compares Kaspa with Bitcoin BIP-360/BIP-361 (draft output/migration proposals) and Ethereum's leanXMSS/leanVM, account abstraction and hash-based commitment roadmap. Use these as comparative design evidence, not as Qaspa decisions. Bitcoin's P2MR mitigates long-exposure key risk but is not a PQ signature; Ethereum's hash-based validator signatures introduce state/aggregation costs; Kaspa's legacy native STARK 0x21 verifier is deprecated for new deployments, although KIP-16 remains Active as a broader opcode framework. See [RQ Deep Review §2.10](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
 
 ## Ethereum roadmap timing caution
 
@@ -125,7 +125,7 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 | RQ-11 | Receiver privacy and metadata leakage | Stage A; no B unlinkability claim. |
 | RQ-12 | ZK and future proof-system lanes | Exploratory/future; no new verifier or VM in B. |
 | RQ-13 | Random backed batches vs deterministic key derivation | Decide before final public backup format; do not silently change the current covered-batch design. |
-| RQ-14 | Alternative signatures, scripts and ZK verification | Research only; direct ML-DSA remains the B candidate. Kaspa's legacy native STARK 0x21 is unsound/deprecated for new deployments; generic BN254 Groth16 0x20 is not PQ-safe and has a separate classical warning. |
+| RQ-14 | Alternative signatures, scripts and ZK verification | Research only; direct ML-DSA remains the B candidate. Kaspa's legacy native STARK 0x21 verifier is deprecated for new deployments; generic BN254 Groth16 0x20 is independent of the RISC Zero advisory and is not PQ-safe, with a separate classical warning. |
 | RQ-15 | Wallet key-inventory lifetime | Current cap is 1,024; bound the public profile or qualify lossless expansion/rollover before a lifetime promise. |
 | RQ-16 | Wallet false Accepted inference for conflicting transactions | Source-level counterexample; native Rust/selected-chain negative qualification remains. |
 | RQ-17 | Final signed transaction vs user-confirmed intent | Verify the final C-signed bytes are bound to W's durable intent before broadcast; caller contract remains to qualify. |

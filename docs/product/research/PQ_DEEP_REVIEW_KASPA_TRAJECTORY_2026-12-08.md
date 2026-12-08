@@ -25,7 +25,7 @@
 At the inspected `kaspanet/kips` master, the README lists KIP-16 (ZK precompile), KIP-17 (covenants), KIP-20 (covenant IDs) and KIP-21 (partitioned sequencing commitment). It does not list a finalized PQ signature scheme or a finalized UTXO commitment replacement.
 
 - KIP-17/20 supply covenant and lineage primitives; they are not PQ signatures.
-- Historical KIP-16 text defines Groth16 tag 0x20 (not quantum-safe) and RISC0-Succinct STARK tag 0x21 (originally described as post-quantum). **Current status supersedes that description:** tag 0x21 is now documented as unsound/deprecated for new deployments (see §2.7); it is retained only for legacy consensus compatibility. This is proof verification, not a PQ transaction signature or UTXO commitment.
+- Historical KIP-16 text defines Groth16 tag 0x20 (not quantum-safe) and RISC0-Succinct STARK tag 0x21 (originally described as post-quantum). **Current implementation status is more nuanced:** KIP-16 itself remains Active and the generic OpZkPrecompile framework is live. However, merged rusty-kaspa PR #1176 marks the RISC Zero STARK 0x21 verifier types deprecated/unsound for new deployments while preserving the legacy 4.0.4 verifier only for consensus compatibility (see §2.7). This is proof verification, not a PQ transaction signature or UTXO commitment.
 - KIP-21's `SeqStateRoot` is explicitly distinct from the UTXO commitment. It must not be mistaken for a MuHash replacement.
 - A tentative roadmap and public research prototypes are not consensus approval.
 
@@ -37,7 +37,7 @@ Primary source: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf67
 |---|---|---|
 | Covenant OTS vault KOC1/KOC2 | Public Rust/Argent/Silverscript prototype; hash-chain one-time signature; sequential guard; KOC2 receive/credit flows. | Experimental repo; own README and crypto note require independent audit; open issues exist. |
 | Native hash-signature verification | Public author discussion and author-reported speed comparison with script verification. | No finalized PQ KIP or released network-wide PQ verifier evidenced in inspected KIP index. Exact scheme, benchmark and consensus integration require verification. |
-| ZK proof verification (KIP-16) | Historical KIP text specified Groth16 0x20 and RISC0 STARK 0x21. | Current status: 0x21 is unsound/deprecated for new deployments (§2.7); 0x20 is BN254 Groth16 and not PQ-safe. | Do not use 0x21 in new deployments; this layer does not protect transaction signatures or UTXO commitments. |
+| ZK proof verification (KIP-16) | KIP-16 remains Active and specifies the OpZkPrecompile framework with Groth16 0x20 and RISC0 STARK 0x21. | PR #1176 marks the native STARK verifier implementation deprecated/unsound for new deployments while preserving legacy consensus verification; generic BN254 Groth16 0x20 is independent of the RISC Zero advisory but not PQ-safe. Public docs still list 0x21 as a proof mode, so docs and implementation guidance need reconciliation. | Do not use legacy 0x21 in new deployments pending an explicitly reviewed replacement; proof verification does not protect transaction signatures or UTXO commitments. |
 | UTXO commitment | Hash queue, LtHash shadow experiment, dual commitment and Merkle alternatives discussed. | No single reviewed replacement established by inspected official KIP index. |
 | Migration plan | Tentative short-term sequencing described by Kaspa researchers. | Directional research, not a binding protocol/release commitment. |
 
@@ -95,13 +95,15 @@ The 6 December R&D Weekly report records a tentative sequence: review/publish th
 
 The report explicitly calls this plan tentative. The official KIP index does not show a finalized PQ transaction-signature or UTXO replacement KIP at the inspected revision. Track each step by primary KIP/PR/commit and distinguish author proposal, KCC draft, merged code, testnet deployment, mainnet activation and independent audit.
 
-## 2.7 Critical upstream security correction: KIP-16 RISC Zero STARK tag 0x21 is deprecated and unsound
+## 2.7 Critical upstream security correction: legacy RISC Zero STARK tag 0x21 is deprecated for new deployments
 
-The earlier summary that treated KIP-16 tag `0x21` as an available PQ verifier is stale and must not be used for architecture decisions.
+The earlier summary that treated tag `0x21` as an unqualified, currently recommended PQ verifier was too broad. KIP-16 remains marked Active in the official KIP index and its general OpZkPrecompile framework remains live; the specific legacy RISC Zero STARK implementation is a separate matter.
 
 - RISC Zero published critical advisory [GHSA-g6qg-9j8p-7j87](https://github.com/risc0/risc0/security/advisories/GHSA-g6qg-9j8p-7j87) on 11 November 2026. It describes claim-digest substitution in the RISC Zero Groth16 wrapper/recursion path: a prover holding one valid receipt could cause an attacker-chosen `ReceiptClaim` (including image ID, journal and exit code) to be accepted. Patched components include `risc0-zkvm 3.1.0`, `risc0-groth16 3.0.6`, recursion circuit 4.1.0 and a new Groth16 trusted setup/verifying key. Older RISC Zero receipts must be regenerated for the patched system. This advisory affects the RISC Zero Groth16 path, not Kaspa's separate generic BN254 Groth16 tag 0x20.
 - Kaspa merged [rusty-kaspa PR #1176](https://github.com/kaspanet/rusty-kaspa/pull/1176) to upgrade its RISC Zero Groth16 SDK to the patched 3.1.0/3.0.6 path and new verifying key. Separately, the same PR preserves native STARK tag 0x21 using a legacy verifier port of RISC Zero 4.0.4 for consensus compatibility, calls that legacy circuit unsound, and deprecates native STARK for new deployments. Do not conflate the two facts: the advisory's detailed claim-substitution vulnerability concerns the RISC Zero Groth16 wrapper/recursion path; the PR independently labels the legacy STARK circuit unsound. The PR reports byte-for-byte verification of the seven legacy verifier source files and 168 txscript/ZK SDK tests passing.
-- Current Kaspa developer docs now label native STARK 0x21 deprecated/unsound; the ZK script pricing page warns against new deployment. The generic Groth16 0x20 verifier remains available but is not post-quantum (BN254 pairing security is quantum-vulnerable).
+- Merged rusty-kaspa PR #1176 explicitly adds Rust deprecation annotations to the legacy `R0SuccinctPrecompile`, receipt and hash-function types, with the note that they are vulnerable to GHSA-g6qg-9j8p-7j87 and must not be used for new deployments. It retains a verifier-only port of the old 4.0.4 recursion circuit for consensus compatibility. The PR body explicitly calls that legacy circuit unsound.
+- The official KIP index still lists KIP-16 as **Active**. The high-level Toccata based-apps documentation still lists RISC Zero Succinct tag 0x21 as a STARK proof mode with post-quantum properties. This conflicts with the more specific implementation/deprecation guidance in merged PR #1176. Treat the KIP as active for the general opcode framework, but do not infer that legacy tag 0x21 is recommended for new deployments. This documentation inconsistency should be raised with Kaspa maintainers.
+- The generic BN254 Groth16 verifier (`0x20`) is independent of RISC Zero and explicitly unaffected by the RISC Zero advisory; it is nevertheless not post-quantum because of its pairing assumptions. The Ethereum Foundation's separate BN254 classical warning is a different claim and must not be conflated with GHSA.
 - Therefore, **do not describe Kaspa as currently offering a usable native PQ ZK verifier for new deployments**. The old KIP-16 text still describes the original STARK path, but current docs and the merged implementation/security response supersede that old descriptive text for deployment status.
 
 **Qaspa impact:** no direct change to the current Stage B ML-DSA payment signature decision. It materially changes any future ZK/rollup/proof-system plan: do not copy tag 0x21 or its legacy circuit into Qaspa; require a fresh verifier/proof system, pinned patched dependencies, independent circuit audit, negative claim-substitution tests, proof regeneration/migration policy and explicit deployment status. Keep RQ-14 separate from transaction-signature PQ and UTXO-state commitment PQ.
@@ -231,7 +233,7 @@ Sources:
 
 | Ecosystem | Public direction | Maturity evidenced | What it does NOT prove |
 |---|---|---|---|
-| Kaspa | Covenant OTS prototype; tentative native hash-signature work; hash queue/LtHash experiments; historical STARK 0x21 now unsound/deprecated (§2.7). | Public experimental repos, active KIPs and merged SDK/security response; no final PQ signature/UTXO replacement migration evidenced. | Not a complete PQ network migration or an adopted final architecture. |
+| Kaspa | KIP-16 Active opcode framework; legacy RISC Zero STARK 0x21 verifier deprecated for new deployments (§2.7); proposed KIP-22 P2MR exposure hardening (§2.13); open epoch-bound LtHash PR #50. | Public experimental repos, active KIPs and merged SDK/security response; no final PQ signature/UTXO replacement migration evidenced. | Not a complete PQ network migration or an adopted final architecture. |
 | Bitcoin | BIP-360 P2MR and BIP-361 legacy signature migration proposals. | Draft proposals; not activated. | No deployed PQ signatures or complete protection from short-exposure attacks. |
 | Ethereum | leanXMSS/leanVM, account abstraction, hash-based blob commitments and multi-client interop. | EF states an end-2027 goal for PQ posture; its September protocol-priorities snapshot places temporary MV-PQ at J* and full L* readiness later (2029 Strawmap planning snapshot). | Neither date is a confirmed fork promise; MV-PQ is explicitly a reduced-guarantee temporary safeguard, not full PQ completion. |
 | Qaspa | ML-DSA-44 Stage B candidate; separate research on state commitment and chain identity. | Candidate implementation plus open independent review/qualification; no public Mainnet launch. | Cannot claim full-L1 PQ security from payment signatures alone. |
@@ -296,6 +298,33 @@ The proposal combines:
 
 Primary source: https://github.com/kaspanet/kips/pull/50
 Proposed draft file: https://github.com/kaspanet/kips/blob/f2981bcad763fa664064fc1b8e2fc84e22ea143f/kip-XXXX.md
+
+## 2.13 Kaspa KIP-22 P2MR — useful exposure reduction, not a PQ signature
+
+Kaspa's KIPs repository has an open non-draft PR [#37, "KIP22 - P2MR ScriptPublicKey for quantum resistance"](https://github.com/kaspanet/kips/pull/37). It proposes a new ScriptPublicKey version committing to a Merkle root of alternative spending scripts, with no key-path spend. The output reveals no public key; spending supplies a Merkle proof, selected leaf script and witness, then executes that leaf using Kaspa Script.
+
+**What it can achieve**
+- Reduces long-term exposure of secp256k1 public keys while funds remain in an unspent P2MR output.
+- Reveals only the selected branch rather than every possible condition.
+- Reuses BLAKE2b/Merkle logic and the existing script engine; no new PQ primitive is inherent in the P2MR container itself.
+- Could provide a migration surface for a future hash-based or lattice-based signature leaf if the script engine and wallet support it.
+
+**What it does not achieve**
+1. It does not make secp256k1 signatures quantum-safe. When a leaf uses a classical signature, the public key becomes visible at spend time and is exposed to a short-window attack before confirmation; P2MR only reduces long-exposure risk.
+2. It does not provide a post-quantum signature algorithm. A PQ leaf requires a concrete, reviewed hash-based or lattice-based signature verifier, transaction binding, wallet support and consensus resource pricing.
+3. It is not yet an adopted KIP or shipped consensus feature. KIP-22 is an open proposal; the official KIP README does not list it as Active.
+4. The companion rusty-kaspa PR #761 adding Falcon-512 padded verification is still an old Draft PR (last update 9 Dec 2025), with a WASM dependency/build issue described by its author. It is not evidence of a production-ready PQ verifier.
+5. The KIP discussion itself identifies integration questions: KIP-5 message signing needs Merkle-aware support; KIP-10 witness/mass limits; KIP-17 asset/covenant execution compatibility; and Merkle reconstruction CPU/DoS and propagation costs. These need concrete worst-case analysis, not only a 150–250 LOC estimate.
+
+**Objective comparison**
+- P2MR is a reasonable *exposure-hardening* mechanism and can coexist with PQ script leaves; it is not a substitute for Stage B's direct ML-DSA transaction authorization.
+- Bitcoin BIP-360 has a similar long-exposure motivation, but Qaspa should not call either design "fully quantum-resistant" unless the spending leaf is itself PQ and the short-window risk is addressed.
+- For Qaspa MVP, do not add P2MR merely because the proposal says "quantum resistance". It is not required for the current direct ML-DSA spend path. Re-evaluate only if a concrete wallet-compatibility or long-term legacy-fund migration need justifies the consensus change.
+
+Primary sources:
+- KIP-22 P2MR proposal PR #37: https://github.com/kaspanet/kips/pull/37
+- Falcon-512 padded verifier Draft PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
+- Official KIP index (KIP-22 is not listed as Active): https://github.com/kaspanet/kips/blob/master/README.md
 
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
@@ -413,7 +442,7 @@ Do not conflate hashrate ownership, pool attribution, template selection, share 
 | LtHash16 as an unchanged dual-commitment backstop | 3/10 | The ePrint attack reports ~2^81 queries/~2^101 scalar operations, but exact parameter-specific support requirement (~550^8 elements) may dominate practical feasibility. Exact Kaspa mapping and Qaspa max support remain unverified. | Reproduce attack and support bound; derive Qaspa's supply-based maximum elements; compare strengthened parameters and costs; decide whether dual commitment adds meaningful independent security. |
 | Dual commitment improves migration safety | 4/10 | Plausible but disagreement and historical root semantics undefined. | Formal conjunctive rule, migration proof, fault injection and independent security argument. |
 | ML-DSA alone justifies "full-L1 PQ" | 1/10 | Category error: signatures do not cover state commitment, PoW, bootstrap, transport or history. | Layered claim and independent review of each trust boundary. |
-| Kaspa has selected one final PQ architecture | 2/10 | Multiple signature/state directions remain open. Historical KIP-16 STARK 0x21 is now unsound/deprecated (§2.7); open KIPs PR #50 proposes epoch-bound LtHash but is not adopted (§2.12). No final PQ signature/state migration is evidenced. | Track each proposal's maturity; require accepted KIP, merged code, release notes, independent cryptographic audit and actual deployment/activation evidence. |
+| Kaspa has selected one final PQ architecture | 2/10 | Multiple signature/state directions remain open. KIP-16 remains Active but legacy STARK 0x21 is deprecated for new deployments (§2.7); proposed KIP-22 P2MR and open LtHash PR #50 are not adopted (§§2.12–2.13). No final PQ signature/state migration is evidenced. | Track each proposal's maturity; require accepted KIP, merged code, release notes, independent cryptographic audit and actual deployment/activation evidence. |
 
 Confidence is confidence in the assessment, not a cryptographic security level.
 
@@ -452,7 +481,9 @@ Every finding must be labelled **PRIMARY FACT**, **AUTHOR CLAIM**, **INDEPENDENT
 - KIP-21: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/kip-0021.md
 - Proposed epoch-bound LtHash KIP PR #50: https://github.com/kaspanet/kips/pull/50
 - Proposed KIP-XXXX source at pinned PR head: https://github.com/kaspanet/kips/blob/f2981bcad763fa664064fc1b8e2fc84e22ea143f/kip-XXXX.md
-- Kaspa native STARK deprecation / SDK update PR #1176: https://github.com/kaspanet/rusty-kaspa/pull/1176
+- Kaspa native STARK legacy verifier deprecation / SDK update PR #1176: https://github.com/kaspanet/rusty-kaspa/pull/1176
+- Kaspa KIP-22 P2MR proposal PR #37: https://github.com/kaspanet/kips/pull/37
+- Kaspa Falcon-512 padded verifier Draft PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
 - RISC Zero GHSA-g6qg-9j8p-7j87: https://github.com/risc0/risc0/security/advisories/GHSA-g6qg-9j8p-7j87
 - Ethereum Foundation BN254 warning: https://blog.ethereum.org/en/2026/12/06/bn254-security-warning
 - Solana SIMD-0215: https://github.com/solana-foundation/solana-improvement-documents/blob/e1a275311c0297d8b7e024be968a350f219fcf01/proposals/0215-accounts-lattice-hash.md
