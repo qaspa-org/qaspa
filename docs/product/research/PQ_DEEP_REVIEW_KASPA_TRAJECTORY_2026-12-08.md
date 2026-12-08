@@ -263,7 +263,7 @@ Evidence and limitations:
 5. Test whether any proposed "quantum-resistant PoW" would actually improve security after ASIC centralization, energy costs and implementation/activation complexity. Do not assume a different hash or larger digest alone solves Grover search.
 6. Keep the security claim layered: PQ spend authorization, state commitment, PoW search economics, bootstrap/checkpoints and network resilience require separate threat models.
 
-**Provisional implication:** retain kHeavyHash for the current MVP unless a reproducible Qaspa-specific model demonstrates a material and actionable risk. Do not add a PoW replacement or quantum-specific consensus change from a generic Grover exponent. This is an important Mainnet research/monitoring topic, not a new Testnet feature.
+**Provisional implication:** retain kHeavyHash for the current MVP. The best current primary comparative evidence argues Bitcoin SHA-256 mining is not practically threatened by Grover under modeled architectures; this materially lowers the general concern. Qaspa-specific uncertainty remains because no equivalent kHeavyHash/GHOSTDAG model is cited. Do not add a PoW replacement or quantum-specific consensus change from a generic Grover exponent. This is Mainnet monitoring/research, not a Testnet feature.
 
 ## 2.12 New upstream LtHash proposal #50 — critical review, not endorsement
 
@@ -326,15 +326,17 @@ Primary sources:
 - Falcon-512 padded verifier Draft PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
 - Official KIP index (KIP-22 is not listed as Active): https://github.com/kaspanet/kips/blob/master/README.md
 
-### Newer quantum-PoW evidence: distinguish theoretical advantage from practical feasibility
+### 2026 PRX Quantum assessment supersedes simplistic Grover-mining claims — but only for Bitcoin/SHA-256
 
-The earlier Bitcoin-mining model (2023) shows that a quantum miner's cost per block depends on Grover-iteration cost, iteration rate and measurement cadence; its "16-minute peaceful miner" optimum is specific to Bitcoin's 10-minute Poisson block model, not a general quantum hashrate conversion. https://doi.org/10.1016/j.bcra.2023.100141
+The 2026 Perspective *Securing Elliptic Curve Cryptocurrencies against Quantum Vulnerabilities: Resource Estimates and Mitigations* (Babbush et al., PRX Quantum 7, 031001; authors include Google Quantum AI, Ethereum Foundation and Stanford) explicitly concludes that Grover-based attacks on **Bitcoin SHA-256 PoW** are not practically relevant over the next several decades under the architectures and assumptions it analyzes. It gives two reasons: quantum error-correction overhead consumes nearly all of Grover's quadratic speedup, and Grover search does not parallelize well, whereas ASIC acceleration and massive parallelization dominate Bitcoin mining. Even under a deliberately fantastical assumption of one SHA-256 computation per 1 μs error-correction cycle, its illustrative quantum miner reaches only 0.25 TH/s versus a representative S19 Pro at roughly 110 TH/s; under more realistic assumptions the modeled rate falls by over ten orders of magnitude. The authors say Bitcoin mining is not directly threatened by CRQCs in their model. https://doi.org/10.1103/j3xf-bw18
 
-A newer resource-estimate paper, *Securing Elliptic Curve Cryptocurrencies against Quantum Vulnerabilities: Resource Estimates and Mitigations* (PRX Quantum, 2026), argues that Grover mining is not a practical threat in the coming decades under its hardware assumptions: quantum error-correction overhead consumes most of the quadratic speedup, Grover search does not parallelize well, and the paper's deliberately fantastical assumption of one SHA-256 per 1 μs error-correction cycle still yields only 0.25 TH/s, far below a representative S19 Pro ASIC. https://doi.org/10.1103/j3xf-bw18
+**Important evidence boundary:** the paper's ZK proof validates its *Shor/ECDLP circuit resource estimates*, not the Grover-mining conclusion. The PoW section is an analytical estimate for Bitcoin's SHA-256 and its ASIC ecosystem; it is not a kHeavyHash circuit benchmark, a Kaspa/GHOSTDAG simulation, or an independent audit of Qaspa. Its "next several decades" conclusion must not be copied verbatim to Qaspa without matching the algorithm and network parameters.
 
-**How to reconcile them:** these papers answer different questions. The 2023 work derives conditions under which a hypothetical quantum miner could gain a cost advantage; the 2026 work estimates whether plausible error-corrected hardware reaches those conditions. Neither is a kHeavyHash/GHOSTDAG-specific resource estimate. The newer paper materially lowers the near-term practical concern, but does not prove Qaspa immune indefinitely.
+The 2023 paper *Conditions for advantageous quantum Bitcoin mining* explores a different, conditional economic model and shows that hypothetical advantage depends on iteration speed/cost, measurement cadence and block interval. Its "peaceful miner" optimum is specific to Bitcoin's 10-minute Poisson model, not a universal quantum hashrate conversion. https://doi.org/10.1016/j.bcra.2023.100141
 
-**Qaspa-specific follow-up:** do not convert Grover's square-root query advantage into "2x hashrate". Before any PoW change, estimate reversible kHeavyHash oracle gates/qubits/depth, fault-tolerant runtime and energy, then compare cost per accepted blue block under Qaspa's target interval, DAA and stale/merge behavior. Keep quantum PoW as monitoring/research, not a Testnet MVP implementation requirement.
+**How to reconcile them:** the 2023 paper explores the mathematical/economic conditions for advantage; the 2026 PRX paper argues those conditions are not practically reached for Bitcoin SHA-256 mining under its modeled quantum hardware, due to error-correction cost and poor parallel scaling. For Qaspa, the 2026 result is strong reason **not** to invent a quantum-PoW emergency or replace kHeavyHash based on Grover's square-root query bound alone. It is not proof of permanent immunity because kHeavyHash and GHOSTDAG are not directly modeled.
+
+**Qaspa-specific follow-up:** only reopen the PoW design if a reproducible reversible-kHeavyHash resource estimate and GHOSTDAG/DAA economic model demonstrate a material advantage. Compare cost per accepted blue block, not abstract query complexity; include circuit gates/qubits/depth, fault-tolerant runtime/energy, measurement cadence, stale/merge behavior, ASIC parallelism and miner/pool concentration. Keep this as research/monitoring, not a Testnet MVP implementation requirement.
 
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
@@ -496,7 +498,7 @@ Every finding must be labelled **PRIMARY FACT**, **AUTHOR CLAIM**, **INDEPENDENT
 - Kaspa Falcon-512 padded verifier Draft PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
 - RISC Zero GHSA-g6qg-9j8p-7j87: https://github.com/risc0/risc0/security/advisories/GHSA-g6qg-9j8p-7j87
 - Ethereum Foundation BN254 warning: https://blog.ethereum.org/en/2026/12/06/bn254-security-warning
-- PRX Quantum 2026 resource estimate for quantum attacks and PoW mining: https://doi.org/10.1103/j3xf-bw18
+- PRX Quantum 2026 resource estimate and explicit Bitcoin SHA-256 PoW assessment (see §2.11; Grover mining not practically relevant under modeled assumptions): https://doi.org/10.1103/j3xf-bw18
 - Quantum Bitcoin mining cost model (2023): https://doi.org/10.1016/j.bcra.2023.100141
 - Kaspa Rusty v2.1.0 release including PR #1176: https://github.com/kaspanet/rusty-kaspa/releases/tag/v2.1.0
 - Open Kaspa ZK infrastructure review question #1058 (no public answer recorded): https://github.com/kaspanet/rusty-kaspa/issues/1058
