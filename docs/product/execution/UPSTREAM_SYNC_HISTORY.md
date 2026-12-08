@@ -1,7 +1,7 @@
 # Qaspa upstream synchronization history and operating ledger
 
 **Status:** living, append-only integration journal  
-**Last verified snapshot:** 8 December 2026 (UTC)  
+**Last verified snapshot:** 8 December 2026 (UTC); pre-refresh master snapshot b05c9b9bad8af962d68b2d34cfc166181476e6a1 (812 ahead / 172 behind).  
 **Repository:** qaspa-org/qaspa  
 **Upstream:** kaspanet/rusty-kaspa
 
@@ -15,12 +15,13 @@ This journal records what was synchronized, adapted, retained, deferred or rejec
 | Upstream master snapshot | 68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1 | Upstream master at the 8 December 2026 comparison; commit dated 29 November 2026 |
 | Qaspa inventory baseline | 625fba6976268fe26ec49806ab3f97ab8fdecd85 | Qaspa source baseline used by the full 172-commit inventory; merged 5 December 2026 |
 | Sync plan source | 84297986a9921ccee03f4c43b63e17163b10506a | Pinned full synchronization plan and canonical decision inventory |
-| Current PR #18 documentation head | a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac | Latest inspected plan/ledger branch head; PR #18 remains Draft and is not merged into master |
+| Current PR #18 plan/ledger branch head | a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac | Latest inspected plan/ledger branch head; PR #18 remains Draft and is not merged into master |
 | Final Sync #29 source head | 0ac74c4309c040119a25bb30437275b64126687f | Exact source parent used by the Sync merge |
 | Sync #29 merge commit | 9997a346e848ca256df853244f53c9aaf878c8c7 | Normal two-parent merge into Qaspa master, 8 December 2026 03:52:05 UTC |
 | Qaspa source snapshot before journal docs | ae341d771216d7c165e356e673a3cf06b1b9cdfa | Master after Core #33; exact source snapshot used for the original 799-ahead / 172-behind comparison |
 | Intermediate Qaspa comparison snapshot | a5a8d75fdceb4a370dceeb27ea4727299ba46820 | Master after three documentation-only journal commits; 802 ahead / 172 behind |
-| Latest verified comparison snapshot | fb03ba10040549a16b2e8a035258b73bedd04b90 | Master at 8 December 2026 12:32:45 UTC; 807 ahead / 172 behind; subsequent journal edits are documentation-only |
+| Previous verified comparison snapshot | fb03ba10040549a16b2e8a035258b73bedd04b90 | Master at 8 December 2026 12:32:45 UTC; 807 ahead / 172 behind; superseded by the b05c9b9 snapshot below |
+| Latest verified comparison snapshot before this journal refresh | b05c9b9bad8af962d68b2d34cfc166181476e6a1 | Master at 8 December 2026 12:38:26 UTC; 812 ahead / 172 behind; compare base upstream 68cf8a51 and head master; merge-base 3be6630 |
 
 The pinned inventory contains **172 upstream commits** and **225 Qaspa-side commits**: 397 commit-ledger rows total. Its path comparison records 669 upstream-side changed paths, 2,495 Qaspa-side changed paths and 141 overlapping paths. All 172 upstream-side commits have explicit decisions; all 225 Qaspa-side rows have commit-level review; the inventory reports zero unreviewed commit rows and zero unresolved overlap rows. These are structural/source-review results, not proof that every possible runtime behavior or deferred change has been implemented.
 
@@ -41,7 +42,7 @@ At the latest verified Qaspa master **fb03ba10040549a16b2e8a035258b73bedd04b90**
 - Qaspa master at the 802/172 comparison: **a5a8d75fdceb4a370dceeb27ea4727299ba46820**.
 - Latest verified Qaspa comparison (807/172): **fb03ba10040549a16b2e8a035258b73bedd04b90**.
 
-These are Git ancestry counts, not a code-completion score. A Qaspa adaptation can implement the intent of an upstream commit under a new Qaspa SHA; Git still counts the original upstream SHA as absent from Qaspa ancestry. The ahead count (807 at the latest recorded snapshot) includes fork-specific and documentation history, not 807 unreviewed upstream changes.
+These are Git ancestry counts, not a code-completion score. A Qaspa adaptation can implement the intent of an upstream commit under a new Qaspa SHA; Git still counts the original upstream SHA as absent from Qaspa ancestry. The ahead count (812 at the latest recorded pre-refresh snapshot) includes fork-specific and documentation history, not 812 unreviewed upstream changes.
 
 **Do not make these numbers zero with a wholesale upstream merge, an `ours` merge, or history rewriting.** That could mark DEFER/REJECT commits as ancestors without applying or validating their changes. The intended success measure is a refreshed, reviewed commit/path inventory plus explicit implementation mapping and tests—not cosmetically aligned ahead/behind counters.
 
@@ -92,9 +93,17 @@ The detailed inventory is maintained on the current Draft PR #18 branch at exact
 - [Qaspa changed paths](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/qaspa-changed-paths.tsv)
 - [Upstream changed paths](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/upstream-changed-paths.tsv)
 
-The PR #18 head update from plan source 84297986 to a52f6364 was a documentation scope clarification (+112/−38 across two existing documents); it did not replace the inventory, ledger, map or workflows. The inventory's detailed source pins remain common base 3be6630, upstream 68cf8a51 and Qaspa baseline 625fba69.
+The commit 84297986a9921ccee03f4c43b63e17163b10506a itself was a documentation scope clarification relative to its parent (+112/−38 across two existing documents); that single commit did not change the inventory, ledger, map, tooling or workflows. Do not confuse that commit with the later full PR #18 branch delta: compare 84297986...a52f6364 reports **28 commits ahead** and changes in **eight workflow files**; the canonical inventory, 397-row ledger, 172-row map and path sidecars are unchanged across that interval.
+
+At this verification, PR #18 remains open Draft at [a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac](https://github.com/qaspa-org/qaspa/commit/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac). Compared with current master [b05c9b9bad8af962d68b2d34cfc166181476e6a1](https://github.com/qaspa-org/qaspa/commit/b05c9b9bad8af962d68b2d34cfc166181476e6a1), it is **525 commits ahead / 587 behind**, has 32 changed files and GitHub reports mergeable=false. It is the planning/inventory PR, not a code parent to Sync #29. Do not merge or rebase it wholesale; any future reconciliation must preserve its canonical inventory/tooling while reconciling generic CI with current master and the actual #29 integration.
+
+Exact-head evidence for a52f6364: [Upstream Sync Inventory run 47908958168](https://github.com/qaspa-org/qaspa/actions/runs/47908958168) completed **1/1 SUCCESS**. Its log checked out the exact a52f6364 head, ran **34 tests**, validated the 172-row implementation map (11 PORT / 44 ADAPT / 94 DEFER / 23 REJECT), and uploaded artifact **16102096701** (450,113 bytes; ZIP SHA256 5fa63bd58925ebe68241f3a7bb2c646454feda947a32d64414b48a3f430cc877). The independently re-read branch files contain 397 unique ledger rows (172 upstream + 225 Qaspa), 172 unique implementation-map rows and 141 overlap rows. [Root Tests run 47908957651](https://github.com/qaspa-org/qaspa/actions/runs/47908957651) completed **8/8 SUCCESS**, but its log tested synthetic merge candidate 62b5c0d23c2f8f4b3fe61ac302d852895517968d against then-base 7a9428a045852a7a86628384764477bbd621f857, not current master b05c9b9; it is not evidence that PR #18 is mergeable against current master. Services API 47908957874, Services Explorer 47908957533, Services Python 47908957621 and Cancel Stale 47908958101 also completed successfully. The inventory result is structural consistency, not runtime synchronization qualification, merge readiness or owner approval.
+
+The inventory's detailed source pins remain common base 3be6630, upstream 68cf8a51 and Qaspa baseline 625fba69.
 
 The inventory README records that the earlier snapshot 66aef64f had 172 upstream and 200 Qaspa-side rows (372 total); the refresh to Qaspa baseline 625fba69 added 25 Qaspa-side commits, including intervening Qaspa PR history, resulting in 225 Qaspa-side rows (397 total). The 25-commit endpoint delta was 24 paths (22 Markdown and two test files); the inventory review found no production-source, build, dependency or workflow paths in that particular delta. Exact blobs and path manifests are recorded in CURRENT_BASELINE and the TSVs.
+
+The 8 December 12:38 UTC master snapshot b05c9b9bad8af962d68b2d34cfc166181476e6a1 supersedes the earlier fb03ba10 comparison: 68cf8a51... → master reports **812 ahead / 172 behind**, with common ancestor 3be6630fea6eccc87c906b632f3cd1ec2152907a. The five commits after fb03ba10 (032a485d, 7c976eed, 1e79d434, 464c4f9a, b05c9b9b) are documented in §4.5; their combined delta is limited to docs/product/README.md, this execution README, this history file and the source-target crosswalk. No runtime source, manifest, lockfile or workflow path changed in that five-commit interval. This is the verified pre-refresh snapshot; this journal update itself is another documentation-only commit, so the next comparison must use live refs rather than reusing 812/172.
 
 The full inventory also contains source-path, overlap, non-overlap, restoration-path and large-import review sidecars. These record review coverage and its limits; a structural path review is not an exhaustive security audit or a substitute for runtime qualification.
 
@@ -162,7 +171,44 @@ Exact final-source checks on Sync head 0ac74c43:
 Post-merge verification:
 - [Master push Tests run 47982141812](https://github.com/qaspa-org/qaspa/actions/runs/47982141812), exact merge SHA 9997a346: **8/8 jobs successful**.
 
-The later Core #33 merge advanced Qaspa master to **ae341d771216d7c165e356e673a3cf06b1b9cdfa**. That is a downstream Qaspa product integration after Sync #29; it does not change the historical identity of the Sync #29 merge commit or imply a new upstream refresh. The subsequent journal commits 4d25bfee, 8637c6b2 and a5a8d75f are documentation-only and do not change runtime source. The next synchronization snapshot must use the live master SHA at capture time; the latest recorded comparison here used **a5a8d75fdceb4a370dceeb27ea4727299ba46820**.
+The later Core #33 merge advanced Qaspa master to **ae341d771216d7c165e356e673a3cf06b1b9cdfa**. That is a downstream Qaspa product integration after Sync #29; it does not change the historical identity of the Sync #29 merge commit or imply a new upstream refresh. The subsequent journal commits 4d25bfee, 8637c6b2 and a5a8d75f were documentation-only at the time of that earlier snapshot. The a5a8d75f comparison is historical; the later Core and journal-only snapshots are recorded in §§4.4–4.5.
+
+
+### 4.4 Downstream Qaspa Core integration after Sync #29 — PR #33, 8 December 2026
+
+PR #33 was a Qaspa-owned Stage B Core implementation integrated **after** Sync #29. It is not an additional upstream import and does not change any of the 172 upstream decision rows or the identity of the Sync #29 merge.
+
+- Exact Core PR head: **edf11b78c610f46799d4e37350f119c9a241c182**.
+- Actual master merge commit: [**ae341d771216d7c165e356e673a3cf06b1b9cdfa**](https://github.com/qaspa-org/qaspa/commit/ae341d771216d7c165e356e673a3cf06b1b9cdfa).
+- Ordered parents: Sync #29 merge **9997a346e848ca256df853244f53c9aaf878c8c7**, then Core head **edf11b78c610f46799d4e37350f119c9a241c182**.
+- Actual master tree: **442c0c6fa4e8c86061562c7a9f6bdbe2cb71b636**. The exact synthetic candidate **e055e18a3b344146735d91b7732a15075cd41574** has the same tree, so the pre-merge package trial is valid for the identical source tree.
+- [PR #33](https://github.com/qaspa-org/qaspa/pull/33) was merged normally; no upstream SHA or Sync #29 mapping was rewritten.
+
+Actual post-merge evidence:
+- [Master Tests run 48046131347](https://github.com/qaspa-org/qaspa/actions/runs/48046131347): **8/8 jobs PASS**; Test Suite **1,185/1,185 executed tests passed, 0 failed, 27 skipped**; no-ASM **29/29 PASS**. The real two-node PQ payment/relay/spend test passed.
+- [PQ native run 48046131197](https://github.com/qaspa-org/qaspa/actions/runs/48046131197): **134 tests, 0 failed, 0 ignored** across 14 result groups; real two-node PQ payment/relay/spend passed.
+- [ML-DSA E2E run 48046131338](https://github.com/qaspa-org/qaspa/actions/runs/48046131338): unit, integration and Docker E2E jobs passed; Docker evidence includes **6/6 ML-DSA tests** and **3/3 transaction creation/mining/propagation tests**. The scheduled Wallet Core Fuzz job was skipped by its nightly condition and is not counted as PASS.
+- [Package Trial run 47992883210](https://github.com/qaspa-org/qaspa/actions/runs/47992883210): **7/7 PASS**, including Rust 1.88 MSRV, Linux/Windows package builds, Windows/macOS TLS, SDK/pool contracts and ML-DSA/airgap. It checked the exact synthetic merge tree, which is identical to the actual master merge tree.
+
+This closes the bounded Stage B Core foundation PR only. It does not claim Wallet H2–H5, full Mining/Services MVP, public testnet/mainnet or P0-15 release readiness. Downstream Mining #34 and Services #35 remain separate workstreams.
+
+### 4.5 Journal-only updates and latest ancestry comparison — 8 December 2026
+
+After the fb03ba10 snapshot (807/172), five documentation commits advanced master to b05c9b9:
+
+| Commit | UTC | Subject |
+|---|---|---|
+| [032a485d](https://github.com/qaspa-org/qaspa/commit/032a485d5a670d1248867c4e375014e722e694ac) | 12:33:56 | docs(sync): record latest verified ancestry snapshot |
+| [7c976eed](https://github.com/qaspa-org/qaspa/commit/7c976eed72bff8181b8971fb4a61c96bfa86417d) | 12:36:08 | docs(sync): verify three additional source target mappings |
+| [1e79d434](https://github.com/qaspa-org/qaspa/commit/1e79d4344fb5f1fd74c15b9b8a85c039f0f7b59c) | 12:37:19 | docs(sync): reconcile product index and provenance counts |
+| [464c4f9a](https://github.com/qaspa-org/qaspa/commit/464c4f9a15685ebaac27bd802274f961b6aeac75) | 12:38:08 | docs(sync): explain aggregate merge provenance boundaries |
+| [b05c9b9b](https://github.com/qaspa-org/qaspa/commit/b05c9b9bad8af962d68b2d34cfc166181476e6a1) | 12:38:26 | docs(sync): reconcile crosswalk coverage counts |
+
+The live compare fb03ba10040549a16b2e8a035258b73bedd04b90...master reports **5 ahead / 0 behind** and only four changed paths: docs/product/README.md, docs/product/execution/README.md, docs/product/execution/UPSTREAM_SYNC_HISTORY.md and docs/product/execution/UPSTREAM_SYNC_SOURCE_TARGET_CROSSWALK.tsv. The compare 68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1...master resolves to **812 ahead / 172 behind**, with merge-base **3be6630fea6eccc87c906b632f3cd1ec2152907a**. The compare from Core merge ae341d77 to master contains 13 commits and only documentation paths; no runtime source changed after the Core merge in this interval.
+
+The crosswalk integrity check at this snapshot confirms **55 rows** (11 PORT / 44 ADAPT; 34 implement / 21 retain), with **33 rows carrying target references** (32 implement rows plus one retain/test-compatibility row). Those rows reference **41 distinct Qaspa target commit SHAs**, and all 41 are present in the frozen 224-row target commit snapshot (223 PR commits plus merge). The 20 retain/no-replay rows have no new target commit by design. The two aggregate upstream merge rows — **399ebb57c7abf4957748343586b3987af14d4c64** and **0ae28f939e61994a11eb8eb6dd775255e2924afb** — are intentionally not assigned a single target SHA; constituent-level provenance is credited only where a separate crosswalk row has explicit evidence; otherwise it remains unresolved rather than inferred. Do not guess a one-to-one mapping for either aggregate row.
+
+The b05c9b9 comparison is the frozen **pre-this-entry** snapshot. This journal refresh itself is another documentation-only commit; the next refresh must fetch live master and upstream refs again. Neither 812/172 nor any later ahead/behind value is a completion percentage.
 
 ## 5. What is complete, deferred, rejected, or still open
 
@@ -192,7 +238,7 @@ A DEFER trigger is permission to re-evaluate, not automatic permission to import
 
 For each new upstream update, create a new dated snapshot rather than moving old pins in place.
 
-1. **Freeze inputs.** Record current common ancestor, upstream master SHA/tree, Qaspa master SHA/tree and capture time. The next Qaspa baseline must start from actual current master (latest recorded comparison: a5a8d75fdceb4a370dceeb27ea4727299ba46820; re-fetch live master before running the tool), not the old 625fba69 source baseline.
+1. **Freeze inputs.** Record current common ancestor, upstream master SHA/tree, Qaspa master SHA/tree and capture time. The next Qaspa baseline must start from actual current master (latest recorded pre-refresh comparison: b05c9b9bad8af962d68b2d34cfc166181476e6a1; re-fetch live master before running the tool), not the old 625fba69 source baseline.
 2. **Refresh the inventory.** Use the reviewed inventory tool and workflow described in the pinned [sync-inventory README](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/docs/plans/sync-inventory/README.md) and [tool usage](https://github.com/qaspa-org/qaspa/blob/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac/scripts/upstream-sync/README.md). Regenerate commit ancestry, changed-path manifests and overlap checks from exact Git refs.
 3. **Preserve decisions by identity.** Carry a prior decision only when commit/path identity and relevant base/upstream/Qaspa blob identities still match. New commits, changed patches, changed overlapping blobs or changed applicability require review. Never assign a new commit the old decision just because its message or path looks similar.
 4. **Review new and changed rows.** For each new upstream SHA, record PORT/ADAPT/DEFER/REJECT, reason, selected hunks/files, dependencies, Qaspa owner, entry trigger where deferred and concrete acceptance. Re-check existing equivalents before creating code.
