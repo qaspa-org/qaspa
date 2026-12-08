@@ -108,14 +108,6 @@ Do not normalize partial pool lists to 100%. Keep raw source snapshots and obser
 - Which responsibilities are controlled by a pool operator, a template provider, a local miner node, a Stratum bridge or a sharechain?
 - What is the smallest Qaspa-specific simulator/test matrix needed before discussing a mitigation?
 
-### RQ-18J — Solo-mining variance versus pool smoothing at Qaspa block rate
-
-- If the final network retains the current inherited 10-BPS code baseline, how much solo reward variance do different miner hash shares experience over 1h/1d/7d/30d windows?
-- How do raw block-find counts differ from GHOSTDAG blue/red acceptance, mergeset reward attribution, coinbase maturity, fees and actual spendable payout?
-- At what hash share and payout window does solo variance become acceptable for home/small miners, and when does pool smoothing materially improve cash-flow predictability?
-- How much variance reduction is obtained by centralizing share accounting/payout, and which alternative mechanisms (PPLNS, PPS/FPPS, PROP, decentralized sharechain) introduce different risk/custody costs?
-- Which Qaspa-native simulations are needed before D17 decides whether pooled mining is needed at public Mainnet?
-
 ### RQ-18I — Real pool implementations and DAG-aware reward accounting
 
 - Which production Kaspa pool implementations are open source and inspectable, and which parts do they actually own: Stratum, template construction, share validation, block submission, share windows, accounting, maturity tracking, treasury custody, payouts and observability?
@@ -124,6 +116,14 @@ Do not normalize partial pool lists to 100%. Keep raw source snapshots and obser
 - What trust remains centralized in a pool operator even when the pool code is open source or uses multiple TCP edge regions?
 - What historical failure modes appeared in decentralized sharechains: share variance, coinbase/output bloat, dust, sharechain reorganizations, payout proofs and small-miner participation?
 - Which pieces are useful reference implementations only, and which would require a new Qaspa-specific protocol/security review?
+
+### RQ-18J — Solo-mining variance versus pool smoothing at Qaspa block rate
+
+- If the final network retains the current inherited 10-BPS code baseline, how much solo reward variance do different miner hash shares experience over 1h/1d/7d/30d windows?
+- How do raw block-find counts differ from GHOSTDAG blue/red acceptance, mergeset reward attribution, coinbase maturity, fees and actual spendable payout?
+- At what hash share and payout window does solo variance become acceptable for home/small miners, and when does pool smoothing materially improve cash-flow predictability?
+- How much variance reduction is obtained by centralizing share accounting/payout, and which alternative mechanisms (PPLNS, PPS/FPPS, PROP, decentralized sharechain) introduce different risk/custody costs?
+- Which Qaspa-native simulations are needed before D17 decides whether pooled mining is needed at public Mainnet?
 
 
 ### First-order solo block-count variance model — illustrative only
