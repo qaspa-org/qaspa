@@ -29,7 +29,7 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 
 ## Deep review — Kaspa PQ trajectory and unresolved Qaspa choices
 
-- [RQ Deep Review](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) covers KIP-16's separate PQ-described STARK verifier, KOC, signature families, UTXO commitment alternatives and adversarial test requirements. Non-normative.
+- [RQ Deep Review](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) covers Kaspa's historical KIP-16 verifier path and its current STARK 0x21 deprecation/unsound status, KOC, signature families, UTXO commitment alternatives and adversarial test requirements. No usable native PQ ZK verifier is evidenced for new Kaspa deployments. Non-normative.
 - **LtHash caution:** ePrint 2026/2083 reports ~2^81 queries for LtHash16 but also a parameter-specific support requirement around 550^8 elements across two colliding states. Qaspa must derive its own maximum from final D07 supply/minimum-output rules before deciding; do not infer safety or infeasibility from query complexity alone.
 
 ## Critical upstream security update — RISC Zero / KIP-16
@@ -117,7 +117,7 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 | RQ-11 | Receiver privacy and metadata leakage | Stage A; no B unlinkability claim. |
 | RQ-12 | ZK and future proof-system lanes | Exploratory/future; no new verifier or VM in B. |
 | RQ-13 | Random backed batches vs deterministic key derivation | Decide before final public backup format; do not silently change the current covered-batch design. |
-| RQ-14 | Alternative signatures, scripts and ZK verification | Research only; direct ML-DSA remains the B candidate. |
+| RQ-14 | Alternative signatures, scripts and ZK verification | Research only; direct ML-DSA remains the B candidate. Kaspa's legacy native STARK 0x21 is unsound/deprecated for new deployments; generic BN254 Groth16 0x20 is not PQ-safe and has a separate classical warning. |
 | RQ-15 | Wallet key-inventory lifetime | Current cap is 1,024; bound the public profile or qualify lossless expansion/rollover before a lifetime promise. |
 | RQ-16 | Wallet false Accepted inference for conflicting transactions | Source-level counterexample; native Rust/selected-chain negative qualification remains. |
 | RQ-17 | Final signed transaction vs user-confirmed intent | Verify the final C-signed bytes are bound to W's durable intent before broadcast; caller contract remains to qualify. |
