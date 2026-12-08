@@ -49,6 +49,12 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 
 ### RQ-19E — Public network operations
 
+- What minimum operator diversity, seed redundancy, version reporting and incident response are needed for Public Testnet and Mainnet?
+- How are seed records and peer addresses updated, checked and withdrawn after compromise or prolonged outage?
+- How are node software versions, chain identity, genesis, RPC endpoints and P2P endpoints verified during bootstrap?
+- What monitoring detects abnormal peer churn, seed anomalies, routing changes, delayed propagation and network partitions?
+- Which controls are operational practices, which require code changes, and which would change the trust/governance model?
+
 ### RQ-19F — Immutable chain identity and cross-network isolation
 
 - Is one immutable Qaspa Chain ID bound non-circularly to the independently reproducible genesis and included in the peer-handshake trust decision?
@@ -56,12 +62,6 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 - Do Testnet profiles have unique identities beyond a suffix/display name, and do wallets, RPC, miners, services and on-disk data paths all map to the same expected identity?
 - Are DNS-seeded and peer-gossiped addresses accepted only after the peer's immutable network identity has been checked?
 - Does a cross-network negative E2E prove rejection before address gossip, IBD, block relay, mining or wallet signing can consume the wrong network's state?
-
-- What minimum operator diversity, seed redundancy, version reporting and incident response are needed for Public Testnet and Mainnet?
-- How are seed records and peer addresses updated, checked and withdrawn after compromise or prolonged outage?
-- How are node software versions, chain identity, genesis, RPC endpoints and P2P endpoints verified during bootstrap?
-- What monitoring detects abnormal peer churn, seed anomalies, routing changes, delayed propagation and network partitions?
-- Which controls are operational practices, which require code changes, and which would change the trust/governance model?
 
 ## 3. Source collection (classified, not conclusions)
 
