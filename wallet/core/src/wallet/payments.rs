@@ -17,7 +17,9 @@ use crate::tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentO
 use kaspa_consensus_core::config::params::{Params, pq_devnet_params};
 use kaspa_consensus_core::tx::Transaction;
 use kaspa_rpc_core::RpcUtxosByAddressesEntry;
+use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_txscript::extract_pq_commitment;
+use kaspa_wrpc_client::KaspaRpcClient;
 
 /// The fee rate (sompi per gram of mass) the wallet pays; the confirmed `max_fee` bounds the result.
 pub const PQ_FEE_RATE: f64 = 1.0;
@@ -282,9 +284,10 @@ impl Wallet {
     /// duplicate and never double-counted). The client may deliver the subscription to the node after the snapshot
     /// request, so a gap is possible; it is never assumed away: whenever the view and a fresh query differ, pending
     /// notifications are drained and a new snapshot replaces the view, until they agree (`converged`) or time runs
-    /// out. After a lost connection the old listener is unregistered, the node identity is checked again (retried
-    /// until the node is back and synced) and a new subscription and snapshot follow. Every notified entry must be an
-    /// owned destination whose script commits to that key. The listener is unregistered on every exit.
+    /// out. Each subscription uses a connection of its own to the wallet's node, closed when it ends. After a lost
+    /// connection the node identity is checked again over the wallet's connection (retried until the node is back
+    /// and synced) and a new connection, subscription and snapshot follow. Every notified entry must be an owned
+    /// destination whose script commits to that key.
     pub async fn pq_watch(&self, secret: &Secret, seconds: u64, mut on_change: impl FnMut(String)) -> Result<PqWatchReport> {
         use kaspa_notify::connection::{ChannelConnection, ChannelType};
         use kaspa_rpc_core::Notification;
@@ -297,14 +300,9 @@ impl Wallet {
         let mut report = PqWatchReport::default();
         let mut view = UtxoView::new();
         let scope = || kaspa_notify::scope::UtxosChangedScope::new(owned.keys().cloned().collect());
-        // A listener whose connection was lost. It is released only over a live connection: an Unsubscribe queued
-        // on a dead socket blocks the client's subscriber task, and the client's own reconnect (which first stops
-        // its notifier) then never returns. Releasing it before the new registration resets the notifier's counts,
-        // so the new subscription really reaches the node.
-        let mut stale: Option<kaspa_notify::listener::ListenerId> = None;
         loop {
-            // (re)subscribe: the connection must be back (re-established here: the client may not retry by itself),
-            // and the node synced and on the expected chain
+            // (re)subscribe: the wallet's connection must be back (re-established here: the client may not retry by
+            // itself), and the node synced and on the expected chain
             loop {
                 self.pq_reconnect(deadline).await?;
                 match bounded(self.pq_verify_node(), deadline, "node identity check").await {
@@ -313,27 +311,29 @@ impl Wallet {
                     Err(_) => workflow_core::task::sleep(std::time::Duration::from_millis(500)).await,
                 }
             }
-            let rpc = self.rpc_api();
-            if let Some(old) = stale.take() {
-                let _ = bounded(async { Ok(rpc.stop_notify(old, scope().into()).await?) }, deadline, "stop_notify").await;
-                let _ = bounded(async { Ok(rpc.unregister_listener(old).await?) }, deadline, "unregister_listener").await;
-            }
+            // Each subscription has a connection of its own to the same node. The wallet's client shares one
+            // subscriber with the wallet's own processor, whose Unsubscribe queued on a dead socket at a transport
+            // loss holds every later subscription back until it times out: a new subscription over it may not reach
+            // the node for the whole watch. A fresh connection has no such queue and no stale subscription state.
+            let watch = match self.pq_watch_connection(deadline).await {
+                Ok(watch) => watch,
+                Err(err) if now_ms() >= deadline => return Err(err),
+                Err(_) => {
+                    workflow_core::task::sleep(std::time::Duration::from_millis(500)).await;
+                    continue;
+                }
+            };
             let channel = Channel::<Notification>::unbounded();
             let listener =
-                rpc.register_new_listener(ChannelConnection::new("pq watch", channel.sender.clone(), ChannelType::Persistent));
+                watch.register_new_listener(ChannelConnection::new("pq watch", channel.sender.clone(), ChannelType::Persistent));
             let outcome =
-                self.pq_watch_subscription(&owned, &channel, listener, &mut view, &mut report, deadline, &mut on_change).await;
-            if !self.is_connected() || matches!(outcome, Ok(WatchEnd::Disconnected)) {
-                // keep it for release after the reconnect (or leave it with the dead connection on the way out)
-                stale = Some(listener);
-            } else {
-                // Stop the address scope explicitly, give the Unsubscribe time to reach the node before the socket
-                // may close (a node without Core's notify fix would otherwise fail its own unregistration), then
-                // release the listener.
-                let _ = bounded(async { Ok(rpc.stop_notify(listener, scope().into()).await?) }, deadline, "stop_notify").await;
-                workflow_core::task::sleep(std::time::Duration::from_millis(1000)).await;
-                let _ = bounded(async { Ok(rpc.unregister_listener(listener).await?) }, deadline, "unregister_listener").await;
+                self.pq_watch_subscription(&owned, &watch, &channel, listener, &mut view, &mut report, deadline, &mut on_change).await;
+            if watch.rpc_client().is_connected() {
+                let _ = bounded(async { Ok(watch.stop_notify(listener, scope().into()).await?) }, deadline, "stop_notify").await;
+                let _ = bounded(async { Ok(watch.unregister_listener(listener).await?) }, deadline, "unregister_listener").await;
             }
+            // a lost connection may not close cleanly: bounded, and then dropped either way
+            let _ = bounded(async { Ok(watch.disconnect().await?) }, deadline, "watch disconnect").await;
             match outcome? {
                 WatchEnd::Deadline => break,
                 WatchEnd::Disconnected => {
@@ -375,6 +375,23 @@ impl Wallet {
         Ok(())
     }
 
+    /// A new connection to the wallet's node, with the wallet's encoding, for one watch subscription.
+    async fn pq_watch_connection(&self, deadline: u64) -> Result<Arc<KaspaRpcClient>> {
+        use kaspa_wrpc_client::prelude::{ConnectOptions, ConnectStrategy};
+        let main = self.try_wrpc_client().ok_or_else(|| Error::custom("the wallet has no wRPC client to watch with"))?;
+        let url = main.url().ok_or_else(|| Error::custom("the wallet's node has no URL"))?;
+        let watch = Arc::new(KaspaRpcClient::new_with_args(main.encoding(), Some(&url), None, None, None)?);
+        let options = ConnectOptions {
+            block_async_connect: true,
+            strategy: ConnectStrategy::Fallback,
+            url: Some(url),
+            connect_timeout: Some(std::time::Duration::from_millis(WATCH_STEP_MS)),
+            ..Default::default()
+        };
+        bounded(async { Ok(watch.connect(Some(options)).await.map(|_| ())?) }, deadline, "watch connect").await?;
+        Ok(watch)
+    }
+
     /// A UTXO query that ends the subscription as `Disconnected` when the connection is (about to be reported) lost:
     /// the wallet's connection flag is updated asynchronously, so a transport error waits briefly for it.
     async fn pq_watch_scan(&self, owned: &AHashMap<Address, [u8; 32]>) -> Result<Option<UtxoView>> {
@@ -396,6 +413,7 @@ impl Wallet {
     async fn pq_watch_subscription(
         &self,
         owned: &AHashMap<Address, [u8; 32]>,
+        watch: &Arc<KaspaRpcClient>,
         channel: &workflow_core::channel::Channel<kaspa_rpc_core::Notification>,
         listener: kaspa_notify::listener::ListenerId,
         view: &mut UtxoView,
@@ -407,10 +425,9 @@ impl Wallet {
         use kaspa_notify::scope::UtxosChangedScope;
         use kaspa_rpc_core::Notification;
 
-        let rpc = self.rpc_api();
         // a start_notify that does not return (a connection half way down) counts as a lost connection
         if bounded(
-            async { Ok(rpc.start_notify(listener, UtxosChangedScope::new(owned.keys().cloned().collect()).into()).await?) },
+            async { Ok(watch.start_notify(listener, UtxosChangedScope::new(owned.keys().cloned().collect()).into()).await?) },
             deadline,
             "start_notify",
         )
@@ -494,7 +511,7 @@ impl Wallet {
                 return Ok(WatchEnd::Deadline);
             }
             // checked every iteration, so a stream of notifications cannot starve disconnect detection or the check
-            if !self.is_connected() {
+            if !self.is_connected() || !watch.rpc_client().is_connected() {
                 return Ok(WatchEnd::Disconnected);
             }
             if now_ms() >= next_check {
