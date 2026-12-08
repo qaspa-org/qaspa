@@ -33,7 +33,7 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 
 ## Critical upstream security update — RISC Zero / KIP-16
 
-Kaspa's native RISC Zero STARK verifier tag `0x21` is now documented as **unsound and deprecated** following GHSA-g6qg-9j8p-7j87. Merged rusty-kaspa PR #1176 preserves the legacy 4.0.4 circuit only for consensus compatibility and updates the Groth16 SDK to patched RISC Zero 3.1.0/3.0.6; generic Groth16 tag `0x20` is not PQ-safe. Do not describe Kaspa as offering a usable native PQ ZK verifier for new deployments. See [deep review §2.7](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+Kaspa's native RISC Zero STARK verifier tag `0x21` is documented as **unsound and deprecated**. Merged rusty-kaspa PR #1176 preserves the legacy 4.0.4 circuit only for consensus compatibility and separately updates the RISC Zero Groth16 SDK to patched 3.1.0/3.0.6. Important distinction: GHSA's detailed claim-substitution flaw concerns RISC Zero's Groth16 wrapper/recursion path; PR #1176 independently labels the legacy STARK circuit unsound. Generic BN254 Groth16 tag `0x20` is active but not PQ-safe. Do not describe Kaspa as offering a usable native PQ ZK verifier for new deployments. See [deep review §2.7](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
 
 ## How agents should use this library
 
