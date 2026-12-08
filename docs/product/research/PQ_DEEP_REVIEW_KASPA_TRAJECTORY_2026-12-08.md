@@ -37,7 +37,7 @@ Primary source: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf67
 |---|---|---|
 | Covenant OTS vault KOC1/KOC2 | Public Rust/Argent/Silverscript prototype; hash-chain one-time signature; sequential guard; KOC2 receive/credit flows. | Experimental repo; own README and crypto note require independent audit; open issues exist. |
 | Native hash-signature verification | Public author discussion and author-reported speed comparison with script verification. | No finalized PQ KIP or released network-wide PQ verifier evidenced in inspected KIP index. Exact scheme, benchmark and consensus integration require verification. |
-| ZK proof verification (KIP-16) | KIP-16 specifies Groth16 tag 0x20 and RISC0-Succinct STARK tag 0x21. | Groth16 is explicitly not PQ-safe; STARK tag 0x21 is described as post-quantum, but activation/deployed version, circuit and verifier assurance need verification. |
+| ZK proof verification (KIP-16) | Historical KIP text specified Groth16 0x20 and RISC0 STARK 0x21. | Current status: 0x21 is unsound/deprecated for new deployments (§2.7); 0x20 is BN254 Groth16 and not PQ-safe. | Do not use 0x21 in new deployments; this layer does not protect transaction signatures or UTXO commitments. |
 | UTXO commitment | Hash queue, LtHash shadow experiment, dual commitment and Merkle alternatives discussed. | No single reviewed replacement established by inspected official KIP index. |
 | Migration plan | Tentative short-term sequencing described by Kaspa researchers. | Directional research, not a binding protocol/release commitment. |
 
