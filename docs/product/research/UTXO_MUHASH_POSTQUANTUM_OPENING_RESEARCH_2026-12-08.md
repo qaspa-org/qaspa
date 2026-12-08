@@ -28,6 +28,8 @@ The schedule sum was independently recomputed from the exact 426-entry SUBSIDY_B
 | Deflationary phase after Crescendo (10-BPS per-block div_ceil) | 257,865,195,302,312,000 | 2,578,651,953.023120 |
 | **Total** | **2,837,624,244,542,025,200** | **28,376,242,445.420252** |
 
+**Upstream parity check:** I independently fetched the same source paths from kaspanet/rusty-kaspa master 68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1. The 426-entry subsidy table and 2,629,800-second month constant are byte-for-byte identical. The Mainnet deflationary DAA start (15,519,600), pre-deflationary subsidy (50,000,000,000 sompi per block), 10-BPS profile and Crescendo activation (110,165,000) are also identical. Therefore this conditional supply/UTXO-count bound applies to the inspected Kaspa Mainnet schedule as well as Qaspa's inherited Mainnet schedule; it is not a Qaspa-specific monetary parameter difference.
+
 The reproducible calculation for each table month \(i\) is:
 \[
 T_i=[iM,(i+1)M),\quad M=2{,}629{,}800,\quad A=94{,}645{,}400,
