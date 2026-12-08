@@ -63,6 +63,25 @@ The 6 December R&D Weekly report records a tentative sequence: review/publish th
 
 The report explicitly calls this plan tentative. The official KIP index does not show a finalized PQ transaction-signature or UTXO replacement KIP at the inspected revision. Track each step by primary KIP/PR/commit and distinguish author proposal, KCC draft, merged code, testnet deployment, mainnet activation and independent audit.
 
+## 2.7 Critical upstream security correction: KIP-16 RISC Zero STARK tag 0x21 is deprecated and unsound
+
+The earlier summary that treated KIP-16 tag `0x21` as an available PQ verifier is stale and must not be used for architecture decisions.
+
+- RISC Zero published critical advisory [GHSA-g6qg-9j8p-7j87](https://github.com/risc0/risc0/security/advisories/GHSA-g6qg-9j8p-7j87) on 11 November 2026. It describes claim-digest substitution in the Groth16 wrapper/recursion path: a prover holding one valid receipt could cause an attacker-chosen `ReceiptClaim` (including image ID, journal and exit code) to be accepted. Patched components include `risc0-zkvm 3.1.0`, `risc0-groth16 3.0.6`, recursion circuit 4.1.0 and a new Groth16 trusted setup/verifying key. Older receipts must be regenerated for the patched system. The advisory affects RISC Zero's Groth16 path; do not incorrectly attribute it to Kaspa's generic BN254 Groth16 tag 0x20.
+- Kaspa merged [rusty-kaspa PR #1176](https://github.com/kaspanet/rusty-kaspa/pull/1176) to upgrade its RISC Zero Groth16 SDK to the patched 3.1.0/3.0.6 path and new verifying key. The same PR explicitly preserves native STARK tag 0x21 using a legacy verifier port of RISC Zero 4.0.4 for consensus compatibility, calls that circuit unsound, and deprecates native STARK for new deployments. The PR reports byte-for-byte verification of the seven legacy verifier source files and 168 txscript/ZK SDK tests passing.
+- Current Kaspa developer docs now label native STARK 0x21 deprecated/unsound; the ZK script pricing page warns against new deployment. The generic Groth16 0x20 verifier remains available but is not post-quantum (BN254 pairing security is quantum-vulnerable).
+- Therefore, **do not describe Kaspa as currently offering a usable native PQ ZK verifier for new deployments**. The old KIP-16 text still describes the original STARK path, but current docs and the merged implementation/security response supersede that old descriptive text for deployment status.
+
+**Qaspa impact:** no direct change to the current Stage B ML-DSA payment signature decision. It materially changes any future ZK/rollup/proof-system plan: do not copy tag 0x21 or its legacy circuit into Qaspa; require a fresh verifier/proof system, pinned patched dependencies, independent circuit audit, negative claim-substitution tests, proof regeneration/migration policy and explicit deployment status. Keep RQ-14 separate from transaction-signature PQ and UTXO-state commitment PQ.
+
+Primary sources:
+- Advisory: https://github.com/risc0/risc0/security/advisories/GHSA-g6qg-9j8p-7j87
+- Kaspa merged fix/deprecation: https://github.com/kaspanet/rusty-kaspa/pull/1176
+- Kaspa SDK upgrade issue: https://github.com/kaspanet/rusty-kaspa/issues/1173
+- Current Kaspa source map: https://docs.kaspa.org/programmability/references
+- Current script pricing/deprecation warning: https://docs.kaspa.org/programmability/script-pricing
+- Current ZK guidance: https://docs.kaspa.org/programmability/inline-zk
+
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
 Inspected repository: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
@@ -91,6 +110,36 @@ Primary sources:
 - https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/contracts/receive_vault.ag
 - https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/docs/cryptography.md
 - https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/docs/wallet.md
+
+## 2.8 Hash-queue UTXO commitment — primary design note and unresolved proof obligations
+
+The design is now available as a primary author gist: https://gist.github.com/someone235/cdaec4cd48a3447621f0e70f77769bd0. Treat it as a proposal, not a consensus specification or independent audit.
+
+The note specifies:
+- append `+x` for creation and `-x` for spend, where x commits to outpoint and complete UTXO encoding;
+- each spend inspects at most six queue-front entries, drops stale negative/positive pairs and rotates still-live positives to the tail;
+- the header root combines head hash, queue length and tail hash; the note suggests BLAKE2b-256 outer root plus BLAKE2b-384 record/link hashes;
+- pruning-point sync opens the ordered event history and live records batchwise, newest-first, checking each batch boundary against the committed root;
+- a stated bound of at most 2N+2 queue entries for N live UTXOs, under the note's assumptions;
+- initial queue creation in outpoint order; each block starts from selected parent's queue and applies net removals then net additions in outpoint order;
+- two materialized queues, virtual/pruning-point UTXO sets and a per-block journal; queue and UTXO updates must commit atomically.
+
+**Strong properties:** the fixed-root opening argument is hash-based; batch verification can reject a bad snapshot earlier than a whole-list download; the cleanup work per spend is bounded in the proposed rule; a deterministic selected-parent/order rule is explicitly described.
+
+**Critical open obligations before calling it consensus-ready:**
+1. Prove the 2N+2 bound for all valid sequences and define exact assumptions (one create/one spend per outpoint, no zero/duplicate semantics, netting rules). The gist provides an induction sketch, not independent proof.
+2. Prove queue state is a deterministic function of the full consensus history including selected-parent transitions, mergeset ordering, blue/red rewards, multiple spends/creates in one block and reorgs. Same live UTXO set can intentionally have different roots; this is a history commitment, not a set-only accumulator.
+3. Define the activation boundary: how new nodes validate old MuHash commitments and how old nodes behave after activation. Preserve historical header validation; prove no attacker can exploit an unverified bridge from old commitment to new queue root.
+4. Prove queue journal rollback/forward is atomic across crash, pruning-point advancement and selected-parent reorg. Specify retained consumed-prefix bytes/reference lifetime and database batch boundaries.
+5. Verify snapshot opening is complete and canonical: every live digest maps to exactly one unique outpoint/full UTXO; no omitted live entries, duplicate records, alternate encodings, malformed lengths or cross-domain ambiguity.
+6. Evaluate adversarial queue growth near the claimed 2N+2 bound, including spend-near-tail patterns, mass spends, low churn and long periods without cleanup. Confirm worst-case disk and replay time, not only average traffic.
+7. Benchmark full-history event storage, two materialized queues, rollback journal, snapshot bandwidth and CPU against MuHash and SMT using identical retention policies and realistic UTXO distributions.
+8. Independently audit the cryptographic reduction for a fixed accepted header/root and the consensus encoding/domain separation. A hash-only design still relies on collision/second-preimage properties and correct state transition logic.
+9. Clarify the suggested BLAKE2b-384 vs BLAKE3 options: BLAKE3's 48-byte output does not imply a 384-bit internal chaining state. Select a hash based on a stated quantum/classical security target and implementation analysis, not digest output length alone.
+
+**Provisional view:** hash queue is a serious and unusually concrete candidate, and its bounded cleanup/snapshot design merits a reproducible Rust/RocksDB prototype. It is not yet demonstrated to be safer/faster end-to-end than MuHash or a Merkle design. The unresolved history/activation/reorg/journal proof obligations are consensus-critical. Do not select it for Qaspa or the MVP from the gist or a synthetic Python test alone.
+
+Primary design note: https://gist.github.com/someone235/cdaec4cd48a3447621f0e70f77769bd0
 
 ## 4. RQ-01/RQ-09 — expand UTXO-state comparison
 
@@ -220,6 +269,7 @@ Every finding must be labelled **PRIMARY FACT**, **AUTHOR CLAIM**, **INDEPENDENT
 - KOC inspected master: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
 - KOC issues #1/#2/#4: https://github.com/michaelsutton/kaspa-ots-chain/issues/1 ; https://github.com/michaelsutton/kaspa-ots-chain/issues/2 ; https://github.com/michaelsutton/kaspa-ots-chain/issues/4
 - Kaspa PQV experiment: https://github.com/aglov413/kaspa-pqv/tree/960d6ed24b8babe08f67d547ad3d3a2ab4121fe8
+- Hash-queue UTXO design note (proposal): https://gist.github.com/someone235/cdaec4cd48a3447621f0e70f77769bd0
 - NIST FIPS 204/errata: https://csrc.nist.gov/pubs/fips/204/final
 - NIST FIPS 205: https://csrc.nist.gov/pubs/fips/205/final
 - NIST SP 800-208: https://csrc.nist.gov/pubs/sp/800/208/final

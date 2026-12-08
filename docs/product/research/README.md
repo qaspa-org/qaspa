@@ -31,6 +31,10 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 - [RQ Deep Review](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) covers KIP-16's separate PQ-described STARK verifier, KOC, signature families, UTXO commitment alternatives and adversarial test requirements. Non-normative.
 - **LtHash caution:** ePrint 2026/2083 reports ~2^81 queries for LtHash16 but also a parameter-specific support requirement around 550^8 elements across two colliding states. Qaspa must derive its own maximum from final D07 supply/minimum-output rules before deciding; do not infer safety or infeasibility from query complexity alone.
 
+## Critical upstream security update — RISC Zero / KIP-16
+
+Kaspa's native RISC Zero STARK verifier tag `0x21` is now documented as **unsound and deprecated** following GHSA-g6qg-9j8p-7j87. Merged rusty-kaspa PR #1176 preserves the legacy 4.0.4 circuit only for consensus compatibility and updates the Groth16 SDK to patched RISC Zero 3.1.0/3.0.6; generic Groth16 tag `0x20` is not PQ-safe. Do not describe Kaspa as offering a usable native PQ ZK verifier for new deployments. See [deep review §2.7](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+
 ## How agents should use this library
 
 **Authority and evidence states**
