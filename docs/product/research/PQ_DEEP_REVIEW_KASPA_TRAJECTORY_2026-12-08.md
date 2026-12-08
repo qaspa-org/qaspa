@@ -243,6 +243,26 @@ Primary sources:
 - Ethereum PQAI post, 23 Nov 2026: https://blog.ethereum.org/2026/11/23/pqai-0
 - Ethereum quantum-resistance roadmap: https://ethereum.org/roadmap/security/quantum-resistance/
 
+## 2.11 Proof-of-work is a separate quantum-risk surface
+
+PQ transaction signatures do not make Qaspa's PoW quantum-resistant. A quantum miner may apply Grover-style search to nonce/header candidates, but this is not the same attack as Shor against ECDSA/EdDSA, and it is not an automatic 2x hashrate multiplier.
+
+Evidence and limitations:
+- RFC 9958 says no quantum algorithm is known to break the underlying security properties of unstructured hash functions; generic quantum search is the relevant known speedup class, not a Shor-style polynomial-time break. https://datatracker.ietf.org/doc/html/rfc9958
+- NIST IR 8547 (Oct 2026) explicitly evaluates hash collision and preimage security separately and places SHA-256 collision search in Category 2 and SHA3-384 collision search in Category 4 under its security-category model. These categories are not direct PoW hashrate multipliers. https://csrc.nist.gov/pubs/ir/8547/final
+- The 2023 paper "Conditions for advantageous quantum Bitcoin mining" models a single quantum miner in a classical Bitcoin network and finds advantage depends on quantum iteration cost, speed, energy/cost and measurement interval; the model's "peaceful miner" optimum is not a universal constant and Bitcoin's 10-minute block interval does not transfer to Qaspa. https://doi.org/10.1016/j.bcra.2023.100141
+- ASIC kHeavyHash performance, energy, fabrication/supply, rental market and pool concentration remain classical operational advantages; they must be compared separately from theoretical quantum Grover search.
+
+**Qaspa-specific unresolved questions**
+1. Define the exact PoW search space and oracle for kHeavyHash: which header fields/nonce are variable, whether each Grover iteration requires a reversible kHeavyHash circuit, and the logical gate/qubit/depth cost of that circuit.
+2. Model a quantum miner's measurement cadence against Qaspa's target block interval, GHOSTDAG mergeset/blue-red acceptance, DAA response and propagation delay. Include stale-work probability and lost work on every measurement.
+3. Compare quantum and classical miners by cost per accepted blue block / expected reward, not raw hashes per second. Include electricity, quantum error correction, coherent runtime, circuit depth, parallel quantum devices, classical ASIC fleet and pool payout variance.
+4. Evaluate a mixed fleet and adversarial sudden entry: quantum miner has a small share initially, scales hardware, rents/controls a pool, or targets propagation/withholding instead of raw PoW.
+5. Test whether any proposed "quantum-resistant PoW" would actually improve security after ASIC centralization, energy costs and implementation/activation complexity. Do not assume a different hash or larger digest alone solves Grover search.
+6. Keep the security claim layered: PQ spend authorization, state commitment, PoW search economics, bootstrap/checkpoints and network resilience require separate threat models.
+
+**Provisional implication:** retain kHeavyHash for the current MVP unless a reproducible Qaspa-specific model demonstrates a material and actionable risk. Do not add a PoW replacement or quantum-specific consensus change from a generic Grover exponent. This is an important Mainnet research/monitoring topic, not a new Testnet feature.
+
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
 Inspected repository: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
@@ -405,6 +425,7 @@ Every finding must be labelled **PRIMARY FACT**, **AUTHOR CLAIM**, **INDEPENDENT
 - NIST FIPS 205: https://csrc.nist.gov/pubs/fips/205/final
 - NIST SP 800-208: https://csrc.nist.gov/pubs/sp/800/208/final
 - NIST IR 8547 (Oct 2026): https://csrc.nist.gov/pubs/ir/8547/final
+- Quantum Bitcoin mining cost model, Blockchain: Research and Applications (2023): https://doi.org/10.1016/j.bcra.2023.100141
 - IETF RFC 9958 (June 2026): https://datatracker.ietf.org/doc/html/rfc9958
 - BLAKE3 specification: https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.tex
 
