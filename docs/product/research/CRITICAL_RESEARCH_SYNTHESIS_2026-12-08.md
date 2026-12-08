@@ -23,9 +23,9 @@ The project has enough broad research coverage. The remaining risk is not a shor
 
 ## 2. Current Qaspa source and PR reality
 
-- Qaspa master is `73e2ca51a8204317d5656d916325057166a2b0ed`.
+- Qaspa master is `90cc09675cacd4bd4ab76c443c513b3ca5028747` (the latest intervening commit is the CI-only ML-DSA Docker E2E scheduling change).
 - Research PR #48 has been squash-merged into master at that SHA. It remains documentation-only.
-- Mining #34 is open at `a73bdaa29371cc02828b87c1e5f2888ae4fc1b48`; its latest additions include reward-ledger fixtures, selected-profile DAA/index-failure tests, three-node relay/reopen and reorg scenarios. The coinbase reward implementation itself is not changed by the reward-ledger test patch; the RPC service patch changes index failures to errors and adds loopback-only peer admission for the PQ development profile.
+- Mining #34 is open at `8fb8d6eaf84d0905c2a13ad69150ed9bd86000f1`. Its exact-head Baseline run `48171042107` is in progress, so the earlier successful funded H3/H4 receipts from `a73bdaa2` are historical and must not be promoted to this head. Earlier source findings about synthetic reward-ledger fixtures versus production coinbase behavior remain historical code-review evidence.
 - Services #35 is open at `a5ce161aa0ae472a3185c00aea639c3f520ab0a8`.
 - Wallet #37 is open at `edc3abde030008399ce777712b2f2384eea62f70`. Current source audit still finds: (a) temp cleanup can remove a path when `create_new` did not create/own it; (b) the separate PQ watch RPC connection does not verify the expected chain/genesis identity; (c) the Stage B workflow path filters omit wallet storage files whose changes need those checks. These are candidate-branch findings, not merged-main defects.
 - CI PR #49 is open at `4e5950d54f8b96fba158bd9bc2b76c6625087ea2`; it changes CI scheduling/test execution, not protocol security.
