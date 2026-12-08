@@ -115,7 +115,7 @@ For an ideal 256-bit hash and one fixed target, Grover second-preimage search ta
 
 The last row uses the current Mainnet emission schedule as a conditional supply-only ceiling; MAX_SOMPI is only a transaction cap, not a global supply cap. The consensus isolation validator rejects zero-value outputs, but does not impose a positive consensus dust floor in the inspected output-range check. The 11,523-sompi compact-output dust figure in the current PQ payment research must not be silently treated as a consensus minimum. If D07 later freezes a larger minimum output, the maximum target count and multi-target estimate improve accordingly.
 
-This is a query-complexity model only. It omits:
+The \(O(\sqrt{M})\) search basis is Grover's unstructured database search ([Grover 1996](https://arxiv.org/abs/quant-ph/9605043)); the \(N\)-target form above assumes the candidate predicate can coherently test membership in the target set. This is a query-complexity model only. It omits:
 - fault-tolerant BLAKE2b circuit depth, gate count, logical/physical qubits and error correction;
 - coherent membership lookup over the N target hashes;
 - the cost of obtaining a trusted full target set;
