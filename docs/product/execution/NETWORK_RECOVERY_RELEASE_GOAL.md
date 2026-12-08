@@ -1,4 +1,4 @@
-# Goal: Stage B Network Recovery, Services Reliability and Release Operations
+# Goal: Stage B End-to-End Integration, System Integrity and Recovery Qualification
 
 **Accountable implementation owner:** the existing Wallet/Services contributor (W + S), with one named lead for each active slice.  
 **Repository:** `qaspa-org/qaspa`.  
@@ -12,7 +12,9 @@ This is a continuation of the accepted MVP, not a new product phase, protocol, i
 
 ## 1. Goal and exact finish line
 
-Complete the existing Wallet and Services contributions, then make the existing Stage B network/service path recoverable and reproducible by an independent operator.
+**The central purpose of this Goal is to integrate the actual Stage B components into one coherent candidate and prove end-to-end that the complete system behaves as designed.** It is not a collection of isolated Wallet, API, Indexer or Explorer checks. The decisive result is one reproducible run in which the real node/mining path, PQ Wallet, accepted-state indexer, PostgreSQL, REST API, Socket.IO and Explorer all observe the same chain identity, accepted transactions, outpoints, exact amounts and recovery transitions.
+
+Complete the existing Wallet and Services contributions, consume the actual C/N producer contracts and H3/H4 evidence, then assemble and qualify the combined system. Network recovery, service reliability and release operations are supporting requirements that prove this integrated system remains correct under failure and can be reproduced by an independent operator.
 
 The resulting system must be able to:
 
@@ -28,7 +30,7 @@ The resulting system must be able to:
 
 **DONE means:** all applicable steps in this Goal are implemented and qualified on exact recorded source revisions; the current #35/#37 review findings are resolved; current H3/H4/H5 receipts have verified producer provenance; G7 service-side recovery scenarios and G8 cross-component comparisons pass; G9 bundle/installation/operator-recovery rehearsal is reproducible; independent review has no unresolved critical/high issue in this contributor's scope; and every excluded or unavailable capability is explicitly recorded rather than silently promoted to PASS.
 
-A green build, a healthy process, a matching tip, an old H3/H4/H5 receipt, an API response, a screenshot, an uploaded archive or a successful restore command alone does not satisfy this Goal.
+A green build, a healthy process, a matching tip, isolated subsystem PASS, an old H3/H4/H5 receipt, an API response, a screenshot, an uploaded archive or a successful restore command alone does not satisfy this Goal. The final acceptance is a combined, exact-head end-to-end result across the real component path and the required failure/recovery cases.
 
 ## 2. Authoritative project documents
 
@@ -297,16 +299,6 @@ At the latest check, Wallet Stage B run 48181012880 was in progress on HEAD 2910
 6. Do not weaken the package matrix or substitute an unrelated green workflow.
 
 Acceptance: exact-current Wallet native tests, H4 and supplement are PASS with verified current Mining provenance and all required review findings resolved.
-
-### W0.10 — Bounded temporary RPC client shutdown
-
-This is a verification task, not a pre-approved refactor.
-
-1. Trace the temporary client's connect/start-services lifecycle and timeout/cancellation behavior.
-2. Verify the library's actual disconnect/stop path and whether dropping the future/client stops background services.
-3. Add a focused test for timeout, failed connection, successful subscription teardown and repeated reconnect.
-4. If a leak is reproduced, fix the smallest lifecycle boundary and prove the client stops within a bounded deadline.
-5. If it is not reproduced, record the verified lifecycle and do not add a second connection manager or generic shutdown framework.
 
 ---
 
