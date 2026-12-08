@@ -612,6 +612,10 @@ impl Wallet {
             }
             candidates
         };
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        self.pq_verify_node().await?;
         for (id, txid, accepting, anchor) in candidates {
             let acceptance = self
                 .pq_chain_acceptance(txid, accepting, anchor)
@@ -642,6 +646,17 @@ impl Wallet {
         if (destination.prefix, destination.version) != (Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash) {
             return Err(Error::custom(format!("{destination} is not a compact PQ destination on pq-devnet-1")));
         }
+        let to = destination.to_string();
+        self.pq_revalidate_accepted_for_intent(secret, &to, Some(amount), false).await?;
+        if !separate {
+            let inventory = self.pq_inventory(secret).await?;
+            if let Some(pending) = inventory.matching_unresolved(&to, amount, false) {
+                return Err(Error::custom(format!(
+                    "unresolved payment {} ({:?}) already pays {amount} sompi to {to}: resume it, or confirm a separate payment (both may be accepted)",
+                    pending.id, pending.state
+                )));
+            }
+        }
         // nothing is reserved for a payment the spendable funds (or the selected outputs) cannot cover
         let only: Option<AHashSet<(TransactionId, u32)>> = from.map(|f| f.iter().copied().collect());
         let balance = self.pq_balance(secret).await?;
@@ -666,8 +681,6 @@ impl Wallet {
         if spendable < amount {
             return Err(Error::InsufficientFunds { additional_needed: amount - spendable, origin: "pq-send" });
         }
-        let to = destination.to_string();
-        self.pq_revalidate_accepted_for_intent(secret, &to, Some(amount), false).await?;
         let chain = chain_id()?;
         let (operation, change_address) = self
             .pq_update(secret, |inv| {
@@ -699,6 +712,17 @@ impl Wallet {
         if (destination.prefix, destination.version) != (Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash) {
             return Err(Error::custom(format!("{destination} is not a compact PQ destination on pq-devnet-1")));
         }
+        let to = destination.to_string();
+        self.pq_revalidate_accepted_for_intent(secret, &to, None, true).await?;
+        if !separate {
+            let inventory = self.pq_inventory(secret).await?;
+            if let Some(pending) = inventory.matching_unresolved(&to, 0, true) {
+                return Err(Error::custom(format!(
+                    "unresolved send-all {} to {to} exists; resume it or confirm a separate one",
+                    pending.id
+                )));
+            }
+        }
         let balance = self.pq_balance(secret).await?;
         let spendable: Vec<&PqUtxo> = balance.utxos.iter().filter(|u| u.mature && !u.reserved).collect();
         if spendable.is_empty() {
@@ -712,8 +736,6 @@ impl Wallet {
             )));
         }
         let total: u64 = spendable.iter().map(|u| u.amount).sum();
-        let to = destination.to_string();
-        self.pq_revalidate_accepted_for_intent(secret, &to, None, true).await?;
         let chain = chain_id()?;
         let operation = self
             .pq_update(secret, |inv| {
