@@ -101,7 +101,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
   - [ ] Correct Qaspa BlockDAG reward accounting, including accepted blue/red/non-DAA effects, coinbase constraints, PQ payout scripts, maturity and reorgs.
   - [ ] Miner exit, pool switching/failover, custody and recovery; no single pool's wallet becomes the miners' spending authority.
   - [ ] If a decentralized sharechain is considered, separately qualify its own consensus/security, sharechain reorgs, anti-withholding behavior, payout proofs and operational complexity. A Bitcoin P2Pool design is not assumed to transfer directly to Qaspa.
-- [ ] If Mainnet remains solo-first, explicitly publish that limitation and test reward variance/accessibility for small miners. Do not claim equal hashrate distribution or protection from large farms.
+- [ ] If Mainnet remains solo-first, explicitly publish that limitation and test reward variance/accessibility for small miners using the actual DAG blue/red/mergeset, maturity, reorg and payout-window rules. The RQ-18 Poisson block-count baseline is not a spendable-reward forecast. Do not claim equal hashrate distribution or protection from large farms.
 - [ ] Complete a launch rehearsal with independent operators, at least one intended physical ASIC path, monitoring, incident response, node replacement and key recovery.
 
 ### Public network topology and routing resilience — D02/D13/D17, RQ-19
