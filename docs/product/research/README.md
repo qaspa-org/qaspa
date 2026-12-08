@@ -50,7 +50,7 @@ RQ-18A–I is research under existing D07/D17/D18 and R19/R20. RQ-19A–E is res
 | **RQ-18A–F** | **Fair launch, hardware/rented hash, pool control, payouts, 51% economics and monitoring** | **Source collection v3.** No solution selected; collect synchronized market data and Qaspa-specific reward/reorg evidence before D07/D17/G9 decisions. |
 | **RQ-18G** | **Emission, miner incentives and security budget** | Source collection added: current CCAF security-budget research, fee-market and subsidy/fee incentive papers. Bitcoin findings are comparison evidence, not Qaspa forecasts. |
 | **RQ-18H** | **Selfish mining, DAA, pool attacks and mining transport security** | Source collection added: selfish mining, pool infiltration/withholding, pool hopping, Stratum and routing attacks. Qaspa-specific simulations remain open. |
-| **RQ-18I** | **Production pool implementations and DAG-aware share-to-payout accounting** | Source collection added: open-source Kaspa pool architecture/threat model, PPLNS/RBPPS operator docs, and decentralized sharechain historical failure modes. No Qaspa pool design selected. |
+| **RQ-18I** | **Production pool implementations and DAG-aware share-to-payout accounting** | Source collection added: open-source KatPool architecture/threat model, Braidpool's DAG-sharechain prototype/spec/attack model, PPLNS/RBPPS operator docs and P2Pool history. No Qaspa pool design selected. |
 | **RQ-19A–E** | **Bootstrap, peer/ASN diversity, GHOSTDAG propagation, routing attacks and public network operations** | Source collection v1. No seed/peer architecture selected; inspect Qaspa implementation and collect live Testnet evidence before decisions. |
 
 ## RQ-01 — current decision-facing evidence
@@ -83,7 +83,7 @@ RQ-18A–I is research under existing D07/D17/D18 and R19/R20. RQ-19A–E is res
 
 ### Mining, launch and economics
 
-- [RQ-18 mining launch distribution and pool source collection](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — fair launch, ASIC supply, rented hash, pool architecture, production pool case studies, DAG-aware payouts, miner incentives, security budget, selfish mining, pool attacks and evidence limits.
+- [RQ-18 mining launch distribution and pool source collection](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — fair launch, ASIC supply, rented hash, pool architecture, production and prototype pool case studies, DAG-aware payouts, miner incentives, security budget, selfish mining, pool attacks and evidence limits.
 - [Cross-component impact and handoffs](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) — D07/D17/D18 timing and C/W/N/S ownership.
 - [Phase 2 mining/network implementation](../phases/PHASE_2_MINING_NETWORK.md) — existing accepted solo/ASIC/reward scope.
 
@@ -100,7 +100,7 @@ RQ-18A–I is research under existing D07/D17/D18 and R19/R20. RQ-19A–E is res
 
 The following order is a research queue, not an implementation priority or an approved design:
 
-1. **RQ-18G/H/I — deepen source comparison.** Collect independent, timestamped kHeavyHash ASIC/rental/pool observations; map academic attack models to the exact Qaspa DAA, GHOSTDAG parameters and DAG reward paths. Do not reuse Bitcoin percentages or thresholds.
+1. **RQ-18G/H/I — deepen source comparison.** Compare centralized pool accounting, DATUM/SV2 template separation, P2Poolv2 and Braidpool sharechain designs without assuming any is production-ready for Qaspa. Collect independent, timestamped kHeavyHash ASIC/rental/pool observations; map academic attack models to the exact Qaspa DAA, GHOSTDAG parameters and DAG reward paths. Do not reuse Bitcoin percentages or thresholds.
 2. **RQ-19 — inspect the actual Qaspa network path.** Audit the current seed/peer configuration and inherited peer manager; then prepare a repeatable multi-operator Testnet measurement plan for bootstrap, peer diversity and propagation.
 3. **After Public Testnet exists — replace assumptions with observations.** Build time series for hashrate, pool attribution, hardware, rentals, propagation, peer/ASN diversity, stale blocks and reorgs. Preserve raw observations and missing coverage.
 4. **Before Mainnet — prepare decision evidence, not a preferred solution.** Compare options against D07/D17/D18/G9, state what each option does not solve, and present remaining unknowns for the owner.
