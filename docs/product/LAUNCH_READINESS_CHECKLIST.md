@@ -48,11 +48,17 @@ The public testnet should use the near-final B transaction/consensus candidate, 
 ### Mining, rewards and network — G1/G5/G7, P2-01–P2-08
 
 - [ ] Fresh independent Qaspa nodes agree on genesis and network identity.
+- [ ] Qaspa Testnet uses its own reproducible genesis/immutable Chain ID and Qaspa-specific seed configuration; inherited Kaspa Mainnet/Testnet genesis and DNS seed entries are not treated as Qaspa identity or bootstrap.
+- [ ] Cross-network P2P negative E2E proves Qaspa rejects Kaspa Mainnet and Kaspa Testnet peers (and vice versa) on immutable identity before address gossip, IBD or relay; a network-name/HRP match or protocol-version mismatch is not accepted as isolation evidence.
 - [ ] The selected kHeavyHash/Stratum bridge produces a node-accepted block with the expected payout script.
 - [ ] For a miner-facing public-testnet profile, qualify at least one named physical ASIC/firmware path. If the testnet starts before hardware is available, mark ASIC qualification as open and do not claim G5/public-miner readiness; G5's physical-ASIC evidence remains required before public release.
 - [ ] The accepted reward ledger covers all applicable BlockDAG blue/red/non-DAA paths, fees, maturity and reorg effects.
 - [ ] A mature PQ reward is actually spent by the intended wallet; an accepted share or coinbase appearance alone is insufficient.
 - [ ] Three or more independent nodes converge through restart, delayed peer, partition/reconnect and controlled reorg.
+- [ ] Clean nodes bootstrap through the documented public discovery path; seed outage, stale answers and a seed returning only untrusted peers do not leave the node permanently isolated.
+- [ ] Peer gossip/discovery can add independently operated peers after bootstrap; DNS seeds are not the only source of peer knowledge.
+- [ ] Public-profile peer-address admission explicitly handles loopback, unspecified, private, link-local, documentation, multicast and reserved ranges; private/dev profiles retain only explicitly configured local peers. Test the policy against peer-gossiped addresses and record the source-provenance/trust limitation.
+- [ ] Record block/transaction propagation p50/p95/p99 across multiple operator/network paths and compare the observations with the selected GHOSTDAG delay assumptions; a single LAN test is not a network-wide bound.
 - [ ] Fresh-node IBD, pruning proof/snapshot import, cursor/resume and history-completeness boundaries are qualified.
 - [ ] Wrong-network, stale-template, duplicate submission and incompatible database/profile cases fail closed.
 
@@ -82,7 +88,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 ### Fair launch, early hashrate and 51% risk — D07/D17, R19, RQ-18
 
 - [ ] Reproduce the final genesis and full supply from public source/parameters; no hidden premine or unaccounted spendable allocation.
-- [ ] Publish a single launch schedule and make source, binaries, miner/bridge instructions and consensus parameters available under the same public conditions; disclose any unavoidable delivery/availability asymmetry.
+- [ ] Publish one open-launch schedule; make genesis, consensus parameters, node/miner/bridge source and binaries, and miner instructions available under the same public conditions; disclose unavoidable delivery/availability asymmetry and do not promise equal hashrate. Any slow-start/difficulty ramp, whitelist/identity cap or PoW change requires Qaspa-specific D07/D17 evidence and explicit owner approval.
 - [ ] Collect a time-stamped, multi-source baseline for kHeavyHash network hashrate, ASIC models/efficiency/availability, manufacturer concentration, firmware, hosting/power geography and secondary-market availability.
 - [ ] Measure hashpower-rental availability and price at several windows. Compare rentable capacity with the expected early Qaspa network hashrate; do not assume hardware ownership costs make an attack impossible.
 - [ ] Measure pool-operator concentration separately from underlying miner/farm ownership, template-selection authority and reward-accounting control. Publish data coverage and unattributed share; do not infer that a pool's coinbase tag reveals the ultimate hardware owner.
@@ -96,8 +102,17 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
   - [ ] Correct Qaspa BlockDAG reward accounting, including accepted blue/red/non-DAA effects, coinbase constraints, PQ payout scripts, maturity and reorgs.
   - [ ] Miner exit, pool switching/failover, custody and recovery; no single pool's wallet becomes the miners' spending authority.
   - [ ] If a decentralized sharechain is considered, separately qualify its own consensus/security, sharechain reorgs, anti-withholding behavior, payout proofs and operational complexity. A Bitcoin P2Pool design is not assumed to transfer directly to Qaspa.
-- [ ] If Mainnet remains solo-first, explicitly publish that limitation and test reward variance/accessibility for small miners. Do not claim equal hashrate distribution or protection from large farms.
+- [ ] If Mainnet remains solo-first, explicitly publish that limitation and test reward variance/accessibility for small miners using the actual DAG blue/red/mergeset, maturity, reorg and payout-window rules. The RQ-18 Poisson block-count baseline is not a spendable-reward forecast. Do not claim equal hashrate distribution or protection from large farms.
 - [ ] Complete a launch rehearsal with independent operators, at least one intended physical ASIC path, monitoring, incident response, node replacement and key recovery.
+
+### Public network topology and routing resilience — D02/D13/D17, RQ-19
+
+- [ ] Document the public Qaspa seed providers, operators, update process and incident contact; no inherited Kaspa DNS seeders remain in the Qaspa release profile, and no single seed operator is an undisclosed sole bootstrap dependency.
+- [ ] Verify clean-node recovery when one or more seed providers are unavailable, stale or compromised; peer gossip and network identity checks remain effective.
+- [ ] Measure visible node count separately from unique operators, ASNs, hosting providers, regions and known network paths; unknown ownership/coverage remains explicit.
+- [ ] Record block/transaction propagation p50/p95/p99 and the relevant block size/rate/load; map the observed distribution to the selected GHOSTDAG Dmax/k assumptions without claiming a universal safe delay.
+- [ ] Monitor seed anomalies, peer churn/isolation, routing changes, delayed propagation and partitions; publish response and recovery runbooks.
+- [ ] If pooled mining is selected, qualify authenticated/encrypted miner-to-pool/gateway transport, job freshness, share delivery and failover. Application-layer encryption or Stratum V2 does not by itself prevent routing-level isolation or availability attacks.
 
 ### Mainnet monitoring and incident readiness
 
@@ -108,9 +123,11 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] Wallet/Explorer/API distinguish observed confirmations from deterministic finality and show pending/accepted/reversed states honestly.
 - [ ] Release artifacts, genesis manifest, node/miner/bridge versions, source revisions and rollback/incident procedures are reproducible and archived.
 
-## 4. RQ-18 research is deliberately not a design decision
+## 4. RQ-18/RQ-19 research is deliberately not a design decision
 
-The [mining decentralization and pools dossier](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) is currently a source-collection exercise. It compares no solution yet. It does not add a D-item, package, CI gate or mandate to implement a pool. The output expected before the D17/G9 Mainnet decision is a source-backed comparison, measured market/ASIC/hash-rental baseline, quantitative startup/reorg scenarios and a clear statement of what each candidate does not decentralize.
+- [RQ-18 mining launch/pool dossier v8](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) compares fair-launch levers, ASIC/hashpower, pool accounting, DAG-aware payout, miner incentives, security budget, attacks and solo-variance evidence. It selects no launch mechanism, pool, payout scheme, identity cap or PoW change.
+- [RQ-19 network bootstrap/routing dossier v5](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) includes the source audit of inherited Kaspa identity/seeds, P2P handshake, peer-address provenance/admission and the multi-operator topology evidence plan. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
+- Neither research lane creates a new D-item, package, CI gate or mandatory implementation branch. The output expected before the relevant D07/D17/G9 decisions is source-backed evidence, Qaspa-specific measurements, a comparison of limitations and explicit unknowns.
 
 ## 5. Existing authority and change control
 

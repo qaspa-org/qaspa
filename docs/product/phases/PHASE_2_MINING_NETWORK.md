@@ -10,6 +10,8 @@
 
 **Mining decentralization research (RQ-18):** [source dossier](../research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) collects fair-launch, ASIC/rental-hash, pool, payout and 51%/reorg sources without selecting a design. Solo-first remains the accepted Stage B sequence; pool accounting remains later scope unless the owner decides before Mainnet that it is needed. This does not add a Phase 2 package or block existing solo/ASIC/reward E2E.
 
+**Network bootstrap and identity research (RQ-19):** [source dossier and source audit](../research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) found inherited Kaspa genesis/seed/network defaults, no immutable Chain ID/genesis field in the current P2P version message, peer-address provenance gaps and unqualified public-profile address admission. These are existing P0-03/G1 and P2-01 obligations, not a new discovery service or a new phase.
+
 **Non-blocking state-root research:** [C/N, RQ-01 and H2→H3 decision timing](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). Keep independent accepted-UTXO/reward/reorg/pruning fixtures and trust/provenance checks in existing tests, **not** a speculative hash-queue, extra Stratum field or second root store. Only a selected consensus change requalifies affected header/state/genesis/IBD tests. Continue #34 bridge, software PoW and reward evidence; H3 requires the actual W H2 backup-covered payout key, while physical ASIC remains a separate public-release gate.
 
 ## 1. Result and scope
@@ -22,7 +24,7 @@ This phase owns G1, mining/network qualification for G3, G5 and G7. The canonica
 
 ## 2. Source evidence and assumptions
 
-The source snapshot is `master` at `66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Observed inherited values are not approved Qaspa launch parameters.
+The inspected source baseline is pinned at commit `66aef64f3830a4b5bdc5431bdf27c54f59c43fca` (8 Dec 2026). Observed inherited values are not approved Qaspa launch parameters.
 
 | Observed boundary | Planning consequence | Pinned source |
 |---|---|---|
@@ -69,14 +71,16 @@ Use the shared protocol corpus and the existing E2E evidence manifest for these 
 2. Define explicit local development, demonstration testnet and public-release profiles. Isolate genesis/Chain ID, database directories and peer discovery; a network label alone is insufficient.
 3. Expose expected immutable identity through existing node information/configuration surfaces, adding the smallest explicit field/check where missing. No identity service or plugin registry is needed.
 4. Verify identity before accepting payments, serving mining jobs or showing a balance. Unknown or mismatched identity blocks the affected operation and produces a clear unavailable/wrong-network state.
-5. Replace inherited seed/address examples in the release profile with reviewed Qaspa configuration. Development profiles use explicit local peers and cannot silently discover a public network.
+5. Replace inherited seed/address examples in the release profile with reviewed Qaspa configuration; the current source audit shows Kaspa Mainnet/Testnet seed domains are still inherited. Development profiles use explicit local peers and cannot silently discover a public network.
 6. Bind persistent data to its profile. Reject an accidentally reused directory without deleting or rewriting its contents.
 7. Revalidate immutable identity after RPC reconnect, node replacement and bridge reconfiguration. A cached network label, `isSynced`, server version or P2P instance ID cannot replace genesis/Chain ID validation. Mark the affected component unavailable until the new connection is checked.
 8. Keep development parameters in an explicit profile with separate storage. A test-only relaxation must appear in the evidence record and cannot qualify the public configuration.
+9. Reject a peer with the wrong immutable Chain ID/genesis during the P2P identity handshake, before address gossip, IBD or block relay. Add negative Qaspa↔Kaspa Mainnet and Qaspa↔Kaspa Testnet cases; a protocol-version mismatch or matching network label is not identity evidence.
+10. Define public-profile peer-address admission separately from private/dev profiles. Test loopback, unspecified, private, link-local, documentation, multicast and reserved ranges; explicit local/private peers remain usable only where the selected profile/configuration allows them. Record whether seed/gossip source provenance is retained or explicitly accepted as a trust limitation.
 
 **Source surfaces:** `consensus/core/src/config/params.rs`, `consensus/core/src/config/genesis.rs`, `protocol/`, `rpc/`, `kaspad/`, `bridge/` and their wallet/service consumers. Resolve exact implementation files against the selected baseline.
 
-**Completion:** component identity matrix; clean start/restart; controlled wrong-profile/wrong-genesis checks at node, wallet, bridge and API boundaries, including reconnect. Record which exact immutable fields each component checked and where they came from. A `qaspa` label with a mismatched immutable identity must not pass.
+**Completion:** component identity matrix; clean start/restart; controlled wrong-profile/wrong-genesis checks at node, wallet, bridge and API boundaries, including reconnect; Qaspa↔Kaspa P2P rejection before address gossip/IBD/relay; and public-vs-private peer-address admission/gossip tests. Record which exact immutable fields each component checked and where they came from. A `qaspa` label with a mismatched immutable identity must not pass.
 
 ### P2-02 — Reproducible genesis, emission and difficulty parameters
 
