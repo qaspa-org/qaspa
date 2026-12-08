@@ -301,7 +301,7 @@ The proposal combines:
 Primary source: https://github.com/kaspanet/kips/pull/50
 Proposed draft file: https://github.com/kaspanet/kips/blob/f2981bcad763fa664064fc1b8e2fc84e22ea143f/kip-XXXX.md
 
-## 2.13 Kaspa KIP-22 P2MR — useful exposure reduction, not a PQ signature
+## 2.13 Kaspa P2MR proposal PR #37 — useful exposure reduction, not a PQ signature
 
 Kaspa's KIPs repository has an open non-draft PR [#37, "KIP22 - P2MR ScriptPublicKey for quantum resistance"](https://github.com/kaspanet/kips/pull/37). It proposes a new ScriptPublicKey version committing to a Merkle root of alternative spending scripts, with no key-path spend. The output reveals no public key; spending supplies a Merkle proof, selected leaf script and witness, then executes that leaf using Kaspa Script.
 
@@ -314,7 +314,7 @@ Kaspa's KIPs repository has an open non-draft PR [#37, "KIP22 - P2MR ScriptPubli
 **What it does not achieve**
 1. It does not make secp256k1 signatures quantum-safe. When a leaf uses a classical signature, the public key becomes visible at spend time and is exposed to a short-window attack before confirmation; P2MR only reduces long-exposure risk.
 2. It does not provide a post-quantum signature algorithm. A PQ leaf requires a concrete, reviewed hash-based or lattice-based signature verifier, transaction binding, wallet support and consensus resource pricing.
-3. It is not yet an adopted KIP or shipped consensus feature. KIP-22 is an open proposal; the official KIP README does not list it as Active.
+3. It is not yet an adopted KIP or shipped consensus feature. P2MR PR #37 is an open proposal and is not listed as Active in the official KIP README; the separate P2SH PR #48 proposes Draft KIP-22.
 4. The companion rusty-kaspa PR #761 adding Falcon-512 padded verification is still an old Draft PR (last update 9 Dec 2025), with a WASM dependency/build issue described by its author. It is not evidence of a production-ready PQ verifier.
 5. The KIP discussion itself identifies integration questions: KIP-5 message signing needs Merkle-aware support; KIP-10 witness/mass limits; KIP-17 asset/covenant execution compatibility; and Merkle reconstruction CPU/DoS and propagation costs. These need concrete worst-case analysis, not only a 150–250 LOC estimate.
 
@@ -326,7 +326,7 @@ Kaspa's KIPs repository has an open non-draft PR [#37, "KIP22 - P2MR ScriptPubli
 Primary sources:
 - KIP-22 P2MR proposal PR #37: https://github.com/kaspanet/kips/pull/37
 - Falcon-512 padded verifier Draft PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
-- Official KIP index (KIP-22 is not listed as Active): https://github.com/kaspanet/kips/blob/master/README.md
+- Official KIP index (neither open PR is listed as an Active KIP): https://github.com/kaspanet/kips/blob/master/README.md
 
 ### 2026 PRX Quantum assessment supersedes simplistic Grover-mining claims — but only for Bitcoin/SHA-256
 
@@ -583,7 +583,7 @@ The research library is broad enough that another generic survey is unlikely to 
 - Proposed epoch-bound LtHash KIP PR #50: https://github.com/kaspanet/kips/pull/50
 - Proposed KIP-XXXX source at pinned PR head: https://github.com/kaspanet/kips/blob/f2981bcad763fa664064fc1b8e2fc84e22ea143f/kip-XXXX.md
 - Kaspa native STARK legacy verifier deprecation / SDK update PR #1176: https://github.com/kaspanet/rusty-kaspa/pull/1176
-- Kaspa KIP-22 P2MR proposal PR #37: https://github.com/kaspanet/kips/pull/37
+- Kaspa P2MR proposal PR #37 (informal title uses KIP22): https://github.com/kaspanet/kips/pull/37
 - Kaspa Falcon-512 padded verifier Draft PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
 - RISC Zero GHSA-g6qg-9j8p-7j87: https://github.com/risc0/risc0/security/advisories/GHSA-g6qg-9j8p-7j87
 - Ethereum Foundation BN254 warning: https://blog.ethereum.org/en/2026/12/06/bn254-security-warning
