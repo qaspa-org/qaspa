@@ -328,6 +328,40 @@ The proposal combines:
 Primary source: https://github.com/kaspanet/kips/pull/50
 Proposed draft file: https://github.com/kaspanet/kips/blob/f2981bcad763fa664064fc1b8e2fc84e22ea143f/kip-XXXX.md
 
+### 2.12a Separate DagKnight LtHash shadow experiment — source audit, not adoption
+
+A second upstream-adjacent artifact must be kept distinct from KIPs PR #50: the public fork branch [aglov413/rusty-kaspa, dk-lthash-shadow](https://github.com/aglov413/rusty-kaspa/tree/4c817b89758f35dc0e93133e5a37208b629d3be3/crypto/lthash), exact head \`4c817b89758f35dc0e93133e5a37208b629d3be3\`. PR #50 cites this branch as a work-in-progress reference implementation; the branch is not itself a merged upstream implementation or an adopted KIP.
+
+**The implementation is explicitly unaudited and non-consensus.** Its own README says no cryptographer has reviewed the parameter choice or security analysis. It is wired as an opt-in devnet-only shadow via \`--shadow-lthash\`, refuses to start outside devnet, is off by default, and is never consulted by validation: MuHash alone is compared with the header commitment. The integration document repeats that the shadow must never take down a node and must not change validation behavior.
+
+**Construction and key distinction from Solana / KIP #50.** The branch uses \(N=1024\) lanes of \(W=16\) bits, a 2,048-byte resumable state, and a 32-byte final Blake2b-256 digest. Its element expansion is a custom Blake2b-512 digest split into two 256-bit keys for two ChaCha20 streams whose 1,024-byte outputs are concatenated. The author claims this removes the former 256-bit seed collision cap and gives a generic ~\(2^{256}\) classical element-expansion collision bound. This is **not** Solana's BLAKE3-XOF expansion: both use the same \((1024,16)\) lane dimensions, but their expansion functions and security assumptions differ. It is also not yet a standards-backed construction. The parameter review explicitly requests independent review of the Blake2b-512/two-ChaCha composition (Q3), and states that the concatenation/independence argument has not been reviewed.
+
+**Measured engineering evidence, with its limits.** The branch reports same-machine Criterion results: add-element 1.726 µs vs MuHash 2.608 µs (1.51× faster), remove 1.764 vs 2.642 µs (1.50×), union 0.180 vs 4.445 µs (24.6×), serialize 0.402 vs 24.88 µs (62×), finalize 2.063 vs 25.33 µs (12.3×). Clone is 4.2× slower because the in-memory lane vector uses 8,192 bytes; serialized state is 2,048 bytes vs MuHash's 384 bytes. The author estimates replacement could be ~4% cheaper on a signature-dominated validation path, while running both in shadow costs ~9%. These are single-machine measurements and not a production hardware, full-mainnet, adversarial load or power-loss qualification.
+
+Storage is the clear trade-off: +1,664 bytes per retained chain block. At the documented pruning depth of 1,080,000, the raw incremental payload is \(1{,}664\times1{,}080{,}000=1{,}797{,}120{,}000\) bytes (~1.80 GB decimal), before RocksDB overhead. The full shadow state itself is 2,048 bytes per retained block (~2.21 GB at that depth). The 2,048-byte serialized state is 5.33× the 384-byte MuHash state.
+
+**Correctness evidence is useful but narrower than cryptographic assurance.** The branch reports a replay over 44,663,940 devnet UTXOs matching the existing MuHash commitment and byte-identical element encoding. It explicitly notes that all observed scripts were 34 bytes, version 0, and 93.4% coinbase; this establishes scale, not adversarial field variety. Its live devnet drift check has matched a from-scratch rebuild at every pruning-point transition observed, but the author says the number of reorgs is unknown. Cross-node agreement is one shared-pruning-point observation (n=1), between two instances of the same implementation. The shadow is persisted with the same block lifecycle as MuHash, but this does not independently prove the algebra secure.
+
+**The branch's own unresolved cryptographic questions are material:**
+
+1. Q2: the authors' time-only generalized-birthday estimate for \((1024,16)\) is ~255 bits, while Lewi et al. are read as giving roughly 200 bits. They do not resolve whether this is different accounting, a stronger attack, memory-restricted Wagner, or an error.
+2. Q3: no published analysis of the custom Blake2b-512 → two-ChaCha expansion; the standard cSHAKE256 fallback is measured as substantially slower.
+3. Q4: no lattice/BKZ analysis of the corresponding SIS instance or the power-of-two lane modulus/carry structure.
+4. Q5: no quantum k-tree analysis.
+5. Q7: the final commitment remains a 32-byte digest; the review asks whether the relevant game is fixed-root second preimage or attacker-chosen whole-state collision and whether 32 bytes is sufficient.
+
+**Connection to ePrint 2026/2083 and KIP #50.** The cited two-bit-lifting attack on LtHash16 has a support requirement of at least \(550^8\approx2^{72.83}\) elements across the two colliding sets. The source-derived current Kaspa/Qaspa issuance schedule and one-sompi minimum output bound two valid UTXO states together to fewer than \(2^{62.30}\) elements, conditional on no premine/extra issuance and one LtHash element per nonzero UTXO. Under those assumptions, this *specific evaluated attack* cannot be instantiated against two valid current-schedule UTXO states. This does not settle other lattice attacks, quantum variants, the custom expansion, or future parameter changes. It does mean KIP #50 should not justify epoch remapping merely by citing ePrint 2026/2083 without explaining which additional attack it addresses after the support bound is applied.
+
+**Count binding and duplicate outpoints remain separate.** The shadow branch's own integration uses the same MuHash UTXO encoding and a per-block persisted state. KIP #50 proposes deriving the count from the persisted database after import, which is preferable to trusting a peer-supplied chunk count. However, the Qaspa/Kaspa IBD source audit found duplicate outpoints can overwrite a persisted key while every supplied tuple contributes to the multiset. A count must be computed from the exact canonical unique-outpoint set represented by the accumulator; count binding does not replace duplicate rejection, and same-cardinality substitutions remain possible in principle. See [Qaspa issue #54](https://github.com/qaspa-org/qaspa/issues/54).
+
+**Assessment:** this branch is the most concrete public LtHash engineering experiment found in the reviewed Kaspa ecosystem, and it deserves continued research. It is not a reviewed PQ accumulator, not production consensus, and not a reason to replace MuHash today. The strongest next step is an independent cryptographer review of Q2–Q7, including the 2026 support-bound result, followed by reproducible adversarial import/duplicate tests and production-shaped storage/IBD measurements. Do not merge the experimental shadow or adopt KIP #50's epoch/count architecture based on benchmarks or the label “post-quantum”.
+
+Primary artifacts:
+- [LtHash implementation README](https://github.com/aglov413/rusty-kaspa/blob/4c817b89758f35dc0e93133e5a37208b629d3be3/crypto/lthash/README.md)
+- [Parameter review request](https://github.com/aglov413/rusty-kaspa/blob/4c817b89758f35dc0e93133e5a37208b629d3be3/crypto/lthash/PARAMETER-REVIEW.md)
+- [Shadow integration invariants](https://github.com/aglov413/rusty-kaspa/blob/4c817b89758f35dc0e93133e5a37208b629d3be3/crypto/lthash/INTEGRATION.md)
+- [MuHash lifecycle survey](https://github.com/aglov413/rusty-kaspa/blob/4c817b89758f35dc0e93133e5a37208b629d3be3/crypto/lthash/MUHASH-SURVEY.md)
+
 ## 2.13 Kaspa P2MR proposal PR #37 — useful exposure reduction, not a PQ signature
 
 Kaspa's KIPs repository has an open non-draft PR [#37, "KIP22 - P2MR ScriptPublicKey for quantum resistance"](https://github.com/kaspanet/kips/pull/37). It proposes a new ScriptPublicKey version committing to a Merkle root of alternative spending scripts, with no key-path spend. The output reveals no public key; spending supplies a Merkle proof, selected leaf script and witness, then executes that leaf using Kaspa Script.
