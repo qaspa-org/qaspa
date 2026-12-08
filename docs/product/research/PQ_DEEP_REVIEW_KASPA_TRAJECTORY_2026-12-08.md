@@ -213,13 +213,27 @@ Trade-offs for Qaspa:
 - leanVM aggregation may reduce bandwidth/verification burden but adds a proof system, verifier and circuit security surface. Do not introduce it unless Qaspa actually needs validator signature aggregation; Qaspa is PoW, not a large BLS validator set.
 - Ethereum's four-layer framing is useful: Qaspa must state separately what protects spending authorization, consensus/reward validity, UTXO state, network bootstrap and any future proof systems.
 
+### Ethereum roadmap nuance: distinguish the near-term goal from full protocol completion
+
+The current Ethereum material contains two time horizons that should not be collapsed:
+- The Ethereum.org quantum-resistance page says the EF aims to help Ethereum reach post-quantum security **before end-2027**, explicitly calling this a goal rather than a confirmed upgrade date. Its milestone table is illustrative and may change.
+- The EF's 7 September 2026 protocol-priorities post says the minimum-viable PQ (MV-PQ) contingency milestone is J*, while full post-quantum readiness is L*, with the Strawmap planning a much later cadence (December 2029 in that snapshot). It explicitly says MV-PQ is a temporary safeguard with reduced guarantees, not full PQ completion.
+- The EF PQ portal describes execution, consensus and data layers separately: PQ account auth, validator leanXMSS/leanVM aggregation, and PQ blob/data-availability work. Its roadmap reflects rough architecture consensus and remains subject to open governance.
+
+**Interpretation:** end-2027 is the EF's stated goal for helping Ethereum reach a post-quantum security posture; it must not be presented as a guaranteed full end-to-end migration date. The 2029 L* snapshot is a longer-horizon full-readiness planning target, not a fixed fork commitment. For Qaspa, copy the useful layer decomposition and staged migration discipline, not Ethereum's PoS validator-signature aggregation stack.
+
+Sources:
+- https://ethereum.org/roadmap/security/quantum-resistance/
+- https://pq.ethereum.org/
+- https://blog.ethereum.org/2026/09/07/protocol-priorities
+
 ### Comparative maturity snapshot (8 Dec 2026)
 
 | Ecosystem | Public direction | Maturity evidenced | What it does NOT prove |
 |---|---|---|---|
 | Kaspa | Covenant OTS prototype; tentative native hash-signature/STARK work; hash queue/LtHash experiments; legacy STARK 0x21 deprecated. | Public experimental repos, active KIPs and merged SDK/security response; no final PQ signature/UTXO replacement migration evidenced. | Not a complete PQ network migration or an adopted final architecture. |
 | Bitcoin | BIP-360 P2MR and BIP-361 legacy signature migration proposals. | Draft proposals; not activated. | No deployed PQ signatures or complete protection from short-exposure attacks. |
-| Ethereum | leanXMSS/leanVM, account abstraction, hash-based blob commitments and multi-client interop. | Dedicated EF PQ team, public repos/devnets and multi-year roadmap; end-2027 is a goal. | Not yet completed production-wide PQ migration; individual milestones remain proposals/roadmap. |
+| Ethereum | leanXMSS/leanVM, account abstraction, hash-based blob commitments and multi-client interop. | EF states an end-2027 goal for PQ posture; its September protocol-priorities snapshot places temporary MV-PQ at J* and full L* readiness later (2029 Strawmap planning snapshot). | Neither date is a confirmed fork promise; MV-PQ is explicitly a reduced-guarantee temporary safeguard, not full PQ completion. |
 | Qaspa | ML-DSA-44 Stage B candidate; separate research on state commitment and chain identity. | Candidate implementation plus open independent review/qualification; no public Mainnet launch. | Cannot claim full-L1 PQ security from payment signatures alone. |
 
 Primary sources:
