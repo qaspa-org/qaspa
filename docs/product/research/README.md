@@ -26,6 +26,12 @@
 
 RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is research under existing D02/D13/D17 and R12/R19. Neither creates a new D-item, implementation package, pool/network implementation branch, consensus change or mandatory CI gate. Source collection is not an owner decision.
 
+## Deep review — Kaspa PQ trajectory and Qaspa uncertainty register
+
+- [RQ Deep Review — PQ security, Kaspa trajectory and unresolved Qaspa choices](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) — pinned source comparison of Kaspa's covenant OTS, native hash-signature, hash-based STARK and UTXO commitment discussions; KOC1/KOC2 lifecycle/security counter-evidence; expanded MuHash/hash-queue/LtHash/dual/SMT/Utreexo comparison; FIPS 204 errata and confidence register. Non-normative; no new D-item or MVP scope.
+- **Upstream delta:** Kaspa's December research discussion is broader than the earlier hash-queue/OTS framing, but the inspected official KIP index does not list a finalized PQ signature or UTXO replacement KIP. KOC remains experimental; its own repository says human cryptographic review is pending and has open security/liveness issues. Do not describe Kaspa as already PQ migrated.
+- **Highest-value unresolved work:** RQ-01 state commitment and snapshot trust game; RQ-02 signature family comparison under one benchmark profile; RQ-05/RQ-15 one-time state, wallet rollback and intent semantics; RQ-14 proof-system security; RQ-18 Qaspa-native DAG reward/attack economics.
+
 ## How agents should use this library
 
 **Authority and evidence states**

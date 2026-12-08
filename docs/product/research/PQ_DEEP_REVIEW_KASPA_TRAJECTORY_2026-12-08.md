@@ -1,0 +1,212 @@
+# RQ Deep Review — PQ security, Kaspa trajectory and unresolved Qaspa choices
+
+**Snapshot:** 8 December 2026. Qaspa master inspected: `82312887d37ecd53d2118fb7d01d3c80a6429131`. Non-normative supplement to existing RQ-01/02/05/07/09/14/15/16/17/18/19. No new D-item, package, consensus rule or CI gate.
+
+**Pinned upstream snapshots**
+- `kaspanet/kips` master: `d832dbd89347dcb16d3d83bf6755b081714cbcb2`.
+- `kaspanet/rusty-kaspa` master: `68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1`.
+- `michaelsutton/kaspa-ots-chain` master: `d04d0fd9e954c4d781154c7406402d7db5a502c3`.
+- `aglov413/kaspa-pqv` main: `960d6ed24b8babe08f67d547ad3d3a2ab4121fe8`.
+
+## 1. Executive findings
+
+1. Kaspa's December PQ activity is broader than the earlier hash-queue + OTS summary: public discussion includes covenant-based OTS vaults, native hash-signature verification, hash-based STARK verifier work, and multiple UTXO commitment alternatives.
+2. The inspected official KIP README lists active covenant/ZK/sequencing work (KIP-16/17/20/21), but no finalized PQ signature or UTXO replacement KIP. A prototype, discussion, testnet shadow run or tentative roadmap is not an adopted network protocol.
+3. KOC1/KOC2 is a valuable experiment, not evidence Qaspa should replace ML-DSA. Its own README calls it experimental; its cryptography note says full human cryptographic review is pending.
+4. KOC has a source-confirmable terminal-key invariant omission in KOC1 and open wallet liveness/design issues. This demonstrates how a good cryptographic primitive can be undermined by an incomplete covenant state transition; it does not demonstrate a mainnet exploit or invalidate hash-based signatures as a family.
+5. LtHash, hash queue, dual commitments, SMTs and Utreexo solve different state/proof/update problems. "Hash based" is not a sufficient security or architecture classification.
+6. ML-DSA-44 remains a reasonable Qaspa B candidate because it is standardized, stateless and has a reusable-key model. That is a provisional engineering preference, not a claim that lattice signatures are universally superior or that Qaspa's implementation is audited.
+7. The most important uncertainty remains the complete security claim boundary. PQ transaction signatures do not make UTXO state commitment, pruning trust, historical validation, PoW, bootstrap, transport or wallet recovery PQ-secure.
+
+## 2. What Kaspa is actually doing — status, not hype
+
+### Official proposal status
+
+At the inspected `kaspanet/kips` master, the README lists KIP-16 (ZK precompile), KIP-17 (covenants), KIP-20 (covenant IDs) and KIP-21 (partitioned sequencing commitment). It does not list a finalized PQ signature scheme or a finalized UTXO commitment replacement.
+
+- KIP-17/20 supply covenant and lineage primitives; they are not PQ signatures.
+- KIP-16 concerns ZK proof verification; the proof system, circuit and verifier need their own security assessment.
+- KIP-21's `SeqStateRoot` is explicitly distinct from the UTXO commitment. It must not be mistaken for a MuHash replacement.
+- A tentative roadmap and public research prototypes are not consensus approval.
+
+Primary source: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/README.md
+
+### Observed workstreams
+
+| Workstream | Evidence at snapshot | Maturity and caveat |
+|---|---|---|
+| Covenant OTS vault KOC1/KOC2 | Public Rust/Argent/Silverscript prototype; hash-chain one-time signature; sequential guard; KOC2 receive/credit flows. | Experimental repo; own README and crypto note require independent audit; open issues exist. |
+| Native hash-signature verification | Public author discussion and author-reported speed comparison with script verification. | No finalized PQ KIP or released network-wide PQ verifier evidenced in inspected KIP index. Exact scheme, benchmark and consensus integration require verification. |
+| Hash-based STARK verifier | Discussion of repairing/adding hash-only proof checks and exploring Cairo. | Not evidence all ZK verification is PQ-safe; proof-system and verifier flaws remain separate. |
+| UTXO commitment | Hash queue, LtHash shadow experiment, dual commitment and Merkle alternatives discussed. | No single reviewed replacement established by inspected official KIP index. |
+| Migration plan | Tentative short-term sequencing described by Kaspa researchers. | Directional research, not a binding protocol/release commitment. |
+
+Secondary discovery sources (not normative): https://kaspa-lens.com/kaspa/rnd-weekly/quantum-resistant-vault-prototype-needs-no-hard-fork-2026-w49 and https://kaspa.news/articles/hash-it-out-inside-the-hash-queue-designed-to-replace-muhash-in-kaspa-and-the-push-for-january
+
+## 3. KOC1/KOC2 — what to learn and what not to copy
+
+Inspected repository: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
+
+The prototype's documented design:
+- 64 hash chains with 15 iterations; a signature reveals 64 chain values plus a 32-byte salt (2,080 bytes).
+- A fixed-sum digit constraint (sum 480) limits one-time signature forgery.
+- A covenant guard commits to sequential keys; each spend should advance the guard.
+- KOC1 signs a specific outpoint/payment; KOC2 signs a payment intent tied to covenant ID/guard, allowing reassembly after top-up or sponsor changes.
+- KOC2 adds reusable deposit inbox / borrowed receive flows, introducing recipient authenticity, state-race and expiry/recovery questions.
+
+Author-reported Rusty Kaspa VM measurements include 8,711-byte KOC1 full input script / 178,511 VM units and KOC2 example payment/credit sizes of 9,530 / 16,864 bytes. These are fixture-specific author measurements, not independent benchmarks and not directly comparable to Qaspa ML-DSA until both are measured under the same node revision, mass model, payment shape, fees, hardware and block occupancy.
+
+### Open upstream issues — source evidence and caution
+
+- [KOC issue #4 — terminal one-time key can reinstall its own guard](https://github.com/michaelsutton/kaspa-ots-chain/issues/4), opened 7 Dec. The report was generated by an AI scanner; its HIGH severity label is not a human audit verdict. However, inspection of the current `contracts/chain_vault.ag` confirms it checks `previous != zero` but omits `previous != guard`; the KOC2 sibling contains that guard check. The exact compiled-script/VM exploit should still be independently reproduced. This is a prototype-level invariant omission, not a reported Kaspa mainnet vulnerability.
+- [KOC issue #1 — key slot reserved before storage-mass preflight](https://github.com/michaelsutton/kaspa-ots-chain/issues/1), opened 3 Dec. The report describes an irreversible one-time slot reservation followed by assembler rejection for storage mass. Verify current revision and distinguish consensus validity, relay standardness and miner inclusion.
+- [KOC issue #2 — credit expiry / stuck vault design](https://github.com/michaelsutton/kaspa-ots-chain/issues/2), opened 3 Dec. A signed credit to an incompatible covenant ID may require recipient cooperation; a one-time signer cannot simply cancel by issuing a different intent. Expiry adds time/DAA and recovery semantics.
+
+The KOC crypto note explicitly scopes its reduction to a one-time-key game with honest key generation, exclusive secret state and faithful verifier, and says full human cryptographic review is pending. It does not establish a deployed multi-wallet, multi-device, backup-rollback, many-key concrete-security result.
+
+**Qaspa lesson:** add these as adversarial test scenarios for wallet state, reserve-before-preflight, clone/rollback, terminal rollover and signed-intent semantics. Do not port KOC or replace ML-DSA in B based on prototype measurements.
+
+Primary sources:
+- https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/contracts/chain_vault.ag
+- https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/contracts/receive_vault.ag
+- https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/docs/cryptography.md
+- https://github.com/michaelsutton/kaspa-ots-chain/blob/d04d0fd9e954c4d781154c7406402d7db5a502c3/docs/wallet.md
+
+## 4. RQ-01/RQ-09 — expand UTXO-state comparison
+
+| Candidate | Main property | Unresolved questions |
+|---|---|---|
+| Retain MuHash | Fast commutative set fingerprint; minimal consensus/storage change. | Exact quantum threat game against fixed header/authenticated history; distinguish discrete-log break from a valid alternate UTXO opening; honest public claim boundary. |
+| Hash queue | Hash-only ordered history accumulator; bounded amortized queue operations claimed by proposal. | Deterministic order across selected-parent/reorg/mergeset; atomic queue/journal; history-dependent roots; snapshot authenticity; full opening bandwidth; adversarial queue bound. |
+| LtHash family | Vector/additive multiset accumulator with tunable parameters. | Exact construction, modulus/dimensions/seed expansion, attack model and multi-target quantum analysis; whether "PQ" is demonstrated or just motivation. |
+| MuHash + second accumulator | Potential transition/defence-in-depth with parallel roots. | Must define whether both are required, disagreement policy, legacy root authentication, independent assumptions and duplicated CPU/storage. |
+| Canonical sparse Merkle tree | Root is a function of current set; membership/nonmembership proofs. | Update/read amplification, RocksDB locality, GC, pruning, reorg and full IBD cost at Qaspa scale. |
+| Partitioned/bucketed hash tree | Parallel partitions and potentially smaller local updates/proofs. | Canonical partitioning, hot buckets, split/merge determinism, root composition and snapshot recovery. |
+| Utreexo-style accumulator | Compact client state and membership witnesses. | Dynamic witness refresh, deletion/reorg, proof distribution, stateless-node assumptions and DAG acceptance compatibility. |
+| Trusted checkpoint/snapshot | Fast bootstrap with externally authenticated checkpoint. | Trust model, threshold governance, compromise/revocation; not a trustless accumulator replacement. |
+
+**Critical category distinction:** UTXO commitment, accepted-transaction sequencing commitment, pruning-point proof, header chain/work, node history and wallet inclusion proof are different objects. A change to one does not solve the others.
+
+### Common threat model all candidates must answer
+
+1. Attacker controls peers serving IBD/pruning snapshots and may withhold, reorder or equivocate.
+2. State what quantum capability is assumed (e.g. discrete-log break) and what is *not* assumed (arbitrary hash forgery or rewriting PoW history).
+3. Specify the target: forge a valid alternate UTXO set for a fixed header, fake membership/nonmembership, corrupt a snapshot, or merely DoS a node.
+4. Identify the trust anchor: genesis, locally known pruning point, independently authenticated checkpoint or untrusted peer.
+5. Include selected-parent reorg, mergeset order, blue/red rewards, pruning-point movement, restart between state/journal writes and partial/corrupt snapshots.
+6. State adversary work/memory/quantum query model, preprocessing, multi-target advantage across many roots and long-term security degradation.
+7. Separate classical collision/preimage resistance from quantum security; do not assume "256-bit hash = 256-bit PQ security".
+
+### Falsifiable engineering comparison
+
+Run production-shaped Rust/RocksDB prototypes at 8k/50k/200k/1m/10m UTXOs, with the same serialized entry, churn, reorg and retention policy. Measure CPU p50/p95/p99, bytes read/written, RocksDB write amplification, journal/WAL size, RSS, disk growth, snapshot/proof bytes and recovery time. Test:
+- steady, bursty and adversarial create/spend patterns;
+- same final set reached through different DAG histories;
+- selected-parent switch and multi-block reorg;
+- crashes after every durable write boundary;
+- clean/pruned IBD, snapshot transfer, bad/missing batch, late receiver and pruning-point rollover;
+- independent slow oracle and cross-language fixed vectors.
+
+Current Python/SQLite/RocksDB experiments are useful but do not establish production RocksDB power-loss, DAG-reorg, pruning and adversarial IBD behavior. Compare equivalent retention policies; do not compare full-history journal on one candidate with aggressive pruning on another.
+
+## 5. RQ-02/RQ-14 — signature alternatives and decision boundary
+
+| Family | Strength | Cost / open risks | Qaspa status |
+|---|---|---|---|
+| ML-DSA-44 (FIPS 204) | Standardized, stateless, reusable keys, mature ecosystem. | Larger keys/signatures; lattice assumptions; RNG, side-channel and implementation assurance; FIPS errata. | Retain as B candidate pending independent review/measurement. |
+| SLH-DSA (FIPS 205) | Standardized stateless hash-based alternative. | Much larger signatures and verification cost; profile trade-offs. | Comparator/fallback research only. |
+| Stateful HBS (XMSS/LMS) | Standardized hash-based constructions. | One-time state, backup rollback, clones, concurrency and restore are security-critical. | Research only; no adoption without complete wallet-state proof. |
+| Custom WOTS/KOC | Tailored hash assumptions and covenant flow. | Custom construction, multi-target concrete security, large witness/scripts, stateful wallet liveness. | Research comparator only. |
+| Native hash verifier | May reduce script overhead. | Consensus dependency, upgrade/activation, cross-implementation audit and benchmark reproducibility. | Future option, not B requirement. |
+
+NIST FIPS 204 specifies ML-DSA and describes it as believed secure against large-scale quantum adversaries. NIST posted an errata note on 31 July 2026. Standardization does not prove Qaspa's implementation or the full-L1 claim. Review the errata against the exact Qaspa code and vectors before public freeze.
+
+Sources: https://csrc.nist.gov/pubs/fips/204/final ; https://csrc.nist.gov/pubs/fips/205/final ; https://csrc.nist.gov/pubs/sp/800/208/final
+
+### Apples-to-apples benchmark requirements
+
+Compare complete transaction bytes (script/redeem script, witness, public key, state and framing), consensus compute/transient/storage mass, invalid-signature DoS, native/script CPU p50/p95/p99, min supported hardware, signatures per block/second, fees, reward consolidation and wallet backup/recovery. Include 1k/10k/100k key inventory, clone/rollback, concurrent signer, lost ack and key exhaustion. A 2.08 KB OTS witness vs a 2.4 KB ML-DSA signature is not a fair comparison when the OTS redeem script is several KB and the state lifecycle differs.
+
+## 6. RQ-05/RQ-15 — wallet lifecycle and authorization
+
+KOC1 signs a specific outpoint and transaction; KOC2 signs a stable covenant ID/guard payment intent, which supports top-ups/sponsor changes but changes the authorization and expiry model. Qaspa full-context ML-DSA avoids a custom covenant vault, but must still bind chain identity, prevouts, amounts, outputs, fee envelope, signer intent and original signed bytes.
+
+Questions to resolve with adversarial scenarios:
+1. What exactly is authorized if fee, sponsor, change or input set changes?
+2. Can a recipient front-run/replace its own state without invalidating a valid sender intent?
+3. Can pending payments remain stuck indefinitely? Who can safely expire/cancel without a second conflicting signature?
+4. What is the supported wallet model: single writer, multi-device, hardware signer, cloud backup, or older snapshot restore?
+5. Which state is covered by key backup, outgoing-operation journal and chain history separately?
+6. What if operation ID, password, device or last backup is lost?
+7. Is Qaspa's 1,024-key inventory a real lifetime limit? Compare larger bounded batches and archive views without silently changing independent random-key semantics.
+8. Does mass/fee/dust/maturity/destination preflight happen before irreversible key reservation?
+
+Do not choose deterministic/HD derivation solely to reduce storage. It changes the key recovery/trust model and must be compared against independently generated covered batches.
+
+## 7. RQ-07/RQ-18 — PQ cost and mining economics
+
+Measure all signature alternatives on the same Qaspa node/profile. Script-level OTS can be much more expensive in VM work and witness bytes than native verification; native verification adds consensus dependency and upgrade requirements.
+
+Do not conflate hashrate ownership, pool attribution, template selection, share validation, payout custody, accepted DAG block, mature spendable reward, nominal rental listings and actual attack-capable rental capacity. Replace raw Poisson block count with a Qaspa-native blue/red/mergeset/maturity/reorg simulation. Model small solo miners, pool payout modes, sudden ASIC arrival, rented hash, DAA, propagation and fee/security budget.
+
+## 8. Confidence and disagreement register
+
+| Topic | Confidence | Why limited | Evidence needed |
+|---|---:|---|---|
+| ML-DSA-44 remains reasonable B candidate | 7/10 | Standardized; exact Qaspa code/RNG/side-channel/hardware profile and independent review remain. | FIPS errata disposition, qualified review, cross-target tests and production benchmark. |
+| KOC-style OTS is a useful comparator | 6/10 | Public prototype; author says human audit pending; open invariant/liveness issues. | Independent cryptographer, compiled-script adversarial tests, rollback/clone tests and issue resolution. |
+| Hash queue is a serious UTXO candidate | 5/10 | Detailed design/model evidence; history-dependent root and DAG/pruning complexity; no production audit. | Rust/RocksDB prototype, adversarial DAG/IBD/reorg, independent oracle and crypto review. |
+| LtHash is a serious candidate | 3/10 | Shadow experiment/author benchmark; parameter security and cryptanalysis need independent assessment. | Pin exact construction, reproduce attacks, multi-target quantum analysis, production benchmark. |
+| Dual commitment improves migration safety | 4/10 | Plausible but disagreement and historical root semantics undefined. | Formal conjunctive rule, migration proof, fault injection and independent security argument. |
+| ML-DSA alone justifies "full-L1 PQ" | 1/10 | Category error: signatures do not cover state commitment, PoW, bootstrap, transport or history. | Layered claim and independent review of each trust boundary. |
+| Kaspa has selected one final PQ architecture | 2/10 | Multiple directions discussed; inspected KIP index has no final PQ signature/state replacement. | Accepted KIP, merged code, release notes, independent audit and deployment evidence. |
+
+Confidence is confidence in the assessment, not a cryptographic security level.
+
+## 9. Parallel research plan — no premature decisions
+
+| Existing lane | Work | Owner | Exit artifact |
+|---|---|---|---|
+| RQ-01A state accumulator | MuHash/hash queue/LtHash/dual/SMT/partitioned/Utreexo under one threat model and benchmark. | C + N | Threat matrix, pinned PoCs, comparable measurements, unknowns. |
+| RQ-01B history/snapshot | IBD/pruning/reorg trust, source equivocation and root continuity. | C + N | Trust-boundary diagram and fault-injection matrix. |
+| RQ-02 signature assurance | ML-DSA/SLH-DSA/stateful HBS/OTS, quantum model, multi-target security. | C + independent reviewer | Assumptions, FIPS errata disposition, review questions. |
+| RQ-02 cost | Same node/profile bytes, mass, fees, invalid-input CPU, throughput. | C + N | Reproducible apples-to-apples benchmark. |
+| RQ-05/15 wallet | OTS terminal rollover, clone/rollback, expiry, preflight, backup and intent semantics. | W + C | Threat-driven state machine and negative tests. |
+| RQ-14 proof system | Pairing vs hash STARK, Cairo/RISC Zero, circuit soundness, verifier, setup/trust and resource bounds. | C + independent reviewer | Separate proof-system assurance report. |
+| RQ-18 economics | DAG rewards, PQ cost, solo variance, pools, rented hash, 51% and fee budget. | N + owner | Qaspa-native simulation and D07/D17 evidence. |
+| Upstream watch | KIP index, rusty-kaspa, KOC commits/issues, PQV and primary author statements. | Integration | Timestamped source delta log with SHA, maturity, evidence and Qaspa impact. |
+
+### Evidence labels
+
+Every finding must be labelled **PRIMARY FACT**, **AUTHOR CLAIM**, **INDEPENDENT REPRODUCTION**, **SECURITY ARGUMENT**, **OPEN HYPOTHESIS** or **OWNER DECISION**. Include strongest argument for and against, failure modes, migration cost, performance, trust assumptions, unknowns and evidence that would reverse the assessment. An AI-generated audit severity, social post, secondary article or green unit test is not a cryptographic conclusion.
+
+## 10. Provisional Qaspa implications — not new decisions
+
+- Keep Stage B ML-DSA-44 candidate while completing independent review and measurements.
+- Do not port KOC or switch to OTS for B; use its failure modes to strengthen wallet state/rollback/preflight/intent tests.
+- Expand RQ-01's comparison set, but retain MuHash as current baseline until an explicit D19 decision.
+- Treat Kaspa's December activity as a material upstream research delta, not proof of completed PQ migration and not a requirement to follow its tentative direction.
+- Do not claim "fully quantum-resistant L1" based on payment signatures alone.
+- No new Stage B feature, D-item, implementation package or CI gate is created by this report.
+
+## 11. Source register
+
+### Primary
+- KIP index: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/README.md
+- KIP-17: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/kip-0017.md
+- KIP-20: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/kip-0020.md
+- KIP-21: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/kip-0021.md
+- rusty-kaspa inspected master: https://github.com/kaspanet/rusty-kaspa/tree/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1
+- KOC inspected master: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
+- KOC issues #1/#2/#4: https://github.com/michaelsutton/kaspa-ots-chain/issues/1 ; https://github.com/michaelsutton/kaspa-ots-chain/issues/2 ; https://github.com/michaelsutton/kaspa-ots-chain/issues/4
+- Kaspa PQV experiment: https://github.com/aglov413/kaspa-pqv/tree/960d6ed24b8babe08f67d547ad3d3a2ab4121fe8
+- NIST FIPS 204/errata: https://csrc.nist.gov/pubs/fips/204/final
+- NIST FIPS 205: https://csrc.nist.gov/pubs/fips/205/final
+- NIST SP 800-208: https://csrc.nist.gov/pubs/sp/800/208/final
+
+### Secondary discovery only
+- Kaspa R&D weekly, 6 Dec: https://kaspa-lens.com/kaspa/rnd-weekly/quantum-resistant-vault-prototype-needs-no-hard-fork-2026-w49
+- Hash queue reporting, 6 Dec: https://kaspa.news/articles/hash-it-out-inside-the-hash-queue-designed-to-replace-muhash-in-kaspa-and-the-push-for-january
+- LtHash explainer: https://kaspa.news/lab/what-is-lthash
+
+Secondary reporting is not a normative protocol source. Social/chat posts must be captured directly with timestamp and author identity before being treated as primary evidence.
