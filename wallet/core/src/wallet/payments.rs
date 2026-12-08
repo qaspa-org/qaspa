@@ -599,17 +599,20 @@ impl Wallet {
         amount: Option<u64>,
         sweep: bool,
     ) -> Result<()> {
-        let inventory = self.pq_inventory(secret).await?;
-        let ids = inventory.accepted_intent_ids(destination, amount, sweep);
-        for id in ids {
-            let (txid, accepting, anchor) = {
+        let candidates = {
+            let inventory = self.pq_inventory(secret).await?;
+            let mut candidates = Vec::new();
+            for id in inventory.accepted_intent_ids(destination, amount, sweep) {
                 let operation = inventory.operation(&id)?;
                 let txid = operation.txid().ok_or_else(|| Error::custom(format!("accepted payment {id} has no signed transaction")))?;
                 let chain = inventory.operation_chain(&id).ok_or_else(|| {
                     Error::custom(format!("accepted payment {id} has no selected-chain anchor; refusing a duplicate send"))
                 })?;
-                (txid, chain.accepting_block, chain.anchor)
-            };
+                candidates.push((id, txid, chain.accepting_block, chain.anchor));
+            }
+            candidates
+        };
+        for (id, txid, accepting, anchor) in candidates {
             let acceptance = self
                 .pq_chain_acceptance(txid, accepting, anchor)
                 .await?
