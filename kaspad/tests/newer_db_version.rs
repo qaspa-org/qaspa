@@ -155,10 +155,10 @@ fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
     let root = temp.path();
 
     // Create a real simnet daemon database first, including its genesis and active consensus.
-    let initial = run_child(root, b"y\\n");
+    let initial = run_child(root, b"y\n");
     assert!(
         initial.status.success(),
-        "initial daemon fixture failed:\\n{}\\n{}",
+        "initial daemon fixture failed:\n{}\n{}",
         String::from_utf8_lossy(&initial.stdout),
         String::from_utf8_lossy(&initial.stderr)
     );
@@ -182,10 +182,10 @@ fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
     drop(consensus_db);
 
     // This invokes the actual daemon startup migration and explicitly accepts the safe v5 upgrade.
-    let upgraded = run_child(root, b"y\\n");
+    let upgraded = run_child(root, b"y\n");
     assert!(
         upgraded.status.success(),
-        "v5 migration failed:\\n{}\\n{}",
+        "v5 migration failed:\n{}\n{}",
         String::from_utf8_lossy(&upgraded.stdout),
         String::from_utf8_lossy(&upgraded.stderr)
     );
@@ -195,7 +195,7 @@ fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
     let restarted = run_child(root, b"");
     assert!(
         restarted.status.success(),
-        "reopened v6 daemon fixture failed:\\n{}\\n{}",
+        "reopened v6 daemon fixture failed:\n{}\n{}",
         String::from_utf8_lossy(&restarted.stdout),
         String::from_utf8_lossy(&restarted.stderr)
     );
