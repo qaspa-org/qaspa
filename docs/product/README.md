@@ -1,6 +1,6 @@
 # Qaspa Product Plan — Execution Map
 
-**Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md).
+**Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md); the residual LOC and acceptance ledger is [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md).
 
 **Accepted direction:** Stage B first; Stage A later on the same chain. B includes the common compact PQ payment, change and reward format. The first A release adds invoice behavior over the unchanged released B consensus and relay rules.
 
@@ -17,6 +17,7 @@
 | Document | Responsibility |
 |---|---|
 | [Current status](STATUS.md) | Exact PR heads/checks, accepted directions and open research snapshot |
+| [Remaining work & acceptance ledger](REMAINING_WORK_LEDGER.md) | Residual LOC by existing package, exact acceptance order, Testnet/Mainnet split, current evidence and conditional scope |
 | [Launch readiness checklist](LAUNCH_READINESS_CHECKLIST.md) | Agent-facing checklist for Public Testnet and Mainnet, mapped to existing G0–G9 and D-items |
 | [Product MVP](QASPA_MVP.md) | Product scope, stages, exclusions and G0–G9 gates |
 | [PQ research library (updated 8 Dec)](research/README.md) | Current RQ-01–RQ-18 index, decision-facing evidence, wallet/state-root research, mining/pool source collection and historical report archive |
@@ -41,7 +42,7 @@
 | [Qualification plan](QUALIFICATION_PLAN.md) | Concrete environments, B/A scenarios, compatibility matrix and evidence |
 | [Implementation matrix](IMPLEMENTATION_MATRIX.md) | Current source status and missing/unverified behavior |
 
-These are complementary planning documents, not independent protocols with competing constants. Draft [Core #33](https://github.com/qaspa-org/qaspa/pull/33) now carries a **candidate** `docs/protocol/PQ_PAYMENT_V1.md` and a shared `testing/fixtures/pq_payment_v1.json` corpus; their presence is not an accepted public protocol freeze or final-SHA PASS. Phase 0/D19 still own review and release qualification. The new research report is non-normative and must not allocate competing bytes.
+These are complementary planning documents, not independent protocols with competing constants. Core [#33](https://github.com/qaspa-org/qaspa/pull/33) is merged into master and carries the **candidate** `docs/protocol/PQ_PAYMENT_V1.md` plus the shared `testing/fixtures/pq_payment_v1.json` corpus; their presence is not the final public protocol freeze or final-SHA PASS. Phase 0/D19 still own review and release qualification. The research reports are non-normative and must not allocate competing bytes.
 
 Read the product scope and compatibility contract before a phase. Resolve its applicable decision-register items, then implement the numbered work packages and record qualification evidence. A phase cannot silently override the accepted product direction.
 
@@ -137,7 +138,7 @@ The full [risk register](RISK_REGISTER.md) assigns critical failure behavior and
 
 ## 6. Estimates
 
-Scores and LOC in the phase files are subjective capacity judgments, not security proofs, deadlines or actual completed changes.
+Scores and LOC in the phase files are subjective capacity judgments, not security proofs, deadlines or actual completed changes. For the residual estimate after current implementation, use [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md). The phase envelopes below describe the original full plan; they are not the remaining LOC.
 
 | Phase | Estimate | Counting boundary |
 |---|---:|---|
@@ -151,24 +152,26 @@ P1–P3 sum to **6,600–14,000 changed handwritten implementation/test/configur
 
 Do not add this breakdown on top of the earlier broad 8–16.5k combined reference. It replaces that historical estimate. Copied upstream code, generated bindings, lockfile churn, broad formatting and these product-plan pages are excluded. Review, hardware and hosting time/cost are separate from LOC.
 
-Re-estimate after shared storage/coverage and signer prototypes, joint address/security resolution, the reward-funded payment path and reconciliation of existing work. A scope change must name which package gains work instead of silently counting the same foundation twice.
+The current residual estimate is **900–2,500 LOC to Public Testnet**, plus a provisional **300–900 LOC** of Mainnet-only simulation/monitoring/operational work. Conditional pool implementation and UTXO commitment replacement are excluded unless separately selected. See the ledger for package-level ranges, confidence, exact PR evidence and acceptance criteria. Re-estimate after the current Wallet/Mining/Services integration and independent identity/genesis prototype; a scope change must name which existing package gains work instead of silently counting the same foundation twice.
 
 ## 7. Source snapshots and neighboring work
 
-| Source | Inspection snapshot | Use |
+The append-only record of actual upstream intake, selected implementation, merge ancestry, exact checks and deferred work is the [Qaspa upstream synchronization history](execution/UPSTREAM_SYNC_HISTORY.md). It links the complete 223-commit Sync #29 target history and the 55-row source-to-target provenance crosswalk. The detailed 172-row source inventory, 397-row decision ledger, refresh tool and review sidecars remain on Draft PR #18 until that plan is reconciled and merged.
+
+| Source | Exact snapshot | Use |
 |---|---|---|
-| Qaspa default branch | [66aef64f](https://github.com/qaspa-org/qaspa/tree/66aef64f3830a4b5bdc5431bdf27c54f59c43fca) | Current-code evidence and implementation gaps |
-| Product plan before expansion, PR #24 | [8227c418](https://github.com/qaspa-org/qaspa/commit/8227c4181dd5808430f064f5afc0001ba3a6d3e4) | Accepted staged scope and prior gates |
-| PR #18 upstream plan | [5d69f4dd](https://github.com/qaspa-org/qaspa/tree/5d69f4dda4e50a9b5aa02dc6814118d1461a4a5a) | Relevant opcode/resource/network reconciliation, not a blanket wait for all upstream work |
-| PR #18 latest inspection refresh | [637ac1dc](https://github.com/qaspa-org/qaspa/tree/637ac1dc971b67a5d8cc6205c9a091fc3aa175f2) | One subsequent inventory workflow/docs/scripts/test commit; inspected comparison adds no runtime protocol change |
-| PR #19 PQ proposal/PoC | [3696ea16](https://github.com/qaspa-org/qaspa/tree/3696ea1683149d370ec1a84a90e84235a77f0592) | Candidate compact contract; older Genesis-invoice timing needs alignment |
-| PR #20 implementation/security | [30b16d0f](https://github.com/qaspa-org/qaspa/tree/30b16d0f6f046d64e62fb3314b1798cad66faa85) | Reusable work and service E2E foundation, subject to actual integration/results |
+| Historical Qaspa source snapshot | [66aef64f](https://github.com/qaspa-org/qaspa/tree/66aef64f3830a4b5bdc5431bdf27c54f59c43fca) | Earlier source-review baseline; not current master |
+| Pinned Qaspa inventory baseline | [625fba69](https://github.com/qaspa-org/qaspa/commit/625fba6976268fe26ec49806ab3f97ab8fdecd85) | Qaspa side of the reviewed 172-upstream-commit inventory |
+| Pinned upstream master | 68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1 | Upstream source pin used for that inventory; re-fetch before the next sync |
+| Common Git ancestor | 3be6630fea6eccc87c906b632f3cd1ec2152907a | Reproducible ancestry anchor for the pinned inventory |
+| Sync #29 final source | [0ac74c43](https://github.com/qaspa-org/qaspa/commit/0ac74c4309c040119a25bb30437275b64126687f) | Selected 55-row PORT/ADAPT integration source |
+| Sync #29 merge | [9997a346](https://github.com/qaspa-org/qaspa/commit/9997a346e848ca256df853244f53c9aaf878c8c7) | Normal two-parent merge; selected synchronization is in master |
+| Qaspa runtime source after Sync #29 and Core #33 | [ae341d77](https://github.com/qaspa-org/qaspa/commit/ae341d771216d7c165e356e673a3cf06b1b9cdfa) | Last runtime-source integration before the documentation-only synchronization journal commits |
+| PR #18 current plan/ledger branch | [a52f6364](https://github.com/qaspa-org/qaspa/tree/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac) | Full plan, canonical ledger/map, refresh tool and sidecars; PR remains Draft and is not merged |
+| PR #23 bounded package trial | [153e6d92](https://github.com/qaspa-org/qaspa/commit/153e6d920c9480cd6922cb526f1b5f68627626e1) | Spin/MASM trial source used by Sync #29; later PR #23 branch changes are not all included |
+| PR #20 separate intake | [30b16d0f](https://github.com/qaspa-org/qaspa/tree/30b16d0f6f046d64e62fb3314b1798cad66faa85) | Qaspa-side security/service changes, not part of the upstream commit inventory |
 
-These are independent branch snapshots, not interchangeable baselines or proof that a change is merged. Re-read live heads/relevant differences before intake. Preserve existing workstream ownership and consume overlapping changes once.
-
-The contract-level refinement begins from product-plan commit [46c0c2b](https://github.com/qaspa-org/qaspa/commit/46c0c2b69d30b52dc9f604c33798a05a33b98aa8). Current inspected runtime master remains `66aef64f`; the updated PR #18 inventory does not itself freeze a new monetary protocol or complete a synchronization campaign.
-
-Do not mechanically create a PR per phase. Keep one coordinated implementation workstream for this product scope while the existing upstream/security workstreams retain their owners. This PR changes plans; it does not merge, deploy or launch those branches.
+These are dated, independent snapshots—not interchangeable baselines or proof that every neighboring PR is merged. The old 66aef64f snapshot and pinned 625fba69 inventory remain useful historical anchors; the next refresh must use the live Qaspa master and live upstream master. PR #18 is the detailed plan/ledger source, not an extra production-code parent. PR #23's selected package-trial source is already in Sync #29 ancestry, but its later CI cleanup commits must be reviewed separately. PR #20 is a separate Qaspa-side intake. Preserve ownership and consume overlapping changes once.
 
 ## 8. Handoff and progress discipline
 
