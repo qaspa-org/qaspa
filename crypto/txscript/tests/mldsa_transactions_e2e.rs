@@ -29,8 +29,18 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-const KASPAD_BIN: &str = "./target/release/kaspad";
 const TEST_DIR: &str = "/tmp/kaspa-mldsa-e2e-test";
+
+// Cargo runs integration tests from the package directory, not the workspace root.
+// Resolve the sibling binary from the actual test executable so the E2E never silently skips it.
+fn kaspad_bin() -> std::path::PathBuf {
+    std::env::current_exe()
+        .expect("current test executable path")
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("integration test executable must be under target/<profile>/deps")
+        .join("kaspad")
+}
 
 /// Test node with kaspad process
 struct TestNode {
@@ -49,7 +59,7 @@ impl TestNode {
 
         fs::create_dir_all(&data_dir)?;
 
-        let mut cmd = Command::new(KASPAD_BIN);
+        let mut cmd = Command::new(kaspad_bin());
         cmd.arg("--devnet")
             .arg("--listen")
             .arg(format!("0.0.0.0:{}", p2p_port))
@@ -390,7 +400,7 @@ impl Drop for TestNetwork {
 fn test_mldsa_transaction_creation_and_mining() {
     println!("\n🚀 E2E Test: ML-DSA Transaction Creation and Mining\n");
 
-    if !std::path::Path::new(KASPAD_BIN).exists() {
+    if !kaspad_bin().is_file() {
         println!("  ⚠️  kaspad not found. Build with: cargo build --release -p kaspad");
         println!("  Skipping test...");
         return;
@@ -541,7 +551,7 @@ fn test_mldsa_transaction_creation_and_mining() {
 fn test_mixed_schnorr_mldsa_block() {
     println!("\n🚀 E2E Test: Mixed Schnorr + ML-DSA Block\n");
 
-    if !std::path::Path::new(KASPAD_BIN).exists() {
+    if !kaspad_bin().is_file() {
         println!("  ⚠️  kaspad not found. Skipping test...");
         return;
     }
@@ -557,7 +567,7 @@ fn test_mixed_schnorr_mldsa_block() {
 fn test_mldsa_transaction_propagation() {
     println!("\n🚀 E2E Test: ML-DSA Transaction Propagation\n");
 
-    if !std::path::Path::new(KASPAD_BIN).exists() {
+    if !kaspad_bin().is_file() {
         println!("  ⚠️  kaspad not found. Skipping test...");
         return;
     }
@@ -571,7 +581,7 @@ fn test_mldsa_transaction_propagation() {
     network.add_node(Some(seed_port)).expect("Failed to start node 2");
     network.add_node(Some(seed_port)).expect("Failed to start node 3");
 
-    network.wait_for_connectivity();
+    assert!(network.wait_for_connectivity(), "test nodes did not establish P2P connectivity");
 
     // Create and fund wallet
     let wallet = MLDSAWallet::new(MlDsaLevel::Level2, Prefix::Devnet);
@@ -590,32 +600,33 @@ fn test_mldsa_transaction_propagation() {
 
     // Create transaction
     println!("\n📍 Creating and submitting transaction to node 1\n");
-    let tx_hex = wallet.create_transaction(utxos, &recipient.address, 1_000_000_000, 1_000).expect("Failed to create transaction");
+    let tx_hex = wallet.create_transaction(utxos, &recipient.address, 1_000_000_000, 100_000).expect("Failed to create transaction");
 
     let tx_id = network.nodes[0].submit_transaction(&tx_hex).expect("Failed to submit transaction");
     println!("  ✓ Transaction submitted: {}", tx_id);
 
-    // Wait for propagation
+    // Require the exact transaction to reach both peers; a delay or failed RPC is not evidence.
     println!("\n  Waiting for propagation to nodes 2 and 3...");
-    thread::sleep(Duration::from_secs(3));
-
-    // Check on node 2
-    print!("  Checking node 2...");
-    let on_node2 = network.nodes[1].get_transaction(&tx_id).ok().flatten();
-    if on_node2.is_some() {
-        println!(" ✓");
-    } else {
-        println!(" (in mempool)");
+    let mut propagated = vec![false; network.nodes.len()];
+    for _ in 0..60 {
+        for (index, node) in network.nodes.iter().enumerate() {
+            if !propagated[index] {
+                propagated[index] = node
+                    .get_transaction(&tx_id)
+                    .expect("Failed to query transaction propagation")
+                    .is_some();
+            }
+        }
+        if propagated.iter().all(|seen| *seen) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
     }
-
-    // Check on node 3
-    print!("  Checking node 3...");
-    let on_node3 = network.nodes[2].get_transaction(&tx_id).ok().flatten();
-    if on_node3.is_some() {
-        println!(" ✓");
-    } else {
-        println!(" (in mempool)");
-    }
+    assert!(
+        propagated.iter().all(|seen| *seen),
+        "ML-DSA transaction {tx_id} did not reach every node: {propagated:?}"
+    );
+    println!("  ✓ Exact transaction observed on all three nodes");
 
     println!("\n🎉 ML-DSA Transaction Propagation Test PASSED!\n");
 }

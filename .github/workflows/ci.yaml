@@ -13,6 +13,8 @@ on:
       - 'docs/product/RISK_REGISTER.md'
       - 'docs/product/DECISION_REGISTER.md'
       - 'docs/product/README.md'
+      # Append-only execution and upstream sync records do not build Rust.
+      - 'docs/product/execution/**'
   pull_request:
     paths-ignore:
       - 'services/**'
