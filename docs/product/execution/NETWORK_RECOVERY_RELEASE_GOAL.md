@@ -60,7 +60,7 @@ The following is the live GitHub state checked while preparing this Goal on 9 De
 |---|---|---|---|---|
 | [#34 Mining](https://github.com/qaspa-org/qaspa/pull/34) | 8fb8d6eaf84d0905c2a13ad69150ed9bd86000f1 | master, base SHA 8b8133efa56d998b0e3ad20af5dc639f5e4b9865 | Open, non-draft, mergeable; exact-head Baseline/PQ checks were running and other checks had completed | Mining/N owns node, P2P, Genesis, mining and reward production. H3 from the earlier a73bdaa2 candidate is not evidence for this newer head. |
 | [#35 Services](https://github.com/qaspa-org/qaspa/pull/35) | a5ce161aa0ae472a3185c00aea639c3f520ab0a8 | master, base SHA ae341d771216d7c165e356e673a3cf06b1b9cdfa | Open Draft, mergeable; review disposition CHANGES_REQUESTED | Finish the existing S findings and current H5 join before declaring P3-05 complete. |
-| [#37 Wallet](https://github.com/qaspa-org/qaspa/pull/37) | edc3abde030008399ce777712b2f2384eea62f70 | master, base SHA ae341d771216d7c165e356e673a3cf06b1b9cdfa | Open, non-draft, mergeable; review disposition CHANGES_REQUESTED | Finish all remaining W findings and qualify H4 against the current Mining producer. |
+| [#37 Wallet](https://github.com/qaspa-org/qaspa/pull/37) | 29102b3d9a84ad9c5ec074d5c9a62ea21a443c59 | master, base SHA ae341d771216d7c165e356e673a3cf06b1b9cdfa | Open, non-draft, mergeable; review disposition CHANGES_REQUESTED | Several earlier fixes are present; four material inline threads remain open for watch cleanup regressions, v2 accepted-operation migration, direct pre-send reorg regression and a missing workflow path filter. Exact-head H4 is not yet qualified. |
 
 ### 3.1 Parent drift to reconcile
 
@@ -86,7 +86,7 @@ Never force-push over another contributor's changed head or uncommitted work. Do
 ### 3.2 H3/H4/H5 provenance currently known
 
 - Mining's earlier qualified H3 at a73bdaa2 is an earlier producer result. Current Mining is 8fb8d6e; obtain a new H3 receipt/artifact bound to the exact current Mining HEAD before using it as current evidence.
-- Wallet's H4/H4 supplement evidence on edc3abde was recorded against Mining a73bdaa2. It cannot prove H4 against a newer Mining producer. Re-run the actual funded H4 when the current H3 is available and verify the artifact/receipt digest.
+- Wallet's earlier H4/H4 supplement evidence on edc3abde was recorded against Mining a73bdaa2. It cannot prove H4 against a newer Mining producer. Wallet has since advanced to 29102b3d. At the latest check, Wallet Stage B run 48181012880 was still in progress for that exact head and was expected to consume current Mining H3 from 8fb8d6e. Do not claim current H4 until that run completes and the actual H4 plus supplement receipts/artifacts are verified.
 - Services H5 run 48049293770 is a genuine scoped H5 rehearsal, but it consumed Wallet H4 from ef9447d9 and Mining d7079f7. It is useful historical/scoped evidence only; it does not qualify the current Wallet/Mining pair.
 - A producer receipt is bound to the exact source, run, artifact and configuration it names. Never relabel an older artifact as current after a branch advances.
 
@@ -167,91 +167,136 @@ A slice can be reviewed and accepted independently when its contract and evidenc
 
 The following findings are already present in #37 review threads. Fix them in the existing Wallet branch; do not repost duplicate review comments.
 
-### W0.1 — Explicit selected-chain NotAccepted must defeat stale UTXO evidence
+### W0.1 — Preserve the selected-chain NotAccepted correction
 
 Relevant source: wallet/core/src/storage/payment_keys.rs and its reconciliation tests.
 
-1. Inspect the current reconciliation state machine and its NodeEvidence/selected-chain proof representation.
-2. Reproduce the race where an earlier UTXO query reports the operation's output or descendant evidence, then the selected-chain query reports explicit NotAccepted after a reorg.
-3. Treat explicit NotAccepted as authoritative for that observation, or obtain one coherent snapshot that makes the evidence mutually consistent.
-4. Return the operation to Submitted/unknown as appropriate; retain its original signed bytes, input reservations and retry identity.
-5. Do not release reserved inputs or mark the operation accepted merely because an old UTXO read was positive.
-6. Add a deterministic regression with positive stale UTXO evidence plus explicit NotAccepted. Assert the final state, original transaction identity and reservations.
+**Implementation status:** the correction is already present on the Wallet branch and its review thread was resolved on the c6d409c4 revision. Do not rewrite it without a regression.
 
-Acceptance: the test fails against the reviewed implementation, passes after the fix, and no branch can infer acceptance from stale evidence.
+1. Verify the current 29102b3d implementation still treats explicit NotAccepted as authoritative over stale positive UTXO observations.
+2. Confirm that the operation returns to Submitted/unknown as appropriate, retains its original signed bytes and input reservations, and does not become accepted from stale own-output/descendant evidence.
+3. Confirm the deterministic regression with positive stale UTXO evidence plus explicit NotAccepted is present and actually runs on the current exact head.
+4. Preserve the same behavior through reorg, reacceptance and wallet reopen.
 
-### W0.2 — Verify the actual watch RPC connection
+Acceptance: exact-current-head tests prove stale UTXO observations cannot override explicit selected-chain NotAccepted. No duplicate implementation change is required if the code and regression remain correct.
+
+### W0.2 — Finish watch-RPC identity and bounded shutdown qualification
 
 Relevant source: wallet/core/src/wallet/payments.rs and watch/reconnect tests.
 
-1. Identify the separate RPC client opened for watch/subscription and every source of notifications/snapshots it provides.
-2. Verify expected immutable chain identity (Chain ID/network identity and Genesis as defined by the current contract) and sync on that exact newly opened connection.
-3. Do not assume that matching URL strings mean two sockets reach the same node; DNS, proxy and load-balancer routing can differ.
-4. Register subscriptions only after the watch client passes the check.
-5. On mismatch, timeout or failed verification, close the temporary client and fail closed before emitting a trusted notification/snapshot.
-6. Add a negative test where the wallet's primary RPC reaches the expected node but the second watch connection reaches a different chain.
-7. Verify reconnect repeats the identity check; an already-validated prior connection does not validate a replacement.
+**Implementation status:** the current code verifies server identity on the actual temporary watch RPC and explicitly disconnects on setup failure/exit. The review thread remains open because the negative peer and cancellation/cleanup regressions are missing, and disconnect is awaited without a demonstrated bound.
 
-Acceptance: no watch event or snapshot from an unverified connection can mutate the wallet's trusted view.
+1. Keep identity verification on the actual second connection; do not substitute verification of the primary wallet RPC or matching URL strings.
+2. Add a negative test where the wallet's primary RPC reaches the expected chain but the second watch connection reaches a different chain. No subscription or trusted snapshot may be accepted.
+3. Add a deliberately stalled/cancelled connect test and prove the temporary client's background services stop.
+4. Exercise cleanup after identity mismatch, subscription failure, normal disconnect and a broken transport.
+5. Prove shutdown completes within a bounded deadline. A timeout around disconnect alone is not sufficient if it leaves background services running; use the client's actual stop/abort mechanism and verify termination.
+6. Verify reconnect repeats identity/sync validation and never reuses trust from an earlier connection.
+7. Keep the change local to the existing temporary watch client; do not add a new connection manager or lifecycle framework.
 
-### W0.3 — Secure backup temporary-file ownership and publication
+Acceptance: a wrong second peer cannot feed the wallet, and every failed/cancelled/finished watch path terminates its temporary client within a measured bound.
+
+### W0.3 — Preserve the fixed backup publication invariant
 
 Relevant source: wallet/core/src/storage/local/wallet.rs and Unix storage tests.
 
-The existing review identifies two related hazards: a predictable snapshot temp path can follow a planted symlink, and cleanup after an exclusive-create collision can remove a temp path that the wallet never acquired.
+**Implementation status:** the unique same-directory exclusive temp creation, no-clobber publication and cleanup ownership correction are already present on the Wallet branch; the corresponding review threads were resolved. Do not reimplement them.
 
-1. Create a unique same-directory temporary file with exclusive creation, restrictive permissions (0600), and no-follow semantics where supported.
-2. Track ownership only after successful creation. A failed AlreadyExists/open must never remove, truncate, chmod or follow the pre-existing path.
-3. Preserve the current no-clobber destination behavior for backup publication; do not overwrite an existing backup.
-4. Preserve write-all, file sync, atomic publication/link semantics and parent-directory sync ordering as required by the existing implementation.
-5. On each failure boundary, remove only a temp file this operation actually created.
-6. Keep the temporary file on the same filesystem/directory as the destination so the existing atomic publication guarantee remains valid.
-7. Add deterministic tests for:
-   - A pre-planted symlink at the old predictable name.
-   - A collision at the actual generated temp path.
-   - A pre-existing regular temp file.
-   - Destination already exists.
-   - Failure during write/sync/publication.
-   - Cleanup after successful ownership acquisition.
-8. Assert victim/destination bytes and symlink targets remain unchanged.
+1. Inspect the exact 29102b3d implementation and confirm exclusive creation, restrictive permissions (0600), no-follow semantics where supported and same-directory publication remain intact.
+2. Confirm cleanup is armed only after successful creation and never removes a pre-existing file/symlink after AlreadyExists.
+3. Confirm existing backup destinations are not overwritten.
+4. Retain deterministic tests for a planted symlink, collision at the selected temp path, pre-existing regular temp, existing destination and write/sync/publication failure.
+5. Verify victim/destination bytes and symlink targets remain unchanged on the supported Unix target.
 
-Acceptance: no-clobber, no-follow and ownership rules are proven; do not rely on random collision probability as the test.
+Acceptance: exact-current-head tests prove no-clobber/no-follow/owned-cleanup behavior. Do not repeat the already-landed production fix unless a regression is found.
 
-### W0.4 — Remove the public acceptance bypass
+### W0.4 — Verify the public acceptance bypass is gone
 
 Relevant source: wallet/core/src/storage/payment_keys.rs and public API tests.
 
-1. Trace all production callers of PaymentKeyInventory::mark_accepted and all exported API surfaces.
-2. Remove the public escape hatch or restrict it to a test-only/crate-private path that cannot transition production operations.
-3. Ensure production Accepted transitions require the same exact transaction/selected-chain evidence used by reconciliation.
-4. Keep tests able to construct fixtures without introducing a public unsafe shortcut.
-5. Search the full repository and compile downstream consumers to prove there is no remaining bypass or hidden caller.
+**Implementation status:** public mark_accepted has been removed on the current branch and its review thread was resolved. The earlier exact-head compile failure was reported on c6d409c4; the current source no longer contains mark_accepted references, but the current native test run must still prove this.
 
-Acceptance: no public method can turn an unpaid, unknown or merely submitted operation into Accepted without authoritative evidence.
+1. Search the full repository and public exports for any equivalent method that can transition a production operation to Accepted without evidence.
+2. Verify every production Accepted transition passes through evidence-based reconciliation.
+3. Keep test fixtures on explicit NodeEvidence/reconcile paths; do not reintroduce an unsafe test helper into the public API.
+4. Run the exact current Wallet native suite and verify the old E0599 compile failure is gone.
 
-### W0.5 — Make H4 qualification truthful
+Acceptance: no public acceptance bypass remains and all current Wallet tests compile and execute.
+
+### W0.5 — Verify the H4 gate and producer recheck already added
 
 Relevant source: .github/workflows/wallet-stage-b.yml and wallet/e2e/h4_from_artifact.sh.
 
-1. Separate diagnostic native/real-node tests from the genuine H4 acceptance result.
-2. A diagnostic stand-in may report that H3 is unavailable, but it must not satisfy a required H4 check.
-3. In a mode where H4 is required, missing/expired/invalid H3 or H4 artifacts must fail the H4 gate. A green check with H4=NOT_RUN is unacceptable.
-4. Verify artifact name, run, SHA, source commit, receipt schema, profile identity and checksum before consuming it.
-5. Capture the Mining head and qualifying run before H4 starts.
-6. After the full H4 scenario completes and before writing/publishing H4=PASS, re-read the live Mining PR head and verify it still equals the producer SHA in the receipt.
-7. If the Mining head changed, preserve the run as historical diagnostics but mark the current H4 join NOT_RUN/failed as appropriate. Never publish current-pair PASS.
-8. Keep the existing H4 supplement bound to the same source/receipt and exact transaction identity.
+**Implementation status:** the H4=NOT_RUN green-check path and the post-run Mining-head recheck were corrected on c6d409c4; the corresponding review threads were resolved.
 
-Acceptance: an H4 PASS cannot be emitted if the H3 producer moved, an artifact is missing, or the genuine funded scenario did not run.
+1. Inspect the exact current workflow/script and verify the diagnostic stand-in cannot satisfy the required H4 gate.
+2. Verify missing/expired/invalid H3 artifacts cannot produce a green required H4 result.
+3. Verify artifact name, run, SHA, source commit, receipt schema, profile identity and checksum before consumption.
+4. Verify the live Mining head is re-read after the full H4 scenario and before publishing H4=PASS.
+5. Verify the H4 supplement is bound to the same source/receipt and exact transaction identity.
+6. Preserve the current real H4 run 48181012880 only if its actual logs/artifact confirm the exact Wallet 29102b3d and Mining 8fb8d6e producer pair; otherwise report the precise NOT_RUN/failure reason and run the next valid exact pair.
 
-### W0.6 — Qualification path filters and comments
+Acceptance: no H4 PASS can be emitted for a missing/stale producer, diagnostic stand-in or changed Mining head.
 
-1. Extend the Wallet Stage B PR and push path filters to cover the production wallet core storage paths, encryption and required CLI registration paths touched by this qualification. Prefer a bounded wallet-owned path group such as wallet/core/src/** plus the explicitly required CLI registration path.
-2. Verify both pull_request and push filters. A production storage change must not silently skip Wallet qualification.
-3. Update the stale reconciliation comment to describe selected-chain acceptance/removal evidence and the UTXO fallback accurately.
-4. Keep the current workflow's branch/event/concurrency behavior; do not duplicate common CI logic.
+### W0.6 — Complete the Wallet Stage B path filter
 
-Acceptance: change one covered production path at a time in a test fixture/branch and verify the intended Wallet qualification workflow is selected.
+Relevant source: .github/workflows/wallet-stage-b.yml.
+
+The current filter covers storage, wallet, encryption and CLI paths, but it omits wallet/core/src/error.rs, which is changed by this PR and is part of the wallet public error contract.
+
+1. Add wallet/core/src/error.rs to both pull_request and push filters, or use wallet/core/src/** in both if the resulting trigger remains appropriately scoped.
+2. Verify that storage, wallet, encryption, error and CLI registration changes all trigger the intended Wallet Stage B qualification.
+3. Preserve the existing branch/event/concurrency behavior; do not duplicate common CI logic.
+4. Keep the already-correct stale reconciliation comment and H4 behavior intact.
+
+Acceptance: an isolated change to wallet/core/src/error.rs triggers Wallet Stage B on both PR and master push paths.
+
+### W0.7 — Qualify v2 accepted-operation migration after a reorg
+
+Relevant source: wallet/core/src/storage/payment_keys.rs and v2/v3 payload compatibility tests.
+
+**Open P1 finding in the latest #37 review.** V2 payloads contain existing PaymentOperation records but no selected-chain anchor records. The current converter deliberately demotes cached Accepted operations to Submitted because their old Accepted state cannot be independently trusted without chain evidence. Keep that safe behavior unless a better source-bound migration is proven.
+
+1. Add a real v2 payload fixture containing an Accepted operation with original signed transaction bytes and reserved inputs.
+2. Migrate/open the v2 payload using the current v3 reader.
+3. Simulate the case where the original accepted transaction's outputs were later spent and a conflicting reorg removes its accepting block while the original input remains spent.
+4. Verify the migrated operation is not treated as currently Accepted merely because the v2 payload cached that state.
+5. Preserve the original signed bytes, transaction identity and input reservations; do not invent an accepting block or anchor.
+6. Reconcile against the current selected chain. If proof is unavailable, retain an explicit Submitted/unknown state and do not create a second payment automatically.
+7. Verify a later exact selected-chain proof can move the operation to the correct state.
+8. Keep v2 byte compatibility and existing payload migration behavior for all non-affected states.
+
+Acceptance: a v2 Accepted record cannot remain falsely paid after a conflicting reorg; exact signed bytes/reservations survive and the state is justified only by current evidence.
+
+### W0.8 — Test pre-send reconciliation after a conflicting reorg
+
+Relevant source: wallet/core/src/wallet/payments.rs and real-node/payment intent tests.
+
+**Open P1 finding in the latest #37 review.** The current 29102b3d implementation now calls pq_revalidate_accepted_for_intent before creating a new operation and releases the inventory snapshot before awaiting chain RPC. The missing part is the direct regression for the new pre-send path.
+
+1. Keep the current pre-send revalidation for both pq_send and pq_send_all.
+2. Add a real or deterministic controlled test where an operation was Accepted, then a conflicting reorg removes its accepting block while the original input remains spent.
+3. Call pq_send directly with the same destination/amount without first invoking pq status or pq resume. It must reconcile the old operation and refuse a duplicate send unless the caller explicitly confirms a separate payment.
+4. Add the equivalent direct pq_send_all test.
+5. Add the positive control: a still-accepted operation with exact selected-chain proof is treated as resolved and does not block an unrelated valid intent.
+6. Add an unreadable/unstable selected-chain response case; fail closed and do not create a new operation while the previous matching operation cannot be safely resolved.
+7. Verify the inventory snapshot/lock is not held across asynchronous RPC reads.
+8. Preserve the explicit separate-payment confirmation behavior; do not silently create a second payment.
+
+Acceptance: the direct send path itself prevents duplicate payment after a conflicting reorg; the test must not rely on a prior manual status/reconcile command.
+
+### W0.9 — Exact-current-head Wallet qualification
+
+At the latest check, Wallet Stage B run 48181012880 was in progress on HEAD 29102b3d, Tests run 48181012786 was in progress, PQ Core run 48181012881 was pending, and Upstream Sync Package Trial run 48181013205 was queued.
+
+1. Wait for the exact-head runs through their normal mechanisms; queued/in-progress is not PASS.
+2. Inspect actual executed test counts and failure logs.
+3. Verify the Wallet Stage B run consumes Mining H3 from current Mining HEAD 8fb8d6e, not a historical a73bdaa2 artifact.
+4. Verify H4 and H4 supplement receipts and their artifact hashes.
+5. If the producer moves while H4 runs, retain the result as historical and requalify the current pair.
+6. Do not weaken the package matrix or substitute an unrelated green workflow.
+
+Acceptance: exact-current Wallet native tests, H4 and supplement are PASS with verified current Mining provenance and all required review findings resolved.
 
 ### W0.7 — Bounded temporary RPC client shutdown
 
