@@ -478,7 +478,10 @@ impl KaspaApi {
 
     /// Submit a block
     pub async fn submit_block(&self, block: Block) -> Result<SubmitBlockResponse> {
-        let client = self.verified_client().await?;
+        // A failed reconnect or identity check happens before the block is
+        // marked or sent: the node cannot have it, so say so explicitly
+        // rather than leave it to lost-acknowledgement reconciliation.
+        let client = self.verified_client().await.map_err(|e| anyhow::anyhow!("{BLOCK_NOT_SENT} {e:#}"))?;
         // Use kaspa_consensus_core::hashing::header::hash() for block hash calculation
         // In Kaspa, the block hash is the header hash (transactions are represented by hash_merkle_root in header)
         use kaspa_consensus_core::hashing::header;
@@ -934,6 +937,9 @@ impl KaspaApi {
         Ok(())
     }
 }
+
+/// Prefix of a submit error raised before the block reached the node.
+pub const BLOCK_NOT_SENT: &str = "Block not sent to node:";
 
 #[async_trait::async_trait]
 impl KaspaApiTrait for KaspaApi {

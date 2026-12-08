@@ -880,7 +880,11 @@ async fn run_profile_binding() {
     let _ = api.get_block_template(&payout, "", "").await;
     identity_rejection(api.get_block_template(&payout, "", "").await);
     identity_rejection(api.get_balances_by_addresses(std::slice::from_ref(&payout)).await);
-    identity_rejection(api.submit_block(old_work).await);
+    // Refused before sending: the share handler must release it for a fresh
+    // submission, never park it as a possibly accepted block.
+    let refused = api.submit_block(old_work).await.err().expect("old work must not reach the replacement");
+    assert!(refused.to_string().starts_with(kaspa_stratum_bridge::kaspaapi::BLOCK_NOT_SENT), "unexpected rejection: {refused:#}");
+    identity_rejection::<()>(Err(refused));
     assert_eq!(replacement_client.get_block_dag_info().await.unwrap().sink, SIMNET_PARAMS.genesis.hash);
 
     shutdown.send(true).unwrap();

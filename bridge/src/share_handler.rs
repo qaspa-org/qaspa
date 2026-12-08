@@ -173,6 +173,11 @@ enum NodeRejection {
 }
 
 fn classify_node_rejection(error: &str) -> Option<NodeRejection> {
+    // Never sent (reconnect or identity check failed first): the node has no
+    // such block, so a retry must submit again instead of reconciling.
+    if error.starts_with(crate::kaspaapi::BLOCK_NOT_SENT) {
+        return Some(NodeRejection::TemporarilyUnavailable);
+    }
     let report = error.split_once("Block rejected by node:")?.1.trim();
     if report.starts_with("Reject(IsInIBD)") || report.starts_with("Reject(RouteIsFull)") {
         Some(NodeRejection::TemporarilyUnavailable)
@@ -2148,6 +2153,13 @@ mod node_submit_outcome_tests {
         }
         assert!(submit_error_may_have_been_accepted("Failed to submit block: node operation timed out"));
         assert!(submit_error_may_have_been_accepted("ErrDuplicateBlock: block already submitted"));
+        // A block the bridge never sent cannot have been accepted: it must be
+        // released for a fresh submission, not parked as Unconfirmed.
+        let not_sent = format!("{} node reconnect busy", crate::kaspaapi::BLOCK_NOT_SENT);
+        assert_eq!(classify_node_rejection(&not_sent), Some(NodeRejection::TemporarilyUnavailable));
+        assert!(!submit_error_may_have_been_accepted(&not_sent));
+        let identity = format!("{} PQ node identity mismatch", crate::kaspaapi::BLOCK_NOT_SENT);
+        assert_eq!(classify_node_rejection(&identity), Some(NodeRejection::TemporarilyUnavailable));
 
         let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 5);
         let now = Instant::now();
