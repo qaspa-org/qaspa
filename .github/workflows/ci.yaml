@@ -149,7 +149,7 @@ jobs:
           tool: cargo-nextest
 
       - name: Run cargo build with devnet-prealloc feature
-        run: cargo build --features devnet-prealloc --workspace --all --tests --benches
+        run: cargo build -p kaspad -p kaspa-testing-integration --features devnet-prealloc --tests --benches
 
       - name: Run cargo test regular features
         run: cargo nextest run --workspace
