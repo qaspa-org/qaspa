@@ -44,7 +44,7 @@ The Testnet row estimates the residual work across the packages below. Their end
 
 The following are existing G-gates, not new gates. A software-only internal/devnet milestone can proceed earlier; it must not be described as a Public Testnet-ready independent Qaspa network.
 
-- [ ] **G0 — Protocol freeze:** one reviewed candidate contract/corpus; exact allowed monetary classes; signing/context/RNG/dependency disposition; measured fee/mass/size limits; final Testnet profile manifest.
+- [ ] **G0 — Protocol freeze:** one reviewed candidate contract/corpus; exact allowed monetary classes; signing/context/RNG/dependency disposition; measured fee/mass/size limits; final Testnet profile manifest; D19 state-root threat/review disposition and an explicitly bounded state-security claim.
 - [ ] **G1 — Independent identity/Genesis:** fresh reproducible Qaspa Genesis and immutable Chain ID; Qaspa-specific seeds; identity checked consistently by node, P2P, RPC, wallet, bridge and services; cross-network negative tests before gossip/IBD/relay.
 - [ ] **G2/G3 — PQ consensus and relay:** real normal-policy PQ payments, change and rewards; strict rejection of unsupported/classical monetary paths; exact boundary tests and measured resource profile.
 - [ ] **G4 — Wallet:** covered receive/change/reward keys; atomic no-clobber backup; two-wallet send/receive/spend; ambiguous-send retry with original bytes; clean-profile restore; conflicting reorg and exact selected-chain acceptance proof.
@@ -66,7 +66,7 @@ These items mostly require measurements, simulation, independent review and oper
 | **D18 — Capacity/security budget** | Measured PQ verification, block rate, bandwidth, CPU/RAM/disk, fees/mass and reward-consolidation profile on declared minimum hardware. | 0–150 |
 | **RQ-18 — Early launch / ASIC / pools / attacks** | Time-stamped multi-source ASIC, rental-hash, pool/operator, manufacturer and power/hosting data; distinguish pool share from underlying farm ownership; Qaspa-native blue/red/mergeset/maturity/reorg reward-variance and attack simulation. | 0–150 for small monitoring/simulation helpers; research itself is not LOC |
 | **RQ-19 — Network independence** | Multiple independent seed operators; seed-outage/compromise recovery; operator/ASN/region diversity; propagation p50/p95/p99; routing/partition monitoring and incident procedures. | 100–250 |
-| **D19/RQ-01 — UTXO state commitment** | Explicit owner/security decision whether to retain MuHash with a bounded claim or select a replacement; independent cryptographic review of the actual state/snapshot threat model. | 0 if retained; +1,500–4,000+ only if a replacement is selected and qualified |
+| **D19/RQ-01 — UTXO state commitment** | **Before Public Testnet:** G0/P0-15 must record the exact MuHash state-root threat model, independent review disposition, and a bounded/accurate public claim; no unreviewed state-security or full-L1 PQ claim. **Before Mainnet:** owner/security decision whether to retain MuHash with that bounded claim or select a replacement, plus full review/qualification of the actual state/snapshot threat model. | 0 if retained with reviewed bounded claim; +1,500–4,000+ only if a replacement is selected and qualified |
 
 The **300–900 LOC Mainnet allowance** is a rough combined envelope for D07/D17/D18 simulation helpers, RQ-19/RQ-18 monitoring and operational hardening. It is not the sum of every row's maximum and does not include conditional pool or consensus replacement work.
 
