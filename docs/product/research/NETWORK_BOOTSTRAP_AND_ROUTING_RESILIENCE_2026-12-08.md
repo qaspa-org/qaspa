@@ -173,6 +173,22 @@ These are evidence items within existing network identity, G7/G9, D02/D13/D17 an
 - Bitcoin-era routing attack resource estimates cannot be transferred to Qaspa without fresh topology and routing measurements.
 - No source here establishes a universally safe peer count, seed count, confirmation depth or network diversity threshold.
 
+## 8.1 Exact source re-check after the research merge — 8 December 2026
+
+Qaspa master advanced to 8b8133efa56d998b0e3ad20af5dc639f5e4b9865 after the documentation-only research merge and a CI-only devnet-prealloc workflow change. Rechecked the current master and active implementation heads:
+
+| Source file | master 8b8133 | Mining #34 a73bdaa | Services #35 a5ce161 | Wallet #37 edc3abde |
+|---|---|---|---|---|
+| protocol/p2p/proto/p2p.proto | d8a35cac6ed31b13cf2b7db1b2fdbd3ca4042085 | same | same | same |
+| protocol/p2p/src/convert/model/version.rs | 02a14aaa9cb890ddbbd7cb55aee279b6fe18befa | same | same | same |
+| protocol/flows/src/flow_context.rs | b9c4c886c9f0513e6e61aa39446902aa11b34bba | same | same | same |
+
+The P2P version message still carries protocol version and network string but not an immutable PQ Chain ID or genesis hash. This is not fixed by the latest Mining #34 RPC patch: that patch rejects non-loopback add_peer requests when pq_chain_id is configured, but it does not change the P2P handshake or authenticate the peer's chain identity. Likewise, the PR's UTXO-index error propagation is valuable fail-closed behavior, but is a separate RPC correctness improvement.
+
+The three matching blob SHAs make this a source-confirmed, cross-branch gap, not an inference from stale docs. The current Mainnet parameter configuration and seed/genesis inheritance still require an exact profile-level review before public network claims.
+
+This re-check does not select a new wire format or operator model. P0-03/G1 remains the owner-facing closure boundary.
+
 ## 8. Agent handoff
 
 Next useful work is to inspect the exact Qaspa P2P/seed implementation and configuration, then prepare a repeatable multi-operator Testnet measurement plan. Do not introduce new discovery infrastructure, mandatory operator identities, peer allowlists, routing dependencies or consensus changes from this report alone.
