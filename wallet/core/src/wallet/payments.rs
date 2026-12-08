@@ -1149,7 +1149,8 @@ mod tests {
         let disconnect_called = Arc::new(AtomicBool::new(false));
         let dropped = connect_dropped.clone();
         let disconnected = disconnect_called.clone();
-        let result = futures::executor::block_on(async move {
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let result = runtime.block_on(async move {
             let connect_error = bounded(
                 async move {
                     let _guard = DropFlag(dropped);
@@ -1190,7 +1191,8 @@ mod tests {
         let abort_called = Arc::new(AtomicBool::new(false));
         let calls = disconnect_calls.clone();
         let aborted = abort_called.clone();
-        let result = futures::executor::block_on(disconnect_after_watch_error::<(), _, _, _>(
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let result = runtime.block_on(disconnect_after_watch_error::<(), _, _, _>(
             Error::custom("watch identity check failed"),
             move || {
                 let call = calls.fetch_add(1, Ordering::SeqCst);
@@ -1216,7 +1218,8 @@ mod tests {
 
     #[test]
     fn watch_disconnect_failure_is_preserved_with_the_connect_error() {
-        let result = futures::executor::block_on(disconnect_after_watch_error::<(), _, _, _>(
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let result = runtime.block_on(disconnect_after_watch_error::<(), _, _, _>(
             Error::custom("connect timed out"),
             || async { Err(Error::custom("broken transport")) },
             || Ok(()),
