@@ -157,6 +157,18 @@ A further review is needed before selecting BLAKE2b/BLAKE3/SHA-2/SHA-3 parameter
 
 **Provisional implication:** do not freeze hash-queue digest choices or advertise a quantum security level until the exact commitment security game and hash composition are independently reviewed. This is a research/parameter question, not a request to replace the current MVP hash functions automatically.
 
+### Separate classical cryptanalysis warning: BN254 (do not mislabel it as a quantum break)
+
+On 6 December 2026, the Ethereum Foundation published a direct security warning that BN254 should now be treated as insecure **even against classical, non-quantum attackers**, for systems relying on that curve. It explicitly says Ethereum L1 and ordinary ETH/token wallets are not affected; it calls out applications and proof systems that rely on BN254. Primary source: https://blog.ethereum.org/en/2026/12/06/bn254-security-warning
+
+This changes how Qaspa should discuss Groth16:
+- BN254 pairing-based Groth16 is not PQ-safe because its elliptic-curve assumptions are vulnerable to Shor in a sufficiently capable quantum model.
+- The December 2026 EF warning is a separate classical security concern, not evidence that a quantum computer broke BN254 and not evidence of a direct vulnerability in Qaspa (which has not adopted a BN254 proof verifier for Stage B).
+- Keep the RISC Zero GHSA, Kaspa legacy STARK deprecation, generic BN254 pairing concerns and future quantum threats as four distinct evidence records. Do not collapse them into one cause.
+- Any future Qaspa proof verifier using BN254 should be excluded from a new deployment pending independent review of the concrete attack behind the EF warning, its affected constructions/parameters, and migration/verification implications. This is not a reason to add ZK to B.
+
+Secondary reporting about broader BLS12-381 concerns and alleged undisclosed cryptanalytic advances remains unverified public reporting; do not promote it to a primary security fact or alter Qaspa consensus based on rumor alone.
+
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
 Inspected repository: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3

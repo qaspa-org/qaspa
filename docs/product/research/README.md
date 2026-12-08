@@ -51,6 +51,10 @@ The new upstream comparison is a synthesis, not a replacement for the deeper Qas
 
 **Priority rule:** do not repeat source collection where the register already has a current dossier. Spend new effort on a falsifiable missing proof or Qaspa-specific measurement: D19 fixed-header UTXO opening, D07 supply-bound support count, D17 GHOSTDAG/DAA reward/attack simulation, and RQ-16 real Wallet/selected-chain E2E. The research set is broad; the highest uncertainty is now in these concrete proof obligations, not in accumulating more generic PQ articles.
 
+## BN254 / proof-system caution
+
+The Ethereum Foundation's 6 Dec 2026 warning says BN254 should be treated as insecure even against classical attackers in systems relying on it. This is distinct from Shor's quantum threat and from the RISC Zero GHSA / Kaspa legacy STARK deprecation. Qaspa has no BN254 proof-verifier requirement in Stage B; do not add ZK or import BN254 based on upstream precedent. See [RQ Deep Review](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+
 ## How agents should use this library
 
 **Authority and evidence states**
