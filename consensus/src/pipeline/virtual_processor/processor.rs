@@ -61,7 +61,7 @@ use kaspa_consensus_core::{
     mining_rules::MiningRules,
     muhash::MuHashExtensions,
     pruning::PruningPointsList,
-    tx::{MutableTransaction, Transaction, TransactionOutpoint, UtxoEntry},
+    tx::{MutableTransaction, Transaction, TransactionOutpoint},
     utxo::{
         utxo_diff::UtxoDiff,
         utxo_view::{UtxoView, UtxoViewComposition},
@@ -118,6 +118,7 @@ fn verify_persisted_pruning_utxo_multiset(expected: Hash, actual: Hash) -> Pruni
 #[cfg(test)]
 mod pruning_utxo_multiset_tests {
     use super::*;
+    use kaspa_consensus_core::tx::UtxoEntry;
 
     #[test]
     fn persisted_store_multiset_matches_the_exact_imported_outpoint_set() {
