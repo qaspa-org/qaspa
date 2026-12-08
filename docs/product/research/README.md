@@ -52,6 +52,7 @@ RQ-18A–I is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 | **RQ-18H** | **Selfish mining, DAA, pool attacks and mining transport security** | Source collection added: selfish mining, pool infiltration/withholding, pool hopping, Stratum and routing attacks. Qaspa-specific simulations remain open. |
 | **RQ-18I** | **Production pool implementations and DAG-aware share-to-payout accounting** | Source collection added: open-source KatPool architecture/threat model, Braidpool's DAG-sharechain prototype/spec/attack model, PPLNS/RBPPS operator docs and P2Pool history. No Qaspa pool design selected. |
 | **RQ-19A–F** | **Bootstrap, peer/ASN diversity, GHOSTDAG propagation, routing attacks and public network operations** | Source collection v2. Read-only source audit found inherited Kaspa genesis/seed/network defaults and no immutable Chain ID/genesis field in the current P2P handshake. No seed/peer architecture selected; close existing P0-03/G1 identity contract, then collect live multi-operator Testnet evidence. |
+| **RQ-19F** | **Immutable Chain ID and cross-network isolation** | Current P2P VersionMessage contains only a network string/protocol version; Qaspa↔Kaspa wrong-chain rejection requires the accepted P0-03 identity contract and a negative cross-network E2E. No wire format is selected here. |
 | **RQ-19F** | **Immutable Chain ID and cross-network isolation** | Source audit confirms the current version message carries only a network string and protocol version; Qaspa/Kaspa wrong-chain rejection requires the accepted P0-03 identity contract and a negative cross-network E2E. No wire format is selected here. |
 
 ## RQ-01 — current decision-facing evidence
@@ -100,8 +101,8 @@ RQ-18A–I is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 ## Source coverage snapshot — 8 December 2026
 
 - **RQ-18:** 81 unique external references across academic papers, protocol specifications, source repositories, manufacturer listings, operator documentation and timestamped market snapshots.
-- **RQ-19:** 12 unique external references across peer-reviewed network/routing research, P2P/DNS-seed implementation guidance and pool-network protocol documentation.
-- **Combined:** 85 unique external URLs after de-duplication. This is a source count, not a quality score or proof of completeness. Peer-reviewed research, primary specifications/code, vendor claims, operator data and secondary aggregators remain separately labelled in the dossiers.
+- **RQ-19:** 34 unique external URLs across peer-reviewed network/routing research, P2P/DNS-seed implementation guidance, pinned Qaspa/upstream source files and local network-test evidence.
+- **Combined:** 107 unique external URLs after de-duplication. This is a source count, not a quality score or proof of completeness. Peer-reviewed research, primary specifications/code, vendor claims, operator data and secondary aggregators remain separately labelled in the dossiers.
 
 ## Next research passes — no new implementation scope
 
