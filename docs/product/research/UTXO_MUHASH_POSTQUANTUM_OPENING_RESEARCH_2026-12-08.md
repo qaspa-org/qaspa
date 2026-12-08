@@ -124,7 +124,7 @@ This is a query-complexity model only. It omits:
 
 It is not a forecast of a practical quantum computer or a measured attack time. It does show why “256-bit element hash” must not automatically be described as “128-bit PQ security” without accounting for the multi-target set size.
 
-## 4. Shor and the post-discrete-log balance problem
+## 4. Additional collision games and post-discrete-log analysis
 
 The original Bellare–Micciancio construction relies on discrete-log hardness for its formal multiset collision-resistance argument. Its Appendix C explicitly discusses the case where discrete logarithms become easy: the remaining collision problem can be expressed as a modular subset-sum/balance problem. The paper does not prove that problem secure; it notes that no known attack in its model solves it efficiently. The paper's proof treats the element map as an ideal random oracle into the group. Qaspa instead maps a 256-bit BLAKE2b digest through ChaCha20 into a 3,072-bit integer; this is a deterministic 256-bit-seed image, not a uniform random group element. The exact relationship between that concrete map and the paper's ideal-oracle argument needs separate review. The inspected source names the modulus as a prime, but this audit did not find a primality certificate or a factorization/certificate for the group order; the group-structure assumptions used in the paper should be verified independently.
 
@@ -148,7 +148,7 @@ The hash-queue author note suggests BLAKE2b-384 for record/link hashes and a BLA
 
 Thus the hash queue may avoid MuHash's specific 256-bit *per-record* multi-target ceiling; in this simplified model its outer 256-bit root becomes the tighter generic bound. This is a potentially meaningful cryptographic advantage, not an approval. The queue's event-history semantics, canonical ordering, 2N+2 bound, snapshot completeness, activation bridge, atomic journal/reorg recovery and independent reduction remain unproven. Its root is history-dependent rather than a pure set commitment, which changes the validation and migration problem.
 
-### 4.1 Chosen-record collision game
+### 4.2 Chosen-record collision game
 
 There is a second, distinct game that must not be conflated with fixed-target second-preimage search. If an attacker can choose **both** record encodings before the accepted header is fixed, generic quantum collision search against an ideal 256-bit hash has a query scale around \(2^{256/3}\approx2^{85.3}\) (BHT-style collision search), rather than Grover's fixed-target \(2^{128}\). That is only a generic hash bound: the actual Qaspa game must require one side to be a genuinely created, spendable transaction output, preserve the victim's exact script/amount/DAA/coinbase fields as applicable, use unique outpoints, and then substitute the other side in a malicious snapshot. The transaction-ID and valid-output constraints may materially change the search domain and cost. No such valid-record collision or end-to-end snapshot exploit has been demonstrated. The independent review must analyze this chosen-record game alongside the multi-target second-preimage game.
 
