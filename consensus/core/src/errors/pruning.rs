@@ -60,6 +60,12 @@ pub enum PruningImportError {
     #[error("the imported multiset hash was expected to be {0} and was actually {1}")]
     ImportedMultisetHashMismatch(Hash, Hash),
 
+    #[error("duplicate outpoint {0} in pruning-point UTXO import")]
+    DuplicateUtxoOutpoint(String),
+
+    #[error("failed to access pruning-point UTXO store during import: {0}")]
+    UtxoSetImportError(String),
+
     #[error("pruning import data lead to validation rule error")]
     PruningImportRuleError(#[from] RuleError),
 

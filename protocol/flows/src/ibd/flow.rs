@@ -685,10 +685,10 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             multiset = consensus
                 .clone()
                 .spawn_blocking(move |c| {
-                    c.append_imported_pruning_point_utxos(&chunk, &mut multiset);
-                    multiset
+                    c.append_imported_pruning_point_utxos(&chunk, &mut multiset)?;
+                    Ok(multiset)
                 })
-                .await;
+                .await?;
         }
         consensus.clone().spawn_blocking(move |c| c.import_pruning_point_utxo_set(pruning_point, multiset)).await?;
         Ok(())

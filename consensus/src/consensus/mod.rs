@@ -159,6 +159,74 @@ impl Deref for Consensus {
     }
 }
 
+/// Validate a streamed pruning-point UTXO chunk before either persisting it or
+/// incorporating it into the authenticated MuHash. The caller supplies a lookup
+/// against the already imported prefix, keeping memory bounded to this chunk.
+fn validate_pruning_point_utxo_chunk<I, F>(outpoints: I, mut is_already_imported: F) -> PruningImportResult<()>
+where
+    I: IntoIterator<Item = TransactionOutpoint>,
+    F: FnMut(&TransactionOutpoint) -> Result<bool, String>,
+{
+    let mut chunk_outpoints = HashSet::new();
+    for outpoint in outpoints {
+        if !chunk_outpoints.insert(outpoint) || is_already_imported(&outpoint).map_err(PruningImportError::UtxoSetImportError)? {
+            return Err(PruningImportError::DuplicateUtxoOutpoint(outpoint.to_string()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod pruning_point_utxo_import_tests {
+    use super::*;
+
+    fn outpoint(tx_id: u64, index: u32) -> TransactionOutpoint {
+        TransactionOutpoint::new(tx_id.into(), index)
+    }
+
+    #[test]
+    fn rejects_duplicate_outpoints_within_one_chunk() {
+        let duplicate = outpoint(1, 0);
+        let result = validate_pruning_point_utxo_chunk([duplicate, duplicate], |_| Ok(false));
+        assert!(matches!(result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+    }
+
+    #[test]
+    fn rejects_duplicate_outpoints_across_chunks() {
+        let first = outpoint(1, 0);
+        let second = outpoint(2, 0);
+        let mut imported_prefix = HashSet::new();
+
+        validate_pruning_point_utxo_chunk([first, second], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+        imported_prefix.insert(first);
+        imported_prefix.insert(second);
+
+        let result = validate_pruning_point_utxo_chunk([first], |candidate| Ok(imported_prefix.contains(candidate)));
+        assert!(matches!(result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+    }
+
+    #[test]
+    fn accepts_unique_outpoints_across_chunks() {
+        let first = outpoint(1, 0);
+        let second = outpoint(2, 1);
+        let third = outpoint(3, 0);
+        let mut imported_prefix = HashSet::new();
+
+        validate_pruning_point_utxo_chunk([first, second], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+        imported_prefix.insert(first);
+        imported_prefix.insert(second);
+
+        validate_pruning_point_utxo_chunk([third], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+    }
+
+    #[test]
+    fn aborts_when_existing_outpoint_lookup_fails() {
+        let candidate = outpoint(1, 0);
+        let result = validate_pruning_point_utxo_chunk([candidate], |_| Err("database read failed".to_owned()));
+        assert!(matches!(result, Err(PruningImportError::UtxoSetImportError(_))));
+    }
+}
+
 impl Consensus {
     pub fn new(
         db: Arc<DB>,
@@ -1132,9 +1200,31 @@ impl ConsensusApi for Consensus {
         self.services.pruning_proof_manager.import_pruning_points(&pruning_points)
     }
 
-    fn append_imported_pruning_point_utxos(&self, utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)], current_multiset: &mut MuHash) {
+    fn append_imported_pruning_point_utxos(
+        &self,
+        utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)],
+        current_multiset: &mut MuHash,
+    ) -> PruningImportResult<()> {
         let mut pruning_meta_write = self.pruning_meta_stores.write();
-        pruning_meta_write.utxo_set.write_many(utxoset_chunk).unwrap();
+
+        // Reject duplicates before writing or changing the authenticated multiset.
+        // The set is bounded by the incoming chunk; prior chunks are checked in the DB.
+        validate_pruning_point_utxo_chunk(
+            utxoset_chunk.iter().map(|(outpoint, _)| *outpoint),
+            |outpoint| {
+                pruning_meta_write
+                    .utxo_set
+                    .get(outpoint)
+                    .optional()
+                    .map(|existing| existing.is_some())
+                    .map_err(|error| error.to_string())
+            },
+        )?;
+
+        pruning_meta_write
+            .utxo_set
+            .write_many(utxoset_chunk)
+            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
         // Parallelize processing using the context of an existing thread pool.
         let inner_multiset = self.virtual_processor.install(|| {
@@ -1145,6 +1235,7 @@ impl ConsensusApi for Consensus {
         });
 
         current_multiset.combine(&inner_multiset);
+        Ok(())
     }
 
     fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_utxo_multiset: MuHash) -> PruningImportResult<()> {
