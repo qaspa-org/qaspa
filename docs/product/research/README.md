@@ -38,7 +38,7 @@ Kaspa's KIP-16 remains **Active** as a general ZK precompile framework, but the 
 
 ## Proof-of-work quantum risk
 
-RQ Deep Review §2.11 separates quantum mining/Grover search from Shor attacks on signatures and from quantum hash collision analysis. It does not recommend a PoW change: Qaspa needs a kHeavyHash reversible-circuit cost model and GHOSTDAG/DAA accepted-reward simulation before making any claim. Keep this as Mainnet research/monitoring, not a new MVP feature.
+RQ Deep Review §2.11 separates quantum mining/Grover search from Shor attacks on signatures and hash-collision security. PRX Quantum 2026 argues Grover mining is not practically relevant for Bitcoin SHA-256 under its modeled assumptions (error-correction overhead and poor parallelism); it is not a kHeavyHash/GHOSTDAG estimate. Qaspa needs a matching reversible-circuit cost model and GHOSTDAG/DAA accepted-reward simulation before making a chain-specific claim. No PoW change is recommended; keep this as Mainnet research/monitoring, not an MVP feature.
 
 ## Hash security follow-up
 
