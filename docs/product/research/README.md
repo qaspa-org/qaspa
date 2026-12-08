@@ -96,11 +96,17 @@ RQ-18A–I is research under existing D07/D17/D18 and R19/R20. RQ-19A–E is res
 - [Branch plan integrity](BRANCH_PLAN_INTEGRITY_2026-12-07.md) — branch-local plan preservation and agent handoffs.
 - [Fixtures and source provenance](fixtures/README.md) — reproducibility requirements and limitations.
 
+## Source coverage snapshot — 8 December 2026
+
+- **RQ-18:** 79 unique external references across academic papers, protocol specifications, source repositories, manufacturer listings, operator documentation and timestamped market snapshots.
+- **RQ-19:** 12 unique external references across peer-reviewed network/routing research, P2P/DNS-seed implementation guidance and pool-network protocol documentation.
+- **Combined:** 83 unique external URLs after de-duplication. This is a source count, not a quality score or proof of completeness. Peer-reviewed research, primary specifications/code, vendor claims, operator data and secondary aggregators remain separately labelled in the dossiers.
+
 ## Next research passes — no new implementation scope
 
 The following order is a research queue, not an implementation priority or an approved design:
 
-1. **RQ-18G/H/I — deepen source comparison.** Compare centralized pool accounting, DATUM/SV2 template separation, P2Poolv2 and Braidpool sharechain designs without assuming any is production-ready for Qaspa. Collect independent, timestamped kHeavyHash ASIC/rental/pool observations; map academic attack models to the exact Qaspa DAA, GHOSTDAG parameters and DAG reward paths. Do not reuse Bitcoin percentages or thresholds.
+1. **RQ-18G/H/I — deepen source comparison.** Compare open/no-premine launch, Zcash-style slow-start, ASIC-resistance attempts, centralized pool accounting, DATUM/SV2 template separation, P2Poolv2 and Braidpool sharechain designs without assuming any is production-ready for Qaspa. Collect independent, timestamped kHeavyHash ASIC/rental/pool observations; map academic attack models to the exact Qaspa DAA, GHOSTDAG parameters and DAG reward paths. Do not reuse Bitcoin percentages or thresholds.
 2. **RQ-19 — inspect the actual Qaspa network path.** Audit the current seed/peer configuration and inherited peer manager; then prepare a repeatable multi-operator Testnet measurement plan for bootstrap, peer diversity and propagation.
 3. **After Public Testnet exists — replace assumptions with observations.** Build time series for hashrate, pool attribution, hardware, rentals, propagation, peer/ASN diversity, stale blocks and reorgs. Preserve raw observations and missing coverage.
 4. **Before Mainnet — prepare decision evidence, not a preferred solution.** Compare options against D07/D17/D18/G9, state what each option does not solve, and present remaining unknowns for the owner.
