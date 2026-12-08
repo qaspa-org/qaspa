@@ -80,7 +80,10 @@ async fn bounded<T>(step: impl std::future::Future<Output = Result<T>>, deadline
 
 /// A cancelled connect/identity check must still stop the temporary RPC client's background services.
 /// Cleanup is deliberately awaited even after the watch deadline; dropping it would leak the temporary client.
-async fn disconnect_after_watch_error<T>(error: Error, disconnect: impl std::future::Future<Output = Result<()>>) -> Result<T> {
+async fn disconnect_after_watch_error<T, E: std::fmt::Display>(
+    error: Error,
+    disconnect: impl std::future::Future<Output = std::result::Result<(), E>>,
+) -> Result<T> {
     match disconnect.await {
         Ok(()) => Err(error),
         Err(cleanup) => Err(Error::custom(format!("{error}; failed to stop temporary watch client: {cleanup}"))),
@@ -1131,7 +1134,7 @@ mod tests {
             .expect_err("a stalled connect must be bounded");
             assert!(connect_dropped.load(Ordering::SeqCst), "the timed-out connect future was cancelled");
 
-            let cleanup_error = disconnect_after_watch_error::<()>(
+            let cleanup_error = disconnect_after_watch_error::<(), _>(
                 connect_error,
                 async move {
                     disconnected.store(true, Ordering::SeqCst);
