@@ -68,6 +68,10 @@ The deep review now compares Kaspa with Bitcoin BIP-360/BIP-361 (draft output/mi
 
 Ethereum's end-2027 PQ goal is not the same as full L* readiness: the EF September 2026 priorities snapshot describes J* as temporary reduced-guarantee MV-PQ and L* as full readiness later in the Strawmap. Treat both as planning horizons, not guaranteed fork dates. See [RQ Deep Review §2.10](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
 
+## Kaspa P2MR / quantum-exposure proposal
+
+Open Kaspa KIPs [PR #37 (KIP-22 P2MR)](https://github.com/kaspanet/kips/pull/37) proposes hiding public keys behind a Merkle root and removing the key-path spend. Treat it as **long-exposure mitigation**, not a PQ signature: a classical signature leaf still exposes its public key when spent. The companion [Falcon-512 verifier PR #761](https://github.com/kaspanet/rusty-kaspa/pull/761) remains Draft and stale with a WASM dependency/build issue. See [RQ Deep Review §2.13](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) for wallet/KIP-5, KIP-10 mass, KIP-17 asset and propagation/DoS trade-offs.
+
 ## Latest Kaspa upstream signal — proposed epoch-bound LtHash PR #50
 
 Kaspa KIPs PR [#50](https://github.com/kaspanet/kips/pull/50) is open (not merged); its proposed KIP-XXXX combines pruning-point epoch remapping, a 64-bit element-count binding and DAG-derived domain entropy for LtHash. It is a research signal, not an adopted Qaspa/Kaspa consensus rule. The deep review §2.12 records the attack assumptions that still need proof: entropy bias/grinding, predictability before epoch rotation, deterministic remap/IBD/reorg behavior, and the limited scope of count binding. Do not infer that count binding solves equal-cardinality lattice collisions or that a public mergeset is an unpredictable randomness beacon.
