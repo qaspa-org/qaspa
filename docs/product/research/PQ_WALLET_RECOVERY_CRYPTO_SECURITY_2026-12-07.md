@@ -159,3 +159,31 @@ Test on every **declared signing platform**: generate → seed export/import →
 6. **Independent audit:** request a human cryptographic review for the combined 256-bit commitment/ML-DSA authorization, entropy and future upgrade safety. This research note is not such an audit.
 
 **Conclusion:** current Core and W1/W2 direction remains reasonable. A seeded HD wallet could reduce backup friction, but absent formal derivation, multi-device/scan and migration answers it is not unambiguously safer. The newly identified **1,024-key lifetime limit** merits explicit pre-public capacity policy and focused tests, **not** removal of old keys or rewriting current H2. Preserve independent actual Wallet #37 progress and avoid a new wallet subsystem.
+
+## 9. Current Wallet #37 source re-check — 8 December 2026
+
+Wallet #37 is still an open candidate at head `edc3abde030008399ce777712b2f2384eea62f70`; these are candidate-branch findings, not merged-main defects.
+
+### Confirmed progress
+
+- The earlier spent-input-only false acceptance was fixed: reconciliation no longer marks an operation accepted merely because all inputs are spent.
+- The current candidate adds a selected-chain anchor / accepting-block proof and a real two-node conflicting-spend scenario. This is stronger evidence than address-balance heuristics alone.
+- The backup path uses create-new semantics and no-clobber publication; do not regress to overwrite/rename behavior that can replace an existing backup.
+
+### Remaining source/review findings
+
+1. **Temporary-file ownership cleanup:** the backup publisher's cleanup path can attempt to remove the random temporary path even when `OpenOptions::create_new` failed and the process did not create/own that file. Cleanup must be conditional on successful creation/ownership. The random suffix makes ordinary collision unlikely; it does not justify deleting a path after a failed exclusive create.
+2. **Watch RPC identity:** `pq_watch_connection` establishes a separate watch RPC connection but does not run the same expected chain/genesis identity verification as the primary scan connection. Watch notifications currently trigger scans through the primary connection, so this is not proof of false balances by itself; nevertheless, an unverified watch endpoint can cause cross-network wakeups, stale refresh behavior and denial-of-service. Bind the watch endpoint to the same immutable chain/genesis identity before trusting it as part of the wallet session.
+3. **CI path coverage:** `.github/workflows/wallet-stage-b.yml` path filters omit wallet storage files involved in backup publication and payload handling. A change to those files can therefore miss the Stage B workflow that is meant to qualify them.
+4. **Exact integrated H4 evidence:** a branch-pair H4 artifact that includes Mining #34's head is not automatically evidence for the final integrated source. The artifact helper and receipt must bind to the exact combined source SHA, with H3/H4 executed against that same source snapshot after the parent changes are integrated.
+
+### Qualification boundary
+
+A passing wallet candidate suite does not by itself close independent cryptographic review, multi-device backup rollback, real selected-chain reorg recovery, or cross-platform signer qualification. Do not claim the public wallet is release-ready until the remaining findings are fixed and H4 evidence is attached to the exact integrated source.
+
+Primary source:
+- [Wallet #37](https://github.com/qaspa-org/qaspa/pull/37)
+- [Backup publication implementation at inspected head](https://github.com/qaspa-org/qaspa/blob/edc3abde030008399ce777712b2f2384eea62f70/wallet/core/src/storage/local/wallet.rs)
+- [Wallet payment reconciliation at inspected head](https://github.com/qaspa-org/qaspa/blob/edc3abde030008399ce777712b2f2384eea62f70/wallet/core/src/wallet/payments.rs)
+- [Stage B workflow at inspected head](https://github.com/qaspa-org/qaspa/blob/edc3abde030008399ce777712b2f2384eea62f70/.github/workflows/wallet-stage-b.yml)
+

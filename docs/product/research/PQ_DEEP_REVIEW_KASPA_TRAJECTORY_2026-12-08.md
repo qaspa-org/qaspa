@@ -1,6 +1,6 @@
 # RQ Deep Review — PQ security, Kaspa trajectory and unresolved Qaspa choices
 
-**Snapshot:** 8 December 2026. Qaspa master inspected: `82312887d37ecd53d2118fb7d01d3c80a6429131`. Non-normative supplement to existing RQ-01/02/05/07/09/14/15/16/17/18/19. No new D-item, package, consensus rule or CI gate.
+**Snapshot:** 8 December 2026. Initial Qaspa source baseline: `82312887d37ecd53d2118fb7d01d3c80a6429131`; latest Qaspa master re-check: `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` (the intervening PR #45 change is CI-only). Non-normative supplement to existing RQ-01/02/05/07/09/14/15/16/17/18/19. No new D-item, package, consensus rule or CI gate.
 
 **Pinned upstream snapshots**
 - `kaspanet/kips` master: `d832dbd89347dcb16d3d83bf6755b081714cbcb2`.
@@ -390,6 +390,7 @@ The inspected upstream work is **not one approved PQ migration plan**. It is a s
 | rusty-kaspa PR #1192 | Client SDK verification | Open Draft; no review submissions at re-check | Let clients independently verify classical Schnorr inputs instead of trusting a node's attribution | A PQ scheme; the code explicitly verifies Schnorr P2PK spends |
 | rusty-kaspa PR #761 | Script verifier for Falcon-512 padded | Old Draft; last updated 9 Dec 2025; no review submissions; TODO/disabled call sites remain in diff; FN-DSA/FIPS 206 still under development | An attempted PQ script-verification experiment | A maintained, complete, WASM-capable, final-FIPS-conformant or production-ready PQ verifier |
 | KIPs PR #49 | Covenant ID hashing | Open specification/test-vector clarification | Better exactness around BLAKE2b keying/domain separation and cross-implementation vectors | A PQ feature; it is a useful reminder that hash-tag semantics must be byte-exact |
+| rusty-kaspa PR #1186 | DAGKnight conflict-zone vote-state tree | Open, based on separate `dagknight` branch, not master | Versioned UMC tree storage, work-weighted conflict-zone voting and pruning | Not a UTXO commitment or PQ proposal; do not conflate its UMC acronym with MuHash/LtHash |
 
 **Synthesis:** public upstream activity is strongest in programmability/covenants, wallet exposure reduction, ZK infrastructure maintenance and exploratory UTXO-accumulator research. The reviewed official KIP index and current rusty-kaspa open PR set do not show an adopted ML-DSA/SLH-DSA transaction-signature migration or a released PQ monetary authorization path. KOC1/KOC2 is an author prototype outside the official node release path. Therefore, it would be inaccurate to say "Kaspa is moving to a complete PQ chain" or to infer that Qaspa should follow P2MR, P2SH or LtHash. Equally, the lack of an adopted upstream PQ signature is not proof those proposals are bad; it means maturity and assurance evidence are still insufficient.
 
@@ -405,6 +406,26 @@ Primary sources and inspected refs:
 - Schnorr SDK PR #1192: https://github.com/kaspanet/rusty-kaspa/pull/1192
 - Falcon verifier PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
 - KIP-16/RISC Zero update PR #1176: https://github.com/kaspanet/rusty-kaspa/pull/1176
+
+## 2.16 Kaspa Rusty PR #1186 — do not confuse DAGKnight UMC with UTXO commitment
+
+A newer upstream consensus-engineering proposal deserves tracking because its acronym can be confused with UTXO multiset commitment. Rusty Kaspa PR [#1186, "[DK::UMC] Versioned UMC tree storage, tree voting, and pruning"](https://github.com/kaspanet/rusty-kaspa/pull/1186) is open, non-draft, updated 4 December, and based on the separate `dagknight` branch (`da829d7c80c097b36560ccebadfb4cc00c5f1eb3`, head `a211307ab46bfc41b9c80af3ecd11fed3d8cccbc`), not on the inspected `master` (`68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1`).
+
+The PR's own source comments and body define its UMC tree as a versioned binary min-tree over **DAGKnight conflict-zone coloring states**. Its leaves are block hashes and its scores are signed blue-work values. The tree supports the DAGKnight voter, versioned state publication, speculative vote-state reuse and pruning of conflict-zone state.
+
+This is **not**:
+- a commitment to the live UTXO set;
+- a replacement for Kaspa's MuHash UTXO commitment;
+- a LtHash/hash-queue/Sparse-Merkle proposal;
+- a post-quantum cryptographic primitive or signature migration.
+
+The proposal may be important to Kaspa's consensus/ordering performance and DAGKnight rollout, but it should not be counted as evidence that Kaspa has selected a PQ UTXO commitment. Its branch/base, acceptance status and release/deployment evidence must be tracked separately from official KIPs and UTXO state commitments.
+
+Primary sources:
+- PR #1186 summary and commit map: https://github.com/kaspanet/rusty-kaspa/pull/1186
+- Versioned UMC tree module (pinned PR head): https://github.com/kaspanet/rusty-kaspa/blob/a211307ab46bfc41b9c80af3ecd11fed3d8cccbc/consensus/src/processes/dagknight/umc_tree.rs
+- Tree voter (pinned PR head): https://github.com/kaspanet/rusty-kaspa/blob/a211307ab46bfc41b9c80af3ecd11fed3d8cccbc/consensus/src/processes/dagknight/umc_tree_voter.rs
+- UMC voting score types (pinned PR head): https://github.com/kaspanet/rusty-kaspa/blob/a211307ab46bfc41b9c80af3ecd11fed3d8cccbc/consensus/src/processes/dagknight/umc_voting.rs
 
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
@@ -493,7 +514,7 @@ This review checked the current Qaspa implementation, not only the protocol prop
 
 **Dependency status and caveats (primary source inspection):**
 - Qaspa's workspace pins RustCrypto `ml-dsa` to exact version `0.1.2`, with `default-features = false` and `alloc`, `rand_core`, `zeroize` enabled; `Cargo.lock` records crate archive SHA-256 `6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c`. The locked dependency set includes `module-lattice`, `ctutils`, `shake`, `signature` and `zeroize`. The upstream crate README explicitly says its implementation has **never been independently audited**. Passing unit tests, Wycheproof/ACVP vectors or Qaspa E2E does not replace that review.
-- Earlier RustCrypto advisories were fixed before 0.1.2: a signing timing issue in decomposition was patched at `0.1.0-rc.3`; repeated hint indices in verification were fixed at `0.1.0-rc.4`. The 0.1.2 changelog also records further constant-time fixes, zeroization wiring and fallible error return when rejection sampling exhausts. This is positive maintenance evidence, not a full security audit.
+- Three public RustCrypto ML-DSA advisories are relevant to the exact dependency history, and all list fixes before final `0.1.2`: (1) [GHSA-hcp2-x6j4-29j7 / CVE-2026-22705](https://github.com/RustCrypto/signatures/security/advisories/GHSA-hcp2-x6j4-29j7), a signing timing side-channel from variable-time hardware division on secret-derived data, patched at `0.1.0-rc.3`; (2) [GHSA-5x2r-hc65-25f9 / CVE-2026-24850](https://github.com/RustCrypto/signatures/security/advisories/GHSA-5x2r-hc65-25f9), non-canonical repeated hint indices accepted by verification (signature malleability), patched at `0.1.0-rc.4`; and (3) [GHSA-h37v-hp6w-2pp8](https://github.com/RustCrypto/signatures/security/advisories/GHSA-h37v-hp6w-2pp8), an off-by-two `use_hint` edge case that can reject valid signatures when `r0 = 0`, patched at `0.1.0-rc.5`. The 0.1.2 changelog also records further constant-time fixes, zeroization wiring and fallible error return when rejection sampling exhausts. These are positive maintenance and remediation signals, not a full security audit or proof that no further issues exist.
 - NIST's 31 July 2026 FIPS 204 errata updates the expected rejection counts (ML-DSA-44/65/87: 4.36 / 5.14 / 3.91) and the Appendix C signing-loop bound from 814 to 821. The reason is the previously omitted second rejection check in Algorithm 7. This is an implementation-conformance and worst-case-latency item, not a break of ML-DSA.
 - The inspected RustCrypto 0.1.2 signing code uses a finite nonce-space iterator, `0..=u16::MAX - (L - 1)`, stepping by L; for ML-DSA-44 this permits up to 16,384 attempts. Its fallible randomized signing API returns an error if that finite search is exhausted. This is a larger bound than 821, not an 814-attempt cap. It should not be described as a known FIPS violation; the exact errata interpretation, finite bound, retry semantics and worst-case signer latency still need an explicit independent conformance review. Do not confuse the 821 probability bound with the average number of signing attempts.
 - NIST IR 8547 lists ML-DSA-44 as category 2, with a note that its category is reduced to category 1 if an approved RBG with less than 192 bits of security is used. Qaspa currently uses `getrandom`/OS entropy; it does not claim a FIPS-approved RBG or FIPS 140 validation. Keep the NIST parameter-set category distinct from a validated module or a claim about Qaspa's whole system.
@@ -627,6 +648,7 @@ The research library is broad enough that another generic survey is unlikely to 
 - Ethereum protocol priorities, 7 Sep 2026: https://blog.ethereum.org/2026/09/07/protocol-priorities
 - Ethereum PQAI, 23 Nov 2026: https://blog.ethereum.org/2026/11/23/pqai-0
 - rusty-kaspa inspected master: https://github.com/kaspanet/rusty-kaspa/tree/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1
+- Rusty Kaspa DAGKnight UMC tree PR #1186 (separate `dagknight` base; not a UTXO commitment): https://github.com/kaspanet/rusty-kaspa/pull/1186
 - KOC inspected master: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
 - KOC issues #1/#2/#4: https://github.com/michaelsutton/kaspa-ots-chain/issues/1 ; https://github.com/michaelsutton/kaspa-ots-chain/issues/2 ; https://github.com/michaelsutton/kaspa-ots-chain/issues/4
 - Kaspa PQV experiment: https://github.com/aglov413/kaspa-pqv/tree/960d6ed24b8babe08f67d547ad3d3a2ab4121fe8

@@ -1,0 +1,181 @@
+# RQ-01 / D19 — MuHash fixed-header opening and post-quantum assurance
+
+**Snapshot:** 8 December 2026. **Qaspa master:** `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` (PR #45 after 73e2 was CI-only; the cited MuHash/import code blobs are unchanged).  
+**Status:** non-normative cryptographic research supplement. It does not select a replacement accumulator, change protocol bytes, create a new D-item or authorize a full-L1 PQ claim.
+
+## Executive conclusion
+
+The previous shorthand — “Shor breaks MuHash” — is too strong. Shor invalidates the discrete-log assumption used in the original MuHash collision-resistance argument, but it does not automatically construct a different valid UTXO set that opens one already accepted header commitment. Bellare–Micciancio explicitly discuss the post-discrete-log case and reduce the remaining balance problem to modular subset sum; they do not prove that problem secure, but note no known attack in their model.
+
+A more direct, source-grounded quantum attack path is now identified:
+
+1. Qaspa's per-UTXO element is derived from a **domain-separated 256-bit BLAKE2b digest**.
+2. That digest seeds ChaCha20, which deterministically expands it into the 3,072-bit MuHash element.
+3. A second-preimage for one existing element digest therefore produces the **exact same 3,072-bit accumulator element**, without solving a discrete logarithm.
+4. The IBD snapshot importer authenticates the aggregate MuHash root against the accepted pruning-point header, but it does not independently prove the historical provenance of every imported outpoint/entry. It copies the authenticated snapshot into the virtual UTXO set and validates the pruning point's own transactions.
+5. In an ideal Grover model, a fixed-target second-preimage against one 256-bit element hash costs about 2^128 oracle queries. If the attacker can target any of N live UTXO element hashes, the generic multi-target scale is approximately 2^128 / sqrt(N).
+
+The 29,000,000,000-KAS MAX_SOMPI constant is explicitly a **per-transaction** ceiling, not a global supply cap; it must not be used as the UTXO-count bound. I separately summed the current 10-BPS Mainnet emission schedule: pre-deflationary issuance is 5,000,000,000 sompi per block × 155,196,000 DAA units; deflationary issuance is the 426-month subsidy table rounded up per 10-BPS block, multiplied by 10 blocks/second and 2,629,800 seconds/month. The result is 2,837,624,244,967,998,000 sompi (about 28.3762 billion KAS), assuming the current Mainnet profile, no premine and no additional issuance path. Since consensus rejects zero-value outputs, this gives a current-code theoretical bound N ≤ 2.8376×10^18 ≈ 2^61.30 and an idealized multi-target query estimate of approximately **2^97.35**. This is a source-derived emission calculation, not a finalized D07 global-supply decision; D07 must freeze the emission schedule and minimum output before the bound becomes normative. The actual live UTXO count is unknown and must be measured; blockspace and fees constrain it, but no public Qaspa network exists from which to obtain a live count.
+
+This is **not a practical attack demonstration**, a break of BLAKE2b, or evidence that a present-day attacker can steal funds. The demonstrated consequence at source level is a poisoned snapshot / divergent local UTXO view: a spend relying on a fabricated outpoint can be rejected by honest full-history peers. The inspected path does not establish theft from the canonical chain or a consensus-wide break. The query estimate is a generic bound for a specific fixed-header snapshot-import game and deserves independent cryptographic review before Qaspa claims PQ-secure UTXO state.
+
+## 1. Exact construction in Qaspa source
+
+### 1.1 Per-record encoding
+
+`consensus/core/src/muhash.rs::write_utxo` serializes, in order:
+
+- outpoint transaction ID (32 bytes);
+- outpoint index (u32 little-endian);
+- UTXO block DAA score (u64 little-endian);
+- amount (u64 little-endian);
+- coinbase flag;
+- ScriptPublicKey version (u16 little-endian);
+- length-prefixed script bytes.
+
+The outpoint and all UTXO metadata are therefore part of the element input. A candidate replacement record can vary its outpoint and script while retaining the same amount, DAA score and coinbase status as the original record.
+
+### 1.2 Hash-to-element and final root
+
+The inspected source establishes the following exact composition:
+
+- `MuHashElementHash` is a keyed/domain-separated BLAKE2b hash with 32-byte output and public domain key `MuHashElement`.
+- `data_to_element` initializes `ChaCha20Rng::from_seed(hash.as_bytes())`, expands that 32-byte seed to 384 bytes, and parses the result as `U3072`.
+- `U3072` arithmetic uses the modulus represented by `2^3072 - 1,103,717`.
+- `MuHash` multiplies elements into a numerator, keeps removals in a denominator, normalizes by division at serialization/finalization, and hashes the 3,072-bit serialized accumulator with `MuHashFinalizeHash`.
+- `MuHashFinalizeHash` is another domain-separated BLAKE2b hash with 32-byte output and public domain key `MuHashFinalize`.
+
+The domain keys are public domain-separation constants, not secret MAC keys. The 3,072-bit expansion does not increase the second-preimage strength of the 256-bit seed hash: equal `MuHashElementHash` outputs deterministically produce equal ChaCha20 streams and equal accumulator elements.
+
+Primary source:
+- [MuHash element and finalization implementation](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/crypto/muhash/src/lib.rs)
+- [U3072 modulus and arithmetic](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/crypto/muhash/src/u3072.rs)
+- [Domain-separated BLAKE2b hashers](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/crypto/hashes/src/hashers.rs)
+- [Canonical UTXO element serialization](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/core/src/muhash.rs)
+
+## 2. Fixed-header snapshot-import game
+
+### 2.1 What the header authenticates
+
+Qaspa's block-header hash includes `header.utxo_commitment` as a header field. A peer cannot simply substitute an arbitrary UTXO root for an already accepted header without changing the header hash and its PoW/chain context.
+
+Source: [header hashing](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/core/src/hashing/header.rs).
+
+### 2.2 What the IBD importer verifies
+
+The inspected import path is:
+
+1. IBD requests the pruning-point UTXO set and consumes peer-provided chunks.
+2. `append_imported_pruning_point_utxos` writes each chunk into the pruning-meta UTXO store and independently accumulates its MuHash.
+3. `import_pruning_point_utxo_set` finalizes the accumulated MuHash and compares it with the authenticated pruning-point header's `utxo_commitment`.
+4. After a match, the importer records the UTXO-set position, copies the pruning-meta set into the virtual UTXO set, and validates the pruning point's own transactions.
+5. It then calculates/commits virtual state from that imported set.
+
+The P2P conversion maps the received outpoint and UTXO-entry fields into native structures. In this import path, there is no separate replay/proof that each imported outpoint was created by a historically accepted transaction. The aggregate commitment is the snapshot-authentication boundary. This is a normal fast-IBD architecture trade-off, not by itself a bug; it means the accumulator's fixed-root opening security is security-critical.
+
+Sources:
+- [IBD chunk consumption](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/protocol/flows/src/ibd/flow.rs)
+- [Chunk persistence and multiset accumulation](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/src/consensus/mod.rs)
+- [Aggregate root check, virtual-set copy and pruning-point transaction validation](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/src/pipeline/virtual_processor/processor.rs)
+- [P2P UTXO record conversion](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/protocol/p2p/src/convert/tx.rs)
+- [10-BPS emission schedule and rounded monthly subsidies](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/src/processes/coinbase.rs)
+- [10-BPS DAA scaling and pre-deflationary subsidy](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/core/src/config/bps.rs)
+- [Current Mainnet block-rate / deflationary parameters](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/core/src/config/params.rs)
+- [Nonzero output consensus check](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/src/processes/transaction_validator/tx_validation_in_isolation.rs)
+
+### 2.3 Candidate second-preimage construction
+
+For one honest UTXO record (x), let (d=\operatorname{MuHashElementHash}(x)). A candidate record (x') with:
+
+- a different, unique outpoint;
+- the same amount, DAA score and coinbase flag;
+- an attacker-controlled compact PQ ScriptPublicKey;
+- and MuHashElementHash(x') = d
+
+produces exactly the same 3,072-bit MuHash element as x. Replacing x with x' leaves the numerator/product and final 32-byte root unchanged.
+
+The candidate fields are structurally available in the imported record format. The source audit confirms that the importer relies on the aggregate root rather than replaying the entire historical chain to prove the new outpoint's origin. A malicious peer could therefore present the original snapshot with one such record substituted and still pass the aggregate root comparison.
+
+If a victim imports that snapshot, its local virtual UTXO set can contain an entry whose script the attacker controls. A later spend may be accepted by that poisoned local state. This is a **snapshot/state-poisoning attack against nodes relying on the malicious import path**; it is not, by itself, a way to make honest full-history nodes accept the fake output. Network isolation, peer selection, subsequent chain extension and user/RPC trust determine the practical impact.
+
+No end-to-end exploit has been reproduced. The research claim is that the source-level import boundary makes this a relevant fixed-header security game, not that an exploit is currently feasible.
+
+## 3. Generic quantum query estimate
+
+For an ideal 256-bit hash and one fixed target, Grover second-preimage search takes approximately 2^128 oracle queries. If the attacker may match any of N distinct target element hashes, the ideal multi-target estimate is:
+
+`Q(N) ≈ sqrt(2^256 / N) = 2^(128 - 0.5 log2(N))`
+
+| Target UTXO hashes N | Idealized query exponent |
+|---:|---:|
+| 10^6 | 2^118.03 |
+| 10^9 | 2^113.05 |
+| 10^12 | 2^108.07 |
+| 2.8376×10^18 (current Mainnet emission sum) | 2^97.35 |
+
+The last row uses the current Mainnet emission schedule as a conditional supply-only ceiling; MAX_SOMPI is only a transaction cap, not a global supply cap. The consensus isolation validator rejects zero-value outputs, but does not impose a positive consensus dust floor in the inspected output-range check. The 11,523-sompi compact-output dust figure in the current PQ payment research must not be silently treated as a consensus minimum. If D07 later freezes a larger minimum output, the maximum target count and multi-target estimate improve accordingly.
+
+This is a query-complexity model only. It omits:
+- fault-tolerant BLAKE2b circuit depth, gate count, logical/physical qubits and error correction;
+- coherent membership lookup over the N target hashes;
+- the cost of obtaining a trusted full target set;
+- candidate-record constraints and implementation overhead;
+- any additional network-isolation or PoW requirements.
+
+It is not a forecast of a practical quantum computer or a measured attack time. It does show why “256-bit element hash” must not automatically be described as “128-bit PQ security” without accounting for the multi-target set size.
+
+## 4. Shor and the post-discrete-log balance problem
+
+The original Bellare–Micciancio construction relies on discrete-log hardness for its formal multiset collision-resistance argument. Its Appendix C explicitly discusses the case where discrete logarithms become easy: the remaining collision problem can be expressed as a modular subset-sum/balance problem. The paper does not prove that problem secure; it notes that no known attack in its model solves it efficiently. The paper's proof treats the element map as an ideal random oracle into the group. Qaspa instead maps a 256-bit BLAKE2b digest through ChaCha20 into a 3,072-bit integer; this is a deterministic 256-bit-seed image, not a uniform random group element. The exact relationship between that concrete map and the paper's ideal-oracle argument needs separate review. The inspected source names the modulus as a prime, but this audit did not find a primality certificate or a factorization/certificate for the group order; the group-structure assumptions used in the paper should be verified independently.
+
+A new result is relevant to that exact distinction. Chukhin, Kulikov, Levitskii and Mihajlin (7 August 2026) give an O*(3^(2n/7)) quantum algorithm for **Pigeonhole Modular Equal Subset Sum**: given n positive integers and modulus q <= 2^n - 1, find two distinct subsets with equal sum modulo q. This is equivalent to finding a nonzero ternary relation with coefficients in {-1, 0, 1} modulo q. The paper's construction assumes coherent read-write quantum random-access memory (QRAQM), with polylogarithmic coherent lookup to stored list entries. This memory model is a major implementation assumption, not a costed physical QRAM architecture.
+
+For Qaspa's 3,072-bit candidate modulus p = 2^3072 - 1,103,717, the nominal group-order value q = p - 1 is below 2^3072, so the theorem's numeric condition q ≤ 2^n - 1 holds at n = 3072. This choice of n presumes at least 3,072 independently variable record-pair positions. The theorem then gives a worst-case algorithmic upper bound of \(O^*(3^{2\cdot3072/7})=O^*(2^{1391.14})\) for that abstract modular equal-subset-sum instance, after the discrete logarithms have been obtained. This is an asymptotic gate-operation bound in the paper's standard circuit model augmented with coherent read-write QRAQM, where coherent access to a list entry is assumed polylogarithmic in list size; it is not a physical fault-tolerant resource estimate. This is **not yet a direct attack bound for Qaspa's fixed-snapshot game**: the 2026 theorem finds two arbitrary equal-sum subsets, whereas the snapshot attack needs a collision between the actual selected-chain UTXO set and a forged alternative. A reduction must show how to force one side to equal that fixed actual state while preserving valid record encodings and unique outpoints. The theorem also does not include the Shor cost of computing those logs or provide a physical quantum resource estimate.
+
+This is strong evidence against the simplistic claim that “Shor immediately forges MuHash”. It identifies a potentially relevant subproblem, not a demonstrated collision route for Qaspa. The more direct 256-bit per-element second-preimage path described in §2–3 remains a separate attack game.
+
+Sources:
+- Bellare–Micciancio, *A New Paradigm for Collision-Free Hashing: Incrementality at Reduced Cost* (1997), especially Appendix C: [paper PDF](https://cseweb.ucsd.edu/~mihir/papers/inchash.pdf).
+- Chukhin et al., *Improved Quantum Algorithms for Subset Sum and k-SUM* (7 August 2026): [arXiv paper](https://arxiv.org/abs/2608.07309), especially §2.3 and §4 / Theorem 4.2.
+
+### 4.1 Comparison with the current hash-queue proposal
+
+The hash-queue author note suggests BLAKE2b-384 for record/link hashes and a BLAKE2b-256 outer root over the queue head, length and tail. Under the same idealized multi-target model:
+
+- A 384-bit record/link hash has a fixed-target second-preimage scale near 2^192.
+- With at most 2N+2 queue records under the proposal's claimed bound, a multi-target estimate is roughly 2^192 / sqrt(2N+2). Even at the current Mainnet emission-sum bound N <= 2.8376×10^18, that is about 2^160.8 queries.
+- The 256-bit outer root still has a generic fixed-target quantum second-preimage scale around 2^128. If the attacker can choose both valid queue states before the header commitment is fixed, the generic arbitrary-collision scale is instead around 2^85.3; whether that chosen-state game is feasible under the queue's canonical history rules is an unresolved proof obligation.
+
+Thus the hash queue may avoid MuHash's specific 256-bit *per-record* multi-target ceiling; in this simplified model its outer 256-bit root becomes the tighter generic bound. This is a potentially meaningful cryptographic advantage, not an approval. The queue's event-history semantics, canonical ordering, 2N+2 bound, snapshot completeness, activation bridge, atomic journal/reorg recovery and independent reduction remain unproven. Its root is history-dependent rather than a pure set commitment, which changes the validation and migration problem.
+
+### 4.1 Chosen-record collision game
+
+There is a second, distinct game that must not be conflated with fixed-target second-preimage search. If an attacker can choose **both** record encodings before the accepted header is fixed, generic quantum collision search against an ideal 256-bit hash has a query scale around \(2^{256/3}\approx2^{85.3}\) (BHT-style collision search), rather than Grover's fixed-target \(2^{128}\). That is only a generic hash bound: the actual Qaspa game must require one side to be a genuinely created, spendable transaction output, preserve the victim's exact script/amount/DAA/coinbase fields as applicable, use unique outpoints, and then substitute the other side in a malicious snapshot. The transaction-ID and valid-output constraints may materially change the search domain and cost. No such valid-record collision or end-to-end snapshot exploit has been demonstrated. The independent review must analyze this chosen-record game alongside the multi-target second-preimage game.
+
+## 5. What this changes — and what it does not
+
+### Changes
+
+- The post-Shor analysis must include both the modular equal-subset-sum balance problem and the per-element hash second-preimage game.
+- The element hash's 256-bit output, public domain separation, deterministic ChaCha20 expansion and multi-target set size must be part of the D19 security claim.
+- D07's total supply and minimum nonzero output are cryptographic parameters because they bound N.
+- Snapshot import's lack of per-record historical provenance makes the fixed-header opening game the correct assurance target.
+
+### Does not change
+
+- It does not demonstrate a practical theft or network-wide consensus break.
+- It does not justify saying Shor directly solves MuHash.
+- It does not automatically select hash queue, SMT, Utreexo, LtHash or dual commitment.
+- It does not justify changing the current MVP or adding a new consensus feature without an independent security review.
+
+## 6. Required next evidence
+
+1. **Independent cryptographer review:** reproduce the exact fixed-header snapshot-opening game, validate the candidate second-preimage construction and assess whether any source-level checks constrain candidate records more than the current path indicates.
+2. **Concrete target-count bound:** finalize D07 supply, prove the minimum consensus output amount, and calculate a conservative maximum N. Keep relay dust policy separate from consensus validity.
+3. **Quantum resource review:** estimate fault-tolerant BLAKE2b-256 second-preimage search, multi-target coherent lookup and the 3,072-bit finite-field DLP / modular-subset-sum route. Report gates, depth, qubits, memory model and parallelism, not only query exponents.
+4. **Chosen-record collision game:** analyze generic quantum collision search and prove whether an attacker can make one colliding record a valid accepted output while the other is a syntactically valid but historically nonexistent/obsolete snapshot record. Include transaction-ID grinding, output/script constraints, outpoint uniqueness and the selected-chain acceptance game.
+5. **Import qualification:** add adversarial tests for duplicate outpoints, arbitrary/nonexistent outpoints, inconsistent UTXO metadata, malformed chunks, interrupted import, retry/cleanup and exact persisted-store-vs-accumulator agreement. These tests should reject invalid import state where possible, but must not be presented as a substitute for accumulator security.
+6. **Apples-to-apples alternatives:** compare MuHash, hash queue, SMT and any dual construction under the same fixed-header opening and chosen-record collision games, target count, IBD/reorg/crash model and 256/384-bit hash assumptions.
+7. **Public claim:** until steps 1–4 have an independent disposition, retain a bounded statement: PQ payment authorization is a candidate; the inherited UTXO state commitment has an unresolved quantum assurance boundary. Do not claim full-L1 PQ.
+
+**Current recommendation:** retain MuHash as the implementation baseline for now, but do not treat its 3,072-bit field size as a 3,072-bit post-quantum security claim. The next decision is a D19 assurance decision, not an immediate accumulator replacement.
