@@ -164,7 +164,6 @@ fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
 
     let max_level = max_block_level(root);
     assert!(max_level > 1, "fixture requires a non-genesis maximum level");
-    let end_level = max_level.checked_add(1).expect("maximum block level must leave an exclusive end level");
     let consensus_path = active_consensus_db_path(root);
     let mut metadata = open_metadata(root);
     metadata.set_version(5).unwrap();
