@@ -1635,7 +1635,13 @@ mod tests {
                 let store = create_a(dir.path()).await?;
                 let record = payment_keys::OperationChain { id: "s-1".into(), anchor: Some([1; 32]), accepting_block: Some([2; 32]) };
                 let pushed = record.clone();
-                store.inner()?.update_payment_keys(&pw("a"), |inv| Ok(inv.chain.push(pushed))).await?;
+                store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| {
+                        inv.chain.push(pushed);
+                        Ok(())
+                    })
+                    .await?;
                 store.inner()?.update_payment_keys(&pw("a"), |_| Ok(())).await?;
                 assert_eq!(store.inner()?.payment_keys(&pw("a"))?.operation_chain("s-1"), Some(&record));
                 store.close().await?;
