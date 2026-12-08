@@ -836,11 +836,11 @@ mod db_version_tests {
         let mut writer = DirectDbWriter::new(&consensus_db);
         for prefix in [DatabaseStorePrefixes::RelationsParents, DatabaseStorePrefixes::RelationsChildren] {
             for level in [0, 1, max_block_level, end_level] {
-                writer.put(vec![prefix as u8, level, 0], b"legacy relation".to_vec()).unwrap();
+                writer.put(vec![prefix as u8, level, 0], b"legacy relation").unwrap();
             }
         }
         let proof_key = vec![DatabaseStorePrefixes::PruningProofDescriptor as u8, 0, 0];
-        writer.put(proof_key.clone(), b"preserved proof metadata".to_vec()).unwrap();
+        writer.put(proof_key.clone(), b"preserved proof metadata").unwrap();
         drop(writer);
 
         // First startup deletes the obsolete ranges, then the process crashes before
