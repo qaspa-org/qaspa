@@ -157,7 +157,7 @@ impl WorkStats {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DuplicateSubmitOutcome {
     InFlight,
     Accepted,
@@ -171,11 +171,27 @@ struct DuplicateSubmitEntry {
     outcome: DuplicateSubmitOutcome,
 }
 
+/// Key in the in-memory worker table: stable across reconnects, distinct across wallets.
+fn worker_stats_key(ctx: &StratumContext) -> String {
+    let wallet = ctx.wallet_addr.lock().clone();
+    let worker = ctx.effective_worker_name();
+    format!("{wallet}|{worker}")
+}
+
+/// Deduplicate the same submitted work by its actual template identity, not the
+/// connection-local Stratum job counter (which resets on reconnect).
+fn duplicate_submit_key(ctx: &StratumContext, worker_id: &str, job_identity: &str, nonce: &str) -> String {
+    let wallet = ctx.wallet_addr.lock().clone();
+    format!("{wallet}|{worker_id}|{job_identity}|{nonce}")
+}
+
 struct DuplicateSubmitGuard {
     ttl: Duration,
     max_entries: usize,
     entries: HashMap<String, DuplicateSubmitEntry>,
-    order: VecDeque<String>,
+    // Timestamp generations let outcome refreshes move to the back without
+    // an O(n) search/removal on the share-submission hot path.
+    order: VecDeque<(String, Instant)>,
 }
 
 impl DuplicateSubmitGuard {
@@ -184,48 +200,54 @@ impl DuplicateSubmitGuard {
     }
 
     fn prune(&mut self, now: Instant) {
-        while let Some(front) = self.order.front() {
-            let remove = match self.entries.get(front) {
-                Some(e) => now.duration_since(e.ts) > self.ttl,
-                None => true,
+        while let Some((front_key, front_ts)) = self.order.front() {
+            let remove_front = match self.entries.get(front_key) {
+                Some(entry) if entry.ts == *front_ts => now.duration_since(entry.ts) > self.ttl,
+                Some(_) | None => true,
             };
-            if remove {
-                if let Some(key) = self.order.pop_front() {
-                    self.entries.remove(&key);
-                }
-            } else {
+            if !remove_front {
                 break;
+            }
+
+            let Some((key, timestamp)) = self.order.pop_front() else {
+                break;
+            };
+            // A stale queue generation must not remove a newer reservation
+            // for the same share.
+            if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp && now.duration_since(entry.ts) > self.ttl) {
+                self.entries.remove(&key);
             }
         }
 
         while self.entries.len() > self.max_entries {
-            if let Some(key) = self.order.pop_front() {
-                self.entries.remove(&key);
-            } else {
+            let Some((key, timestamp)) = self.order.pop_front() else {
                 break;
+            };
+            if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp) {
+                self.entries.remove(&key);
             }
         }
     }
 
-    fn get(&mut self, key: &str, now: Instant) -> Option<DuplicateSubmitOutcome> {
+    /// Atomically reserve a share before any accepted-share accounting can run.
+    /// Exactly one concurrent submitter receives None and may continue validation/accounting.
+    fn reserve(&mut self, key: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
         self.prune(now);
-        self.entries.get(key).map(|e| e.outcome)
-    }
-
-    fn insert_inflight(&mut self, key: String, now: Instant) {
-        self.prune(now);
-        if self.entries.contains_key(&key) {
-            return;
+        if let Some(entry) = self.entries.get(&key) {
+            return Some(entry.outcome);
         }
         self.entries.insert(key.clone(), DuplicateSubmitEntry { ts: now, outcome: DuplicateSubmitOutcome::InFlight });
-        self.order.push_back(key);
+        self.order.push_back((key, now));
+        self.prune(now);
+        None
     }
 
     fn set_outcome(&mut self, key: &str, now: Instant, outcome: DuplicateSubmitOutcome) {
         self.prune(now);
-        if let Some(e) = self.entries.get_mut(key) {
-            e.ts = now;
-            e.outcome = outcome;
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.ts = now;
+            entry.outcome = outcome;
+            self.order.push_back((key.to_string(), now));
         }
     }
 }
@@ -254,39 +276,55 @@ impl ShareHandler {
         format!("[{}]", self.instance_id)
     }
 
-    pub fn get_create_stats(&self, ctx: &StratumContext) -> WorkStats {
-        let mut stats_map = self.stats.lock();
+    fn worker_prom_context(&self, ctx: &StratumContext, miner: &str) -> crate::prom::WorkerContext {
+        crate::prom::WorkerContext::from_stratum(&self.instance_id, ctx, miner)
+    }
 
-        let worker_id = {
-            let worker_name = ctx.worker_name.lock();
-            if !worker_name.is_empty() { worker_name.clone() } else { ctx.remote_addr().to_string() }
+    fn workstats_session_start_unix(stats: &WorkStats) -> f64 {
+        let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+        now_unix - stats.start_time.elapsed().as_secs_f64()
+    }
+
+    fn sync_worker_prom_session(&self, ctx: &StratumContext, stats: &WorkStats) {
+        if ctx.wallet_addr.lock().is_empty() {
+            return;
+        }
+        let worker = self.worker_prom_context(ctx, "");
+        ensure_worker_session_metrics(&worker, Self::workstats_session_start_unix(stats));
+    }
+
+    /// Return in-memory stats for a worker when already registered (authorize/submit lifecycle).
+    fn get_stats_if_exists(&self, ctx: &StratumContext) -> Option<WorkStats> {
+        self.stats.lock().get(&worker_stats_key(ctx)).cloned()
+    }
+
+    fn current_stratum_diff(ctx: &StratumContext) -> f64 {
+        GetMiningState(ctx).stratum_diff().map(|d| d.diff_value).unwrap_or(0.0)
+    }
+
+    pub fn get_create_stats(&self, ctx: &StratumContext) -> WorkStats {
+        let worker_id = ctx.effective_worker_name();
+        let stats_key = worker_stats_key(ctx);
+
+        let stats = {
+            let mut stats_map = self.stats.lock();
+
+            if let Some(stats) = stats_map.get(&stats_key) {
+                stats.clone()
+            } else {
+                let stats = WorkStats::new(worker_id);
+                // Seed per-worker displayed diff from current mining state so recreated
+                // entries do not start at 0.0 and get stuck in terminal/UI.
+                let seeded_diff = GetMiningState(ctx).stratum_diff().map(|d| d.diff_value).unwrap_or(0.0);
+                if seeded_diff > 0.0 {
+                    *stats.min_diff.lock() = seeded_diff;
+                }
+                stats_map.insert(stats_key, stats.clone());
+                stats
+            }
         };
 
-        if let Some(stats) = stats_map.get(&worker_id) {
-            return stats.clone();
-        }
-
-        let stats = WorkStats::new(worker_id.clone());
-        // Seed per-worker displayed diff from current mining state so recreated
-        // entries do not start at 0.0 and get stuck in terminal/UI.
-        let seeded_diff = GetMiningState(ctx).stratum_diff().map(|d| d.diff_value).unwrap_or(0.0);
-        if seeded_diff > 0.0 {
-            *stats.min_diff.lock() = seeded_diff;
-        }
-        stats_map.insert(worker_id.clone(), stats.clone());
-        drop(stats_map);
-
-        // Initialize worker counters
-        let wallet_addr = ctx.wallet_addr.lock().clone();
-        let worker_name = stats.worker_name.lock().clone();
-        init_worker_counters(&crate::prom::WorkerContext {
-            instance_id: self.instance_id.clone(),
-            worker_name: worker_name.clone(),
-            miner: String::new(),
-            wallet: wallet_addr.clone(),
-            ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-        });
-
+        self.sync_worker_prom_session(ctx, &stats);
         stats
     }
 
@@ -454,28 +492,23 @@ impl ShareHandler {
         debug!("[SUBMIT] Parsed nonce value (u64): {}", nonce_val);
         debug!("[SUBMIT] Nonce hex: {:016x}", nonce_val);
 
-        let worker_id = {
-            let worker_name = ctx.worker_name.lock();
-            if !worker_name.is_empty() { worker_name.clone() } else { format!("{}:{}", ctx.remote_addr(), ctx.remote_port()) }
-        };
-        let submit_key = format!("{}|{}|{}", worker_id, job_id, final_nonce_str);
+        let worker_id = ctx.effective_worker_name();
+        let job_identity = job.pre_pow_hash.to_string();
+        let submit_key = duplicate_submit_key(&ctx, &worker_id, &job_identity, &final_nonce_str);
 
-        let duplicate_outcome = {
-            let now = Instant::now();
-            let mut guard = self.duplicate_submit_guard.lock();
-            if let Some(outcome) = guard.get(&submit_key, now) {
-                Some(outcome)
-            } else {
-                guard.insert_inflight(submit_key.clone(), now);
-                None
-            }
-        };
+        let duplicate_outcome = self.duplicate_submit_guard.lock().reserve(submit_key.clone(), Instant::now());
 
         if let Some(outcome) = duplicate_outcome {
             match outcome {
-                DuplicateSubmitOutcome::Accepted | DuplicateSubmitOutcome::InFlight => {
+                DuplicateSubmitOutcome::Accepted => {
                     ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
                         .await?;
+                    return Ok(());
+                }
+                DuplicateSubmitOutcome::InFlight => {
+                    // Do not acknowledge success before the owner of this reservation
+                    // has completed validation and accepted-share accounting.
+                    ctx.reply_dupe_share(event.id.clone()).await?;
                     return Ok(());
                 }
                 DuplicateSubmitOutcome::Stale => {
@@ -650,7 +683,7 @@ impl ShareHandler {
             // This ensures we use the correct target for each job, as different jobs may have different header.bits
             if meets_network_target {
                 let wallet_addr = ctx.wallet_addr.lock().clone();
-                let worker_name = ctx.worker_name.lock().clone();
+                let worker_name = ctx.effective_worker_name();
                 let prefix = self.log_prefix();
 
                 info!(
@@ -817,13 +850,7 @@ impl ShareHandler {
                         let stats = self.get_create_stats(&ctx);
                         let overall = self.overall.clone();
                         let instance_id = self.instance_id.clone();
-                        let prom_worker = crate::prom::WorkerContext {
-                            instance_id: self.instance_id.clone(),
-                            worker_name: worker_name.clone(),
-                            miner: String::new(),
-                            wallet: wallet_addr.clone(),
-                            ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-                        };
+                        let prom_worker = self.worker_prom_context(&ctx, "");
 
                         record_block_accepted_by_node(&prom_worker);
 
@@ -906,13 +933,7 @@ impl ShareHandler {
                             *stats.stale_shares.lock() += 1;
                             *self.overall.stale_shares.lock() += 1;
 
-                            record_stale_share(&crate::prom::WorkerContext {
-                                instance_id: self.instance_id.clone(),
-                                worker_name: worker_name.clone(),
-                                miner: String::new(),
-                                wallet: wallet_addr.clone(),
-                                ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-                            });
+                            record_stale_share(&self.worker_prom_context(&ctx, ""));
                             ctx.reply_stale_share(event.id.clone()).await?;
                             return Ok(());
                         } else {
@@ -936,13 +957,7 @@ impl ShareHandler {
                             *stats.invalid_shares.lock() += 1;
                             *self.overall.invalid_shares.lock() += 1;
 
-                            record_invalid_share(&crate::prom::WorkerContext {
-                                instance_id: self.instance_id.clone(),
-                                worker_name: worker_name.clone(),
-                                miner: String::new(),
-                                wallet: wallet_addr.clone(),
-                                ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-                            });
+                            record_invalid_share(&self.worker_prom_context(&ctx, ""));
 
                             {
                                 let now = Instant::now();
@@ -1058,15 +1073,7 @@ impl ShareHandler {
             *stats.invalid_shares.lock() += 1;
             *self.overall.invalid_shares.lock() += 1;
 
-            let wallet_addr = ctx.wallet_addr.lock().clone();
-            let worker_name = ctx.worker_name.lock().clone();
-            record_weak_share(&crate::prom::WorkerContext {
-                instance_id: self.instance_id.clone(),
-                worker_name: worker_name.clone(),
-                miner: String::new(),
-                wallet: wallet_addr.clone(),
-                ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-            });
+            record_weak_share(&self.worker_prom_context(&ctx, ""));
 
             if let Some(id) = &event.id {
                 let _ = ctx.reply_low_diff_share(id).await;
@@ -1099,18 +1106,7 @@ impl ShareHandler {
         *stats.last_share.lock() = Instant::now();
         *self.overall.shares_found.lock() += 1;
 
-        let wallet_addr = ctx.wallet_addr.lock().clone();
-        let worker_name = ctx.worker_name.lock().clone();
-        record_share_found(
-            &crate::prom::WorkerContext {
-                instance_id: self.instance_id.clone(),
-                worker_name: worker_name.clone(),
-                miner: String::new(),
-                wallet: wallet_addr.clone(),
-                ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-            },
-            hash_value,
-        );
+        record_share_found(&self.worker_prom_context(&ctx, ""), hash_value);
 
         {
             let now = Instant::now();
@@ -1139,7 +1135,10 @@ impl ShareHandler {
     }
 
     pub fn set_client_vardiff(&self, ctx: &StratumContext, min_diff: f64) -> f64 {
-        let stats = self.get_create_stats(ctx);
+        let Some(stats) = self.get_stats_if_exists(ctx) else {
+            // Job/difficulty paths must not resurrect pruned 0-share workers in the terminal table.
+            return Self::current_stratum_diff(ctx);
+        };
         let previous = *stats.min_diff.lock();
         *stats.min_diff.lock() = min_diff;
         *stats.var_diff_start_time.lock() = Some(Instant::now());
@@ -1149,12 +1148,16 @@ impl ShareHandler {
     }
 
     pub fn get_client_vardiff(&self, ctx: &StratumContext) -> f64 {
-        let stats = self.get_create_stats(ctx);
-        *stats.min_diff.lock()
+        if let Some(stats) = self.get_stats_if_exists(ctx) {
+            return *stats.min_diff.lock();
+        }
+        Self::current_stratum_diff(ctx)
     }
 
     pub fn start_client_vardiff(&self, ctx: &StratumContext) {
-        let stats = self.get_create_stats(ctx);
+        let Some(stats) = self.get_stats_if_exists(ctx) else {
+            return;
+        };
         if stats.var_diff_start_time.lock().is_none() {
             *stats.var_diff_start_time.lock() = Some(Instant::now());
             *stats.var_diff_shares_found.lock() = 0;
@@ -1680,7 +1683,149 @@ pub trait KaspaApiTrait: Send + Sync {
     async fn get_current_block_color(&self, block_hash: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
 }
 
-pub struct WorkerContext<'a> {
-    pub worker_name: &'a str,
-    pub wallet_addr: &'a str,
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    use crate::mining_state::MiningState;
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    fn test_ctx() -> Arc<StratumContext> {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accept_handle = tokio::spawn(async move { listener.accept().await });
+            let _stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let (accepted_stream, _) = accept_handle.await.unwrap().unwrap();
+            let state = Arc::new(MiningState::new());
+            let (tx, _rx) = mpsc::unbounded_channel();
+            StratumContext::new("127.0.0.1".to_string(), 12345, accepted_stream, state, tx)
+        })
+    }
+
+    #[test]
+    fn duplicate_worker_names_keep_wallet_stats_and_share_dedup_separate() {
+        let handler = ShareHandler::new("test-instance".to_string());
+        let first = test_ctx();
+        *first.worker_name.lock() = "rig-01".to_string();
+        *first.wallet_addr.lock() = "kaspatest:wallet-a".to_string();
+
+        let second = test_ctx();
+        *second.worker_name.lock() = "rig-01".to_string();
+        *second.wallet_addr.lock() = "kaspatest:wallet-b".to_string();
+
+        let first_stats = handler.get_create_stats(&first);
+        let second_stats = handler.get_create_stats(&second);
+        assert_eq!(handler.stats.lock().len(), 2);
+        assert!(!Arc::ptr_eq(&first_stats.shares_found, &second_stats.shares_found));
+
+        *first_stats.shares_found.lock() = 1;
+        *second_stats.shares_found.lock() = 2;
+        assert_eq!(*first_stats.shares_found.lock(), 1);
+        assert_eq!(*second_stats.shares_found.lock(), 2);
+
+        let reconnect = test_ctx();
+        *reconnect.worker_name.lock() = "rig-01".to_string();
+        *reconnect.wallet_addr.lock() = "kaspatest:wallet-a".to_string();
+        let reconnect_stats = handler.get_create_stats(&reconnect);
+        assert!(Arc::ptr_eq(&first_stats.shares_found, &reconnect_stats.shares_found));
+
+        let now = Instant::now();
+        let first_key = duplicate_submit_key(&first, "rig-01", "template-a", "0011223344556677");
+        let second_key = duplicate_submit_key(&second, "rig-01", "template-a", "0011223344556677");
+        let reconnect_key = duplicate_submit_key(&reconnect, "rig-01", "template-a", "0011223344556677");
+        let next_job_key = duplicate_submit_key(&reconnect, "rig-01", "template-b", "0011223344556677");
+        assert_ne!(first_key, second_key);
+        assert_eq!(first_key, reconnect_key);
+        assert_ne!(first_key, next_job_key, "a new template must not collide with a reused job counter and nonce");
+
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 32);
+        assert_eq!(guard.reserve(first_key.clone(), now), None);
+        assert_eq!(guard.reserve(first_key.clone(), now), Some(DuplicateSubmitOutcome::InFlight));
+        assert_eq!(guard.reserve(second_key.clone(), now), None);
+        guard.set_outcome(&first_key, now, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.reserve(first_key.clone(), now), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.reserve(first_key, now + Duration::from_secs(181)), None);
+    }
+
+    #[test]
+    fn duplicate_guard_prunes_expired_entries_behind_refreshed_outcomes() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 3);
+        let start = Instant::now();
+        let first = "first-share".to_string();
+        let second = "second-share".to_string();
+
+        assert_eq!(guard.reserve(first.clone(), start), None);
+        assert_eq!(guard.reserve(second.clone(), start + Duration::from_secs(10)), None);
+        guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
+
+        assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(191)), None);
+        assert_eq!(guard.reserve(second, start + Duration::from_secs(192)), None);
+        assert_eq!(guard.reserve(first, start + Duration::from_secs(192)), Some(DuplicateSubmitOutcome::Accepted));
+    }
+
+    #[test]
+    fn duplicate_guard_evicts_oldest_live_entry_after_outcome_refresh() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 2);
+        let start = Instant::now();
+        let first = "first-share".to_string();
+
+        assert_eq!(guard.reserve(first.clone(), start), None);
+        assert_eq!(guard.reserve("second-share".to_string(), start + Duration::from_secs(10)), None);
+        guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
+
+        assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(101)), None);
+        assert_eq!(guard.reserve(first, start + Duration::from_secs(102)), Some(DuplicateSubmitOutcome::Accepted));
+    }
+
+    #[test]
+    fn concurrent_duplicate_submissions_reserve_only_one_acceptance_path() {
+        const SUBMITTERS: usize = 16;
+        let guard = Arc::new(Mutex::new(DuplicateSubmitGuard::new(Duration::from_secs(180), 32)));
+        let barrier = Arc::new(std::sync::Barrier::new(SUBMITTERS));
+
+        let handles: Vec<_> = (0..SUBMITTERS)
+            .map(|_| {
+                let guard = Arc::clone(&guard);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    guard.lock().reserve("same-wallet|same-worker|7|0011223344556677".to_string(), Instant::now())
+                })
+            })
+            .collect();
+
+        let outcomes: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.is_none()).count(), 1);
+        assert_eq!(outcomes.iter().filter(|outcome| **outcome == Some(DuplicateSubmitOutcome::InFlight)).count(), SUBMITTERS - 1);
+
+        let now = Instant::now();
+        guard.lock().set_outcome("same-wallet|same-worker|7|0011223344556677", now, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(
+            guard.lock().reserve("same-wallet|same-worker|7|0011223344556677".to_string(), now),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
+    }
+
+    #[test]
+    fn set_client_vardiff_does_not_recreate_pruned_stats() {
+        let handler = ShareHandler::new("test-instance".to_string());
+        let ctx = test_ctx();
+        *ctx.worker_name.lock() = "ghost".to_string();
+        *ctx.wallet_addr.lock() = "kaspatest:ghost".to_string();
+
+        handler.get_create_stats(&ctx);
+        assert_eq!(handler.stats.lock().len(), 1);
+
+        handler.stats.lock().clear();
+        assert!(handler.stats.lock().is_empty());
+
+        let previous = handler.set_client_vardiff(&ctx, 512.0);
+        assert_eq!(previous, 0.0, "vardiff should fall back to mining-state diff when stats were pruned");
+        assert!(handler.stats.lock().is_empty(), "job/vardiff paths must not recreate pruned stats");
+
+        handler.get_create_stats(&ctx);
+        assert_eq!(handler.stats.lock().len(), 1, "authorize/submit lifecycle may recreate stats");
+    }
 }

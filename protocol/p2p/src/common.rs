@@ -80,6 +80,23 @@ const LOOPBACK_CONNECTION_MESSAGE: &str = "LOOPBACK_CONNECTION";
 /// String used as a P2P convention to signal connection is rejected because the peer already exists
 const DUPLICATE_CONNECTION_MESSAGE: &str = "DUPLICATE_CONNECTION";
 
+/// Maximum reject reason length retained for processing and logging.
+const MAX_REJECT_REASON_LEN: usize = 2048;
+
+/// Truncates `reason` to at most `max_len` bytes without splitting a UTF-8 character.
+/// Equivalent to `reason.truncate(reason.floor_char_boundary(max_len))`, which needs a newer
+/// toolchain than the workspace MSRV (1.88).
+fn truncate_at_char_boundary(reason: &mut String, max_len: usize) {
+    if reason.len() <= max_len {
+        return;
+    }
+    let mut end = max_len;
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    reason.truncate(end);
+}
+
 impl ProtocolError {
     pub fn is_connection_closed_error(&self) -> bool {
         matches!(self, Self::ConnectionClosed)
@@ -97,7 +114,9 @@ impl ProtocolError {
         }
     }
 
-    pub fn from_reject_message(reason: String) -> Self {
+    pub fn from_reject_message(mut reason: String) -> Self {
+        truncate_at_char_boundary(&mut reason, MAX_REJECT_REASON_LEN);
+        reason.shrink_to_fit();
         if reason == LOOPBACK_CONNECTION_MESSAGE || reason == DUPLICATE_CONNECTION_MESSAGE {
             ProtocolError::IgnorableReject(reason)
         } else if reason.contains("cannot find full block") {
@@ -213,4 +232,33 @@ macro_rules! dequeue {
 #[macro_export]
 macro_rules! dequeue_with_request_id {
     ($receiver:expr, $pattern:path) => {{ $crate::unwrap_message_with_request_id!($receiver.recv().await, $pattern) }};
+}
+
+#[cfg(test)]
+mod reject_reason_tests {
+    use super::*;
+
+    #[test]
+    fn reject_reason_is_bounded_on_a_char_boundary() {
+        let long_ascii = "a".repeat(MAX_REJECT_REASON_LEN + 100);
+        match ProtocolError::from_reject_message(long_ascii) {
+            ProtocolError::Rejected(reason) => assert_eq!(reason.len(), MAX_REJECT_REASON_LEN),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // A 3-byte character straddles the byte limit; truncation must not split it.
+        let straddling = format!("{}{}", "a".repeat(MAX_REJECT_REASON_LEN - 1), "\u{20AC}".repeat(10));
+        match ProtocolError::from_reject_message(straddling) {
+            ProtocolError::Rejected(reason) => {
+                assert_eq!(reason.len(), MAX_REJECT_REASON_LEN - 1);
+                assert!(reason.chars().all(|c| c == 'a'));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        assert!(matches!(
+            ProtocolError::from_reject_message(LOOPBACK_CONNECTION_MESSAGE.to_string()),
+            ProtocolError::IgnorableReject(_)
+        ));
+    }
 }

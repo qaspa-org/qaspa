@@ -70,10 +70,10 @@ use kaspa_rpc_core::{
     notify::connection::ChannelConnection,
 };
 use kaspa_stealth::{StealthAddress, try_create_stealth_output};
+use kaspa_system_info::SystemInfo;
 use kaspa_txscript::{
     STEALTH_SCRIPT_VERSION, extract_script_pub_key_address, extract_stealth_output, pay_to_address_script, pay_to_stealth,
 };
-use kaspa_utils::sysinfo::SystemInfo;
 use kaspa_utils::{channel::Channel, triggers::SingleTrigger};
 use kaspa_utils::{expiring_cache::ExpiringCache, hex::ToHex};
 use kaspa_utils_tower::counters::TowerConnectionCounters;
@@ -89,6 +89,10 @@ use std::{
 };
 use tokio::join;
 use workflow_rpc::server::WebSocketCounters as WrpcServerCounters;
+
+fn ensure_v2_acceptance_data_available(transitional_ibd: bool) -> RpcResult<()> {
+    if transitional_ibd { Err(RpcError::ConsensusInTransitionalIbdState) } else { Ok(()) }
+}
 
 fn compute_mldsa_master_status(params: &Params, virtual_daa_score: u64) -> (bool, Option<u64>, bool) {
     match params.mldsa_master_activation {
@@ -555,12 +559,48 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetCurrentBlockColorRequest,
     ) -> RpcResult<GetCurrentBlockColorResponse> {
+        // unguarded is safe because there's only one consensus call
         let session = self.consensus_manager.consensus().unguarded_session();
 
-        match session.async_get_current_block_color(request.hash).await {
-            Some(blue) => Ok(GetCurrentBlockColorResponse { blue }),
-            None => Err(RpcError::MergerNotFound(request.hash)),
+        match session.async_get_merged_block_context(request.hash).await {
+            Ok(Some(info)) => Ok(GetCurrentBlockColorResponse { blue: info.is_blue }),
+            Ok(None) | Err(_) => Err(RpcError::MergerNotFound(request.hash)),
         }
+    }
+
+    async fn get_block_reward_info_call(
+        &self,
+        _connection: Option<&DynRpcConnection>,
+        request: GetBlockRewardInfoRequest,
+    ) -> RpcResult<GetBlockRewardInfoResponse> {
+        let session = self.consensus_manager.consensus().session().await;
+        let header: RpcHeader = session.async_get_header(request.hash).await?.as_ref().into();
+
+        let Some(merging_chain_block_info) = session.async_get_merged_block_context(request.hash).await? else {
+            return Ok(GetBlockRewardInfoResponse::new(header, RpcBlockColor::Unknown, None, None, None));
+        };
+
+        let merging_chain_block_hash = merging_chain_block_info.merging_chain_block_hash;
+        let confirmation_count = merging_chain_block_info.confirmation_count;
+        if !merging_chain_block_info.is_blue {
+            return Ok(GetBlockRewardInfoResponse::new(
+                header,
+                RpcBlockColor::Red,
+                Some(confirmation_count),
+                Some(merging_chain_block_hash),
+                None,
+            ));
+        }
+
+        let reward_amount = session.async_get_merged_blue_reward(request.hash, merging_chain_block_hash).await?;
+
+        Ok(GetBlockRewardInfoResponse::new(
+            header,
+            RpcBlockColor::Blue,
+            Some(confirmation_count),
+            Some(merging_chain_block_hash),
+            Some(reward_amount),
+        ))
     }
 
     async fn get_block_call(&self, _connection: Option<&DynRpcConnection>, request: GetBlockRequest) -> RpcResult<GetBlockResponse> {
@@ -1576,6 +1616,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         request: GetVirtualChainFromBlockV2Request,
     ) -> RpcResult<GetVirtualChainFromBlockV2Response> {
         let session = self.consensus_manager.consensus().session().await;
+        // Accepted transaction bodies may be unavailable while IBD is transitional.
+        ensure_v2_acceptance_data_available(session.async_is_consensus_in_transitional_ibd_state().await)?;
         // sets to full by default
         let data_verbosity_level = request.data_verbosity_level.or(Some(RpcDataVerbosityLevel::Full));
         let verbosity: RpcAcceptanceDataVerbosity = data_verbosity_level.map(RpcAcceptanceDataVerbosity::from).unwrap_or_default();
@@ -1719,6 +1761,12 @@ impl AsyncService for RpcCoreService {
 mod tests {
     use super::*;
     use kaspa_consensus_core::config::params::{DEVNET_PARAMS, ForkActivation};
+
+    #[test]
+    fn virtual_chain_v2_rejects_transitional_ibd_without_changing_synced_behavior() {
+        assert!(ensure_v2_acceptance_data_available(false).is_ok());
+        assert!(matches!(ensure_v2_acceptance_data_available(true), Err(RpcError::ConsensusInTransitionalIbdState)));
+    }
 
     #[test]
     fn anchor_hint_cache_roundtrip() {

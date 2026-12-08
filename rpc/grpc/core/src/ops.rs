@@ -93,6 +93,7 @@ pub enum KaspadPayloadOps {
     RegisterMldsaAnchor,
     ListMldsaDelegations,
     GetVirtualChainFromBlockV2,
+    GetBlockRewardInfo,
 
     // Subscription commands for starting/stopping notifications
     NotifyBlockAdded,

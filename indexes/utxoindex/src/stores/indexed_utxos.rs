@@ -16,13 +16,14 @@ use std::sync::Arc;
 pub const VERSION_TYPE_SIZE: usize = size_of::<ScriptPublicKeyVersion>(); // Const since we need to re-use this a few times.
 
 /// [`ScriptPublicKeyBucket`].
-/// Consists of 2 bytes of little endian [VersionType] bytes, followed by a variable size of [ScriptVec].
+/// Consists of 2 bytes of little endian [VersionType] bytes, followed by the script length (8) and by a variable size of [ScriptVec].
 #[derive(Eq, Hash, PartialEq, Debug, Clone)]
 struct ScriptPublicKeyBucket(Vec<u8>);
 
 impl From<&ScriptPublicKey> for ScriptPublicKeyBucket {
     fn from(script_public_key: &ScriptPublicKey) -> Self {
-        let mut bytes: Vec<u8> = Vec::with_capacity(VERSION_TYPE_SIZE + script_public_key.script().len());
+        // version (2) + length (8) + dynamic script
+        let mut bytes: Vec<u8> = Vec::with_capacity(VERSION_TYPE_SIZE + size_of::<u64>() + script_public_key.script().len());
         bytes.extend_from_slice(&script_public_key.version().to_le_bytes());
         bytes.extend_from_slice(&(script_public_key.script().len() as u64).to_le_bytes()); // TODO: Consider using a smaller integer
         bytes.extend_from_slice(script_public_key.script());
@@ -125,7 +126,7 @@ impl Display for UtxoEntryFullAccessKey {
 impl UtxoEntryFullAccessKey {
     /// Creates a new [UtxoEntryFullAccessKey] from a [ScriptPublicKeyBucket] and [TransactionOutpointKey].
     pub fn new(script_public_key_bucket: ScriptPublicKeyBucket, transaction_outpoint_key: TransactionOutpointKey) -> Self {
-        let mut bytes = Vec::with_capacity(TRANSACTION_OUTPOINT_KEY_SIZE + script_public_key_bucket.as_ref().len());
+        let mut bytes = Vec::with_capacity(script_public_key_bucket.as_ref().len() + TRANSACTION_OUTPOINT_KEY_SIZE);
         bytes.extend_from_slice(script_public_key_bucket.as_ref());
         bytes.extend_from_slice(transaction_outpoint_key.as_ref());
         Self(Arc::new(bytes))
@@ -319,5 +320,58 @@ impl UtxoSetByScriptPublicKeyStore for DbUtxoSetByScriptPublicKeyStore {
     /// Removes all entries in the cache and db, besides prefixes themselves.
     fn delete_all(&mut self) -> StoreResult<()> {
         self.access.delete_all(DirectDbWriter::new(&self.db))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+
+    #[test]
+    fn legacy_utxo_index_key_bytes_and_lookup_are_preserved() {
+        let (_db_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut store = DbUtxoSetByScriptPublicKeyStore::new(db.clone(), CachePolicy::Empty);
+        for script_bytes in [vec![], vec![0x51, 0x52, 0x53], vec![0x51; 1312]] {
+            let script = ScriptPublicKey::new(0x1234, ScriptVec::from_slice(&script_bytes));
+            let outpoint = TransactionOutpoint::new(Hash::from_bytes([0xA5; 32]), 0x12345678);
+            let entry = CompactUtxoEntry::new(123, 456, true);
+
+            // Legacy persisted layout: u16 version, u64 script length, script,
+            // raw transaction hash, and u32 output index (little endian).
+            let mut legacy_bucket = vec![0x34, 0x12];
+            legacy_bucket.extend_from_slice(&(script_bytes.len() as u64).to_le_bytes());
+            legacy_bucket.extend_from_slice(&script_bytes);
+            let bucket = ScriptPublicKeyBucket::from(&script);
+            assert_eq!(bucket.as_ref(), legacy_bucket.as_slice());
+
+            let mut legacy_key = legacy_bucket;
+            legacy_key.extend_from_slice(&[0xA5; 32]);
+            legacy_key.extend_from_slice(&[0x78, 0x56, 0x34, 0x12]);
+            let key = UtxoEntryFullAccessKey::new(bucket, TransactionOutpointKey::from(&outpoint));
+            assert_eq!(key.as_ref(), legacy_key.as_slice());
+            assert_eq!(key.extract_script_public_key(), script);
+            assert_eq!(key.extract_transaction_outpoint(), outpoint);
+
+            // Seed the existing key bytes, independently of the new key builder.
+            store.access.write(DirectDbWriter::new(&db), UtxoEntryFullAccessKey(Arc::new(legacy_key.clone())), entry).unwrap();
+            let keys: ScriptPublicKeys = std::iter::once(script.clone()).collect();
+            let existing = store.get_utxos_from_script_public_keys(keys.clone()).unwrap();
+            let stored = existing[&script][&outpoint];
+            assert_eq!(stored.amount, entry.amount);
+            assert_eq!(stored.block_daa_score, entry.block_daa_score);
+            assert_eq!(stored.is_coinbase, entry.is_coinbase);
+            assert_eq!(store.get_balance_from_script_public_keys(keys).unwrap()[&script], entry.amount);
+
+            // A newly written entry must still use the exact old DB key.
+            let mut raw_db_key = vec![192];
+            raw_db_key.extend_from_slice(&legacy_key);
+            store.remove_utxo_entries(&existing).unwrap();
+            assert!(db.get_pinned(&raw_db_key).unwrap().is_none());
+            store.add_utxo_entries(&existing).unwrap();
+            assert!(db.get_pinned(&raw_db_key).unwrap().is_some());
+            store.remove_utxo_entries(&existing).unwrap();
+            assert!(db.get_pinned(&raw_db_key).unwrap().is_none());
+        }
     }
 }

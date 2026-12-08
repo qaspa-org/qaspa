@@ -1,6 +1,7 @@
 use std::{fs, path::PathBuf, process::exit, sync::Arc, time::Duration};
 
 use async_channel::unbounded;
+use kaspa_build_info::git;
 use kaspa_consensus_core::{
     config::ConfigBuilder,
     constants::TRANSIENT_BYTE_TO_MASS_FACTOR,
@@ -19,10 +20,9 @@ use kaspa_notify::{address::tracker::Tracker, subscription::context::Subscriptio
 use kaspa_p2p_lib::Hub;
 use kaspa_p2p_mining::rule_engine::MiningRuleEngine;
 use kaspa_rpc_service::service::RpcCoreService;
+use kaspa_system_info::SystemInfo;
 use kaspa_txscript::caches::TxScriptCacheCounters;
-use kaspa_utils::git;
 use kaspa_utils::networking::ContextualNetAddress;
-use kaspa_utils::sysinfo::SystemInfo;
 use kaspa_utils_tower::counters::TowerConnectionCounters;
 
 use kaspa_addressmanager::AddressManager;
@@ -118,10 +118,41 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
 
 fn request_database_deletion_approval(approve: bool) -> bool {
     let msg = "Node database is from a different Kaspad *DB* version and needs to be fully deleted, do you confirm the delete? (y/n)";
-    get_user_approval_or_exit(msg, approve);
-    info!("Deleting databases from previous Kaspad version");
-    true // if consensus not exited, always return true
+    request_database_deletion_approval_with_message(msg, approve)
 }
+
+fn request_database_deletion_approval_with_message(message: &str, approve: bool) -> bool {
+    get_user_approval_or_exit(message, approve);
+    info!("Deleting databases due to incompatible Kaspad DB version");
+    true // Approval was granted; rejection exits the process above, before anything is deleted.
+}
+
+/// A database written by a newer node cannot be opened or upgraded by this one. Returns the
+/// deletion prompt for such a database, or `None` when this node can open or upgrade it.
+fn newer_db_version_message(version: u32) -> Option<String> {
+    (version > LATEST_DB_VERSION).then(|| {
+        format!(
+            "Node database is from a newer Kaspad DB version ({version}) than this node supports ({LATEST_DB_VERSION}). Downgrading requires deleting the database, do you confirm the delete? (y/n)"
+        )
+    })
+}
+
+/// Remove obsolete relation-store entries above level zero as part of the v5 -> v6
+/// database migration. Kept separate so range boundaries and restart idempotence can
+/// be regression-tested without starting the full daemon.
+fn delete_v5_relation_ranges(consensus_db: &kaspa_database::prelude::DB, max_block_level: u8) {
+    let start_level_bytes = 1u8.to_le_bytes();
+    let end_level = max_block_level.checked_add(1).expect("maximum block level must leave an exclusive end level");
+    let end_level_bytes = end_level.to_le_bytes();
+    let mut writer = DirectDbWriter::new(consensus_db);
+
+    for prefix in [DatabaseStorePrefixes::RelationsParents, DatabaseStorePrefixes::RelationsChildren] {
+        let start: Vec<_> = prefix.into_iter().chain(start_level_bytes).collect();
+        let end: Vec<_> = prefix.into_iter().chain(end_level_bytes).collect();
+        writer.delete_range(start, end).unwrap();
+    }
+}
+
 fn get_user_approval_or_exit(message: &str, approve: bool) {
     if approve {
         return;
@@ -439,6 +470,11 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         let mut mcms = MultiConsensusManagementStore::new(meta_db.clone());
         let version = mcms.version().unwrap();
 
+        if let Some(msg) = newer_db_version_message(version) {
+            is_db_reset_needed = request_database_deletion_approval_with_message(&msg, args.yes);
+            continue 'db_upgrade;
+        }
+
         if version <= 3 {
             is_db_reset_needed = request_database_deletion_approval(args.yes);
             continue 'db_upgrade;
@@ -468,27 +504,9 @@ Do you confirm? (y/n)";
                         .build()
                         .unwrap();
 
-                    let start_level: u8 = 1;
-                    let start_level_bytes = start_level.to_le_bytes();
-
-                    let mut writer = DirectDbWriter::new(&consensus_db);
-
-                    let end_level: u8 = config.max_block_level.saturating_add(1);
-                    let end_level_bytes = end_level.to_le_bytes();
-
-                    let start_parents_prefix_vec: Vec<_> =
-                        DatabaseStorePrefixes::RelationsParents.into_iter().chain(start_level_bytes).collect();
-                    let end_parents_prefix_vec: Vec<_> =
-                        DatabaseStorePrefixes::RelationsParents.into_iter().chain(end_level_bytes).collect();
-
-                    let start_children_prefix_vec: Vec<_> =
-                        DatabaseStorePrefixes::RelationsChildren.into_iter().chain(start_level_bytes).collect();
-                    let end_children_prefix_vec: Vec<_> =
-                        DatabaseStorePrefixes::RelationsChildren.into_iter().chain(end_level_bytes).collect();
-
-                    // Apply delete of range from level 1 to max (+1) for RelationsParents and RelationsChildren:
-                    writer.delete_range(start_parents_prefix_vec.clone(), end_parents_prefix_vec.clone()).unwrap();
-                    writer.delete_range(start_children_prefix_vec.clone(), end_children_prefix_vec.clone()).unwrap();
+                    // If startup stops after the range deletes but before the version update,
+                    // the next startup safely repeats this idempotent operation.
+                    delete_v5_relation_ranges(&consensus_db, config.max_block_level);
 
                     //  update the version to one higher:
                     mcms.set_version(6).unwrap();
@@ -602,7 +620,7 @@ Do you confirm? (y/n)";
         Arc::new(perf_monitor_builder.build())
     };
 
-    let system_info = SystemInfo::default();
+    let system_info = SystemInfo::new(git::hash(), git::short_hash(), git::version());
 
     let notify_service = Arc::new(NotifyService::new(notification_root.clone(), notification_recv, subscription_context.clone()));
     let index_service: Option<Arc<IndexService>> = if args.utxoindex {
@@ -770,4 +788,84 @@ Do you confirm? (y/n)";
     core.bind(async_runtime);
 
     (core, rpc_core_service)
+}
+
+#[cfg(test)]
+mod db_version_tests {
+    use super::*;
+
+    /// Upstream 6dea2bd7: a newer DB version is refused (deletion prompt) instead of being shown the
+    /// older-version upgrade prompt and then tripping the version assert.
+    #[test]
+    fn newer_db_version_is_refused_and_older_versions_are_not() {
+        let msg = newer_db_version_message(LATEST_DB_VERSION + 1).expect("newer DB must be refused");
+        assert!(msg.contains(&format!("({})", LATEST_DB_VERSION + 1)) && msg.contains(&format!("({LATEST_DB_VERSION})")));
+        assert!(newer_db_version_message(LATEST_DB_VERSION).is_none());
+        assert!(newer_db_version_message(LATEST_DB_VERSION - 1).is_none());
+        assert!(newer_db_version_message(0).is_none());
+    }
+
+    /// Simulate a process stopping after the v5 range deletes but before the metadata
+    /// version is advanced. Reopening and repeating the migration must be safe.
+    #[test]
+    fn v5_relation_cleanup_is_idempotent_after_interrupted_version_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let meta_path = temp.path().join("meta");
+        let consensus_path = temp.path().join("consensus");
+        let max_block_level = 3u8;
+        let end_level = max_block_level.checked_add(1).expect("fixture maximum level must leave an exclusive end level");
+
+        let meta_db =
+            kaspa_database::prelude::ConnBuilder::default().with_db_path(meta_path.clone()).with_files_limit(5).build().unwrap();
+        let mut metadata = MultiConsensusManagementStore::new(meta_db.clone());
+        metadata.set_version(5).unwrap();
+        drop(metadata);
+        drop(meta_db);
+
+        let consensus_db =
+            kaspa_database::prelude::ConnBuilder::default().with_db_path(consensus_path.clone()).with_files_limit(10).build().unwrap();
+        let mut writer = DirectDbWriter::new(&consensus_db);
+        for prefix in [DatabaseStorePrefixes::RelationsParents, DatabaseStorePrefixes::RelationsChildren] {
+            for level in [0, 1, max_block_level, end_level] {
+                writer.put(vec![prefix as u8, level, 0], b"legacy relation").unwrap();
+            }
+        }
+        let proof_key = vec![DatabaseStorePrefixes::PruningProofDescriptor as u8, 0, 0];
+        writer.put(proof_key.clone(), b"preserved proof metadata").unwrap();
+        drop(writer);
+
+        // First startup deletes the obsolete ranges, then the process crashes before
+        // set_version(6). The metadata must still report v5.
+        delete_v5_relation_ranges(&consensus_db, max_block_level);
+        drop(consensus_db);
+        let meta_db =
+            kaspa_database::prelude::ConnBuilder::default().with_db_path(meta_path.clone()).with_files_limit(5).build().unwrap();
+        let metadata = MultiConsensusManagementStore::new(meta_db.clone());
+        assert_eq!(metadata.version().unwrap(), 5);
+        drop(metadata);
+        drop(meta_db);
+
+        // Restart repeats the exact operation and is idempotent.
+        let consensus_db =
+            kaspa_database::prelude::ConnBuilder::default().with_db_path(consensus_path.clone()).with_files_limit(10).build().unwrap();
+        delete_v5_relation_ranges(&consensus_db, max_block_level);
+        for prefix in [DatabaseStorePrefixes::RelationsParents, DatabaseStorePrefixes::RelationsChildren] {
+            assert!(consensus_db.get_pinned(vec![prefix as u8, 0, 0]).unwrap().is_some());
+            assert!(consensus_db.get_pinned(vec![prefix as u8, 1, 0]).unwrap().is_none());
+            assert!(consensus_db.get_pinned(vec![prefix as u8, max_block_level, 0]).unwrap().is_none());
+            assert!(consensus_db.get_pinned(vec![prefix as u8, end_level, 0]).unwrap().is_some());
+        }
+        assert!(consensus_db.get_pinned(proof_key).unwrap().is_some());
+        drop(consensus_db);
+
+        let meta_db =
+            kaspa_database::prelude::ConnBuilder::default().with_db_path(meta_path.clone()).with_files_limit(5).build().unwrap();
+        let mut metadata = MultiConsensusManagementStore::new(meta_db.clone());
+        metadata.set_version(6).unwrap();
+        drop(metadata);
+        drop(meta_db);
+
+        let meta_db = kaspa_database::prelude::ConnBuilder::default().with_db_path(meta_path).with_files_limit(5).build().unwrap();
+        assert_eq!(MultiConsensusManagementStore::new(meta_db).version().unwrap(), 6);
+    }
 }
