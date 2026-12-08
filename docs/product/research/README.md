@@ -21,7 +21,7 @@
 | Wallet acceptance and intent binding | RQ-16, RQ-17 | Source-level adversarial findings; native Rust/selected-chain negative qualification remains. | [Uncertainty/assurance regression](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) |
 | PQ resource economics and history completeness | RQ-07, RQ-10 | Partial measurements and sync evidence exist; final 10-BPS profile and explicit history guarantees remain. | [Consensus resource research](PQ_CONSENSUS_RESOURCE_UPGRADE_RESEARCH_2026-12-07.md) |
 | Mining launch distribution, ASIC/hashpower concentration, pool architecture, miner incentives and PoW/pool attacks | **RQ-18A–J** | **Source collection v7 checked 8 Dec; no conclusion or design selected.** Includes fair-launch/slow-start/ASIC-resistance case studies, mining-economics/security-budget and attack literature, KatPool/Braidpool/P2Pool implementation references, payout models, timestamped hardware/rental/pool snapshots, a pool-control/decentralization comparison matrix and a first-order solo block-count variance model conditional on 10 BPS. The variance model is not a DAG reward forecast; conflicting market attribution remains explicitly unassigned. | [RQ-18 mining/pool dossier](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) |
-| Public network bootstrap, peer diversity, propagation and routing resilience | **RQ-19A–F** | **Source collection v2 checked 8 Dec; no network design selected.** Adds a Qaspa source audit: inherited Kaspa genesis/seeds/network label, no Chain ID/genesis in the current P2P version handshake, prefix-only peer diversity, no peer-address provenance and unqualified non-public address admission; current network E2E is local-only. This is an existing P0-03/G1 identity/bootstrap gap, not a selected fix. | [RQ-19 network bootstrap/routing dossier](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) |
+| Public network bootstrap, peer diversity, propagation and routing resilience | **RQ-19A–F** | **Source collection v3 checked 8 Dec; no network design selected.** Adds a read-only source audit of both default and active Sync/Core candidate refs: inherited Kaspa genesis/seeds/network identity, no immutable Chain ID/genesis in the current P2P handshake, prefix-only peer diversity, no peer-address provenance and unqualified non-public address admission. This is an existing P0-03/G1 gap, not a selected fix. | [RQ-19 network bootstrap/routing dossier](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) |
 | Stage A receiving privacy and optional extensions | RQ-04, RQ-05, RQ-11, RQ-12 | Deferred/future; do not expand Stage B. | [First comparison](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [second comparison](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) |
 
 RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is research under existing D02/D13/D17 and R12/R19. Neither creates a new D-item, implementation package, pool/network implementation branch, consensus change or mandatory CI gate. Source collection is not an owner decision.
@@ -52,8 +52,8 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 | **RQ-18H** | **Selfish mining, DAA, pool attacks and mining transport security** | Source collection added: selfish mining, pool infiltration/withholding, pool hopping, Stratum and routing attacks. Qaspa-specific simulations remain open. |
 | **RQ-18I** | **Production pool implementations and DAG-aware share-to-payout accounting** | Source collection added: open-source KatPool architecture/threat model, Braidpool's DAG-sharechain prototype/spec/attack model, PPLNS/RBPPS operator docs and P2Pool history. No Qaspa pool design selected. |
 | **RQ-18J** | **Solo-mining reward variance versus pool smoothing at Qaspa block rate** | First-order Poisson block-count model added for a conditional 10-BPS baseline. It is explicitly not an actual GHOSTDAG reward model; native blue/red/mergeset/maturity simulation remains required before D17 decisions. |
-| **RQ-19A–E** | **Bootstrap, peer/ASN diversity, GHOSTDAG propagation, routing attacks and public network operations** | Source collection v2. Includes the current Qaspa seed/peer implementation audit and multi-operator Testnet evidence plan; no seed/peer architecture selected. |
-| **RQ-19F** | **Immutable Chain ID and cross-network isolation** | Source audit confirms the current version message carries only a network string and protocol version; Qaspa/Kaspa wrong-chain rejection requires the accepted P0-03 identity contract and a negative cross-network E2E. No wire format is selected here. |
+| **RQ-19A–E** | **Bootstrap, peer/ASN diversity, GHOSTDAG propagation, routing attacks and public network operations** | Source collection v3. Includes the Qaspa default-branch and active Sync/Core candidate seed/peer/identity audit plus multi-operator Testnet evidence plan; no seed/peer architecture selected. |
+| **RQ-19F** | **Immutable Chain ID and cross-network isolation** | Source audit confirms both the default and active Sync/Core candidates still use a network-string-only P2P version message; Qaspa/Kaspa wrong-chain rejection requires the accepted P0-03 identity contract and a negative cross-network E2E. No wire format is selected here. |
 
 ## RQ-01 — current decision-facing evidence
 
@@ -91,7 +91,7 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 
 ### Network bootstrap and routing resilience
 
-- [RQ-19 network bootstrap/routing source collection v2](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) — DNS seed/peer discovery, Qaspa's inherited network identity/bootstrap source audit, P2P handshake gap, peer/ASN diversity, eclipse/BGP/routing attacks and Testnet/Mainnet evidence needs.
+- [RQ-19 network bootstrap/routing source collection v3](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) — DNS seed/peer discovery, Qaspa's inherited network identity/bootstrap source audit, P2P handshake gap, peer/ASN diversity, eclipse/BGP/routing attacks and Testnet/Mainnet evidence needs.
 
 ### Process and branch integrity
 
@@ -101,8 +101,8 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 ## Source coverage snapshot — 8 December 2026
 
 - **RQ-18:** 84 unique external URLs across academic papers, protocol specifications, source repositories, manufacturer listings, operator documentation and timestamped market snapshots.
-- **RQ-19:** 35 unique external URLs across peer-reviewed network/routing research, P2P/DNS-seed implementation guidance, pinned Qaspa/upstream source files and local network-test evidence.
-- **Combined:** 111 unique external URLs after de-duplication. This is a source count, not a quality score or proof of completeness. Peer-reviewed research, primary specifications/code, vendor claims, operator data and secondary aggregators remain separately labelled in the dossiers.
+- **RQ-19:** 43 unique external URLs across peer-reviewed network/routing research, P2P/DNS-seed implementation guidance, pinned Qaspa/upstream source files and local network-test evidence.
+- **Combined:** 119 unique external URLs after de-duplication. This is a source count, not a quality score or proof of completeness. Peer-reviewed research, primary specifications/code, vendor claims, operator data and secondary aggregators remain separately labelled in the dossiers.
 
 ## Next research passes — no new implementation scope
 

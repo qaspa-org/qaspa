@@ -126,7 +126,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 ## 4. RQ-18/RQ-19 research is deliberately not a design decision
 
 - [RQ-18 mining launch/pool dossier v7](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) compares fair-launch levers, ASIC/hashpower, pool accounting, DAG-aware payout, miner incentives, security budget, attacks and solo-variance evidence. It selects no launch mechanism, pool, payout scheme, identity cap or PoW change.
-- [RQ-19 network bootstrap/routing dossier v2](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) includes the source audit of inherited Kaspa identity/seeds, P2P handshake, peer-address provenance/admission and the multi-operator topology evidence plan. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
+- [RQ-19 network bootstrap/routing dossier v3](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) includes the source audit of inherited Kaspa identity/seeds, P2P handshake, peer-address provenance/admission and the multi-operator topology evidence plan. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
 - Neither research lane creates a new D-item, package, CI gate or mandatory implementation branch. The output expected before the relevant D07/D17/G9 decisions is source-backed evidence, Qaspa-specific measurements, a comparison of limitations and explicit unknowns.
 
 ## 5. Existing authority and change control

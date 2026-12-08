@@ -1,6 +1,6 @@
 # RQ-19 — Public network bootstrap, peer diversity and routing resilience
 
-**Status:** source collection v2, 8 December 2026. Adds a read-only audit of the current Qaspa P2P/bootstrap source against the accepted P0-03 independent Chain ID/genesis requirement. Non-normative research only. No network architecture, seed operator, peer-selection policy, release gate or consensus change is selected.
+**Status:** source collection v3, 8 December 2026. Adds a read-only audit of the default branch and active Sync/Core candidate refs against the accepted P0-03 independent Chain ID/genesis requirement. Non-normative research only. No network architecture, seed operator, peer-selection policy, release gate or consensus change is selected.
 
 **Existing authority:** [QASPA MVP — P0 network identity](../QASPA_MVP.md), [D02/D13/D17](../DECISION_REGISTER.md), [R12/R19](../RISK_REGISTER.md), [Testnet/Mainnet readiness checklist](../LAUNCH_READINESS_CHECKLIST.md), [current status](../STATUS.md), [RQ-18 mining and pool research](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md).
 
@@ -81,6 +81,14 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 ## 4. Current Qaspa source audit — inherited network identity/bootstrap baseline
 
 **Audit snapshot:** qaspa-org/qaspa master e443fadee6682e4efda3366497f6d0c9cf2a8375 (8 Dec 2026 00:17 UTC). Upstream comparison: kaspanet/rusty-kaspa master 68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1 (29 Nov 2026). This is a source/configuration audit, not a live DNS query or a deployed-network measurement.
+
+**Active implementation-candidate cross-check:** rechecked the latest unmerged PR #29 Sync head `07655615a83db9c13c9c8af4b3dd1216e24456c7` and PR #33 Core head `0b3fa9febafc6c49b5befdadedef55a82e08caae` on 8 Dec 2026 00:46 UTC. The same identity/bootstrap gap is present on both candidate refs:
+
+- PR #29 still advertises P2P protocol version 9; its `VersionMessage` still carries only the network string and has no immutable Chain ID/genesis field ([flow context](https://github.com/qaspa-org/qaspa/blob/07655615a83db9c13c9c8af4b3dd1216e24456c7/protocol/flows/src/flow_context.rs), [wire schema](https://github.com/qaspa-org/qaspa/blob/07655615a83db9c13c9c8af4b3dd1216e24456c7/protocol/p2p/proto/p2p.proto)).
+- PR #29 retains the `NetworkId { network_type, suffix }` shape and `kaspa-` network prefix, Kaspa Mainnet/Testnet DNS seeders, and the inherited Kaspa Mainnet genesis ([network ID](https://github.com/qaspa-org/qaspa/blob/07655615a83db9c13c9c8af4b3dd1216e24456c7/consensus/core/src/network.rs), [network params](https://github.com/qaspa-org/qaspa/blob/07655615a83db9c13c9c8af4b3dd1216e24456c7/consensus/core/src/config/params.rs), [genesis](https://github.com/qaspa-org/qaspa/blob/07655615a83db9c13c9c8af4b3dd1216e24456c7/consensus/core/src/config/genesis.rs)).
+- PR #33's Core candidate independently retains the same network-type/suffix and `kaspa-` prefix, Kaspa DNS seeds and inherited genesis ([Core network ID](https://github.com/qaspa-org/qaspa/blob/0b3fa9febafc6c49b5befdadedef55a82e08caae/consensus/core/src/network.rs), [Core network params](https://github.com/qaspa-org/qaspa/blob/0b3fa9febafc6c49b5befdadedef55a82e08caae/consensus/core/src/config/params.rs), [Core genesis](https://github.com/qaspa-org/qaspa/blob/0b3fa9febafc6c49b5befdadedef55a82e08caae/consensus/core/src/config/genesis.rs)).
+
+These are unmerged candidate snapshots, not a claim that either PR has passed integration or release qualification. The finding is not an artifact of inspecting only an old default-branch SHA: it persists across the currently selected Sync/Core implementation refs.
 
 The accepted Qaspa MVP requires an independent immutable Chain ID, fresh reproducible genesis, network-specific address/signing binding, P2P/RPC defaults and Qaspa seed configuration ([MVP P0](../QASPA_MVP.md), [P0-03](../phases/PHASE_0_PROTOCOL_FREEZE.md#p0-03--freeze-chain-id-construction-and-genesisnetwork-binding), [D02](../DECISION_REGISTER.md)). The current inherited code snapshot does not yet demonstrate that separation:
 
