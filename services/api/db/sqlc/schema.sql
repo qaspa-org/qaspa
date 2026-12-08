@@ -194,6 +194,9 @@ CREATE TABLE stealth_outputs (
     -- Is coinbase?
     is_coinbase          BOOLEAN NOT NULL DEFAULT FALSE,
 
+    -- Selected-chain membership
+    is_accepted          BOOLEAN NOT NULL DEFAULT FALSE,
+
     -- Spending info
     is_spent             BOOLEAN NOT NULL DEFAULT FALSE,
 
