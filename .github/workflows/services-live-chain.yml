@@ -180,6 +180,13 @@ jobs:
           LIVE_H4_ARTIFACT="$artifact" services/e2e-tests/live-chain/run.sh 2>&1 | tee services-evidence/h5.log
           grep -F '== H5 money checkpoint and restart PASS' services-evidence/h5.log
           grep -E 'Browser qualification: [7-9][0-9]* passed|Browser qualification: [1-9][0-9]+ passed' services-evidence/h5.log
+          # H5 is long-running: the producer pair must still be current after every H5 check.
+          current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          if [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
+            printf 'H5_JOIN=NOT_RUN (producer head changed during H5)\\n' | tee services-evidence/h5-status.txt
+            exit 0
+          fi
           cp "$artifact/h4-receipt.json" services-evidence/h4-receipt.json
           printf 'H5_JOIN=PASS (H4 run %s, Mining run %s; exact node/SQL/REST/browser money checkpoint and restart)\n' "$run" "$mining_run" | tee services-evidence/h5-status.txt
       - name: Preserve actual qualification output
