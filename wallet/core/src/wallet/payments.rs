@@ -1138,7 +1138,7 @@ mod tests {
                 connect_error,
                 async move {
                     disconnected.store(true, Ordering::SeqCst);
-                    Ok(())
+                    Ok::<(), Error>(())
                 },
             )
             .await
@@ -1151,7 +1151,7 @@ mod tests {
 
     #[test]
     fn watch_disconnect_failure_is_preserved_with_the_connect_error() {
-        let result = futures::executor::block_on(disconnect_after_watch_error::<()>(
+        let result = futures::executor::block_on(disconnect_after_watch_error::<(), _>(
             Error::custom("connect timed out"),
             async { Err(Error::custom("broken transport")) },
         ))
