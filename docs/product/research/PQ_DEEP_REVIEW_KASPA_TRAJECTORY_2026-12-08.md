@@ -485,6 +485,32 @@ NIST FIPS 204 specifies ML-DSA and describes it as believed secure against large
 
 Sources: https://csrc.nist.gov/pubs/fips/204/final ; https://csrc.nist.gov/pubs/fips/205/final ; https://csrc.nist.gov/pubs/sp/800/208/final
 
+### 5.1 Exact Qaspa ML-DSA implementation and upstream-library assurance
+
+This review checked the current Qaspa implementation, not only the protocol proposal. Qaspa's ordinary B payment path uses `PaymentKey` in `crypto/mldsa/src/payment.rs`, pins the ML-DSA-44 suite, derives each independent payment key from a 32-byte seed, uses the fixed context `Qaspa/PQPayment/v1`, calls randomized/hedged signing with fallible OS randomness, and verifies with the same context. The wallet-facing type has no Clone or Serde codec; its seed export is an explicit borrow for the wallet's authenticated-encryption boundary. The code also has a Linux x86_64 signing-platform guard. This is materially stronger separation than the inherited generic/legacy expanded-key API, but the source itself says OS randomness is not an approved-RBG certification and independent review remains open.
+
+**Dependency status and caveats (primary source inspection):**
+- Qaspa's workspace pins RustCrypto `ml-dsa = 0.1.2` (released 31 October 2026). The upstream crate README explicitly says its implementation has **never been independently audited**. Passing unit tests, Wycheproof/ACVP vectors or Qaspa E2E does not replace that review.
+- Earlier RustCrypto advisories were fixed before 0.1.2: a signing timing issue in decomposition was patched at `0.1.0-rc.3`; repeated hint indices in verification were fixed at `0.1.0-rc.4`. The 0.1.2 changelog also records further constant-time fixes, zeroization wiring and fallible error return when rejection sampling exhausts. This is positive maintenance evidence, not a full security audit.
+- NIST's 31 July 2026 FIPS 204 errata updates the expected rejection counts (ML-DSA-44/65/87: 4.36 / 5.14 / 3.91) and the Appendix C signing-loop bound from 814 to 821. The reason is the previously omitted second rejection check in Algorithm 7. This is an implementation-conformance and worst-case-latency item, not a break of ML-DSA.
+- The inspected RustCrypto 0.1.2 signing code uses a finite nonce-space iterator, `0..=u16::MAX - (L - 1)`, stepping by L; for ML-DSA-44 this permits up to 16,384 attempts. Its fallible randomized signing API returns an error if that finite search is exhausted. This is a larger bound than 821, not an 814-attempt cap. It should not be described as a known FIPS violation; the exact errata interpretation, finite bound, retry semantics and worst-case signer latency still need an explicit independent conformance review. Do not confuse the 821 probability bound with the average number of signing attempts.
+- NIST IR 8547 lists ML-DSA-44 as category 2, with a note that its category is reduced to category 1 if an approved RBG with less than 192 bits of security is used. Qaspa currently uses `getrandom`/OS entropy; it does not claim a FIPS-approved RBG or FIPS 140 validation. Keep the NIST parameter-set category distinct from a validated module or a claim about Qaspa's whole system.
+
+**What is actually demonstrated in Qaspa source:** fresh fallible entropy is used for key generation and randomized signing; the full payment message and explicit context are bound; wrong key/message/context and malformed signature cases are tested; secret material is held in a non-Clone `PaymentKey` with the dependency's zeroize feature. These are useful implementation properties. They do not prove whole-operation constant time on every CPU, secure memory against dumps/swap, hardware wallet safety, entropy quality under every OS/platform, independent cryptanalysis of the lattice implementation, or a qualified Windows/macOS/ARM signer. Current ordinary-payment signing is explicitly limited to Linux x86_64; other platforms must either be separately qualified or excluded from any public wallet support claim.
+
+**Required closure:** pin the exact crate archive/checksum and transitive dependency graph; map all applicable FIPS 204 errata rows to the exact 0.1.2 implementation; independently review key generation, randomized signing, verifier parsing, side channels, secret copies/zeroization and rejection-loop behavior; run official ACVP/KAT plus Wycheproof and Qaspa cross-language vectors; test invalid-signature CPU/memory DoS; and qualify each promised production platform. No evidence found in this pass indicates that Qaspa's 0.1.2 pin is affected by the two cited pre-release RustCrypto advisories, but the absence of an independent audit remains a real assurance gap.
+
+Primary sources:
+- Qaspa ordinary payment key: https://github.com/qaspa-org/qaspa/blob/82312887d37ecd53d2118fb7d01d3c80a6429131/crypto/mldsa/src/payment.rs
+- Qaspa ML-DSA dependency manifest: https://github.com/qaspa-org/qaspa/blob/82312887d37ecd53d2118fb7d01d3c80a6429131/crypto/mldsa/Cargo.toml
+- RustCrypto 0.1.2 changelog: https://github.com/RustCrypto/signatures/blob/0ab1a176075a13cf04d7ca97d18893c46e6063df/ml-dsa/CHANGELOG.md
+- RustCrypto 0.1.2 signing-loop source: https://github.com/RustCrypto/signatures/blob/0ab1a176075a13cf04d7ca97d18893c46e6063df/ml-dsa/src/signing.rs
+- RustCrypto security warning: https://docs.rs/crate/ml-dsa/0.1.2/source/README.md
+- RustCrypto signing timing advisory: https://github.com/RustCrypto/signatures/security/advisories/GHSA-hcp2-x6j4-29j7
+- RustCrypto repeated-hint advisory: https://github.com/RustCrypto/signatures/security/advisories/GHSA-5x2r-hc65-25f9
+- NIST FIPS 204 errata notice: https://csrc.nist.gov/pubs/fips/204/final
+- NIST IR 8547: https://csrc.nist.gov/pubs/ir/8547/final
+
 ### Apples-to-apples benchmark requirements
 
 Compare complete transaction bytes (script/redeem script, witness, public key, state and framing), consensus compute/transient/storage mass, invalid-signature DoS, native/script CPU p50/p95/p99, min supported hardware, signatures per block/second, fees, reward consolidation and wallet backup/recovery. Include 1k/10k/100k key inventory, clone/rollback, concurrent signer, lost ack and key exhaustion. A 2.08 KB OTS witness vs a 2.4 KB ML-DSA signature is not a fair comparison when the OTS redeem script is several KB and the state lifecycle differs.
