@@ -368,6 +368,7 @@ PC_ID=$(grab c2 "^operation ($ID) submitted")
 PC=$(grab c2 'submitted: txid=(\w+)')
 mine 8
 session c3 bob "$NODE_URL" "pq open bob" "opened bob" "pq send-all $ALICE_R 1000000 separate" "^operation $ID [a-z]"
+BS_ID=$(grab c3 "^operation ($ID) submitted")
 BS=$(grab c3 'submitted: txid=(\w+)')
 mine 8
 session c4 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PC_ID" "^operation $ID [a-z]"
@@ -394,10 +395,15 @@ u, pc, cf, bs = json.load(open(sys.argv[1])), *sys.argv[2:]
 assert any(k.startswith(cf + ":") for k in u), ("the conflicting payment is not accepted", u)
 assert not any(k.startswith((pc + ":", bs + ":")) for k in u), ("pC or bob's spend survived", u)
 PY
-session c6 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PC_ID" "^operation $ID [a-z]"
-[ "$(op_state c6 "$PC_ID")" = "submitted" ] || fail "pC still reported $(op_state c6 "$PC_ID") after a conflicting reorg"
-[ "$(grab c6 'txid=(\w+)')" = "$PC" ] || fail "pC's transaction changed"
-echo "   the conflicting $CF won; pC $PC is no longer accepted (submitted, inputs reserved), never re-signed"
+session c6 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq send $ALICE_R 100000000 1000000" "unresolved payment $PC_ID"
+session c6s alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PC_ID" "^operation $ID [a-z]"
+[ "$(op_state c6s "$PC_ID")" = "submitted" ] || fail "pq send did not revalidate pC after the conflicting reorg"
+[ "$(grab c6s 'txid=(\w+)')" = "$PC" ] || fail "pC's transaction changed"
+# The same pre-send reconciliation protects send-all; Bob's accepted send-all was removed with pC's output.
+session c7 bob "$NODE_URL" "pq open bob" "opened bob" "pq send-all $ALICE_R 1000000" "unresolved send-all $BS_ID"
+session c7s bob "$NODE_URL" "pq open bob" "opened bob" "pq status $BS_ID" "^operation $ID [a-z]"
+[ "$(op_state c7s "$BS_ID")" = "submitted" ] || fail "pq send-all did not revalidate Bob's send-all after the conflicting reorg"
+echo "   the conflicting $CF won; direct send and send-all were refused as unresolved, original transactions retained"
 
 cat "$work"/*.out >"$work/transcript.jsonl"
 echo "== PASS (transcript $work/transcript.jsonl)"
