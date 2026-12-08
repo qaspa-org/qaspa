@@ -17,6 +17,29 @@ A more direct, source-grounded quantum attack path is now identified:
 
 The 29,000,000,000-KAS MAX_SOMPI constant is explicitly a **per-transaction** ceiling, not a global supply cap; it must not be used as the UTXO-count bound. I separately summed the current Mainnet schedule with its actual BPS history from [Mainnet parameters](https://github.com/qaspa-org/qaspa/blob/90cc09675cacd4bd4ab76c443c513b3ca5028747/consensus/core/src/config/params.rs), [BPS history](https://github.com/qaspa-org/qaspa/blob/90cc09675cacd4bd4ab76c443c513b3ca5028747/consensus/core/src/config/bps.rs), [coinbase subsidy calculation/table](https://github.com/qaspa-org/qaspa/blob/90cc09675cacd4bd4ab76c443c513b3ca5028747/consensus/src/processes/coinbase.rs), and [sompi limits](https://github.com/qaspa-org/qaspa/blob/90cc09675cacd4bd4ab76c443c513b3ca5028747/consensus/core/src/constants.rs): the pre-deflationary segment is before Crescendo at 1 BPS, so 50,000,000,000 sompi per block × 15,519,600 DAA units = 7,759,800,000 KAS. The deflationary segment starts before Crescendo and spans 94,645,400 seconds at 1 BPS, then continues at 10 BPS after activation; the 426-month subsidy table is applied with the code's per-block round-up on the 10-BPS portion. The deflationary subtotal is 20,616,442,445.420252 KAS, and the resulting current code-derived schedule totals 2,837,624,244,542,025,200 sompi (about 28.3762424454 billion KAS), assuming the current Mainnet profile, no premine and no additional issuance path. Since consensus rejects zero-value outputs, this gives a current-code theoretical ceiling N ≤ 2.8376×10^18 ≈ 2^61.30 and an idealized multi-target query estimate of approximately **2^97.35** if every issued sompi could be a distinct eligible target. This is the attacker's most favorable target-count assumption, not an expected UTXO count or a proven count of records for which valid attacker-controlled replacements can be constructed; fewer eligible targets increase the query estimate. This is a source-derived emission calculation, not a finalized D07 global-supply decision; D07 must freeze the emission schedule and minimum output before the bound becomes normative. The actual live and eligible target counts are unknown and must be measured; blockspace, fees and record constraints reduce them, but no public Qaspa network exists from which to obtain live counts.
 
+### Emission arithmetic cross-check
+
+The schedule sum was independently recomputed from the exact 426-entry SUBSIDY_BY_MONTH_TABLE and the CoinbaseManager rounding rule in the pinned source. The month length is **2,629,800 seconds** (365.25 days / 12), not 30 days. The deflationary phase starts at DAA 15,519,600; Crescendo activates at DAA 110,165,000, so the first 94,645,400 deflationary seconds use 1 BPS and the remainder uses 10 BPS.
+
+| Component | Exact sompi | KAS |
+|---|---:|---:|
+| Pre-deflationary phase | 775,980,000,000,000,000 | 7,759,800,000.000000 |
+| Deflationary phase before Crescendo | 1,803,779,049,239,713,200 | 18,037,790,492.397132 |
+| Deflationary phase after Crescendo (10-BPS per-block div_ceil) | 257,865,195,302,312,000 | 2,578,651,953.023120 |
+| **Total** | **2,837,624,244,542,025,200** | **28,376,242,445.420252** |
+
+The reproducible calculation for each table month \(i\) is:
+\[
+T_i=[iM,(i+1)M),\quad M=2{,}629{,}800,\quad A=94{,}645{,}400,
+\]
+\[
+P_i=|T_i\cap[0,A)|,\quad Q_i=|T_i\cap[A,\infty)|,
+\]
+\[
+R_i=s_iP_i+10\left\lceil\frac{s_i}{10}\right\rceil Q_i,
+\]
+where \(s_i\) is the source table entry. Sum \(R_i\) over all 426 entries and add the pre-deflationary amount. This reproduces the exact sompi total above. It also catches a two-sompi decimal transcription error that was corrected in the companion mining dossier.
+
 This is **not a practical attack demonstration**, a break of BLAKE2b, or evidence that a present-day attacker can steal funds. The demonstrated consequence at source level is a poisoned snapshot / divergent local UTXO view: a spend relying on a fabricated outpoint can be rejected by honest full-history peers. The inspected path does not establish theft from the canonical chain or a consensus-wide break. The query estimate is a generic bound for a specific fixed-header snapshot-import game and deserves independent cryptographic review before Qaspa claims PQ-secure UTXO state.
 
 ## 1. Exact construction in Qaspa source
