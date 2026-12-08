@@ -155,20 +155,22 @@ Re-estimate after shared storage/coverage and signer prototypes, joint address/s
 
 ## 7. Source snapshots and neighboring work
 
-| Source | Inspection snapshot | Use |
+The append-only record of actual upstream intake, selected implementation, merge ancestry, exact checks and deferred work is the [Qaspa upstream synchronization history](execution/UPSTREAM_SYNC_HISTORY.md). It links the complete 223-commit Sync #29 target history and the 55-row source-to-target provenance crosswalk. The detailed 172-row source inventory, 397-row decision ledger, refresh tool and review sidecars remain on Draft PR #18 until that plan is reconciled and merged.
+
+| Source | Exact snapshot | Use |
 |---|---|---|
-| Qaspa default branch | [66aef64f](https://github.com/qaspa-org/qaspa/tree/66aef64f3830a4b5bdc5431bdf27c54f59c43fca) | Current-code evidence and implementation gaps |
-| Product plan before expansion, PR #24 | [8227c418](https://github.com/qaspa-org/qaspa/commit/8227c4181dd5808430f064f5afc0001ba3a6d3e4) | Accepted staged scope and prior gates |
-| PR #18 upstream plan | [5d69f4dd](https://github.com/qaspa-org/qaspa/tree/5d69f4dda4e50a9b5aa02dc6814118d1461a4a5a) | Relevant opcode/resource/network reconciliation, not a blanket wait for all upstream work |
-| PR #18 latest inspection refresh | [637ac1dc](https://github.com/qaspa-org/qaspa/tree/637ac1dc971b67a5d8cc6205c9a091fc3aa175f2) | One subsequent inventory workflow/docs/scripts/test commit; inspected comparison adds no runtime protocol change |
-| PR #19 PQ proposal/PoC | [3696ea16](https://github.com/qaspa-org/qaspa/tree/3696ea1683149d370ec1a84a90e84235a77f0592) | Candidate compact contract; older Genesis-invoice timing needs alignment |
-| PR #20 implementation/security | [30b16d0f](https://github.com/qaspa-org/qaspa/tree/30b16d0f6f046d64e62fb3314b1798cad66faa85) | Reusable work and service E2E foundation, subject to actual integration/results |
+| Historical Qaspa source snapshot | [66aef64f](https://github.com/qaspa-org/qaspa/tree/66aef64f3830a4b5bdc5431bdf27c54f59c43fca) | Earlier source-review baseline; not current master |
+| Pinned Qaspa inventory baseline | [625fba69](https://github.com/qaspa-org/qaspa/commit/625fba6976268fe26ec49806ab3f97ab8fdecd85) | Qaspa side of the reviewed 172-upstream-commit inventory |
+| Pinned upstream master | 68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1 | Upstream source pin used for that inventory; re-fetch before the next sync |
+| Common Git ancestor | 3be6630fea6eccc87c906b632f3cd1ec2152907a | Reproducible ancestry anchor for the pinned inventory |
+| Sync #29 final source | [0ac74c43](https://github.com/qaspa-org/qaspa/commit/0ac74c4309c040119a25bb30437275b64126687f) | Selected 55-row PORT/ADAPT integration source |
+| Sync #29 merge | [9997a346](https://github.com/qaspa-org/qaspa/commit/9997a346e848ca256df853244f53c9aaf878c8c7) | Normal two-parent merge; selected synchronization is in master |
+| Qaspa runtime source after Sync #29 and Core #33 | [ae341d77](https://github.com/qaspa-org/qaspa/commit/ae341d771216d7c165e356e673a3cf06b1b9cdfa) | Last runtime-source integration before the documentation-only synchronization journal commits |
+| PR #18 current plan/ledger branch | [a52f6364](https://github.com/qaspa-org/qaspa/tree/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac) | Full plan, canonical ledger/map, refresh tool and sidecars; PR remains Draft and is not merged |
+| PR #23 bounded package trial | [153e6d92](https://github.com/qaspa-org/qaspa/commit/153e6d920c9480cd6922cb526f1b5f68627626e1) | Spin/MASM trial source used by Sync #29; later PR #23 branch changes are not all included |
+| PR #20 separate intake | [30b16d0f](https://github.com/qaspa-org/qaspa/tree/30b16d0f6f046d64e62fb3314b1798cad66faa85) | Qaspa-side security/service changes, not part of the upstream commit inventory |
 
-These are independent branch snapshots, not interchangeable baselines or proof that a change is merged. Re-read live heads/relevant differences before intake. Preserve existing workstream ownership and consume overlapping changes once.
-
-The contract-level refinement begins from product-plan commit [46c0c2b](https://github.com/qaspa-org/qaspa/commit/46c0c2b69d30b52dc9f604c33798a05a33b98aa8). Current inspected runtime master remains `66aef64f`; the updated PR #18 inventory does not itself freeze a new monetary protocol or complete a synchronization campaign.
-
-Do not mechanically create a PR per phase. Keep one coordinated implementation workstream for this product scope while the existing upstream/security workstreams retain their owners. This PR changes plans; it does not merge, deploy or launch those branches.
+These are dated, independent snapshots—not interchangeable baselines or proof that every neighboring PR is merged. The old 66aef64f snapshot and pinned 625fba69 inventory remain useful historical anchors; the next refresh must use the live Qaspa master and live upstream master. PR #18 is the detailed plan/ledger source, not an extra production-code parent. PR #23's selected package-trial source is already in Sync #29 ancestry, but its later CI cleanup commits must be reviewed separately. PR #20 is a separate Qaspa-side intake. Preserve ownership and consume overlapping changes once.
 
 ## 8. Handoff and progress discipline
 
