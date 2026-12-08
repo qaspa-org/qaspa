@@ -27,7 +27,7 @@ The project has enough broad research coverage. The remaining risk is not a shor
 
 ## 2. Current Qaspa source and PR reality
 
-- Qaspa master is `90cc09675cacd4bd4ab76c443c513b3ca5028747` (the latest intervening commit is the CI-only ML-DSA Docker E2E scheduling change).
+- Qaspa master is `bc8f0e04983adb68fb9f4f6d0d1bff3ff7835f75`; since the audited source snapshot `90cc0967`, only execution-plan documentation changed, and the audited consensus/crypto source blobs are unchanged.
 - Research PR #48 has been squash-merged into master at that SHA. It remains documentation-only.
 - Historical Mining #34 snapshot (8 Dec 2026): head `8fb8d6eaf84d0905c2a13ad69150ed9bd86000f1`, with exact-head Baseline run `48171042107` in progress at that check. This is a dated checkpoint, not a 9 Dec current-head claim; re-read the live PR head and its matching H3 receipt before any integration. The earlier successful funded H3/H4 receipts from `a73bdaa2` remain historical and must not be promoted to later heads. Earlier source findings about synthetic reward-ledger fixtures versus production coinbase behavior remain historical code-review evidence.
 - Services #35 is open at `a5ce161aa0ae472a3185c00aea639c3f520ab0a8`.
