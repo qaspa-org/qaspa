@@ -155,21 +155,29 @@ proptest! {
     /// Property: View tag provides ~256x filtering
     #[test]
     fn prop_view_tag_filtering_effectiveness(_dummy in any::<u8>()) {
-        let scanner = StealthSecretKey::generate().unwrap();
+        // Every property case gets an independent scanner key and checks all 256
+        // independently generated real stealth outputs. Reuse the immutable output
+        // corpus across the 500 cases so this test measures receiver-side filtering,
+        // rather than regenerating 128,000 sender outputs as setup overhead.
+        static OUTPUTS: std::sync::OnceLock<Vec<(secp256k1::PublicKey, u8)>> = std::sync::OnceLock::new();
+        let outputs = OUTPUTS.get_or_init(|| {
+            (0..256)
+                .map(|_| {
+                    let other = StealthSecretKey::generate().unwrap();
+                    let output = create_stealth_output(&other.to_address(), &mut OsRng).unwrap();
+                    (output.ephemeral_pubkey, output.view_tag)
+                })
+                .collect()
+        });
 
-        // Create 256 outputs to random addresses
-        let mut matches = 0;
-        for _ in 0..256 {
-            let other = StealthSecretKey::generate().unwrap();
-            let output = create_stealth_output(&other.to_address(), &mut OsRng).unwrap();
+        let scanner = secp256k1::SecretKey::new(&mut OsRng);
+        let matches = outputs
+            .iter()
+            .filter(|(ephemeral_pubkey, view_tag)| check_view_tag(ephemeral_pubkey, *view_tag, &scanner))
+            .count();
 
-            if check_view_tag(&output.ephemeral_pubkey, output.view_tag, &scanner.scan_secret()) {
-                matches += 1;
-            }
-        }
-
-        // Expected: ~1 match (1/256 per output)
-        // Allow up to 10 for statistical variance (very unlikely to exceed)
+        prop_assert_eq!(outputs.len(), 256);
+        // Expected: ~1 match (1/256 per output). Keep the existing statistical bound.
         prop_assert!(
             matches <= 10,
             "Too many view tag collisions: {} out of 256",
