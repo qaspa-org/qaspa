@@ -48,6 +48,8 @@ The public testnet should use the near-final B transaction/consensus candidate, 
 ### Mining, rewards and network — G1/G5/G7, P2-01–P2-08
 
 - [ ] Fresh independent Qaspa nodes agree on genesis and network identity.
+- [ ] Qaspa Testnet uses its own reproducible genesis/immutable Chain ID and Qaspa-specific seed configuration; inherited Kaspa Mainnet/Testnet genesis and DNS seed entries are not treated as Qaspa identity or bootstrap.
+- [ ] Cross-network P2P negative E2E proves Qaspa rejects Kaspa Mainnet and Kaspa Testnet peers (and vice versa) on immutable identity before address gossip, IBD or relay; a network-name/HRP match or protocol-version mismatch is not accepted as isolation evidence.
 - [ ] The selected kHeavyHash/Stratum bridge produces a node-accepted block with the expected payout script.
 - [ ] For a miner-facing public-testnet profile, qualify at least one named physical ASIC/firmware path. If the testnet starts before hardware is available, mark ASIC qualification as open and do not claim G5/public-miner readiness; G5's physical-ASIC evidence remains required before public release.
 - [ ] The accepted reward ledger covers all applicable BlockDAG blue/red/non-DAA paths, fees, maturity and reorg effects.
@@ -104,7 +106,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 
 ### Public network topology and routing resilience — D02/D13/D17, RQ-19
 
-- [ ] Document the public seed providers, operators, update process and incident contact; avoid an undisclosed single seed operator as the only bootstrap dependency.
+- [ ] Document the public Qaspa seed providers, operators, update process and incident contact; no inherited Kaspa DNS seeders remain in the Qaspa release profile, and no single seed operator is an undisclosed sole bootstrap dependency.
 - [ ] Verify clean-node recovery when one or more seed providers are unavailable, stale or compromised; peer gossip and network identity checks remain effective.
 - [ ] Measure visible node count separately from unique operators, ASNs, hosting providers, regions and known network paths; unknown ownership/coverage remains explicit.
 - [ ] Record block/transaction propagation p50/p95/p99 and the relevant block size/rate/load; map the observed distribution to the selected GHOSTDAG Dmax/k assumptions without claiming a universal safe delay.
