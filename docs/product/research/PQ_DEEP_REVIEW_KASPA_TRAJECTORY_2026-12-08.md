@@ -1,6 +1,6 @@
 # RQ Deep Review — PQ security, Kaspa trajectory and unresolved Qaspa choices
 
-**Snapshot:** 9 December 2026. Initial Qaspa source baseline: `82312887d37ecd53d2118fb7d01d3c80a6429131`; latest Qaspa master re-check: `90cc09675cacd4bd4ab76c443c513b3ca5028747` (the intervening master changes are CI-only; the cited consensus/crypto source blobs are unchanged). Non-normative supplement to existing RQ-01/02/05/07/09/14/15/16/17/18/19. No new D-item, package, consensus rule or CI gate.
+**Snapshot:** 9 December 2026. Initial Qaspa source baseline: `82312887d37ecd53d2118fb7d01d3c80a6429131`; latest Qaspa master re-check: `bc8f0e04983adb68fb9f4f6d0d1bff3ff7835f75` (since `90cc0967`, master added/updated only two execution-plan documentation files; the consensus/crypto source blobs audited below are unchanged and remain pinned to their exact source commit). Non-normative supplement to existing RQ-01/02/05/07/09/14/15/16/17/18/19. No new D-item, package, consensus rule or CI gate.
 
 **Pinned upstream snapshots**
 - `kaspanet/kips` master: `d832dbd89347dcb16d3d83bf6755b081714cbcb2`.
