@@ -1,6 +1,6 @@
 # RQ-18 — Mining launch distribution, pool concentration and PoW attack economics
 
-**Status:** source collection v4, 8 December 2026. The v4 pass adds slow-start and ASIC-resistance case studies (Zcash/Ravencoin), peer-reviewed mining-technology/centralization economics, and the pool implementation/sharechain comparisons added in v3, on top of the v2 selfish-mining, DAA, pool-infiltration, Stratum/routing and security-budget literature. The additional sources were checked against primary paper/project/vendor pages and dated market snapshots; they remain non-conclusive. **No recommendation or design selected.** This dossier gathers and classifies sources before a deeper comparison. It does not add a D-item, MVP package, implementation assignment, CI gate or approved consensus change.
+**Status:** source collection v5, 8 December 2026. The v5 pass adds a first-order solo block-count variance model conditional on the inherited 10-BPS baseline, explicitly separated from actual DAG reward variance. The v4 pass adds slow-start and ASIC-resistance case studies (Zcash/Ravencoin), peer-reviewed mining-technology/centralization economics, and the pool implementation/sharechain comparisons added in v3, on top of the v2 selfish-mining, DAA, pool-infiltration, Stratum/routing and security-budget literature. The additional sources were checked against primary paper/project/vendor pages and dated market snapshots; they remain non-conclusive. **No recommendation or design selected.** This dossier gathers and classifies sources before a deeper comparison. It does not add a D-item, MVP package, implementation assignment, CI gate or approved consensus change.
 
 **Existing authority:** [QASPA MVP](../QASPA_MVP.md), [OPEN_DECISIONS §6 and §17](../OPEN_DECISIONS.md), [D07/D17/D18](../DECISION_REGISTER.md), [R19/R20](../RISK_REGISTER.md), [Phase 2](../phases/PHASE_2_MINING_NETWORK.md), [Launch Readiness Checklist](../LAUNCH_READINESS_CHECKLIST.md), and complementary [RQ-19 network bootstrap/routing research](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md).
 
@@ -108,6 +108,14 @@ Do not normalize partial pool lists to 100%. Keep raw source snapshots and obser
 - Which responsibilities are controlled by a pool operator, a template provider, a local miner node, a Stratum bridge or a sharechain?
 - What is the smallest Qaspa-specific simulator/test matrix needed before discussing a mitigation?
 
+### RQ-18J — Solo-mining variance versus pool smoothing at Qaspa block rate
+
+- If the final network retains the current inherited 10-BPS code baseline, how much solo reward variance do different miner hash shares experience over 1h/1d/7d/30d windows?
+- How do raw block-find counts differ from GHOSTDAG blue/red acceptance, mergeset reward attribution, coinbase maturity, fees and actual spendable payout?
+- At what hash share and payout window does solo variance become acceptable for home/small miners, and when does pool smoothing materially improve cash-flow predictability?
+- How much variance reduction is obtained by centralizing share accounting/payout, and which alternative mechanisms (PPLNS, PPS/FPPS, PROP, decentralized sharechain) introduce different risk/custody costs?
+- Which Qaspa-native simulations are needed before D17 decides whether pooled mining is needed at public Mainnet?
+
 ### RQ-18I — Real pool implementations and DAG-aware reward accounting
 
 - Which production Kaspa pool implementations are open source and inspectable, and which parts do they actually own: Stratum, template construction, share validation, block submission, share windows, accounting, maturity tracking, treasury custody, payouts and observability?
@@ -116,6 +124,30 @@ Do not normalize partial pool lists to 100%. Keep raw source snapshots and obser
 - What trust remains centralized in a pool operator even when the pool code is open source or uses multiple TCP edge regions?
 - What historical failure modes appeared in decentralized sharechains: share variance, coinbase/output bloat, dust, sharechain reorganizations, payout proofs and small-miner participation?
 - Which pieces are useful reference implementations only, and which would require a new Qaspa-specific protocol/security review?
+
+
+### First-order solo block-count variance model — illustrative only
+
+The current inherited Qaspa MAINNET_PARAMS code snapshot uses a 10-BPS block-rate setting. That is not yet a frozen public-launch parameter; the final D07/G0 decision may change it. If the network did retain 10 BPS, the nominal opportunity count would be:
+
+\[
+B_{day}=10\times 86{,}400=864{,}000\text{ blocks/day}.
+\]
+
+Under a deliberately simple constant-hashrate Poisson model, a miner with fraction \(p\) of total network hashrate finds \(\lambda=B_{day}p\) blocks/day, with count coefficient of variation \(CV=1/\sqrt{\lambda}\).
+
+| Miner share of network | Expected raw blocks/day | Raw block-count CV/day |
+|---:|---:|---:|
+| 1% | 8,640 | 1.08% |
+| 0.1% | 864 | 3.40% |
+| 0.01% | 86.4 | 10.76% |
+| 0.001% | 8.64 | 34.02% |
+| 0.0001% | 0.864 | 107.58% |
+| 0.00001% | 0.0864 | 340.21% |
+
+For comparison only, 10 BPS yields 6,000 times as many raw block opportunities per day as a 10-minute/144-blocks-per-day chain; the idealized standard deviation of raw block counts at the same hash share would therefore be about \(\sqrt{6000}\approx77.5\) times lower. This does **not** imply 77.5 times lower Qaspa spendable-reward variance.
+
+**Critical limitations:** this is a count-only Poisson baseline, not a Qaspa reward model. It assumes constant hashrate, independent finds, a stable block rate and identical reward treatment. GHOSTDAG blue/red classification, mergeset inclusion, DAA/reorg behavior, fees, maturity, coinbase spendability, and payout windows change actual reward variance. A pool smooths the timing/variance of miner payouts but does not by itself reduce the concentration of underlying physical hashpower. A Qaspa-specific simulation must replay the actual accepted DAG reward ledger before this model informs D17.
 
 ## 3. First source collection (classified, not conclusions)
 
