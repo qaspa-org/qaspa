@@ -8,6 +8,8 @@ For a delegated end-to-end Wallet owner, start with [WALLET_GOAL.md](WALLET_GOAL
 
 For a delegated end-to-end Services owner, start with [SERVICES_GOAL.md](SERVICES_GOAL.md), then the [Services/release implementation card](SERVICES_RELEASE.md). The goal does not assign public release authorization or merge of its parents.
 
+For the follow-on Wallet/Services contributor covering G7 service-side recovery, current H5 qualification and G9 release/operations preparation, start with [Network Recovery & Release Goal](NETWORK_RECOVERY_RELEASE_GOAL.md). It extends existing P2-08/P3 packages and does not transfer C/N or public-release ownership.
+
 For a delegated Mining/Network implementer, use the existing [Mining execution card](MINING_NETWORK.md) as the scope and acceptance source, then the append-only [Mining execution receipt](MINING_NETWORK_RECEIPT.md) for exact SHA/CI/artifact evidence. Work in [PR #34](https://github.com/qaspa-org/qaspa/pull/34) on `mvp/mining-network`; do not create a second PR or change Core, Wallet or Services ownership. The project owner retains consensus, D07 economics and public-release decisions. The current live checkpoint is at the top of MINING_NETWORK.md and in receipt §41.
 
 Read the repository [agent instructions](../../../AGENTS.md), [product scope](../QASPA_MVP.md), [team rules](../TEAM_EXECUTION.md) and the relevant phase before starting.
