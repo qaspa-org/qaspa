@@ -2,7 +2,7 @@
 
 **Purpose:** one agent-facing roll-up from the accepted MVP, existing G0–G9 gates, D01–D19 decisions and Phase 0–4 work packages. This document adds no new protocol, package, D-item or CI gate.
 
-**Authority:** [QASPA_MVP.md](QASPA_MVP.md), [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md), [QUALIFICATION_PLAN.md](QUALIFICATION_PLAN.md), [Decision Register](DECISION_REGISTER.md), [Risk Register](RISK_REGISTER.md), [Current Status](STATUS.md).
+**Authority:** [QASPA_MVP.md](QASPA_MVP.md), [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md), [QUALIFICATION_PLAN.md](QUALIFICATION_PLAN.md), [Decision Register](DECISION_REGISTER.md), [Risk Register](RISK_REGISTER.md), [Current Status](STATUS.md), [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md).
 
 ## 1. Release stages and status rules
 
@@ -23,9 +23,17 @@ Use only these evidence states:
 
 A check is complete only with repository, exact SHA, workflow/command, environment, artifact/log, expected result and reviewer. Queued, in_progress, cancelled, skipped, an old SHA or a green build alone is not PASS.
 
+**Work-type labels for agents:**
+
+- **IMPLEMENT** — code, configuration, manifests, runbooks or monitoring that must exist.
+- **QUALIFY** — exact-head tests, simulations, measurements, audits or operator evidence that prove the behavior.
+- **OWNER DECISION** — an irreversible product/security choice; prepare evidence/options, do not choose on the owner's behalf.
+- **RESEARCH ONLY** — collect sources and unknowns; do not turn it into a new MVP feature or package.
+
+One checklist item may require more than one type. A research report is not implementation evidence, and a code path existing is not qualification.
 ## 2. Before a Public Testnet
 
-The public testnet should use the near-final B transaction/consensus candidate, but with a clearly separate testnet genesis, supply, keys and operational profile. These checks are the existing MVP/G0–G8 scope organized as a testnet milestone, not new gate IDs.
+The public testnet should use the near-final B transaction/consensus candidate, but with a clearly separate testnet genesis, supply, keys and operational profile. These checks are the existing MVP/G0–G8 scope organized as a testnet milestone, not new gate IDs. The current residual implementation estimate is **900–2,500 LOC** (confidence 5/10); see [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md) for per-package LOC, complexity, owners, current evidence and exact E2E closure. This is not a launch-readiness claim.
 
 ### Protocol and chain identity — G0/G1, D01–D05
 
@@ -70,7 +78,7 @@ The public testnet should use the near-final B transaction/consensus candidate, 
 - [ ] Testnet-only overrides are explicit and cannot be mistaken for production values.
 - [ ] Public testnet documentation states that coins have no production value, how to obtain test funds, what is monitored and where to report failures.
 
-**Current snapshot:** the current PRs have useful Core, H3/H4 and Services evidence, but remain open/draft or have exact-head checks in progress/failing. See [STATUS.md](STATUS.md). Do not declare Public Testnet ready from those partial results.
+**Current snapshot (8 Dec 2026):** Sync #29 and Core #33 are merged. Mining #34 has H3 Baseline, Tests, PQ Core and ML-DSA E2E PASS; its macOS Sync TLS job was cancelled, so the full Sync Package Trial is not PASS. Services #35 has a scoped H5 PASS using older Wallet/Mining producer heads, plus unresolved proxy-trust and same-checkout/fail-closed actions. Wallet #37 has PQ Core and Sync Package Trial PASS; general Tests and exact-current H4 are still in progress, with backup-publication and watch-RPC identity findings outstanding. Exact heads and run IDs are in [STATUS.md](STATUS.md). None of these states declares Public Testnet ready.
 
 ## 3. Before Mainnet
 
@@ -123,10 +131,12 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] Wallet/Explorer/API distinguish observed confirmations from deterministic finality and show pending/accepted/reversed states honestly.
 - [ ] Release artifacts, genesis manifest, node/miner/bridge versions, source revisions and rollback/incident procedures are reproducible and archived.
 
+**Mainnet residual estimate:** approximately **300–900 additional LOC** for economic simulations, monitoring and operational hardening after Testnet evidence. Conditional pool implementation (+1,500–3,000 LOC) and UTXO commitment replacement (+1,500–4,000+ LOC) are excluded unless separately selected by the owner; see the ledger.
+
 ## 4. RQ-18/RQ-19 research is deliberately not a design decision
 
-- [RQ-18 mining launch/pool dossier v8](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) compares fair-launch levers, ASIC/hashpower, pool accounting, DAG-aware payout, miner incentives, security budget, attacks and solo-variance evidence. It selects no launch mechanism, pool, payout scheme, identity cap or PoW change.
-- [RQ-19 network bootstrap/routing dossier v5](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) includes the source audit of inherited Kaspa identity/seeds, P2P handshake, peer-address provenance/admission and the multi-operator topology evidence plan. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
+- [RQ-18 mining launch/pool dossier v10](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) compares fair-launch levers, ASIC/hashpower, pool accounting, DAG-aware payout, miner incentives, security budget, attacks and solo-variance evidence. It selects no launch mechanism, pool, payout scheme, identity cap or PoW change.
+- [RQ-19 network bootstrap/routing dossier v6](research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) includes the source audit of inherited Kaspa identity/seeds, P2P handshake, peer-address provenance/admission and the multi-operator topology evidence plan. It does not select a seed operator, peer allowlist, new network infrastructure or trust model.
 - Neither research lane creates a new D-item, package, CI gate or mandatory implementation branch. The output expected before the relevant D07/D17/G9 decisions is source-backed evidence, Qaspa-specific measurements, a comparison of limitations and explicit unknowns.
 
 ## 5. Existing authority and change control
@@ -136,5 +146,6 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - Release tests: [MVP_ACCEPTANCE.md](MVP_ACCEPTANCE.md) and [QUALIFICATION_PLAN.md](QUALIFICATION_PLAN.md).
 - Implementation sequencing: [Phase 0](phases/PHASE_0_PROTOCOL_FREEZE.md), [Phase 1](phases/PHASE_1_PQ_WALLET.md), [Phase 2](phases/PHASE_2_MINING_NETWORK.md), [Phase 3](phases/PHASE_3_SERVICES_RELEASE.md).
 - Research status and historical/superseded reports: [Research Library](research/README.md).
+- Remaining LOC, package ownership, current evidence and milestone acceptance: [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md).
 
 Do not create a second plan or rewrite existing work packages. Update this checklist when an existing G-gate or D-item changes; preserve exact evidence and the owner decision.

@@ -1,6 +1,6 @@
 # Qaspa Research Library
 
-**Updated:** 8 December 2026. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate a feature, add a release gate or replace the MVP/Decision Register.
+**Updated:** 8 December 2026. **Code-audit baseline:** `cc6c26cdac4b94893aa173c37cde4cf9a4d49e56` (the subsequent master refresh in this documentation batch is docs-only). **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate a feature, add a release gate or replace the MVP/Decision Register.
 
 ## Read this first
 
@@ -9,30 +9,119 @@
 3. [This research index](README.md) — current decision-facing reports and historical/superseded reports.
 4. [Cross-component decision impact](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) — who owns each question, when it matters and what can continue independently.
 5. [Decision Register](../DECISION_REGISTER.md) and [Risk Register](../RISK_REGISTER.md) — canonical D/R items.
-6. [MVP plan](../QASPA_MVP.md) and the [Core candidate protocol](https://github.com/qaspa-org/qaspa/blob/mvp/core/docs/protocol/PQ_PAYMENT_V1.md) — product scope and candidate bytes. Research documents are not normative protocol sources.
+6. [Remaining Work & Acceptance Ledger](../REMAINING_WORK_LEDGER.md) — residual implementation and release gates, including D19's G0/P0-15 Public Testnet claim boundary.
+7. [MVP plan](../QASPA_MVP.md) and the [Core PQ Payment v1 candidate in master](https://github.com/qaspa-org/qaspa/blob/cc6c26cdac4b94893aa173c37cde4cf9a4d49e56/docs/protocol/PQ_PAYMENT_V1.md) — product scope and candidate bytes. Research documents are not normative protocol sources.
 
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |
 |---|---|---|---|
 | UTXO state commitment and full-L1 PQ claims | RQ-01, RQ-09 | Native engineering evidence package complete; no replacement selected and no independent crypto audit. | [Decision evidence](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md) |
-| Output/suite, script eligibility and proof-system safety | RQ-02, RQ-03, RQ-08, RQ-14 | Candidate protocol in Core #33; exact public contract and independent review remain. | [Critical source audit](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md), [deep trade-offs](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) |
-| Wallet durability, recovery and key lifetime | RQ-06, RQ-13, RQ-15 | W1/W2/H4 have implementation evidence; 1,024-key inventory limit and public lifetime policy remain. | [Wallet recovery/security](PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md) |
+| Output/suite, script eligibility and proof-system safety | RQ-02, RQ-03, RQ-08, RQ-14 | Core #33 is merged; the PQ Payment v1 candidate spec/corpus are now in master. Exact public freeze, independent cryptographic review and release qualification remain. | [Critical source audit](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md), [deep trade-offs](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) |
+| Wallet durability, recovery and key lifetime | RQ-06, RQ-13, RQ-15 | Wallet #37 has exact-head Tests/PQ/H4 PASS, but review remains CHANGES_REQUESTED for conflicting-reorg reconciliation and backup no-clobber safety; 1,024-key lifetime policy remains open. | [Wallet recovery/security](PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md) |
 | Wallet acceptance and intent binding | RQ-16, RQ-17 | Source-level adversarial findings; native Rust/selected-chain negative qualification remains. | [Uncertainty/assurance regression](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) |
 | PQ resource economics and history completeness | RQ-07, RQ-10 | Partial measurements and sync evidence exist; final 10-BPS profile and explicit history guarantees remain. | [Consensus resource research](PQ_CONSENSUS_RESOURCE_UPGRADE_RESEARCH_2026-12-07.md) |
-| Mining launch distribution, ASIC/hashpower concentration, pool architecture, miner incentives and PoW/pool attacks | **RQ-18A–J** | **Source collection v8 checked 8 Dec; no conclusion or design selected.** Includes fair-launch/slow-start/ASIC-resistance case studies, mining-economics/security-budget and attack literature, KatPool/Braidpool/P2Pool implementation references, payout models, timestamped hardware/rental/pool snapshots, a pool-control/decentralization comparison matrix, a first-order solo block-count variance model, and a read-only Qaspa code audit of blue/red/non-DAA coinbase rewards and 1,000-DAA maturity. The variance model is not a DAG reward forecast; conflicting market attribution remains explicitly unassigned. | [RQ-18 mining/pool dossier](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) |
-| Public network bootstrap, peer diversity, propagation and routing resilience | **RQ-19A–F** | **Source collection v5 checked 8 Dec; no network design selected.** Adds Ethereum devp2p network/fork fields, BIP-324 transport/authentication boundary, BIP-155 address-type distinction and Bitcoin Core ASMap/ASN peer grouping as comparative primary sources; refreshes the read-only Qaspa audit to current master and Sync/Core/Mining/Services/Wallet candidate heads. The inherited identity/bootstrap gap remains an existing P0-03/G1 obligation, not a selected fix. | [RQ-19 network bootstrap/routing dossier](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) |
+| Mining launch distribution, ASIC/hashpower concentration, pool architecture, miner incentives and PoW/pool attacks | **RQ-18A–J** | **Source collection v10 checked 8 Dec; no conclusion or design selected.** Adds direct FAW, propagation-delay FAW, EFAW/eclipse interaction and pool-retaliation studies to the 2026 miner fairness/churn, electricity-shock, Stratum Mining/JDP, reward-sharing, FWAP and timestamped kHeavyHash rental evidence. Qaspa blue/red/non-DAA reward and 1,000-DAA maturity audit is pinned to current master. No pool or launch mechanism is selected; the Poisson model is not a DAG reward forecast. | [RQ-18 mining/pool dossier](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) |
+| Public network bootstrap, peer diversity, propagation and routing resilience | **RQ-19A–F** | **Source collection v6 checked 8 Dec; no network design selected.** Refreshes the source audit to master `cc6c26c` and active Mining #34/Services #35/Wallet #37 heads. All audited identity/bootstrap code blobs match across those refs; inherited Kaspa genesis/seeds/network ID, `pq_chain_id: None` and a network-string-only P2P version message remain. This is an existing P0-03/G1 gap, not a selected fix. | [RQ-19 network bootstrap/routing dossier](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) |
 | Stage A receiving privacy and optional extensions | RQ-04, RQ-05, RQ-11, RQ-12 | Deferred/future; do not expand Stage B. | [First comparison](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [second comparison](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) |
 
 RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is research under existing D02/D13/D17 and R12/R19. Neither creates a new D-item, implementation package, pool/network implementation branch, consensus change or mandatory CI gate. Source collection is not an owner decision.
+
+## Deep review — Kaspa PQ trajectory and unresolved Qaspa choices
+
+- [RQ Deep Review](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) covers Kaspa's KIP-16 Active opcode framework and the separate deprecation of its legacy RISC Zero STARK 0x21 verifier for new deployments, plus KIP-22 P2MR, KOC, signature families, UTXO commitment alternatives and adversarial test requirements. Official high-level docs and the merged verifier deprecation guidance are inconsistent; this discrepancy is recorded. Non-normative.
+- **LtHash caution:** ePrint 2026/2083 reports ~2^81 queries for LtHash16 but also a parameter-specific support requirement around 550^8 elements across two colliding states. Qaspa must derive its own maximum from final D07 supply/minimum-output rules before deciding; do not infer safety or infeasibility from query complexity alone.
+- **ML-DSA implementation assurance:** the Qaspa ordinary-payment path uses RustCrypto `ml-dsa 0.1.2`, hedged signing and explicit context; the crate's own README says it has never been independently audited. Earlier known advisories are fixed before 0.1.2, but FIPS 204 errata, finite rejection-loop behavior, side-channel review and platform qualification still need explicit closure. This lowers confidence in implementation assurance, not in ML-DSA as a standardized family. See [RQ Deep Review §5.1](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+- **Falcon/FN-DSA maturity:** Kaspa's Falcon-512 verifier PR #761 is stale/incomplete, and NIST's FIPS 206 team proposed a revised fixed-point/KAT specification plan on 28 September 2026; FN-DSA is not yet a final standard. Do not count the branch as a production PQ verifier or assume its parameters/encoding are stable. See [RQ Deep Review §2.14](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) and [NIST FIPS 206 team discussion](https://groups.google.com/a/list.nist.gov/g/pqc-forum/c/7z-y5qp-W2Y/m/hzMIayRCBQAJ).
+- **Latest upstream status (8 Dec):** KIPs PR #50 remains open/Proposed and has no review submissions; P2MR PR #37 and separate P2SH/P2PKH Draft PR #48 are both unmerged and overlap in the KIP-22 label; rusty-kaspa PR #1192 is a Draft Schnorr SDK verification helper, not PQ; Falcon PR #761 remains an old Draft with TODO/disabled integration points and WASM dependency issues. The two key-hiding proposals reduce public-key exposure while outputs are unspent; neither supplies a PQ signature. See [RQ Deep Review §§2.14–2.15](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+
+## Critical upstream security update — RISC Zero / KIP-16
+
+Kaspa's KIP-16 remains **Active** as a general ZK precompile framework, but the specific legacy RISC Zero STARK verifier tag `0x21` is marked deprecated/unsound for new deployments by merged rusty-kaspa PR #1176. Merged rusty-kaspa PR #1176 preserves the legacy 4.0.4 circuit only for consensus compatibility and separately updates the RISC Zero Groth16 SDK to patched 3.1.0/3.0.6. Important distinction: GHSA's detailed claim-substitution flaw concerns RISC Zero's Groth16 wrapper/recursion path; PR #1176 independently labels the legacy STARK circuit unsound. Generic BN254 Groth16 tag `0x20` is active but not PQ-safe. Kaspa v2.1.0 includes merged PR #1176: it upgrades the Groth16 SDK to patched RISC Zero 3.1.0 / Groth16 3.0.6, while retaining the old unsound 0x21 verifier only for consensus compatibility. Do not treat legacy tag 0x21 as a recommended new-deployment verifier. The official high-level Toccata docs still list it as a PQ STARK mode, so this is a documentation inconsistency that should be resolved with maintainers. See [deep review §2.7](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md). The older RQ-14 row below refers to historical source discovery; its current status is superseded by this correction.
+
+## Proof-of-work quantum risk
+
+RQ Deep Review §2.11 separates quantum mining/Grover search from Shor attacks on signatures and hash-collision security. PRX Quantum 2026 argues Grover mining is not practically relevant for Bitcoin SHA-256 under its modeled assumptions (error-correction overhead and poor parallelism); it is not a kHeavyHash/GHOSTDAG estimate. Qaspa needs a matching reversible-circuit cost model and GHOSTDAG/DAA accepted-reward simulation before making a chain-specific claim. No PoW change is recommended; keep this as Mainnet research/monitoring, not an MVP feature.
+
+## Hash security follow-up
+
+Do not select a state-commitment digest by output length alone. NIST IR 8547 distinguishes collision and preimage strength; IETF RFC 9958 separates the quantum threat to public-key schemes from hash primitives; the BLAKE3 specification targets 128-bit security for all stated goals despite its 256-bit default output. The exact hash-queue commitment game and digest composition need independent review before parameters are frozen. See [RQ Deep Review §2.9](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+
+### Read the existing uncertainty and implementation evidence alongside RQ Deep Review
+
+The new upstream comparison is a synthesis, not a replacement for the deeper Qaspa-specific experiments. Read these together:
+- [Primary-source assurance audit](PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md) — MuHash theorem assumptions vs fixed-header valid-UTXO opening, ML-DSA entropy/commitment games and exact trust boundary.
+- [Uncertainty/assurance regression](PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) — RQ-16 wallet Accepted-state counterexample and exact selected-chain negative tests.
+- [Controlled UTXO commitment spikes](UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md) — history-dependent queue roots, smallest consensus-divergence fixtures, cached Merkle comparison and limitations of toy durability tests.
+- [Kaspa ↔ Qaspa deep trade-offs](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) — exact full-spend cost, 32-byte commitment attack games, random vs deterministic wallet keys, and the distinction between signature, state and economic reorg security.
+- [RQ-18 mining/pool dossier](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — source collection v10; FAW/FWAP/eclipsing, miner ownership vs pool share, and Qaspa-native DAG reward simulation gaps.
+- [RQ-19 network resilience dossier](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) — identity/bootstrap, ASN diversity, eclipse/BGP and routing resilience.
+
+**Priority rule:** do not repeat source collection where the register already has a current dossier. Spend new effort on a falsifiable missing proof or Qaspa-specific measurement: D19 fixed-header UTXO opening, D07 supply-bound support count, D17 GHOSTDAG/DAA reward/attack simulation, and RQ-16 real Wallet/selected-chain E2E. The research set is broad; the highest uncertainty is now in these concrete proof obligations, not in accumulating more generic PQ articles.
+
+## BN254 / proof-system caution
+
+The Ethereum Foundation's 6 Dec 2026 warning says BN254 should be treated as insecure even against classical attackers in systems relying on it. This is distinct from Shor's quantum threat and from the RISC Zero GHSA / Kaspa legacy STARK deprecation. Qaspa has no BN254 proof-verifier requirement in Stage B; do not add ZK or import BN254 based on upstream precedent. See [RQ Deep Review](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+
+## Cross-chain PQ migration comparison
+
+The deep review now compares Kaspa with Bitcoin BIP-360/BIP-361 (draft output/migration proposals) and Ethereum's leanXMSS/leanVM, account abstraction and hash-based commitment roadmap. Use these as comparative design evidence, not as Qaspa decisions. Bitcoin's P2MR mitigates long-exposure key risk but is not a PQ signature; Ethereum's hash-based validator signatures introduce state/aggregation costs; Kaspa's legacy native STARK 0x21 verifier is deprecated for new deployments, although KIP-16 remains Active as a broader opcode framework. See [RQ Deep Review §2.10](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+
+## Ethereum roadmap timing caution
+
+Ethereum's end-2027 PQ goal is not the same as full L* readiness: the EF September 2026 priorities snapshot describes J* as temporary reduced-guarantee MV-PQ and L* as full readiness later in the Strawmap. Treat both as planning horizons, not guaranteed fork dates. See [RQ Deep Review §2.10](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+
+## Kaspa P2MR / quantum-exposure proposal
+
+Open Kaspa KIPs [PR #37 (KIP-22 P2MR)](https://github.com/kaspanet/kips/pull/37) proposes hiding public keys behind a Merkle root and removing the key-path spend. Treat it as **long-exposure mitigation**, not a PQ signature: a classical signature leaf still exposes its public key when spent. The companion [Falcon-512 verifier PR #761](https://github.com/kaspanet/rusty-kaspa/pull/761) remains Draft and stale with a WASM dependency/build issue. See [RQ Deep Review §2.13](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md) for wallet/KIP-5, KIP-10 mass, KIP-17 asset and propagation/DoS trade-offs.
+
+## Latest Kaspa upstream signal — proposed epoch-bound LtHash PR #50
+
+Kaspa KIPs PR [#50](https://github.com/kaspanet/kips/pull/50) is open (not merged); its proposed KIP-XXXX combines pruning-point epoch remapping, a 64-bit element-count binding and DAG-derived domain entropy for LtHash. It is a research signal, not an adopted Qaspa/Kaspa consensus rule. The deep review §2.12 records the attack assumptions that still need proof: entropy bias/grinding, predictability before epoch rotation, deterministic remap/IBD/reorg behavior, and the limited scope of count binding. Do not infer that count binding solves equal-cardinality lattice collisions or that a public mergeset is an unpredictable randomness beacon.
+
+## How agents should use this library
+
+**Authority and evidence states**
+
+- **ACCEPTED** — owner-approved product direction; follow the normative MVP/Decision Register.
+- **CANDIDATE** — implementation or spec exists, but it is not automatically a frozen public contract or a release PASS.
+- **RESEARCH** — source collection or analysis only; it does not authorize implementation, new consensus bytes or a new gate.
+- **QUALIFICATION** — exact-head test/measurement/review evidence; name the repository, SHA, command/workflow, environment and artifact.
+- **HISTORICAL** — retained for provenance; never copy its old queued/failed/status statements as current.
+
+**Source types**
+
+- **Primary code/specification:** source repository, protocol spec, RFC, standard or exact implementation.
+- **Peer-reviewed research:** paper with publication venue/date; record the model, data window and assumptions.
+- **Operator/vendor data:** marketplace, pool operator, manufacturer or service-reported values; preserve retrieval time and coverage.
+- **Aggregator/secondary data:** discovery only until cross-checked; never treat a dashboard as a complete ownership census.
+- **Experiment/model:** label synthetic, native, testnet or production evidence separately; record reproducible commands and raw artifacts.
+
+**Required source record:** exact URL and revision/date; the narrow claim supported; evidence type; what the source does *not* establish; Qaspa relevance; and the next measurement/test that could change the status. Normalize URLs without fragments for source counts, but retain section anchors in the dossier. Do not silently merge incompatible snapshots.
+
+**Do not duplicate lanes or promote research into scope.** RQ-18A/B already cover the user's early-hashrate/fair-launch concern; RQ-18C/D/I cover pool template authority, accounting and payout; RQ-18E/H cover 51%/reorg/withholding; RQ-18F/G/J cover measurement, security budget and reward variance. RQ-19A–F cover bootstrap, identity, topology, propagation and routing. No new RQ-20 is needed for these concerns. Research may map to an existing D-item/package/gate; it does not create another one.
+
+## Current parallel research lanes
+
+| Lane | Existing IDs | Evidence to collect next | Boundary |
+|---|---|---|---|
+| Early launch and physical hashpower | RQ-18A/B | Public-start timing, hardware lead times, kHeavyHash fleet/rental snapshots, power/hosting concentration, sudden large-farm entry and small-miner access. | No equal-hash promise, whitelist, slow-start or PoW change is approved. |
+| Pool control and payout fairness | RQ-18C/D/I | Separate template authority, share validation, custody, payout formula, pool failover and DAG-aware accepted coinbase accounting; compare SV2/JDP, DATUM, P2Poolv2 and Braidpool. | No pool/sharechain implementation or payout model is selected. |
+| Attack and security economics | RQ-18E/H | Map selfish mining, FAW/FWAP, block withholding, pool collusion, rented hash and DAA manipulation to Qaspa's exact GHOSTDAG/DAA assumptions. | Do not import Bitcoin percentages or thresholds as Qaspa limits. |
+| Measurement and reward variance | RQ-18F/G/J | Preserve time-aligned hashrate/pool/rental observations; build the native blue/red/mergeset/maturity reward-variance model. | Existing Poisson model is a baseline only, not a spendable-reward forecast. |
+| Public network identity and bootstrap | RQ-19A/F | Fresh Qaspa identity/seed source evidence; P2P/RPC/address/signing chain binding; negative Qaspa↔Kaspa tests. | P0-03/G1 owns implementation; research does not select wire bytes. |
+| Topology, propagation and routing | RQ-19B–E | Independent operators/ASNs/hosting, peer provenance, propagation p50/p95/p99, eclipse/BGP and outage observations. | Public Testnet measurements are required; local loopback E2E is not a substitute. |
+
+These lanes can collect sources in parallel. Publish source-backed observations first; defer ranking, recommendations and owner decisions until the evidence sets are complete enough to compare.
+
 
 ## RQ register — concise status for agents
 
 | ID | Question | Status / decision boundary |
 |---|---|---|
 | RQ-01 | UTXO state/snapshot commitment | Engineering evidence package complete; owner choice and independent crypto review open. |
-| RQ-02 | Output commitment size and ML-DSA suite/security target | ML-DSA-44 candidate in Core; final public bytes/security target not frozen. |
-| RQ-03 | Legacy #19 vs current #33 monetary/script format | Use the #33 B candidate; do not revive old #19 bytes without a separate decision. |
+| RQ-02 | Output commitment size and ML-DSA suite/security target | Core #33 is merged; ML-DSA-44/PQ Payment v1 is the current master candidate. Final public bytes/security target and independent review remain. |
+| RQ-03 | Legacy #19 vs current #33 monetary/script format | Use the merged Core #33 B candidate now in master; PR #19 is a deferred Stage A proposal, not the current B format. |
 | RQ-04 | Stable public receive / reusable address | Stage A/future; no B dependency. |
 | RQ-05 | Fee sponsorship and signing intent | Future; keep current full-context signed transaction and retry semantics. |
 | RQ-06 | Key durability, backup coverage and retries | W1/W2/H4 evidence exists; final exact-head qualification and public backup contract remain. |
@@ -43,17 +132,17 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 | RQ-11 | Receiver privacy and metadata leakage | Stage A; no B unlinkability claim. |
 | RQ-12 | ZK and future proof-system lanes | Exploratory/future; no new verifier or VM in B. |
 | RQ-13 | Random backed batches vs deterministic key derivation | Decide before final public backup format; do not silently change the current covered-batch design. |
-| RQ-14 | Alternative signatures, scripts and ZK verification | Research only; direct ML-DSA remains the B candidate. |
+| RQ-14 | Alternative signatures, scripts and ZK verification | Research only; direct ML-DSA remains the B candidate. Kaspa's legacy native STARK 0x21 verifier is deprecated for new deployments; generic BN254 Groth16 0x20 is independent of the RISC Zero advisory and is not PQ-safe, with a separate classical warning. |
 | RQ-15 | Wallet key-inventory lifetime | Current cap is 1,024; bound the public profile or qualify lossless expansion/rollover before a lifetime promise. |
 | RQ-16 | Wallet false Accepted inference for conflicting transactions | Source-level counterexample; native Rust/selected-chain negative qualification remains. |
 | RQ-17 | Final signed transaction vs user-confirmed intent | Verify the final C-signed bytes are bound to W's durable intent before broadcast; caller contract remains to qualify. |
-| **RQ-18A–F** | **Fair launch, hardware/rented hash, pool control, payouts, 51% economics and monitoring** | **Source collection v8.** No solution selected; collect synchronized market data and Qaspa-specific reward/reorg evidence before D07/D17/G9 decisions. |
-| **RQ-18G** | **Emission, miner incentives and security budget** | Source collection added: current CCAF security-budget research, fee-market and subsidy/fee incentive papers. Bitcoin findings are comparison evidence, not Qaspa forecasts. |
-| **RQ-18H** | **Selfish mining, DAA, pool attacks and mining transport security** | Source collection added: selfish mining, pool infiltration/withholding, pool hopping, Stratum and routing attacks. Qaspa-specific simulations remain open. |
-| **RQ-18I** | **Production pool implementations and DAG-aware share-to-payout accounting** | Source collection v8 adds Qaspa's source-level blue/red/non-DAA coinbase and DAA-maturity semantics plus a third-party maturity-tracker correction as a failure case. No Qaspa pool design selected. |
+| **RQ-18A/B** | **Fair launch, early hashpower distribution, ASIC/rental supply and power/hosting concentration** | **Source collection v10.** Adds longitudinal miner fairness/churn, 2026 electricity-shock evidence and a timestamped kHeavyHash rental snapshot. No launch schedule, cap or PoW change selected. |
+| **RQ-18C/D/I** | **Pool template authority, share validation, payout fairness/custody and DAG-aware accounting** | **Source collection v10.** Adds Stratum V2 Mining/JDP distinction, formal absolute/relative reward-sharing criteria, decentralized reward-sharing research and Qaspa blue/red/non-DAA coinbase/maturity audit. No pool or payout design selected. |
+| **RQ-18E/H** | **51%/reorg economics, selfish mining, DAA manipulation, FAW/FWAP and pool attacks** | **Source collection v10.** Adds pool protection-racket/withholding literature and 2026 miner/electricity concentration evidence. Qaspa-specific DAA/GHOSTDAG simulation remains open. |
+| **RQ-18F/G/J** | **Monitoring, security budget and solo reward variance** | Existing first-order Poisson model is explicitly a block-count baseline only. Native blue/red/mergeset/maturity reward-variance simulation and time-aligned market series remain required before D17/G9 decisions. |
 | **RQ-18J** | **Solo-mining reward variance versus pool smoothing at Qaspa block rate** | First-order Poisson block-count model added for a conditional 10-BPS baseline. It is explicitly not an actual GHOSTDAG reward model; native blue/red/mergeset/maturity simulation remains required before D17 decisions. |
-| **RQ-19A–E** | **Bootstrap, peer/ASN diversity, GHOSTDAG propagation, routing attacks and public network operations** | Source collection v5. Includes the Qaspa default-branch and active Sync/Core candidate seed/peer/identity audit plus multi-operator Testnet evidence plan; no seed/peer architecture selected. |
-| **RQ-19F** | **Immutable Chain ID and cross-network isolation** | Source collection v5; source audit confirms the default and all active Sync/Core/Mining/Services/Wallet candidates still use a network-string-only P2P version message; Qaspa/Kaspa wrong-chain rejection requires the accepted P0-03 identity contract and a negative cross-network E2E. No wire format is selected here. |
+| **RQ-19A/F** | **Bootstrap, immutable Chain ID and cross-network isolation** | **Source collection v6.** Current master and active #34/#35/#37 branches still inherit Kaspa genesis/seeds/network ID; `pq_chain_id` is `None` in current Mainnet params and P2P VersionMessage carries only a network string. No wire format selected. |
+| **RQ-19B–E** | **Peer/operator/ASN diversity, GHOSTDAG propagation, eclipse/BGP and public operations** | **Source collection v6.** Comparative Ethereum/Bitcoin primary specs are recorded; Qaspa public Testnet operator/ASN/propagation evidence is still absent. No seed/peer architecture selected. |
 
 ## RQ-01 — current decision-facing evidence
 
@@ -85,13 +174,13 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 
 ### Mining, launch and economics
 
-- [RQ-18 mining launch distribution and pool source collection v8](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — fair launch, ASIC supply, rented hash, pool architecture, production/prototype case studies, Qaspa blue/red/non-DAA reward semantics, DAA maturity, miner incentives, security budget, attack literature and conditional solo-variance model.
+- [RQ-18 mining launch distribution and pool source collection v10](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — fair launch, ASIC supply, rented hash, pool architecture, production/prototype case studies, Qaspa blue/red/non-DAA reward semantics, DAA maturity, miner incentives, security budget, attack literature and conditional solo-variance model.
 - [Cross-component impact and handoffs](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) — D07/D17/D18 timing and C/W/N/S ownership.
 - [Phase 2 mining/network implementation](../phases/PHASE_2_MINING_NETWORK.md) — existing accepted solo/ASIC/reward scope.
 
 ### Network bootstrap and routing resilience
 
-- [RQ-19 network bootstrap/routing source collection v5](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) — DNS seed/peer discovery, Qaspa's inherited network identity/bootstrap source audit, layered network identity/transport/address types, ASN-aware peer grouping, eclipse/BGP/routing attacks and Testnet/Mainnet evidence needs.
+- [RQ-19 network bootstrap/routing source collection v6](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) — DNS seed/peer discovery, Qaspa's inherited network identity/bootstrap source audit, layered network identity/transport/address types, ASN-aware peer grouping, eclipse/BGP/routing attacks and Testnet/Mainnet evidence needs.
 
 ### Process and branch integrity
 
@@ -100,20 +189,26 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 
 ## Source coverage snapshot — 8 December 2026
 
-- **RQ-18:** 89 unique URL targets after removing fragment-only differences, across academic papers, protocol specifications, Qaspa consensus source, external pool implementations, manufacturer listings, operator documentation and timestamped market snapshots.
-- **RQ-19:** 49 unique URL targets after removing fragment-only differences, across peer-reviewed network/routing research, primary P2P/address/ASMap specifications and code, pinned Qaspa/upstream source files, active candidate PR refs and local network-test evidence.
-- **Combined:** 129 unique URL targets after cross-dossier de-duplication and fragment normalization. This is a source count, not a quality score or proof of completeness. Peer-reviewed research, primary specifications/code, vendor claims, operator data and secondary aggregators remain separately labelled in the dossiers.
+- **RQ-18:** 100 unique URL targets after removing fragment-only differences, across peer-reviewed/abstract-level studies, protocol specifications, Qaspa consensus source, pool implementations, manufacturers and timestamped operator/marketplace data.
+- **RQ-19:** 34 unique URL targets after removing fragment-only differences, across peer-reviewed network/routing research, primary P2P/address/ASMap specifications and code, current Qaspa master and active Stage B candidate source snapshots.
+- **Combined:** 125 unique URL targets after cross-dossier de-duplication and fragment normalization. This is a source count, not a quality score or proof of completeness. Source quality and coverage limits are recorded separately; a dynamic operator/aggregator snapshot is not a network-wide census.
 
-## Next research passes — no new implementation scope
+## Next research passes — parallel source collection, no new implementation scope
 
-The following order is a research queue, not an implementation priority or an approved design:
+The following are research work lanes, not implementation assignments or owner decisions. Agents can collect sources in parallel; each lane must preserve provenance and limitations.
 
-1. **RQ-18G/H/I/J — deepen source comparison.** Compare open/no-premine launch, Zcash-style slow-start, ASIC-resistance attempts, centralized pool accounting, DATUM/SV2 template separation, P2Poolv2 and Braidpool sharechain designs without assuming any is production-ready for Qaspa. Collect independent, timestamped kHeavyHash ASIC/rental/pool observations; map academic attack models to the exact Qaspa DAA, GHOSTDAG parameters and DAG reward paths. Replace the Poisson block-count baseline with a Qaspa-native blue/red/mergeset/maturity reward-variance simulation. Do not reuse Bitcoin percentages or thresholds.
-2. **RQ-19 — move from source audit to qualifying evidence.** The current source audit is recorded. Next reconcile the P0-03 immutable identity contract with genesis, P2P/RPC/address/signing and seed configuration; then require Qaspa↔Kaspa Mainnet/Testnet negative handshake tests and prepare multi-operator Testnet bootstrap, peer/ASN diversity and propagation measurements. Do not treat inherited Kaspa defaults or protocol-version mismatch as network isolation.
-3. **After Public Testnet exists — replace assumptions with observations.** Build time series for hashrate, pool attribution, hardware, rentals, propagation, peer/ASN diversity, stale blocks and reorgs. Preserve raw observations and missing coverage.
-4. **Before Mainnet — prepare decision evidence, not a preferred solution.** Compare options against D07/D17/D18/G9, state what each option does not solve, and present remaining unknowns for the owner.
+1. **RQ-18A/B — early launch and hashpower access.** Expand public-start timing, hardware lead times, compatible kHeavyHash fleet/rental availability, power/hosting concentration, sudden large-farm entry and small-miner access. Capture synchronized dated snapshots from manufacturers, marketplaces and operators. Separate no-premine, same public start, equal hardware access and equal coin distribution; they are not the same claim.
+2. **RQ-18C/D/I — pools and reward distribution.** Compare template authority, share validation, payout formula, custody, operator failover and public verification. Keep Stratum Mining, Stratum V2 Job Declaration, DATUM, P2Poolv2 and Braidpool as distinct mechanisms. Map every payout model to actual Qaspa accepted blue/red/non-DAA coinbase outputs, DAA maturity and reorgs.
+3. **RQ-18E/H — 51% and pool attacks.** Collect selfish-mining, FAW/FWAP, block-withholding, pool-hopping, rented-hash and DAA manipulation research. Translate each paper's assumptions into a question for Qaspa's exact GHOSTDAG/DAA parameters; do not import Bitcoin thresholds or quote attack percentages as Qaspa estimates.
+4. **RQ-18F/G/J — measurement, security budget and reward variance.** Define a time-series schema for network/pool/operator-attributed hashrate, unknown share, stale blocks, reorgs, energy/hosting and rental availability. Replace the Poisson block-count baseline with a Qaspa-native blue/red/mergeset/maturity reward-variance model before any D17/G9 decision.
+5. **RQ-19A/F — identity and bootstrap.** Keep the current source audit current as candidate heads change; collect primary references for seed discovery, identity binding and wrong-network rejection. Implementation remains P0-03/P2-01, not a new discovery service.
+6. **RQ-19B–E — topology, propagation and routing.** Gather independent operator/ASN/hosting/region evidence, peer provenance, propagation distributions, eclipse/BGP and correlated-outage cases. Public Testnet measurements will be needed; loopback E2E is not a substitute.
 
-Not in this research pass: a new PoW/GPU algorithm, slow-start, whitelist/identity-gated mining, a pool/sharechain implementation, exchange listings, price targets, or Stage A privacy work. These remain outside the accepted Stage B scope unless a separate owner decision changes it.
+**No new RQ-20 is required:** the user's early-miner-capture, pool-dominance, reward fairness and 51%-attack concerns are already covered by RQ-18A–J; bootstrap and network independence are covered by RQ-19A–F. Keep those subquestions explicit inside the existing lanes instead of duplicating the register.
+
+After source collection, prepare a comparison with evidence strength, assumptions, unresolved questions and what would change an existing D07/D17/D18 decision. Do not rank or recommend a design until the source sets and Qaspa-specific measurements are adequate.
+
+Not in this research pass: a new PoW/GPU algorithm, slow-start, whitelist/identity-gated mining, a pool/sharechain implementation, exchange listings, price targets, or Stage A privacy work. These remain outside accepted Stage B scope unless a separate owner decision changes it.
 
 ## Historical RQ-01 experiment archive — keep, but do not use old status as current status
 
@@ -137,9 +232,13 @@ These reports preserve original methods, results and failed runs. They are not d
 
 ## Rules for agents and future research
 
-- The normative product/decision/qualification docs outrank every research report.
-- Every new report must state source revision/date, question, evidence type, result, limits, owner, decision deadline and what would change the decision.
-- Label source-code facts, operator-reported data, peer-reviewed studies, toy models, native tests, CI artifacts and independent reviews separately.
-- A green test for an experiment is not a production implementation or a full-L1 PQ proof.
-- Do not create new D-items, packages, protocol bytes or CI gates merely because a research question exists.
-- Keep upstream provenance as plain read-only links/SHAs; per AGENTS.md, do not publish Qaspa issues/PRs/comments upstream.
+- The normative MVP, Decision Register, Phase plans and readiness checklist outrank every research report.
+- Read [STATUS.md](../STATUS.md) for exact current PR heads and checks before using any implementation result; a branch name or older SHA is not a current result.
+- Every new source entry must state exact URL/revision/date, evidence type, the narrow claim supported, limits, Qaspa relevance and the next measurement/test.
+- Keep peer-reviewed results, primary specs/code, vendor/operator data, aggregators, synthetic models, native tests and independent reviews separately labelled.
+- Preserve raw timestamped snapshots and coverage. A rental listing is not guaranteed attack capacity; a pool dashboard is not an ownership census; unattributed hashrate remains unknown.
+- Normalize URLs without fragments for counts, but preserve section anchors for precise citations. Do not combine incompatible timestamps or overwrite historical observations.
+- A green experiment is not a production implementation, a full-L1 PQ proof or a public-network qualification.
+- Do not create new D-items, packages, protocol bytes, CI gates or pool/network infrastructure merely because a research question exists. Map evidence to existing D07/D17/D18, P2 packages and G9.
+- Do not turn research into a preferred design until the owner asks for a comparison/recommendation; record counterevidence and unknowns as carefully as supporting evidence.
+- Keep upstream provenance as read-only links/SHAs; per AGENTS.md, do not publish Qaspa issues/PRs/comments upstream.
