@@ -1255,3 +1255,40 @@ The latest master refresh also advances CI workflow definitions and the package-
 path scope. Those workflow changes require their own exact-merge-head checks; they do
 not alter the code-bearing Mining/H3/H4 sources above. Do not merge PR #34 until its
 required independent review is recorded and current merge-head checks satisfy policy.
+
+
+## 43. IBD pruning UTXO import integrity hardening — 9 December 2026
+
+This entry records a bounded code correction in Mining PR #34 for the shared inherited
+IBD import path. It does not alter MuHash construction, commitment bytes, protocol wire
+format or consensus reward rules.
+
+### Source and implementation
+
+- PR #34 code-bearing source at this checkpoint: `c684eb805794394c4a4af91c68035153f49fa714`.
+- Implementation: `55640163e9c9b11f730c312a837f149bc0a4afed`.
+- Persisted-store rehash and focused regression: `8e9e7efdd81140c12f20fb57fd346e12c966ed72`.
+- Parent intake: ordinary two-parent merge `73ef482527002aa5010febcc70c1179ef4c1f67f` (Mining `8e9e7efd` + current master `bc8f0e04`).
+
+The import path now:
+1. Uses a temporary `HashSet<TransactionOutpoint>` bounded to the incoming chunk to reject duplicate outpoints within that chunk.
+2. Checks each outpoint against the already imported pruning UTXO store to reject duplicates spanning earlier chunks. A DB read error is propagated as an import error; it is never treated as a missing key.
+3. Performs all duplicate checks before persisting the chunk and before combining its MuHash contribution.
+4. Propagates append errors through the IBD flow. The pruning UTXO stable flag is raised only after the entire import succeeds; rejected/failed imports remain unstable.
+5. During the existing 1,000-entry copy pass into virtual UTXO storage, recomputes MuHash from the actual persisted entries and compares it with the authenticated incoming multiset. This adds no second full UTXO-set copy in memory and no additional DB scan. Iterator/write failures and mismatches abort before virtual-state processing proceeds.
+
+### Added regressions
+
+- `pruning_point_utxo_import_tests::rejects_duplicate_outpoints_within_one_chunk`
+- `pruning_point_utxo_import_tests::rejects_duplicate_outpoints_across_chunks`
+- `pruning_point_utxo_import_tests::accepts_unique_outpoints_across_chunks`
+- `pruning_point_utxo_import_tests::aborts_when_existing_outpoint_lookup_fails`
+- `pruning_utxo_multiset_tests::persisted_store_multiset_matches_the_exact_imported_outpoint_set` (positive exact-set control and negative truncated-store assertion)
+
+These tests are **implemented but not yet claimed PASS** at this receipt snapshot. Exact-head CI on `c684eb80`: Mining Baseline run `48188601689` and ML-DSA `48188601640` were in progress; PQ `48188601765`, Tests `48188601641` and Package Trial `48188601660` were queued; stale-run cleanup `48188601787` succeeded. Queue/in-progress is not PASS.
+
+### Scope and limits
+
+This addresses issue [#54](https://github.com/qaspa-org/qaspa/issues/54) as a bounded inherited IBD data-integrity hardening. It does not demonstrate a commitment collision or theft. The per-outpoint persisted-store lookup adds read work during import; memory remains bounded to the current chunk plus the existing 1,000-entry copy buffer. Benchmarking and exact-head native qualification remain required before calling the change runtime-qualified.
+
+This does not close full selected-profile pruning/archive-history recovery, fresh-node IBD/cursor recovery, physical ASIC G5, D07, H4/H5 or H6.
