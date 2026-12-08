@@ -358,9 +358,7 @@ impl Wallet {
             // WebSocket task may stop retrying, so merely waiting for a Connected event can
             // never recover. Reuse the live RPC control services and start a retrying transport
             // task without tearing those services down via KaspaRpcClient::connect().
-            client
-                .connect_as_task()
-                .map_err(|err| Error::custom(format!("could not start wRPC reconnect to {url:?}: {err}")))?;
+            client.connect_as_task().map_err(|err| Error::custom(format!("could not start wRPC reconnect to {url:?}: {err}")))?;
         }
         while !self.is_connected() {
             if now_ms() >= deadline {
