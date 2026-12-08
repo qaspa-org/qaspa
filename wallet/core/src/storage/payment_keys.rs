@@ -194,6 +194,10 @@ pub struct PaymentKeyInventory {
     /// this profile's local retry scope: every operation id is `<scope>-<sequence>`; a restore starts a new scope
     pub(crate) retry_scope: u64,
     pub(crate) next_operation: u64,
+    /// each submitted operation's place on the selected chain; stored after the inventory (payload version 3), so a
+    /// version 2 payload reads with none
+    #[borsh(skip)]
+    pub(crate) chain: Vec<OperationChain>,
 }
 
 /// Wipes every payment key seed (the records also wipe their own seed when dropped).
@@ -696,6 +700,7 @@ mod tests {
             own_output_present: output,
             spent_by_later_operation: false,
             in_mempool: mempool,
+            chain: None,
         };
         let mut inv = with_change_keys(2);
         inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
@@ -739,6 +744,42 @@ mod tests {
         assert_eq!(inv.operation("b").unwrap().state, OperationState::Submitting, "inputs spent, outcome unknown");
         inv.reconcile("b", &e(false, true, false)).unwrap();
         assert_eq!(inv.operation("b").unwrap().state, OperationState::Accepted, "its own output proves it");
+    }
+
+    #[test]
+    fn the_selected_chain_reopens_an_acceptance_replaced_by_a_conflicting_spend() {
+        let spent = |chain: Option<ChainAcceptance>| NodeEvidence { chain, ..Default::default() };
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "a", vec![input(1)]).unwrap();
+        assert!(inv.anchor_operation("missing", [9; 32]).is_err());
+        inv.anchor_operation("a", [1; 32]).unwrap();
+        inv.mark_submitting("a", false).unwrap();
+        inv.anchor_operation("a", [7; 32]).unwrap();
+        assert_eq!(inv.operation_chain("a").unwrap().anchor, Some([1; 32]), "the first submission's anchor is kept");
+
+        // accepted on the selected chain, and its outputs spent since: the chain still proves it
+        inv.reconcile("a", &spent(Some(ChainAcceptance::AcceptedBy([2; 32])))).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        assert_eq!(inv.operation_chain("a").unwrap().accepting_block, Some([2; 32]));
+        // no chain answer (unreadable, or below the node's retention root): unchanged, as before
+        inv.reconcile("a", &spent(None)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        // a reorg replaced its accepting block with a branch where a conflicting transaction spends the same input:
+        // the input stays spent and no output of it remains, but the chain no longer accepts it
+        inv.reconcile("a", &spent(Some(ChainAcceptance::NotAccepted))).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        assert_eq!(inv.operation_chain("a").unwrap().accepting_block, None);
+        assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "the inputs stay reserved");
+        assert!(inv.matching_unresolved("qaspa-dev1x", 100, false).is_some(), "unpaid again: the intent is unresolved");
+        // re-accepted by a block of the new chain
+        inv.reconcile("a", &spent(Some(ChainAcceptance::AcceptedBy([3; 32])))).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        assert_eq!(inv.operation_chain("a").unwrap().accepting_block, Some([3; 32]));
+        // an input back in the UTXO set still reopens it, whatever the chain read said a moment earlier
+        inv.reconcile("a", &NodeEvidence { any_input_unspent: true, ..spent(Some(ChainAcceptance::AcceptedBy([3; 32]))) }).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        assert_eq!(inv.operation_chain("a").unwrap().accepting_block, None);
     }
 
     #[test]
@@ -914,6 +955,25 @@ mod tests {
 
 // ~~~ ordinary payment operations (P1-05)
 
+/// An operation's place on the node's selected chain.
+#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct OperationChain {
+    pub id: String,
+    /// the node's sink when the operation was first submitted: its transaction can only be accepted after it
+    pub anchor: Option<[u8; 32]>,
+    /// the selected-chain block that accepted the transaction, as last reconciled
+    pub accepting_block: Option<[u8; 32]>,
+}
+
+/// What the selected chain says about a transaction, read from the operation's accepting block or anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainAcceptance {
+    /// this selected-chain block accepts the transaction now
+    AcceptedBy([u8; 32]),
+    /// no block of the current selected chain after the anchor (or replacing the old accepting block) accepts it
+    NotAccepted,
+}
+
 /// What the node shows about an operation's transaction, gathered by the wallet backend for [`PaymentKeyInventory::reconcile`].
 #[derive(Clone, Debug, Default)]
 pub struct NodeEvidence {
@@ -925,6 +985,8 @@ pub struct NodeEvidence {
     pub spent_by_later_operation: bool,
     /// the node's mempool holds the transaction
     pub in_mempool: bool,
+    /// the selected chain's answer; None when the operation has no anchor or the chain could not be read
+    pub chain: Option<ChainAcceptance>,
 }
 
 /// A spent outpoint and what it held, as the node reported it when the operation was prepared.
@@ -1221,6 +1283,29 @@ impl PaymentKeyInventory {
         }
     }
 
+    /// The operation's selected-chain record, if it has one.
+    pub fn operation_chain(&self, id: &str) -> Option<&OperationChain> {
+        self.chain.iter().find(|c| c.id == id)
+    }
+
+    fn chain_mut(&mut self, id: &str) -> &mut OperationChain {
+        match self.chain.iter().position(|c| c.id == id) {
+            Some(i) => &mut self.chain[i],
+            None => {
+                self.chain.push(OperationChain { id: id.to_string(), ..Default::default() });
+                self.chain.last_mut().unwrap()
+            }
+        }
+    }
+
+    /// Records the node's sink before the operation's first submission; later submissions keep the first anchor.
+    pub fn anchor_operation(&mut self, id: &str, sink: [u8; 32]) -> Result<()> {
+        self.operation(id)?;
+        let chain = self.chain_mut(id);
+        chain.anchor.get_or_insert(sink);
+        Ok(())
+    }
+
     pub fn mark_submitted(&mut self, id: &str) -> Result<()> {
         let op = self.operation_mut(id)?;
         if op.state == OperationState::Submitting {
@@ -1276,27 +1361,40 @@ impl PaymentKeyInventory {
     }
 
     /// Applies current node evidence to a submitted, possibly submitted or accepted operation. Spent inputs alone
-    /// never identify their spender, even without a restore: entering Accepted requires an exact transaction output
-    /// or a proven descendant in the node's UTXO view. An accepted operation reopens only when one of its inputs is
-    /// unspent again (a reorg); outputs spent later are not a reason. Inputs stay reserved throughout.
+    /// never identify their spender, even without a restore: entering Accepted requires exact evidence, an output of
+    /// this transaction or a proven descendant in the node's UTXO view, or a selected-chain block accepting it.
+    /// An accepted operation reopens when one of its inputs is unspent again, or when the selected chain no longer
+    /// accepts it (its accepting block was reorganized away and no replacement block accepts it, as after a
+    /// conflicting spend). Outputs spent later are not a reason. Inputs stay reserved throughout.
     pub fn reconcile(&mut self, id: &str, evidence: &NodeEvidence) -> Result<()> {
         let op = self.operation_mut(id)?;
         if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
             return Ok(());
         }
-        let accepted = !evidence.any_input_unspent && (evidence.own_output_present || evidence.spent_by_later_operation);
+        let on_chain = match evidence.chain {
+            Some(ChainAcceptance::AcceptedBy(block)) => Some(Some(block)),
+            Some(ChainAcceptance::NotAccepted) => Some(None),
+            None => None,
+        };
+        let accepted = !evidence.any_input_unspent
+            && (evidence.own_output_present || evidence.spent_by_later_operation || matches!(on_chain, Some(Some(_))));
         if accepted {
             op.state = OperationState::Accepted;
         } else {
-            // Entering Accepted needs exact evidence. Leaving it needs the reorg signal, an input back in the UTXO
-            // set: once its outputs are spent (by the recipient, or a send-all without change) exact evidence is
-            // gone for good, and dropping back would leave a paid operation unresolved forever and block the intent.
-            if op.state == OperationState::Accepted && evidence.any_input_unspent {
+            // Without a selected-chain answer, once its outputs are spent (by the recipient, or a send-all without
+            // change) UTXO evidence is gone for good: only an input back in the UTXO set reopens it.
+            if op.state == OperationState::Accepted && (evidence.any_input_unspent || on_chain == Some(None)) {
                 op.state = OperationState::Submitted;
             }
             if evidence.in_mempool && op.state == OperationState::Submitting {
                 op.state = OperationState::Submitted;
             }
+        }
+        let accepted_now = op.state == OperationState::Accepted;
+        if let Some(block) = on_chain {
+            self.chain_mut(id).accepting_block = if accepted_now { block } else { None };
+        } else if !accepted_now && let Some(chain) = self.chain.iter_mut().find(|c| c.id == id) {
+            chain.accepting_block = None;
         }
         Ok(())
     }

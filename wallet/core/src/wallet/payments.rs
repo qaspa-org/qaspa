@@ -10,7 +10,9 @@
 
 use crate::imports::*;
 use crate::storage::local::interface::LocalStore;
-use crate::storage::payment_keys::{NodeEvidence, OperationState, PaymentKeyInventory, PaymentOperation, ReservedInput};
+use crate::storage::payment_keys::{
+    ChainAcceptance, NodeEvidence, OperationState, PaymentKeyInventory, PaymentOperation, ReservedInput,
+};
 use crate::tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PqPaymentSigner};
 use kaspa_consensus_core::config::params::{Params, pq_devnet_params};
 use kaspa_consensus_core::tx::Transaction;
@@ -779,7 +781,16 @@ impl Wallet {
     /// Submits the operation's original signed bytes after durably marking it possibly submitted.
     async fn pq_submit(&self, secret: &Secret, operation: &str, allow_restored: bool) -> Result<PaymentOperation> {
         self.pq_verify_node().await?;
-        let transaction = self.pq_update(secret, |inv| inv.mark_submitting(operation, allow_restored)).await?;
+        // the selected chain from here on is where an acceptance of this transaction can appear; committed with the
+        // possibly-submitted marker, before the first submission (a resubmission keeps the first anchor)
+        let sink = self.rpc_api().get_block_dag_info().await?.sink.as_bytes();
+        let transaction = self
+            .pq_update(secret, |inv| {
+                let transaction = inv.mark_submitting(operation, allow_restored)?;
+                inv.anchor_operation(operation, sink)?;
+                Ok(transaction)
+            })
+            .await?;
         // the writer is not held across the network call
         match self.rpc_api().submit_transaction((&transaction).into(), false).await {
             Ok(id) if id == transaction.id() => {
@@ -894,12 +905,52 @@ impl Wallet {
             own_output_present: visible_txids.contains(&txid),
             spent_by_later_operation: descendants.iter().any(|o| o.txid().is_some_and(|id| visible_txids.contains(&id))),
             in_mempool: false,
+            chain: None,
         };
         if evidence.any_input_unspent || !(evidence.own_output_present || evidence.spent_by_later_operation) {
             evidence.in_mempool = rpc.get_mempool_entry(txid, false, false).await.is_ok();
         }
+        // An unreadable chain (an anchor below the node's retention root, a chain changing while paged) gives no
+        // answer: the UTXO evidence above decides alone, as for an operation without an anchor.
+        if let Some(chain) = inventory.operation_chain(operation) {
+            evidence.chain = self.pq_chain_acceptance(txid, chain.accepting_block, chain.anchor).await.ok().flatten();
+        }
         self.pq_update(secret, |inv| inv.reconcile(operation, &evidence)).await?;
         self.pq_operation(secret, operation).await
+    }
+
+    /// Whether the node's current selected chain accepts `txid`, read with `get_virtual_chain_from_block` from the
+    /// block that last accepted it or else from the operation's anchor. Still on the chain, the accepting block still
+    /// accepts it. Otherwise (it was reorganized away, or only the anchor is known) the chain blocks added since are
+    /// searched, page by page from the last one returned, up to the current sink. None without a starting block.
+    async fn pq_chain_acceptance(
+        &self,
+        txid: TransactionId,
+        accepting: Option<[u8; 32]>,
+        anchor: Option<[u8; 32]>,
+    ) -> Result<Option<ChainAcceptance>> {
+        const MAX_PAGES: usize = 64;
+        let Some(start) = accepting.or(anchor) else { return Ok(None) };
+        let rpc = self.rpc_api();
+        let mut from = kaspa_hashes::Hash::from_bytes(start);
+        for page in 0..MAX_PAGES {
+            let view = rpc.get_virtual_chain_from_block(from, true, None).await?;
+            if page == 0 {
+                if accepting.is_some() && !view.removed_chain_block_hashes.contains(&from) {
+                    return Ok(Some(ChainAcceptance::AcceptedBy(start)));
+                }
+            } else if !view.removed_chain_block_hashes.is_empty() {
+                return Err(Error::custom("the selected chain changed while it was read"));
+            }
+            if let Some(found) = view.accepted_transaction_ids.iter().find(|a| a.accepted_transaction_ids.contains(&txid)) {
+                return Ok(Some(ChainAcceptance::AcceptedBy(found.accepting_block_hash.as_bytes())));
+            }
+            match view.added_chain_block_hashes.last() {
+                Some(last) => from = *last,
+                None => return Ok(Some(ChainAcceptance::NotAccepted)),
+            }
+        }
+        Err(Error::custom("the selected chain since the operation is too long to read"))
     }
 
     /// Current milliseconds, for receipts.

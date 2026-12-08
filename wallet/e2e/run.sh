@@ -276,10 +276,11 @@ session w2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq keys list" "bat
 balance_matches_node w2
 
 echo "== reorg: node B forks from A before a wallet payment, mines a heavier branch alone, then reconnects"
-B_RPC=$((RPC_PORT + 10)); B_P2P=$((P2P_PORT + 10)); B_P2P_ALONE=$((P2P_PORT + 12))
+B_RPC=$((RPC_PORT + 10)); B_BORSH=$((BORSH_PORT + 10)); B_P2P=$((P2P_PORT + 10)); B_P2P_ALONE=$((P2P_PORT + 12))
 start_b() { # p2p port, extra kaspad args
     "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
-        --appdir="$work/nodeB" --rpclisten=127.0.0.1:$B_RPC --listen=127.0.0.1:$1 "${@:2}" >>"$work/nodeB.log" 2>&1 &
+        --appdir="$work/nodeB" --rpclisten=127.0.0.1:$B_RPC --rpclisten-borsh=127.0.0.1:$B_BORSH \
+        --listen=127.0.0.1:$1 "${@:2}" >>"$work/nodeB.log" 2>&1 &
     b=$!; pids+=($b)
 }
 stop_b() { kill "$b"; wait "$b" 2>/dev/null || true; }
@@ -330,6 +331,61 @@ session g4 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PR_ID" 
 observe utxos "$BOB" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin); assert u.get(sys.argv[1]+":0",[0])[0]==400000000, u' "$PR" \
     || fail "bob's pR output after the reorg"
 echo "   pR $PR accepted again after the reorg; bob holds its 400000000 on the node; never re-signed"
+
+echo "== conflicting reorg: pC is accepted and bob spends its output; a heavier branch spends pC's input in a"
+echo "   conflicting payment signed by a copy of alice's wallet. pC's input stays spent and no output of it remains:"
+echo "   only the selected chain shows that pC is no longer accepted"
+B_URL="ws://host.docker.internal:$B_BORSH"
+start_b $B_P2P --connect=127.0.0.1:$P2P_PORT
+for _ in $(seq 120); do same_dag && break; sleep 1; done
+same_dag || fail "node B did not sync before the conflict"
+stop_b
+rm -rf "$work/alice2c" && cp -a "$work/alice2" "$work/alice2c"   # the same keys, as on another device
+session c1 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq balance" "^balance total="
+X=$("$OBSERVER_PYTHON" - "$work/c1.out" <<'PY'
+import json, re, sys
+out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
+mature = [(int(a), o) for o, a, flags in re.findall(r"^utxo (\w+:\d+) (\d+) (.*)$", out, re.M)
+          if "immature" not in flags and "reserved" not in flags and int(a) > 600000000]
+assert mature, out
+print(sorted(mature)[0][1])
+PY
+) || fail "no spendable output for pC"
+session c2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq send $BOB 500000000 1000000 separate from=$X" "^operation $ID [a-z]"
+PC_ID=$(grab c2 "^operation ($ID) submitted")
+PC=$(grab c2 'submitted: txid=(\w+)')
+mine 8
+session c3 bob "$NODE_URL" "pq open bob" "opened bob" "pq send-all $ALICE_R 1000000 separate" "^operation $ID [a-z]"
+BS=$(grab c3 'submitted: txid=(\w+)')
+mine 8
+session c4 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PC_ID" "^operation $ID [a-z]"
+[ "$(op_state c4 "$PC_ID")" = "accepted" ] || fail "pC not accepted before the conflicting reorg"
+observe utxos "$BOB" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin); assert not any(k.startswith(sys.argv[1]) for k in u), u' "$PC" \
+    || fail "bob did not spend pC's output"
+echo "   pC $PC accepted; bob spent its output in $BS"
+
+start_b $B_P2P_ALONE   # isolated: A cannot dial this port
+for _ in $(seq 60); do sink $B_RPC >/dev/null 2>&1 && break; sleep 1; done
+session c5 alice2c "$B_URL" "pq open alice" "opened alice" "pq send $ALICE_R 100000000 1000000 separate from=$X" "^operation $ID [a-z]"
+CF=$(grab c5 'submitted: txid=(\w+)')
+"$MINER_BIN" --node-url "grpc://127.0.0.1:$B_RPC" --payout-address "$PAYOUT" --threads 2 --target-bps 1 \
+    --stats-port 0 >>"$work/miner.log" 2>&1 &
+mb=$!; sleep 45; kill "$mb"; wait "$mb" 2>/dev/null || true
+stop_b
+start_b $B_P2P_ALONE --connect=127.0.0.1:$P2P_PORT
+for _ in $(seq 180); do same_dag && break; sleep 1; done
+same_dag || fail "A and B did not converge after the conflicting reorg"
+"$OBSERVER_PYTHON" "$here/observe.py" "$NODE_GRPC" utxos "$ALICE_R" "$BOB" >"$work/conflict-node.json"
+"$OBSERVER_PYTHON" - "$work/conflict-node.json" "$PC" "$CF" "$BS" <<'PY' || fail "the conflicting branch did not win on the node"
+import json, sys
+u, pc, cf, bs = json.load(open(sys.argv[1])), *sys.argv[2:]
+assert any(k.startswith(cf + ":") for k in u), ("the conflicting payment is not accepted", u)
+assert not any(k.startswith((pc + ":", bs + ":")) for k in u), ("pC or bob's spend survived", u)
+PY
+session c6 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PC_ID" "^operation $ID [a-z]"
+[ "$(op_state c6 "$PC_ID")" = "submitted" ] || fail "pC still reported $(op_state c6 "$PC_ID") after a conflicting reorg"
+[ "$(grab c6 'txid=(\w+)')" = "$PC" ] || fail "pC's transaction changed"
+echo "   the conflicting $CF won; pC $PC is no longer accepted (submitted, inputs reserved), never re-signed"
 
 cat "$work"/*.out >"$work/transcript.jsonl"
 echo "== PASS (transcript $work/transcript.jsonl)"
