@@ -375,6 +375,35 @@ Primary sources:
 - Falcon-512 padded verifier Draft PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
 - Official KIP index: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/README.md
 
+## 2.15 What Kaspa is actually prioritizing — a source-based trajectory snapshot
+
+The inspected upstream work is **not one approved PQ migration plan**. It is a set of proposals at different layers and maturity levels:
+
+| Upstream item | Layer | Exact status at 8 Dec 2026 | What it signals | What it does not establish |
+|---|---|---|---|---|
+| KIP-16 / rusty-kaspa #1176 | ZK precompile and proof verification | General KIP-16 framework Active; legacy STARK 0x21 retained for consensus compatibility but deprecated/unsound for new deployments; patched RISC Zero Groth16 SDK released | Kaspa is maintaining ZK infrastructure and responding to a concrete verifier security issue | A currently recommended PQ transaction signature or a sound new native PQ STARK verifier |
+| KIPs PR #50 | UTXO state commitment | Open, Proposed, zero review submissions/comments at re-check | Research into LtHash hardening, epoch remapping and count binding | Accepted consensus design, independent cryptanalysis, or proof that the proposed entropy is unbiased |
+| KIPs PR #37 (P2MR) | Output/script-tree format | Open, no formal KIP index entry; short proposal note | Reduce long-term exposure of classical public keys and provide MAST-like script commitments | PQ authorization or a deployable consensus specification |
+| KIPs PR #48 (P2SH/P2PKH) | Wallet/address convention | Open Draft KIP-22, no review submissions/comments at re-check | Avoid exposing a secp256k1 public key while an output is unspent, without a consensus change | Protection once the classical redeem script is spent |
+| rusty-kaspa PR #1192 | Client SDK verification | Open Draft; no review submissions at re-check | Let clients independently verify classical Schnorr inputs instead of trusting a node's attribution | A PQ scheme; the code explicitly verifies Schnorr P2PK spends |
+| rusty-kaspa PR #761 | Script verifier for Falcon-512 padded | Old Draft; last updated 9 Dec 2025; no review submissions; TODO/disabled call sites remain in diff | An attempted PQ script-verification experiment | A maintained, complete, WASM-capable or production-ready PQ verifier |
+| KIPs PR #49 | Covenant ID hashing | Open specification/test-vector clarification | Better exactness around BLAKE2b keying/domain separation and cross-implementation vectors | A PQ feature; it is a useful reminder that hash-tag semantics must be byte-exact |
+
+**Synthesis:** public upstream activity is strongest in programmability/covenants, wallet exposure reduction, ZK infrastructure maintenance and exploratory UTXO-accumulator research. The reviewed official KIP index and current rusty-kaspa open PR set do not show an adopted ML-DSA/SLH-DSA transaction-signature migration or a released PQ monetary authorization path. KOC1/KOC2 is an author prototype outside the official node release path. Therefore, it would be inaccurate to say "Kaspa is moving to a complete PQ chain" or to infer that Qaspa should follow P2MR, P2SH or LtHash. Equally, the lack of an adopted upstream PQ signature is not proof those proposals are bad; it means maturity and assurance evidence are still insufficient.
+
+**Qaspa's objective response:** borrow the useful research questions, not unverified conclusions. Keep direct Stage B ML-DSA authorization as the candidate; treat P2MR/P2SH as optional legacy-exposure/migration mechanisms only if Qaspa later needs them; keep MuHash as current implementation baseline while explicitly limiting state-security claims; and require a Qaspa-specific D19 proof/review decision before public Testnet claims. Do not expand MVP or change consensus merely to mirror upstream experimentation.
+
+Primary sources and inspected refs:
+- Official KIPs master: `d832dbd89347dcb16d3d83bf6755b081714cbcb2`
+- Rusty Kaspa master: `68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1`
+- KIPs PR #49: https://github.com/kaspanet/kips/pull/49
+- KIPs PR #50: https://github.com/kaspanet/kips/pull/50
+- P2MR PR #37: https://github.com/kaspanet/kips/pull/37
+- P2SH Draft PR #48: https://github.com/kaspanet/kips/pull/48
+- Schnorr SDK PR #1192: https://github.com/kaspanet/rusty-kaspa/pull/1192
+- Falcon verifier PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
+- KIP-16/RISC Zero update PR #1176: https://github.com/kaspanet/rusty-kaspa/pull/1176
+
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
 Inspected repository: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
