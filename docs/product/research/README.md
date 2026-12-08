@@ -36,6 +36,10 @@ RQ-18A–J is research under existing D07/D17/D18 and R19/R20. RQ-19A–F is res
 
 Kaspa's native RISC Zero STARK verifier tag `0x21` is documented as **unsound and deprecated**. Merged rusty-kaspa PR #1176 preserves the legacy 4.0.4 circuit only for consensus compatibility and separately updates the RISC Zero Groth16 SDK to patched 3.1.0/3.0.6. Important distinction: GHSA's detailed claim-substitution flaw concerns RISC Zero's Groth16 wrapper/recursion path; PR #1176 independently labels the legacy STARK circuit unsound. Generic BN254 Groth16 tag `0x20` is active but not PQ-safe. Do not describe Kaspa as offering a usable native PQ ZK verifier for new deployments. See [deep review §2.7](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md). The older RQ-14 row below refers to historical source discovery; its current status is superseded by this correction.
 
+## Proof-of-work quantum risk
+
+RQ Deep Review §2.11 separates quantum mining/Grover search from Shor attacks on signatures and from quantum hash collision analysis. It does not recommend a PoW change: Qaspa needs a kHeavyHash reversible-circuit cost model and GHOSTDAG/DAA accepted-reward simulation before making any claim. Keep this as Mainnet research/monitoring, not a new MVP feature.
+
 ## Hash security follow-up
 
 Do not select a state-commitment digest by output length alone. NIST IR 8547 distinguishes collision and preimage strength; IETF RFC 9958 separates the quantum threat to public-key schemes from hash primitives; the BLAKE3 specification targets 128-bit security for all stated goals despite its 256-bit default output. The exact hash-queue commitment game and digest composition need independent review before parameters are frozen. See [RQ Deep Review §2.9](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
