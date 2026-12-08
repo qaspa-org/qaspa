@@ -1,6 +1,6 @@
 # Qaspa — current project status
 
-**Snapshot:** 8 December 2026, exact-head query at 00:16 UTC. Master documentation HEAD before this status refresh: `784d557f289f7ba63c58f895de47954525fc717f`. The latest docs-only master commit has only stale-run housekeeping; no product Tests workflow was triggered for these documentation paths. This is a dated status board, not a live dashboard; re-check moving PRs and exact workflow results before acting.
+**Snapshot:** 8 December 2026, exact-head query at 00:17 UTC. Master documentation HEAD before this status refresh: `eb8d0eeb8094ff1c35bab2fdd8bba3a7f3c83192`. That master head has product Tests workflow `47952227263` queued and stale-run housekeeping `47952227274` pending; no PASS is claimed. This is a dated status board, not a live dashboard; re-check moving PRs and exact workflow results before acting.
 
 **Authority order:** [Product MVP](QASPA_MVP.md) and [Decision Register](DECISION_REGISTER.md) define accepted scope and decisions; [Launch Readiness Checklist](LAUNCH_READINESS_CHECKLIST.md) rolls up testnet/mainnet evidence; [Research Library](research/README.md) contains non-normative research. A research recommendation never overrides the accepted plan by itself.
 
