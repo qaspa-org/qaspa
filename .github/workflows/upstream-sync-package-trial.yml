@@ -25,7 +25,7 @@ on:
       - 'wallet/**'
       - 'wasm/**'
       - 'services/pool/**'
-      - '.github/workflows/**'
+      - '.github/workflows/upstream-sync-package-trial.yml'
   workflow_dispatch:
 
 permissions:
