@@ -64,7 +64,7 @@ The following is the live GitHub state checked while preparing this Goal on 9 De
 
 ### 3.1 Parent drift to reconcile
 
-At the time of this check, master was 27 commits ahead of the common #35/#37 base ae341d77. The delta includes shared workflow changes in:
+At the first review snapshot, master was 27 commits ahead of the common #35/#37 base ae341d77. The Goal publication and subsequent documentation corrections have since advanced master further. Treat the count as historical; re-read the live comparison before refreshing either branch. The delta includes shared workflow changes in:
 
 - .github/workflows/ci.yaml
 - .github/workflows/mldsa-tests.yml
@@ -298,7 +298,7 @@ At the latest check, Wallet Stage B run 48181012880 was in progress on HEAD 2910
 
 Acceptance: exact-current Wallet native tests, H4 and supplement are PASS with verified current Mining provenance and all required review findings resolved.
 
-### W0.7 — Bounded temporary RPC client shutdown
+### W0.10 — Bounded temporary RPC client shutdown
 
 This is a verification task, not a pre-approved refactor.
 
