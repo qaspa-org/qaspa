@@ -589,6 +589,39 @@ impl Wallet {
 
     // ~~~ ordinary send (P1-05)
 
+    /// Revalidate previously accepted operations for this exact intent immediately before creating a new one.
+    /// An unreadable chain is not evidence that the old payment is still accepted: fail closed instead of allowing
+    /// a duplicate while its selected-chain status is unknown.
+    async fn pq_revalidate_accepted_for_intent(
+        &self,
+        secret: &Secret,
+        destination: &str,
+        amount: Option<u64>,
+        sweep: bool,
+    ) -> Result<()> {
+        let inventory = self.pq_inventory(secret).await?;
+        let ids = inventory.accepted_intent_ids(destination, amount, sweep);
+        for id in ids {
+            let (txid, accepting, anchor) = {
+                let operation = inventory.operation(&id)?;
+                let txid = operation.txid().ok_or_else(|| Error::custom(format!("accepted payment {id} has no signed transaction")))?;
+                let chain = inventory.operation_chain(&id).ok_or_else(|| {
+                    Error::custom(format!("accepted payment {id} has no selected-chain anchor; refusing a duplicate send"))
+                })?;
+                (txid, chain.accepting_block, chain.anchor)
+            };
+            let acceptance = self
+                .pq_chain_acceptance(txid, accepting, anchor)
+                .await?
+                .ok_or_else(|| Error::custom(format!("cannot verify selected-chain status for accepted payment {id}; refusing a duplicate send")))?;
+            self.pq_update(secret, |inv| {
+                inv.reconcile(&id, &NodeEvidence { chain: Some(acceptance), ..Default::default() })
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Starts a new payment of `amount` to `destination` and returns it. The wallet issues the operation id (in this
     /// profile's retry scope); retrying is [`Self::pq_resume`] with that id, never a second `pq_send`. If an unresolved
     /// operation already pays the same destination and amount, the send is refused unless `separate` confirms that a
@@ -630,8 +663,9 @@ impl Wallet {
         if spendable < amount {
             return Err(Error::InsufficientFunds { additional_needed: amount - spendable, origin: "pq-send" });
         }
-        let chain = chain_id()?;
         let to = destination.to_string();
+        self.pq_revalidate_accepted_for_intent(secret, &to, Some(amount), false).await?;
+        let chain = chain_id()?;
         let (operation, change_address) = self
             .pq_update(secret, |inv| {
                 if !separate && let Some(pending) = inv.matching_unresolved(&to, amount, false) {
@@ -675,8 +709,9 @@ impl Wallet {
             )));
         }
         let total: u64 = spendable.iter().map(|u| u.amount).sum();
-        let chain = chain_id()?;
         let to = destination.to_string();
+        self.pq_revalidate_accepted_for_intent(secret, &to, None, true).await?;
+        let chain = chain_id()?;
         let operation = self
             .pq_update(secret, |inv| {
                 if !separate && let Some(pending) = inv.matching_unresolved(&to, total, true) {

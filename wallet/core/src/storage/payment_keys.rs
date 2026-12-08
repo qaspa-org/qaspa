@@ -210,7 +210,14 @@ pub(crate) struct PaymentKeyInventoryV2 {
 
 impl From<PaymentKeyInventoryV2> for PaymentKeyInventory {
     fn from(v2: PaymentKeyInventoryV2) -> Self {
-        let PaymentKeyInventoryV2 { batches, keys, operations, retry_scope, next_operation } = v2;
+        let PaymentKeyInventoryV2 { batches, keys, mut operations, retry_scope, next_operation } = v2;
+        // V2 has no selected-chain anchors. Never trust its cached Accepted state as current payment proof:
+        // retain the exact signed transaction and reservations, but require reconciliation before it is treated as paid.
+        for operation in &mut operations {
+            if operation.state == OperationState::Accepted {
+                operation.state = OperationState::Submitted;
+            }
+        }
         Self { batches, keys, operations, retry_scope, next_operation, chain: vec![] }
     }
 }
@@ -777,6 +784,7 @@ mod tests {
         inv.reconcile("a", &spent(Some(ChainAcceptance::AcceptedBy([2; 32])))).unwrap();
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
         assert_eq!(inv.operation_chain("a").unwrap().accepting_block, Some([2; 32]));
+        assert_eq!(inv.accepted_intent_ids("qaspa-dev1x", Some(100), false), vec!["a".to_string()]);
         // no chain answer (unreadable, or below the node's retention root): unchanged, as before
         inv.reconcile("a", &spent(None)).unwrap();
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
@@ -795,6 +803,7 @@ mod tests {
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
         assert_eq!(inv.operation_chain("a").unwrap().accepting_block, None);
         assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "the inputs stay reserved");
+        assert!(inv.accepted_intent_ids("qaspa-dev1x", Some(100), false).is_empty());
         assert!(inv.matching_unresolved("qaspa-dev1x", 100, false).is_some(), "unpaid again: the intent is unresolved");
         // re-accepted by a block of the new chain
         inv.reconcile("a", &spent(Some(ChainAcceptance::AcceptedBy([3; 32])))).unwrap();
@@ -895,6 +904,45 @@ mod tests {
     /// Measures the encrypted-payload size of a full wallet: MAX_INVENTORY_KEYS keys and MAX_OPERATIONS operations of
     /// the largest supported shape (6 inputs with full 3,739-byte witnesses, 2 outputs). Every write re-encrypts the
     /// whole payload, so this is also the per-write cost bound.
+    #[test]
+    fn v2_accepted_operation_requires_current_chain_proof_after_migration() {
+        let mut inv = with_change_keys(1);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "a", vec![input(1)]).unwrap();
+        inv.mark_submitting("a", false).unwrap();
+        inv.reconcile(
+            "a",
+            &NodeEvidence {
+                chain: Some(ChainAcceptance::AcceptedBy([2; 32])),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        let signed_bytes = borsh::to_vec(inv.operation("a").unwrap().transaction.as_ref().unwrap()).unwrap();
+
+        // V2 stores the accepted operation and signed bytes, but has no OperationChain anchor.
+        let v2 = PaymentKeyInventoryV2 {
+            batches: inv.batches.clone(),
+            keys: inv.keys.clone(),
+            operations: inv.operations.clone(),
+            retry_scope: inv.retry_scope,
+            next_operation: inv.next_operation,
+        };
+        let mut migrated = PaymentKeyInventory::from(v2);
+        let operation = migrated.operation("a").unwrap();
+        assert_eq!(operation.state, OperationState::Submitted);
+        assert!(operation.holds_inputs());
+        assert!(migrated.operation_chain("a").is_none());
+        assert!(migrated.reserved_outpoints(None).contains(&([1; 32], 0)));
+        assert_eq!(borsh::to_vec(operation.transaction.as_ref().unwrap()).unwrap(), signed_bytes);
+
+        // With no current output or selected-chain proof, migration must not preserve a stale Accepted marker.
+        migrated.reconcile("a", &NodeEvidence::default()).unwrap();
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted);
+        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_some());
+    }
+
     #[test]
     fn snapshot_bounds_are_measured() {
         use crate::storage::local::Payload;
@@ -1354,6 +1402,21 @@ impl PaymentKeyInventory {
         }
         self.next_operation += 1;
         format!("{:016x}-{}", self.retry_scope, self.next_operation)
+    }
+
+    /// Accepted records with the exact send intent. Callers must revalidate these against the current selected chain
+    /// before treating them as resolved and allowing a new operation with the same intent.
+    pub(crate) fn accepted_intent_ids(&self, destination: &str, amount: Option<u64>, sweep: bool) -> Vec<String> {
+        self.operations
+            .iter()
+            .filter(|operation| {
+                operation.state == OperationState::Accepted
+                    && operation.destination == destination
+                    && operation.sweep == sweep
+                    && amount.is_none_or(|amount| operation.amount == amount)
+            })
+            .map(|operation| operation.id.clone())
+            .collect()
     }
 
     /// An unresolved operation (not yet known accepted, not cancelled) with the same intent: an ordinary payment of
