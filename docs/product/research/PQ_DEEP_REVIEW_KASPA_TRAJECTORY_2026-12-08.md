@@ -119,6 +119,15 @@ The note specifies:
 8. Independently audit the cryptographic reduction for a fixed accepted header/root and the consensus encoding/domain separation. A hash-only design still relies on collision/second-preimage properties and correct state transition logic.
 9. Clarify the suggested BLAKE2b-384 vs BLAKE3 options: BLAKE3's 48-byte output does not imply a 384-bit internal chaining state. Select a hash based on a stated quantum/classical security target and implementation analysis, not digest output length alone.
 
+### Consensus-changing optimizations in the proposal must not be treated as implementation details
+
+The primary design note explicitly distinguishes:
+- **Same-root parallelization:** partition work only where the parent queue has at least 6s entries; workers must preserve the baseline per-spend six-entry cleanup and append order. This is intended to reproduce the baseline root.
+- **One cleanup pass per block:** append all net spends/creates and scan once. The note explicitly says this can change the root. It is a different consensus algorithm, not a performance-only refactor.
+- **Paged hashing:** page hashes are folded into the tail in order; the note explicitly says this format produces a different root from the per-event baseline.
+
+These must be treated as separate consensus variants. If Qaspa ever prototypes either variant, pin a distinct versioned algorithm and activation rule, publish cross-implementation vectors, and test that every node derives the same root for identical DAG history. Never silently substitute an optimization into the baseline rule.
+
 ### External reproduction and independent criticism (secondary evidence)
 
 A 6 December 2026 Kaspa News investigation describes a separate small program built from the proposal note. It reports more than 900,000 create/spend operations across random, bursty and steady traffic plus full drains; reconstructed coin lists and both endpoint hashes matched in those tests. The article reports normal queue occupancy at 68–84% of the stated limit and a deliberately adverse spend-near-tail pattern at 99.3% (888 entries for 446 live coins). It also calls out the history-dependent root, two queue copies and rollback log as storage costs. This is useful independent reproduction evidence for the algorithmic invariants, but it is not production Rust/RocksDB, formal verification, adversarial cryptanalysis or a consensus audit. Source: https://kaspa.news/articles/hash-it-out-inside-the-hash-queue-designed-to-replace-muhash-in-kaspa-and-the-push-for-january
