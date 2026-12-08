@@ -413,7 +413,7 @@ Do not conflate hashrate ownership, pool attribution, template selection, share 
 | LtHash16 as an unchanged dual-commitment backstop | 3/10 | The ePrint attack reports ~2^81 queries/~2^101 scalar operations, but exact parameter-specific support requirement (~550^8 elements) may dominate practical feasibility. Exact Kaspa mapping and Qaspa max support remain unverified. | Reproduce attack and support bound; derive Qaspa's supply-based maximum elements; compare strengthened parameters and costs; decide whether dual commitment adds meaningful independent security. |
 | Dual commitment improves migration safety | 4/10 | Plausible but disagreement and historical root semantics undefined. | Formal conjunctive rule, migration proof, fault injection and independent security argument. |
 | ML-DSA alone justifies "full-L1 PQ" | 1/10 | Category error: signatures do not cover state commitment, PoW, bootstrap, transport or history. | Layered claim and independent review of each trust boundary. |
-| Kaspa has selected one final PQ architecture | 2/10 | Multiple signature/state directions remain open; KIP-16 does specify a PQ-described STARK proof verifier, but this is not a complete PQ L1 migration. | Track KIP-16 activation separately; require accepted signature/state proposals, merged code, release notes, independent audit and deployment evidence. |
+| Kaspa has selected one final PQ architecture | 2/10 | Multiple signature/state directions remain open. Historical KIP-16 STARK 0x21 is now unsound/deprecated (§2.7); open KIPs PR #50 proposes epoch-bound LtHash but is not adopted (§2.12). No final PQ signature/state migration is evidenced. | Track each proposal's maturity; require accepted KIP, merged code, release notes, independent cryptographic audit and actual deployment/activation evidence. |
 
 Confidence is confidence in the assessment, not a cryptographic security level.
 
@@ -450,6 +450,18 @@ Every finding must be labelled **PRIMARY FACT**, **AUTHOR CLAIM**, **INDEPENDENT
 - KIP-17: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/kip-0017.md
 - KIP-20: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/kip-0020.md
 - KIP-21: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/kip-0021.md
+- Proposed epoch-bound LtHash KIP PR #50: https://github.com/kaspanet/kips/pull/50
+- Proposed KIP-XXXX source at pinned PR head: https://github.com/kaspanet/kips/blob/f2981bcad763fa664064fc1b8e2fc84e22ea143f/kip-XXXX.md
+- Kaspa native STARK deprecation / SDK update PR #1176: https://github.com/kaspanet/rusty-kaspa/pull/1176
+- RISC Zero GHSA-g6qg-9j8p-7j87: https://github.com/risc0/risc0/security/advisories/GHSA-g6qg-9j8p-7j87
+- Ethereum Foundation BN254 warning: https://blog.ethereum.org/en/2026/12/06/bn254-security-warning
+- Solana SIMD-0215: https://github.com/solana-foundation/solana-improvement-documents/blob/e1a275311c0297d8b7e024be968a350f219fcf01/proposals/0215-accounts-lattice-hash.md
+- Solana SIMD-0215 security clarification PR #669: https://github.com/solana-foundation/solana-improvement-documents/pull/669
+- Bitcoin BIP-360: https://bitcoin.org/bip/360/
+- Bitcoin BIP index / BIP-361 status: https://bitcoin.org/bips/
+- Ethereum PQ roadmap: https://pq.ethereum.org/
+- Ethereum protocol priorities, 7 Sep 2026: https://blog.ethereum.org/2026/09/07/protocol-priorities
+- Ethereum PQAI, 23 Nov 2026: https://blog.ethereum.org/2026/11/23/pqai-0
 - rusty-kaspa inspected master: https://github.com/kaspanet/rusty-kaspa/tree/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1
 - KOC inspected master: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
 - KOC issues #1/#2/#4: https://github.com/michaelsutton/kaspa-ots-chain/issues/1 ; https://github.com/michaelsutton/kaspa-ots-chain/issues/2 ; https://github.com/michaelsutton/kaspa-ots-chain/issues/4
