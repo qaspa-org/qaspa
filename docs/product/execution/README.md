@@ -8,7 +8,7 @@ For a delegated end-to-end Wallet owner, start with [WALLET_GOAL.md](WALLET_GOAL
 
 For a delegated end-to-end Services owner, start with [SERVICES_GOAL.md](SERVICES_GOAL.md), then the [Services/release implementation card](SERVICES_RELEASE.md). The goal does not assign public release authorization or merge of its parents.
 
-For the follow-on Wallet/Services contributor covering G7 service-side recovery, current H5 qualification and G9 release/operations preparation, start with [Network Recovery & Release Goal](NETWORK_RECOVERY_RELEASE_GOAL.md). It extends existing P2-08/P3 packages and does not transfer C/N or public-release ownership.
+For the follow-on Wallet/Services contributor responsible for integrating the complete Stage B candidate and proving system integrity end-to-end (including G7 recovery, G8 services consistency and G9 release/operations rehearsal), start with [Stage B End-to-End Integration & System Integrity Goal](NETWORK_RECOVERY_RELEASE_GOAL.md). It extends existing P2-08/P3 packages and does not transfer C/N or public-release ownership.
 
 Read the repository [agent instructions](../../../AGENTS.md), [product scope](../QASPA_MVP.md), [team rules](../TEAM_EXECUTION.md) and the relevant phase before starting. Keep publication and discussion in qaspa-org/qaspa. Do not publish in upstream repositories or create upstream cross-references revealing this fork; record upstream provenance as plain SHAs and paths. Pass this boundary to every helper.
 
