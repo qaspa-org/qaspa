@@ -8,7 +8,7 @@
 
 **Detailed data/control contract:** [Chain, reward and service accounting](../details/CHAIN_ACCOUNTING.md) defines the source-to-effect reward ledger, actual UTXO context, job/payout binding and cross-component observation rules used by these packages.
 
-**Mining decentralization research (RQ-18 v9):** [source dossier](../research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) collects fair-launch, ASIC/rental-hash, pool, payout and 51%/reorg sources without selecting a design. Solo-first remains the accepted Stage B sequence; pool accounting remains later scope unless the owner decides before Mainnet that it is needed. This does not add a Phase 2 package or block existing solo/ASIC/reward E2E.
+**Mining decentralization research (RQ-18 v10):** [source dossier](../research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) collects fair-launch, ASIC/rental-hash, pool, payout and 51%/reorg sources without selecting a design. Solo-first remains the accepted Stage B sequence; pool accounting remains later scope unless the owner decides before Mainnet that it is needed. This does not add a Phase 2 package or block existing solo/ASIC/reward E2E.
 
 **Network bootstrap and identity research (RQ-19 v6):** [source dossier and source audit](../research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) found inherited Kaspa genesis/seed/network defaults, no immutable Chain ID/genesis field in the current P2P version message, peer-address provenance gaps and unqualified public-profile address admission. These are existing P0-03/G1 and P2-01 obligations, not a new discovery service or a new phase.
 
