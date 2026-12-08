@@ -55,6 +55,10 @@ The new upstream comparison is a synthesis, not a replacement for the deeper Qas
 
 The Ethereum Foundation's 6 Dec 2026 warning says BN254 should be treated as insecure even against classical attackers in systems relying on it. This is distinct from Shor's quantum threat and from the RISC Zero GHSA / Kaspa legacy STARK deprecation. Qaspa has no BN254 proof-verifier requirement in Stage B; do not add ZK or import BN254 based on upstream precedent. See [RQ Deep Review](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
 
+## Cross-chain PQ migration comparison
+
+The deep review now compares Kaspa with Bitcoin BIP-360/BIP-361 (draft output/migration proposals) and Ethereum's leanXMSS/leanVM, account abstraction and hash-based commitment roadmap. Use these as comparative design evidence, not as Qaspa decisions. Bitcoin's P2MR mitigates long-exposure key risk but is not a PQ signature; Ethereum's hash-based validator signatures introduce state/aggregation costs; Kaspa's current native STARK 0x21 is deprecated. See [RQ Deep Review §2.10](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
+
 ## How agents should use this library
 
 **Authority and evidence states**
