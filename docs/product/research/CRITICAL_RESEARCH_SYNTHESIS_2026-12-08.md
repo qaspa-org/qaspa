@@ -38,6 +38,7 @@ The latest inspected official upstream state still does not show an adopted PQ t
 
 - KIPs PR #50 (epoch-bound LtHash, count binding and DAG-derived entropy) remains **open / Proposed**. Its assumptions around entropy bias, remapping and same-cardinality collision resistance remain unproven.
 - KIPs PR #37 (P2MR) and PR #48 (P2SH/P2PKH convention) remain unmerged. P2MR and P2SH are key-exposure reduction while unspent, not PQ authorization.
+- The external KOC1/KOC2 OTS-covenant prototype remains experimental. KOC1 issue #4 is still open: current master and open salt-hardening PR #3 retain the terminal-guard `previous == guard` path, while KOC2 rejects it. PR #3 addresses multi-target salt only, not one-time-key consumption. This is not an official Kaspa node feature or a human-audited mainnet vulnerability; see [RQ Deep Review §3](PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md).
 - Rusty Kaspa PR #1192 is a Draft for **classical Schnorr** SDK input verification, not PQ.
 - Rusty Kaspa PR #761 is an old Draft Falcon-512 verifier with TODO/disabled integration paths and WASM dependency issues; FN-DSA/FIPS 206 remains under development.
 - Rusty Kaspa PR #1186 is a separate DAGKnight branch proposal for a versioned conflict-zone voting tree (block-hash leaves and signed-work scores). It is not a UTXO commitment, LtHash/MuHash replacement or PQ proposal; do not conflate its UMC acronym with UTXO multiset commitment.
