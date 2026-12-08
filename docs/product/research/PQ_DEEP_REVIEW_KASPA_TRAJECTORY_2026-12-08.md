@@ -25,7 +25,7 @@
 At the inspected `kaspanet/kips` master, the README lists KIP-16 (ZK precompile), KIP-17 (covenants), KIP-20 (covenant IDs) and KIP-21 (partitioned sequencing commitment). It does not list a finalized PQ signature scheme or a finalized UTXO commitment replacement.
 
 - KIP-17/20 supply covenant and lineage primitives; they are not PQ signatures.
-- KIP-16 concerns ZK proof verification; the proof system, circuit and verifier need their own security assessment.
+- KIP-16 defines two precompiles: Groth16 tag 0x20 (explicitly not quantum-safe) and RISC0-Succinct STARK tag 0x21 (described by the KIP as providing post-quantum proof verification). This is a proof-verification capability, not a PQ transaction signature or UTXO commitment. The KIP is marked Active; that status alone does not prove mainnet activation. Verify exact deployment/activation and verifier revisions separately.
 - KIP-21's `SeqStateRoot` is explicitly distinct from the UTXO commitment. It must not be mistaken for a MuHash replacement.
 - A tentative roadmap and public research prototypes are not consensus approval.
 
