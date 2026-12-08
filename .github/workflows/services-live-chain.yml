@@ -10,12 +10,19 @@ on:
       - 'services/e2e-tests/live-chain/**'
       - 'testing/integration/examples/pq_pay.rs'
       - '.github/workflows/services-live-chain.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
   workflow_dispatch:
   push:
-    branches: [master]
+    branches: [master, mvp/services]
     paths:
+      - 'services/indexer/**'
+      - 'services/api/**'
+      - 'services/socket/**'
+      - 'services/explorer/**'
       - 'services/e2e-tests/live-chain/**'
+      - 'testing/integration/examples/pq_pay.rs'
       - '.github/workflows/services-live-chain.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
 
 permissions:
   contents: read

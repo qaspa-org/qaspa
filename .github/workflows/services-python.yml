@@ -1,10 +1,10 @@
 name: Services Python
 on:
   push:
-    branches: [master]
-    paths: ['services/indexer/**', 'services/socket/**', '.github/workflows/services-python.yml']
+    branches: [master, mvp/services]
+    paths: ['services/indexer/**', 'services/socket/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   pull_request:
-    paths: ['services/indexer/**', 'services/socket/**', '.github/workflows/services-python.yml']
+    paths: ['services/indexer/**', 'services/socket/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   workflow_dispatch:
 permissions:
   contents: read
