@@ -57,6 +57,17 @@ Therefore: do not treat unchanged LtHash16 as a strong second commitment from he
 
 Kaspa R&D Weekly reports a two-node shadow test of MuHash+LtHash with negligible processing overhead at 10 BPS but about 2.2 GB extra pruned storage. This is secondary-reported author data, not an audited benchmark or security proof. Reproduce with exact code, retention horizon, encoding and pruning policy: https://kaspa-lens.com/kaspa/rnd-weekly/quantum-resistant-vault-prototype-needs-no-hard-fork-2026-w49
 
+### A useful external comparator: Solana's LtHash proposal
+
+Solana's public SIMD-0215 proposal is a concrete example of how to evaluate the same ePrint attack rather than relying on the query exponent alone:
+- It proposes LtHash with BLAKE3, 2,048-byte output and arithmetic modulo 2^16 for account-state hashing.
+- It explicitly notes that only accounts with nonzero lamport balances contribute, and that valid total capitalization fits in a u64. Therefore a valid state has fewer than 2^64 such accounts; two states together have fewer than 2^65 elements, far below the attack's 550^8 (~2^72.83) support requirement.
+- On that bounded state model, the proposal argues the evaluated collision attack is infeasible for Solana's account hash. It also acknowledges a key trade-off: LtHash does not provide inclusion/exclusion proofs.
+
+This is a valuable primary proposal and a more rigorous argument than saying "2^81 queries is too high". But it is **Solana-specific**: its u64 capitalization bound and nonzero-account inclusion rule do not automatically apply to Qaspa UTXOs. Qaspa needs its own owner-approved supply cap, minimum spendable output, zero-value UTXO rule, and exact mapping from each UTXO to LtHash elements. Do not copy Solana's conclusion or parameter choice without proving those invariants for Qaspa.
+
+Primary proposal: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0215-accounts-lattice-hash.md
+
 ## 2.6 Kaspa's tentative PQ plan — do not mistake it for an adopted roadmap
 
 The 6 December R&D Weekly report records a tentative sequence: review/publish the Argent vault as a KCC; research faster opcode versions; implement "QuHash" on testnet-11 (not defined in the report); consider a SPHINCS+/SLH-DSA opcode; and consider Starknet STARK support. It also records debate about native versus covenant verification and whether to expose hash-chain and flexible sighash opcodes.
