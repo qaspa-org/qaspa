@@ -92,8 +92,12 @@ PY
 fi
 
 OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
-H4_LABEL="$label" H4_RECEIPT_OUT="$work/h4-receipt.json" H4_WORK_DIR_OUT="$h4_work_pointer" \
+H4_LABEL="$label" H4_EXPECTED_MINING_HEAD="${sha:-}" H4_RECEIPT_OUT="$work/h4-receipt.json" H4_WORK_DIR_OUT="$h4_work_pointer" \
     H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" "$here/h4.sh" "$work/h4-input.json"
+if [ "$label" = H4 ]; then
+    current_head="$(gh pr view 34 -R qaspa-org/qaspa --json headRefOid -q .headRefOid)"
+    [ "$current_head" = "$sha" ] || fail "Mining HEAD changed while H4 was running: $sha -> $current_head"
+fi
 # the same disposable chain stays available for Services (H5): the node's database after H4 is kept, never reset
 # Stop the actual node via its handled SIGINT, not the shell hosting its background process.
 docker exec "$node" bash -c 'kill -INT "$(cat /work/node.pid)"'

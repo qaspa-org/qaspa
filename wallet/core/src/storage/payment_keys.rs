@@ -782,7 +782,16 @@ mod tests {
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
         // a reorg replaced its accepting block with a branch where a conflicting transaction spends the same input:
         // the input stays spent and no output of it remains, but the chain no longer accepts it
-        inv.reconcile("a", &spent(Some(ChainAcceptance::NotAccepted))).unwrap();
+        // Even stale positive UTXO evidence cannot override the selected chain's explicit negative.
+        inv.reconcile(
+            "a",
+            &NodeEvidence {
+                own_output_present: true,
+                spent_by_later_operation: true,
+                ..spent(Some(ChainAcceptance::NotAccepted))
+            },
+        )
+        .unwrap();
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
         assert_eq!(inv.operation_chain("a").unwrap().accepting_block, None);
         assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "the inputs stay reserved");
@@ -1391,8 +1400,14 @@ impl PaymentKeyInventory {
             Some(ChainAcceptance::NotAccepted) => Some(None),
             None => None,
         };
+        // An explicit selected-chain negative is authoritative over a stale UTXO snapshot. Only when the
+        // chain read is unavailable may an own output or exact descendant prove acceptance by UTXO evidence.
         let accepted = !evidence.any_input_unspent
-            && (evidence.own_output_present || evidence.spent_by_later_operation || matches!(on_chain, Some(Some(_))));
+            && match on_chain {
+                Some(Some(_)) => true,
+                Some(None) => false,
+                None => evidence.own_output_present || evidence.spent_by_later_operation,
+            };
         if accepted {
             op.state = OperationState::Accepted;
         } else {
@@ -1412,16 +1427,6 @@ impl PaymentKeyInventory {
             chain.accepting_block = None;
         }
         Ok(())
-    }
-
-    pub fn mark_accepted(&mut self, id: &str) -> Result<()> {
-        let op = self.operation_mut(id)?;
-        if matches!(op.state, OperationState::Submitting | OperationState::Submitted) {
-            op.state = OperationState::Accepted;
-            Ok(())
-        } else {
-            Err(Error::custom(format!("payment operation {id} is {:?}", op.state)))
-        }
     }
 
     /// Cancels an operation that was never handed to a node. Its inputs are released. Its change key is released too

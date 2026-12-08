@@ -3,18 +3,22 @@ name: Wallet Stage B qualification
 on:
   pull_request:
     paths:
-      - 'wallet/core/src/storage/payment_keys.rs'
-      - 'wallet/core/src/wallet/payments.rs'
+      - 'wallet/core/src/storage/**'
+      - 'wallet/core/src/encryption.rs'
+      - 'wallet/core/src/wallet/**'
       - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
       - '.github/workflows/wallet-stage-b.yml'
   workflow_dispatch:
   push:
     branches: [master]
     paths:
-      - 'wallet/core/src/storage/payment_keys.rs'
-      - 'wallet/core/src/wallet/payments.rs'
+      - 'wallet/core/src/storage/**'
+      - 'wallet/core/src/encryption.rs'
+      - 'wallet/core/src/wallet/**'
       - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
       - '.github/workflows/wallet-stage-b.yml'
 
@@ -121,12 +125,15 @@ jobs:
             wallet/e2e/h4_standin.sh 2>&1 | tee wallet-evidence/h4-rehearsal.log
             grep -F '== STAND-IN PASS' wallet-evidence/h4-rehearsal.log
             printf 'H4=NOT_RUN (no successful or active exact-head Mining Baseline for %s)\n' "$mining_head" | tee wallet-evidence/h4-status.txt
+            exit 1
           else
             # The script rechecks actual run provenance and retains only public receipt and closed node data.
             RUN_H4_SUPPLEMENT=1 H4_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/h4" wallet/e2e/h4_from_artifact.sh --run "$run" 2>&1 | tee wallet-evidence/h4.log
             grep -F '== H4 SUPPLEMENT PASS' wallet-evidence/h4.log
             test -s wallet-evidence/h4/h4-receipt.json
             test -s wallet-evidence/h4/h4-artifact.sha256
+            latest_mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+            [ "$latest_mining_head" = "$mining_head" ] || { echo "Mining HEAD changed before H4 handoff: $mining_head -> $latest_mining_head"; exit 1; }
             printf 'H4=PASS (Mining run %s; source %s)\n' "$run" "$mining_head" | tee wallet-evidence/h4-status.txt
           fi
       - name: Preserve qualification output

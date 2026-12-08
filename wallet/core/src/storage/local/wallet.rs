@@ -112,23 +112,28 @@ pub(crate) mod durable {
     }
 
     pub fn temp_path(path: &Path) -> PathBuf {
+        use rand::RngCore;
+        let mut nonce = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut nonce);
         let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(".tmp");
+        name.push(format!(".{}.tmp", faster_hex::hex_string(&nonce)));
         path.with_file_name(name)
     }
 
     pub fn replace(path: &Path, write: impl FnOnce(&mut BufWriter<&File>) -> Result<()>) -> Result<()> {
         let temp = temp_path(path);
+        let mut options = OpenOptions::new();
+        // Exclusive creation refuses an existing file or symlink; never truncate/follow a planted path.
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            // the snapshot is encrypted, but its metadata and size are not for other local users
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // If creation fails, this name is not ours and must not be removed in the error path.
+        let file = options.open(&temp)?;
         let before_rename = (|| -> Result<()> {
-            let mut options = OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                // the snapshot is encrypted, but its metadata and size are not for other local users
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let file = options.open(&temp)?;
             let mut writer = BufWriter::new(&file);
             write(&mut writer)?;
             writer.flush()?;
@@ -168,22 +173,34 @@ pub(crate) mod durable {
         let mut nonce = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut nonce);
         let temp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), faster_hex::hex_string(&nonce)));
+        publish_new_at(path, &temp, write)
+    }
+
+    /// Testable publication boundary. On exclusive-open failure the pre-existing temporary name is not ours,
+    /// so it is deliberately left untouched.
+    pub(super) fn publish_new_at(
+        path: &Path,
+        temp: &Path,
+        write: impl FnOnce(&mut BufWriter<&File>) -> Result<()>,
+    ) -> Result<()> {
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // Keep this outside the cleanup closure: a failed create_new must never unlink somebody else's file.
+        let file = options.open(temp)?;
         let before_link = (|| -> Result<()> {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let file = options.open(&temp)?;
             let mut writer = BufWriter::new(&file);
             write(&mut writer)?;
             writer.flush()?;
             drop(writer);
             file.sync_all()?;
             hook::at(Stage::TempSynced)?;
-            std::fs::hard_link(&temp, path).map_err(|err| match err.kind() {
+            std::fs::hard_link(temp, path).map_err(|err| match err.kind() {
                 std::io::ErrorKind::AlreadyExists => {
                     Error::custom(format!("{} exists; a backup never overwrites a file", path.display()))
                 }
@@ -191,11 +208,11 @@ pub(crate) mod durable {
             })
         })();
         if let Err(err) = before_link {
-            let _ = std::fs::remove_file(&temp);
+            let _ = std::fs::remove_file(temp);
             return Err(err);
         }
         let after_link = (|| -> Result<()> {
-            std::fs::remove_file(&temp)?;
+            std::fs::remove_file(temp)?;
             hook::at(Stage::Renamed)?;
             #[cfg(unix)]
             File::open(dir)?.sync_all()?;
@@ -294,7 +311,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     mod publish_new {
-        use super::super::durable::{Stage, hook, publish_new};
+        use super::super::durable::{Stage, hook, publish_new, publish_new_at};
         use crate::result::Result;
         use std::io::Write;
 
@@ -355,6 +372,23 @@ mod tests {
             assert_eq!(std::fs::read(&victim).unwrap(), b"victim bytes");
         }
 
+        #[cfg(unix)]
+        #[test]
+        fn a_preexisting_temporary_symlink_is_not_followed_or_removed() {
+            let dir = tempfile::tempdir().unwrap();
+            let victim = dir.path().join("victim");
+            std::fs::write(&victim, b"victim bytes").unwrap();
+            let path = dir.path().join("wallet.backup");
+            let temp = dir.path().join(".wallet.backup.fixed.tmp");
+            std::os::unix::fs::symlink(&victim, &temp).unwrap();
+
+            let err = publish_new_at(&path, &temp, |file| Ok(file.write_all(b"backup")?)).unwrap_err();
+            assert!(err.to_string().contains("File exists") || err.to_string().contains("file exists"), "{err}");
+            assert!(std::fs::symlink_metadata(&temp).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(&victim).unwrap(), b"victim bytes");
+            assert!(!path.exists());
+        }
+
         #[test]
         fn a_failure_before_publication_leaves_nothing() {
             let dir = tempfile::tempdir().unwrap();
@@ -372,6 +406,31 @@ mod tests {
             let err = publish(&path, b"backup").unwrap_err();
             assert!(matches!(err, crate::error::Error::WalletStorageUncertain(_)), "{err}");
             assert_eq!(std::fs::read(&path).unwrap(), b"backup");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod durable_replace {
+        use super::super::durable::{replace, temp_path};
+        use std::io::Write;
+
+        #[cfg(unix)]
+        #[test]
+        fn replace_uses_exclusive_random_temp_and_never_follows_legacy_symlink() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wallet.dat");
+            let victim = dir.path().join("victim");
+            let legacy = dir.path().join("wallet.dat.tmp");
+            std::fs::write(&path, b"old wallet").unwrap();
+            std::fs::write(&victim, b"victim bytes").unwrap();
+            std::os::unix::fs::symlink(&victim, &legacy).unwrap();
+
+            assert_ne!(temp_path(&path), temp_path(&path), "each replacement gets a fresh unpredictable name");
+            replace(&path, |file| Ok(file.write_all(b"new wallet")?)).unwrap();
+
+            assert_eq!(std::fs::read(&path).unwrap(), b"new wallet");
+            assert_eq!(std::fs::read(&victim).unwrap(), b"victim bytes");
+            assert!(std::fs::symlink_metadata(&legacy).unwrap().file_type().is_symlink());
         }
     }
 

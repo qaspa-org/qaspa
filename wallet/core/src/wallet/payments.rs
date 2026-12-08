@@ -78,6 +78,18 @@ async fn bounded<T>(step: impl std::future::Future<Output = Result<T>>, deadline
     }
 }
 
+/// Validate the identity and readiness advertised by the exact RPC connection being used.
+/// The expected chain and genesis come from trusted client configuration, never from the response.
+fn verify_pq_server_info(info: &kaspa_rpc_core::GetServerInfoResponse) -> Result<()> {
+    let params = params();
+    info.verify_pq_identity(kaspa_hashes::Hash::from_bytes(chain_id()?), params.genesis.hash)
+        .map_err(|err| Error::custom(format!("the connected node is not pq-devnet-1: {err}")))?;
+    if !info.is_synced {
+        return Err(Error::custom("the connected node is not synced"));
+    }
+    Ok(())
+}
+
 /// One record per outpoint: outpoint -> amount.
 pub type UtxoView = AHashMap<(TransactionId, u32), u64>;
 
@@ -168,12 +180,7 @@ impl Wallet {
             return Err(Error::custom(format!("PQ payments need network {}, not {}", params.net, self.network_id()?)));
         }
         let info = self.rpc_api().get_server_info().await?;
-        info.verify_pq_identity(kaspa_hashes::Hash::from_bytes(chain_id()?), params.genesis.hash)
-            .map_err(|err| Error::custom(format!("the connected node is not pq-devnet-1: {err}")))?;
-        if !info.is_synced {
-            return Err(Error::custom("the connected node is not synced"));
-        }
-        Ok(())
+        verify_pq_server_info(&info)
     }
 
     // ~~~ keys and backup (P1-04)
@@ -332,9 +339,20 @@ impl Wallet {
                 let _ = bounded(async { Ok(watch.stop_notify(listener, scope().into()).await?) }, deadline, "stop_notify").await;
                 let _ = bounded(async { Ok(watch.unregister_listener(listener).await?) }, deadline, "unregister_listener").await;
             }
-            // a lost connection may not close cleanly: bounded, and then dropped either way
-            let _ = bounded(async { Ok(watch.disconnect().await?) }, deadline, "watch disconnect").await;
-            match outcome? {
+            // disconnect shuts down the transport AND both temporary background RPC services. Do not
+            // cancel this cleanup future at the watch deadline: dropping it would leave those services running.
+            let disconnect = watch.disconnect().await;
+            let end = match (outcome, disconnect) {
+                (Err(err), Ok(())) => return Err(err),
+                (Err(err), Err(cleanup)) => {
+                    return Err(Error::custom(format!("{err}; watch disconnect failed: {cleanup}")));
+                }
+                (Ok(_), Err(cleanup)) => {
+                    return Err(Error::custom(format!("watch disconnect failed: {cleanup}")));
+                }
+                (Ok(end), Ok(())) => end,
+            };
+            match end {
                 WatchEnd::Deadline => break,
                 WatchEnd::Disconnected => {
                     report.reconnects += 1;
@@ -388,7 +406,28 @@ impl Wallet {
             connect_timeout: Some(std::time::Duration::from_millis(WATCH_STEP_MS)),
             ..Default::default()
         };
-        bounded(async { Ok(watch.connect(Some(options)).await.map(|_| ())?) }, deadline, "watch connect").await?;
+        if let Err(err) = bounded(async { Ok(watch.connect(Some(options)).await.map(|_| ())?) }, deadline, "watch connect").await {
+            return match watch.disconnect().await {
+                Ok(()) => Err(err),
+                Err(cleanup) => Err(Error::custom(format!("{err}; failed to stop temporary watch client: {cleanup}"))),
+            };
+        }
+        // This is a distinct transport: the wallet's earlier identity check does not establish this socket's peer.
+        let identity = bounded(
+            async {
+                let info = watch.rpc_api().get_server_info().await?;
+                verify_pq_server_info(&info)
+            },
+            deadline,
+            "watch node identity check",
+        )
+        .await;
+        if let Err(err) = identity {
+            return match watch.disconnect().await {
+                Ok(()) => Err(err),
+                Err(cleanup) => Err(Error::custom(format!("{err}; failed to stop temporary watch client: {cleanup}"))),
+            };
+        }
         Ok(watch)
     }
 
@@ -879,7 +918,7 @@ impl Wallet {
     /// Reads the node's current view of a submitted, possibly submitted or accepted operation. Require exact
     /// transaction evidence: an unspent output of this transaction or a descendant whose signed inputs link back
     /// to it. A conflicting spend or vanished outputs without a known descendant leave a not-yet-accepted outcome
-    /// unknown; once accepted, only an input back in the UTXO set (a reorg) reopens it. A mempool entry marks it
+    /// unknown; once accepted, an input back in the UTXO set or selected-chain evidence that it is no longer accepted reopens it. A mempool entry marks it
     /// submitted; absence from the mempool proves nothing.
     pub async fn pq_reconcile(&self, secret: &Secret, operation: &str) -> Result<PaymentOperation> {
         let inventory = self.pq_inventory(secret).await?;
@@ -979,6 +1018,44 @@ impl Wallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn valid_pq_server_info() -> kaspa_rpc_core::GetServerInfoResponse {
+        let params = params();
+        kaspa_rpc_core::GetServerInfoResponse {
+            rpc_api_version: 1,
+            rpc_api_revision: 1,
+            server_version: "test".to_string(),
+            network_id: params.net,
+            has_utxo_index: true,
+            is_synced: true,
+            virtual_daa_score: 0,
+            has_stealth_support: false,
+            has_mldsa_master: false,
+            mldsa_master_enabled: false,
+            mldsa_master_activation_daa: None,
+            pq_chain_id: Some(kaspa_hashes::Hash::from_bytes(chain_id().unwrap())),
+            genesis_hash: Some(params.genesis.hash),
+            pq_payment_version: Some(1),
+        }
+    }
+
+    #[test]
+    fn watch_connection_identity_rejects_wrong_chain_genesis_and_unsynced_peer() {
+        let valid = valid_pq_server_info();
+        assert!(verify_pq_server_info(&valid).is_ok());
+
+        let mut wrong_chain = valid.clone();
+        wrong_chain.pq_chain_id = Some(kaspa_hashes::Hash::from_bytes([0xA5; 32]));
+        assert!(verify_pq_server_info(&wrong_chain).is_err());
+
+        let mut wrong_genesis = valid.clone();
+        wrong_genesis.genesis_hash = Some(kaspa_hashes::Hash::from_bytes([0x5A; 32]));
+        assert!(verify_pq_server_info(&wrong_genesis).is_err());
+
+        let mut unsynced = valid;
+        unsynced.is_synced = false;
+        assert!(verify_pq_server_info(&unsynced).is_err());
+    }
 
     fn op(n: u8) -> (TransactionId, u32) {
         (TransactionId::from_bytes([n; 32]), 0)

@@ -255,6 +255,13 @@ if [ -n "$miner" ]; then
 fi
 selected_checkpoint >"$work/selected.json" || fail "H4 lost selected-chain acceptance at the paused checkpoint"
 
+# Qualified H4 must still refer to the exact Mining head whose H3 artifact was consumed.
+if [ -n "${H4_EXPECTED_MINING_HEAD:-}" ]; then
+    command -v gh >/dev/null 2>&1 || fail "gh is required for the final H3 provenance check"
+    current_mining_head="$(gh pr view 34 -R qaspa-org/qaspa --json headRefOid -q .headRefOid)"
+    [ "$current_mining_head" = "$H4_EXPECTED_MINING_HEAD" ] || fail "Mining HEAD changed during H4: $H4_EXPECTED_MINING_HEAD -> $current_mining_head"
+fi
+
 "$OBSERVER_PYTHON" - "$work/h4-receipt.json" <<PY
 import json
 json.dump({
