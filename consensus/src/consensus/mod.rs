@@ -170,7 +170,8 @@ where
     I: IntoIterator<Item = TransactionOutpoint>,
     F: FnMut(&TransactionOutpoint) -> Result<bool, String>,
 {
-    let mut chunk_outpoints = HashSet::new();
+    let outpoints = outpoints.into_iter();
+    let mut chunk_outpoints = HashSet::with_capacity(outpoints.size_hint().0);
     for outpoint in outpoints {
         if !chunk_outpoints.insert(outpoint)
             || is_already_imported(&outpoint).map_err(PruningImportError::UtxoSetImportError)?
@@ -206,12 +207,20 @@ mod pruning_point_utxo_import_tests {
         let second = outpoint(2, 0);
         let mut imported_prefix = HashSet::new();
 
-        validate_pruning_point_utxo_chunk([first, second], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+        validate_pruning_point_utxo_chunk([first, second], |candidate| {
+            Ok(imported_prefix.contains(candidate))
+        })
+        .unwrap();
         imported_prefix.insert(first);
         imported_prefix.insert(second);
 
-        let result = validate_pruning_point_utxo_chunk([first], |candidate| Ok(imported_prefix.contains(candidate)));
-        assert!(matches!(result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+        let result = validate_pruning_point_utxo_chunk([first], |candidate| {
+            Ok(imported_prefix.contains(candidate))
+        });
+        assert!(matches!(
+            result,
+            Err(PruningImportError::DuplicateUtxoOutpoint(_))
+        ));
     }
 
     #[test]
@@ -221,18 +230,29 @@ mod pruning_point_utxo_import_tests {
         let third = outpoint(3, 0);
         let mut imported_prefix = HashSet::new();
 
-        validate_pruning_point_utxo_chunk([first, second], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+        validate_pruning_point_utxo_chunk([first, second], |candidate| {
+            Ok(imported_prefix.contains(candidate))
+        })
+        .unwrap();
         imported_prefix.insert(first);
         imported_prefix.insert(second);
 
-        validate_pruning_point_utxo_chunk([third], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+        validate_pruning_point_utxo_chunk([third], |candidate| {
+            Ok(imported_prefix.contains(candidate))
+        })
+        .unwrap();
     }
 
     #[test]
     fn aborts_when_existing_outpoint_lookup_fails() {
         let candidate = outpoint(1, 0);
-        let result = validate_pruning_point_utxo_chunk([candidate], |_| Err("database read failed".to_owned()));
-        assert!(matches!(result, Err(PruningImportError::UtxoSetImportError(_))));
+        let result = validate_pruning_point_utxo_chunk([candidate], |_| {
+            Err("database read failed".to_owned())
+        });
+        assert!(matches!(
+            result,
+            Err(PruningImportError::UtxoSetImportError(_))
+        ));
     }
 }
 

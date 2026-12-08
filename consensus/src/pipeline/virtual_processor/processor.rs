@@ -101,7 +101,10 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-fn combine_pruning_utxo_entries(multiset: &mut MuHash, entries: &[(TransactionOutpoint, Arc<UtxoEntry>)]) {
+fn combine_pruning_utxo_entries(
+    multiset: &mut MuHash,
+    entries: &[(TransactionOutpoint, Arc<UtxoEntry>)],
+) {
     for (outpoint, entry) in entries {
         multiset.combine(&MuHash::from_utxo(outpoint, entry));
     }
@@ -122,8 +125,14 @@ mod pruning_utxo_multiset_tests {
     #[test]
     fn persisted_store_multiset_matches_the_exact_imported_outpoint_set() {
         let entries = vec![
-            (TransactionOutpoint::new(1.into(), 0), Arc::new(UtxoEntry::default())),
-            (TransactionOutpoint::new(2.into(), 1), Arc::new(UtxoEntry::default())),
+            (
+                TransactionOutpoint::new(1.into(), 0),
+                Arc::new(UtxoEntry::default()),
+            ),
+            (
+                TransactionOutpoint::new(2.into(), 1),
+                Arc::new(UtxoEntry::default()),
+            ),
         ];
 
         let mut imported = MuHash::new();
@@ -134,7 +143,9 @@ mod pruning_utxo_multiset_tests {
         combine_pruning_utxo_entries(&mut persisted, &entries);
         let persisted_hash = persisted.finalize();
 
-        assert!(verify_persisted_pruning_utxo_multiset(expected_hash, persisted_hash).is_ok());
+        assert!(
+            verify_persisted_pruning_utxo_multiset(expected_hash, persisted_hash).is_ok()
+        );
 
         let mut incomplete_store = MuHash::new();
         combine_pruning_utxo_entries(&mut incomplete_store, &entries[..1]);
@@ -1214,7 +1225,9 @@ impl VirtualStateProcessor {
                 virtual_write
                     .utxo_set
                     .write_from_iterator_without_cache(entries.into_iter())
-                    .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+                    .map_err(|error| {
+                        PruningImportError::UtxoSetImportError(error.to_string())
+                    })?;
             }
 
             let persisted_multiset_hash = persisted_multiset.finalize();
