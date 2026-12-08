@@ -25,7 +25,7 @@
 At the inspected `kaspanet/kips` master, the README lists KIP-16 (ZK precompile), KIP-17 (covenants), KIP-20 (covenant IDs) and KIP-21 (partitioned sequencing commitment). It does not list a finalized PQ signature scheme or a finalized UTXO commitment replacement.
 
 - KIP-17/20 supply covenant and lineage primitives; they are not PQ signatures.
-- KIP-16 defines two precompiles: Groth16 tag 0x20 (explicitly not quantum-safe) and RISC0-Succinct STARK tag 0x21 (described by the KIP as providing post-quantum proof verification). This is a proof-verification capability, not a PQ transaction signature or UTXO commitment. The KIP is marked Active; that status alone does not prove mainnet activation. Verify exact deployment/activation and verifier revisions separately.
+- Historical KIP-16 text defines Groth16 tag 0x20 (not quantum-safe) and RISC0-Succinct STARK tag 0x21 (originally described as post-quantum). **Current status supersedes that description:** tag 0x21 is now documented as unsound/deprecated for new deployments (see §2.7); it is retained only for legacy consensus compatibility. This is proof verification, not a PQ transaction signature or UTXO commitment.
 - KIP-21's `SeqStateRoot` is explicitly distinct from the UTXO commitment. It must not be mistaken for a MuHash replacement.
 - A tentative roadmap and public research prototypes are not consensus approval.
 
@@ -166,7 +166,7 @@ A further review is needed before selecting BLAKE2b/BLAKE3/SHA-2/SHA-3 parameter
 - IETF [RFC 9958 (June 2026)](https://datatracker.ietf.org/doc/html/rfc9958) distinguishes the quantum impact on public-key cryptography from symmetric/hash primitives: Shor threatens discrete-log/factoring assumptions, while hash functions face a lower and different quantum threat, principally search speedups. It explicitly warns that "PQC" normally refers to asymmetric algorithms, not hash functions.
 - NIST [IR 8547 (October 2026)](https://csrc.nist.gov/pubs/ir/8547/final) uses security categories based on concrete attack types. Its table classifies collision search on SHA-256 as category 2 and SHA3-384 as category 4; its hash table lists classical collision strengths 128 bits for SHA-256/SHA-512/256, 192 bits for SHA-384, and 256 bits for SHA-512. Do not mix these classical strengths with a claimed quantum query complexity or with a particular commitment's full attack game.
 - The BLAKE3 specification says BLAKE3 targets **128-bit security for all its stated goals** (preimage, second-preimage, collision and indifferentiability), despite a 256-bit default output and 256-bit key. Therefore, choosing a 48-byte BLAKE3 XOF output does not automatically establish 192-bit collision security. The output length, internal construction, proof model and target security must be reviewed together. Source: https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.tex
-- Hash-queue note's suggestion of BLAKE2b-384 outer record/link hashes and BLAKE2b-256 root is a proposal, not a proven parameter choice. Evaluate the exact domain-separated composition and whether the outer root, record links and header commitment require collision, second-preimage, preimage or binding security under different adversarial capabilities.
+- Hash-queue note's suggestion of BLAKE2b-384 outer record/link hashes and BLAKE2b-256 root is a proposal, not a proven parameter choice. Evaluate the exact domain-separated composition and whether the root, record links and header commitment require collision, second-preimage, preimage or binding security under different adversarial capabilities.
 
 **Required common hash analysis for Qaspa**
 1. Separate collision resistance, second-preimage resistance, preimage resistance, target collision, chosen-prefix collision, and binding to a previously fixed accepted header. The attacker's goal and whether they can choose both states before or after a header is fixed materially changes the relevant game.
@@ -231,7 +231,7 @@ Sources:
 
 | Ecosystem | Public direction | Maturity evidenced | What it does NOT prove |
 |---|---|---|---|
-| Kaspa | Covenant OTS prototype; tentative native hash-signature/STARK work; hash queue/LtHash experiments; legacy STARK 0x21 deprecated. | Public experimental repos, active KIPs and merged SDK/security response; no final PQ signature/UTXO replacement migration evidenced. | Not a complete PQ network migration or an adopted final architecture. |
+| Kaspa | Covenant OTS prototype; tentative native hash-signature work; hash queue/LtHash experiments; historical STARK 0x21 now unsound/deprecated (§2.7). | Public experimental repos, active KIPs and merged SDK/security response; no final PQ signature/UTXO replacement migration evidenced. | Not a complete PQ network migration or an adopted final architecture. |
 | Bitcoin | BIP-360 P2MR and BIP-361 legacy signature migration proposals. | Draft proposals; not activated. | No deployed PQ signatures or complete protection from short-exposure attacks. |
 | Ethereum | leanXMSS/leanVM, account abstraction, hash-based blob commitments and multi-client interop. | EF states an end-2027 goal for PQ posture; its September protocol-priorities snapshot places temporary MV-PQ at J* and full L* readiness later (2029 Strawmap planning snapshot). | Neither date is a confirmed fork promise; MV-PQ is explicitly a reduced-guarantee temporary safeguard, not full PQ completion. |
 | Qaspa | ML-DSA-44 Stage B candidate; separate research on state commitment and chain identity. | Candidate implementation plus open independent review/qualification; no public Mainnet launch. | Cannot claim full-L1 PQ security from payment signatures alone. |
@@ -329,12 +329,12 @@ Compare complete transaction bytes (script/redeem script, witness, public key, s
 
 ## 6. RQ-05/RQ-15 — wallet lifecycle and authorization
 
-KOC1 signs a specific outpoint and transaction; KOC2 signs a stable covenant ID/guard payment intent, which supports top-ups/sponsor changes but changes the authorization and expiry model. Qaspa full-context ML-DSA avoids a custom covenant vault, but must still bind chain identity, prevouts, amounts, outputs, fee envelope, signer intent and original signed bytes.
+KOC1 signs a specific outpoint and transaction; KOC2 signs a stable covenant ID/guard payment intent, which supports top-ups/sponsor changes but changes the authorization and expiry model. Qaspa full-context ML-DSA avoids a custom covenant vault, but must still bind chain identity, prevouts, amounts, outputs, fee envelope, signer intent and original signed bytes. Fee/sponsor/input replacement and expiry/cancel are comparative future-design questions, not first-B scope; first B excludes RBF/abandon and its retry path must reuse the exact original signed bytes.
 
 Questions to resolve with adversarial scenarios:
 1. What exactly is authorized if fee, sponsor, change or input set changes?
-2. Can a recipient front-run/replace its own state without invalidating a valid sender intent?
-3. Can pending payments remain stuck indefinitely? Who can safely expire/cancel without a second conflicting signature?
+2. Can a recipient front-run/replace its own state without invalidating a valid sender intent? Research only; do not add a new B acceptance requirement.
+3. Can pending payments remain stuck indefinitely? Who can safely expire/cancel without a second conflicting signature? Research only; B excludes RBF/abandon and retries the original signed bytes.
 4. What is the supported wallet model: single writer, multi-device, hardware signer, cloud backup, or older snapshot restore?
 5. Which state is covered by key backup, outgoing-operation journal and chain history separately?
 6. What if operation ID, password, device or last backup is lost?
