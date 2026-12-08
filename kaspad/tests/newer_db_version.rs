@@ -56,7 +56,7 @@ fn relation_key(prefix: DatabaseStorePrefixes, level: u8) -> Vec<u8> {
 
 fn assert_v6_migration_fixture(root: &Path, max_level: u8) {
     let metadata = open_metadata(root);
-    assert_eq!(metadata.version().unwrap(), LATEST_DB_VERSION);
+    assert_eq!(metadata.version(), LATEST_DB_VERSION);
     let directory = metadata.active_consensus_dir_name().unwrap().expect("migrated DB must retain its active consensus");
     drop(metadata);
 
@@ -138,12 +138,12 @@ fn newer_db_requires_confirmation_and_preserves_refused_data() {
             assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
             assert!(stdout.contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"));
             assert!(!marker.exists(), "approved reset did not replace the database");
-            assert_eq!(open_metadata(root).version().unwrap(), LATEST_DB_VERSION);
+            assert_eq!(open_metadata(root).version(), LATEST_DB_VERSION);
         } else {
             assert_eq!(output.status.code(), Some(1), "{stdout}");
             assert!(!stdout.contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"));
             assert_eq!(fs::read(marker).unwrap(), b"test-only database data");
-            assert_eq!(open_metadata(root).version().unwrap(), LATEST_DB_VERSION + 1);
+            assert_eq!(open_metadata(root).version(), LATEST_DB_VERSION + 1);
         }
     }
 }
@@ -199,5 +199,5 @@ fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
         String::from_utf8_lossy(&restarted.stdout),
         String::from_utf8_lossy(&restarted.stderr)
     );
-    assert_v6_migration_fixture(root, max_level, &proof_key);
+    assert_v6_migration_fixture(root, max_level);
 }
