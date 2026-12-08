@@ -154,21 +154,21 @@ There is a second, distinct game that must not be conflated with fixed-target se
 
 ### 4.3 The missing reduction: an equal-subset relation is not yet a fixed-state opening
 
-The 2026 theorem is a genuine worst-case algorithm for its stated *list problem*, but the reduction to a Qaspa fixed-header snapshot opening must be made explicit. The theorem receives a list of (n) exponent values and returns two distinct subsets (S_1,S_2) with equal sum modulo (q). In the MuHash group this gives an equal-product relation among the corresponding group elements. It does **not**, by itself, prove that an arbitrary already-committed full UTXO set has a different valid opening.
+The 2026 theorem is a genuine worst-case algorithm for its stated *list problem*, but the reduction to a Qaspa fixed-header snapshot opening must be made explicit. The theorem receives a list of \(n\) exponent values and returns two distinct subsets \(S_1,S_2\) with equal sum modulo \(q\). In the MuHash group this gives an equal-product relation among the corresponding group elements. It does **not**, by itself, prove that an arbitrary already-committed full UTXO set has a different valid opening.
 
-A candidate embedding would need to construct (n=3072) independently variable record pairs ((b_i,c_i)), and define
-[
+A candidate embedding would need to construct \(n=3072\) independently variable record pairs \((b_i,c_i)\), and define
+\[
 a_i=\log_g(\operatorname{Elem}(c_i))-
     \log_g(\operatorname{Elem}(b_i))\pmod{q},
 \qquad q=p-1.
-]
-The theorem's relation (sum_{i\in S_1}a_i=\sum_{i\in S_2}a_i\pmod q) would then imply
-[
+\]
+The theorem's relation \(\sum_{i\in S_1}a_i=\sum_{i\in S_2}a_i\pmod q\) would then imply
+\[
 \prod_{i\in S_1}\frac{\operatorname{Elem}(c_i)}{\operatorname{Elem}(b_i)}
 =
 \prod_{i\in S_2}\frac{\operatorname{Elem}(c_i)}{\operatorname{Elem}(b_i)}.
-]
-A full-state opening could be formed by making the committed state contain (b_i) for (i\in S_1) and (c_i) for (i\in S_2), then swapping those choices in the alternative snapshot, while leaving the common complement unchanged. This is a *possible reduction shape*, not a completed attack.
+\]
+A full-state opening could be formed by making the committed state contain \(b_i\) for \(i\in S_1\) and \(c_i\) for \(i\in S_2\), then swapping those choices in the alternative snapshot, while leaving the common complement unchanged. This is a *possible reduction shape*, not a completed attack.
 
 It has several load-bearing constraints that the abstract theorem does not solve:
 
@@ -178,9 +178,9 @@ It has several load-bearing constraints that the abstract theorem does not solve
 4. If the attacker can arrange both sides entirely from attacker-controlled outputs before the header is fixed, the result may establish a chosen-state collision or poisoned snapshot, but it does not demonstrate theft from victim-owned UTXOs.
 5. The complete alternative must preserve outpoint uniqueness, database key semantics, aggregate accumulation, and the exact accepted header commitment. A relation over group elements alone is insufficient.
 
-The theorem's parameter condition is met numerically for the candidate modulus: (q=p-1=2^{3072}-1{,}103{,}718 < 2^{3072}-1), with (n=3072). Here (n) is the **number of exponent/ratio entries**, not merely the bit length of the modulus. Thus the (O^*(3^{2n/7})=O^*(2^{1391.14})) theorem bound is conditional on supplying 3,072 such entries and the paper's standard circuit model augmented with coherent read-write QRAQM. The paper assumes polylogarithmic-time coherent access to stored list/dictionary entries; it does not price a physical QRAM, reversible Qaspa record-pair generator, Shor discrete-log stage, or fault-tolerant resource costs.
+The theorem's parameter condition is met numerically for the candidate modulus: \(q=p-1=2^{3072}-1{,}103{,}718 < 2^{3072}-1\), with \(n=3072\). Here \(n\) is the **number of exponent/ratio entries**, not merely the bit length of the modulus. Thus the \(O^*(3^{2n/7})=O^*(2^{1391.14})\) theorem bound is conditional on supplying 3,072 such entries and the paper's standard circuit model augmented with coherent read-write QRAQM. The paper assumes polylogarithmic-time coherent access to stored list/dictionary entries; it does not price a physical QRAM, reversible Qaspa record-pair generator, Shor discrete-log stage, or fault-tolerant resource costs.
 
-**Disposition:** retain the 2026 result as an important attack on the *abstract modular balance subproblem*. Do not call (2^{1391.14}) a Qaspa attack cost or a lower bound on MuHash security. The fixed-state record-pair embedding, especially its selected-chain and victim-ownership constraints, remains unproven and must be independently reviewed.
+**Disposition:** retain the 2026 result as an important attack on the *abstract modular balance subproblem*. Do not call \(2^{1391.14}\) a Qaspa attack cost or a lower bound on MuHash security. The fixed-state record-pair embedding, especially its selected-chain and victim-ownership constraints, remains unproven and must be independently reviewed.
 
 ## 5. What this changes — and what it does not
 
