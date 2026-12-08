@@ -67,6 +67,8 @@ pub struct Args {
     #[serde(rename = "netsuffix")]
     pub testnet_suffix: u32,
     pub devnet: bool,
+    /// Independent, disposable compact-PQ qualification network.
+    pub pq_devnet: bool,
     pub simnet: bool,
     pub archival: bool,
     pub sanity: bool,
@@ -119,6 +121,7 @@ impl Default for Args {
             testnet: false,
             testnet_suffix: 10,
             devnet: false,
+            pq_devnet: false,
             simnet: false,
             archival: false,
             sanity: false,
@@ -207,6 +210,9 @@ impl Args {
     }
 
     pub fn network(&self) -> NetworkId {
+        if self.pq_devnet {
+            return NetworkId::new(NetworkType::Devnet);
+        }
         match (self.testnet, self.devnet, self.simnet) {
             (false, false, false) => NetworkId::new(NetworkType::Mainnet),
             (true, false, false) => NetworkId::with_suffix(NetworkType::Testnet, self.testnet_suffix),
@@ -370,6 +376,7 @@ Setting to 0 prevents the preallocation and sets the maximum to {}, leading to 0
                 .help("Testnet network suffix number"),
         )
         .arg(arg!(--devnet "Use the development test network").env("KASPAD_DEVNET"))
+        .arg(arg!(--"pq-devnet" "Use the isolated compact-PQ qualification network"))
         .arg(arg!(--simnet "Use the simulation test network").env("KASPAD_SIMNET"))
         .arg(arg!(--archival "Run as an archival node: avoids deleting old block data when moving the pruning point (Warning: heavy disk usage)").env("KASPAD_ARCHIVAL"))
         .arg(arg!(--sanity "Enable various sanity checks which might be compute-intensive (mostly performed during pruning)").env("KASPAD_SANITY"))
@@ -531,6 +538,7 @@ impl Args {
             testnet: arg_match_unwrap_or::<bool>(&m, "testnet", defaults.testnet),
             testnet_suffix: arg_match_unwrap_or::<u32>(&m, "netsuffix", defaults.testnet_suffix),
             devnet: arg_match_unwrap_or::<bool>(&m, "devnet", defaults.devnet),
+            pq_devnet: arg_match_unwrap_or::<bool>(&m, "pq-devnet", defaults.pq_devnet),
             simnet: arg_match_unwrap_or::<bool>(&m, "simnet", defaults.simnet),
             archival: arg_match_unwrap_or::<bool>(&m, "archival", defaults.archival),
             sanity: arg_match_unwrap_or::<bool>(&m, "sanity", defaults.sanity),

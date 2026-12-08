@@ -29,8 +29,8 @@ use crate::{keypair::PublicKey, sign::Signature};
 /// assert!(!verify(b"Wrong message", &signature, &keypair.public_key));
 /// ```
 pub fn verify(message: &[u8], signature: &Signature, public_key: &PublicKey) -> bool {
+    use ml_dsa::Verifier;
     use ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
-    use signature::Verifier;
 
     // Security check: signature and public key must be from same level
     if signature.level() != public_key.level() {

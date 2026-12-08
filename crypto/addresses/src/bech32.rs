@@ -97,6 +97,10 @@ fn conv5to8(payload: &[u8]) -> Vec<u8> {
 
 impl Address {
     pub(crate) fn encode_payload(&self) -> String {
+        if self.prefix == Prefix::PqDevnet {
+            let address = crate::payment::encode(self);
+            return address[self.prefix.as_str().len() + 1..].into();
+        }
         // Convert into 5 bits vector
         let fivebit_payload = conv8to5(&[[self.version as u8].as_slice(), self.payload.as_slice()].concat());
         let fivebit_prefix = self.prefix.as_str().as_bytes().iter().copied().map(|c| c & 0x1fu8);
@@ -110,6 +114,14 @@ impl Address {
     }
 
     pub(crate) fn decode_payload(prefix: Prefix, address: &str) -> Result<Self, AddressError> {
+        if prefix == Prefix::PqDevnet {
+            // Structured Address objects expose the encoded payload separately.
+            // Text input rejects a colon above this helper, keeping one text codec.
+            if address.len() != 59 {
+                return Err(AddressError::BadPayload);
+            }
+            return crate::payment::decode(&alloc::format!("qaspa-dev11{address}"));
+        }
         // From letters to bytes
         let mut err = Ok(());
         let address_u5 = address
@@ -143,6 +155,9 @@ impl Address {
         let payload_u8 = conv5to8(payload_u5);
         let (version_byte, payload) = payload_u8.split_first().ok_or(AddressError::BadPayload)?;
         let version: Version = (*version_byte).try_into()?;
+        if version == Version::PubKeyMLDSAHash {
+            return Err(AddressError::BadPayload);
+        }
 
         // Stealth prefixes must only be used with stealth version bytes (and vice versa).
         if prefix.is_stealth() != (version == Version::Stealth) {

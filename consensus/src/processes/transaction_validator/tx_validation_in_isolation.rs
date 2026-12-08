@@ -14,6 +14,22 @@ impl TransactionValidator {
     /// on checks here to be truly independent and avoid calling it multiple times wherever possible
     /// (e.g., BBT relies on mempool in isolation checks even though virtual daa score might have changed)   
     pub fn validate_tx_in_isolation(&self, tx: &Transaction) -> TxResult<()> {
+        if self.pq_chain_id.is_some() && !tx.is_coinbase() {
+            use kaspa_consensus_core::constants::{PQ_PAYMENT_MAX_INPUTS, PQ_PAYMENT_MAX_OUTPUTS};
+            if tx.inputs.is_empty()
+                || tx.inputs.len() > PQ_PAYMENT_MAX_INPUTS
+                || tx.outputs.is_empty()
+                || tx.outputs.len() > PQ_PAYMENT_MAX_OUTPUTS
+                || !tx.subnetwork_id.is_native()
+                || tx.gas != 0
+                || !tx.payload.is_empty()
+            {
+                return Err(TxRuleError::UnsupportedPqShape);
+            }
+            if let Some((index, input)) = tx.inputs.iter().enumerate().find(|(_, input)| input.sig_op_count != 1) {
+                return Err(TxRuleError::WrongSigOpCount(index, input.sig_op_count as u64, 1));
+            }
+        }
         self.check_transaction_inputs_in_isolation(tx)?;
         self.check_transaction_outputs_in_isolation(tx)?;
         self.check_coinbase_in_isolation(tx)?;
@@ -95,6 +111,16 @@ impl TransactionValidator {
 
     // The main purpose of this check is to avoid overflows when calculating transaction mass later.
     fn check_transaction_script_public_keys(&self, tx: &Transaction) -> TxResult<()> {
+        if self.pq_chain_id.is_some() {
+            use kaspa_txscript::script_class::ScriptClass;
+            if let Some(index) = tx
+                .outputs
+                .iter()
+                .position(|output| ScriptClass::from_script(&output.script_public_key) != ScriptClass::PubKeyMLDSAHash)
+            {
+                return Err(TxRuleError::UnsupportedPqOutput(index));
+            }
+        }
         if let Some(i) = tx.outputs.iter().position(|out| out.script_public_key.script().len() > self.max_script_public_key_len) {
             return Err(TxRuleError::TooBigScriptPublicKey(i, self.max_script_public_key_len));
         }

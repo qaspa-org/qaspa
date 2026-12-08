@@ -12,6 +12,8 @@ pub mod standard;
 #[cfg(feature = "wasm32-sdk")]
 pub mod wasm;
 
+#[cfg(test)]
+mod pq_payment_tests;
 pub mod runtime_sig_op_counter;
 
 use std::io::Write;
@@ -41,6 +43,11 @@ use crate::runtime_sig_op_counter::RuntimeSigOpCounter;
 pub use standard::*;
 
 pub const MAX_SCRIPT_PUBLIC_KEY_VERSION: u16 = 16;
+/// Fixed compact PQ payment contract; interpreted natively only by an explicit PQ profile.
+pub const PQ_SCRIPT_VERSION: u16 = kaspa_consensus_core::constants::PQ_PAYMENT_SCRIPT_VERSION;
+pub const PQ_OUTPUT_SIZE: usize = kaspa_consensus_core::constants::PQ_PAYMENT_COMMITMENT_SIZE;
+/// Two canonical PUSHDATA2 items: ML-DSA-44 signature + ALL, then public key.
+pub const PQ_SIGNATURE_SCRIPT_SIZE: usize = kaspa_consensus_core::constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE;
 /// Stealth address script version (Native SegWit style - no opcodes)
 pub const STEALTH_SCRIPT_VERSION: u16 = 16;
 /// Size of stealth output in ScriptPublicKey: [33B R][1B tag][32B P_dest]
@@ -102,6 +109,7 @@ pub struct TxScriptEngine<'a, T: VerifiableTransaction, Reused: SigHashReusedVal
     num_ops: i32,
     runtime_sig_op_counter: RuntimeSigOpCounter,
     opcode_execution_log_buffer: Option<&'a mut dyn Write>,
+    pq_chain_id: Option<[u8; 32]>,
 }
 
 pub fn parse_script<T: VerifiableTransaction, Reused: SigHashReusedValues>(
@@ -152,7 +160,9 @@ pub fn get_sig_op_count<T: VerifiableTransaction>(tx: &T, input_idx: usize) -> R
     let utxo = tx.utxo(input_idx).ok_or_else(|| TxScriptError::InvalidInputIndex(input_idx as i32, tx.inputs().len()))?;
 
     // Stealth outputs always have exactly 1 signature operation
-    if utxo.script_public_key.version() == STEALTH_SCRIPT_VERSION {
+    if utxo.script_public_key.version() == STEALTH_SCRIPT_VERSION
+        || ScriptClass::from_script(&utxo.script_public_key) == ScriptClass::PubKeyMLDSAHash
+    {
         return Ok(1);
     }
 
@@ -185,7 +195,9 @@ pub fn get_sig_op_count_upper_bound<T: VerifiableTransaction, Reused: SigHashReu
     prev_script_public_key: &ScriptPublicKey,
 ) -> u64 {
     // Stealth outputs always have exactly 1 signature operation
-    if prev_script_public_key.version() == STEALTH_SCRIPT_VERSION {
+    if prev_script_public_key.version() == STEALTH_SCRIPT_VERSION
+        || ScriptClass::from_script(prev_script_public_key) == ScriptClass::PubKeyMLDSAHash
+    {
         return 1;
     }
 
@@ -261,10 +273,17 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             num_ops: 0,
             runtime_sig_op_counter: RuntimeSigOpCounter::new(u8::MAX),
             opcode_execution_log_buffer: None,
+            pq_chain_id: None,
         }
     }
 
     /// Returns the number of signature operations used in script execution.
+    /// Set the trusted immutable PQ profile. No identity is learned from the witness.
+    pub fn with_pq_chain_id(mut self, chain_id: Option<[u8; 32]>) -> Self {
+        self.pq_chain_id = chain_id;
+        self
+    }
+
     pub fn used_sig_ops(&self) -> u8 {
         self.runtime_sig_op_counter.used_sig_ops()
     }
@@ -313,6 +332,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             num_ops: 0,
             runtime_sig_op_counter: RuntimeSigOpCounter::new(input.sig_op_count),
             opcode_execution_log_buffer: None,
+            pq_chain_id: None,
         }
     }
 
@@ -328,6 +348,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             // Runtime sig op counting is not needed for standalone scripts, only inputs have sig op count value
             runtime_sig_op_counter: RuntimeSigOpCounter::new(u8::MAX),
             opcode_execution_log_buffer: None,
+            pq_chain_id: None,
         }
     }
 
@@ -417,6 +438,12 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
         let (scripts, is_p2sh) = match &self.script_source {
             ScriptSource::TxInput { tx, input, utxo_entry, is_p2sh, idx } => {
                 let version = utxo_entry.script_public_key.version();
+
+                // The strict profile gate must precede all inherited version handling,
+                // including the forward-version success path.
+                if let Some(chain_id) = self.pq_chain_id {
+                    return self.execute_pq_spend(*tx, *idx, input, utxo_entry, chain_id);
+                }
 
                 // Native SegWit style Stealth validation - no opcodes, direct Schnorr verify
                 if version == STEALTH_SCRIPT_VERSION {
@@ -740,6 +767,32 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             }
             _ => Err(TxScriptError::NotATransactionInput),
         }
+    }
+
+    fn execute_pq_spend(
+        &mut self,
+        tx: &T,
+        input_index: usize,
+        input: &TransactionInput,
+        entry: &UtxoEntry,
+        chain_id: [u8; 32],
+    ) -> Result<(), TxScriptError> {
+        let commitment = extract_pq_commitment(&entry.script_public_key)?;
+        if input.sig_op_count != 1 {
+            return Err(TxScriptError::PqPayment("payment requires exactly one signature operation".into()));
+        }
+        let (signature, public_key) = parse_pq_signature_script(&input.signature_script)?;
+        let actual_commitment = kaspa_mldsa::payment_commitment(public_key).map_err(|_| TxScriptError::PubKeyFormat)?;
+        if actual_commitment != commitment {
+            return Err(TxScriptError::PqPayment("public key does not authorize this output".into()));
+        }
+        let message = kaspa_consensus_core::hashing::sighash::pq_payment_signing_message(tx, input_index, chain_id)
+            .map_err(|err| TxScriptError::PqPayment(err.to_string()))?;
+        self.runtime_sig_op_counter.consume_sig_op()?;
+        if !kaspa_mldsa::verify_payment(&message, signature, public_key) {
+            return Err(TxScriptError::EvalFalse);
+        }
+        Ok(())
     }
 
     fn check_mldsa_signature(&mut self, hash_type: SigHashType, key: &[u8], sig: &[u8]) -> Result<bool, TxScriptError> {

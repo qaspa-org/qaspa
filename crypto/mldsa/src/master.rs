@@ -4,7 +4,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use hkdf::Hkdf;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use sha3::Sha3_512;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const MASTER_SEED_LEN: usize = 48;
 const MASTER_KDF_INFO: &[u8] = b"kaspa.mldsa.master";
@@ -68,13 +68,11 @@ pub fn derive_keypair_from_seed(seed: &[u8], level: MlDsaLevel) -> Result<MlDsaK
     if seed.iter().all(|b| *b == 0) {
         return Err(MlDsaError::MasterDerivationFailed("master seed must not be all zeros".to_string()));
     }
-    let mut derived = [0u8; 32];
+    let mut derived = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha3_512>::new(None, seed)
-        .expand(MASTER_KDF_INFO, &mut derived)
+        .expand(MASTER_KDF_INFO, &mut *derived)
         .map_err(|err| MlDsaError::MasterDerivationFailed(format!("HKDF expand failed: {err:?}")))?;
-    let keypair = keypair_from_seed_bytes(&derived, level);
-    derived.zeroize();
-    Ok(keypair)
+    Ok(keypair_from_seed_bytes(&derived, level))
 }
 
 /// Convenience wrapper accepting [`MasterSeed`].

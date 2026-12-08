@@ -1476,17 +1476,20 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let is_synced = self.mining_rule_engine.is_sink_recent_and_connected(sink_daa_score_timestamp);
         let virtual_daa_score = session.get_virtual_daa_score();
         let params = &self.config.params;
+        let pq_profile = params.pq_chain_id.is_some();
         let provider = { self.delegation_provider.lock().unwrap_or_else(|e| e.into_inner()).clone() };
-        let has_mldsa_master = if let Some(provider) = provider {
+        let has_mldsa_master = if pq_profile {
+            false
+        } else if let Some(provider) = provider {
             // If provider errors, fall back to anchor memory set
             provider.has_masters().await.unwrap_or_else(|_| !self.mldsa_anchors.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
         } else {
             !self.mldsa_anchors.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
         };
         let (mut mldsa_master_enabled, mldsa_master_activation_daa, invalid_activation) =
-            compute_mldsa_master_status(params, virtual_daa_score);
+            if pq_profile { (false, None, false) } else { compute_mldsa_master_status(params, virtual_daa_score) };
 
-        let has_stealth_support = true;
+        let has_stealth_support = !pq_profile;
 
         if invalid_activation {
             static MLDSA_ACTIVATION_GUARD: OnceCell<()> = OnceCell::new();
@@ -1525,6 +1528,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             has_mldsa_master,
             mldsa_master_enabled,
             mldsa_master_activation_daa,
+            pq_chain_id: params.pq_chain_id.map(RpcHash::from_bytes),
+            genesis_hash: Some(params.genesis.hash),
+            pq_payment_version: params.pq_chain_id.map(|_| 1),
         })
     }
 

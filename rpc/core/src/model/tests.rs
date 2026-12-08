@@ -1235,11 +1235,102 @@ mod mockery {
                 has_mldsa_master: true,
                 mldsa_master_enabled: false,
                 mldsa_master_activation_daa: None,
+                pq_chain_id: Some(mock()),
+                genesis_hash: Some(mock()),
+                pq_payment_version: Some(1),
             }
         }
     }
 
     test!(GetServerInfoResponse);
+
+    fn pq_server_info() -> GetServerInfoResponse {
+        let mut response = GetServerInfoResponse::mock();
+        response.network_id = kaspa_consensus_core::network::NetworkId::new(NetworkType::Devnet);
+        response.has_stealth_support = false;
+        response.has_mldsa_master = false;
+        response.mldsa_master_enabled = false;
+        response.mldsa_master_activation_daa = None;
+        response.pq_chain_id = Some(Hash::from_bytes([0x42; 32]));
+        response.genesis_hash = Some(Hash::from_bytes([0x43; 32]));
+        response.pq_payment_version = Some(1);
+        response
+    }
+
+    #[test]
+    fn pq_identity_survives_json_and_wrpc_roundtrips() {
+        let response = pq_server_info();
+        let chain = response.pq_chain_id.unwrap();
+        let genesis = response.genesis_hash.unwrap();
+        let bytes = response.try_to_vec().unwrap();
+        assert_eq!(&bytes[..2], &5u16.to_le_bytes());
+        let decoded = GetServerInfoResponse::deserialize(&mut bytes.as_slice()).unwrap();
+        decoded.verify_pq_identity(chain, genesis).unwrap();
+        let json = serde_json::to_vec(&response).unwrap();
+        let decoded: GetServerInfoResponse = serde_json::from_slice(&json).unwrap();
+        decoded.verify_pq_identity(chain, genesis).unwrap();
+        assert!(decoded.verify_pq_identity(Hash::from_bytes([0; 32]), genesis).is_err());
+        assert!(decoded.verify_pq_identity(chain, Hash::from_bytes([0; 32])).is_err());
+    }
+
+    #[test]
+    fn pq_identity_rejects_missing_changed_and_conflicting_contracts() {
+        let response = pq_server_info();
+        let chain = response.pq_chain_id.unwrap();
+        let genesis = response.genesis_hash.unwrap();
+        for mutation in 0..8 {
+            let mut changed = response.clone();
+            match mutation {
+                0 => changed.pq_chain_id = None,
+                1 => changed.genesis_hash = None,
+                2 => changed.pq_payment_version = None,
+                3 => changed.pq_payment_version = Some(2),
+                4 => changed.network_id = kaspa_consensus_core::network::NetworkId::new(NetworkType::Mainnet),
+                5 => changed.has_stealth_support = true,
+                6 => changed.has_mldsa_master = true,
+                _ => changed.mldsa_master_activation_daa = Some(0),
+            }
+            assert!(changed.verify_pq_identity(chain, genesis).is_err());
+        }
+        let mut json = serde_json::to_value(&response).unwrap();
+        for key in ["pqChainId", "genesisHash", "pqPaymentVersion"] {
+            json.as_object_mut().unwrap().remove(key);
+        }
+        let legacy: GetServerInfoResponse = serde_json::from_value(json).unwrap();
+        assert!(legacy.verify_pq_identity(chain, genesis).is_err());
+    }
+
+    #[test]
+    fn legacy_wrpc_server_info_versions_default_to_no_pq_identity() {
+        let response = pq_server_info();
+        for version in 1u16..=4 {
+            let mut buffer = Vec::new();
+            let writer = &mut buffer;
+            store!(u16, &version, writer).unwrap();
+            store!(u16, &response.rpc_api_version, writer).unwrap();
+            store!(u16, &response.rpc_api_revision, writer).unwrap();
+            store!(String, &response.server_version, writer).unwrap();
+            store!(RpcNetworkId, &response.network_id, writer).unwrap();
+            store!(bool, &response.has_utxo_index, writer).unwrap();
+            store!(bool, &response.is_synced, writer).unwrap();
+            store!(u64, &response.virtual_daa_score, writer).unwrap();
+            if version >= 2 {
+                store!(bool, &false, writer).unwrap();
+            }
+            if version >= 3 {
+                store!(bool, &false, writer).unwrap();
+            }
+            if version >= 4 {
+                store!(bool, &false, writer).unwrap();
+                store!(Option<u64>, &None, writer).unwrap();
+            }
+            let decoded = GetServerInfoResponse::deserialize(&mut buffer.as_slice()).unwrap();
+            assert_eq!(decoded.pq_chain_id, None);
+            assert_eq!(decoded.genesis_hash, None);
+            assert_eq!(decoded.pq_payment_version, None);
+            assert!(decoded.verify_pq_identity(response.pq_chain_id.unwrap(), response.genesis_hash.unwrap()).is_err());
+        }
+    }
 
     impl Mock for RegisterMldsaAnchorRequest {
         fn mock() -> Self {
