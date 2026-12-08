@@ -163,7 +163,7 @@ A slice can be reviewed and accepted independently when its contract and evidenc
 
 ## 6. Stage 0 — Close current Wallet #37
 
-**Estimate:** 200–300 production LOC plus 300–500 test/qualification LOC, counted once with the Services closeout below.
+**Estimate for the combined Stage 0 closeout:** 200–300 production LOC plus 300–500 test/qualification LOC across #37 and #35. This is one shared estimate, not a separate allowance per PR.
 
 The following findings are already present in #37 review threads. Fix them in the existing Wallet branch; do not repost duplicate review comments.
 
@@ -267,7 +267,7 @@ This is a verification task, not a pre-approved refactor.
 
 ## 7. Stage 0 — Close current Services #35
 
-**Estimate:** 200–300 production LOC plus 300–500 test/qualification LOC across the Stage 0 closeout; shared tests are not counted twice.
+**Estimate accounting:** included in the combined Stage 0 estimate above; do not add a second 500–800 LOC allowance for #35.
 
 Three original review threads on legacy identity binding, API-node identity and pruned/incomplete history have already been resolved with focused regression evidence. Do not reopen them without a new regression. The latest follow-up review added two new findings; both are already posted in #35 and must be fixed there.
 
@@ -360,7 +360,7 @@ Acceptance: sibling PR H5 and combined-master H5 have explicit, reproducible pro
 1. Refresh #35 from the current master after the required parent updates, without importing Mining or Wallet code.
 2. Compare the resulting diff against the last reviewed Services-owned paths.
 3. Ensure the three resolved original findings remain fixed.
-4. Ensure all four existing Services review findings are closed: legacy DB identity, API-node identity, pruned-history fail-closed behavior, and the two new findings above plus the existing proxy/H5 concerns are correctly disposed of. Do not count an unresolved review state as approved.
+4. Ensure the three original inline findings remain resolved (legacy DB identity, API-node identity and pruned-history fail-closed behavior); fix both new inline findings above; and close the earlier proxy/IP and same-checkout/fail-closed H5 concerns. Do not count an unresolved review state as approved.
 5. Re-run affected Python/PostgreSQL, Go API, Explorer, workflow and live-chain checks on the exact new head.
 6. Request/obtain the required independent review through normal repository process. Do not assign reviewers automatically or treat a COMMENTED review as APPROVED.
 
