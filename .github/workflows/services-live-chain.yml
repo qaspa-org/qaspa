@@ -5,6 +5,7 @@ on:
     paths:
       - 'services/indexer/**'
       - 'services/api/**'
+      - 'services/docker-compose.yml'
       - 'services/socket/**'
       - 'services/explorer/**'
       - 'services/e2e-tests/live-chain/**'
@@ -18,6 +19,7 @@ on:
     paths:
       - 'services/indexer/**'
       - 'services/api/**'
+      - 'services/docker-compose.yml'
       - 'services/socket/**'
       - 'services/explorer/**'
       - 'services/e2e-tests/live-chain/**'
