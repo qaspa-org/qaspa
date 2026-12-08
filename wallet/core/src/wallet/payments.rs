@@ -449,8 +449,8 @@ impl Wallet {
         if let Err(err) = bounded(async { Ok(watch.connect(Some(options)).await.map(|_| ())?) }, deadline, "watch connect").await {
             return disconnect_after_watch_error(
                 err,
-                || async { watch.disconnect().await.map_err(Error::custom) },
-                || watch.trigger_abort().map_err(Error::custom),
+                || async { watch.disconnect().await.map_err(|err| Error::custom(err.to_string())) },
+                || watch.trigger_abort().map_err(|err| Error::custom(err.to_string())),
             )
             .await;
         }
@@ -467,8 +467,8 @@ impl Wallet {
         if let Err(err) = identity {
             return disconnect_after_watch_error(
                 err,
-                || async { watch.disconnect().await.map_err(Error::custom) },
-                || watch.trigger_abort().map_err(Error::custom),
+                || async { watch.disconnect().await.map_err(|err| Error::custom(err.to_string())) },
+                || watch.trigger_abort().map_err(|err| Error::custom(err.to_string())),
             )
             .await;
         }
