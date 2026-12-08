@@ -19,7 +19,8 @@ This journal records what was synchronized, adapted, retained, deferred or rejec
 | Final Sync #29 source head | 0ac74c4309c040119a25bb30437275b64126687f | Exact source parent used by the Sync merge |
 | Sync #29 merge commit | 9997a346e848ca256df853244f53c9aaf878c8c7 | Normal two-parent merge into Qaspa master, 8 December 2026 03:52:05 UTC |
 | Qaspa source snapshot before journal docs | ae341d771216d7c165e356e673a3cf06b1b9cdfa | Master after Core #33; exact source snapshot used for the original 799-ahead / 172-behind comparison |
-| Qaspa master at latest recorded comparison | a5a8d75fdceb4a370dceeb27ea4727299ba46820 | Master after three documentation-only journal commits; exact Qaspa ref for the 802/172 comparison below |
+| Intermediate Qaspa comparison snapshot | a5a8d75fdceb4a370dceeb27ea4727299ba46820 | Master after three documentation-only journal commits; 802 ahead / 172 behind |
+| Latest verified comparison snapshot | fb03ba10040549a16b2e8a035258b73bedd04b90 | Master at 8 December 2026 12:32:45 UTC; 807 ahead / 172 behind; subsequent journal edits are documentation-only |
 
 The pinned inventory contains **172 upstream commits** and **225 Qaspa-side commits**: 397 commit-ledger rows total. Its path comparison records 669 upstream-side changed paths, 2,495 Qaspa-side changed paths and 141 overlapping paths. All 172 upstream-side commits have explicit decisions; all 225 Qaspa-side rows have commit-level review; the inventory reports zero unreviewed commit rows and zero unresolved overlap rows. These are structural/source-review results, not proof that every possible runtime behavior or deferred change has been implemented.
 
@@ -32,12 +33,15 @@ At the source snapshot immediately before this journal was added, GitHub compare
 
 At Qaspa master **a5a8d75fdceb4a370dceeb27ea4727299ba46820**, a fresh comparison reports **802 ahead / 172 behind**. The three extra ahead commits since ae341d are documentation-only; none changes runtime source. The behind count and upstream source pin have not changed. This is a frozen comparison snapshot; always fetch live refs for the next refresh because this journal itself may receive later documentation-only updates.
 
+At the latest verified Qaspa master **fb03ba10040549a16b2e8a035258b73bedd04b90** (8 December 2026 12:32:45 UTC), a fresh comparison reports **807 ahead / 172 behind**. The five commits after a5a8d75 — `901ad948`, `cb780188`, `1b985256`, `1c33c5d1` and `fb03ba10` — only update this journal, add the PR #29 commit snapshot, add the source-to-target provenance crosswalk, and link those records from the execution README. They do not change runtime source. The next refresh must still fetch live master and upstream refs rather than reuse this documentation snapshot.
+
 - Common ancestor: **3be6630fea6eccc87c906b632f3cd1ec2152907a**.
 - Upstream head: **68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1**.
 - Qaspa source snapshot for the original 799/172 comparison: **ae341d771216d7c165e356e673a3cf06b1b9cdfa**.
 - Qaspa master at the 802/172 comparison: **a5a8d75fdceb4a370dceeb27ea4727299ba46820**.
+- Latest verified Qaspa comparison (807/172): **fb03ba10040549a16b2e8a035258b73bedd04b90**.
 
-These are Git ancestry counts, not a code-completion score. A Qaspa adaptation can implement the intent of an upstream commit under a new Qaspa SHA; Git still counts the original upstream SHA as absent from Qaspa ancestry. The 799 Qaspa-side commits include fork-specific history, not 799 unreviewed upstream changes.
+These are Git ancestry counts, not a code-completion score. A Qaspa adaptation can implement the intent of an upstream commit under a new Qaspa SHA; Git still counts the original upstream SHA as absent from Qaspa ancestry. The ahead count (807 at the latest recorded snapshot) includes fork-specific and documentation history, not 807 unreviewed upstream changes.
 
 **Do not make these numbers zero with a wholesale upstream merge, an `ours` merge, or history rewriting.** That could mark DEFER/REJECT commits as ancestors without applying or validating their changes. The intended success measure is a refreshed, reviewed commit/path inventory plus explicit implementation mapping and tests—not cosmetically aligned ahead/behind counters.
 
