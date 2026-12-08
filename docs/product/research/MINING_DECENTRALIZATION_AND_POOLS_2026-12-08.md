@@ -404,7 +404,7 @@ This subsection records what the sources themselves describe. It is not a Qaspa 
 
 ## 4.1 Exact Qaspa mining-source re-check — 8 December 2026
 
-Qaspa master is now `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` after PR #45's CI-only devnet-prealloc scope change. Mining #34 is open at `a73bdaa29371cc02828b87c1e5f2888ae4fc1b48`.
+Historical source snapshot for the following audit: Qaspa master `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` after PR #45's CI-only devnet-prealloc scope change; Mining #34 was then `a73bdaa29371cc02828b87c1e5f2888ae4fc1b48`. These SHAs are historical, not the current branch heads.
 
 The exact source comparison confirms:
 - `consensus/core/src/config/params.rs` is identical on master and #34 (blob `7b98ffc7587baf7731dcb974a3017a6b8ee02a74`). The current 10-BPS profile and its 100-block/1,000-DAA-score coinbase maturity configuration are not changed by #34.
