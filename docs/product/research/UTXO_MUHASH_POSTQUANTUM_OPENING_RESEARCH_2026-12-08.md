@@ -142,8 +142,8 @@ Sources:
 
 The hash-queue author note suggests BLAKE2b-384 for record/link hashes and a BLAKE2b-256 outer root over the queue head, length and tail. Under the same idealized multi-target model:
 
-- A 384-bit record/link hash has a fixed-target second-preimage scale near 2^192.
-- With at most 2N+2 queue records under the proposal's claimed bound, a multi-target estimate is roughly 2^192 / sqrt(2N+2). Even at the current Mainnet emission-sum bound N <= 2.8376×10^18, that is about 2^160.8 queries.
+- A 384-bit record/link hash has a fixed-target second-preimage scale near 2^192 and an unconstrained arbitrary-collision scale near 2^128. A valid queue-history collision still has to satisfy the proposal's canonical event/order constraints.
+- With at most 2N+2 queue records under the proposal's claimed bound, a fixed-target multi-target estimate is roughly 2^192 / sqrt(2N+2). Even at the current Mainnet emission-sum bound N <= 2.8376×10^18, that is about 2^160.8 queries.
 - The 256-bit outer root still has a generic fixed-target quantum second-preimage scale around 2^128. If the attacker can choose both valid queue states before the header commitment is fixed, the generic arbitrary-collision scale is instead around 2^85.3; whether that chosen-state game is feasible under the queue's canonical history rules is an unresolved proof obligation.
 
 Thus the hash queue may avoid MuHash's specific 256-bit *per-record* multi-target ceiling; in this simplified model its outer 256-bit root becomes the tighter generic bound. This is a potentially meaningful cryptographic advantage, not an approval. The queue's event-history semantics, canonical ordering, 2N+2 bound, snapshot completeness, activation bridge, atomic journal/reorg recovery and independent reduction remain unproven. Its root is history-dependent rather than a pure set commitment, which changes the validation and migration problem.
