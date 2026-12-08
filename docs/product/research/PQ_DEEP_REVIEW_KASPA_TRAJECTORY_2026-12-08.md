@@ -37,11 +37,31 @@ Primary source: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf67
 |---|---|---|
 | Covenant OTS vault KOC1/KOC2 | Public Rust/Argent/Silverscript prototype; hash-chain one-time signature; sequential guard; KOC2 receive/credit flows. | Experimental repo; own README and crypto note require independent audit; open issues exist. |
 | Native hash-signature verification | Public author discussion and author-reported speed comparison with script verification. | No finalized PQ KIP or released network-wide PQ verifier evidenced in inspected KIP index. Exact scheme, benchmark and consensus integration require verification. |
-| Hash-based STARK verifier | Discussion of repairing/adding hash-only proof checks and exploring Cairo. | Not evidence all ZK verification is PQ-safe; proof-system and verifier flaws remain separate. |
+| ZK proof verification (KIP-16) | KIP-16 specifies Groth16 tag 0x20 and RISC0-Succinct STARK tag 0x21. | Groth16 is explicitly not PQ-safe; STARK tag 0x21 is described as post-quantum, but activation/deployed version, circuit and verifier assurance need verification. |
 | UTXO commitment | Hash queue, LtHash shadow experiment, dual commitment and Merkle alternatives discussed. | No single reviewed replacement established by inspected official KIP index. |
 | Migration plan | Tentative short-term sequencing described by Kaspa researchers. | Directional research, not a binding protocol/release commitment. |
 
 Secondary discovery sources (not normative): https://kaspa-lens.com/kaspa/rnd-weekly/quantum-resistant-vault-prototype-needs-no-hard-fork-2026-w49 and https://kaspa.news/articles/hash-it-out-inside-the-hash-queue-designed-to-replace-muhash-in-kaspa-and-the-push-for-january
+
+## 2.5 LtHash cryptanalysis — query cost is not the whole feasibility result
+
+Rui Ding, Xiaorui Gong, Hao Jiang and Lili Tang, **"Two-Bit Lifting for Ternary SIS: Polynomial-Time Collision Attacks on LtHash"**, Cryptology ePrint 2026/2083 (preprint, 18 September 2026): https://eprint.iacr.org/2026/2083.
+
+The paper improves a Regev/Chen–Liu–Zhandry-style attack on the ternary SIS problem underlying power-of-two LtHash groups. For LtHash16 with (N,d)=(1024,16), it estimates about 2^81 hash queries and at most about 2^101 scalar operations over F2. Those are attack-complexity estimates under the paper's model, not a practical chain exploit or a break of every LtHash parameterization.
+
+**Crucial feasibility qualifier:** Sei Labs' analysis of the same paper reports that the exact LtHash16 construction requires at least 550^8 (about 2^72.83) distinct elements across the two colliding sets. It argues this is vastly beyond Sei's current state size. This is an interested-party analysis, not an independent proof of universal safety, but it demonstrates that the support requirement matters as much as the query count. Source: https://www.seilabs.io/research/securing-sei-assessing-the-relevance-of-the-lthash-collision-attack-to-the-sei-blockchain
+
+**Qaspa-specific consequence:** we cannot yet claim a Qaspa support bound. The current source constant `MAX_SOMPI = 29,000,000,000 × 100,000,000` is a per-transaction amount bound, not proof of an owner-approved total-supply cap. D07 explicitly leaves final supply/emission parameters open. Before accepting or rejecting LtHash16, Qaspa must close the total supply and minimum output assumptions, verify whether zero-value UTXOs or non-UTXO elements contribute, and compare the maximum possible element count with 550^8. If each live UTXO contributes one element and every UTXO must contain at least one sompi, total supply in sompi gives a crude upper bound; if zero-value or other elements count, that bound does not apply.
+
+Therefore: do not treat unchanged LtHash16 as a strong second commitment from headline query count alone, and do not reject it without the support-bound calculation. Pin the exact Kaspa implementation/parameters, reproduce both the attack and support bound, calculate Qaspa's own maximum support, compare strengthened parameters and CPU/storage/pruning cost, and define mandatory dual-verification/mismatch semantics. A weak second fingerprint cannot upgrade the first merely by being present.
+
+Kaspa R&D Weekly reports a two-node shadow test of MuHash+LtHash with negligible processing overhead at 10 BPS but about 2.2 GB extra pruned storage. This is secondary-reported author data, not an audited benchmark or security proof. Reproduce with exact code, retention horizon, encoding and pruning policy: https://kaspa-lens.com/kaspa/rnd-weekly/quantum-resistant-vault-prototype-needs-no-hard-fork-2026-w49
+
+## 2.6 Kaspa's tentative PQ plan — do not mistake it for an adopted roadmap
+
+The 6 December R&D Weekly report records a tentative sequence: review/publish the Argent vault as a KCC; research faster opcode versions; implement "QuHash" on testnet-11 (not defined in the report); consider a SPHINCS+/SLH-DSA opcode; and consider Starknet STARK support. It also records debate about native versus covenant verification and whether to expose hash-chain and flexible sighash opcodes.
+
+The report explicitly calls this plan tentative. The official KIP index does not show a finalized PQ transaction-signature or UTXO replacement KIP at the inspected revision. Track each step by primary KIP/PR/commit and distinguish author proposal, KCC draft, merged code, testnet deployment, mainnet activation and independent audit.
 
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
