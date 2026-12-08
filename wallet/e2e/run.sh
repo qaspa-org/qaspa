@@ -395,7 +395,7 @@ u, pc, cf, bs = json.load(open(sys.argv[1])), *sys.argv[2:]
 assert any(k.startswith(cf + ":") for k in u), ("the conflicting payment is not accepted", u)
 assert not any(k.startswith((pc + ":", bs + ":")) for k in u), ("pC or bob's spend survived", u)
 PY
-session c6 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq send $ALICE_R 100000000 1000000" "unresolved payment $PC_ID"
+session c6 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq send $BOB 500000000 1000000" "unresolved payment $PC_ID"
 session c6s alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PC_ID" "^operation $ID [a-z]"
 [ "$(op_state c6s "$PC_ID")" = "submitted" ] || fail "pq send did not revalidate pC after the conflicting reorg"
 [ "$(grab c6s 'txid=(\w+)')" = "$PC" ] || fail "pC's transaction changed"
