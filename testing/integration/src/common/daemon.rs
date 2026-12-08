@@ -65,11 +65,15 @@ impl ClientManager {
     pub async fn new_multi_listener_client(&self) -> GrpcClient {
         let url = format!("grpc://localhost:{}", self.rpc_port);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let mut last_error = "no connection attempt completed".to_string();
 
         loop {
-            match tokio::time::timeout(
-                Duration::from_secs(1),
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                panic!("Timed out connecting to gRPC server at {url} within 10 seconds");
+            }
+            let attempt_timeout = remaining.min(Duration::from_secs(1));
+            let last_error = match tokio::time::timeout(
+                attempt_timeout,
                 GrpcClient::connect_with_args(
                     NotificationMode::MultiListeners,
                     url.clone(),
@@ -84,14 +88,15 @@ impl ClientManager {
             .await
             {
                 Ok(Ok(client)) => return client,
-                Ok(Err(error)) => last_error = error.to_string(),
-                Err(_) => last_error = "connection attempt timed out".to_string(),
-            }
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "connection attempt timed out".to_string(),
+            };
 
-            if tokio::time::Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
                 panic!("Failed to connect to gRPC server at {url} within 10 seconds: {last_error}");
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(Duration::from_millis(25).min(remaining)).await;
         }
     }
 
