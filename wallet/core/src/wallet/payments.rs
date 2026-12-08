@@ -78,15 +78,33 @@ async fn bounded<T>(step: impl std::future::Future<Output = Result<T>>, deadline
     }
 }
 
+const WATCH_CLEANUP_MS: u64 = 2_000;
+
 /// A cancelled connect/identity check must still stop the temporary RPC client's background services.
-/// Cleanup is deliberately awaited even after the watch deadline; dropping it would leak the temporary client.
-async fn disconnect_after_watch_error<T, E: std::fmt::Display>(
-    error: Error,
-    disconnect: impl std::future::Future<Output = std::result::Result<(), E>>,
-) -> Result<T> {
-    match disconnect.await {
+/// Disconnect is bounded; a broken socket is aborted once before one bounded shutdown retry.
+async fn disconnect_after_watch_error<T, F, Fut, A>(error: Error, mut disconnect: F, abort: A) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+    A: FnOnce() -> Result<()>,
+{
+    let first_deadline = now_ms() + WATCH_CLEANUP_MS;
+    match bounded(disconnect(), first_deadline, "watch disconnect").await {
         Ok(()) => Err(error),
-        Err(cleanup) => Err(Error::custom(format!("{error}; failed to stop temporary watch client: {cleanup}"))),
+        Err(first_cleanup) => {
+            let abort_result = abort();
+            let retry_deadline = now_ms() + WATCH_CLEANUP_MS;
+            match bounded(disconnect(), retry_deadline, "watch disconnect after abort").await {
+                Ok(()) => Err(Error::custom(format!(
+                    "{error}; watch cleanup required a forced transport abort after: {first_cleanup}{}",
+                    abort_result.err().map(|e| format!(" (abort: {e})")).unwrap_or_default()
+                ))),
+                Err(retry_cleanup) => Err(Error::custom(format!(
+                    "{error}; failed to stop temporary watch client after forced transport abort                      (first cleanup: {first_cleanup}; abort: {}; retry: {retry_cleanup})",
+                    abort_result.err().map(|e| e.to_string()).unwrap_or_else(|| "requested".to_string())
+                ))),
+            }
+        }
     }
 }
 
@@ -419,7 +437,12 @@ impl Wallet {
             ..Default::default()
         };
         if let Err(err) = bounded(async { Ok(watch.connect(Some(options)).await.map(|_| ())?) }, deadline, "watch connect").await {
-            return disconnect_after_watch_error(err, watch.disconnect()).await;
+            return disconnect_after_watch_error(
+                err,
+                || async { watch.disconnect().await.map_err(Error::custom) },
+                || watch.trigger_abort().map_err(Error::custom),
+            )
+            .await;
         }
         // This is a distinct transport: the wallet's earlier identity check does not establish this socket's peer.
         let identity = bounded(
@@ -432,7 +455,12 @@ impl Wallet {
         )
         .await;
         if let Err(err) = identity {
-            return disconnect_after_watch_error(err, watch.disconnect()).await;
+            return disconnect_after_watch_error(
+                err,
+                || async { watch.disconnect().await.map_err(Error::custom) },
+                || watch.trigger_abort().map_err(Error::custom),
+            )
+            .await;
         }
         Ok(watch)
     }
@@ -1134,12 +1162,16 @@ mod tests {
             .expect_err("a stalled connect must be bounded");
             assert!(connect_dropped.load(Ordering::SeqCst), "the timed-out connect future was cancelled");
 
-            let cleanup_error = disconnect_after_watch_error::<(), _>(
+            let cleanup_error = disconnect_after_watch_error::<(), _, _, _>(
                 connect_error,
-                async move {
-                    disconnected.store(true, Ordering::SeqCst);
-                    Ok::<(), Error>(())
+                || {
+                    let disconnected = disconnected.clone();
+                    async move {
+                        disconnected.store(true, Ordering::SeqCst);
+                        Ok::<(), Error>(())
+                    }
                 },
+                || Ok(()),
             )
             .await
             .expect_err("a failed connect remains an error after cleanup");
@@ -1150,10 +1182,44 @@ mod tests {
     }
 
     #[test]
+    fn stalled_watch_disconnect_aborts_transport_and_retries_with_a_bound() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let disconnect_calls = Arc::new(AtomicUsize::new(0));
+        let abort_called = Arc::new(AtomicBool::new(false));
+        let calls = disconnect_calls.clone();
+        let aborted = abort_called.clone();
+        let result = futures::executor::block_on(disconnect_after_watch_error::<(), _, _, _>(
+            Error::custom("watch identity check failed"),
+            move || {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if call == 0 {
+                        futures::future::pending::<Result<()>>().await
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            move || {
+                aborted.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        ))
+        .expect_err("the original watch setup error must remain visible");
+        assert_eq!(disconnect_calls.load(Ordering::SeqCst), 2, "cleanup retries once after abort");
+        assert!(abort_called.load(Ordering::SeqCst), "a stalled disconnect forces the underlying transport closed");
+        assert!(result.to_string().contains("watch identity check failed"));
+        assert!(result.to_string().contains("forced transport abort"));
+    }
+
+    #[test]
     fn watch_disconnect_failure_is_preserved_with_the_connect_error() {
-        let result = futures::executor::block_on(disconnect_after_watch_error::<(), _>(
+        let result = futures::executor::block_on(disconnect_after_watch_error::<(), _, _, _>(
             Error::custom("connect timed out"),
-            async { Err(Error::custom("broken transport")) },
+            || async { Err(Error::custom("broken transport")) },
+            || Ok(()),
         ))
         .expect_err("cleanup failure must not be hidden");
         assert!(result.to_string().contains("connect timed out"));
