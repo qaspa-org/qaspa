@@ -128,7 +128,7 @@ Do not normalize partial pool lists to 100%. Keep raw source snapshots and obser
 
 ### First-order solo block-count variance model — illustrative only
 
-The current inherited Qaspa MAINNET_PARAMS code snapshot uses a 10-BPS block-rate setting. That is not yet a frozen public-launch parameter; the final D07/G0 decision may change it. If the network did retain 10 BPS, the nominal opportunity count would be:
+The current inherited Qaspa MAINNET_PARAMS code snapshot uses a 10-BPS block-rate setting ([pinned source snapshot](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/consensus/core/src/config/params.rs#L540-L625)). That is not yet a frozen public-launch parameter; the final D07/G0 decision may change it. If the network did retain 10 BPS, the nominal opportunity count would be:
 
 \[
 B_{day}=10\times 86{,}400=864{,}000\text{ blocks/day}.
