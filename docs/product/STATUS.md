@@ -1,6 +1,6 @@
 # Qaspa — current project status
 
-**Snapshot:** 8 December 2026, exact-head query at 00:37 UTC. Master documentation HEAD before this status refresh: `48ab3219b89e9a7d1ae42dfe5f0dbcd8676b00b9`. The latest docs-only Tests workflow `47955384117` is pending; no PASS is claimed for this documentation batch. Product PR checks below are exact-head snapshots; queued/in-progress/failed/skipped are not PASS. This is a dated status board, not a live dashboard; re-check moving PRs and exact workflow results before acting.
+**Snapshot:** 8 December 2026, exact-head query at 00:40 UTC. Master documentation HEAD before this status refresh: `44580419ab87a9c55629a84fada35c3f363d3045`. The latest docs-only Tests workflow `47955799063` is queued; no PASS is claimed for this documentation batch. Product PR checks below are exact-head snapshots; queued/in-progress/failed/skipped are not PASS. This is a dated status board, not a live dashboard; re-check moving PRs and exact workflow results before acting.
 
 **Authority order:** [Product MVP](QASPA_MVP.md) and [Decision Register](DECISION_REGISTER.md) define accepted scope and decisions; [Launch Readiness Checklist](LAUNCH_READINESS_CHECKLIST.md) rolls up testnet/mainnet evidence; [Research Library](research/README.md) contains non-normative research. A research recommendation never overrides the accepted plan by itself.
 
