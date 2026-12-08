@@ -1,6 +1,6 @@
 # RQ-19 — Public network bootstrap, peer diversity and routing resilience
 
-**Status:** source collection v1, 8 December 2026. Non-normative research only. No network architecture, seed operator, peer-selection policy, release gate or consensus change is selected.
+**Status:** source collection v2, 8 December 2026. Adds a read-only audit of the current Qaspa P2P/bootstrap source against the accepted P0-03 independent Chain ID/genesis requirement. Non-normative research only. No network architecture, seed operator, peer-selection policy, release gate or consensus change is selected.
 
 **Existing authority:** [QASPA MVP — P0 network identity](../QASPA_MVP.md), [D02/D13/D17](../DECISION_REGISTER.md), [R12/R19](../RISK_REGISTER.md), [Testnet/Mainnet readiness checklist](../LAUNCH_READINESS_CHECKLIST.md), [current status](../STATUS.md), [RQ-18 mining and pool research](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md).
 
@@ -21,6 +21,7 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 - What happens if one or more seeds are unavailable, stale, maliciously configured or return only attacker-controlled peers?
 - Can a node recover peer diversity through authenticated chain/network identity checks and peer gossip without trusting one seed operator?
 - Which DNS properties are actually available (including the limits of unauthenticated DNS answers), and what operational controls are documented for seed operators?
+- Are the configured seed domains, returned peers, advertised network label, genesis and immutable Chain ID all for the same Qaspa network, or are any inherited Kaspa identities/endpoints still present?
 
 ### RQ-19B — Peer, hosting and routing diversity
 
@@ -46,6 +47,14 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 - How do miners fail over after pool/bridge disconnection, stale jobs, share submission loss or a network partition?
 - If a pool protocol is selected later, what is its actual trust boundary for job creation, share accounting, block validation, block submission and payouts?
 
+### RQ-19F — Immutable chain identity and cross-network isolation
+
+- Is one immutable Qaspa Chain ID bound non-circularly to the independently reproducible genesis and included in the peer-handshake trust decision?
+- Can a node distinguish Qaspa Mainnet from Kaspa Mainnet when both use a generic mainnet label, a compatible P2P protocol version and inherited address prefixes?
+- Do Testnet profiles have unique identities beyond a suffix/display name, and do wallets, RPC, miners, services and on-disk data paths all map to the same expected identity?
+- Are DNS-seeded and peer-gossiped addresses accepted only after the peer's immutable network identity has been checked?
+- Does a cross-network negative E2E prove rejection before address gossip, IBD, block relay, mining or wallet signing can consume the wrong network's state?
+
 ### RQ-19E — Public network operations
 
 - What minimum operator diversity, seed redundancy, version reporting and incident response are needed for Public Testnet and Mainnet?
@@ -69,7 +78,45 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 | [P2Poolv2 — P2P network of miners](https://docs.p2poolv2.org/p2p_network_of_miners.html) and [sharechain](https://docs.p2poolv2.org/architecture/sharechain.html) | Project documentation describes a peer-to-peer network of pool nodes, share gossip, per-node share validation and a sharechain consensus used to derive payout accounting. | Bitcoin-specific project and a separate consensus/sharechain. Its own topology, sharechain reorg, eclipse and withholding assumptions require independent review before any Qaspa adaptation. |
 | [P2Poolv2 — known attacks](https://docs.p2poolv2.org/handling_known_attacks.html) | The project enumerates attack topics including pool hopping, block withholding, miner's dilemma, FAW, sharechain selfish mining, eclipse/BGP partitioning, Stratum hijacking and timestamp/difficulty manipulation. | The page currently says **“COMING SOON”**. Treat it as an attack checklist, not evidence that the project has implemented or audited mitigations. |
 
-## 4. Evidence collection protocol
+## 4. Current Qaspa source audit — inherited network identity/bootstrap baseline
+
+**Audit snapshot:** qaspa-org/qaspa master e443fadee6682e4efda3366497f6d0c9cf2a8375 (8 Dec 2026 00:17 UTC). Upstream comparison: kaspanet/rusty-kaspa master 68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1 (29 Nov 2026). This is a source/configuration audit, not a live DNS query or a deployed-network measurement.
+
+The accepted Qaspa MVP requires an independent immutable Chain ID, fresh reproducible genesis, network-specific address/signing binding, P2P/RPC defaults and Qaspa seed configuration ([MVP P0](../QASPA_MVP.md), [P0-03](../phases/PHASE_0_PROTOCOL_FREEZE.md#p0-03--freeze-chain-id-construction-and-genesisnetwork-binding), [D02](../DECISION_REGISTER.md)). The current inherited code snapshot does not yet demonstrate that separation:
+
+| Source surface | Exact source observation | Evidence and interpretation |
+|---|---|---|
+| Mainnet genesis | Qaspa GENESIS.hash is 58c2d4199e21f910d1571d114969cecef48f09f934d42ccb6a281a15868f2999. The same genesis constant is present in the inspected upstream Kaspa source. | [Qaspa genesis.rs blob 0c7281e](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/consensus/core/src/config/genesis.rs#L71-L121); [upstream genesis.rs blob 3af172f](https://github.com/kaspanet/rusty-kaspa/blob/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1/consensus/core/src/config/genesis.rs#L71-L121). This is inherited Kaspa Mainnet genesis data, not evidence of the accepted fresh Qaspa genesis. |
+| Mainnet/Testnet seed lists | MAINNET_PARAMS names Kaspa-operated domains (kaspanet.org, kaspad.net, kaspa.ws, kaspacalc.net, x-con.at); TESTNET_PARAMS names Kaspa Testnet-10 seed domains. | [Qaspa params.rs blob c868b9a](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/consensus/core/src/config/params.rs#L542-L625); [upstream params.rs blob 7fb9e24](https://github.com/kaspanet/rusty-kaspa/blob/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1/consensus/core/src/config/params.rs#L542-L625). Qaspa has not yet replaced the inherited DNS seed configuration in this snapshot. No live DNS answer set was captured here. |
+| Network ID, name, ports and prefix | NetworkId is only { network_type, suffix }; to_prefixed() uses the kaspa- prefix; Mainnet and Testnet retain inherited P2P ports 16111 and 16211. NetworkType maps to inherited address prefixes. | [network.rs blob 18db9a3](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/consensus/core/src/network.rs#L28-L115) and [NetworkId implementation](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/consensus/core/src/network.rs#L191-L280). This is a network-type/suffix identifier, not the accepted immutable Qaspa Chain ID. |
+| P2P version message | The current wire VersionMessage carries protocol version, network string, services, timestamp, address, peer ID, user agent, relay flag and subnetwork ID; it has no Chain ID or genesis-hash field. | [p2p.proto blob d8a35ca](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/protocol/p2p/proto/p2p.proto#L145-L157); [version conversion blob 02a14aa](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/protocol/p2p/src/convert/model/version.rs#L10-L48). |
+| Handshake validation | Qaspa constructs the version message from config.network_name() and rejects a peer when its network string differs. It then selects flows based on protocol version. No immutable Chain ID or genesis comparison is visible in this handshake path. | [flow_context.rs blob b9c4c88](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/protocol/flows/src/flow_context.rs#L699-L746). The current Qaspa P2P protocol version is 9; the inspected upstream source reports 11 ([upstream flow_context.rs blob f85d70a](https://github.com/kaspanet/rusty-kaspa/blob/68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1/protocol/flows/src/flow_context.rs#L60-L63)). That mismatch may prevent current upstream peers from completing a connection, but a protocol-version mismatch is not a chain-identity mechanism and must not be relied upon for network isolation. |
+| DNS resolution and outbound selection | ConnectionManager resolves each configured seeder with the OS ToSocketAddrs resolver, inserts returned IPs into the address manager and attempts outbound connections. The application path does not verify a signed seed record or persist the DNS source/owner with each address. | [connectionmanager blob 77400e0](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/components/connectionmanager/src/lib.rs#L25-L36) and [DNS seeding implementation](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/components/connectionmanager/src/lib.rs#L230-L300). OS resolver behavior/DNSSEC configuration is outside this code's explicit verification contract. |
+| Peer address gossip | An accepted peer can return up to 2,500 addresses; the node inserts them into its address manager. The node sends up to 1,000 randomly selected stored addresses in response. The address entry itself records address and connection-failure count, not the peer/source that supplied it. | [address flow blob 98fdf5f](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/protocol/flows/src/v7/address.rs#L14-L95); [address-store entry blob fe4ddb2](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/components/addressmanager/src/stores/address_store.rs#L12-L32). This is peer exchange, not a guarantee of independent or Qaspa-only peer provenance. |
+| IP-prefix diversity | Outbound selection weights addresses by failed-connection history and normalizes by IP prefix bucket: IPv4 /16, IPv6 /64. | [address manager blob a230d78](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/components/addressmanager/src/lib.rs#L340-L460); [PrefixBucket definition](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/utils/src/networking.rs#L35-L75). This is a useful IP-prefix heuristic, but it does not measure ASNs, hosting providers, legal operators, regions or physical/network-path independence. |
+| Daemon seeding policy | When explicit --connect peers are absent and DNS seeding is enabled, the daemon passes config.dns_seeders into the connection manager. Explicit connect-only mode disables normal DNS and inbound/outbound peer targets. | [daemon.rs blob 7fcb0bf](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/kaspad/src/daemon.rs#L543-L550). The Rust Args struct/parser exposes --nodnsseed; its embedded usage text also mentions --dnsseed/--grpcseed, but those are not fields/options in the inspected parser and should not be assumed to be working overrides. [args.rs blob 1183b3c](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/kaspad/src/args.rs#L30-L100) and [argument parser](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/kaspad/src/args.rs#L390-L420). |
+| Existing network E2E scope | The checked-in multi-node tests start 2–5 local nodes, use explicit loopback seed addresses and disable DNS seeding. They test local P2P connectivity/restart, not public DNS, independent operators, ASNs, routing or cross-network identity. | [network_integration.rs blob a279e8c](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/tests/network_integration.rs#L240-L310); [network_e2e.sh blob 8abd85f](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/tests/network_e2e.sh#L85-L170). The existing [NETWORK_TESTING.md](https://github.com/qaspa-org/qaspa/blob/e443fadee6682e4efda3366497f6d0c9cf2a8375/docs/NETWORK_TESTING.md) is a local integration guide, not public-network qualification. |
+
+### Source-audit conclusion boundary
+
+This audit identifies a **pre-launch identity/bootstrap gap**, not a selected fix:
+
+- The accepted fresh-Qaspa-genesis and immutable-Chain-ID direction is not represented by the current inherited GENESIS, NetworkId, address-prefix, seed-list and P2P version-message baseline.
+- Kaspa seed domains are not a Qaspa seed-provider set. Current upstream protocol-version differences may cause connection failures, but version mismatch is incidental and cannot establish cryptographic network separation.
+- Prefix-bucket balancing reduces one narrow form of IP concentration; it does not establish ASN/operator/hosting diversity or resist a coordinated eclipse by an adversary controlling several prefixes.
+- Current local E2E evidence does not qualify DNS bootstrap, peer-source poisoning, cross-network rejection or public Internet propagation.
+
+Do not solve this by merely renaming the HRP, changing a port, replacing a DNS hostname or bumping PROTOCOL_VERSION. P0-03/D02 requires one consistent expected identity across genesis, P2P handshake, RPC, wallet/signing, mining, services and the release manifest. The exact byte/field construction remains governed by the normative P0-03 contract and owner decisions; this research report does not invent it.
+
+### Required evidence to close this research lane
+
+1. A source-backed identity map showing the selected immutable Chain ID, genesis commitment, network profile, address mapping, signing domain, P2P handshake, RPC identity and data-directory mapping.
+2. A fresh-node test where Qaspa peers connect to Qaspa, while Qaspa↔Kaspa Mainnet and Qaspa↔Kaspa Testnet peers are rejected at the identity boundary before address gossip/IBD/relay.
+3. A Qaspa-specific seed inventory with operator, domain/registrar, authoritative DNS, hosting/ASN, region, update process, health checks, failure contact and independent provenance. Preserve unknown ownership as unknown.
+4. Seed outage/stale-answer/poisoned-answer tests, plus peer-address gossip tests for source provenance, private/link-local/documentation ranges and prefix/ASN concentration.
+5. A repeatable public Testnet measurement run with independent operators and network paths; local loopback success is only a harness check.
+
+## 5. Evidence collection protocol
 
 Every observation must retain the raw source, retrieval time, measurement window, units, node version, configuration and known coverage. Never combine observations with incompatible windows or normalize missing nodes/ASNs to a complete network total.
 
@@ -83,7 +130,7 @@ For a future public Testnet, collect at least:
 
 A node count is not an independence metric. An ASN count is not a hardware-ownership census. A successful local partition test is not a live Internet routing audit. Report each observation at the level it actually measures.
 
-## 5. Testnet/Mainnet relevance
+## 6. Testnet/Mainnet relevance
 
 ### Public Testnet evidence
 
@@ -103,7 +150,7 @@ A node count is not an independence metric. An ASN count is not a hardware-owner
 
 These are evidence items within existing network identity, G7/G9, D02/D13/D17 and current launch readiness. This research creates no new consensus rule, D-item, implementation package or permissioned operator requirement.
 
-## 6. What remains unknown
+## 7. What remains unknown
 
 - No public Qaspa Mainnet topology exists from which to estimate actual node, ASN, operator or mining-path concentration.
 - The Qaspa seed/peer configuration and inherited peer-manager behavior have not been audited in this source-collection pass.
@@ -111,8 +158,8 @@ These are evidence items within existing network identity, G7/G9, D02/D13/D17 an
 - Bitcoin-era routing attack resource estimates cannot be transferred to Qaspa without fresh topology and routing measurements.
 - No source here establishes a universally safe peer count, seed count, confirmation depth or network diversity threshold.
 
-## 7. Agent handoff
+## 8. Agent handoff
 
 Next useful work is to inspect the exact Qaspa P2P/seed implementation and configuration, then prepare a repeatable multi-operator Testnet measurement plan. Do not introduce new discovery infrastructure, mandatory operator identities, peer allowlists, routing dependencies or consensus changes from this report alone.
 
-**Research boundary:** RQ-19 is a source and evidence collection lane under existing D02/D13/D17 and R12/R19. It does not reopen the accepted kHeavyHash/GHOSTDAG direction and does not block independent Core, Wallet, Mining or Services implementation.
+**Research boundary:** RQ-19A–F is a source and evidence collection lane under existing D02/D13/D17 and R12/R19, with the identity/bootstrap gap routed to existing P0-03/G1. It does not reopen the accepted kHeavyHash/GHOSTDAG direction, select a seed operator or authorize a new network architecture, and it does not block independent Core, Wallet, Mining or Services implementation.
