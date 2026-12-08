@@ -235,7 +235,7 @@ Sources:
 
 | Ecosystem | Public direction | Maturity evidenced | What it does NOT prove |
 |---|---|---|---|
-| Kaspa | KIP-16 Active opcode framework; legacy RISC Zero STARK 0x21 verifier deprecated for new deployments (§2.7); proposed KIP-22 P2MR exposure hardening (§2.13); open epoch-bound LtHash PR #50. | Public experimental repos, active KIPs and merged SDK/security response; no final PQ signature/UTXO replacement migration evidenced. | Not a complete PQ network migration or an adopted final architecture. |
+| Kaspa | KIP-16 Active opcode framework; legacy RISC Zero STARK 0x21 verifier deprecated for new deployments (§2.7); P2MR exposure-hardening proposal PR #37 (§2.13); separate P2SH/P2PKH wallet-convention Draft PR #48 (§2.14); open epoch-bound LtHash PR #50; draft Schnorr SDK verification PR #1192. | Public experimental repos, open proposals and merged SDK/security response; no final PQ transaction-signature/UTXO replacement migration evidenced. | Not a complete PQ network migration or an adopted final architecture. |
 | Bitcoin | BIP-360 P2MR and BIP-361 legacy signature migration proposals. | Draft proposals; not activated. | No deployed PQ signatures or complete protection from short-exposure attacks. |
 | Ethereum | leanXMSS/leanVM, account abstraction, hash-based blob commitments and multi-client interop. | EF states an end-2027 goal for PQ posture; its September protocol-priorities snapshot places temporary MV-PQ at J* and full L* readiness later (2029 Strawmap planning snapshot). | Neither date is a confirmed fork promise; MV-PQ is explicitly a reduced-guarantee temporary safeguard, not full PQ completion. |
 | Qaspa | ML-DSA-44 Stage B candidate; separate research on state commitment and chain identity. | Candidate implementation plus open independent review/qualification; no public Mainnet launch. | Cannot claim full-L1 PQ security from payment signatures alone. |
@@ -339,6 +339,41 @@ The 2023 paper *Conditions for advantageous quantum Bitcoin mining* explores a d
 **How to reconcile them:** the 2023 paper explores the mathematical/economic conditions for advantage; the 2026 PRX paper argues those conditions are not practically reached for Bitcoin SHA-256 mining under its modeled quantum hardware, due to error-correction cost and poor parallel scaling. For Qaspa, the 2026 result is strong reason **not** to invent a quantum-PoW emergency or replace kHeavyHash based on Grover's square-root query bound alone. It is not proof of permanent immunity because kHeavyHash and GHOSTDAG are not directly modeled.
 
 **Qaspa-specific follow-up:** only reopen the PoW design if a reproducible reversible-kHeavyHash resource estimate and GHOSTDAG/DAA economic model demonstrate a material advantage. Compare cost per accepted blue block, not abstract query complexity; include circuit gates/qubits/depth, fault-tolerant runtime/energy, measurement cadence, stale/merge behavior, ASIC parallelism and miner/pool concentration. Keep this as research/monitoring, not a Testnet MVP implementation requirement.
+
+## 2.14 Kaspa's second KIP-22 direction: P2SH/P2PKH convention is not PQ either
+
+A second, distinct upstream proposal must be tracked separately from P2MR: [KIPs PR #48, "KIP 22: Pay-to-Public-Key-Hash via P2SH"](https://github.com/kaspanet/kips/pull/48). At the 8 December re-check it is open and proposes adding an Applications-layer **Draft** KIP-22. Its text defines a wallet convention, not a consensus change:
+- P2SH redeem script `<P> OP_CHECKSIG`, with a 32-byte x-only secp256k1 public key;
+- BIP32/BIP44-style derivation `m / 22' / 111111' / account' / change / address_index`;
+- no new consensus verifier or post-quantum signature;
+- the public key is hidden in the unspent output but revealed when the redeem script is spent; the proposal itself warns that ordinary spends remain vulnerable during confirmation and that wallets must avoid address reuse and extended-public-key disclosure.
+
+**Naming collision:** P2MR PR #37 is titled "KIP22 - P2MR ScriptPublicKey for quantum resistance", while P2SH PR #48 proposes the formal KIP-22 number for P2SH. Neither proposal is merged and the official KIP index does not yet establish either as an Active KIP. Refer to them by repository PR number and full title, not simply "KIP-22", until maintainers resolve the numbering and scope. This is an upstream governance/specification ambiguity, not evidence of a consensus conflict in released nodes.
+
+### P2MR vs P2SH vs direct PQ authorization
+
+| Property | P2MR proposal PR #37 | P2SH/P2PKH draft PR #48 | Qaspa Stage B ML-DSA candidate |
+|---|---|---|---|
+| Public key hidden while unspent | Yes, by committing to script-tree root | Yes, if no key/xpub is disclosed elsewhere | PQ public key commitment/output; signing key is ML-DSA |
+| What is revealed on spend | Selected leaf script, witness and any keys used by that leaf | Redeem script containing the x-only secp256k1 key | PQ signature and public-key material needed by verifier |
+| PQ signature supplied by container | No | No | Yes, candidate ML-DSA-44 |
+| Shor exposure after spend | Depends on leaf; classical leaf remains exposed | Yes, classical secp256k1 key is revealed | Not the same Shor-vulnerable discrete-log assumption |
+| Consensus change | Proposed new ScriptPublicKey version | None claimed; wallet convention | Qaspa-specific consensus candidate |
+| Maturity | Informal proposal PR, not adopted | Draft application convention PR, not adopted | Implemented candidate; public freeze and independent review remain |
+
+**P2MR's claim needs narrowing.** The proposal's statement that P2MR delivers "immediate quantum resistance" is accurate only for the narrow property that an unspent output does not expose a secp256k1 public key to Shor. It is not a PQ spend authorization: a classical leaf exposes its key at spend, while a PQ leaf needs a separate reviewed verifier and transaction-binding design. Its 32-byte BLAKE2b-256 Merkle root also needs a separate hash-security analysis; Shor does not break that root, but the root is not exempt from generic quantum collision/second-preimage considerations.
+
+The P2MR PR is currently a short informal design note, not a complete consensus specification. Before it could be compared as an implementation candidate, it needs exact vectors and rules for domain tags and byte encoding, leaf version/script serialization, empty and single-leaf trees, odd-node handling, duplicate leaves, proof encoding/depth limits, maximum script/witness size, malformed-proof rejection, and deterministic resource/mass pricing. The discussion already raises concrete integration concerns around KIP-5 message signing, KIP-10 witness/mass, KIP-17 asset/covenant execution, and KIP-14 CPU/DoS/propagation. The PR's 150–250 LOC estimate is an author estimate, not a measured end-to-end scope.
+
+**Falcon companion status is weaker than "nearly ready".** Rusty Kaspa PR #761 remains Draft and its last update is 9 December 2025. Its own diff contains unresolved integration markers (including `// todo falcon` call sites that pass `falcon_enabled = false`, a hard-coded Falcon sig-op factor with a TODO for configuration, and a Git-patched pqcrypto dependency/WASM workaround). These are direct source indicators that the branch is experimental/incomplete, in addition to the author's WASM caveat. It has no recorded review submissions. Do not count it as an available PQ verifier or as proof that P2MR can already carry a deployable Falcon leaf.
+
+**Assessment:** P2SH is a legacy-public-key exposure reduction and wallet convention; P2MR is a proposed script-tree commitment and potential future PQ-leaf container; ML-DSA Stage B is direct PQ authorization. They solve different problems. Neither upstream hiding proposal justifies replacing Qaspa's Stage B design or claiming full-L1 PQ.
+
+Primary sources:
+- P2MR proposal PR #37 and discussion: https://github.com/kaspanet/kips/pull/37
+- P2SH/P2PKH Draft KIP PR #48: https://github.com/kaspanet/kips/pull/48
+- Falcon-512 padded verifier Draft PR #761: https://github.com/kaspanet/rusty-kaspa/pull/761
+- Official KIP index: https://github.com/kaspanet/kips/blob/d832dbd89347dcb16d3d83bf6755b081714cbcb2/README.md
 
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
