@@ -263,6 +263,40 @@ Evidence and limitations:
 
 **Provisional implication:** retain kHeavyHash for the current MVP unless a reproducible Qaspa-specific model demonstrates a material and actionable risk. Do not add a PoW replacement or quantum-specific consensus change from a generic Grover exponent. This is an important Mainnet research/monitoring topic, not a new Testnet feature.
 
+## 2.12 New upstream LtHash proposal #50 — critical review, not endorsement
+
+As of 8 December 2026, Kaspa's KIPs repository has an open non-draft PR [#50, "Epoch-Bound LtHash State Commitments and Threat Mitigation"](https://github.com/kaspanet/kips/pull/50). It adds a proposed KIP-XXXX, status **Proposed**, and is not merged or an adopted consensus rule. This is a material upstream development after the earlier source snapshot and must be tracked.
+
+The proposal combines:
+1. deterministic epoch rotation at pruning-point boundaries;
+2. remapping the entire UTXO set under a new element-to-vector mapping each epoch;
+3. binding a 64-bit element count into the final digest;
+4. deriving domain-separation entropy from collective DAG/mergeset data while excluding fields directly controlled by one miner;
+5. asynchronous full-state remapping and incremental updates within an epoch.
+
+**Potentially useful ideas**
+- Explicitly binds the element count rather than assuming an additive accumulator alone distinguishes multisets with different cardinality.
+- Recognizes offline precomputation against a static public mapping as a separate threat.
+- Attempts to use an existing consensus epoch boundary rather than local operator configuration.
+- Acknowledges that remapping and database-state transitions must be deterministic and performance-sensitive.
+
+**Critical unresolved assumptions / possible failure modes**
+1. **Unpredictability is not implied by "collective mergeset".** All public DAG history is observable. Miners can choose transactions, withhold blocks, influence mergesets and potentially grind candidate histories. Need a formal bias-resistance argument and a concrete entropy source whose min-entropy remains high under adversarial block production. "No single participant controls the whole mergeset" is not a proof that no coalition can bias the value.
+2. **Epoch timing does not by itself stop offline work.** If the next epoch's mapping can be predicted from already-public state, the attacker can precompute. If the entropy is only revealed at the boundary, analyze whether a miner can withhold/reorder/choose the boundary block or grind candidate pruning points. Quantify the attacker's preparation window and success probability.
+3. **Full-state remapping is consensus-critical.** Asynchronous execution is an implementation strategy, not permission for nodes to temporarily accept different roots. Specify a deterministic activation boundary, required state availability, behavior for lagging nodes, crash recovery and how blocks are validated while remapping is incomplete.
+4. **Count binding solves only a narrow cardinality ambiguity.** It prevents a different total element count from trivially sharing the same final digest, assuming the count is correctly derived and committed. It does not prove each element is a valid unique UTXO, prevent a same-count algebraic collision, validate outpoint/value/script encoding, or prove snapshot completeness. Those remain separate consensus invariants.
+5. **The repetition-padding example needs an adversarially valid state model.** A UTXO database should be keyed by unique outpoint. Repeating the same key-value row 2^16 times may be rejected by uniqueness/duplicate-key rules before accumulator validation. The proposal correctly says commitment-level protection should not rely only on DB sanity flags, but must demonstrate a valid consensus state in which the padding vector can actually be introduced.
+6. **64-bit count safety needs an explicit bound.** State the maximum possible number of elements and show overflow is impossible under consensus supply, output minimums and any non-UTXO records. A 64-bit integer is not a proof of infeasibility absent that bound.
+7. **Domain remapping and element-count binding are orthogonal.** Count binding does not strengthen the lattice assumption for equal-cardinality collisions; epoch rotation only reduces precomputation if entropy is unpredictable and cannot be ground.
+8. **Prime-modulus lanes are not automatically safer.** Parameter changes require a new SIS/lattice security analysis, uniform mapping proof and performance measurements; "prime" is not a security argument.
+9. **Pruning-point boundaries may be awkward epochs.** Prove deterministic treatment under GHOSTDAG/pruning-point changes, bootstrap, pruning, selected-parent reorgs and recovery from older snapshots. Do not assume pruning-point history is a free immutable entropy beacon without proving its adversarial bias properties.
+10. **No security proof is provided by a proposed KIP.** Require a formal reduction/attack analysis, independently reproducible code, adversarial DAG simulator and end-to-end benchmarks before adoption.
+
+**Qaspa conclusion:** PR #50 is a useful upstream signal and a research input for RQ-01, but not a reason to choose LtHash, epoch remapping or count binding for Qaspa now. Keep the current decision boundary: D07 supply/min-output rules and D19 fixed-header UTXO threat model must be closed; compare this proposal against MuHash, hash queue and SMT using the same formal security game and GHOSTDAG adversarial model.
+
+Primary source: https://github.com/kaspanet/kips/pull/50
+Proposed draft file: https://github.com/kaspanet/kips/blob/f2981bcad763fa664064fc1b8e2fc84e22ea143f/kip-XXXX.md
+
 ## 3. KOC1/KOC2 — what to learn and what not to copy
 
 Inspected repository: https://github.com/michaelsutton/kaspa-ots-chain/tree/d04d0fd9e954c4d781154c7406402d7db5a502c3
