@@ -384,7 +384,7 @@ Every finding must be labelled **PRIMARY FACT**, **AUTHOR CLAIM**, **INDEPENDENT
 
 - Keep Stage B ML-DSA-44 candidate while completing independent review and measurements.
 - Do not port KOC or switch to OTS for B; use its failure modes to strengthen wallet state/rollback/preflight/intent tests.
-- Expand RQ-01's comparison set, but retain MuHash as current baseline until an explicit D19 decision.
+- Expand RQ-01's comparison set, but retain MuHash as current baseline until an explicit D19 decision. Before Public Testnet, D19's exact MuHash threat/review disposition and bounded state-security claim are mandatory at G0/P0-15; any replacement accumulator is a separate conditional Mainnet decision. See [Remaining Work & Acceptance Ledger](../REMAINING_WORK_LEDGER.md).
 - Treat Kaspa's December activity as a material upstream research delta, not proof of completed PQ migration and not a requirement to follow its tentative direction.
 - Do not claim "fully quantum-resistant L1" based on payment signatures alone.
 - No new Stage B feature, D-item, implementation package or CI gate is created by this report.

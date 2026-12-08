@@ -9,7 +9,8 @@
 3. [This research index](README.md) — current decision-facing reports and historical/superseded reports.
 4. [Cross-component decision impact](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) — who owns each question, when it matters and what can continue independently.
 5. [Decision Register](../DECISION_REGISTER.md) and [Risk Register](../RISK_REGISTER.md) — canonical D/R items.
-6. [MVP plan](../QASPA_MVP.md) and the [Core PQ Payment v1 candidate in master](https://github.com/qaspa-org/qaspa/blob/cc6c26cdac4b94893aa173c37cde4cf9a4d49e56/docs/protocol/PQ_PAYMENT_V1.md) — product scope and candidate bytes. Research documents are not normative protocol sources.
+6. [Remaining Work & Acceptance Ledger](../REMAINING_WORK_LEDGER.md) — residual implementation and release gates, including D19's G0/P0-15 Public Testnet claim boundary.
+7. [MVP plan](../QASPA_MVP.md) and the [Core PQ Payment v1 candidate in master](https://github.com/qaspa-org/qaspa/blob/cc6c26cdac4b94893aa173c37cde4cf9a4d49e56/docs/protocol/PQ_PAYMENT_V1.md) — product scope and candidate bytes. Research documents are not normative protocol sources.
 
 ## Current research register
 
