@@ -152,6 +152,36 @@ Thus the hash queue may avoid MuHash's specific 256-bit *per-record* multi-targe
 
 There is a second, distinct game that must not be conflated with fixed-target second-preimage search. If an attacker can choose **both** record encodings before the accepted header is fixed, generic quantum collision search against an ideal 256-bit hash has a query scale around \(2^{256/3}\approx2^{85.3}\) (BHT-style collision search), rather than Grover's fixed-target \(2^{128}\). That is only a generic hash bound: the actual Qaspa game must require one side to be a genuinely created, spendable transaction output, preserve the victim's exact script/amount/DAA/coinbase fields as applicable, use unique outpoints, and then substitute the other side in a malicious snapshot. The transaction-ID and valid-output constraints may materially change the search domain and cost. No such valid-record collision or end-to-end snapshot exploit has been demonstrated. The independent review must analyze this chosen-record game alongside the multi-target second-preimage game. The generic query bound is from Brassard, Høyer and Tapp, [*Quantum Algorithm for the Collision Problem* (1997)](https://arxiv.org/abs/quant-ph/9705002). At its optimal parameter, their algorithm uses quantum memory proportional to the cube root of the effective output-space size; for a 256-bit hash this is on the order of 2^85.3 stored quantum entries. Their paper gives a space-time trade-off, so lower quantum memory increases query work. The bound assumes a black-box hash oracle and does not price a reversible valid-transaction generator, coherent memory, or fault-tolerant implementation.
 
+### 4.3 The missing reduction: an equal-subset relation is not yet a fixed-state opening
+
+The 2026 theorem is a genuine worst-case algorithm for its stated *list problem*, but the reduction to a Qaspa fixed-header snapshot opening must be made explicit. The theorem receives a list of (n) exponent values and returns two distinct subsets (S_1,S_2) with equal sum modulo (q). In the MuHash group this gives an equal-product relation among the corresponding group elements. It does **not**, by itself, prove that an arbitrary already-committed full UTXO set has a different valid opening.
+
+A candidate embedding would need to construct (n=3072) independently variable record pairs ((b_i,c_i)), and define
+[
+a_i=\log_g(\operatorname{Elem}(c_i))-
+    \log_g(\operatorname{Elem}(b_i))\pmod{q},
+\qquad q=p-1.
+]
+The theorem's relation (sum_{i\in S_1}a_i=\sum_{i\in S_2}a_i\pmod q) would then imply
+[
+\prod_{i\in S_1}\frac{\operatorname{Elem}(c_i)}{\operatorname{Elem}(b_i)}
+=
+\prod_{i\in S_2}\frac{\operatorname{Elem}(c_i)}{\operatorname{Elem}(b_i)}.
+]
+A full-state opening could be formed by making the committed state contain (b_i) for (i\in S_1) and (c_i) for (i\in S_2), then swapping those choices in the alternative snapshot, while leaving the common complement unchanged. This is a *possible reduction shape*, not a completed attack.
+
+It has several load-bearing constraints that the abstract theorem does not solve:
+
+1. Each pair must have compatible amount, DAA score and coinbase flag; both encodings must have valid, distinct outpoints and canonical record serialization. If script class/version restrictions apply, they must also be met.
+2. The actual member selected for the committed state must be a genuinely accepted selected-chain output. The alternate member must be a structurally valid record that the snapshot importer can ingest, while remaining absent from the actual accepted chain.
+3. The sign/side assignment is determined by the equal-subset solution. An attacker cannot simply assume that arbitrary pre-existing victim UTXOs all land on the side that is removed. In particular, replacing victim-owned actual outputs with attacker-controlled alternatives requires a reduction that places those victim records on the appropriate side; the theorem gives no such ownership- or side-constrained guarantee.
+4. If the attacker can arrange both sides entirely from attacker-controlled outputs before the header is fixed, the result may establish a chosen-state collision or poisoned snapshot, but it does not demonstrate theft from victim-owned UTXOs.
+5. The complete alternative must preserve outpoint uniqueness, database key semantics, aggregate accumulation, and the exact accepted header commitment. A relation over group elements alone is insufficient.
+
+The theorem's parameter condition is met numerically for the candidate modulus: (q=p-1=2^{3072}-1{,}103{,}718 < 2^{3072}-1), with (n=3072). Here (n) is the **number of exponent/ratio entries**, not merely the bit length of the modulus. Thus the (O^*(3^{2n/7})=O^*(2^{1391.14})) theorem bound is conditional on supplying 3,072 such entries and the paper's standard circuit model augmented with coherent read-write QRAQM. The paper assumes polylogarithmic-time coherent access to stored list/dictionary entries; it does not price a physical QRAM, reversible Qaspa record-pair generator, Shor discrete-log stage, or fault-tolerant resource costs.
+
+**Disposition:** retain the 2026 result as an important attack on the *abstract modular balance subproblem*. Do not call (2^{1391.14}) a Qaspa attack cost or a lower bound on MuHash security. The fixed-state record-pair embedding, especially its selected-chain and victim-ownership constraints, remains unproven and must be independently reviewed.
+
 ## 5. What this changes — and what it does not
 
 ### Changes
