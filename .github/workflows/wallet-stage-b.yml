@@ -60,6 +60,8 @@ jobs:
           set -euo pipefail
           python -m pip install -r services/indexer/requirements.txt
           for script in wallet/e2e/*.sh; do bash -n "$script"; done
+          # H4 drivers invoke each other directly; normalize checkout execute bits before running them.
+          chmod +x wallet/e2e/h4_from_artifact.sh wallet/e2e/h4_standin.sh wallet/e2e/h4.sh wallet/e2e/h4_supplement.sh
           python -m compileall -q wallet/e2e
           mkdir -p wallet-evidence
           git rev-parse HEAD | tee wallet-evidence/source.txt
