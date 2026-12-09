@@ -131,6 +131,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          services_head="$(git rev-parse HEAD)"
+          services_ref_name="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           wallet_head="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
           mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
           find_h4_run() {
@@ -151,10 +153,11 @@ jobs:
               if ! timeout 30m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60; then
                 echo "Wallet run did not finish successfully within the bounded watch; verify available artifacts"
               fi
+              current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
               current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
               current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
-              if [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
-                printf 'H5_JOIN=NOT_RUN (producer head changed during the watch)\n' | tee services-evidence/h5-status.txt
+              if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
+                printf 'H5_JOIN=NOT_RUN (Services or producer head changed during the watch)\n' | tee services-evidence/h5-status.txt
                 exit 0
               fi
               run="$(find_h4_run)"
@@ -181,16 +184,24 @@ jobs:
           mining_run="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["h3_receipt"]["source"]["mining_run_id"])' "$artifact/h4-receipt.json")"
           actual="$(gh run view "$mining_run" -R "$GITHUB_REPOSITORY" --json name,status,conclusion,headSha -q '"\(.name)|\(.status)|\(.conclusion)|\(.headSha)"')"
           test "$actual" = "Mining Network Baseline|completed|success|$mining_head"
+          current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
+          current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
+            printf 'H5_JOIN=NOT_RUN (Services or producer head changed before H5)\\n' | tee services-evidence/h5-status.txt
+            exit 0
+          fi
           LIVE_H4_ARTIFACT="$artifact" services/e2e-tests/live-chain/run.sh 2>&1 | tee services-evidence/h5.log
           grep -F '== H5 money checkpoint and restart PASS' services-evidence/h5.log
           grep -E 'Browser qualification: [7-9][0-9]* passed|Browser qualification: [1-9][0-9]+ passed' services-evidence/h5.log
           # Preserve the exact H4 producer receipt even if this long H5 run becomes historical.
           cp "$artifact/h4-receipt.json" services-evidence/h4-receipt.json
           # H5 is long-running: the producer pair must still be current after every H5 check.
+          current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
           current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
           current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
-          if [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
-            printf 'H5_JOIN=NOT_RUN (producer head changed during H5)\n' | tee services-evidence/h5-status.txt
+          if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
+            printf 'H5_JOIN=NOT_RUN (Services or producer head changed during H5)\n' | tee services-evidence/h5-status.txt
             exit 0
           fi
           printf 'H5_JOIN=PASS (H4 run %s, Mining run %s; exact node/SQL/REST/browser money checkpoint and restart)\n' "$run" "$mining_run" | tee services-evidence/h5-status.txt
