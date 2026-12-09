@@ -1,5 +1,6 @@
 import React, { type ReactNode, useEffect } from "react";
 import { NavLink, useLocation } from "react-router";
+import { STAGE_A_PRIVACY } from "../utils/qaspa";
 
 interface Props {
   showMenu: boolean;
@@ -23,9 +24,13 @@ const MobileMenu = ({ showMenu, onCloseRequest }: Props) => {
         <MenuItem name="Transactions" linkTo="/transactions" />
         <MenuItem name="Addresses" linkTo="/addresses" />
         <MenuItem name="Mempool" linkTo="/mempool" />
-        <div className="h-[1px] my-4 bg-gray-100 dark:bg-slate-600 mx-4"></div>
-        <MenuItem name="Stealth Outputs" linkTo="/stealth" />
-        <MenuItem name="Scan by View Tag" linkTo="/stealth/scan" />
+        {STAGE_A_PRIVACY && (
+          <>
+            <div className="h-[1px] my-4 bg-gray-100 dark:bg-slate-600 mx-4"></div>
+            <MenuItem name="Stealth Outputs" linkTo="/stealth" />
+            <MenuItem name="Scan by View Tag" linkTo="/stealth/scan" />
+          </>
+        )}
         <div className="h-[1px] my-4 bg-gray-100 dark:bg-slate-600 mx-4"></div>
         <MenuItem name="Analytics" linkTo="/analytics" />
       </div>

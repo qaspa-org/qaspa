@@ -1,6 +1,7 @@
 import ChevronUp from "../assets/chevron-up.svg";
 import { useEffect, useState } from "react";
 import { NavLink } from "react-router";
+import { STAGE_A_PRIVACY } from "../utils/qaspa";
 
 const MAIN_MENU = [
   {
@@ -25,7 +26,8 @@ const MAIN_MENU = [
       },
     ],
   },
-  {
+  // Stage A only (utils/qaspa STAGE_A_PRIVACY)
+  ...(!STAGE_A_PRIVACY ? [] : [{
     name: "Privacy",
     expandable: true,
     children: [
@@ -38,7 +40,7 @@ const MAIN_MENU = [
         linkTo: "/stealth/scan",
       },
     ],
-  },
+  }]),
   {
     name: "Analytics",
     linkTo: "/analytics",

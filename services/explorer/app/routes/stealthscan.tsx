@@ -1,3 +1,4 @@
+import { STAGE_A_PRIVACY } from "../utils/qaspa";
 import { useState, useCallback, useRef, useEffect } from "react";
 import { Link } from "react-router";
 
@@ -33,6 +34,12 @@ interface ScanProgress {
   total: number;
   matches: number;
   status: "idle" | "scanning" | "completed" | "error";
+}
+
+/** Stage A only: a direct link answers 404 in the Stage B profile. */
+export function loader() {
+  if (!STAGE_A_PRIVACY) throw new Response("Not Found", { status: 404 });
+  return null;
 }
 
 export default function StealthScanRoute() {

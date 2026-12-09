@@ -349,6 +349,7 @@ jobs:
           PG_TOOLS: docker exec -i ${{ job.services.postgres.id }}
           PG_TOOLS_URL: postgresql://test:test@localhost:5432/qaspa_integrated_test
           EVIDENCE_DIR: integrated-evidence
+          LIVE_SHOTS_DIR: ${{ github.workspace }}/explorer-screenshots
           WALLET_SOURCE_SHA: ${{ steps.wallet.outputs.sha }}
         run: |
           set -euo pipefail
@@ -387,4 +388,11 @@ jobs:
             integrated-evidence/
             integrated-log/
           if-no-files-found: error
+      - name: Preserve explorer screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: explorer-screenshots
+          path: explorer-screenshots/
+          if-no-files-found: warn
 
