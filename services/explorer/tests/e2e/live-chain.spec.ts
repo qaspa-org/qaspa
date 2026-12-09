@@ -3,7 +3,7 @@
  * Skipped unless LIVE_PAYOUT_ADDRESS is set; a skip is not a pass.
  */
 import { formatSompi, parseSompi } from "../../app/utils/sompi";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type Route, test } from "@playwright/test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const address = process.env.LIVE_PAYOUT_ADDRESS ?? "";
@@ -134,7 +134,7 @@ test("missed real socket hints recover from the authoritative API without reload
 
 test("an explicit reload after missed socket hints shows the authoritative REST balance", async ({ page, request }) => {
   test.setTimeout(180_000);
-  // every block hint is dropped, before and after the reload: only the reload's REST requests can update the page
+  // every block hint is dropped, before and after the reload
   let dropped = 0;
   await page.routeWebSocket("**/ws/socket.io/**", (socket) => {
     const server = socket.connectToServer();
@@ -146,37 +146,86 @@ test("an explicit reload after missed socket hints shows the authoritative REST 
       socket.send(message);
     });
   });
+  // The page's own balance requests: the first one of the loaded page passes; every later one of that page (the
+  // socket's connect hint, any coalesced refresh) is held unanswered, so only the reload can update the page. The
+  // independent API observer (`request`) is not routed. Answers are recorded per document: 0 = loaded, 1 = reloaded.
+  const balancePath = `/addresses/${address}/balance`;
+  let documentIndex = 0;
+  let firstPassed = false;
+  const held: Route[] = [];
+  const answers: string[][] = [[], []];
+  await page.route(
+    (url) => url.pathname.endsWith(balancePath),
+    async (route) => {
+      if (route.request().method() === "GET" && documentIndex === 0) {
+        if (firstPassed) {
+          held.push(route);
+          return;
+        }
+        firstPassed = true;
+      }
+      await route.continue();
+    },
+  );
+  page.on("response", async (r) => {
+    if (r.request().method() !== "GET" || !new URL(r.url()).pathname.endsWith(balancePath)) return;
+    const into = answers[documentIndex];
+    if (r.status() !== 200) into.push(`http ${r.status()}`);
+    else into.push(formatSompi(parseSompi((await r.json()).balance), { group: true, minDecimals: 2 }));
+  });
   await page.goto(`/addresses/${address}`);
-  await expect(page.getByTestId("balance")).toBeVisible();
-  // The socket's connect is itself a refresh hint (createIndexRefresher, coalesced 1.5 s) and the miner of the
-  // previous tests is still running: let that one legitimate refetch land before taking the baseline.
-  await page.waitForTimeout(3_000);
-  const before = (await page.getByTestId("balance").textContent()) ?? "";
+  await expect.poll(() => answers[0].length, { timeout: 30_000 }).toBe(1);
+  const before = answers[0][0];
+  expect(before).not.toMatch(/^http /);
+  await expect(page.getByTestId("balance")).toHaveText(before);
   await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
   startLiveMining();
   await expect.poll(() => dropped, { timeout: 60_000 }).toBeGreaterThan(0);
   await expect.poll(() => apiBalance(request), { timeout: 60_000 }).not.toBe(before);
-  // the hints were missed: the page still shows the old balance although the API moved on
+  // the hints were missed and the page's later requests are held: it shows exactly its original REST answer
   await expect(page.getByTestId("balance")).toHaveText(before);
-  const answers: string[] = [];
-  page.on("response", async (r) => {
-    if (r.request().method() === "GET" && new URL(r.url()).pathname.endsWith(`/addresses/${address}/balance`)) {
-      if (r.status() !== 200) answers.push(`http ${r.status()}`);
-      else answers.push(formatSompi(parseSompi((await r.json()).balance), { group: true, minDecimals: 2 }));
-    }
-  });
+  expect(answers[0]).toEqual([before]);
+
+  // Allow the reload: the loaded page sends nothing more meanwhile (its hints are dropped, its pending requests held).
+  documentIndex = 1;
   await page.reload();
   expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBeUndefined();
-  await expect.poll(() => answers.length, { timeout: 30_000 }).toBeGreaterThan(0);
-  expect(answers.every((a) => !a.startsWith("http "))).toBe(true);
-  // the page shows exactly what the reload's REST request answered, not the stale value
+  await Promise.all(held.splice(0).map((r) => r.abort().catch(() => undefined))); // the unloaded page's requests
+  await expect.poll(() => answers[1].length, { timeout: 30_000 }).toBeGreaterThan(0);
+  // the page shows exactly what the reloaded page's own REST request answered, not the stale value
   await expect(async () => {
+    expect(answers[1].every((a) => !a.startsWith("http "))).toBe(true);
     const shown = (await page.getByTestId("balance").textContent()) ?? "";
     expect(shown).not.toBe(before);
-    expect(answers).toContain(shown);
-    expect(shown).toBe(answers[answers.length - 1]);
+    expect(shown).toBe(answers[1][answers[1].length - 1]);
   }).toPass({ timeout: 30_000 });
-  expect(dropped).toBeGreaterThan(0);
+  expect(answers[0]).toEqual([before]);
+});
+
+// The Dashboard's indexed supply is an indexed REST view: it follows real accepted rewards from socket hints alone.
+test("dashboard indexed supply follows real rewards from socket hints without a reload", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const apiSupply = async () => {
+    const r = await request.get(`${apiBase}/info/coinsupply`);
+    expect(r.status()).toBe(200);
+    return formatSompi(parseSompi((await r.json()).circulatingSompi), { group: true, minDecimals: 2 });
+  };
+  const shown = () => page.getByTestId("indexed-supply").textContent({ timeout: 1_000 });
+  await page.goto("/");
+  let before = "";
+  await expect(async () => {
+    before = (await shown()) ?? "";
+    expect(before).toBe(await apiSupply());
+  }).toPass({ timeout: 60_000 });
+  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+  startLiveMining();
+  await expect(async () => {
+    const now = await shown();
+    expect(now).not.toBe(before);
+    expect(now).toBe(await apiSupply());
+  }).toPass({ timeout: 150_000 });
+  await expect(page.getByTestId("index-tag")).toHaveText("Index current");
+  expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
 });
 
 test("an explorer whose API expects another chain says so and does not verify the balance", async ({ page }) => {

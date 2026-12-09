@@ -56,7 +56,7 @@ browser_qualification() {
     ) >>"$work/miner.log" 2>&1 &
     local browser_miner=$!
     pids+=($browser_miner)
-    local live_pattern='socket block hints refresh|missed real socket hints recover|explicit reload after missed socket hints'
+    local live_pattern='socket block hints refresh|missed real socket hints recover|explicit reload after missed socket hints|dashboard indexed supply follows'
     browser_tests live --grep "$live_pattern"
     stop_pids "$browser_miner"
 
@@ -71,7 +71,7 @@ browser_qualification() {
     "$PYTHON" - "$work/browser-live.json" "$work/browser-checkpoint.json" <<'PY'
 import json,sys
 total=0
-for filename, expected in zip(sys.argv[1:], (3, 6)):
+for filename, expected in zip(sys.argv[1:], (4, 6)):
     stats=json.load(open(filename))["stats"]
     assert stats["expected"] == expected and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
     total += stats["expected"]
