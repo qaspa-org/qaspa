@@ -1265,8 +1265,8 @@ format or consensus reward rules.
 
 ### Source and implementation
 
-- Current exact PR head at this checkpoint: `9cb41fa2e77725a635799d1fd487c34ae08dc316`; the Rust code-bearing source is `f0695e30d5f79e85a5f0a2adee62506e06abf39f` and later commits only refresh workflow/docs.
-- The Rust implementation and tests are in the ancestry through `88bc548aa9197aa845e5e045d66276fa10b440ba`; workflow updates ensure the 10,000-entry benchmark runs once and that root agent instructions/README and execution-plan updates retrigger the Mining Baseline.
+- Current exact PR head at this checkpoint: `885e9fd71104a3b3cad651e3c06cae3db9020adc`; this includes the Rust IBD result-type correction and no-cache chunk writes, plus the existing production-path regression/benchmark. The latest change also propagates virtual-store clear errors.
+- The implementation history includes `55640163e9c9b11f730c312a837f149bc0a4afed` (duplicate rejection), `8e9e7efdd81140c12f20fb57fd346e12c966ed72` (persisted-store rehash), `2775fdbad327c2eedf8b7d399bba82dc1fcc8aa7` (real RocksDB production-path regression), `29a04386b90d6aa2e6f9ab72321701ce4202fb8f` (10k benchmark), and `7c6668569668836a0b13f55623c46b9d6f1cb6c3` (IBD closure result type).
 - Core implementation: `55640163e9c9b11f730c312a837f149bc0a4afed`; persisted-store rehash and test helper: `8e9e7efdd81140c12f20fb57fd346e12c966ed72`; production-path regression: `2775fdbad327c2eedf8b7d399bba82dc1fcc8aa7`; 10,000-entry comparison benchmark: `29a04386b90d6aa2e6f9ab72321701ce4202fb8f`.
 - Parent intake: ordinary two-parent merge `73ef482527002aa5010febcc70c1179ef4c1f67f` (Mining `8e9e7efd` + current master `bc8f0e04`).
 
@@ -1284,13 +1284,13 @@ The import path now:
 - `pruning_point_utxo_import_tests::accepts_unique_outpoints_across_chunks`
 - `pruning_point_utxo_import_tests::aborts_when_existing_outpoint_lookup_fails`
 - `pruning_point_utxo_import_tests::production_append_rejects_duplicates_before_store_or_multiset_mutation` — real temporary RocksDB-backed `TestConsensus`, cross-chunk and same-chunk rejection, unchanged MuHash on failure, and unique control after rejected write
-- `pruning_point_utxo_import_tests::measures_duplicate_preflight_overhead_against_streaming_store_write` — 10,000 unique outpoints, previous `write_many + MuHash` baseline versus checked append, equal final MuHash, measured microseconds without a flaky timing threshold
+- `pruning_point_utxo_import_tests::measures_duplicate_preflight_overhead_against_streaming_store_write` — 10,000 unique outpoints, previous no-cache streaming write + MuHash baseline versus checked no-cache append, equal final MuHash, measured microseconds without a flaky timing threshold
 - `pruning_utxo_multiset_tests::persisted_store_multiset_matches_the_exact_imported_outpoint_set` — positive exact-set control and negative truncated-store assertion
 
 These tests and benchmark are **implemented but not yet claimed PASS** at this receipt snapshot. Exact-head workflows were triggered for `9cb41fa2`: Mining Baseline `48193831632`, PQ Core `48193831710`, Tests `48193831590`, ML-DSA `48193831600` and Package Trial `48193831640`. Check PR #34's live checks for their current states; queued/in-progress is not PASS. Queued/in-progress is not PASS. The benchmark output is retained in the Mining Baseline artifact.
 
 ### Scope and limits
 
-This addresses issue [#54](https://github.com/qaspa-org/qaspa/issues/54) as a bounded inherited IBD data-integrity hardening. It does not demonstrate a commitment collision or theft. The per-outpoint persisted-store lookup adds read work during import; the benchmark records the incremental cost. Memory remains bounded to the current chunk plus the existing 1,000-entry copy buffer.
+This addresses issue [#54](https://github.com/qaspa-org/qaspa/issues/54) as a bounded inherited IBD data-integrity hardening. It does not demonstrate a commitment collision or theft. The per-outpoint persisted-store lookup adds read work during import; the benchmark records the incremental cost against the same no-cache writer path. No-cache writes also prevent a failed chunk from populating cache entries for keys that may not have reached durable storage. Memory remains bounded to the current chunk plus the existing 1,000-entry copy buffer.
 
 This does not close full selected-profile pruning/archive-history recovery, fresh-node IBD/cursor recovery, physical ASIC G5, D07, exact-current H4/H5 or H6.
