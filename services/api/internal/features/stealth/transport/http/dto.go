@@ -96,6 +96,7 @@ type ScanResultDTO struct {
 	Outputs      []StealthOutputDTO `json:"outputs"`
 	LastDAAScore uint64             `json:"last_daa_score"`
 	HasMore      bool               `json:"has_more"`
+	NextCursor   string             `json:"next_cursor,omitempty"`
 }
 
 // StatsDTO represents GET /stealth/stats response.
