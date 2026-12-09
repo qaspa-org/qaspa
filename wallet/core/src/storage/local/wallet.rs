@@ -386,6 +386,41 @@ mod tests {
         }
 
         #[test]
+        fn a_preexisting_regular_temporary_is_neither_overwritten_nor_removed() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wallet.backup");
+            let temp = dir.path().join(".wallet.backup.fixed.tmp");
+            std::fs::write(&temp, b"someone else's temporary").unwrap();
+            #[cfg(unix)]
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(&temp).unwrap().permissions().mode()
+            };
+
+            let mut written = false;
+            let err = publish_new_at(&path, &temp, |file| {
+                written = true;
+                Ok(file.write_all(b"backup")?)
+            })
+            .unwrap_err();
+            assert!(err.to_string().contains("File exists") || err.to_string().contains("file exists"), "{err}");
+            assert!(!written, "nothing is written once the exclusive create fails");
+            assert_eq!(std::fs::read(&temp).unwrap(), b"someone else's temporary", "its bytes are untouched");
+            assert!(std::fs::symlink_metadata(&temp).unwrap().file_type().is_file());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&temp).unwrap().permissions().mode(), mode, "its mode is untouched");
+            }
+            assert!(!path.exists(), "nothing is published");
+            assert_eq!(
+                leftovers(dir.path()),
+                vec![".wallet.backup.fixed.tmp".to_string()],
+                "the cleanup never removes a file it did not create"
+            );
+        }
+
+        #[test]
         fn a_failure_before_publication_leaves_nothing() {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("wallet.backup");
