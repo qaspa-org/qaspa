@@ -160,6 +160,16 @@ P2_WITNESS=$(grab a6 'possibly submitted .*witness_sha256=(\w+)')
     || fail "p2 reached the node although its submission was held"
 echo "   p2 $P2_ID ($P2) saved as possibly submitted, never reached the node; a second payment was refused"
 
+echo "== cancellation after the possibly-submitted marker must refuse without changing the durable operation"
+session a6cancel alice "$NODE_URL" "pq open alice" "opened alice" "pq cancel $P2_ID" "may have reached a node and cannot be cancelled"
+session a6check alice "$NODE_URL" "pq open alice" "opened alice" "pq status $P2_ID" "^operation $P2_ID possibly submitted"
+[ "$(grab a6check 'possibly submitted [^:]*: txid=(\w+)')" = "$P2" ] || fail "cancellation changed the txid"
+[ "$(grab a6check 'possibly submitted .*full_hash=(\w+)')" = "$P2_HASH" ] || fail "cancellation changed the full hash"
+[ "$(grab a6check 'possibly submitted .*witness_sha256=(\w+)')" = "$P2_WITNESS" ] || fail "cancellation changed the witnesses"
+[ "$(observe mempool "$P2" | "$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["found"])')" = "False" ] \
+    || fail "cancel or status submitted p2"
+echo "   cancellation refused; original possibly-submitted bytes remain durable"
+
 echo "== resume p2: the original bytes, never re-signed; the node holds exactly the saved witnesses"
 session a7 alice "$NODE_URL" "pq open alice" "opened alice" "pq resume $P2_ID" "^operation $ID [a-z]"
 [ "$(grab a7 'txid=(\w+)')" = "$P2" ] || fail "resume changed the txid"

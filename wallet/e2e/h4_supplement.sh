@@ -88,6 +88,16 @@ print(bool(before) and before == after)' "$work/s2.out")" = True ] \
     || fail "a second operation was created"
 echo "   $OP ($TX) possibly submitted after the kill, never reached the node; a second payment was refused"
 
+echo "== H4 recovery: cancellation of the possibly-submitted operation must fail closed"
+SESSION_PW=$PW session s2cancel alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq cancel $OP" "may have reached a node and cannot be cancelled"
+SESSION_PW=$PW session s2check alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq status $OP" "^operation $OP possibly submitted"
+[ "$(grab s2check 'possibly submitted [^:]*: txid=(\w+)')" = "$TX" ] || fail "cancellation changed the txid"
+[ "$(grab s2check 'possibly submitted .*full_hash=(\w+)')" = "$HASH" ] || fail "cancellation changed the full hash"
+[ "$(grab s2check 'possibly submitted .*witness_sha256=(\w+)')" = "$WIT" ] || fail "cancellation changed the witnesses"
+[ "$(observe mempool "$TX" | "$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["found"])')" = False ] \
+    || fail "cancel or status submitted the held payment"
+echo "   cancellation refused and the exact original operation is still pending"
+
 SESSION_PW=$PW session s3 alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq resume $OP" "^operation $ID [a-z]"
 [ "$(grab s3 'txid=(\w+)')" = "$TX" ] && [ "$(grab s3 'full_hash=(\w+)')" = "$HASH" ] || fail "resume changed the signed bytes"
 observe mempool "$TX" | "$OBSERVER_PYTHON" -c '
