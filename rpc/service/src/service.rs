@@ -926,7 +926,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let limit = request.limit.unwrap_or(1000).min(10000) as usize;
         let fetch_limit = limit.saturating_add(1);
         let target_version = request.script_version;
-        let cursor_key = request.cursor.as_ref().and_then(|c| if c.cursor_key.is_empty() { None } else { Some(c.cursor_key.clone()) });
+        let cursor_key = match request.cursor {
+            Some(cursor) if !cursor.cursor_key.is_empty() => {
+                cursor.validate_key().map_err(|error| RpcError::General(error.to_string()))?;
+                Some(cursor.cursor_key)
+            }
+            _ => None,
+        };
 
         let utxoindex = self.utxoindex.clone().ok_or(RpcError::NoUtxoIndex)?;
         let mut raw_entries =
