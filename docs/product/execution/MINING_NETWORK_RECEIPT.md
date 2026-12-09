@@ -1351,7 +1351,7 @@ The Mining Baseline log records:
 
 ### Post-merge and remaining boundaries
 
-Post-merge workflow note: the original merge-commit Mining Baseline `48302005814` and Tests `48302005765` were cancelled by stale-run cleanup after subsequent documentation pushes. PQ Core `48302005754` and ML-DSA E2E `48302005573` remained in progress at the latest check. The latest master documentation head `fa4b959270e182bf99ee6fa188e714bddebdfccd` triggered replacement Tests run `48305102477` and Mining Baseline run `48305102116`; both were in progress at the latest check. These documentation-only commits do not change the Mining source qualified by H3/H4/H5. Do not claim the replacement/post-merge workflows are complete until terminal conclusions are checked.
+Post-merge CI note: the original merge-commit Mining Baseline and Tests runs were cancelled by stale-run cleanup after subsequent documentation-only pushes. Those pushes triggered replacement runs on newer master commits. These docs-only changes do not change the Mining source qualified by H3/H4/H5; nevertheless, query the live master Actions runs for terminal post-merge status. Do not claim post-merge CI complete from earlier PR-event results or cancelled runs.
 
 The following remain outside this bounded software MVP B completion:
 - P2-01/P2-02 independent Qaspa identity/Genesis and Qaspa-specific bootstrap release closure.
