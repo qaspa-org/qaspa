@@ -213,12 +213,16 @@ impl From<PaymentKeyInventoryV2> for PaymentKeyInventory {
         let PaymentKeyInventoryV2 { batches, keys, mut operations, retry_scope, next_operation } = v2;
         // V2 has no selected-chain anchors. Never trust its cached Accepted state as current payment proof:
         // retain the exact signed transaction and reservations, but require reconciliation before it is treated as paid.
+        // Its chain record has neither an anchor nor an accepting block (none is invented): from then on only a
+        // selected-chain block that accepts it makes it Accepted again, never UTXO evidence alone.
+        let mut chain = vec![];
         for operation in &mut operations {
             if operation.state == OperationState::Accepted {
                 operation.state = OperationState::Submitted;
+                chain.push(OperationChain { id: operation.id.clone(), anchor: None, accepting_block: None });
             }
         }
-        Self { batches, keys, operations, retry_scope, next_operation, chain: vec![] }
+        Self { batches, keys, operations, retry_scope, next_operation, chain }
     }
 }
 
@@ -897,41 +901,110 @@ mod tests {
         assert_eq!(borsh::to_vec(a.transaction.as_ref().unwrap()).unwrap(), borsh::to_vec(b.transaction.as_ref().unwrap()).unwrap());
     }
 
+    /// The bytes a version 2 writer stored, written field by field in the version 2 layout (header, the four
+    /// account fields, then the inventory without chain records) rather than derived from the current writer.
+    fn version_2_bytes(inv: &PaymentKeyInventory) -> Vec<u8> {
+        use crate::storage::{AccountStorage, AddressBookEntry, PrvKeyData};
+        let mut bytes = borsh::to_vec(&(0x41544144u32, 2u32)).unwrap();
+        borsh::to_writer(&mut bytes, &(Vec::<PrvKeyData>::new(), Vec::<AccountStorage>::new(), Vec::<AddressBookEntry>::new()))
+            .unwrap();
+        borsh::to_writer(&mut bytes, &Option::<EncryptionKind>::None).unwrap();
+        borsh::to_writer(&mut bytes, &(&inv.batches, &inv.keys, &inv.operations, inv.retry_scope, inv.next_operation)).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn v2_accepted_operation_requires_current_chain_proof_after_migration() {
+        use crate::storage::local::Payload;
+        // A version 2 wallet: payment "a" was accepted (an ordinary send with reserved inputs and change), "b" was
+        // only submitted. Version 2 kept no selected-chain records.
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "a", vec![input(1), input(2)]).unwrap();
+        inv.mark_submitting("a", false).unwrap();
+        inv.reconcile("a", &NodeEvidence { own_output_present: true, ..Default::default() }).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        inv.begin_operation("b", &devnet(), "qaspa-dev1y", 7, 50).unwrap();
+        signed(&mut inv, "b", vec![input(3)]).unwrap();
+        inv.mark_submitting("b", false).unwrap();
+        inv.mark_submitted("b").unwrap();
+        assert!(inv.chain.is_empty());
+        let original = inv.operation("a").unwrap().clone();
+        let signed_bytes = borsh::to_vec(original.transaction.as_ref().unwrap()).unwrap();
+
+        // opened by the current reader, through Payload::deserialize_reader's version 2 branch
+        let bytes = version_2_bytes(&inv);
+        assert_eq!(bytes[4..8], 2u32.to_le_bytes());
+        let mut migrated = Payload::try_from_slice(&bytes).unwrap().payment_keys.clone();
+        migrated.validate().unwrap();
+        let reserved = |inv: &PaymentKeyInventory| inv.reserved_outpoints(None);
+        let preserved = |inv: &PaymentKeyInventory| {
+            let op = inv.operation("a").unwrap();
+            assert_eq!(borsh::to_vec(op.transaction.as_ref().unwrap()).unwrap(), signed_bytes, "the original signed bytes");
+            assert_eq!(op.txid(), original.txid());
+            assert_eq!((&op.inputs, &op.change, op.fee), (&original.inputs, &original.change, original.fee));
+            assert!(op.holds_inputs());
+            for outpoint in [([1; 32], 0), ([2; 32], 0)] {
+                assert!(reserved(inv).contains(&outpoint), "input reservations survive");
+            }
+        };
+
+        // the cached Accepted is not current proof: the operation is unresolved, its acceptance must be proven again,
+        // and no anchor or accepting block is invented for it
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted);
+        let record = migrated.operation_chain("a").unwrap();
+        assert_eq!((record.anchor, record.accepting_block), (None, None));
+        assert!(record.needs_chain_proof());
+        preserved(&migrated);
+        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_some(), "a new send of the same intent is refused");
+        // every other state and record migrates as it was
+        let b = migrated.operation("b").unwrap();
+        assert_eq!((&b.state, &b.inputs), (&OperationState::Submitted, &inv.operation("b").unwrap().inputs));
+        assert!(migrated.operation_chain("b").is_none());
+        assert_eq!((migrated.retry_scope, migrated.next_operation), (inv.retry_scope, inv.next_operation));
+
+        // After the backup: the outputs of "a" were spent, then a conflicting reorg removed its accepting block while
+        // the input stays spent (by the conflicting transaction). No anchor means no chain read: UTXO evidence only.
+        migrated.reconcile("a", &NodeEvidence::default()).unwrap();
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted);
+        // Stale positive UTXO evidence (an own output or descendant from an outdated view) cannot re-promote a
+        // migrated acceptance without a selected-chain block.
+        migrated
+            .reconcile("a", &NodeEvidence { own_output_present: true, spent_by_later_operation: true, ..Default::default() })
+            .unwrap();
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted, "needs selected-chain proof");
+        // the chain read from the node's retention root finds no block accepting it
+        migrated
+            .reconcile(
+                "a",
+                &NodeEvidence { own_output_present: true, chain: Some(ChainAcceptance::NotAccepted), ..Default::default() },
+            )
+            .unwrap();
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted);
+        assert!(migrated.operation_chain("a").unwrap().needs_chain_proof());
+        assert!(migrated.accepted_intent_ids("qaspa-dev1x", Some(100), false).is_empty());
+        preserved(&migrated);
+        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_some(), "still no automatic second payment");
+
+        // a later exact selected-chain proof: a block of the current chain accepts it
+        migrated.reconcile("a", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([9; 32])), ..Default::default() }).unwrap();
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Accepted);
+        let record = migrated.operation_chain("a").unwrap();
+        assert_eq!((record.anchor, record.accepting_block), (None, Some([9; 32])), "only the proven block is recorded");
+        assert_eq!(migrated.accepted_intent_ids("qaspa-dev1x", Some(100), false), vec!["a".to_string()]);
+        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_none());
+        preserved(&migrated);
+        // and it survives the version 3 payload as proven
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = migrated.clone();
+        let back = Payload::try_from_slice(&borsh::to_vec(&payload).unwrap()).unwrap().payment_keys.clone();
+        assert_eq!(back.operation_chain("a"), migrated.operation_chain("a"));
+        assert_eq!(back.operation("a").unwrap().state, OperationState::Accepted);
+    }
+
     /// Measures the encrypted-payload size of a full wallet: MAX_INVENTORY_KEYS keys and MAX_OPERATIONS operations of
     /// the largest supported shape (6 inputs with full 3,739-byte witnesses, 2 outputs). Every write re-encrypts the
     /// whole payload, so this is also the per-write cost bound.
-    #[test]
-    fn v2_accepted_operation_requires_current_chain_proof_after_migration() {
-        let mut inv = with_change_keys(1);
-        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
-        signed(&mut inv, "a", vec![input(1)]).unwrap();
-        inv.mark_submitting("a", false).unwrap();
-        inv.reconcile("a", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([2; 32])), ..Default::default() }).unwrap();
-        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
-        let signed_bytes = borsh::to_vec(inv.operation("a").unwrap().transaction.as_ref().unwrap()).unwrap();
-
-        // V2 stores the accepted operation and signed bytes, but has no OperationChain anchor.
-        let v2 = PaymentKeyInventoryV2 {
-            batches: inv.batches.clone(),
-            keys: inv.keys.clone(),
-            operations: inv.operations.clone(),
-            retry_scope: inv.retry_scope,
-            next_operation: inv.next_operation,
-        };
-        let mut migrated = PaymentKeyInventory::from(v2);
-        let operation = migrated.operation("a").unwrap();
-        assert_eq!(operation.state, OperationState::Submitted);
-        assert!(operation.holds_inputs());
-        assert!(migrated.operation_chain("a").is_none());
-        assert!(migrated.reserved_outpoints(None).contains(&([1; 32], 0)));
-        assert_eq!(borsh::to_vec(operation.transaction.as_ref().unwrap()).unwrap(), signed_bytes);
-
-        // With no current output or selected-chain proof, migration must not preserve a stale Accepted marker.
-        migrated.reconcile("a", &NodeEvidence::default()).unwrap();
-        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted);
-        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_some());
-    }
-
     #[test]
     fn snapshot_bounds_are_measured() {
         use crate::storage::local::Payload;
@@ -1016,7 +1089,9 @@ mod tests {
 
 // ~~~ ordinary payment operations (P1-05)
 
-/// An operation's place on the node's selected chain.
+/// An operation's place on the node's selected chain. A record with neither an anchor nor an accepting block marks an
+/// operation whose cached acceptance was dropped when a version 2 payload was migrated: it needs a selected-chain
+/// block accepting it (read from the node's retention root) before it is Accepted again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct OperationChain {
     pub id: String,
@@ -1137,6 +1212,13 @@ impl PaymentOperation {
             }
             hash.finalize().into()
         })
+    }
+}
+
+impl OperationChain {
+    /// The migrated-acceptance marker: no anchor and no accepting block.
+    pub fn needs_chain_proof(&self) -> bool {
+        self.anchor.is_none() && self.accepting_block.is_none()
     }
 }
 
@@ -1443,6 +1525,7 @@ impl PaymentKeyInventory {
     /// accepts it (its accepting block was reorganized away and no replacement block accepts it, as after a
     /// conflicting spend). Outputs spent later are not a reason. Inputs stay reserved throughout.
     pub fn reconcile(&mut self, id: &str, evidence: &NodeEvidence) -> Result<()> {
+        let needs_chain_proof = self.operation_chain(id).is_some_and(OperationChain::needs_chain_proof);
         let op = self.operation_mut(id)?;
         if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
             return Ok(());
@@ -1453,12 +1536,13 @@ impl PaymentKeyInventory {
             None => None,
         };
         // An explicit selected-chain negative is authoritative over a stale UTXO snapshot. Only when the
-        // chain read is unavailable may an own output or exact descendant prove acceptance by UTXO evidence.
+        // chain read is unavailable may an own output or exact descendant prove acceptance by UTXO evidence, and
+        // never for an operation whose cached acceptance was dropped by a migration.
         let accepted = !evidence.any_input_unspent
             && match on_chain {
                 Some(Some(_)) => true,
                 Some(None) => false,
-                None => evidence.own_output_present || evidence.spent_by_later_operation,
+                None => !needs_chain_proof && (evidence.own_output_present || evidence.spent_by_later_operation),
             };
         if accepted {
             op.state = OperationState::Accepted;

@@ -11,7 +11,7 @@
 use crate::imports::*;
 use crate::storage::local::interface::LocalStore;
 use crate::storage::payment_keys::{
-    ChainAcceptance, NodeEvidence, OperationState, PaymentKeyInventory, PaymentOperation, ReservedInput,
+    ChainAcceptance, NodeEvidence, OperationChain, OperationState, PaymentKeyInventory, PaymentOperation, ReservedInput,
 };
 use crate::tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PqPaymentSigner};
 use kaspa_consensus_core::config::params::{Params, pq_devnet_params};
@@ -1172,10 +1172,21 @@ impl Wallet {
         // An unreadable chain (an anchor below the node's retention root, a chain changing while paged) gives no
         // answer: the UTXO evidence above decides alone, as for an operation without an anchor.
         if let Some(chain) = inventory.operation_chain(operation) {
-            evidence.chain = self.pq_chain_acceptance(txid, chain.accepting_block, chain.anchor).await.ok().flatten();
+            evidence.chain = self.pq_chain_acceptance_for(txid, chain).await.ok().flatten();
         }
         self.pq_update(secret, |inv| inv.reconcile(operation, &evidence)).await?;
         self.pq_operation(secret, operation).await
+    }
+
+    /// The selected chain's answer for an operation's chain record: read from its accepting block or anchor or, for an
+    /// acceptance dropped by a version 2 migration (neither is known, and none is invented), from the node's retention
+    /// root. A transaction accepted before that root stays unproven: the operation stays unresolved.
+    async fn pq_chain_acceptance_for(&self, txid: TransactionId, chain: &OperationChain) -> Result<Option<ChainAcceptance>> {
+        let start = match chain.needs_chain_proof() {
+            true => Some(self.rpc_api().get_block_dag_info().await?.pruning_point_hash.as_bytes()),
+            false => chain.anchor,
+        };
+        self.pq_chain_acceptance(txid, chain.accepting_block, start).await
     }
 
     /// Whether the node's current selected chain accepts `txid`, read with `get_virtual_chain_from_block` from the
