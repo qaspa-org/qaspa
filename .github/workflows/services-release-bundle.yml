@@ -325,7 +325,7 @@ jobs:
             archive="$1"
             destination="$2"
             mkdir -p "$destination"
-            python3.11 - "$archive" "$destination" <<'PY'
+            python3.11 - "$archive" "$destination" <<'PY' || return 1
           import os
           from pathlib import Path, PurePosixPath
           import shutil
@@ -373,20 +373,32 @@ jobs:
           verified="$RUNNER_TEMP/verified-bundle"
           verify_tar "$QASPA_BUNDLE_TAR" "$verified"
 
-          # Negative trust-ordering test: alter the bundle-supplied harness but keep the out-of-band seal.
-          # The verifier must reject it before the marker command in that harness can execute.
-          cp -a "$verified" "$RUNNER_TEMP/tampered-bundle"
-          chmod -R u+w "$RUNNER_TEMP/tampered-bundle"
-          printf '\ntouch "$RUNNER_TEMP/untrusted-harness-executed"\n' >> \
-            "$RUNNER_TEMP/tampered-bundle/services/release-bundle/rehearse.sh"
-          tar -C "$RUNNER_TEMP/tampered-bundle" --sort=name --owner=0 --group=0 --numeric-owner \
-            -cf "$RUNNER_TEMP/tampered-bundle.tar" .
-          if verify_tar "$RUNNER_TEMP/tampered-bundle.tar" "$RUNNER_TEMP/tampered-extracted"; then
-            echo "::error::tampered harness was accepted"
-            exit 1
-          fi
-          test ! -e "$RUNNER_TEMP/untrusted-harness-executed"
-          echo "UNTRUSTED_HARNESS=REJECTED_BEFORE_EXECUTION"
+          # Negative trust-ordering tests: alter the bundle-supplied harness, or the runbook it executes, but keep the
+          # out-of-band seal. The verifier must reject each before any bundle code runs: the marker command added to
+          # either file must never execute (verify_tar runs only trusted workflow commands before the hash checks).
+          for altered in rehearse.sh RUNBOOK.md; do
+            rm -rf "$RUNNER_TEMP/tampered-bundle" "$RUNNER_TEMP/tampered-extracted" "$RUNNER_TEMP/untrusted-executed"
+            cp -a "$verified" "$RUNNER_TEMP/tampered-bundle"
+            chmod -R u+w "$RUNNER_TEMP/tampered-bundle"
+            if [ "$altered" = RUNBOOK.md ]; then  # the marker becomes the first command of the prerequisites step
+              sed -i '/^<!-- step: prerequisites -->$/,/^```bash$/ s|^```bash$|&\ntouch "$RUNNER_TEMP/untrusted-executed"|' \
+                "$RUNNER_TEMP/tampered-bundle/services/release-bundle/RUNBOOK.md"
+              grep -qF 'touch "$RUNNER_TEMP/untrusted-executed"' \
+                "$RUNNER_TEMP/tampered-bundle/services/release-bundle/RUNBOOK.md"
+            else
+              printf '\ntouch "$RUNNER_TEMP/untrusted-executed"\n' \
+                >> "$RUNNER_TEMP/tampered-bundle/services/release-bundle/rehearse.sh"
+            fi
+            tar -C "$RUNNER_TEMP/tampered-bundle" --sort=name --owner=0 --group=0 --numeric-owner \
+              -cf "$RUNNER_TEMP/tampered-bundle.tar" .
+            if verify_tar "$RUNNER_TEMP/tampered-bundle.tar" "$RUNNER_TEMP/tampered-extracted"; then
+              echo "::error::tampered $altered was accepted"
+              exit 1
+            fi
+            test ! -e "$RUNNER_TEMP/untrusted-executed"
+            [ "$altered" = RUNBOOK.md ] && echo "UNTRUSTED_RUNBOOK=REJECTED_BEFORE_EXECUTION" \
+              || echo "UNTRUSTED_HARNESS=REJECTED_BEFORE_EXECUTION"
+          done
 
           bash "$verified/services/release-bundle/rehearse.sh" \
             "$verified/services/release-bundle/RUNBOOK.md" 2>&1 | tee "$RUNNER_TEMP/rehearsal.log"
