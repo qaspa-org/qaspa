@@ -12,7 +12,7 @@ and follows [execution coordination](README.md). It belongs to P2-01/P2-02 prepa
 and P2-03/P2-07 reward-source qualification. It does not close those full packages,
 H3/H4, D07, G1/G5/G7 or public B. Keep publication inside `qaspa-org/qaspa`.
 
-**Current-state rule:** §§1–40 below are historical, append-only implementation and qualification snapshots. Earlier uses of “current” refer to their dated source SHA, not today's branch. The latest live Mining checkpoint is §41; never promote a PASS from an older SHA to a newer candidate without matching source/artifact evidence.
+**Current-state rule:** §§1–43 below are historical, append-only implementation and qualification snapshots. Earlier uses of “current” refer to their dated source SHA, not today's branch. §44 is the current merged Mining MVP B and exact H3/H4/H5 qualification checkpoint. Never promote a PASS from an older SHA to a newer candidate without matching source/artifact evidence.
 
 ## 1. Initial intake: source, scope and ordered implementation
 
@@ -1295,3 +1295,69 @@ These tests and benchmark are **implemented but not yet claimed PASS** at this r
 This addresses issue [#54](https://github.com/qaspa-org/qaspa/issues/54) as a bounded inherited IBD data-integrity hardening. It does not demonstrate a commitment collision or theft. The per-outpoint persisted-store lookup adds read work during import; the benchmark records the incremental cost against the same no-cache writer path. No-cache writes also prevent a failed chunk from populating cache entries for keys that may not have reached durable storage. Memory remains bounded to the current chunk plus the existing 1,000-entry copy buffer.
 
 This does not close full selected-profile pruning/archive-history recovery, fresh-node IBD/cursor recovery, physical ASIC G5, D07, exact-current H4/H5 or H6.
+
+
+## 44. Mining MVP B merged to master and exact H3/H4/H5 qualification — 9 December 2026
+
+This entry supersedes the open-PR and historical qualification status in earlier sections. It records the final Mining #34 merge and the exact producer/consumer evidence. Historical sections remain intact as provenance; their old “do not merge” or “pending” statements apply only to their dated checkpoints.
+
+### Merge destination and branch topology
+
+- PR [#34 — MVP B mining](https://github.com/qaspa-org/qaspa/pull/34) is **CLOSED / MERGED** into `master`.
+- Source branch: `mvp/mining-network`; final PR head: `97a38771b7c398debd0b7f71505522093f624214`.
+- Merge method: **Squash**. Merge commit: `d0412f4e5eeb95e58ac1fc62fc28de1c3386834b`.
+- GitHub reports `merged=true`; comparing `master` with the merge commit reports `identical` (0 ahead / 0 behind).
+- Parent chain: Sync #29 and Core #33 were already merged into `master`; PR #40 merged `master` into the Mining child branch; PR #34 then merged the Mining feature into `master`. These are distinct directions and are not interchangeable.
+- After the squash, comparing the old source branch to master reports divergence (the old branch has 257 commits not present by ancestry and master is one commit ahead). This is expected because squash creates a new target commit; it does not mean the PR's file changes are absent. **Do not merge `mvp/mining-network` into `master` again.** Verify the merge commit/tree instead. Retire the source branch only as a separate cleanup after checking for dependents.
+
+### Exact Mining qualification — source `97a38771`
+
+| Gate | Run / result |
+|---|---|
+| Mining Baseline / H3 | [48224576042](https://github.com/qaspa-org/qaspa/actions/runs/48224576042) — SUCCESS; H3 PASS |
+| General Tests | [48224576046](https://github.com/qaspa-org/qaspa/actions/runs/48224576046) — all 8 jobs SUCCESS |
+| PQ Core | [48224576134](https://github.com/qaspa-org/qaspa/actions/runs/48224576134) — native SUCCESS |
+| ML-DSA | [48224576094](https://github.com/qaspa-org/qaspa/actions/runs/48224576094) — unit, integration and Docker E2E SUCCESS; nightly fuzz schedule-skipped |
+| Package Trial | [48224576084](https://github.com/qaspa-org/qaspa/actions/runs/48224576084) — 7/7 SUCCESS |
+
+The Mining Baseline log records:
+- Real kHeavyHash and production bridge submission; the H2-covered reward outpoint `ab377766780fecb5e52a449e7574a9f5a96cc80c44741903df69f8833fe6e2c7:0`, amount 4,400,000,000 sompi, entry DAA 2, containing-header DAA 1 and maturity DAA 12.
+- Three independent node convergence and persisted snapshot reopen (`H3_SNAPSHOT_REOPEN PASS`).
+- Signed PQ relay, conflicting reorg, Stratum authorize/submit/reauthorize and short-depth pruning component evidence. The short-depth component does not qualify full selected-profile pruning/archive-history recovery.
+- IBD pruning UTXO import-integrity regressions: 3/3 PASS. The 10,000-outpoint benchmark measured 31,093 μs for the streaming-write/MuHash baseline and 37,102 μs for duplicate-checked import, a 6,009 μs delta on that runner. No flaky timing threshold was imposed.
+
+### H3 artifact integrity
+
+- Artifact `16249431026`, name `mining-network-97a38771b7c398debd0b7f71505522093f624214`.
+- ZIP SHA-256: `bc90e233e9ab68b809ac1cad9ee1e61dc1d945331a899bb14a4f9168bc9a38c6` (matches GitHub artifact digest).
+- ZIP CRC passed; artifact-input manifest **66/66** and node-data manifest **34/34** hashes matched; exact manifest membership was present.
+- H3 receipt SHA-256: `f1bffb70eeeabe7c83566e666842733e1354d3e875550721c8c486c69529ddbe`.
+- H3 explicitly qualifies the software Mining reward and node persistence/convergence; it does not claim H4 spend or physical ASIC qualification.
+
+### H4 exact consumer — Wallet `2893c852`
+
+- Wallet Stage B run [48280402572](https://github.com/qaspa-org/qaspa/actions/runs/48280402572), job [148221289196](https://github.com/qaspa-org/qaspa/actions/runs/48280402572/job/148221289196) — SUCCESS.
+- H4 artifact `16272789686`; ZIP SHA-256 `5235bd05dbefc2058a566af55ba5fa2f09a5115cac90addbb5dfcad8da291833`; ZIP CRC passed; H4 manifest **43/43** hashes matched.
+- H4 receipt binds Mining commit `97a38771b7c398debd0b7f71505522093f624214`, Mining run `48224576042`, H3 receipt SHA above, and Wallet commit `2893c852227e45c066331c4c97ec33f9e7c43239`.
+- Native wallet tests: 246/246 PASS; additional groups: 6/6 and 6/6 PASS.
+- Real-node H4 PASS: immature reward spend refused before maturity, mature reward spent, ordinary pay-with-change and receive succeeded, backup restore recovered expected outputs, recovered outputs were spent. Lost-ack supplement PASS: original transaction bytes resumed; duplicate second payment was refused.
+
+### H5 exact consumer — Services `77715f81`
+
+- Services run [48268286593](https://github.com/qaspa-org/qaspa/actions/runs/48268286593), job [148247609072](https://github.com/qaspa-org/qaspa/actions/runs/48268286593/job/148247609072) — actual `H5_JOIN=PASS`.
+- Exact producer heads: Mining `97a38771b7c398debd0b7f71505522093f624214`; Wallet `2893c852227e45c066331c4c97ec33f9e7c43239`; Services `77715f8119b5164c76d99866925d3441b0cffa79`.
+- Node/SQL/REST/Socket/browser money checkpoint and restart passed; Chromium 7/7, zero skipped/failed/flaky.
+- Services PR #35 remains open and is owned separately by S. H5 qualification is not a merge of #35.
+
+### Post-merge and remaining boundaries
+
+At the latest recorded check, push-triggered workflows on merge commit `d0412f4e5eeb95e58ac1fc62fc28de1c3386834b` were still running: Mining Baseline `48302005814`, Tests `48302005765`, PQ Core `48302005754`, ML-DSA E2E `48302005573`. Completed subchecks included Lints, WASM32 tests/check and no_std; do not label the entire post-merge set complete until the run conclusions are terminal.
+
+The following remain outside this bounded software MVP B completion:
+- P2-01/P2-02 independent Qaspa identity/Genesis and Qaspa-specific bootstrap release closure.
+- P2-06 physical ASIC/firmware accepted-block and reward evidence: **NOT RUN**.
+- P2-08 full selected-profile pruning/archive-history, fresh-node IBD and cursor recovery: **NOT QUALIFIED**; short-depth component tests are not a substitute.
+- D07 public numerical economics/release manifest: owner approval and independent derivation remain open.
+- H6/public release and public launch authorization: **NOT RUN**.
+
+The H3/H4/H5 software money path is therefore qualified for the exact producer set above. This does not claim full Public Testnet/Mainnet readiness or physical-miner readiness.
