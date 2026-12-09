@@ -476,6 +476,16 @@ def test_second_updater_waits_for_the_first(node):
     check(node)
 
 
+def test_acceptance_refuses_a_snapshot_that_could_predate_the_lock(node):
+    ingest(node, "B1", "B2", "B3")
+    node.select(CHAIN_PAY)
+    with session_maker() as s:
+        s.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+        with pytest.raises(RuntimeError, match="READ COMMITTED"):
+            apply_virtual_chain_response(s, node.delta(GENESIS), GENESIS)
+    assert snapshot()["cursor"] == GENESIS
+
+
 def test_small_batches_match_one_batch(node, monkeypatch):
     monkeypatch.setattr(vcp_module, "MAX_ACCEPTED_BLOCKS_PER_BATCH", 1)
     ingest(node, "B1", "B2", "B3", "B4")

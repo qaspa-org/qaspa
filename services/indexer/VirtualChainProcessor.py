@@ -118,7 +118,13 @@ def apply_virtual_chain_response(s, response, start_hash):
     it accepts are already stored; the first block that is not stops the prefix so it is retried later. Repeating a
     response does not apply an effect twice.
     """
-    s.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": ACCEPTANCE_LOCK_ID})
+    # The cursor read after the lock must see a commit made while this transaction waited: true under READ COMMITTED
+    # (the PostgreSQL and engine default), where each statement takes a new snapshot; under REPEATABLE READ the
+    # snapshot would predate the wait. Refuse anything else rather than apply a delta from a stale cursor.
+    isolation = s.execute(text("SELECT current_setting('transaction_isolation') FROM pg_advisory_xact_lock(:id)"),
+                          {"id": ACCEPTANCE_LOCK_ID}).scalar()
+    if isolation != "read committed":
+        raise RuntimeError(f"acceptance requires READ COMMITTED, not {isolation}")
     durable = durable_cursor(s)
     if durable is None or start_hash != durable:
         _logger.warning("Ignoring a selected-chain delta from %s; the durable cursor is %s", start_hash, durable)
