@@ -32,8 +32,14 @@ def get(path):
 def test_ready_reports_expected_chain_and_coverage():
     status, body = get("/ready")
     assert (status, body["status"]) == (200, "ready"), body
-    assert body["checks"] == {"database": "ok", "schema": "ok", "index_progress": "ok", "chain": "ok", "node_chain": "ok", "freshness": "ok"}
+    assert body["checks"] == {"database": "ok", "schema": "ok", "index_progress": "ok", "chain": "ok", "node_chain": "ok",
+                              "freshness": "ok", "capabilities": "ok"}
     assert body["coverage"]["history_from_genesis"] is True
+    # the indexer's explicit claim, validated by the API against its schema and the stored coverage
+    caps = body["coverage"]["history_capabilities"]
+    assert (caps["accepted_transactions"], caps["address_history"], caps["current_funds"]) == \
+        ("complete", "complete", "indexed"), caps
+    assert set(body["coverage"]["views"].values()) == {"complete"}, body["coverage"]["views"]
 
 
 def test_wrong_chain_instance_is_not_ready():
