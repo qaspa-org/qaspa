@@ -531,7 +531,21 @@ def test_a_second_indexer_process_is_refused(node):
     finally:
         first.invalidate()  # process exit: the server session ends
     dbsession.hold_writer_lock()
+    dbsession.check_writer_lock()
+    ingest(node, "B1")  # writes while the lock is held
+
+    # the lock's session ends (server restart, network cut): every writer stops before writing
     dbsession._writer_connection.invalidate()
+    try:
+        with pytest.raises(RuntimeError, match="writer lock lost"):
+            ingest(node, "B2")
+        with pytest.raises(RuntimeError, match="writer lock lost"):
+            mapping_pass()
+        with pytest.raises(RuntimeError, match="writer lock lost"):
+            asyncio.run(VirtualChainProcessor(node, None).yield_to_database())
+    finally:
+        dbsession._writer_connection = None
+    assert snapshot()["raw"] == {h("cb1")}
 
 
 def test_small_batches_match_one_batch(node, monkeypatch):

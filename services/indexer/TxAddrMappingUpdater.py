@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
-from dbsession import session_maker
+from dbsession import session_maker, check_writer_lock
 from helper import KeyValueStore
 from models.TxAddrMapping import TxAddrMapping
 
@@ -83,6 +83,7 @@ class TxAddrMappingUpdater(object):
         A previous output outside the indexed history is never stored and its input stays unmapped.
         """
         old_in, old_out = self.id_counter_inputs, self.id_counter_outputs
+        check_writer_lock()
         with session_maker() as s:
             latest_in = s.execute(text("SELECT id FROM tx_inputs ORDER by id DESC LIMIT 1")).scalar() or 0
             latest_out = s.execute(text("SELECT id FROM tx_outputs ORDER by id DESC LIMIT 1")).scalar() or 0

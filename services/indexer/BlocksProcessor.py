@@ -7,7 +7,7 @@ from datetime import datetime
 
 from sqlalchemy import select
 
-from dbsession import session_maker
+from dbsession import session_maker, check_writer_lock
 from helper import KeyValueStore
 from models.Block import Block
 from models.BlockParent import BlockParent
@@ -86,6 +86,7 @@ class BlocksProcessor(object):
         appearances and stealth rows become durable together or not at all. The queues are cleared only after the
         commit; after a crash the cluster is fetched again from the acceptance cursor and re-staged idempotently.
         """
+        check_writer_lock()
         with session_maker() as session:
             self._add_blocks(session)
             self._add_block_parents(session)

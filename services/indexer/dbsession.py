@@ -71,6 +71,22 @@ def hold_writer_lock():
     _writer_connection = connection
 
 
+def check_writer_lock():
+    """Before a write: the lock is held by this process's live session, or stop writing (a no-op without the lock)."""
+    if _writer_connection is None:
+        return
+    from sqlalchemy import text
+    try:
+        held = _writer_connection.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid() "
+            "AND ((classid::bigint << 32) | objid::bigint) = :id)"), {"id": WRITER_LOCK_ID}).scalar()
+        _writer_connection.commit()
+    except Exception as exc:
+        raise RuntimeError("indexer writer lock lost: its database session ended") from exc
+    if not held:
+        raise RuntimeError("indexer writer lock lost")
+
+
 def dispose_engine():
     """Dispose the database engine, closing all connections."""
     global engine

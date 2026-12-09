@@ -5,7 +5,7 @@ import logging
 from sqlalchemy import select, update, delete, text
 
 from config import config
-from dbsession import session_maker
+from dbsession import session_maker, check_writer_lock
 from helper import KeyValueStore
 from models.Block import Block
 from models.Stealth import AddressTx, StealthOutput, Utxo, SCRIPT_VERSION_STEALTH
@@ -35,6 +35,7 @@ class VirtualChainProcessor(object):
         if self.virtual_chain_response is None:
             return
 
+        check_writer_lock()
         with session_maker() as s:
             applied = apply_virtual_chain_response(s, self.virtual_chain_response, self.start_point)
             s.commit()
