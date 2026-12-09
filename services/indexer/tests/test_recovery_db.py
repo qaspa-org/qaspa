@@ -70,7 +70,8 @@ CHAIN_SPEND = CHAIN_PAY + [("B4", ["spend"])]
 class PlanNode:
     """Node RPC stand-in serving the controlled plan: the observed blocks and the current selected chain."""
 
-    def __init__(self):
+    def __init__(self, identity=("test", GENESIS, True)):
+        self.identity = identity  # (network, history start, from genesis) the index is bound to
         self.observed = []  # block names, in observation order
         self.chain = []  # [(block hash, [accepted tx ids])]
 
@@ -78,7 +79,7 @@ class PlanNode:
         self.chain = [(h(b), [h(t) for t in ts]) for b, ts in chain]
 
     def delta(self, start):
-        hashes = [GENESIS] + [b for b, _ in self.chain]
+        hashes = [self.identity[1]] + [b for b, _ in self.chain]
         removed, cur = [], start
         while cur not in hashes:
             removed.append(cur)
@@ -157,7 +158,7 @@ def snapshot():
 
 
 def expected(node):
-    oracle = Oracle(GENESIS)
+    oracle = Oracle(node.identity[1])
     oracle.observe_blocks((h(n), PLAN[n]) for n in node.observed)
     oracle.observe_chain(node.chain)
     return oracle
@@ -172,7 +173,7 @@ def check(node, oracle=None):
 
     observed, node.observed = node.observed, []
     reset_schema()
-    KeyValueStore.initialize_chain_identity("test", GENESIS, True)
+    KeyValueStore.initialize_chain_identity(*node.identity)
     ingest(node, *observed)
     accept(node)
     assert snapshot() == recovered
@@ -776,3 +777,68 @@ def test_restart_during_cutover_and_duplicate_overlap(node, monkeypatch):
     run_indexer(node, lambda: snapshot()["raw"] == before["raw"] and durable_cursor() == h("B4"), start=GENESIS)
     assert snapshot() == before
     check(node)
+
+
+
+def capabilities():
+    import json
+    return json.loads(KeyValueStore.get(KeyValueStore.CAPABILITIES_KEY))
+
+
+def test_genesis_backed_history_claims_every_capability(node):
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_SPEND)
+    accept(node)
+    mapping_pass()
+    check(node)
+    assert capabilities() == {"history_start_hash": GENESIS, "history_from_genesis": True,
+                              "accepted_transactions": "complete", "address_history": "complete",
+                              "current_funds": "indexed", "full_history_to_checkpoint": True}
+
+
+def test_pruned_start_declares_its_range_and_never_invents_balances():
+    """History from a pruning point (B2): cb1 and its reward output predate it."""
+    reset_schema()
+    node = PlanNode(identity=("test", h("B2"), False))
+    KeyValueStore.initialize_chain_identity(*node.identity)
+    ingest(node, "B2", "B3", "B4")
+    node.select([("B3", ["pay"]), ("B4", ["spend"])])
+    accept(node)
+    oracle = expected(node)
+    st = check(node, oracle)
+    assert oracle.spends_outside_history() == {(h("cb1"), 0): h("pay")}
+    # the miner's spent pre-history output is neither an indexed balance nor a negative one
+    assert st["balances"] == {ADDR_BOB: 29_000, ADDR_MINER: 19_000}
+    assert (ADDR_MINER, h("pay"), True) not in st["history"]
+    assert capabilities() == {"history_start_hash": h("B2"), "history_from_genesis": False,
+                              "accepted_transactions": "complete_in_range", "address_history": "complete_in_range",
+                              "current_funds": "unavailable", "full_history_to_checkpoint": False}
+
+
+# the reported reason is the most specific over both endpoints: wrong chain > pruned history > lag > outage
+@pytest.mark.parametrize("archive, reason", [
+    (dict(up=False), "history_unavailable"),  # archive outage
+    (dict(hidden=("B3", "B4"), daa=2), "history_unavailable"),  # stale archive, behind the cursor
+    (dict(network="other"), "wrong_chain"),  # wrong-chain archive
+    (dict(hidden=("B3",), pruning_daa=10), "history_unavailable"),  # partial range: pruned past the old cursor
+], ids=["outage", "stale", "wrong-chain", "partial-range"])
+def test_unusable_archive_keeps_the_verified_index_and_cursor(node, archive, reason):
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_PAY)
+    asyncio.run(via([Endpoint(node, "primary")]).yield_to_database())
+    kept = snapshot()
+
+    # the primary has pruned past the cursor (missing old cursor); only the archive could serve the range
+    node.select(CHAIN_SPEND)
+    pruned = Endpoint(node, "primary", hidden=("B3",), pruning_daa=10)
+    unavailable = Endpoint(node, "archive", **{k: v for k, v in archive.items() if k != "up"})
+    unavailable.up = archive.get("up", True)
+    with pytest.raises(NoAvailableKaspadError):
+        asyncio.run(via([pruned, unavailable]).yield_to_database())
+    assert snapshot() == dict(kept, incomplete=f"source_{reason}")
+    assert capabilities()["accepted_transactions"] == "incomplete"
+    assert capabilities()["current_funds"] == "unavailable"
+
+    asyncio.run(via([pruned, Endpoint(node, "archive")]).yield_to_database())  # a verified archive continues
+    check(node)
+    assert capabilities()["full_history_to_checkpoint"] is True

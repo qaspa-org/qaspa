@@ -1,4 +1,6 @@
 # encoding: utf-8
+import json
+
 from sqlalchemy import select, update, insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -86,7 +88,7 @@ def initialize_chain_identity(network, start_hash, from_genesis, target_daa=None
         set("history_from_genesis", "true" if from_genesis else "false", session=s)
         if target_daa is not None:
             set(BACKFILL_TARGET_KEY, str(int(target_daa)), session=s)
-            set_coverage("backfill", "backfill_in_progress", session=s)
+        set_coverage("backfill", "backfill_in_progress" if target_daa is not None else "", session=s)
         s.commit()
 
 
@@ -114,7 +116,30 @@ def set_coverage(view, reason, session=None):
         KeyValueModel.key.in_([f"coverage_{v}" for v in COVERAGE_VIEWS]))).all())
     _set(session, INCOMPLETE_KEY, ",".join(gaps[f"coverage_{v}"] for v in COVERAGE_VIEWS
                                            if gaps.get(f"coverage_{v}")))
+    _set(session, CAPABILITIES_KEY, json.dumps(capabilities(
+        get_in(session, "history_start_hash"), get_in(session, "history_from_genesis") == "true",
+        {v: gaps.get(f"coverage_{v}") or "" for v in COVERAGE_VIEWS}), sort_keys=True))
 
+
+CAPABILITIES_KEY = "history_capabilities"
+
+
+def capabilities(history_start, from_genesis, gaps):
+    """
+    What the index can claim, per capability, at its applied cursor (G7.4). A gap makes a view incomplete; a history
+    that starts at a checkpoint is complete only in its range, and cannot derive current funds: unspent outputs
+    created before the start are not indexed, so their balance is unknown, never zero (use the node's UTXO route).
+    """
+    accepted_gap = gaps["acceptance"] or gaps["backfill"]
+    in_range = "complete" if from_genesis else "complete_in_range"
+    return {
+        "history_start_hash": history_start,
+        "history_from_genesis": from_genesis,
+        "accepted_transactions": "incomplete" if accepted_gap else in_range,
+        "address_history": "incomplete" if accepted_gap or gaps["address_mapping"] else in_range,
+        "current_funds": "indexed" if from_genesis and not accepted_gap else "unavailable",
+        "full_history_to_checkpoint": from_genesis and not any(gaps.values()),
+    }
 
 def get_in(session, key):
     return session.execute(select(KeyValueModel.value).where(KeyValueModel.key == key)).scalar()
