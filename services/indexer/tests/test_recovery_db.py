@@ -4,6 +4,8 @@ test_accepted_state_db). Crashes are injected at the SQL commit boundaries; ever
 the independent oracle (tests/oracle.py) and with a clean, uninterrupted replay of the same observations.
 
 Commit boundaries (indexer, this branch):
+  raw      BlocksProcessor.commit_all: blocks, block parents, transactions with their outputs and inputs, appearances
+           and stealth rows of one cluster in one SQL transaction; re-observed rows are updated/skipped, never deleted.
   accepted VirtualChainProcessor.apply_virtual_chain_response + the caller's commit: removals, accepted additions,
            UTXO/address-history/stealth state and the cursor in one SQL transaction, under an advisory lock, only while
            the response's start hash is still the durable cursor. Effects and cursor cannot diverge.
@@ -179,6 +181,47 @@ def crash_at_commit(monkeypatch, nth=1, after=False):
         return real(self)
 
     monkeypatch.setattr(Session, "commit", commit)
+
+
+def test_crash_before_raw_commit(node, monkeypatch):
+    """A crash at any commit while storing a cluster leaves none of it or all of it, never a block without its body."""
+    names = ("B1", "B2", "B3", "B4")
+    for nth in range(1, 6):
+        reset_schema()
+        KeyValueStore.initialize_chain_identity("test", GENESIS, True)
+        crash_at_commit(monkeypatch, nth)
+        try:
+            ingest(node, *names)
+        except Crash:
+            pass
+        monkeypatch.undo()
+        st = snapshot()
+        assert (st["blocks"], st["raw"], st["appearances"]) in [
+            (set(), set(), set()),
+            ({h(n) for n in names}, {h("cb1"), h("pay"), h("spend")},
+             {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("spend"), h("B4"))})], nth
+
+    ingest(node, *names)
+    node.select(CHAIN_SPEND)
+    accept(node)
+    check(node)
+
+
+def test_crash_while_reobserving_accepted_blocks_keeps_their_rows(node, monkeypatch):
+    """Re-observing a block must not delete it: its FKs cascade to the appearances of accepted transactions."""
+    ingest(node, "B1", "B2", "B3")
+    node.select(CHAIN_PAY)
+    accept(node)
+    accepted_view = snapshot()
+    for nth in range(1, 4):
+        crash_at_commit(monkeypatch, nth)
+        try:
+            ingest(node, "B2", "B3")
+        except Crash:
+            pass
+        monkeypatch.undo()
+        assert snapshot() == accepted_view, nth
+    check(node)
 
 
 def test_crash_after_raw_before_accepted_effects(node, monkeypatch):

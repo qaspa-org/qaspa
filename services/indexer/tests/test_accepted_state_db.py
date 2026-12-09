@@ -122,10 +122,7 @@ def store_blocks(*named_blocks):
         for name, b in named_blocks:
             await processor._BlocksProcessor__add_block_to_queue(h(name), b)
             await processor._BlocksProcessor__add_tx_to_queue(h(name), b)
-        await processor.commit_blocks()
-        await processor.commit_block_parents()
-        await processor.commit_txs()
-        await processor.commit_transaction_blocks()
+        await processor.commit_all()
 
     asyncio.run(run())
 
@@ -431,8 +428,8 @@ def test_stealth_outputs_follow_selected_chain_acceptance_spends_and_reorgs():
 
 
 def test_stealth_row_observed_after_acceptance_takes_selected_chain_state():
-    # Transactions and stealth rows commit separately: after a crash between them the transaction can be accepted
-    # and its output spent before the block is re-observed and the stealth row is finally written.
+    # A stealth row first stored after its transaction was accepted and its output spent (a legacy index: raw rows
+    # now commit in one transaction) takes the selected-chain state.
     store_blocks(*BLOCKS)
     apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
 
@@ -444,7 +441,7 @@ def test_stealth_row_observed_after_acceptance_takes_selected_chain_state():
             amount=30_000, block_hash=h("B2"), block_daa_score=2,
             block_time=1_700_000_000_002, is_coinbase=False, is_spent=False,
         )]
-        asyncio.run(processor.commit_stealth_outputs())
+        asyncio.run(processor.commit_all())
 
     def rows():
         with session_maker() as s:

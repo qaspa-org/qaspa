@@ -4,7 +4,7 @@ import asyncio
 import logging
 from datetime import datetime
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select
 
 from dbsession import session_maker
 from models.Block import Block
@@ -76,11 +76,22 @@ class BlocksProcessor(object):
                 await self.commit_all()
 
     async def commit_all(self):
-        await self.commit_blocks()
-        await self.commit_block_parents()
-        await self.commit_txs()
-        await self.commit_transaction_blocks()
-        await self.commit_stealth_outputs()
+        """
+        Stores the queued cluster in one SQL transaction: blocks, parents, transactions with their outputs and inputs,
+        appearances and stealth rows become durable together or not at all. The queues are cleared only after the
+        commit; after a crash the cluster is fetched again from the acceptance cursor and re-staged idempotently.
+        """
+        with session_maker() as session:
+            self._add_blocks(session)
+            self._add_block_parents(session)
+            self._add_txs(session)
+            self._add_transaction_blocks(session)
+            self._add_stealth_outputs(session)
+            session.commit()
+        _logger.debug(f'Stored {len(self.blocks_to_add)} blocks and {len(self.txs)} transactions')
+
+        self.blocks_to_add, self.block_parents_to_add, self.tx_blocks_to_add, self.stealth_outputs = [], [], [], []
+        self.txs, self.txs_output, self.txs_input = {}, [], []
         await self.on_commited()
 
     async def blockiter(self, start_point):
@@ -237,49 +248,20 @@ class BlocksProcessor(object):
                 )
         return None
 
-    async def commit_txs(self):
+    def _add_txs(self, session):
         """
-        Add all queued transactions and it's in- and outputs to database
+        Stages queued transactions that are not stored yet, each with all its outputs and inputs. A stored transaction
+        is left untouched, so re-observation never resets its accepted/spent state; spends are marked only by
+        VirtualChainProcessor once the spending transaction is accepted.
         """
-        # First check for already existing transactions and remove from queue
-        tx_ids_to_add = list(self.txs.keys())
-        with session_maker() as session:
-            existing_tx_ids = set(
-                row[0] for row in session.query(Transaction.transaction_id)
-                .filter(Transaction.transaction_id.in_(tx_ids_to_add)).all()
-            )
-            for tx_id in existing_tx_ids:
-                self.txs.pop(tx_id, None)
-
-        # Go through all transactions which were not in the database and add now.
-        with session_maker() as session:
-            # go through queues and add
-            for _ in self.txs.values():
-                session.add(_)
-
-            for tx_output in self.txs_output:
-                if tx_output.transaction_id in self.txs:
-                    session.add(tx_output)
-
-            for tx_input in self.txs_input:
-                if tx_input.transaction_id in self.txs:
-                    session.add(tx_input)
-
-            # Spent outputs are marked by VirtualChainProcessor once the spending transaction is accepted.
-
-            try:
-                session.commit()
-                _logger.debug(f'Added {len(self.txs)} TXs to database')
-
-                # reset queues
-                self.txs = {}
-                self.txs_input = []
-                self.txs_output = []
-
-            except IntegrityError:
-                session.rollback()
-                _logger.error(f'Error adding TXs to database')
-                raise
+        stored = set(session.execute(select(Transaction.transaction_id).where(
+            Transaction.transaction_id.in_(list(self.txs)))).scalars()) if self.txs else set()
+        new = {tx_id: t for tx_id, t in self.txs.items() if tx_id not in stored}
+        session.add_all(new.values())
+        session.flush()
+        session.add_all([o for o in self.txs_output if o.transaction_id in new])
+        session.add_all([i for i in self.txs_input if i.transaction_id in new])
+        session.flush()
 
     async def __add_block_to_queue(self, block_hash, block):
         """
@@ -320,31 +302,19 @@ class BlocksProcessor(object):
         self.blocks_to_add = [b for b in self.blocks_to_add if b.hash != block_hash]
         self.blocks_to_add.append(block_entity)
 
-    async def commit_blocks(self):
+    def _add_blocks(self, session):
         """
-        Insert queued blocks to database
+        Stages queued blocks. A re-observed block is updated in place: deleting it would cascade to its
+        transaction_blocks and block_parents rows (ON DELETE CASCADE) and lose appearances of accepted transactions.
         """
-        # delete already set old blocks
-        with session_maker() as session:
-            d = session.query(Block).filter(
-                Block.hash.in_([b.hash for b in self.blocks_to_add])).delete()
-            session.commit()
-
-        # insert blocks
-        with session_maker() as session:
-            for _ in self.blocks_to_add:
-                session.add(_)
-            try:
-                session.commit()
-                _logger.debug(f'Added {len(self.blocks_to_add)} blocks to database. '
-                              f'Timestamp: {self.blocks_to_add[-1].timestamp}')
-
-                # reset queue
-                self.blocks_to_add = []
-            except IntegrityError:
-                session.rollback()
-                _logger.error('Error adding group of blocks')
-                raise
+        stored = set(session.execute(select(Block.hash).where(
+            Block.hash.in_([b.hash for b in self.blocks_to_add]))).scalars()) if self.blocks_to_add else set()
+        for b in self.blocks_to_add:
+            if b.hash in stored:
+                session.merge(b)
+            else:
+                session.add(b)
+        session.flush()
 
     def is_tx_id_in_queue(self, tx_id):
         """
@@ -352,137 +322,59 @@ class BlocksProcessor(object):
         """
         return tx_id in self.txs
 
-    async def commit_block_parents(self):
-        """
-        Insert queued block_parents to database.
-        Handles duplicates (same parent_hash can appear at multiple levels).
-        """
+    def _add_block_parents(self, session):
+        """Stages parent links that are not stored yet; a block's parents are immutable, so none is deleted."""
         if not self.block_parents_to_add:
             return
-
-        with session_maker() as session:
-            # Delete existing parents for blocks we're about to add
-            block_hashes = set(bp.block_hash for bp in self.block_parents_to_add)
-            session.query(BlockParent).filter(
-                BlockParent.block_hash.in_(block_hashes)
-            ).delete()
-            session.commit()
-
-        with session_maker() as session:
-            # Deduplicate block_parents by (block_hash, parent_hash) - keep first occurrence
-            seen = set()
-            unique_parents = []
-            for bp in self.block_parents_to_add:
-                key = (bp.block_hash, bp.parent_hash)
-                if key not in seen:
-                    seen.add(key)
-                    unique_parents.append(bp)
-
-            # Add deduplicated block_parents
-            for bp in unique_parents:
+        stored = {tuple(r) for r in session.execute(
+            select(BlockParent.block_hash, BlockParent.parent_hash)
+            .where(BlockParent.block_hash.in_({bp.block_hash for bp in self.block_parents_to_add})))}
+        for bp in self.block_parents_to_add:
+            key = (bp.block_hash, bp.parent_hash)  # the same parent can appear at several levels
+            if key not in stored:
+                stored.add(key)
                 session.add(bp)
+        session.flush()
 
-            try:
-                session.commit()
-                _logger.debug(f'Added {len(unique_parents)} block_parents to database')
-                self.block_parents_to_add = []
-            except IntegrityError:
-                session.rollback()
-                _logger.error('Error adding block_parents to database')
-                raise
-
-    async def commit_transaction_blocks(self):
-        """
-        Insert queued transaction_blocks to database.
-        Handles duplicates gracefully (same tx can be in multiple blocks).
-        """
+    def _add_transaction_blocks(self, session):
+        """Stages appearances (transaction, block) that are not stored yet."""
         if not self.tx_blocks_to_add:
             return
+        stored = {tuple(r) for r in session.execute(
+            select(TransactionBlock.transaction_id, TransactionBlock.block_hash)
+            .where(TransactionBlock.transaction_id.in_({tb.transaction_id for tb in self.tx_blocks_to_add})))}
+        for tb in self.tx_blocks_to_add:
+            key = (tb.transaction_id, tb.block_hash)
+            if key not in stored:
+                stored.add(key)
+                session.add(tb)
+        session.flush()
 
-        with session_maker() as session:
-            # Filter out duplicates within queue
-            seen = set()
-            unique_tx_blocks = []
-            for tb in self.tx_blocks_to_add:
-                key = (tb.transaction_id, tb.block_hash)
-                if key not in seen:
-                    seen.add(key)
-                    unique_tx_blocks.append(tb)
-
-            # Check which ones already exist
-            for tb in unique_tx_blocks:
-                exists = session.query(TransactionBlock).filter(
-                    TransactionBlock.transaction_id == tb.transaction_id,
-                    TransactionBlock.block_hash == tb.block_hash
-                ).first()
-                if not exists:
-                    session.add(tb)
-
-            try:
-                session.commit()
-                _logger.debug(f'Added transaction_blocks to database')
-                self.tx_blocks_to_add = []
-            except IntegrityError:
-                session.rollback()
-                _logger.error('Error adding transaction_blocks to database')
-                raise
-
-    async def commit_stealth_outputs(self):
-        """
-        Insert queued stealth outputs to database.
-        Uses upsert to handle duplicates (same tx_id + output_index).
-        """
+    def _add_stealth_outputs(self, session):
+        """Stages stealth rows that are not stored yet; an existing row keeps its selected-chain state."""
         if not config.ENABLE_STEALTH_INDEXING or not self.stealth_outputs:
             return
 
-        with session_maker() as session:
-            # Check for existing stealth outputs to avoid duplicates
-            existing = set()
-            for so in self.stealth_outputs:
-                key = (so.transaction_id, so.output_index)
-                if key in existing:
-                    continue
-                existing.add(key)
+        existing = set()
+        for so in self.stealth_outputs:
+            key = (so.transaction_id, so.output_index)
+            if key in existing:
+                continue
+            existing.add(key)
 
-                # Check if already in DB
-                exists = session.query(StealthOutput).filter(
-                    StealthOutput.transaction_id == so.transaction_id,
-                    StealthOutput.output_index == so.output_index
-                ).first()
+            # Check if already in DB
+            exists = session.query(StealthOutput).filter(
+                StealthOutput.transaction_id == so.transaction_id,
+                StealthOutput.output_index == so.output_index
+            ).first()
 
-                if not exists:
-                    # Transactions commit before their stealth rows, so after a crash between the two the
-                    # transaction may already be accepted (and the output spent) when the row is re-observed.
-                    # Take both from the selected-chain state rather than the observation defaults.
-                    so.is_accepted = session.query(Transaction.is_accepted).filter(
-                        Transaction.transaction_id == so.transaction_id).scalar() is True
-                    so.is_spent = session.query(TxOutput.is_spent).filter(
-                        TxOutput.transaction_id == so.transaction_id,
-                        TxOutput.output_index == so.output_index).scalar() is True
-                    session.add(so)
-
-            try:
-                session.commit()
-                count = len(self.stealth_outputs)
-                if count > 0:
-                    _logger.debug(f'Added {count} stealth outputs to database')
-                self.stealth_outputs = []
-            except IntegrityError:
-                session.rollback()
-                _logger.error('Error adding stealth outputs to database')
-                raise
-
-    async def mark_stealth_spent(self, tx_id: str, output_index: int):
-        """
-        Mark a stealth output as spent.
-        Called when processing inputs that spend stealth outputs.
-        """
-        if not config.ENABLE_STEALTH_INDEXING:
-            return
-
-        with session_maker() as session:
-            session.query(StealthOutput).filter(
-                StealthOutput.transaction_id == tx_id,
-                StealthOutput.output_index == output_index
-            ).update({"is_spent": True})
-            session.commit()
+            if not exists:
+                # A row first stored after its transaction (a legacy index, or a direct call) may belong to an
+                # accepted transaction or a spent output: take both from the selected-chain state.
+                so.is_accepted = session.query(Transaction.is_accepted).filter(
+                    Transaction.transaction_id == so.transaction_id).scalar() is True
+                so.is_spent = session.query(TxOutput.is_spent).filter(
+                    TxOutput.transaction_id == so.transaction_id,
+                    TxOutput.output_index == so.output_index).scalar() is True
+                session.add(so)
+        session.flush()
