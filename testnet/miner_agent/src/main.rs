@@ -118,11 +118,7 @@ async fn main() -> anyhow::Result<()> {
 
             let miner_ref = &miner;
             tokio::select! {
-                result = miner.run() => {
-                    if let Err(e) = result {
-                        tracing::error!("Miner error: {}", e);
-                    }
-                }
+                result = miner.run() => result?,
                 _ = tokio::signal::ctrl_c() => {
                     info!("Received Ctrl+C, stopping miner...");
                     miner_ref.stop();

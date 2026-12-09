@@ -22,6 +22,7 @@ on:
       - 'bridge/**'
       - 'Cargo.*'
       - 'testing/integration/**'
+      - 'testnet/miner_agent/**'
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
@@ -62,6 +63,7 @@ on:
       - 'bridge/**'
       - 'Cargo.*'
       - 'testing/integration/**'
+      - 'testnet/miner_agent/**'
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
@@ -179,6 +181,34 @@ jobs:
           set -o pipefail
           cargo test --release --locked -p kaspa-testing-integration --lib common::daemon::tests::directory_cleanup_preserves_failure -- --exact --nocapture 2>&1 | tee mining-network-logs/directory.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/directory.log
+      - name: PQ solo miner identity and automatic recovery after node restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p mining-network-logs/executables
+          build_json="$(mktemp)"
+          cargo test --release --locked -p miner-agent --bin miner-agent --no-run --message-format=json > "$build_json"
+          binary="$(python3 - "$build_json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              messages = [json.loads(line) for line in stream]
+          binaries = [msg["executable"] for msg in messages
+                      if msg.get("reason") == "compiler-artifact"
+                      and msg.get("target", {}).get("name") == "miner-agent"
+                      and msg.get("profile", {}).get("test")
+                      and msg.get("executable")]
+          assert len(binaries) == 1, binaries
+          print(binaries[0])
+          PY
+          )"
+          rm "$build_json"
+          install -m 755 "$binary" mining-network-logs/executables/solo-miner
+          mining-network-logs/executables/solo-miner \
+            miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/solo-miner-recovery.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/solo-miner-recovery.log
+          grep -F 'PQ_SOLO_MINER_RECONNECT PASS:' mining-network-logs/solo-miner-recovery.log
+          grep -F 'PQ_SOLO_MINER_IDENTITY PASS:' mining-network-logs/solo-miner-recovery.log
       - name: Existing template and notification regression
         run: |
           set -o pipefail
@@ -376,13 +406,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked -p kaspad -p kaspa-stratum-bridge --bin kaspad --bin stratum-bridge
+          cargo build --release --locked -p kaspad -p kaspa-stratum-bridge -p miner-agent --bin kaspad --bin stratum-bridge --bin miner-agent
           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
           mkdir -p mining-network-logs/built-cli mining-network-logs/corpus
           install -m 755 "$target_dir/release/kaspad" mining-network-logs/built-cli/kaspad
           install -m 755 "$target_dir/release/stratum-bridge" mining-network-logs/built-cli/stratum-bridge
+          install -m 755 "$target_dir/release/miner-agent" mining-network-logs/built-cli/miner-agent
           mining-network-logs/built-cli/kaspad --version > mining-network-logs/kaspad-version.txt
           mining-network-logs/built-cli/stratum-bridge --version > mining-network-logs/stratum-bridge-version.txt
+          mining-network-logs/built-cli/miner-agent --version > mining-network-logs/miner-agent-version.txt
           cp testing/fixtures/{pq_payment_v1.json,pq_payment_v1.schema.json,README.md} mining-network-logs/corpus/
           printf '%s\n' 'executables/: exact executed test/calibration binaries' \
             'built-cli/: same-source builds, version smoke only; not external-process qualified' \
@@ -392,6 +424,7 @@ jobs:
             'h3/: retained stopped node, offline receipt validation and converter for explicitly supplied resumed-node endpoints' \
             'pruned-history.log: real storage pruning under shortened test-only depths and synthetic PoW; not selected-profile pruning qualification' \
             'p2p-identity.log: actual same-protocol wire rejection before Ready and valid persisted-peer reconnect' \
+            'solo-miner-recovery.log: existing solo loop verifies immutable PQ identity and resumes real PoW after node restart; same-name legacy replacement rejected' \
             'payment-policy.log: consensus-versus-relay fee boundary, dust rejection, eight-payment queue drain and post-reopen spend; no sustained-throughput claim' \
             'recovery-calibration.log: 10000 real-PoW blocks with unchanged profile; not full-depth pruning qualification' \
             'Full-depth recovery, when selected, is a separate same-run job consuming the hashed executed binary' \
@@ -403,6 +436,7 @@ jobs:
             sha256sum maturity-boundary.log signed-relay.log pruned-history.log relay-resource.txt relay-network.txt profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
             sha256sum p2p-identity.log recovery-calibration.log recovery-calibration-resource.txt
             sha256sum payment-policy.log payment-policy-resource.txt
+            sha256sum solo-miner-recovery.log miner-agent-version.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()

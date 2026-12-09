@@ -218,6 +218,55 @@ pass/fail/pending observations as the work proceeds.
    work, its mature PQ reward and a valid accepted spend; a connected device or
    accepted software share cannot close it.
 
+### Closed three-node software pilot: C/N handoff to Services
+
+The approved closed pilot keeps three persistent node directories on one host.
+Unavailable ASIC hardware leaves P2-06/G5 **NOT RUN** without blocking this pilot.
+Services #55 owns `services/release-bundle/ops.sh` and `RUNBOOK.md`; reuse its helpers
+after verified-bundle setup with `QASPA_HOME` configured. This layout replaces the
+standalone `16110` recipe: use `16610` consistently for miner, Services and bridge
+`kaspad_address` (or `--kaspad-address`), keeping all consumers on the same node.
+
+| Node | Persistent app directory | Loopback gRPC / P2P / Borsh |
+| --- | --- | --- |
+| Primary | `$QASPA_HOME/node` | `16610` / `16611` / `17610` |
+| Peer 2 | `$QASPA_HOME/node-2` | `16620` / `16621` / disabled |
+| Peer 3 | `$QASPA_HOME/node-3` | `16630` / `16631` / disabled |
+
+```bash
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+start_service kaspad "$QASPA_HOME" "$B/built-cli/kaspad" "${NODE_ARGS[@]}"
+for QASPA_NODE in 2 3; do
+  start_service "kaspad-$QASPA_NODE" "$QASPA_HOME" "$B/built-cli/kaspad" \
+    --pq-devnet --utxoindex --appdir="$QASPA_HOME/node-$QASPA_NODE" \
+    --rpclisten="127.0.0.1:166${QASPA_NODE}0" --listen="127.0.0.1:166${QASPA_NODE}1" \
+    --connect="$NODE_P2P" --disable-upnp --nodnsseed --outpeers=0
+done
+for QASPA_PILOT_RPC in 127.0.0.1:16610 127.0.0.1:16620 127.0.0.1:16630; do
+  (cd "$B/services/indexer" && INDEXER_LIVE_RPC="$QASPA_PILOT_RPC" "$PY_INDEXER" -c \
+    'from tests.live_check import rpc; print({q: rpc(q+"Request") for q in ("getServerInfo", "getConnectedPeerInfo", "getBlockDagInfo")})')
+done
+```
+
+Before mining, retain a paused RPC checkpoint: all nodes must report the manifest
+Chain ID/genesis, same sink/virtual DAA and loopback star peers (primary 2, others 1).
+Repeat until these checks hold; fresh genesis may be unsynced. Run Services' live
+preflight, then start the existing miner with the covered `QASPA_PAYOUT` from step 1:
+
+```bash
+start_service miner "$QASPA_HOME" "$B/built-cli/miner-agent" \
+  --node-url "grpc://$NODE_RPC" --payout-address "$QASPA_PAYOUT" \
+  --threads 2 --target-bps 1 --stats-port 0
+```
+
+Stop `miner` with `stop_service miner` before bridge/Services shutdown in runbook
+order, then run `stop_service kaspad-3`, `stop_service kaspad-2`, `stop_service kaspad`.
+Confirm each stop; preserve appdirs/logs. Normal restart reuses directories,
+identity, payout and Services DB; repeat RPC/peer/preflight checks before mining.
+A chain reset requires separate W/S coordination for wallet funds, index/cursor
+and backups. C/N hands off accepted checkpoint/reward/spend IDs; S owns the runbook.
+Remote-server deployment remains pending.
+
 ## Inherited bridge interface reference
 
 The remaining examples document general bridge interfaces. Their inherited

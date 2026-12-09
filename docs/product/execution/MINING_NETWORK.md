@@ -9,14 +9,18 @@
 
 The owner requested completion of the remaining Mining plan. The follow-up branch
 `mvp/mining-recovery-e2e` starts from master `f701e1e0`; it does not reopen the merged
-#34 or take over Artem's Wallet #58 / Services #55. Implementation and review are in
-progress. **The new tests below are not qualified until their exact-source runs pass.**
+#34 or take over Artem's Wallet #58 / Services #55. Follow-up [PR #62](https://github.com/qaspa-org/qaspa/pull/62)
+also incorporates master's `6ab79924` closed-pilot clarification. Implementation and
+review are in progress. **The new tests below are not qualified until their exact-source runs pass.**
+The owner explicitly deferred ASIC execution on 9 December: unavailable hardware
+does **not** block this software continuation or the closed pilot; G5 remains NOT RUN.
 
 | Existing acceptance | Follow-up evidence | Completion rule |
 |---|---|---|
 | P2-01, identity before working P2P flows | `pq_identity_tests::pq_p2p_identity_rejects_mismatches_before_ready_and_reconnects` | Same-protocol peers advertising a different Chain ID, genesis or inherited network receive the exact network-mismatch rejection before Ready; the real persisted peer reconnects afterward. |
 | P2-04, ordinary supported input shapes | Existing `pq_payment_tests::pq_payment_three_node_relay_and_reopen`, extended with 3/4/5-input payments and the 7-input resource rejection | Real mature rewards, ordinary signer/mempool/P2P/PoW, exact bytes/masses/fees and accepted outpoints. The 7-input negative deliberately checks resource rejection before signature validation; it is not a supported signed payment. |
 | P2-04, relay-policy boundaries and bounded workload | `pq_payment_tests::pq_payment_policy_boundaries_and_bounded_workload` | The same genuinely signed low-fee payment passes the node's consensus validator and fails ordinary relay; exact minimum fee succeeds. Dust rejection preserves funds. Eight independent real payments fill both peers' mempools, drain into accepted effects, survive reopen and fund a reverse-relayed spend. |
+| P2-01/P2-08, software miner identity and node restart | `miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity` in the existing `miner-agent` | Verify the shared immutable PQ identity before work; after disconnection discard old work, establish a fresh verified transport and resume mining on the same node directory. A replacement endpoint with another identity cannot receive work. |
 | P2-08, unchanged-profile resource calibration | `pq_recovery_tests::pq_recovery_prefix_calibration` | 10,000 normal templates, real PoW and normal validation on separate archive/pruned stores. Record elapsed time and resources; this alone never qualifies pruning. |
 | P2-08, full-depth recovery | `pq_recovery_tests::pq_full_depth_pruning_archive_ibd_reopen_and_spend` | Advance beyond the actual first non-genesis pruning sample; compare full archive history with pruned capability, synchronize a clean peer through P2P, reopen the same directory, resume history and spend the recovered reward normally. |
 
@@ -42,13 +46,13 @@ release candidate. Both ignored recovery tests are invoked with
 `--ignored --exact --nocapture --test-threads=1`, and CI requires one executed passing
 test plus the applicable marker. A skipped full-depth job supplies no recovery PASS.
 
-Estimated continuation: **1,300–1,700 changed lines**, principally tests, CI, operator instructions and this
+Estimated continuation: **1,800–2,100 changed lines**, principally tests, CI, operator instructions and this
 existing evidence card; complexity **7/10**, expected reliability **8/10**, estimate
 confidence **7/10**. These are planning judgments, not executed qualification results.
 No new service, signer, storage owner or release package is introduced.
 
-The remaining external inputs stay explicit: named ASIC/firmware and an authorized
-device session for P2-06/G5; owner-selected public parameters and real bootstrap
+The remaining later inputs stay explicit: named ASIC/firmware and an authorized
+device session for the deferred P2-06/G5 run; owner-selected public parameters and real bootstrap
 locations for the Public Testnet profile; final W/S recovery joins and publication
 authorization for H6. The owner assignment in `QASPA_MVP.md` §7 does not select those
 public values or authorize deployment. Missing inputs do not prevent the software
