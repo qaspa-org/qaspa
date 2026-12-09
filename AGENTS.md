@@ -16,6 +16,15 @@ Research reports are evidence, not normative protocol specifications. Do not tur
 
 **RQ-18 mining launch/pool research and RQ-19 network bootstrap/routing research are source collection only.** The accepted Stage B sequence remains solo-first, with pool accounting later after the PQ reward E2E. Do not infer that solo-only Mainnet is approved, and do not build a pool/sharechain, slow-start, whitelist, identity cap, new PoW mitigation, seed infrastructure or peer allowlist before the relevant owner decision. Distinguish pool-operator share, template authority, underlying hardware ownership, rented hashpower, node count, operator/ASN diversity and actual network paths. Bitcoin/Kaspa sources are comparison evidence, not Qaspa-specific thresholds. **Do not treat inherited Kaspa GENESIS, DNS seeders, NetworkId/HRP, ports or the current P2P network-name handshake as Qaspa's independent launch identity.** The 8 Dec RQ-19 source audit records this as an existing P0-03/G1 gap; agents must not claim Public Testnet/Mainnet readiness until the approved fresh-genesis/Chain-ID contract, Qaspa-specific seeds and cross-network rejection evidence are qualified. Do not invent or independently redesign that contract; follow the normative P0-03/Decision Register. The Research Library and Public Testnet/Mainnet checklist record the source evidence and release decision boundary.
 
+## No tagging or notifying the original Kaspa project
+
+- **Never tag, @mention, notify, or directly address the original Kaspa project or its maintainers in any Qaspa issue, pull request, review, review thread, or comment. This prohibition is strict by default.**
+- Do not use GitHub `@username` mentions for Kaspa maintainers/contributors, the original Kaspa organization, or upstream bots; do not link to or cross-reference original Kaspa issues, pull requests, discussions, commits, or repositories in Qaspa issue/PR conversations.
+- Do not create cross-repository references that notify upstream or expose Qaspa activity through an upstream timeline. Do not tag upstream merely to report an inherited bug, request review, ask a question, or provide provenance.
+- In Qaspa issue/PR/review conversations, keep inherited-source provenance to plain-text commit SHAs and repository-relative file paths; do not add upstream URLs, clickable cross-repository references, issue/PR numbers, or @mentions. Existing legal/source-attribution links in README/NOTICE are non-notifying references and must be preserved; never turn them into tags or conversation cross-links.
+- Reading original Kaspa source, history, documentation, and public discussions remains allowed. Reading does not authorize tagging, contacting, or publishing there.
+- Only a later explicit owner instruction naming the exact upstream recipient and exact action may create a narrow exception. Until then, do not tag upstream under any circumstances.
+
 ## Upstream communication boundary
 
 - Keep issues, bug reports, reviews, plans, and implementation discussions in
