@@ -177,8 +177,13 @@ def test_before_the_first_start_any_synced_node_is_used():
     assert used(c) == "any"
 
 
-def test_bootstrap_verifies_exact_genesis_on_selected_node():
-    c = client(FakeNode("good"), identity=None)
+def test_bootstrap_verifies_exact_genesis_and_uses_the_real_sink_daa_not_virtual_daa():
+    node = FakeNode("good")
+    c = client(node, identity=None)
+    dag = asyncio.run(node.request("getBlockDagInfoRequest"))["getBlockDagInfoResponse"]
+    assert int(dag["virtualDaaScore"]) == 101
+    sink = asyncio.run(node.request("getBlockRequest", {"hash": TIP}))["getBlockResponse"]["block"]
+    assert int(sink["header"]["daaScore"]) == 100
     assert asyncio.run(c.bootstrap_identity(GENESIS)) == ("kaspa-devnet", PRUNING, False, 100)
     with pytest.raises(RuntimeError, match="cannot verify block"):
         asyncio.run(c.bootstrap_identity("bb" * 32))

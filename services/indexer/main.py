@@ -52,13 +52,10 @@ client.expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
 async def main():
     # Reject legacy/partial metadata before the first node request or any identity write.
     identity = KeyValueStore.chain_identity()
-    # A bound genesis history names its chain: a different configured genesis is a wrong deployment, refused before
-    # any node is used (an unserved genesis on a node proves nothing, so this cannot be left to the endpoint checks).
+    # Check the durable expected Genesis for full and partial history before any endpoint is selected.
+    # A pruned endpoint need not serve Genesis, but the existing index must still be bound to the configured one.
     expected = client.expected_genesis
-    start = KeyValueStore.get("history_start_hash")
-    if identity is not None and expected and KeyValueStore.get("history_from_genesis") == "true" and start != expected:
-        raise RuntimeError(f"The index is not on the expected chain: its history starts at genesis {start}, "
-                           f"EXPECTED_GENESIS_HASH is {expected}")
+    KeyValueStore.verify_expected_genesis(expected)
     await client.initialize_all()
     while client.status:  # no endpoint verified against the bound identity (or, unbound, none synced and indexed)
         _logger.info(f'No verified synced indexed node yet ({client.status}). Waiting...')
@@ -76,7 +73,7 @@ async def main():
     if identity is None:
         # Choose the history start and verify the expected genesis on the same node.
         network, start_hash, from_genesis, target_daa = await client.bootstrap_identity(expected_genesis)
-        KeyValueStore.initialize_chain_identity(network, start_hash, from_genesis, target_daa)
+        KeyValueStore.initialize_chain_identity(network, start_hash, from_genesis, target_daa, expected_genesis=expected_genesis)
         # All subsequent failovers must match the identity just committed.
         await client.initialize_all()
     else:

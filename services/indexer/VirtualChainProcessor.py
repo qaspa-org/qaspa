@@ -199,7 +199,7 @@ def apply_virtual_chain_response(s, response, start_hash):
     # outputs created anywhere in this batch exist before the batch's spends are applied
     _spend_inputs_of(s, newly_accepted)
 
-    # 3. cursor, in the same transaction; the initial backfill is complete once the cursor reaches its target
+    # 3. cursor, in the same transaction; target is the captured selected-chain sink DAA, never virtual DAA.
     KeyValueStore.set(CURSOR_KEY, last_known_chain_block, session=s)
     target = KeyValueStore.get_in(s, KeyValueStore.BACKFILL_TARGET_KEY)
     if target is not None and prefix[-1][0].daa_score >= int(target) \

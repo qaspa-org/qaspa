@@ -474,6 +474,44 @@ def test_legacy_identity_is_not_bound_to_an_arbitrary_node():
     assert KeyValueStore.get(CURSOR_KEY) == h("B2")
 
 
+def test_partial_index_persists_expected_genesis_and_rejects_a_changed_configuration():
+    start = h("B2")
+    expected = h("genesis")
+    KeyValueStore.initialize_chain_identity("kaspa-devnet", start, False, expected_genesis=expected)
+    KeyValueStore.set(CURSOR_KEY, start)
+    before = state()
+    assert KeyValueStore.get("expected_genesis_hash") == expected
+    KeyValueStore.verify_expected_genesis(expected)
+    with pytest.raises(RuntimeError, match="expected Genesis"):
+        KeyValueStore.verify_expected_genesis(h("other-genesis"))
+    assert state() == before
+    assert KeyValueStore.get("expected_genesis_hash") == expected
+
+
+def test_legacy_partial_index_without_expected_genesis_fails_closed():
+    start = h("B2")
+    KeyValueStore.set("network_name", "kaspa-devnet")
+    KeyValueStore.set("history_start_hash", start)
+    KeyValueStore.set("history_from_genesis", "false")
+    KeyValueStore.set(CURSOR_KEY, start)
+    with pytest.raises(RuntimeError, match="expected Genesis"):
+        KeyValueStore.chain_identity()
+    with pytest.raises(RuntimeError, match="expected Genesis"):
+        KeyValueStore.verify_expected_genesis(h("genesis"))
+    assert KeyValueStore.get(CURSOR_KEY) == start
+
+
+def test_legacy_genesis_index_can_prove_expected_genesis_from_its_immutable_start():
+    KeyValueStore.set("network_name", "kaspa-devnet")
+    KeyValueStore.set("history_start_hash", h("genesis"))
+    KeyValueStore.set("history_from_genesis", "true")
+    KeyValueStore.set(CURSOR_KEY, h("B2"))
+    KeyValueStore.verify_expected_genesis(h("genesis"))
+    with pytest.raises(RuntimeError, match="expected Genesis"):
+        KeyValueStore.verify_expected_genesis(h("other-genesis"))
+    assert KeyValueStore.get(CURSOR_KEY) == h("B2")
+
+
 def test_unbound_observed_data_is_not_a_fresh_index():
     store_blocks(*BLOCKS[:1])
     with pytest.raises(RuntimeError, match="explicit reindex"):
@@ -510,7 +548,7 @@ def test_pruned_start_missing_accepted_transaction_keeps_history_unverified():
     # A pruning-point bootstrap can see a chain block but not the merged block containing
     # its accepted transaction. Do not invent monetary state or advance past the gap.
     start = h("B2")
-    KeyValueStore.initialize_chain_identity("kaspa-devnet", start, False)
+    KeyValueStore.initialize_chain_identity("kaspa-devnet", start, False, expected_genesis=h("genesis"))
     store_blocks(("B2", block("B2", 2, [], "B1")), ("B3", block("B3", 3, [], "B2")))
     KeyValueStore.set(CURSOR_KEY, start)
     before = state()

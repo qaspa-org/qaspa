@@ -96,7 +96,9 @@ class PlanNode:
                 if params["lowHash"] in hashes else self.observed
             return {"getBlocksResponse": {"blockHashes": [h(n) for n in names], "blocks": [PLAN[n] for n in names]}}
         if command == "getBlockDagInfoRequest":
-            return {"getBlockDagInfoResponse": {"tipHashes": [h(self.observed[-1])]}}
+            virtual_daa = max((int(PLAN[n]["header"]["daaScore"]) for n in self.observed), default=0) + 1
+            return {"getBlockDagInfoResponse": {"networkName": self.identity[0], "pruningPointHash": self.identity[1],
+                                                "virtualDaaScore": str(virtual_daa), "tipHashes": [h(self.observed[-1])]}}
         if command == "getVirtualSelectedParentChainFromBlockRequest":
             return {"getVirtualSelectedParentChainFromBlockResponse": self.delta(params["startHash"])}
         raise AssertionError(command)
@@ -173,7 +175,7 @@ def check(node, oracle=None):
 
     observed, node.observed = node.observed, []
     reset_schema()
-    KeyValueStore.initialize_chain_identity(*node.identity)
+    KeyValueStore.initialize_chain_identity(*node.identity, expected_genesis=GENESIS)
     ingest(node, *observed)
     accept(node)
     assert snapshot() == recovered
@@ -736,7 +738,7 @@ def test_final_payment_is_applied_within_the_flush_bound(node, monkeypatch, traf
 
 def test_acceptance_change_during_backfill(node):
     reset_schema()
-    KeyValueStore.initialize_chain_identity("test", GENESIS, True, target_daa=4)
+    KeyValueStore.initialize_chain_identity("test", GENESIS, True, target_daa=4, expected_genesis=GENESIS)
     assert KeyValueStore.get(INCOMPLETE_KEY) == "backfill_in_progress"
     node.observed = ["B1", "B2", "B3", "B3b", "B4"]
     node.select(CHAIN_PAY)
@@ -755,6 +757,27 @@ def test_acceptance_change_during_backfill(node):
     oracle.observe_chain(node.chain)
     assert oracle.removed == oracle.reaccepted == {h("pay")}
     check(node, oracle)
+
+
+def test_stationary_tip_backfill_uses_reachable_sink_daa_below_virtual_daa(node):
+    """A stopped miner must not leave /ready incomplete when the selected-chain sink is fully applied."""
+    reset_schema()
+    sink_daa = int(PLAN["B4"]["header"]["daaScore"])
+    KeyValueStore.initialize_chain_identity("test", GENESIS, True, target_daa=sink_daa, expected_genesis=GENESIS)
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_SPEND)
+    dag = asyncio.run(node.request("getBlockDagInfoRequest"))["getBlockDagInfoResponse"]
+    assert int(dag["virtualDaaScore"]) > sink_daa
+    assert KeyValueStore.get(KeyValueStore.BACKFILL_TARGET_KEY) == str(sink_daa)
+
+    # No more blocks arrive: the last real selected-chain block is the captured sink and must clear the gap.
+    accept(node)
+    assert durable_cursor() == h("B4")
+    assert KeyValueStore.get("coverage_backfill") == ""
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+    before = snapshot()
+    accept(node)  # an empty authoritative acceptance delta at the stationary tip
+    assert snapshot() == before
 
 
 def test_restart_during_cutover_and_duplicate_overlap(node, monkeypatch):

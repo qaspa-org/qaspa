@@ -236,6 +236,9 @@ def check_index(manifest, network, metadata, has_rows, cursor_known, pruning_poi
         raise Failed("5: incomplete stored index identity; reindex into an empty database")
     if metadata["network_name"] != network:
         raise Failed(f"5: index belongs to network {metadata['network_name']}, node serves {network}")
+    stored_genesis = metadata.get("expected_genesis_hash")
+    if stored_genesis and stored_genesis != genesis:
+        raise Failed(f"5: index is bound to Genesis {stored_genesis}, bundle expects {genesis}")
     if metadata["history_from_genesis"] == "true" and start != genesis:
         raise Failed("5: index history starts from another Genesis")
     if metadata["history_from_genesis"] != "true":
@@ -261,7 +264,7 @@ def database_state(url):
                 version = cur.fetchone()[0]
             if vars_table:
                 cur.execute("SELECT key, value FROM vars WHERE key IN ('network_name', 'history_start_hash', "
-                            "'history_from_genesis', 'vspc_last_start_hash')")
+                            "'history_from_genesis', 'vspc_last_start_hash', 'expected_genesis_hash')")
                 metadata = dict(cur.fetchall())
             if blocks:
                 cur.execute("SELECT EXISTS (SELECT 1 FROM blocks)")

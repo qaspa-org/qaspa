@@ -39,7 +39,7 @@ def _set(s, key, value):
     return True
 
 
-_CHAIN_KEYS = ("network_name", "history_start_hash", "history_from_genesis", "vspc_last_start_hash")
+_CHAIN_KEYS = ("network_name", "history_start_hash", "history_from_genesis", "vspc_last_start_hash", "expected_genesis_hash")
 
 
 def _chain_identity(s):
@@ -58,9 +58,15 @@ def _chain_identity(s):
     network = metadata.get("network_name")
     start = metadata.get("history_start_hash")
     cursor = metadata.get("vspc_last_start_hash")
-    if (not network or not start or metadata.get("history_from_genesis") not in ("true", "false")
+    from_genesis = metadata.get("history_from_genesis")
+    expected_genesis = metadata.get("expected_genesis_hash")
+    if (not network or not start or from_genesis not in ("true", "false")
             or ("vspc_last_start_hash" in metadata and not cursor)):
         raise RuntimeError("Incomplete legacy index identity; explicit reindex into an empty database required")
+    if from_genesis == "false" and not expected_genesis:
+        raise RuntimeError("Partial legacy index has no verified expected Genesis; explicit reindex into an empty database required")
+    if expected_genesis and (len(expected_genesis) != 64 or any(c not in "0123456789abcdef" for c in expected_genesis)):
+        raise RuntimeError("Invalid stored expected Genesis; explicit reindex into an empty database required")
     return network, cursor or start
 
 
@@ -72,20 +78,50 @@ def chain_identity(session=None):
         return _chain_identity(s)
 
 
-def initialize_chain_identity(network, start_hash, from_genesis, target_daa=None):
+def verify_expected_genesis(expected_genesis):
+    """Check the durable index binding before any node request or state mutation."""
+    if (not isinstance(expected_genesis, str) or len(expected_genesis) != 64
+            or any(c not in "0123456789abcdef" for c in expected_genesis)):
+        raise RuntimeError("EXPECTED_GENESIS_HASH must be configured as a 32-byte lowercase hex value")
+    with session_maker() as s:
+        metadata = dict(s.execute(select(KeyValueModel.key, KeyValueModel.value)
+                                  .where(KeyValueModel.key.in_(_CHAIN_KEYS))).all())
+    if not metadata:
+        return
+    stored = metadata.get("expected_genesis_hash")
+    start = metadata.get("history_start_hash")
+    from_genesis = metadata.get("history_from_genesis")
+    # A legacy full-history index can prove its identity from its immutable genesis start. A partial index cannot.
+    if stored is None and from_genesis == "true" and start == expected_genesis:
+        return
+    if not stored:
+        raise RuntimeError("Partial/legacy index has no stored expected Genesis; explicit reindex into an empty database required")
+    if stored != expected_genesis:
+        raise RuntimeError(f"The index is bound to expected Genesis {stored}, EXPECTED_GENESIS_HASH is {expected_genesis}")
+
+
+def initialize_chain_identity(network, start_hash, from_genesis, target_daa=None, expected_genesis=None):
     """
-    Bind only an empty index; commit all three identity fields together before indexing. ``target_daa`` is the
-    source's virtual DAA score observed with the identity: the initial backfill is incomplete until the applied
-    acceptance cursor reaches it.
+    Bind only an empty index; commit network, history start, history mode and expected Genesis together.
+    target_daa is the DAA score of the selected-chain sink captured with the identity (not virtual DAA);
+    backfill remains incomplete until an applied selected-chain block reaches that reachable target.
     """
     if not network or not start_hash:
         raise ValueError("Incomplete node identity")
+    if expected_genesis is None and from_genesis:
+        expected_genesis = start_hash
+    if (not isinstance(expected_genesis, str) or len(expected_genesis) != 64
+            or any(c not in "0123456789abcdef" for c in expected_genesis)):
+        raise ValueError("Expected Genesis is required for both genesis-backed and partial history")
+    if from_genesis and start_hash != expected_genesis:
+        raise ValueError("Genesis-backed history must start at the expected Genesis")
     with session_maker() as s:
         if _chain_identity(s) is not None:
             raise RuntimeError("Index identity is already bound")
         set("network_name", network, session=s)
         set("history_start_hash", start_hash, session=s)
         set("history_from_genesis", "true" if from_genesis else "false", session=s)
+        set("expected_genesis_hash", expected_genesis, session=s)
         if target_daa is not None:
             set(BACKFILL_TARGET_KEY, str(int(target_daa)), session=s)
         set_coverage("backfill", "backfill_in_progress" if target_daa is not None else "", session=s)
