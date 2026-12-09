@@ -42,7 +42,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND view_tag = $1 AND block_daa_score >= $2
-ORDER BY block_daa_score ASC
+ORDER BY block_daa_score ASC, transaction_id, output_index
 LIMIT $3;
 
 -- name: GetStealthStats :one
@@ -75,7 +75,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE
-ORDER BY block_daa_score DESC, transaction_id
+ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $1;
 
 -- name: ListStealthOutputsAllWithCursor :many
@@ -96,7 +96,7 @@ SELECT
 FROM stealth_outputs
 WHERE is_accepted = TRUE
   AND (block_daa_score < $1 OR (block_daa_score = $1 AND (transaction_id > $2 OR (transaction_id = $2 AND output_index > $3))))
-ORDER BY block_daa_score DESC, transaction_id, output_index
+ORDER BY block_daa_score DESC, transaction_id, output_index, output_index
 LIMIT $4;
 
 -- name: ListStealthOutputsUnspent :many
@@ -116,7 +116,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE
-ORDER BY block_daa_score DESC, transaction_id
+ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $1;
 
 -- name: ListStealthOutputsUnspentWithCursor :many
@@ -137,7 +137,7 @@ SELECT
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE
   AND (block_daa_score < $1 OR (block_daa_score = $1 AND (transaction_id > $2 OR (transaction_id = $2 AND output_index > $3))))
-ORDER BY block_daa_score DESC, transaction_id, output_index
+ORDER BY block_daa_score DESC, transaction_id, output_index, output_index
 LIMIT $4;
 
 -- name: ListStealthOutputsByAnchor :many
@@ -157,7 +157,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND anchor_hint = $1
-ORDER BY block_daa_score DESC, transaction_id
+ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $2;
 
 -- name: ListStealthOutputsByAnchorWithCursor :many
@@ -178,7 +178,7 @@ SELECT
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND anchor_hint = $1
   AND (block_daa_score < $2 OR (block_daa_score = $2 AND (transaction_id > $3 OR (transaction_id = $3 AND output_index > $4))))
-ORDER BY block_daa_score DESC, transaction_id, output_index
+ORDER BY block_daa_score DESC, transaction_id, output_index, output_index
 LIMIT $5;
 
 -- name: ListStealthOutputsUnspentByAnchor :many
@@ -198,7 +198,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE AND anchor_hint = $1
-ORDER BY block_daa_score DESC, transaction_id
+ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $2;
 
 -- name: ListStealthOutputsUnspentByAnchorWithCursor :many
@@ -220,5 +220,5 @@ FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE
   AND anchor_hint = $1
   AND (block_daa_score < $2 OR (block_daa_score = $2 AND (transaction_id > $3 OR (transaction_id = $3 AND output_index > $4))))
-ORDER BY block_daa_score DESC, transaction_id, output_index
+ORDER BY block_daa_score DESC, transaction_id, output_index, output_index
 LIMIT $5;
