@@ -52,8 +52,10 @@ async def main():
     # Reject legacy/partial metadata before the first node request or any identity write.
     identity = KeyValueStore.chain_identity()
     await client.initialize_all()
-    while not any(k.is_synced and k.is_utxo_indexed for k in client.kaspads):
-        _logger.info('No synced indexed node yet. Waiting...')
+    while client.status:  # no endpoint verified against the bound identity (or, unbound, none synced and indexed)
+        _logger.info(f'No verified synced indexed node yet ({client.status}). Waiting...')
+        if identity is not None:
+            KeyValueStore.set_coverage("acceptance", f"source_{client.status}")
         await asyncio.sleep(60)
         await client.initialize_all()
 
@@ -104,6 +106,8 @@ async def main():
         _logger.info('Shutdown complete.')
     except Exception:
         _logger.exception('Exception occured and script crashed..')
+        if client.status:  # readiness must not outlive the source the index was following
+            KeyValueStore.set_coverage("acceptance", f"source_{client.status}")
         raise
 
 
