@@ -31,7 +31,7 @@ PASSWORD = re.compile(r"(?:Enter|Re-enter) wallet password:")
 ID = r"[0-9a-f]{16}-[0-9]+"
 ADDRESS = r"(qaspa-dev1[0-9a-z]+)"
 PW = "disposable-rehearsal-password"
-FEE = 1000000
+FEE_LIMIT = 1000000  # third `pq send` argument, as integrated.sh passes it; the wallet reports the actual fee
 COINBASE_MATURITY = 10  # pq-devnet-1 coinbase maturity in DAA score (as integrated.sh)
 STATE = Path(sys.argv[1])
 NODE = os.environ["NODE_RPC"]
@@ -145,7 +145,7 @@ def keys(state):
 
 
 def pay(state, name, home, wallet, to, amount):
-    out = session(home, (f"pq open {wallet}", f"opened {wallet}"), (f"pq send {to} {amount} {FEE}", f"^operation {ID} [a-z]"))
+    out = session(home, (f"pq open {wallet}", f"opened {wallet}"), (f"pq send {to} {amount} {FEE_LIMIT}", f"^operation {ID} [a-z]"))
     state[name] = {"home": home, "wallet": wallet, "op": grab(out, f"^operation ({ID}) submitted"), "to": to,
                    "amount": amount}
     print(f"DEMO {name}: submitted {state[name]['op']} {wallet} -> {to} {amount}")
@@ -161,7 +161,7 @@ def refuse_and_pay(state):
         assert ("immature" in flags) == (int(daa) + COINBASE_MATURITY > virtual), (amount, daa, flags, virtual)
     total, spendable = map(int, re.search(r"^balance total=(\d+) spendable=(\d+)", out, re.M).groups())
     assert total == total_node and 0 < spendable < total, (total, spendable)
-    session("alice", ("pq open alice", "opened alice"), (f"pq send {state['bob']} {spendable + 1} {FEE}", "Insufficient funds"))
+    session("alice", ("pq open alice", "opened alice"), (f"pq send {state['bob']} {spendable + 1} {FEE_LIMIT}", "Insufficient funds"))
     out = session("alice", ("pq open alice", "opened alice"), ("pq status", r"opened|operation|\$"))
     assert not re.search(f"^operation {ID}", out, re.M), "a refused send left an operation behind"
     print(f"DEMO maturity: wallet = node ({total} sompi), spendable {spendable}; a send of spendable+1 was refused")
@@ -178,7 +178,7 @@ def pay_back(state):
 
 def restore_and_pay(state):
     out = session("alice2", (f"pq restore {STATE}/offline/alice-b0.wallet", "restored alice"), ("pq keys list", "batch 0"),
-                  ("pq balance", "^balance total="), (f"pq send {state['bob']} 300000000 {FEE}", "No covered Change payment key"))
+                  ("pq balance", "^balance total="), (f"pq send {state['bob']} 300000000 {FEE_LIMIT}", "No covered Change payment key"))
     recovered = wallet_utxos(out)
     print(f"DEMO restore: clean profile recovered {len(recovered)} outputs, {wallet_equals_node(out)} sompi = node")
     out = session("alice2", ("pq open alice", "opened alice"), ("pq keys generate 1 2 0", "batch 1 generated"),
@@ -199,7 +199,7 @@ def confirm(state, name):
     assert m, out[-2000:]
     st, txid, to, amount, fee, change, inputs = m.groups()
     inputs = inputs.split(",")
-    assert (st, to, int(amount), int(fee)) == ("accepted", p["to"], p["amount"], FEE), m.group(0)
+    assert (st, to, int(amount)) == ("accepted", p["to"], p["amount"]) and 0 < int(fee) <= FEE_LIMIT, m.group(0)
     genesis = os.environ["EXPECTED_GENESIS_HASH"]
     accepted = [t for _, ts in selected_chain(NODE, genesis) for t in ts]
     assert accepted.count(txid) == 1, f"{txid} accepted {accepted.count(txid)} times on the node's selected chain"
@@ -215,7 +215,7 @@ def confirm(state, name):
     assert rest_outs[0] == (p["amount"], p["to"]) and sum(a for a, _ in rest_outs) == p["amount"] + int(change)
     assert {f"{i['previous_outpoint_hash']}:{int(i['previous_outpoint_index'])}" for i in tx["inputs"]} == set(inputs)
     spent = sum(int(i["previous_outpoint_amount"]) for i in tx["inputs"])
-    assert spent - sum(a for a, _ in rest_outs) == FEE, (spent, rest_outs)
+    assert spent - sum(a for a, _ in rest_outs) == int(fee), (spent, rest_outs, fee)
     if name == "p3":
         assert set(inputs) <= set(state["recovered"]), ("p3 must spend recovered outputs", inputs)
     p.update(txid=txid, change=int(change), inputs=inputs)

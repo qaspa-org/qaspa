@@ -12,7 +12,7 @@ Sources of evidence:
 Columns: **Implemented** = the check exists in code; **Qualified** = an executed run in which it passed (run id);
 **Partial / NOT RUN** = what that run does not prove, or why nothing ran. A run id counts only for its head SHA.
 Run 48335210210 is the `workflow_dispatch` run at `e17cb46f`. Checks added after `e17cb46f` (demo on the bundle,
-`SOURCE_DATE_EPOCH`, schema ranges) are qualified only by the dispatch run on the final head, which is listed in
+schema ranges) are qualified only by the dispatch run on the final head, which is listed in
 the PR report, not here.
 
 ## G9.5 clean installation
@@ -75,16 +75,16 @@ exactly once on the node's selected chain = SQL `transactions.is_accepted` and `
 |---|---|---|---|
 | Build from a clean checkout, verify with/without `--repo` | build A | 48335210210 | — |
 | Negative cases on the real bundle | flipped byte, extra file, missing file, resealed source edit | 48335210210 (4/4 rejected) | other negatives are unit tests |
-| Independent rebuild | build B (no cache, separate runner), `release.py compare` | **FAILED** in 48321508487 and 48335210210 | see below |
+| Independent rebuild | build B (no cache, separate runner), `release.py compare` | 48342500848 at `83cb32b3`: `REBUILD_COMPARE identical 197/197 files; 0 differ (0 unexplained)` | byte-for-byte for these two GitHub-hosted runners with the same toolchain pins and paths; other hosts not tested |
 
-In both runs the manifest identity fields were equal and every file was identical except `built-cli/kaspad` and
-`built-cli/stratum-bridge` (equal sizes; `.text`, `.rodata`, `.rela.dyn`, build id; 6494/7751 and 6889/8098
-differing bytes). A source of variation found so far: mimalloc's `options.c` expands `__DATE__`/`__TIME__`
+Before `83cb32b3` the compare FAILED (48321508487, 48335210210): manifest identity equal, every file identical except
+`built-cli/kaspad` and `built-cli/stratum-bridge` (equal sizes; `.text`, `.rodata`, `.rela.dyn`, build id;
+6494/7751 and 6889/8098 differing bytes). Cause: mimalloc's `options.c` expands `__DATE__`/`__TIME__`
 (libmimalloc-sys compiles it with `-Wno-error=date-time`), and `kaspa-alloc`, which links mimalloc, is a dependency
 of only kaspad and stratum-bridge. `release.py build` now sets `SOURCE_DATE_EPOCH` to the commit time (recorded as
-`build.source_date_epoch`); GCC uses it for both macros. Whether that removes every difference is decided only by
-the final-head compare job. Any remainder is located with the `diagnose_symbols` dispatch input (unstripped,
-symbol-level diff). No difference is allowlisted.
+`build.source_date_epoch`); GCC uses it for both macros, and with it both binaries are identical (48342500848, also
+`IDENTICAL` in the per-binary diagnosis). No difference is allowlisted; the `diagnose_symbols` dispatch input
+remains for any future difference.
 
 ## G9.8 measurements (clean-install run 48335210210, commit `e17cb46f`)
 
