@@ -13,6 +13,8 @@ on:
       - 'docs/product/RISK_REGISTER.md'
       - 'docs/product/DECISION_REGISTER.md'
       - 'docs/product/README.md'
+      # Append-only execution records are not Rust build inputs.
+      - 'docs/product/execution/**'
   pull_request:
     paths-ignore:
       - 'services/**'
@@ -149,7 +151,7 @@ jobs:
           tool: cargo-nextest
 
       - name: Run cargo build with devnet-prealloc feature
-        run: cargo build -p kaspad -p kaspa-testing-integration -p kaspa-consensus -p kaspa-consensus-core --features devnet-prealloc --tests --benches
+        run: cargo build --features devnet-prealloc --workspace --all --tests --benches
 
       - name: Run cargo test regular features
         run: cargo nextest run --workspace
