@@ -12,6 +12,8 @@ Commit boundaries (indexer, this branch):
   mapping  TxAddrMappingUpdater.step: output/input address mappings and both id counters in one SQL transaction; an
            input passed before its previous output is stored is mapped by the pass that stores that output.
   flags    KeyValueStore.set without a session (index_incomplete_reason on RPC failure): a coverage flag, no money.
+Sources: KaspadMultiClient answers only from an endpoint verified against the network, expected genesis and durable
+cursor anchor, and only if its session (P2P id) is unchanged after the response; nothing is written otherwise.
 Raw resume is the acceptance cursor (main.py starts BlocksProcessor at it), so raw replay after any crash is a
 superset of what was lost and is idempotent by canonical keys.
 """
@@ -32,6 +34,7 @@ from dbsession import session_maker
 from helper import KeyValueStore
 from models import AddressTx, Transaction, TxAddrMapping, TxOutput, Utxo
 from TxAddrMappingUpdater import TxAddrMappingUpdater
+from kaspad.KaspadMultiClient import KaspadMultiClient, NoAvailableKaspadError
 from models.Block import Block
 from models.TransactionBlock import TransactionBlock
 from tests.oracle import Oracle
@@ -473,4 +476,78 @@ def test_final_batch_below_threshold_reaches_accepted_state(node, monkeypatch):
 
     asyncio.run(run())
     monkeypatch.undo()
+    check(node)
+
+
+class Endpoint:
+    """One RPC endpoint serving the plan, with its own identity facts (G7.3)."""
+
+    def __init__(self, node, name, network="test", hidden=(), daa=1_000, pruning_daa=0):
+        self.node, self.kaspad_host, self.kaspad_port = node, name, "1"
+        self.network, self.hidden, self.daa, self.pruning_daa = network, {h(n) for n in hidden}, daa, pruning_daa
+        self.up, self.node_id, self.during_request = True, name, None
+
+    async def ping(self):
+        self.is_synced = self.is_utxo_indexed = self.up
+        self.p2p_id = self.node_id
+        return self.up and {"getInfoResponse": {"p2pId": self.node_id}}
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == "getBlockDagInfoRequest":
+            return {"getBlockDagInfoResponse": {"networkName": self.network, "pruningPointHash": GENESIS,
+                                                "virtualDaaScore": str(self.daa)}}
+        if command == "getBlockRequest":
+            known = {GENESIS} | {h(n) for n in self.node.observed} - self.hidden
+            if params["hash"] not in known:
+                return {"getBlockResponse": {"error": {"message": "block not found"}}}
+            return {"getBlockResponse": {"block": {"header": {"daaScore": str(self.pruning_daa)},
+                                                   "verboseData": {"hash": params["hash"]}}}}
+        if self.during_request:
+            self.during_request(self)
+        return await self.node.request(command, params, timeout)
+
+
+def via(endpoints):
+    c = KaspadMultiClient([])
+    c.kaspads, c.identity = list(endpoints), KeyValueStore.anchor
+    asyncio.run(c.initialize_all())
+    return VirtualChainProcessor(c, None)
+
+
+def test_failover_never_mixes_chains_or_resets_the_cursor(node):
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_PAY)
+    primary = Endpoint(node, "primary")
+    asyncio.run(via([primary]).yield_to_database())
+    applied = snapshot()
+    assert applied["cursor"] == h("B3")
+
+    node.select(CHAIN_SPEND)
+    primary.up = False
+    for secondary, reason in [(Endpoint(node, "behind", hidden=("B3", "B4"), daa=2), "source_lagging"),
+                              (Endpoint(node, "other", network="other"), "source_wrong_chain"),
+                              (Endpoint(node, "pruned", hidden=("B3",), pruning_daa=10), "source_history_unavailable")]:
+        with pytest.raises(NoAvailableKaspadError):
+            asyncio.run(via([primary, secondary]).yield_to_database())
+        assert snapshot() == dict(applied, incomplete=reason)
+
+    asyncio.run(via([primary, Endpoint(node, "secondary")]).yield_to_database())
+    check(node)
+
+
+def test_source_replaced_while_a_batch_is_in_flight(node):
+    ingest(node, "B1", "B2", "B3")
+    node.select(CHAIN_PAY)
+    endpoint = Endpoint(node, "primary")
+
+    def replaced(e):  # another chain's node answers at the same address from now on
+        e.node_id, e.network = "other-node", "other"
+    endpoint.during_request = replaced
+    with pytest.raises(NoAvailableKaspadError):
+        asyncio.run(via([endpoint]).yield_to_database())
+    st = snapshot()
+    assert (st["accepted"], st["cursor"], st["incomplete"]) == ({}, GENESIS, "source_wrong_chain")
+
+    endpoint.during_request, endpoint.network = None, "test"
+    asyncio.run(via([endpoint]).yield_to_database())
     check(node)

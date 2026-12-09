@@ -80,3 +80,15 @@ def initialize_chain_identity(network, start_hash, from_genesis):
         set("history_start_hash", start_hash, session=s)
         set("history_from_genesis", "true" if from_genesis else "false", session=s)
         s.commit()
+
+
+def anchor():
+    """(network, durable cursor or history start, its stored DAA score or None) for endpoint verification; None
+    before the index is bound."""
+    from models.Block import Block
+    with session_maker() as s:
+        identity = _chain_identity(s)
+        if identity is None:
+            return None
+        network, block_hash = identity
+        return network, block_hash, s.execute(select(Block.daa_score).where(Block.hash == block_hash)).scalar()

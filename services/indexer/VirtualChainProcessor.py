@@ -55,7 +55,9 @@ class VirtualChainProcessor(object):
                                               "includeAcceptedTransactionIds": True},
                                              timeout=240)
         except Exception:
-            KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable")
+            # nothing is applied; name why no verified source answered (wrong chain, lagging, pruned, unavailable)
+            status = getattr(self.client, "status", "")
+            KeyValueStore.set(INCOMPLETE_KEY, f"source_{status}" if status else "acceptance_rpc_unavailable")
             raise
 
         self.virtual_chain_response = resp.get("getVirtualSelectedParentChainFromBlockResponse")

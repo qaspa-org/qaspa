@@ -16,29 +16,79 @@ class NoAvailableKaspadError(Exception):
 
 
 class KaspadMultiClient(object):
+    """
+    Uses only endpoints verified against the index's identity. Each endpoint is classified on every
+    initialize_all (start, reconnect, failover): ok, unavailable, unknown_identity, wrong_chain, lagging or
+    history_unavailable. The node's P2P id taken at verification is the session: a response is returned only if the
+    same session still answers afterwards, so a node replaced behind the same address is reverified before use.
+    """
+
     def __init__(self, hosts: list[str]):
         self.kaspads = [KaspadClient(*h.split(":")) for h in hosts]
-        # identity() -> (network name, a block hash the index is built on) or None before the first start. A node that
-        # reports another network or does not know that block is on another chain and is never used, so a failover or
-        # reconnect cannot mix two chains into one index.
+        # identity() -> None before the first start, else (network name, anchor hash, anchor DAA score or None): the
+        # anchor is the durable cursor (or history start) the next request continues from.
         self.identity = lambda: None
+        self.expected_genesis = ""
+        self.status = "unavailable"  # "" when an endpoint is usable, else the best reason none is
 
     def __get_kaspad(self):
         for k in self.kaspads:
-            if k.is_utxo_indexed and k.is_synced and getattr(k, "same_chain", True):
+            if getattr(k, "state", None) == "ok":
                 return k
-        raise NoAvailableKaspadError("No synced kaspad on the indexed chain available")
+        raise NoAvailableKaspadError(f"No verified kaspad on the indexed chain available ({self.status})")
 
     async def initialize_all(self):
-        tasks = [asyncio.create_task(k.ping()) for k in self.kaspads]
-
-        results = await asyncio.gather(*tasks)
         identity = self.identity()
-        for k, result in zip(self.kaspads, results):
-            k.same_chain = bool(result) and bool(k.is_synced) and (
-                identity is None or await self._on_chain(k, *identity))
-            if not result:
-                k.is_synced = k.is_utxo_indexed = False
+        states = await asyncio.gather(*[self._classify(k, identity) for k in self.kaspads])
+        for k, state in zip(self.kaspads, states):
+            k.state = state
+        # report the most specific reason: a wrong chain outranks lag, lag outranks an outage
+        self.status = "" if "ok" in states else next(
+            (r for r in ("wrong_chain", "unknown_identity", "history_unavailable", "lagging") if r in states),
+            "unavailable")
+        if self.status:
+            _logger.error("No usable kaspad: %s", dict(zip((f"{k.kaspad_host}:{k.kaspad_port}" for k in self.kaspads),
+                                                         states)))
+
+    async def _classify(self, k, identity):
+        if not await k.ping():
+            k.is_synced = k.is_utxo_indexed = False
+            return "unavailable"
+        k.session = getattr(k, "p2p_id", None)
+        if identity is None:  # bootstrap: bootstrap_identity verifies the selected node
+            return "ok" if k.is_synced and k.is_utxo_indexed else "lagging"
+        network, anchor, anchor_daa = identity
+        try:
+            dag = (await k.request("getBlockDagInfoRequest", {}))["getBlockDagInfoResponse"]
+            if dag.get("error") or not dag.get("networkName"):
+                return "unknown_identity"
+            if dag["networkName"] != network:
+                return "wrong_chain"
+            await self._verify_genesis(k, self.expected_genesis)
+        except RuntimeError:
+            return "wrong_chain"
+        except Exception:
+            return "unavailable"
+        try:
+            await self._require_block(k, anchor)
+            known = True
+        except RuntimeError:
+            known = False
+        except Exception:
+            return "unavailable"
+        if known:
+            return "ok" if k.is_synced and k.is_utxo_indexed else "lagging"
+        if anchor_daa is None:
+            return "unknown_identity"
+        if int(dag.get("virtualDaaScore") or 0) < anchor_daa:
+            return "lagging"  # never used: its tip must not replace the verified cursor
+        try:
+            pruning = await self._require_block(k, dag.get("pruningPointHash"))
+            if int(pruning["header"]["daaScore"]) > anchor_daa:
+                return "history_unavailable"
+        except Exception:
+            return "unknown_identity"
+        return "wrong_chain"  # past the anchor, history retained, yet the anchor is unknown
 
     @staticmethod
     async def _require_block(k, block_hash):
@@ -78,27 +128,22 @@ class KaspadMultiClient(object):
             raise RuntimeError("Initial history belongs to another genesis")
         return network, start, from_genesis
 
-    @staticmethod
-    async def _on_chain(k, network, anchor_hash):
-        try:
-            dag = (await k.request("getBlockDagInfoRequest", {}))["getBlockDagInfoResponse"]
-            block = (await k.request("getBlockRequest", {"hash": anchor_hash, "includeTransactions": False}))
-            block = block["getBlockResponse"]
-            ok = dag.get("networkName") == network and not block.get("error") and \
-                block.get("block", {}).get("verboseData", {}).get("hash") == anchor_hash
-        except Exception:
-            ok = False
-        if not ok:
-            _logger.error(f"kaspad {k.kaspad_host}:{k.kaspad_port} is not on the indexed chain "
-                          f"(network {network}, block {anchor_hash}); not using it")
-        return ok
+    async def _same_session(self, k):
+        return bool(await k.ping()) and getattr(k, "p2p_id", None) == getattr(k, "session", None)
 
     async def request(self, command, params=None, timeout=60):
-        try:
-            return await self.__get_kaspad().request(command, params, timeout=timeout, retry=1)
-        except KaspadCommunicationError:
+        """Answer from one verified endpoint whose session is unchanged after the response; else reverify, fail over."""
+        for retry in (1, 3):
+            k = self.__get_kaspad()
+            try:
+                response = await k.request(command, params, timeout=timeout, retry=retry)
+                if await self._same_session(k):
+                    return response
+                _logger.warning("kaspad %s:%s changed during %s; reverifying", k.kaspad_host, k.kaspad_port, command)
+            except KaspadCommunicationError:
+                pass
             await self.initialize_all()
-            return await self.__get_kaspad().request(command, params, timeout=timeout, retry=3)
+        raise NoAvailableKaspadError(f"No stable verified kaspad ({self.status or 'session_changed'})")
 
     async def notify(self, command, params, callback):
         return await self.__get_kaspad().notify(command, params, callback)

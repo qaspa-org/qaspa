@@ -1,37 +1,63 @@
-"""A node on another chain than the index must never be used, also after a failover or reconnect."""
+"""
+G7.3: an endpoint is used only after verification against the index identity (network, durable cursor anchor and
+expected genesis) on initial connect, reconnect and failover, and a response only counts if the verified session
+still answers afterwards. Lagging, pruned, unknown and wrong-chain endpoints are distinguished and never used.
+"""
 import asyncio
 
 import pytest
 
 from kaspad.KaspadMultiClient import KaspadMultiClient, NoAvailableKaspadError
+from kaspad.KaspadThread import KaspadCommunicationError
 
-ANCHOR = "aa" * 32
+ANCHOR, GENESIS, PRUNING = "aa" * 32, "00" * 32, "pp" * 32
+IDENTITY = ("kaspa-devnet", ANCHOR, 50)  # the durable cursor block and its DAA score
 
 
 class FakeNode:
-    def __init__(self, name, network="kaspa-devnet", knows_anchor=True, up=True):
+    def __init__(self, name, network="kaspa-devnet", blocks=(ANCHOR, GENESIS), daa=100, pruning_daa=0, up=True,
+                 synced=True):
         self.kaspad_host, self.kaspad_port = name, "1"
-        self.network, self.knows_anchor, self.up = network, knows_anchor, up
+        self.network, self.blocks, self.daa, self.pruning_daa = network, set(blocks), daa, pruning_daa
+        self.up, self.synced, self.p2p_id = up, synced, None
+        self.node_id = name + "-1"
+        self.during_request = None  # called while a data request is in flight
         self.is_utxo_indexed = self.is_synced = None
 
     async def ping(self):
-        self.is_utxo_indexed = self.is_synced = self.up
-        return self.up
+        if not self.up:
+            return False
+        self.is_utxo_indexed, self.is_synced, self.p2p_id = True, self.synced, self.node_id
+        return {"getInfoResponse": {"p2pId": self.node_id}}
 
     async def request(self, command, params=None, timeout=60, retry=0):
+        if not self.up:
+            raise KaspadCommunicationError("down")
         if command == "getBlockDagInfoRequest":
-            return {"getBlockDagInfoResponse": {"networkName": self.network, "pruningPointHash": ANCHOR}}
+            return {"getBlockDagInfoResponse": {"networkName": self.network, "pruningPointHash": PRUNING,
+                                                "virtualDaaScore": str(self.daa)}}
         if command == "getBlockRequest":
-            if self.knows_anchor and params["hash"] == ANCHOR:
-                return {"getBlockResponse": {"block": {"header": {}, "verboseData": {"hash": ANCHOR}}}}
+            h = params["hash"]
+            if h == PRUNING:
+                return {"getBlockResponse": {"block": {"header": {"daaScore": str(self.pruning_daa), "parents": [{}]},
+                                                       "verboseData": {"hash": h}}}}
+            if h in self.blocks:
+                return {"getBlockResponse": {"block": {"header": {"parents": [] if h == GENESIS else [{}]},
+                                                       "verboseData": {"hash": h}}}}
             return {"getBlockResponse": {"error": {"message": "block not found"}}}
+        if self.during_request:
+            self.during_request(self)
+        if not self.up:
+            raise KaspadCommunicationError("lost during request")
         return {"node": self.kaspad_host}
 
 
-def client(*nodes, identity=("kaspa-devnet", ANCHOR)):
+def client(*nodes, identity=IDENTITY, genesis=GENESIS):
     c = KaspadMultiClient([])
     c.kaspads = list(nodes)
     c.identity = lambda: identity
+    c.expected_genesis = genesis
+    asyncio.run(c.initialize_all())
     return c
 
 
@@ -39,41 +65,97 @@ def used(c):
     return asyncio.run(c.request("x"))["node"]
 
 
-@pytest.mark.parametrize("bad", [FakeNode("other-network", network="kaspa-mainnet"),
-                                 FakeNode("other-chain", knows_anchor=False)])
-def test_node_on_another_chain_is_skipped(bad):
-    c = client(bad, FakeNode("good"))
-    asyncio.run(c.initialize_all())
-    assert used(c) == "good"
-
-
-def test_no_node_on_the_indexed_chain_is_an_error_not_a_switch():
-    c = client(FakeNode("other-chain", knows_anchor=False))
-    asyncio.run(c.initialize_all())
+def unusable(c, status):
     with pytest.raises(NoAvailableKaspadError):
         used(c)
+    assert c.status == status
 
 
-def test_failover_rechecks_identity():
-    first, second = FakeNode("first"), FakeNode("second", knows_anchor=False)
-    c = client(first, second)
-    asyncio.run(c.initialize_all())
-    assert used(c) == "first"
-    first.up = False  # first goes away; the only other node is on another chain
-    asyncio.run(c.initialize_all())
-    with pytest.raises(NoAvailableKaspadError):
-        used(c)
+def test_correct_chain_complete_range_is_used():
+    c = client(FakeNode("good"))
+    assert (used(c), c.status) == ("good", "")
+
+
+def test_correct_chain_insufficient_range_is_history_unavailable():
+    unusable(client(FakeNode("pruned", blocks=(GENESIS,), pruning_daa=80)), "history_unavailable")
+
+
+def test_correct_chain_behind_cursor_is_lagging_not_a_new_start():
+    unusable(client(FakeNode("behind", blocks=(GENESIS,), daa=40)), "lagging")
+    unusable(client(FakeNode("not-synced", synced=False)), "lagging")
+
+
+@pytest.mark.parametrize("bad", [dict(network="kaspa-mainnet"), dict(blocks=(ANCHOR,)), dict(blocks=(GENESIS,))],
+                         ids=["other-network", "other-genesis", "anchor-unknown-past-it"])
+def test_wrong_genesis_or_network_fails_closed(bad):
+    unusable(client(FakeNode("bad", **bad)), "wrong_chain")
+    assert used(client(FakeNode("bad", **bad), FakeNode("good"))) == "good"
+
+
+def test_unknown_or_partial_identity_fails_closed():
+    unusable(client(FakeNode("no-network", network="")), "unknown_identity")
+    # the anchor is unknown and its DAA score is not stored: lag, pruning and a wrong chain cannot be told apart
+    unusable(client(FakeNode("unknown", blocks=(GENESIS,)), identity=("kaspa-devnet", ANCHOR, None)),
+             "unknown_identity")
+
+
+def test_identity_change_after_reconnect_discards_the_response():
+    node = FakeNode("swapped")
+    c = client(node)
+
+    def replace(n):  # another node, on another chain, now answers at the same address
+        n.node_id, n.network = "swapped-2", "kaspa-mainnet"
+    node.during_request = replace
+    unusable(c, "wrong_chain")
+
+
+def test_restart_on_the_same_chain_is_reverified_and_used():
+    node = FakeNode("restarted")
+    c = client(node)
+
+    def restart(n):
+        n.node_id, n.during_request = "restarted-2", None
+    node.during_request = restart
+    assert used(c) == "restarted"
+    assert node.state == "ok" and node.p2p_id == "restarted-2"
+
+
+def test_primary_fails_and_secondary_is_valid():
+    primary, secondary = FakeNode("primary"), FakeNode("secondary")
+    c = client(primary, secondary)
+    assert used(c) == "primary"
+    primary.up = False
+    assert used(c) == "secondary"
+
+
+def test_both_endpoints_unavailable():
+    primary, secondary = FakeNode("primary"), FakeNode("secondary")
+    c = client(primary, secondary)
+    primary.up = secondary.up = False
+    unusable(c, "unavailable")
+
+
+def test_secondary_on_a_different_chain_is_not_a_failover():
+    primary, secondary = FakeNode("primary"), FakeNode("secondary", blocks=(GENESIS,))
+    c = client(primary, secondary)
+    primary.up = False
+    unusable(c, "wrong_chain")
+
+
+def test_source_lost_while_a_batch_is_in_flight():
+    primary, secondary = FakeNode("primary"), FakeNode("secondary", blocks=(GENESIS,), daa=40)
+    c = client(primary, secondary)
+    primary.during_request = lambda n: setattr(n, "up", False)
+    unusable(c, "lagging")  # the only remaining endpoint is behind the cursor; nothing is answered
 
 
 def test_before_the_first_start_any_synced_node_is_used():
     c = client(FakeNode("any", network="whatever"), identity=None)
-    asyncio.run(c.initialize_all())
     assert used(c) == "any"
 
 
 def test_bootstrap_verifies_exact_genesis_on_selected_node():
     c = client(FakeNode("good"), identity=None)
-    asyncio.run(c.initialize_all())
-    assert asyncio.run(c.bootstrap_identity(ANCHOR)) == ("kaspa-devnet", ANCHOR, True)
+    assert asyncio.run(c.bootstrap_identity(GENESIS)) == ("kaspa-devnet", PRUNING, False)
     with pytest.raises(RuntimeError, match="cannot verify block"):
         asyncio.run(c.bootstrap_identity("bb" * 32))

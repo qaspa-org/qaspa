@@ -44,7 +44,8 @@ task_runner = None
 shutdown_event = threading.Event()
 
 
-client.identity = KeyValueStore.chain_identity
+client.identity = KeyValueStore.anchor
+client.expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
 
 
 async def main():
@@ -56,7 +57,7 @@ async def main():
         await asyncio.sleep(60)
         await client.initialize_all()
 
-    expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
+    expected_genesis = client.expected_genesis
     if identity is None:
         # Choose the history start and verify the expected genesis on the same node.
         network, start_hash, from_genesis = await client.bootstrap_identity(expected_genesis)
