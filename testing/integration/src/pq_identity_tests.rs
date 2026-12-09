@@ -93,7 +93,9 @@ async fn reject_network_before_ready(node: &Daemon, expected_network: &str, adve
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pq_p2p_identity_rejects_mismatches_before_ready_and_reconnects() {
-    tokio::time::timeout(Duration::from_secs(90), run_identity_qualification()).await.expect("PQ identity qualification timed out");
+    let mut qualification = Box::pin(run_identity_qualification());
+    let completed = tokio::time::timeout(Duration::from_secs(90), qualification.as_mut()).await;
+    assert!(completed.is_ok(), "PQ identity qualification timed out");
 }
 
 async fn run_identity_qualification() {

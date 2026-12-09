@@ -259,7 +259,9 @@ async fn resume_history(client: &GrpcClient, start: Hash, sink: Hash, stage: &st
     assert_eq!(count, expected_count);
     let end = client.get_virtual_chain_from_block(cursor, true, None).await.unwrap();
     assert!(
-        end.added_chain_block_hashes.is_empty() && end.removed_chain_block_hashes.is_empty() && end.accepted_transaction_ids.is_empty()
+        end.added_chain_block_hashes.is_empty()
+            && end.removed_chain_block_hashes.is_empty()
+            && end.accepted_transaction_ids.is_empty()
     );
     eprintln!(
         "PQ_RECOVERY_CURSOR PASS: stage={stage} start={start} sink={sink} blocks={count} elapsed_ms={}",

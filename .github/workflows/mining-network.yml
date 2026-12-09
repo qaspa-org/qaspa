@@ -302,6 +302,18 @@ jobs:
             grep -F "PQ_PAYMENT_SHAPE PASS: inputs=$inputs outputs=2" mining-network-logs/signed-relay.log
           done
           grep -F 'PQ_PAYMENT_SHAPE_MATRIX PASS:' mining-network-logs/signed-relay.log
+      - name: Qualify real fee and dust policy, bounded queue drain and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          LC_ALL=C /usr/bin/time -v -o mining-network-logs/payment-policy-resource.txt \
+            mining-network-logs/executables/signed-relay \
+            pq_payment_tests::pq_payment_policy_boundaries_and_bounded_workload \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/payment-policy.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/payment-policy.log
+          grep -F 'PQ_PAYMENT_DUST_POLICY PASS:' mining-network-logs/payment-policy.log
+          grep -F 'PQ_PAYMENT_FEE_BOUNDARY PASS:' mining-network-logs/payment-policy.log
+          grep -F 'PQ_PAYMENT_BOUNDED_WORKLOAD PASS:' mining-network-logs/payment-policy.log
       - name: Reject mismatched P2P identity before Ready and reconnect valid peer
         shell: bash
         run: |
@@ -380,6 +392,7 @@ jobs:
             'h3/: retained stopped node, offline receipt validation and converter for explicitly supplied resumed-node endpoints' \
             'pruned-history.log: real storage pruning under shortened test-only depths and synthetic PoW; not selected-profile pruning qualification' \
             'p2p-identity.log: actual same-protocol wire rejection before Ready and valid persisted-peer reconnect' \
+            'payment-policy.log: consensus-versus-relay fee boundary, dust rejection, eight-payment queue drain and post-reopen spend; no sustained-throughput claim' \
             'recovery-calibration.log: 10000 real-PoW blocks with unchanged profile; not full-depth pruning qualification' \
             'Full-depth recovery, when selected, is a separate same-run job consuming the hashed executed binary' \
             'H4 spend/restore and physical ASIC G5 remain NOT RUN' \
@@ -389,6 +402,7 @@ jobs:
             find executables built-cli corpus h3 -type f -print0 | sort -z | xargs -0 sha256sum
             sha256sum maturity-boundary.log signed-relay.log pruned-history.log relay-resource.txt relay-network.txt profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
             sha256sum p2p-identity.log recovery-calibration.log recovery-calibration-resource.txt
+            sha256sum payment-policy.log payment-policy-resource.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()
@@ -424,8 +438,13 @@ jobs:
     timeout-minutes: 270
     env:
       EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
-      TMPDIR: ${{ runner.temp }}/mining-full-depth
     steps:
+      - name: Prepare isolated recovery directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s/mining-full-depth\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/mining-full-depth" full-depth-logs
       - uses: actions/download-artifact@v4
         with:
           name: mining-network-${{ github.event.pull_request.head.sha || github.sha }}
