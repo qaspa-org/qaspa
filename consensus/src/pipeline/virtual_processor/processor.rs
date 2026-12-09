@@ -443,14 +443,11 @@ impl VirtualStateProcessor {
         // A failed pruning-point UTXO import may leave the virtual store partially rebuilt.
         // The durable flag remains false until IBD has completed the full import, so do not
         // process blocks against a virtual UTXO set that is not known to match its state.
-        // Keep the pruning metadata read lock until the virtual-store lock is acquired.
-        // This follows the import path's pruning-metadata -> virtual-store lock order and
-        // prevents an importer from lowering the stable flag and replacing the store between
-        // our check and acquisition of the virtual state.
-        // Hold the pruning-point lock first: the IBD transition holds its write lock while
-        // publishing the new point and lowering the stable flag. Keep the metadata read lock
-        // until the virtual-store lock is acquired so an import cannot begin between the flag
-        // check and the virtual-store snapshot.
+        // Hold the pruning-point lock first, matching the IBD transition's lock order.
+        // Keep the metadata read lock for the entire resolve, not just until the virtual-store
+        // lock is acquired: this prevents IBD from lowering the stable flag while an in-flight
+        // resolve is still committing against the old virtual UTXO set. The import path takes
+        // metadata before virtual stores, so this also preserves its lock order.
         let pruning_point_read = self.pruning_point_store.read();
         let pruning_meta_read = self.pruning_meta_stores.read();
         if !pruning_meta_read.pruning_utxoset_stable_flag() {
@@ -460,7 +457,6 @@ impl VirtualStateProcessor {
 
         let virtual_read = self.virtual_stores.upgradable_read();
         let pruning_point = pruning_point_read.pruning_point().unwrap();
-        drop(pruning_meta_read);
         drop(pruning_point_read);
         let prev_state = virtual_read.state.get().unwrap();
         let finality_point = self.virtual_finality_point(&prev_state.ghostdag_data, pruning_point);
