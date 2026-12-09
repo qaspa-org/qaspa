@@ -2,6 +2,18 @@
 
 These rules apply throughout this repository and to every delegated agent.
 
+## Pull request merge strategy
+
+Choose the merge method from the PR's role and commit topology; do not apply one method mechanically to every PR. First inspect the actual base/head branches, merge base, commit graph, whether the branch is stacked/shared, repository merge settings, required checks and branch protection. Never change branch protection or bypass required checks to make a chosen method possible.
+
+- **Squash merge — default for a self-contained feature/fix PR into its target branch.** Use when the PR is one reviewable delivery unit and its branch commits are mostly iterative implementation, fixups, formatting or review corrections. The resulting single commit should have a clear message and preserve the PR as the review/audit unit. This is especially appropriate when the individual branch commits are not intended as independently maintained/reverted releases.
+- **Merge commit — default for branch integration and stacked-PR topology.** Use when merging a parent/base branch into a child branch, combining independently evolving workstreams, preserving meaningful commit ancestry, or when downstream branches/review evidence depend on original commit SHAs. Keep the merge boundary visible; do not squash away the ancestry of an integration merge.
+- **Rebase merge — selective option, not the default.** Use only when the PR contains a deliberate, clean, independently meaningful linear commit series, there are no merge commits or shared-branch SHA dependencies to preserve, and the repository's policy permits rebase. Never rebase a branch that other active branches or collaborators depend on.
+
+Before merging, answer: (1) Is this a feature delivery or a branch integration? (2) Are the individual commits valuable history or just iteration? (3) Does another open PR depend on this branch's original SHAs? (4) Will the method preserve the intended ancestry and review evidence? Prefer the least surprising method that preserves the required history. PR size or commit count alone is not a decision rule.
+
+After a squash merge, the source branch will not be an ancestor of the target branch; a compare may show the old branch as ahead/diverged even though its complete PR diff is already in the target. Do not merge that branch into the target a second time. Verify the PR's merge commit and compare the merge commit/tree with the target. Retire/delete the old branch only as a separate, deliberate cleanup after checking for dependents.
+
 ## Qaspa plan and research navigation
 
 Before starting an implementation, review the current repository-local source of truth:
