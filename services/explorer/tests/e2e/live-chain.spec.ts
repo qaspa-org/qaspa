@@ -148,6 +148,9 @@ test("an explicit reload after missed socket hints shows the authoritative REST 
   });
   await page.goto(`/addresses/${address}`);
   await expect(page.getByTestId("balance")).toBeVisible();
+  // The socket's connect is itself a refresh hint (createIndexRefresher, coalesced 1.5 s) and the miner of the
+  // previous tests is still running: let that one legitimate refetch land before taking the baseline.
+  await page.waitForTimeout(3_000);
   const before = (await page.getByTestId("balance").textContent()) ?? "";
   await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
   startLiveMining();
