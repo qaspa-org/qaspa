@@ -18,9 +18,10 @@ func RequestLogger(logger *zap.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 
-			// Preserve the optional response-writer interfaces used by streaming and WebSockets.
+			// Preserve optional HTTP interfaces required by WebSocket and streaming handlers.
 			wrapped := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(wrapped, r)
+
 			status := wrapped.Status()
 			if status == 0 {
 				status = http.StatusOK
@@ -96,7 +97,8 @@ func (rl *RateLimiter) getVisitor(ip string) *rate.Limiter {
 
 	v, exists := rl.visitors[ip]
 	if !exists {
-		// Preserve existing visitor budgets; unknown peers share a bounded fallback.
+		// Unknown peers share a bounded overflow limiter until entries expire.
+		// Preserve the existing budget of every tracked active peer.
 		if len(rl.visitors) >= rl.maxSize {
 			return rl.overflowLimiter
 		}

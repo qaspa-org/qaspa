@@ -517,29 +517,25 @@ impl EphemeralKeyStore {
     pub async fn load_from_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<usize> {
         let path = Self::storage_path(wallet_folder, &self.account_id, network_id);
 
-        // `load_from_storage` должен отражать текущее состояние на диске.
-        // Поэтому всегда очищаем in-memory состояние перед загрузкой, иначе можно
-        // сохранить "хвост" ключей, которых уже нет на диске.
-        self.clear();
-        self.modified.store(false, Ordering::SeqCst);
-
+        // Load and authenticate the complete disk snapshot before mutating memory.
+        // A transient read/decrypt/deserialize failure must not discard keys already
+        // present in memory (e.g. keys retained across a lock/unlock cycle).
         if !fs::exists(&path).await? {
+            self.clear();
+            self.modified.store(false, Ordering::SeqCst);
             log_debug!("No ephemeral keys file for account {}", self.account_id.to_hex());
             return Ok(0);
         }
 
-        // Read file
+        // Read, deserialize and decrypt into a temporary value first.
         let bytes = fs::read(&path).await?;
-
-        // Deserialize encrypted container
         let encrypted: crate::encryption::Encrypted = BorshDeserialize::try_from_slice(&bytes)?;
-
-        // Decrypt
         let decrypted: Decrypted<Vec<EphemeralKeyEntry>> = encrypted.decrypt(wallet_secret)?;
         let entries = decrypted.0;
         let count = entries.len();
 
-        // Load into store
+        // Only replace the current in-memory snapshot after the disk snapshot is valid.
+        self.clear();
         self.load_entries(entries);
 
         log_debug!("Loaded {} ephemeral keys for account {}", count, self.account_id.to_hex());
@@ -812,6 +808,37 @@ mod tests {
         // Cleanup
         EphemeralKeyStore::delete_storage(wallet_folder, &account_id, network_id).await.unwrap();
         assert!(!EphemeralKeyStore::storage_exists(wallet_folder, &account_id, network_id).await.unwrap());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn failed_load_preserves_existing_entries() {
+        use kaspa_wallet_keys::secret::Secret;
+
+        let account_id = test_account_id("00000009");
+        let network_id =
+            kaspa_consensus_core::network::NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 11);
+        let wallet_secret = Secret::from("test-secret-for-stealth-keys");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let wallet_folder = temp_dir.path().to_str().unwrap();
+        let path = EphemeralKeyStore::storage_path(wallet_folder, &account_id, network_id);
+
+        let _ = EphemeralKeyStore::delete_storage(wallet_folder, &account_id, network_id).await;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).await.unwrap();
+        }
+        fs::write(&path, b"not a valid encrypted key store").await.unwrap();
+
+        let store = EphemeralKeyStore::new(account_id);
+        let outpoint = TransactionOutpoint::new(Hash::from_bytes([44u8; 32]), 0);
+        let key_data = EphemeralKeyData::new([4u8; 32], [5u8; 32], [6u8; 33]);
+        store.store(outpoint, key_data, 300, None, None).await.unwrap();
+
+        assert!(store.load_from_storage(wallet_folder, network_id, &wallet_secret).await.is_err());
+        assert!(store.contains(&outpoint), "failed disk load must not discard existing in-memory keys");
+        assert!(store.is_modified(), "failed disk load must preserve the unsaved state flag");
+
+        EphemeralKeyStore::delete_storage(wallet_folder, &account_id, network_id).await.unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

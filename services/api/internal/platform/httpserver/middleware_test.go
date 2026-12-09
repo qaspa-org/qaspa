@@ -45,13 +45,11 @@ func TestRequestLoggerPreservesHijackerAndFlusher(t *testing.T) {
 	}
 }
 
-
 func TestRateLimiterStopIsIdempotent(t *testing.T) {
 	limiter := NewRateLimiter(1, 1)
 	limiter.Stop()
 	limiter.Stop()
 }
-
 
 func TestRateLimiterDoesNotEvictActiveVisitorsWhenIPTableIsFull(t *testing.T) {
 	limiter := NewRateLimiter(0, 1)
