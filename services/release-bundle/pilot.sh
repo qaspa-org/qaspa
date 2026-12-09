@@ -109,8 +109,9 @@ cmd_start() {
         start_service indexer "$B/services/indexer" "$PY_INDEXER" main.py
         # The indexer uses only a synced node: its newest block (sink) must be recent (< ~10 min). On a pilot whose
         # miner has been stopped longer than that it waits ("lagging") until mining resumes.
-        wait_until "${PILOT_INDEXER_START_SECONDS:-300}" "indexer Genesis check on a synced node" bash -c \
-            "tail -c +$((offset + 1)) '$LOGS/indexer.log' | grep -q 'Node has the expected genesis'" || {
+        # "Indexer loop ready." follows the identity check: Genesis on a fresh index, the stored chain on resume.
+        wait_until "${PILOT_INDEXER_START_SECONDS:-300}" "indexer identity check on a synced node" bash -c \
+            "tail -c +$((offset + 1)) '$LOGS/indexer.log' | grep -q 'Indexer loop ready\.'" || {
             tail -c +$((offset + 1)) "$LOGS/indexer.log" | grep 'No usable kaspad' | tail -1 >&2
             die "the indexer found no synced node; is the miner running? (the indexer keeps waiting; \`pilot.sh stop\` ends it)"
         }
