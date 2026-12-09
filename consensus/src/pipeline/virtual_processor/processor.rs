@@ -116,6 +116,7 @@ mod pruning_utxo_multiset_tests {
     use super::*;
     use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
     use kaspa_consensus_core::config::params::pq_devnet_params;
+    use kaspa_database::{prelude::ConnBuilder, utils::{DbLifetime, get_kaspa_tempdir}};
 
     #[test]
     fn import_rejects_a_persisted_store_that_differs_from_the_authenticated_multiset() {
@@ -153,8 +154,14 @@ mod pruning_utxo_multiset_tests {
                 params.pruning_depth = 100;
             })
             .build();
-        let consensus = TestConsensus::new(&config);
-        let processor = consensus.virtual_processor();
+        // Keep the database path across an actual RocksDB close/reopen below.
+        let db_tempdir = get_kaspa_tempdir();
+        let db_path = db_tempdir.path().to_owned();
+        let db = ConnBuilder::default().with_files_limit(10).with_db_path(db_path.clone()).build().unwrap();
+        let db_lifetime = DbLifetime::without_destroy(Arc::downgrade(&db));
+        let (notification_sender, _) = async_channel::unbounded();
+        let consensus = TestConsensus::with_db(db.clone(), &config, notification_sender);
+        let processor = consensus.virtual_processor().clone();
         let unexpected = TransactionOutpoint::new(7.into(), 0);
 
         {
@@ -191,13 +198,23 @@ mod pruning_utxo_multiset_tests {
         // Reconstruct the consensus services over the same durable database. The incomplete
         // pruning set and unstable flag must survive the restart; a fresh virtual processor
         // must still refuse to process the partially imported UTXO store.
-        let db = processor.db.clone();
         drop(processor);
         drop(consensus);
+        drop(db);
+        drop(db_lifetime);
+
+        // Reopen the same on-disk RocksDB rather than merely reusing the old DB handle.
+        let reopened_db = ConnBuilder::default()
+            .with_files_limit(10)
+            .with_db_path(db_path.clone())
+            .with_create_if_missing(false)
+            .build()
+            .unwrap();
+        let reopened_db_lifetime = DbLifetime::without_destroy(Arc::downgrade(&reopened_db));
         let (notification_sender, _) = async_channel::unbounded();
         let mut reopen_config = config.clone();
         reopen_config.process_genesis = false;
-        let reopened = TestConsensus::with_db(db, &reopen_config, notification_sender);
+        let reopened = TestConsensus::with_db(reopened_db.clone(), &reopen_config, notification_sender);
         let processor = reopened.virtual_processor().clone();
         assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
         assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_some());
@@ -223,6 +240,10 @@ mod pruning_utxo_multiset_tests {
         assert!(processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
         assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_none());
         processor.resolve_virtual();
+        drop(processor);
+        drop(reopened);
+        drop(reopened_db);
+        drop(reopened_db_lifetime);
     }
 
     #[test]
