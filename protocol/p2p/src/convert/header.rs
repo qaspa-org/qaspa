@@ -117,3 +117,43 @@ impl TryFrom<protowire::BlockLevelParents> for Vec<Hash> {
         item.parent_hashes.into_iter().map(|x| x.try_into()).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negotiated_header_formats_preserve_parents_and_hash() {
+        let a = Hash::from_bytes([1; 32]);
+        let b = Hash::from_bytes([2; 32]);
+        let c = Hash::from_bytes([3; 32]);
+        let parents = vec![vec![a, b], vec![a, b], vec![c], vec![c]];
+        let mut header = Header::from_precomputed_hash(Hash::default(), vec![a, b]);
+        header.parents_by_level = parents.clone().try_into().unwrap();
+        header.finalize();
+
+        for version in [7, 8, 9] {
+            let format = HeaderFormat::from(version);
+            let wire = protowire::BlockHeader::from((format, &header));
+            if version < 9 {
+                assert_eq!(wire.parents.len(), 4);
+                assert!(wire.parents.iter().all(|run| run.cumulative_level == 0));
+            } else {
+                assert_eq!(wire.parents.iter().map(|run| run.cumulative_level).collect::<Vec<_>>(), vec![2, 4]);
+            }
+            let decoded = Header::try_from(Versioned(format, wire)).unwrap();
+            assert_eq!(decoded.hash, header.hash);
+            assert_eq!(Vec::<Vec<Hash>>::from(&decoded.parents_by_level), parents);
+            assert_eq!(decoded.direct_parents(), header.direct_parents());
+
+            // Re-encode the same header for every supported receiving format.
+            for peer_version in [7, 8, 9] {
+                let peer_format = HeaderFormat::from(peer_version);
+                let wire = protowire::BlockHeader::from((peer_format, &decoded));
+                let relayed = Header::try_from(Versioned(peer_format, wire)).unwrap();
+                assert_eq!(relayed.hash, header.hash);
+                assert_eq!(relayed.parents_by_level, header.parents_by_level);
+            }
+        }
+    }
+}

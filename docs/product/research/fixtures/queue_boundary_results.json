@@ -1,0 +1,58 @@
+{
+  "seed": 20261207,
+  "python": "3.13.5",
+  "cases": [
+    {
+      "name": "matched_10k_256_32",
+      "n": 10000,
+      "blocks": 512,
+      "paths": {
+        "old_suffix_survives": 512,
+        "entire_old_queue_popped": 0
+      },
+      "bounded_hash_calls": 204347,
+      "max_calls_per_block": 450,
+      "full_child_chain_event_count": 6564641,
+      "corrupt_prefix_rejected": 512,
+      "result": "PASS"
+    },
+    {
+      "name": "drain_and_empty",
+      "n": 3,
+      "blocks": 10,
+      "paths": {
+        "old_suffix_survives": 0,
+        "entire_old_queue_popped": 10
+      },
+      "bounded_hash_calls": 34,
+      "max_calls_per_block": 5,
+      "full_child_chain_event_count": 11,
+      "corrupt_prefix_rejected": 6,
+      "result": "PASS"
+    },
+    {
+      "name": "random_small_variable_size",
+      "n": 5,
+      "blocks": 1280,
+      "paths": {
+        "old_suffix_survives": 279,
+        "entire_old_queue_popped": 1001
+      },
+      "bounded_hash_calls": 13299,
+      "max_calls_per_block": 27,
+      "full_child_chain_event_count": 11077,
+      "corrupt_prefix_rejected": 1097,
+      "result": "PASS"
+    }
+  ],
+  "negative_cases": [
+    "wrong_parent",
+    "wrong_child",
+    "truncated",
+    "old_head",
+    "old_tail",
+    "count",
+    "new_tail_count",
+    "bad_event_flag"
+  ]
+}

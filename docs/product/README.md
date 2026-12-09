@@ -1,21 +1,38 @@
 # Qaspa Product Plan — Execution Map
 
-**Planning snapshot:** 5 December 2026.
+**Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md); the residual LOC and acceptance ledger is [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md).
 
 **Accepted direction:** Stage B first; Stage A later on the same chain. B includes the common compact PQ payment, change and reward format. The first A release adds invoice behavior over the unchanged released B consensus and relay rules.
 
 **Current result:** Detailed planning and source review. Implementation, runtime qualification and launch remain separate completion states.
 
+**Execution start, 6 December 2026:** use the [selected foundation and parallel assignments](execution/README.md) for the actual sync → MVP → contribution bases, current source intake, first Linux x86_64 profile and precise start/wait boundaries. The owner keeps core/mining/integration; wallet and services have separate task briefs. Earlier inspection SHAs below remain historical evidence.
+
+**8 December 2026 research/status update:** [Current research index](research/README.md) separates current decision evidence from historical experiments. New [RQ-18 mining launch/pool source collection](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) gathers sources without selecting a design. This is a research overlay, not a change to accepted B-first/A-later or existing packages.
+
+**7 December 2026 architecture research update:** [First-pass Kaspa PQ comparison and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) plus the [second-pass security/practicality analysis with RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). They analyze authenticated UTXO history vs snapshots, hash queue vs canonical Merkle/Utreexo, full script costs, NIST parameter limitations, unsafe legacy ZK verifiers, address hash security, wallet random batches vs deterministic keys and real throughput. **Research is not protocol approval**, is not additional MVP packages, and does not alter Stage B→A. The [RQ-01–RQ-18 criticality and C/W/N/S handoff matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes the actual decision deadline from a universal PR/CI gate.
+
 ## 1. Where each decision and step lives
 
 | Document | Responsibility |
 |---|---|
+| [Current status](STATUS.md) | Exact PR heads/checks, accepted directions and open research snapshot |
+| [Remaining work & acceptance ledger](REMAINING_WORK_LEDGER.md) | Residual LOC by existing package, exact acceptance order, Testnet/Mainnet split, current evidence and conditional scope |
+| [Launch readiness checklist](LAUNCH_READINESS_CHECKLIST.md) | Agent-facing checklist for Public Testnet and Mainnet, mapped to existing G0–G9 and D-items |
 | [Product MVP](QASPA_MVP.md) | Product scope, stages, exclusions and G0–G9 gates |
+| [PQ research library (updated 8 Dec)](research/README.md) | Current RQ-01–RQ-18 index, decision-facing evidence, wallet/state-root research, mining/pool source collection and historical report archive |
 | [B-to-A compatibility](UPGRADE_COMPATIBILITY.md) | Shared invariants, immutable B behavior, component compatibility and minimal A migration |
 | [Accepted alternatives](OPEN_DECISIONS.md) | Scored options and already accepted engineering direction |
+| [Kaspa PQ technical comparison and research queue](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) | Source-pinned competing accumulator, signature, wallet, receive and resource designs; estimates, risks and research acceptance without activating features |
+| [Fourth-pass uncertainty assurance with PoCs](research/PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) | Prioritized unknowns, actual Wallet TxA-vs-TxB `Accepted` inference counterexample, signed-intent caller review, 119k-state symbolic queue checks, NIST source caveats and limited P1-05/H4 acceptance tests |
+| [RQ-01 measured queue/Merkle and SQLite spikes](research/UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md) | BLAKE2b toy comparison at 8k/50k/200k UTXOs, same-set different roots, 6-coin/2-spend cleanup rule, atomic DB toy, reusable negative tests; no preapproved accumulator or new CI blocker |
+| [Critical PQ third-pass primary-source audit](research/PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md) | Original MuHash theorem and exact attack game; Kaspa hash-queue snapshot caveats; 256-bit hash security; NIST/RFC guidance; 7 Dec Shorless wallet; bounded PQ seed zeroization review |
+| [Deeper PQ design trade-offs and new evidence](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) | Security games; Kaspa SLH/LMS/XMSS/ZK experiments; NIST profile limits; wallet key derivation; 10-BPS size arithmetic; exact decision-changing experiments and RQ-13/RQ-14 |
+| [Cross-component decision criticality and handoffs](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) | For every RQ: severity, specific affected Core/Wallet/Mining/Services contract, decision moment, alternatives, independent work and anti-refactor guidance |
 | [Decision register](DECISION_REGISTER.md) | Exact remaining definitions, closure evidence and implementation versus qualification boundaries |
 | [Team execution and parallel work](TEAM_EXECUTION.md) | C/W/N/S responsibilities, H0–H7 handoffs, work for teams of two/three/four, shared-file ownership and copyable task brief |
-| [Critical risks and failure behavior](RISK_REGISTER.md) | 20 risk areas, minimum controls, stop/recovery boundaries and planning-review findings |
+| [Current foundation and assignment cards](execution/README.md) | Selected baseline; bounded core PR; separate wallet, mining/network and services/release tasks; exact missing inputs and independent starts |
+| [Critical risks and failure behavior](RISK_REGISTER.md) | 23 risk areas, including inherited MuHash PQ-claim gap and Wallet inventory lifetime; controls, stop/recovery boundaries and planning-review findings |
 | [Phase 0 — protocol freeze](phases/PHASE_0_PROTOCOL_FREEZE.md) | Source baseline, security/address/network decisions, supported semantics and shared reference vectors |
 | [Phase 1 — PQ core and wallet](phases/PHASE_1_PQ_WALLET.md) | Output/verifier, real signer, fees, covered key storage, transparent payments and recovery |
 | [Phase 2 — mining and network](phases/PHASE_2_MINING_NETWORK.md) | Independent genesis, complete DAG rewards, Stratum/ASIC, multi-node/reorg/sync |
@@ -25,7 +42,7 @@
 | [Qualification plan](QUALIFICATION_PLAN.md) | Concrete environments, B/A scenarios, compatibility matrix and evidence |
 | [Implementation matrix](IMPLEMENTATION_MATRIX.md) | Current source status and missing/unverified behavior |
 
-These are complementary planning documents, not independent protocols with competing constants. The implementation should create one **planned** `docs/protocol/PQ_PAYMENT_V1.md` contract and a shared **planned** `testing/fixtures/pq_payment_v1.json` corpus with a small schema/README. Phase 0 defines their contents. This PR does not claim those implementation artifacts or their passing results already exist.
+These are complementary planning documents, not independent protocols with competing constants. Core [#33](https://github.com/qaspa-org/qaspa/pull/33) is merged into master and carries the **candidate** `docs/protocol/PQ_PAYMENT_V1.md` plus the shared `testing/fixtures/pq_payment_v1.json` corpus; their presence is not the final public protocol freeze or final-SHA PASS. Phase 0/D19 still own review and release qualification. The research reports are non-normative and must not allocate competing bytes.
 
 Read the product scope and compatibility contract before a phase. Resolve its applicable decision-register items, then implement the numbered work packages and record qualification evidence. A phase cannot silently override the accepted product direction.
 
@@ -113,6 +130,7 @@ A feature needing changed output validation, witness interpretation, consensus o
 | First A forces unnecessary migration/reindex | Conditional small local changes only; unchanged public representation | P3/P4; D12/D16 |
 | E2E succeeds without required fixtures | Real manifest, mandatory assertions and fail-closed prerequisites | P3 and qualification plan |
 | Upstream import changes frozen semantics | Selected-baseline reconciliation and affected-gate requalification | P0/P2; D01 |
+| Strict PQ wallet authorization is mistaken for full PQ state commitment | Research MuHash exposure; compare hash-only alternatives and qualify an explicit PQ-claim boundary before freeze/public messaging | P0/D19/P0-15; R21; C+N |
 
 Exact definitions unblock implementation. Runtime measurements and required review close qualification before the relevant release. A date, hosting choice, hardware booking or review result can remain pending while independent work proceeds.
 
@@ -120,7 +138,7 @@ The full [risk register](RISK_REGISTER.md) assigns critical failure behavior and
 
 ## 6. Estimates
 
-Scores and LOC in the phase files are subjective capacity judgments, not security proofs, deadlines or actual completed changes.
+Scores and LOC in the phase files are subjective capacity judgments, not security proofs, deadlines or actual completed changes. For the residual estimate after current implementation, use [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md). The phase envelopes below describe the original full plan; they are not the remaining LOC.
 
 | Phase | Estimate | Counting boundary |
 |---|---:|---|
@@ -134,24 +152,26 @@ P1–P3 sum to **6,600–14,000 changed handwritten implementation/test/configur
 
 Do not add this breakdown on top of the earlier broad 8–16.5k combined reference. It replaces that historical estimate. Copied upstream code, generated bindings, lockfile churn, broad formatting and these product-plan pages are excluded. Review, hardware and hosting time/cost are separate from LOC.
 
-Re-estimate after shared storage/coverage and signer prototypes, joint address/security resolution, the reward-funded payment path and reconciliation of existing work. A scope change must name which package gains work instead of silently counting the same foundation twice.
+The current residual estimate is **900–2,500 LOC to Public Testnet**, plus a provisional **300–900 LOC** of Mainnet-only simulation/monitoring/operational work. Conditional pool implementation and UTXO commitment replacement are excluded unless separately selected. See the ledger for package-level ranges, confidence, exact PR evidence and acceptance criteria. Re-estimate after the current Wallet/Mining/Services integration and independent identity/genesis prototype; a scope change must name which existing package gains work instead of silently counting the same foundation twice.
 
 ## 7. Source snapshots and neighboring work
 
-| Source | Inspection snapshot | Use |
+The append-only record of actual upstream intake, selected implementation, merge ancestry, exact checks and deferred work is the [Qaspa upstream synchronization history](execution/UPSTREAM_SYNC_HISTORY.md). It links the complete 223-commit Sync #29 target history and the 55-row source-to-target provenance crosswalk. The detailed 172-row source inventory, 397-row decision ledger, refresh tool and review sidecars remain on Draft PR #18 until that plan is reconciled and merged.
+
+| Source | Exact snapshot | Use |
 |---|---|---|
-| Qaspa default branch | [66aef64f](https://github.com/qaspa-org/qaspa/tree/66aef64f3830a4b5bdc5431bdf27c54f59c43fca) | Current-code evidence and implementation gaps |
-| Product plan before expansion, PR #24 | [8227c418](https://github.com/qaspa-org/qaspa/commit/8227c4181dd5808430f064f5afc0001ba3a6d3e4) | Accepted staged scope and prior gates |
-| PR #18 upstream plan | [5d69f4dd](https://github.com/qaspa-org/qaspa/tree/5d69f4dda4e50a9b5aa02dc6814118d1461a4a5a) | Relevant opcode/resource/network reconciliation, not a blanket wait for all upstream work |
-| PR #18 latest inspection refresh | [637ac1dc](https://github.com/qaspa-org/qaspa/tree/637ac1dc971b67a5d8cc6205c9a091fc3aa175f2) | One subsequent inventory workflow/docs/scripts/test commit; inspected comparison adds no runtime protocol change |
-| PR #19 PQ proposal/PoC | [3696ea16](https://github.com/qaspa-org/qaspa/tree/3696ea1683149d370ec1a84a90e84235a77f0592) | Candidate compact contract; older Genesis-invoice timing needs alignment |
-| PR #20 implementation/security | [30b16d0f](https://github.com/qaspa-org/qaspa/tree/30b16d0f6f046d64e62fb3314b1798cad66faa85) | Reusable work and service E2E foundation, subject to actual integration/results |
+| Historical Qaspa source snapshot | [66aef64f](https://github.com/qaspa-org/qaspa/tree/66aef64f3830a4b5bdc5431bdf27c54f59c43fca) | Earlier source-review baseline; not current master |
+| Pinned Qaspa inventory baseline | [625fba69](https://github.com/qaspa-org/qaspa/commit/625fba6976268fe26ec49806ab3f97ab8fdecd85) | Qaspa side of the reviewed 172-upstream-commit inventory |
+| Pinned upstream master | 68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1 | Upstream source pin used for that inventory; re-fetch before the next sync |
+| Common Git ancestor | 3be6630fea6eccc87c906b632f3cd1ec2152907a | Reproducible ancestry anchor for the pinned inventory |
+| Sync #29 final source | [0ac74c43](https://github.com/qaspa-org/qaspa/commit/0ac74c4309c040119a25bb30437275b64126687f) | Selected 55-row PORT/ADAPT integration source |
+| Sync #29 merge | [9997a346](https://github.com/qaspa-org/qaspa/commit/9997a346e848ca256df853244f53c9aaf878c8c7) | Normal two-parent merge; selected synchronization is in master |
+| Qaspa runtime source after Sync #29 and Core #33 | [ae341d77](https://github.com/qaspa-org/qaspa/commit/ae341d771216d7c165e356e673a3cf06b1b9cdfa) | Last runtime-source integration before the documentation-only synchronization journal commits |
+| PR #18 current plan/ledger branch | [a52f6364](https://github.com/qaspa-org/qaspa/tree/a52f6364b0dd8d41c0a3b7a31f6095bbe63534ac) | Full plan, canonical ledger/map, refresh tool and sidecars; PR remains Draft and is not merged |
+| PR #23 bounded package trial | [153e6d92](https://github.com/qaspa-org/qaspa/commit/153e6d920c9480cd6922cb526f1b5f68627626e1) | Spin/MASM trial source used by Sync #29; later PR #23 branch changes are not all included |
+| PR #20 separate intake | [30b16d0f](https://github.com/qaspa-org/qaspa/tree/30b16d0f6f046d64e62fb3314b1798cad66faa85) | Qaspa-side security/service changes, not part of the upstream commit inventory |
 
-These are independent branch snapshots, not interchangeable baselines or proof that a change is merged. Re-read live heads/relevant differences before intake. Preserve existing workstream ownership and consume overlapping changes once.
-
-The contract-level refinement begins from product-plan commit [46c0c2b](https://github.com/qaspa-org/qaspa/commit/46c0c2b69d30b52dc9f604c33798a05a33b98aa8). Current inspected runtime master remains `66aef64f`; the updated PR #18 inventory does not itself freeze a new monetary protocol or complete a synchronization campaign.
-
-Do not mechanically create a PR per phase. Keep one coordinated implementation workstream for this product scope while the existing upstream/security workstreams retain their owners. This PR changes plans; it does not merge, deploy or launch those branches.
+These are dated, independent snapshots—not interchangeable baselines or proof that every neighboring PR is merged. The old 66aef64f snapshot and pinned 625fba69 inventory remain useful historical anchors; the next refresh must use the live Qaspa master and live upstream master. PR #18 is the detailed plan/ledger source, not an extra production-code parent. PR #23's selected package-trial source is already in Sync #29 ancestry, but its later CI cleanup commits must be reviewed separately. PR #20 is a separate Qaspa-side intake. Preserve ownership and consume overlapping changes once.
 
 ## 8. Handoff and progress discipline
 

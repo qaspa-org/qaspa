@@ -1,6 +1,6 @@
 # Qaspa — Accepted Direction and Remaining Protocol Choices
 
-**Status:** Planning direction accepted by the owner on 5 December 2026; protocol qualification remains open.
+**Status:** Planning direction accepted by the owner on 5 December 2026; protocol qualification remains open. Current PR state is tracked in [STATUS.md](STATUS.md); release checklists are in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md).
 
 **Parent:** [QASPA_MVP.md](QASPA_MVP.md)
 
@@ -13,6 +13,54 @@ The tables preserve the original marginal comparisons between alternatives. Use 
 On 5 December 2026, the owner accepted the recommended choices and plan structure, with one sequencing change: **Stage B — transparent PQ payments first; Stage A — optional one-time receiver unlinkability in a later update.** The privacy goal is retained, but it is no longer a Genesis v1 launch requirement.
 
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
+
+## Research overlays — 7–8 December 2026 (not accepted new decisions)
+
+**8 December RQ-18 (source collection only):** [Mining launch distribution, pool concentration and PoW attack economics](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md). No recommendation, new D-item, pool design or consensus change is selected.
+
+[Original source-pinned Kaspa ↔ Qaspa comparison, estimates and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md). [Second-pass practical security study](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) adds source-specific NIST SLH/LMS/XMSS limits, the November RISC Zero advisory and December BN254 warning, authenticated snapshot vs full replay, a 32- vs 48-byte commitment trade-off, full transaction costs and RQ-13/RQ-14. All estimates are research, not qualified measurements or approved changes.
+
+**New verified primary-source qualification (7 Dec; NOT approval):** [Bellare–Micciancio's original MuHash theorem, the fixed-header state-opening game, NIST FIPS 204 RBG conditions, RFC 9980's *different* salted second-preimage argument, and Shorless's one-use-key recovery trade-offs](research/PQ_CRITICAL_ASSURANCE_SOURCE_AUDIT_2026-12-07.md). These refine the *existing* RQ-01/RQ-02/RQ-06/RQ-11/RQ-13/RQ-14/RQ-15 only; no new RQ, consensus bytes, wallet KDF or release/PR check is selected.
+
+**New RQ-01 spike evidence without protocol approval:** [three-way hash queue vs Merkle experimental comparison](research/UTXO_COMMITMENT_THREE_WAY_SPIKES_2026-12-07.md) shows the queue's history-dependent empty-set root; a **6-coin/2-spend example** where a one-cleanup-per-block optimization changes consensus root despite identical UTXOs; and same-fixture Python hash/byte cost comparisons including cached Merkle. SQLite atomicity shows the generic split-write hazard, **not** Qaspa RocksDB failure. Use this evidence in C/N D19/P0-15 before root selection; do not adopt any tested algorithm or block current PRs because of these experimental results.
+
+**Highest-priority open question RQ-01:** inherited `kaspa_muhash::MuHash` remains the Qaspa UTXO-set commitment, including the current Core candidate. Kaspa's 6 December hash-queue design is a **proposal**, not an established replacement. Compare its history-dependent root, rollback/reorg/pruning and bounded streaming opening against canonical sparse Merkle and partitioned hash-only commitments; obtain an independent threat model and measurements before claiming the *whole L1* is PQ-secure. Record the eventual owner-approved decision under D19/P0-15; do **not** silently add an accumulator, alter protocol bytes, or block unrelated work.
+
+**RQ-01 new decision input (no selection):** [DAG-aware compressed trie vs hash queue, reversible journals and scored options](research/UTXO_COMMITMENT_DAG_TRIE_DECISION_2026-12-07.md) adds source-shaped record/DAA identity, exact branch replay and five controlled workloads. At 200k records, the compressed tree hashes about 2.29x the queue's input bytes, not the earlier whole-bucket result. The model confirms exact queue undo with a journal over 3,000 synthetic transitions; native comparison, RocksDB/IBD, and independent cryptographic review remain open. The owner matrix separates M0/M1 (narrow release policy), Q, T, J, P, U with reliability/confidence/complexity and incremental production/test LOC. No current PR gate or public algorithm selected.
+
+**RQ-01 follow-up evidence (no selection):** [Native cross-check and fresh snapshot qualification](research/UTXO_COMMITMENT_NATIVE_SNAPSHOT_2026-12-07.md). At 200k UTXOs / batch32, 12-run matrix gives median 22.083 ms queue vs 75.786 ms trie for this row (3 reps per row); both independently match all roots and hash counters. A separate synthetic queue opening requires 9,997,280 additional raw bytes over 19,000,000 record bytes at 200k. Canonical trie needs only the live set to reproduce the root. F1–F10 production criteria, owner decision and independent crypto review remain open. Q/T confidence increased +0.5 without selecting either or changing existing merge gates.
+
+**RQ-01 streaming IBD evidence (no selection):** [Sorted Patricia opening at 1M UTXOs](research/UTXO_COMMITMENT_STREAMING_IBD_2026-12-07.md) independently checks ordered stream against bulk oracle; 133 roots, 13 negative cases and 165,535 index ordering checks PASS. 21 pending hashes at one million synthetic records, max possible 288 for the experimental key. Existing truncated LE byte-order scan may be reused if actual comparator/epoch/cursor contracts qualify. This is not full-node memory or real IBD PASS. No root scheme or new gate selected.
+
+**RQ-01 retention/checkpoint evidence (no selection):** [Version retention and checkpoint/replay](research/UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md) confirms exact modeled shared-node retirement and root reconstruction; 2,456 transitions, 34 audits, 248 queries. Current 10-BPS pruning depth has nominal minimum 1.08M block-depth units, not a 100-block window. Checkpoint64 reduced model tree bytes by 65.9% but replays up to 63 exact per-block diffs; storage policy, not new consensus. Compare native retained state/GC/replay against queue journals and MuHash before selection. No new gates.
+
+**Matched queue follow-up:** [inverse-journal payload and exact replay](research/UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md#6-matched-hash-queue-inverse-journal-and-branch-replay), 5,936 forward + 5,936 inverse transitions, all PASS. Mean 22.3 kB/block in 100k/32-pair model; not actual DB bytes. Q/T checkpoint and service policies differ; no storage winner selected.
+
+**Compact queue follow-up:** [matched checkpoint bounds and compact rollback](research/UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md#7-compact-queue-inverse-journal-and-matched-checkpoint-opening-policy) reduces synthetic inverse payload 52.3%; 522 exact forward and inverse transitions each, 186 checkpoint queries. At max 63 replay blocks Q whole snapshots and T shared nodes have similar logical bytes. Metadata-only restored root is insufficient to authenticate actual contents. Native F3/F4/F5/F8/F9 and owner selection remain open.
+
+**Bounded queue verification follow-up:** [conditional boundary verification](research/UTXO_COMMITMENT_RETENTION_CHECKPOINTS_2026-12-07.md#8-bounded-rollback-boundary-verification-conditional-on-trusted-child-and-diff) tests both surviving suffix and full drain, 1,802 checks and 1,615 corrupt prefixes rejected. 204,347 boundary hash calls vs 6,564,641 child event scans on matched 10k workload. Requires trusted actual child opening and accepted full diff, not root metadata alone; F3/F4/F6 not closed.
+
+**Native trace preparation:** [Pinned accepted-diff/virtual-state trace harness](research/UTXO_COMMITMENT_NATIVE_DAG_TRACE_2026-12-07.md) uses actual Core processor stores in an isolated branch, with independent Python accepted-effect reconstruction. Synthetic self-test and seven negative cases PASS; native run 47910000152 queued at observation. Native F2/F3 not closed; no selection or new mandatory gate.
+
+**Actual native CI evidence:** [Completed MuHash/RocksDB and IBD epoch study](research/UTXO_COMMITMENT_NATIVE_RESULTS_IBD_EPOCH_2026-12-07.md) records exact run 47903480502 success, 18 source-vector tests, 13 optimized Rust measurements including 1M, 12 C++ same-runner cases, 16 native DB process-exit checks. At 200k/32 actual Rust MuHash outperforms the experimental queue/trie; do not infer from generic OpenSSL reference. F4/F7 partial native evidence, real DAG/P2P/crypto and owner selection remain open. No new gate.
+
+
+
+**RQ-01 control/atomicity follow-up (no selection):** [MuHash independent reference and process recovery](research/UTXO_COMMITMENT_MUHASH_RECOVERY_2026-12-07.md) verifies all inherited test vectors and compares three compiled algorithms on the same workloads; at 200k/batch32, medians queue 18.741 ms, reference MuHash 64.239 ms, Patricia 72.241 ms. Reference arithmetic is not native Rust and results vary by block size. SQLite WAL child exit/reopen 10/10, 160 continuation pairs. Actual RocksDB/GHOSTDAG/IBD, scale and independent crypto review remain open; 1M attempt timed out. No production option selected and previous scores unchanged.
+
+**Remaining research, not preapproved features:** RQ-02 ML-DSA category/commitment vs OTS/SLH-DSA; RQ-03 #19's older v0 37-byte script versus #33's v1 32-byte commitment and B→A staging; RQ-04 stable public receive identity versus one-time private invoices; RQ-05 fee sponsor/payment-intent signature replay; RQ-06 journal/backup and OTS rollback distinction; RQ-07 common-hardware PQ mass/verification measurements; RQ-08 KIP-17/20/21/24/25 source integration without weakening strict-PQ B; RQ-09 full-PQ trust/claim inventory; RQ-10 authenticated pruning/snapshot; RQ-11 receiver-linkage limits; RQ-12 deferred ZK lanes. All preserve the 49 current work packages unless owner later approves a specific amendment.
+
+**RQ-13 — wallet key recovery architecture (new research, NOT a changed owner decision):** compare the existing independently random **backup-covered key batches** against a rigorously domain-separated deterministic ML-DSA child-seed scheme. FIPS 204 supports reproducible internal KeyGen from a seed, but NIST does **not** standardize our wallet KDF, index/gap scanning or multi-device rollback semantics. Score backup completeness, compromised-root blast radius, pre-exposure guarantees, cost and migration; retain W0 until owner/crypto review and H2 evidence. Owners C+W, D08–D10. [Detailed trade-offs](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md#6-a-real-qaspa-architecture-trade-off-independently-random-wallet-keys-vs-deterministic-derived-keys).
+
+**RQ-14 — verification alternatives and unsafe proof inheritance (new research, NOT a new verifier):** compare native ML-DSA with Kaspa KOC1 OTS, LMS, NIST FIPS 205 SLH, draft SP 800-230 limited-use SLH, custom XMSS and proof-wrapped PQ. Kaspa's native RISC Zero STARK tag `0x21` remains **unsound/deprecated** despite SDK patch, while generic BN254 Groth16 is not PQ and carries a separate classical security warning. Check #29 strict B eligibility without enabling arbitrary script/zk spending. Owner C+integration, D04/D05/D19. [Sources and comparison](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md#4-more-kaspa-signature-candidates-actual-full-spend-cost).
+
+**RQ-15 — Wallet key-inventory lifetime/capacity (high, availability; research only):** live Wallet #37 currently retains allocated/spent keys and has `MAX_INVENTORY_KEYS = 1024` and `MAX_BATCH_KEYS = 64`; new key issuance stops at the cap. Before promising indefinite public wallet usage or freezing a restore/capacity policy, compare (a) explicit bounded wallet/profile limits, (b) measured larger bounded snapshots, (c) lossless active/archived views with all old private keys retained, (d) carefully reviewed future derived keys and migration, and (e) explicit user-controlled profile rollover. **Never delete an old potentially funded key as capacity cleanup.** Existing W1/W2 H2, Core, Mining and Services work proceeds; this is *not* a new required check. [Primary source, research alternatives and test cases](research/PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md#5-newly-observed-high-impact-capacity-issue-in-wallet-37). Existing owners W+C, D08–D10, R22.
+
+**RQ-16 — exact outgoing-payment acceptance evidence (High, source-level counterexample):** Wallet #37 currently treats an ordinary non-restored payment as `Accepted` based on spent inputs alone. A conflicting TxB can spend those inputs while TxA was never accepted. Require a **real selected-chain accepted-txID or equivalent authoritative evidence**, conservative Unknown for incomplete RPC, and reorg/removal correctness **before W P1-05/H4**, not before current W1/W2 H2. [Executed conceptual PoC, exact source predicate and negative-test plan](research/PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md#2-the-new-concrete-finding-wallet-can-infer-the-wrong-payment-was-accepted). Owner W with C/N authoritative acceptance; D08–D12/R23. No new code path or gate selected by this research.
+
+**RQ-17 — actual signed transaction vs confirmed intent (High impact, conditional source review):** current `attach_signed` checks selected metadata and fee envelope but does **not itself** verify every `Transaction` recipient/output/input/fee against the confirmed operation. Check whether actual C signer/client preflight already does this, and add mutation negatives **only if needed** at the existing W P1-05/H4 boundary. [Specific caller checks](research/PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md#3-companion-concern-signed-operation-must-match-exact-user-approved-bytes). Not a reproduced exploit, approval of another signer, or new W1/H2 prerequisite.
+
+**Decision timing and affected owners:** [RQ-01–RQ-17 impact matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) records severity, exact Core/Wallet/Mining/Explorer consequence, latest responsible decision moment, alternatives and continue-now paths. Research does **not** create extra mandatory merge gates, freeze active PRs, or authorize a new crypto/root scheme.
 
 ## 1. Spending policy: strict PQ-only or mixed cryptography
 
@@ -67,6 +115,9 @@ Use the shared ordinary PQ key inventory from Phase 1: a small batch of independ
 **Recommendation: A for Stage A.** Keep wall-clock UX policy out of consensus. Define the behavior for a late payment and do not claim that expiry cryptographically prevents payment. This invoice metadata feature does not block Stage B.
 
 ## 6. Pool payouts and initial mining mode
+
+**Current status (8 Dec 2026):** option C remains the accepted Stage B sequence: qualify solo PQ rewards first, then consider pool accounting after reward E2E. This does not settle whether a public Mainnet should launch solo-only. RQ-18 collects evidence on miner access, pool concentration, template authority, payouts and rented hashpower before the D17/G9 decision. No pool architecture is selected.
+
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
 |---|---|---:|---:|---:|---:|
@@ -150,11 +201,11 @@ Specify the supported monetary output/script versions at consensus creation and 
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
 |---|---|---:|---:|---:|---:|
-| A — 32-byte digest | Compact BLAKE2b-256 commitment with documented quantum second-preimage analysis and domain separation | 8.5 | 7 | 4 | 100–250 |
-| B — 64-byte digest | Larger BLAKE2b-512 commitment to increase generic quantum second-preimage margin | 9 | 7.5 | 5 | 120–300 |
-| C — Reviewed alternative commitment | Select a construction after formal threat analysis and independent cryptographic review | 9.5 | 6 | 9 | 250–700 |
+| A — 32-byte digest | Preferred compact candidate with reviewed authorization model, exact BLAKE2b parameters/input and domain treatment | Pending D03 | Pending D03 | 4 | 100–250 |
+| B — 64-byte digest | Larger BLAKE2b digest increases some bare-hash margins; signature, seed/derivation and accepted-key assumptions still limit complete authorization. Requires a compatible different destination encoding | Pending D03 | Pending D03 | 5 | 120–300 |
+| C — Reviewed alternative commitment | Select another construction only if the candidate review establishes a concrete need | Pending D03 | Pending D03 | 9 | 250–700 |
 
-**Recommendation: C as the review process; A or B only after the reviewer signs off.** Do not assign a NIST security category to BLAKE2b-256/512 or equate digest length directly with ML-DSA's category. The trade-off affects script size, address format, mass, wallet and indexer compatibility; freeze it before genesis.
+**Recommendation: review A first; retain the independent review process before freezing any candidate.** No finding here justifies a blanket upgrade to 64 bytes. Reliability/confidence remain unqualified; the complexity/LOC entries are planning estimates, not cryptographic evidence. Do not assign a NIST security category to BLAKE2b-256/512 or equate digest length directly with ML-DSA's category. The trade-off affects script size, address format, mass, wallet and indexer compatibility; freeze it before genesis.
 
 The digest and address choices are coupled: the 64-byte option does not fit an ordinary standard-length Bech32m address as a raw payload. Evaluate the compact candidate against the reviewed security target and the complete encoding; if the target needs a different length/format, document that concrete tradeoff before B. This plan does not choose a digest unilaterally, compress away security assumptions or introduce another cryptographic algorithm. [Decision D03](DECISION_REGISTER.md#d03--commitment-security-address-encoding-and-length) records the closure work and common vectors.
 
@@ -180,6 +231,8 @@ Retaining a historical legacy bound does not enable that monetary class in publi
 
 **Recommendation: A for a Category 2 claim; B is an acceptable engineering fallback only if the public security claim is reduced.** C must not be a silent fallback. PR #19 records that FIPS 204/NIST IR 8547 require an approved RBG of at least 192-bit strength for the ML-DSA-44 Category 2 claim; an ordinary OS RNG call alone does not establish that qualification.
 
+The strength condition here concerns key generation for the intended claim. Qualify hedged-signature randomness and its failure behavior separately; a 32-byte buffer alone establishes neither source entropy nor approved-generator assurance. [Protocol assurance](details/PROTOCOL_BOUNDARIES.md#6-crypto-dependency-and-platform-assurance) owns these distinct evidence requirements.
+
 ## 16. ML-DSA dependency line and secret-key lifecycle
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
@@ -189,6 +242,8 @@ Retaining a historical legacy bound does not enable that monetary class in publi
 | C — Replace implementation | Evaluate another maintained implementation with compatible FIPS vectors and review evidence | 8.5 | 5.5 | 10 | 700–2,000 |
 
 **Recommendation: A.** Do not perform a blind version bump. The PR #19 source audit identifies prerelease API and raw-seed/zeroization questions; verify the exact dependency source, stable API behavior, test vectors and secret lifetime. A dependency version alone is not an audit.
+
+The 6 December intake identified stable `ml-dsa 0.1.2` as the first API candidate to qualify, not an automatic production pin. Freeze the [new-key representation and supported import transition](details/WALLET_RECOVERY.md#33-key-material-format-and-dependency-transition) before wallet storage implementation: the current expanded secret cannot be assumed convertible back to its original generation seed. Reuse the same payment authority through any supported transition.
 
 ## 17. Early PoW security and miner concentration
 
@@ -201,6 +256,8 @@ Retaining a historical legacy bound does not enable that monetary class in publi
 **Security consequence (added by the planning review):** compatible external kHeavyHash miners can reorganize early history if their effective hashrate dominates the young network. The accepted option A therefore needs a published confirmation policy with explicit hashrate assumptions and limits; no finite depth is a guarantee against sustained dominant hashrate. This records the risk of the accepted PoW direction and does not add a consensus mitigation to B. See [D17](DECISION_REGISTER.md#d17--pow-security-and-confirmation-policy) and R19.
 
 **Recommendation: A as the default product principle, with B considered only if a quantitative simulation shows a clear benefit and the owner approves a consensus change.** A public fair launch does not guarantee decentralized hashrate or prevent a large external miner from participating. Do not claim that a slow start can reliably exclude large miners; it changes issuance/difficulty incentives, not identity. C changes the trust model and should not be smuggled into a PoW launch.
+
+**RQ-18 clarification (research only):** pool-operator share, physical hashpower ownership, template-selection authority, share accounting and payout custody are separate dimensions. A pool can aggregate independently owned miners; a single farm can split across pools. Stratum V2-style job selection can change template authority without capping hashpower ownership. A P2Pool-like sharechain changes accounting/coordination but introduces its own consensus and attack surface. The v7 dossier adds a source-derived comparison of what solo, centralized pools, SV2 JDP, DATUM, P2Poolv2 and Braidpool actually decentralize; the v6 pass adds current Zcash/on-chain slow-start references and a vendor-listed ASIC-efficiency comparison; its v5 first-order Poisson raw-block-count model for the inherited 10-BPS code baseline is not a Qaspa spendable-reward variance forecast. Before the D17/G9 Mainnet solo-versus-pool decision, replace it with a Qaspa-native blue/red/mergeset/maturity/reorg simulation. No launch lever in the comparison guarantees equal physical hashrate distribution. These are decision inputs, not selected mitigations. See [RQ-18 source dossier](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md).
 
 ## 18. Stage A receiver discovery: ML-KEM vs invoice-only key hash
 

@@ -15,6 +15,7 @@ pub mod interface;
 pub mod keydata;
 pub mod local;
 pub mod metadata;
+pub mod payment_keys;
 pub mod storable;
 pub mod transaction;
 
@@ -31,6 +32,7 @@ pub use interface::{
 pub use keydata::{AssocPrvKeyDataIds, PrvKeyData, PrvKeyDataId, PrvKeyDataInfo, PrvKeyDataMap, PrvKeyDataPayload};
 pub use local::interface::make_filename;
 pub use metadata::AccountMetadata;
+pub use payment_keys::{KeyRole, KeyState, PaymentKeyInventory, PaymentKeyRecord};
 pub use storable::Storable;
 pub use transaction::{TransactionData, TransactionId, TransactionKind, TransactionRecord};
 

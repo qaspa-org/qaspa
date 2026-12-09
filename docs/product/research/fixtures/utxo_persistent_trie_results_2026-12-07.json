@@ -1,0 +1,145 @@
+{
+  "python": "3.13.5",
+  "platform": "x86_64",
+  "seed": 20261207,
+  "semantics": {
+    "branch_replay": true,
+    "daa_metadata_bound": true,
+    "inverse_net_diff_restores_tree": true,
+    "inverse_net_diff_does_not_restore_queue": true,
+    "canonical_rebuild": true,
+    "full_drain": true
+  },
+  "benchmarks": [
+    {
+      "n": 10000,
+      "mode": "oldest",
+      "pairs": 2048,
+      "batch": 32,
+      "blocks": 64,
+      "tree": {
+        "hashes": 51605,
+        "hashed_bytes": 6643797,
+        "seconds": 0.125652,
+        "p50_ms": 1.9051,
+        "p95_ms": 2.4307,
+        "retained_new_nodes_per_block_sum": 19941
+      },
+      "queue": {
+        "hashes": 30816,
+        "hashed_bytes": 3883648,
+        "seconds": 0.034277,
+        "p50_ms": 0.4724,
+        "p95_ms": 0.8158,
+        "pushes": 14368,
+        "pops": 12288,
+        "final_events": 12080
+      },
+      "oracle": "PASS"
+    },
+    {
+      "n": 10000,
+      "mode": "newest",
+      "pairs": 2048,
+      "batch": 32,
+      "blocks": 64,
+      "tree": {
+        "hashes": 51876,
+        "hashed_bytes": 6678756,
+        "seconds": 0.126113,
+        "p50_ms": 1.8749,
+        "p95_ms": 2.6055,
+        "retained_new_nodes_per_block_sum": 19967
+      },
+      "queue": {
+        "hashes": 30953,
+        "hashed_bytes": 3900910,
+        "seconds": 0.031128,
+        "p50_ms": 0.4486,
+        "p95_ms": 0.6445,
+        "pushes": 14505,
+        "pops": 12288,
+        "final_events": 12217
+      },
+      "oracle": "PASS"
+    },
+    {
+      "n": 10000,
+      "mode": "random",
+      "pairs": 2048,
+      "batch": 1,
+      "blocks": 2048,
+      "tree": {
+        "hashes": 57859,
+        "hashed_bytes": 7357315,
+        "seconds": 0.148441,
+        "p50_ms": 0.0624,
+        "p95_ms": 0.1253,
+        "retained_new_nodes_per_block_sum": 51626
+      },
+      "queue": {
+        "hashes": 33412,
+        "hashed_bytes": 4236536,
+        "seconds": 0.038378,
+        "p50_ms": 0.0151,
+        "p95_ms": 0.0217,
+        "pushes": 14980,
+        "pops": 12288,
+        "final_events": 12692
+      },
+      "oracle": "PASS"
+    },
+    {
+      "n": 10000,
+      "mode": "random",
+      "pairs": 2048,
+      "batch": 32,
+      "blocks": 64,
+      "tree": {
+        "hashes": 55867,
+        "hashed_bytes": 7193595,
+        "seconds": 0.1466,
+        "p50_ms": 2.1609,
+        "p95_ms": 3.2556,
+        "retained_new_nodes_per_block_sum": 31681
+      },
+      "queue": {
+        "hashes": 31425,
+        "hashed_bytes": 3960382,
+        "seconds": 0.03299,
+        "p50_ms": 0.4872,
+        "p95_ms": 0.677,
+        "pushes": 14977,
+        "pops": 12288,
+        "final_events": 12689
+      },
+      "oracle": "PASS"
+    },
+    {
+      "n": 200000,
+      "mode": "random",
+      "pairs": 2048,
+      "batch": 32,
+      "blocks": 64,
+      "tree": {
+        "hashes": 73466,
+        "hashed_bytes": 9463866,
+        "seconds": 0.225054,
+        "p50_ms": 3.3912,
+        "p95_ms": 4.511,
+        "retained_new_nodes_per_block_sum": 49252
+      },
+      "queue": {
+        "hashes": 32775,
+        "hashed_bytes": 4130482,
+        "seconds": 0.040068,
+        "p50_ms": 0.5995,
+        "p95_ms": 0.8195,
+        "pushes": 16327,
+        "pops": 12288,
+        "final_events": 204039
+      },
+      "oracle": "PASS"
+    }
+  ]
+}

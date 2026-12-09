@@ -18,6 +18,7 @@ func NewScanOutputsUseCase(repo StealthRepository) *ScanOutputsUseCase {
 type ScanOutputsInput struct {
 	ViewTag      uint8
 	FromDAAScore uint64
+	Cursor       string
 	Limit        int
 }
 
@@ -30,5 +31,5 @@ func (uc *ScanOutputsUseCase) Execute(ctx context.Context, input ScanOutputsInpu
 		input.Limit = 10000
 	}
 
-	return uc.repo.ScanByViewTag(ctx, input.ViewTag, input.FromDAAScore, input.Limit)
+	return uc.repo.ScanByViewTag(ctx, input.ViewTag, input.FromDAAScore, input.Cursor, input.Limit)
 }

@@ -24,6 +24,14 @@ pub enum MlDsaError {
     #[error("Invalid master seed length: expected {expected}, got {actual}")]
     InvalidMasterSeedLength { expected: usize, actual: usize },
 
+    /// New payment keys use an independent 32-byte seed, never expanded material.
+    #[error("Invalid payment seed length: expected 32, got {0}")]
+    InvalidPaymentSeedLength(usize),
+
+    /// The ordinary payment signer is qualified only on the declared native target.
+    #[error("PQ payment signing requires the native Linux x86_64 qualification target")]
+    UnsupportedPaymentPlatform,
+
     /// Signature verification failed
     #[error("Signature verification failed")]
     VerificationFailed,

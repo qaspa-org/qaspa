@@ -1,6 +1,7 @@
 package http
 
 import (
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 	"encoding/hex"
 	"fmt"
 
@@ -32,7 +33,7 @@ type TxInputDTO struct {
 	PreviousOutpointIndex     string                  `json:"previous_outpoint_index"`
 	PreviousOutpointResolved  *PreviousOutpointDTO    `json:"previous_outpoint_resolved,omitempty"`
 	PreviousOutpointAddress   *string                 `json:"previous_outpoint_address,omitempty"`
-	PreviousOutpointAmount    *uint64                 `json:"previous_outpoint_amount,omitempty"`
+	PreviousOutpointAmount    *types.Sompi                 `json:"previous_outpoint_amount,omitempty"`
 	SignatureScript           string                  `json:"signature_script"`
 	SigOpCount                string                  `json:"sig_op_count"`
 }
@@ -41,8 +42,9 @@ type TxInputDTO struct {
 type PreviousOutpointDTO struct {
 	TransactionID            string  `json:"transaction_id"`
 	Index                    int     `json:"index"`
-	Amount                   uint64  `json:"amount"`
+	Amount                   types.Sompi `json:"amount"`
 	ScriptPublicKey          string  `json:"script_public_key"`
+	ScriptVersion            uint16  `json:"script_version"`
 	ScriptPublicKeyAddress   *string `json:"script_public_key_address"`
 	ScriptPublicKeyType      string  `json:"script_public_key_type"`
 	AcceptingBlockHash       *string `json:"accepting_block_hash,omitempty"`
@@ -52,8 +54,9 @@ type PreviousOutpointDTO struct {
 type TxOutputDTO struct {
 	TransactionID            string         `json:"transaction_id"`
 	Index                    int            `json:"index"`
-	Amount                   uint64         `json:"amount"`
+	Amount                   types.Sompi    `json:"amount"`
 	ScriptPublicKey          string         `json:"script_public_key"`
+	ScriptVersion            uint16         `json:"script_version"`
 	ScriptPublicKeyAddress   *string        `json:"script_public_key_address"`
 	ScriptPublicKeyType      string         `json:"script_public_key_type"`
 	AcceptingBlockHash       *string        `json:"accepting_block_hash,omitempty"`
@@ -107,18 +110,20 @@ func TransactionToDTO(tx *domain.Transaction) *TransactionDTO {
 			input.PreviousOutpointAddress = in.PreviousOutpointAddress
 		}
 		if in.PreviousOutpointAmount != nil {
-			input.PreviousOutpointAmount = in.PreviousOutpointAmount
+			amt := types.Sompi(*in.PreviousOutpointAmount)
+			input.PreviousOutpointAmount = &amt
 		}
 
 		// Add resolved outpoint if available
-		if in.PreviousOutpointAmount != nil && in.PreviousOutpointAddress != nil {
+		if in.PreviousOutpointAmount != nil {
 			input.PreviousOutpointResolved = &PreviousOutpointDTO{
 				TransactionID:          in.PreviousOutpointHash,
 				Index:                  in.PreviousOutpointIndex,
-				Amount:                 *in.PreviousOutpointAmount,
-				ScriptPublicKey:        "", // Not stored in current model
+				Amount:                 types.Sompi(*in.PreviousOutpointAmount),
+				ScriptPublicKey:        hex.EncodeToString(in.PreviousOutpointScript),
+				ScriptVersion:          in.PreviousOutpointScriptVersion,
 				ScriptPublicKeyAddress: in.PreviousOutpointAddress,
-				ScriptPublicKeyType:    "pubkey", // Default
+				ScriptPublicKeyType:    in.PreviousOutpointScriptType,
 			}
 		}
 
@@ -130,8 +135,9 @@ func TransactionToDTO(tx *domain.Transaction) *TransactionDTO {
 		output := TxOutputDTO{
 			TransactionID:          tx.TransactionID,
 			Index:                  i,
-			Amount:                 out.Amount,
+			Amount:                 types.Sompi(out.Amount),
 			ScriptPublicKey:        hex.EncodeToString(out.ScriptPublicKey),
+			ScriptVersion:          out.ScriptVersion,
 			ScriptPublicKeyAddress: out.ScriptPublicKeyAddress,
 			ScriptPublicKeyType:    out.ScriptType,
 			AcceptingBlockHash:     tx.AcceptingBlockHash,

@@ -3,7 +3,7 @@
 use crate::{error::*, params::MlDsaLevel};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// ML-DSA public key
 ///
@@ -140,7 +140,8 @@ impl<'de> Deserialize<'de> for SecretKey {
         }
 
         let decoded = SecretKeySerde::deserialize(deserializer)?;
-        SecretKey::from_bytes(&decoded.bytes, decoded.level).map_err(serde::de::Error::custom)
+        let secret_bytes = Zeroizing::new(decoded.bytes);
+        SecretKey::from_bytes(secret_bytes.as_slice(), decoded.level).map_err(serde::de::Error::custom)
     }
 }
 
@@ -223,12 +224,10 @@ impl MlDsaKeypair {
 /// assert_eq!(keypair.secret_key.len(), 2560);
 /// ```
 pub fn try_generate_keypair(level: MlDsaLevel) -> Result<MlDsaKeypair> {
-    // Generate 32 bytes of randomness using getrandom
-    let mut seed = [0u8; 32];
-    getrandom::getrandom(&mut seed).map_err(|e| MlDsaError::KeyGenerationFailed(format!("getrandom failed: {e}")))?;
-    let keypair = keypair_from_seed_bytes(&seed, level);
-    seed.zeroize();
-    Ok(keypair)
+    // Wipe partial entropy on failure as well as the seed after successful use.
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(&mut *seed).map_err(|e| MlDsaError::KeyGenerationFailed(format!("getrandom failed: {e}")))?;
+    Ok(keypair_from_seed_bytes(&seed, level))
 }
 
 pub fn generate_keypair(level: MlDsaLevel) -> Result<MlDsaKeypair> {
@@ -236,36 +235,25 @@ pub fn generate_keypair(level: MlDsaLevel) -> Result<MlDsaKeypair> {
 }
 
 pub(crate) fn keypair_from_seed_bytes(seed: &[u8; 32], level: MlDsaLevel) -> MlDsaKeypair {
-    use ml_dsa::KeyGen;
-
-    let mut seed_bytes = *seed;
-
+    let mut seed_bytes = Zeroizing::new(ml_dsa::Seed::default());
+    seed_bytes.copy_from_slice(seed);
     let (pk, sk) = match level {
-        MlDsaLevel::Level2 => {
-            let keypair = ml_dsa::MlDsa44::from_seed((&seed_bytes).into());
-            let pk_encoded = keypair.verifying_key().encode();
-            #[allow(deprecated)]
-            let sk_encoded = keypair.signing_key().to_expanded();
-            (pk_encoded[..].to_vec(), sk_encoded[..].to_vec())
-        }
-        MlDsaLevel::Level3 => {
-            let keypair = ml_dsa::MlDsa65::from_seed((&seed_bytes).into());
-            let pk_encoded = keypair.verifying_key().encode();
-            #[allow(deprecated)]
-            let sk_encoded = keypair.signing_key().to_expanded();
-            (pk_encoded[..].to_vec(), sk_encoded[..].to_vec())
-        }
-        MlDsaLevel::Level5 => {
-            let keypair = ml_dsa::MlDsa87::from_seed((&seed_bytes).into());
-            let pk_encoded = keypair.verifying_key().encode();
-            #[allow(deprecated)]
-            let sk_encoded = keypair.signing_key().to_expanded();
-            (pk_encoded[..].to_vec(), sk_encoded[..].to_vec())
-        }
+        MlDsaLevel::Level2 => legacy_key_bytes::<ml_dsa::MlDsa44>(&seed_bytes),
+        MlDsaLevel::Level3 => legacy_key_bytes::<ml_dsa::MlDsa65>(&seed_bytes),
+        MlDsaLevel::Level5 => legacy_key_bytes::<ml_dsa::MlDsa87>(&seed_bytes),
     };
-
-    seed_bytes.zeroize();
     MlDsaKeypair { public_key: PublicKey { bytes: pk, level }, secret_key: SecretKey { bytes: sk, level } }
+}
+
+// Preserve the inherited expanded-key representation for legacy callers only.
+// Ordinary B payments use PaymentKey's explicit independent seed representation.
+fn legacy_key_bytes<P: ml_dsa::MlDsaParams>(seed: &ml_dsa::Seed) -> (Vec<u8>, Vec<u8>) {
+    use ml_dsa::Keypair;
+    let key = ml_dsa::SigningKey::<P>::from_seed(seed);
+    let public = key.verifying_key().encode();
+    #[allow(deprecated)]
+    let secret = Zeroizing::new(key.expanded_key().to_expanded());
+    (public.as_slice().to_vec(), secret.as_slice().to_vec())
 }
 
 #[cfg(test)]

@@ -1,0 +1,127 @@
+{
+  "platform": "x86_64",
+  "python": "3.13.5",
+  "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+  "cases": [
+    {
+      "n": 10000,
+      "batch": 1,
+      "reps": 3,
+      "root_pairs_checked": 6147,
+      "trie_hashes": 58076,
+      "queue_hashes": 33395,
+      "trie_bytes": 7385308,
+      "queue_bytes": 4234394,
+      "native_ms": [
+        [
+          0,
+          46.512377,
+          17.094154
+        ],
+        [
+          1,
+          51.588239,
+          23.447638
+        ],
+        [
+          2,
+          49.630259,
+          24.655966
+        ]
+      ],
+      "trie_median_ms": 49.630259,
+      "queue_median_ms": 23.447638,
+      "result": "PASS"
+    },
+    {
+      "n": 10000,
+      "batch": 32,
+      "reps": 3,
+      "root_pairs_checked": 195,
+      "trie_hashes": 56087,
+      "queue_hashes": 31409,
+      "trie_bytes": 7221975,
+      "queue_bytes": 3958366,
+      "native_ms": [
+        [
+          0,
+          46.744732,
+          16.903274
+        ],
+        [
+          1,
+          38.853138,
+          14.406432
+        ],
+        [
+          2,
+          42.141464,
+          15.132492
+        ]
+      ],
+      "trie_median_ms": 42.141464,
+      "queue_median_ms": 15.132492,
+      "result": "PASS"
+    },
+    {
+      "n": 200000,
+      "batch": 32,
+      "reps": 3,
+      "root_pairs_checked": 195,
+      "trie_hashes": 73420,
+      "queue_hashes": 32768,
+      "trie_bytes": 9457932,
+      "queue_bytes": 4129600,
+      "native_ms": [
+        [
+          0,
+          67.930833,
+          20.530815
+        ],
+        [
+          1,
+          75.786469,
+          22.083341
+        ],
+        [
+          2,
+          169.606649,
+          44.981354
+        ]
+      ],
+      "trie_median_ms": 75.786469,
+      "queue_median_ms": 22.083341,
+      "result": "PASS"
+    },
+    {
+      "n": 200000,
+      "batch": 128,
+      "reps": 3,
+      "root_pairs_checked": 51,
+      "trie_hashes": 73370,
+      "queue_hashes": 32720,
+      "trie_bytes": 9453738,
+      "queue_bytes": 4122928,
+      "native_ms": [
+        [
+          0,
+          73.055837,
+          20.458877
+        ],
+        [
+          1,
+          79.007025,
+          22.073572
+        ],
+        [
+          2,
+          70.481014,
+          18.536383
+        ]
+      ],
+      "trie_median_ms": 73.055837,
+      "queue_median_ms": 20.458877,
+      "result": "PASS"
+    }
+  ]
+}

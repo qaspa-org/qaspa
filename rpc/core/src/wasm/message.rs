@@ -506,6 +506,9 @@ declare! {
         hasMldsaMaster : boolean;
         mldsaMasterEnabled : boolean;
         mldsaMasterActivationDaa? : bigint | null;
+        pqChainId? : string | null;
+        genesisHash? : string | null;
+        pqPaymentVersion? : number | null;
     }
     "#,
 }
@@ -931,6 +934,44 @@ try_from! ( args: GetCurrentBlockColorResponse, IGetCurrentBlockColorResponse, {
 // ---
 
 declare! {
+    IGetBlockRewardInfoRequest,
+    r#"
+    /**
+     * @category Node RPC
+     */
+    export interface IGetBlockRewardInfoRequest {
+        hash: HexString;
+    }
+    "#,
+}
+
+try_from! ( args: IGetBlockRewardInfoRequest, GetBlockRewardInfoRequest, {
+    Ok(from_value(args.into())?)
+});
+
+declare! {
+    IGetBlockRewardInfoResponse,
+    r#"
+    /**
+     * @category Node RPC
+     */
+    export interface IGetBlockRewardInfoResponse {
+        header: IHeader;
+        blockColor: BlockColor;
+        confirmationCount?: bigint;
+        mergingChainBlockHash?: HexString;
+        rewardAmount?: bigint;
+    }
+    "#,
+}
+
+try_from! ( args: GetBlockRewardInfoResponse, IGetBlockRewardInfoResponse, {
+    Ok(to_value(&args)?.into())
+});
+
+// ---
+
+declare! {
     IGetDaaScoreTimestampEstimateRequest,
     r#"
     /**
@@ -1048,13 +1089,13 @@ declare! {
     IGetMempoolEntriesRequest,
     r#"
     /**
-     *
-     *
      * @category Node RPC
      */
     export interface IGetMempoolEntriesRequest {
-        includeOrphanPool? : boolean;
-        filterTransactionPool? : boolean;
+        /** Whether or not to include the orphan pool (transactions which inputs are not known at this time) */
+        includeOrphanPool: boolean;
+        /** Whether or not to filter out the transaction pool */
+        filterTransactionPool: boolean;
     }
     "#,
 }
@@ -1093,8 +1134,10 @@ declare! {
      */
     export interface IGetMempoolEntriesByAddressesRequest {
         addresses : Address[] | string[];
-        includeOrphanPool? : boolean;
-        filterTransactionPool? : boolean;
+        /** Whether or not to include the orphan pool (transactions which inputs are not known at this time) */
+        includeOrphanPool: boolean;
+        /** Whether or not to filter out the transaction pool */
+        filterTransactionPool: boolean;
     }
     "#,
 }

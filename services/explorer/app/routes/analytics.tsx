@@ -19,6 +19,7 @@ import { TransactionVolumeChart } from "../components/charts/TransactionVolumeCh
 import { useAnalyticsHistory, useFeeHistory } from "../hooks/useAnalyticsHistory";
 import { useCoinSupply } from "../hooks/useCoinSupply";
 import { useHashrate } from "../hooks/useHashrate";
+import { SOMPI_PER_KAS, formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 
 export function meta() {
   return [
@@ -35,15 +36,21 @@ export function meta() {
   ];
 }
 
-function formatAmount(sompi: number): string {
-  const qas = sompi / 100_000_000;
-  if (qas >= 1_000_000) {
-    return `${(qas / 1_000_000).toFixed(2)}M`;
+// value / divisor rounded to 2 decimals, using exact BigInt arithmetic
+function fixed2(value: bigint, divisor: bigint): string {
+  const scaled = (value * 100n + divisor / 2n) / divisor;
+  return `${scaled / 100n}.${(scaled % 100n).toString().padStart(2, "0")}`;
+}
+
+function formatAmount(sompiString: string): string {
+  const sompi = parseSompi(sompiString);
+  if (sompi >= 1_000_000n * SOMPI_PER_KAS) {
+    return `${fixed2(sompi, 1_000_000n * SOMPI_PER_KAS)}M`;
   }
-  if (qas >= 1_000) {
-    return `${(qas / 1_000).toFixed(2)}K`;
+  if (sompi >= 1_000n * SOMPI_PER_KAS) {
+    return `${fixed2(sompi, 1_000n * SOMPI_PER_KAS)}K`;
   }
-  return qas.toFixed(2);
+  return formatSompi(sompi, { minDecimals: 2, maxDecimals: 2 });
 }
 
 function StatCard({
@@ -210,14 +217,17 @@ function StealthPieChart({ stats }: { stats: StealthStats }) {
 }
 
 function VolumeChart({ stats }: { stats: StealthStats }) {
-  const spentAmount = Math.max(0, stats.total_amount_sompi - stats.unspent_amount_sompi);
+  const totalAmount = parseSompi(stats.total_amount_sompi);
+  const unspentAmount = parseSompi(stats.unspent_amount_sompi);
+  const spentAmount = totalAmount > unspentAmount ? totalAmount - unspentAmount : 0n;
 
+  // Chart geometry is floating point by nature; amounts themselves stay BigInt.
   const volumeData = [
-    { name: "Spent", value: spentAmount / 100_000_000, color: COLORS.spent },
-    { name: "Unspent", value: stats.unspent_amount_sompi / 100_000_000, color: COLORS.unspent },
+    { name: "Spent", value: sompiToApproxKas(spentAmount), color: COLORS.spent },
+    { name: "Unspent", value: sompiToApproxKas(unspentAmount), color: COLORS.unspent },
   ];
 
-  if (stats.total_amount_sompi === 0) {
+  if (totalAmount === 0n) {
     return (
       <div className="h-64 flex items-center justify-center text-gray-500">
         No data available

@@ -401,7 +401,7 @@ export class KaspaWalletAdapter implements Wallet {
    */
   private async checkMempool(txId: string): Promise<boolean> {
     try {
-      const mempool = await this.rpc.getMempoolEntries({ includeOrphanPool: false });
+      const mempool = await this.rpc.getMempoolEntries({ includeOrphanPool: false, filterTransactionPool: false });
 
       // Extract transaction IDs from mempool response
       // kaspa-wasm may use different structures, so we try multiple approaches

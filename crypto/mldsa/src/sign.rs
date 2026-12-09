@@ -109,39 +109,26 @@ impl fmt::Display for Signature {
 /// assert!(verify(message, &signature, &keypair.public_key));
 /// ```
 pub fn try_sign(message: &[u8], secret_key: &SecretKey) -> Result<Signature> {
-    use ml_dsa::{MlDsa44, MlDsa65, MlDsa87};
-    use signature::Signer;
-
     let level = secret_key.level();
-
     let sig_bytes = match level {
-        MlDsaLevel::Level2 => {
-            let sk_expanded = ml_dsa::ExpandedSigningKey::<MlDsa44>::try_from(secret_key.as_bytes())
-                .map_err(|e| MlDsaError::SigningFailed(format!("invalid secret key bytes: {e:?}")))?;
-            #[allow(deprecated)]
-            let sk = ml_dsa::SigningKey::<MlDsa44>::from_expanded(&sk_expanded);
-            let sig: ml_dsa::Signature<MlDsa44> = sk.sign(message);
-            sig.encode()[..].to_vec()
-        }
-        MlDsaLevel::Level3 => {
-            let sk_expanded = ml_dsa::ExpandedSigningKey::<MlDsa65>::try_from(secret_key.as_bytes())
-                .map_err(|e| MlDsaError::SigningFailed(format!("invalid secret key bytes: {e:?}")))?;
-            #[allow(deprecated)]
-            let sk = ml_dsa::SigningKey::<MlDsa65>::from_expanded(&sk_expanded);
-            let sig: ml_dsa::Signature<MlDsa65> = sk.sign(message);
-            sig.encode()[..].to_vec()
-        }
-        MlDsaLevel::Level5 => {
-            let sk_expanded = ml_dsa::ExpandedSigningKey::<MlDsa87>::try_from(secret_key.as_bytes())
-                .map_err(|e| MlDsaError::SigningFailed(format!("invalid secret key bytes: {e:?}")))?;
-            #[allow(deprecated)]
-            let sk = ml_dsa::SigningKey::<MlDsa87>::from_expanded(&sk_expanded);
-            let sig: ml_dsa::Signature<MlDsa87> = sk.sign(message);
-            sig.encode()[..].to_vec()
-        }
+        MlDsaLevel::Level2 => sign_legacy::<ml_dsa::MlDsa44>(message, secret_key.as_bytes())?,
+        MlDsaLevel::Level3 => sign_legacy::<ml_dsa::MlDsa65>(message, secret_key.as_bytes())?,
+        MlDsaLevel::Level5 => sign_legacy::<ml_dsa::MlDsa87>(message, secret_key.as_bytes())?,
     };
-
     Ok(Signature { bytes: sig_bytes, level })
+}
+
+// The inherited API retains its expanded-material, empty-context behavior for
+// legacy profiles. It is not an import or signer route for ordinary B payments.
+fn sign_legacy<P: ml_dsa::MlDsaParams>(message: &[u8], secret_key: &[u8]) -> Result<Vec<u8>> {
+    use ml_dsa::Signer;
+    let encoded = ml_dsa::ExpandedSigningKeyBytes::<P>::try_from(secret_key)
+        .map_err(|_| MlDsaError::SigningFailed("invalid legacy secret key length".into()))?;
+    let encoded = zeroize::Zeroizing::new(encoded);
+    #[allow(deprecated)]
+    let key = ml_dsa::ExpandedSigningKey::<P>::from_expanded(&encoded);
+    let signature = key.try_sign(message).map_err(|_| MlDsaError::SigningFailed("legacy ML-DSA signing failed".into()))?;
+    Ok(signature.encode().as_slice().to_vec())
 }
 
 pub fn sign(message: &[u8], secret_key: &SecretKey) -> Result<Signature> {

@@ -33,6 +33,9 @@ pub enum PruningImportError {
     #[error("the pruning proof selected tip {0} at level {1} blue score {2} < 2M and root is not genesis")]
     PruningProofSelectedTipNotEnoughBlueScore(Hash, BlockLevel, u64),
 
+    #[error("the pruning proof last header {0} at level {2} is not the computed selected tip {1}")]
+    PruningProofSelectedTipNotLast(Hash, Hash, BlockLevel),
+
     #[error("provided pruning proof is weaker than local: {0}")]
     ProofWeaknessError(#[from] ProofWeakness),
 
@@ -56,6 +59,15 @@ pub enum PruningImportError {
 
     #[error("the imported multiset hash was expected to be {0} and was actually {1}")]
     ImportedMultisetHashMismatch(Hash, Hash),
+
+    #[error("the persisted pruning-point UTXO multiset was expected to be {0} and was actually {1}")]
+    PersistedMultisetHashMismatch(Hash, Hash),
+
+    #[error("duplicate outpoint {0} in pruning-point UTXO import")]
+    DuplicateUtxoOutpoint(String),
+
+    #[error("failed to access pruning-point UTXO store during import: {0}")]
+    UtxoSetImportError(String),
 
     #[error("pruning import data lead to validation rule error")]
     PruningImportRuleError(#[from] RuleError),

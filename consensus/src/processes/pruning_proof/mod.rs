@@ -355,6 +355,9 @@ impl PruningProofManager {
 
     pub fn get_pruning_point_anticone_and_trusted_data(&self) -> ConsensusResult<Arc<PruningPointTrustedData>> {
         let pp = self.pruning_point_store.read().pruning_point().unwrap();
+        if pp == self.genesis_hash {
+            return Err(ConsensusError::GeneralOwned(format!("local pruning point is genesis {}", pp)));
+        }
         let mut cache_lock = self.cached_anticone.lock();
         if let Some(cache) = cache_lock.clone()
             && cache.pruning_point == pp
@@ -405,3 +408,47 @@ where
 }
 
 impl<T: GhostdagStoreReader> GhostdagReaderExt for T {}
+
+#[cfg(test)]
+mod tests {
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus, model::stores::pruning::PruningStore};
+    use kaspa_consensus_core::{api::ConsensusApi, config::params::MAINNET_PARAMS, errors::consensus::ConsensusError};
+    use kaspa_hashes::Hash;
+
+    /// A node whose pruning point is still genesis has no pruning point anticone or trusted data to
+    /// serve; the request must fail explicitly instead of reaching depth arithmetic (upstream d2901794).
+    #[test]
+    fn anticone_request_is_rejected_while_pruning_point_is_genesis() {
+        let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+        let consensus = TestConsensus::new(&config);
+        let wait_handles = consensus.init();
+
+        assert_eq!(consensus.pruning_point(), config.genesis.hash);
+        let Err(err) = consensus.get_pruning_point_anticone_and_trusted_data() else {
+            panic!("expected an error while the pruning point is genesis");
+        };
+        assert!(err.to_string().contains("local pruning point is genesis"), "{err}");
+
+        consensus.shutdown(wait_handles);
+    }
+
+    #[tokio::test]
+    async fn anticone_request_rejects_insufficient_non_genesis_depth() {
+        let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+        let consensus = TestConsensus::new(&config);
+        let wait_handles = consensus.init();
+        let child: Hash = 1u64.into();
+        let status = consensus.add_empty_utxo_valid_block_with_parents(child, vec![config.genesis.hash]).await.unwrap();
+        assert!(status.has_block_body());
+        assert_eq!(consensus.get_sink(), child);
+        consensus.shutdown(wait_handles);
+
+        // Controlled store fixture: make the freshly inserted child the pruning
+        // point after processors stop, before it can have sufficient depth.
+        // This isolates the existing error contract, not a valid pruning transition.
+        consensus.pruning_point_store.write().set(child, 1).unwrap();
+        assert_eq!(consensus.pruning_point(), child);
+        let result = consensus.get_pruning_point_anticone_and_trusted_data();
+        assert!(matches!(result, Err(ConsensusError::PruningPointInsufficientDepth)));
+    }
+}

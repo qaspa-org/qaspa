@@ -286,6 +286,10 @@ function filterBlocksByDays(blocks, days) {
 function displayWorkerName(worker) {
   const w = String(worker ?? '').trim();
   if (w === 'InternalCPU') return 'RKStratum CPU Miner';
+  // Legacy Prometheus rows keyed by miner IP (pre-default-name fix).
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(w) || /^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(w)) {
+    return 'unnamed-asic';
+  }
   return w || '-';
 }
 
@@ -736,11 +740,11 @@ function initCollapsibles() {
   }
 }
 
-function updateBlocksChartFromBlocks(blocks, totalAllBlocks, walletFilter) {
+function updateBlocksChart(stats, blocks, walletFilter, days) {
   const blockBuckets = new Map();
-  for (const b of (blocks || [])) {
-    const label = `${b.instance || '-'} / ${displayWorkerName(b.worker)}`;
-    blockBuckets.set(label, (blockBuckets.get(label) || 0) + 1);
+  for (const w of collectBlockChartCounts(stats, blocks, walletFilter, days === 0)) {
+    const label = `${w.instance || '-'} / ${displayWorkerName(w.worker)}`;
+    blockBuckets.set(label, (blockBuckets.get(label) || 0) + w.blocks);
   }
 
   const items = Array.from(blockBuckets.entries())
@@ -748,16 +752,12 @@ function updateBlocksChartFromBlocks(blocks, totalAllBlocks, walletFilter) {
     .sort((a, b) => (b.value || 0) - (a.value || 0));
 
   const top = items.slice(0, 7);
-  const rest = items.slice(7);
-  const restTotal = rest.reduce((a, b) => a + (Number(b.value) || 0), 0);
+  const restTotal = items.slice(7).reduce((a, b) => a + (Number(b.value) || 0), 0);
   if (restTotal > 0) top.push({ label: 'Other', value: restTotal });
 
-  const filter = normalizeWalletFilter(walletFilter);
-  const allCount = Number(totalAllBlocks) || 0;
-  const emptyMessage = filter && allCount > 0
-    ? 'No blocks match the current wallet filter. Clear the filter to see all blocks.'
-    : 'No blocks mined data to chart yet.';
-
+  const emptyMessage = normalizeWalletFilter(walletFilter)
+    ? 'No blocks match the current wallet and period filters.'
+    : 'No blocks mined data in the selected period.';
   renderDonutChart('blocksPie', 'blocksPieLegend', top, emptyMessage);
 }
 
@@ -968,7 +968,7 @@ async function refresh() {
       workersBody.appendChild(tr);
     });
 
-    updateBlocksChartFromBlocks(blocks, (mergedStats.blocks || []).length, filter);
+    updateBlocksChart(mergedStats, blocks, filter, dayFilter);
 
     // raw view is on /raw.html
   } catch (e) {
@@ -1143,7 +1143,7 @@ async function refresh() {
         workersBody.appendChild(tr);
       });
 
-      updateBlocksChartFromBlocks(blocks, (cached.stats.blocks || []).length, filter);
+      updateBlocksChart(cached.stats, blocks, filter, dayFilter);
 
       return;
     }
@@ -1487,7 +1487,7 @@ setInterval(() => {
     workersBody.appendChild(tr);
   });
 
-  updateBlocksChartFromBlocks(blocks, (cached.stats.blocks || []).length, filter);
+  updateBlocksChart(cached.stats, blocks, filter, dayFilter);
 })();
 initCollapsibles();
 refresh();

@@ -1,5 +1,7 @@
 # Qaspa / Rusty Kaspa tree inventory
 
+> **Historical planning snapshot — 2026-12-09.** The selected synchronization was integrated by [PR #29](https://github.com/qaspa-org/qaspa/pull/29). These pinned ledgers, plans, and tools are retained for provenance and reproducibility, not as a new implementation assignment or current runtime qualification. For remaining work use [current product status](../../product/STATUS.md) and [acceptance ledger](../../product/REMAINING_WORK_LEDGER.md). Preserve current master workflow policy and existing TEST_COMMANDS.md; do not reapply old patches or promote deferred Stage A scope.
+
 **For implementers and agents:** begin with [START_HERE.md](./START_HERE.md). It explains the decisions, reading order, first packages, preservation requirements and verification rules.
 
 This is a source-tree snapshot manifest for migration planning. It inventories tracked Git blobs, not directories. It does not by itself prove semantic compatibility or safe porting.

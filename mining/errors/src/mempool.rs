@@ -18,11 +18,17 @@ pub enum RuleError {
     #[error("at least one outpoint of transaction is lacking a matching UTXO entry")]
     RejectMissingOutpoint,
 
+    #[error("at least one outpoint of the transaction is impossible to have a matching UTXO entry")]
+    RejectImpossibleOutpoint,
+
     #[error("transaction {0} was already accepted by the consensus")]
     RejectAlreadyAccepted(TransactionId),
 
     #[error("transaction {0} is already in the mempool")]
     RejectDuplicate(TransactionId),
+
+    #[error("coinbase transaction {0} cannot be added to the mempool")]
+    RejectCoinbase(TransactionId),
 
     #[error("output {0} already spent by transaction {1} in the mempool")]
     RejectDoubleSpendInMempool(TransactionOutpoint, TransactionId),

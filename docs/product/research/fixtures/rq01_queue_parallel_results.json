@@ -1,0 +1,11 @@
+{
+  "adds": 78355,
+  "below_boundary": 46,
+  "exact_boundary": 40,
+  "fallback": 2213,
+  "fast": 2723,
+  "fast_nonempty": 2376,
+  "full_openings": 536,
+  "spends": 75907,
+  "transitions": 4936
+}

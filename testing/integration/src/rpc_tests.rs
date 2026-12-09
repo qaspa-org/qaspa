@@ -229,6 +229,19 @@ async fn sanity_test() {
                 tst!(op, "see SubmitBlock")
             }
 
+            KaspadPayloadOps::GetBlockRewardInfo => {
+                let rpc_client = client.clone();
+                tst!(op, {
+                    let response = rpc_client
+                        .get_block_reward_info_call(None, GetBlockRewardInfoRequest { hash: SIMNET_GENESIS.hash })
+                        .await
+                        .unwrap();
+
+                    assert_eq!(response.block_color, RpcBlockColor::Unknown);
+                    assert_eq!(response.header.hash, SIMNET_GENESIS.hash);
+                })
+            }
+
             KaspadPayloadOps::GetCurrentNetwork => {
                 let rpc_client = client.clone();
                 tst!(op, {
@@ -1452,7 +1465,16 @@ async fn test_get_block_template_multiple_red_aggregation() {
     // Mine initial block
     let regular_address = Address::new(Prefix::Simnet, Version::PubKey, &[0u8; 32]);
     let initial_template = client.get_block_template(regular_address.clone(), vec![]).await.unwrap();
-    client.submit_block(initial_template.block, false).await.unwrap();
+    let initial_header: Header = (&initial_template.block.header).try_into().unwrap();
+    let submitted = client.submit_block(initial_template.block, false).await.unwrap();
+    assert_eq!(submitted.report, SubmitBlockReport::Success);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while client.get_sink().await.unwrap().sink != initial_header.hash {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("initial block must become the selected sink");
 
     // Create 5 competing blocks with the same parent
     // With k=2: max k+1=3 blue, so at least 5-3=2 red
@@ -1465,10 +1487,33 @@ async fn test_get_block_template_multiple_red_aggregation() {
         templates.push(template);
     }
 
-    // Submit all competing blocks
+    // Ensure these are siblings, not templates from different virtual states.
+    let first_parents = &templates[0].block.header.parents_by_level;
+    assert!(templates.iter().all(|template| &template.block.header.parents_by_level == first_parents));
+    let before_siblings = client.get_block_dag_info().await.unwrap().block_count;
+
+    // Submit all competing blocks and retain their hashes for reward RPC qualification.
+    let mut competing_hashes = Vec::with_capacity(NUM_COMPETING_BLOCKS);
     for template in templates {
-        client.submit_block(template.block, false).await.unwrap();
+        let header: Header = (&template.block.header).try_into().unwrap();
+        competing_hashes.push(header.hash);
+        let submitted = client.submit_block(template.block, false).await.unwrap();
+        assert_eq!(submitted.report, SubmitBlockReport::Success);
     }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let dag = client.get_block_dag_info().await.unwrap();
+            if dag.block_count >= before_siblings + NUM_COMPETING_BLOCKS as u64
+                && competing_hashes.iter().all(|hash| dag.tip_hashes.contains(hash))
+                && competing_hashes.iter().all(|hash| dag.virtual_parent_hashes.contains(hash))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("all competing blocks must be virtual parents");
 
     // Get final block template with stealth address
     let stealth_secret = StealthSecretKey::generate().unwrap();
@@ -1513,7 +1558,83 @@ async fn test_get_block_template_multiple_red_aggregation() {
 
     assert_eq!(actual_red_reward, expected_red_reward, "Red reward should be subsidy × num_red_blocks");
 
-    println!("Multiple red aggregation test passed!");
+    // Red rewards in this coinbase belong to the merging block's miner,
+    // not to any sibling. Sibling RPC rewards account only for blue outputs.
+    let final_header: Header = (&final_template.block.header).try_into().unwrap();
+    let merging_hash = final_header.hash;
+    let coinbase_total = final_coinbase.outputs.iter().map(|output| output.value).sum::<u64>();
+
+    let submit = client.submit_block(final_template.block, false).await.unwrap();
+    assert_eq!(submit.report, SubmitBlockReport::Success);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let sink = client.get_sink_call(None, GetSinkRequest {}).await.unwrap().sink;
+            if sink == merging_hash {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("merging block should become the selected sink");
+
+    let mut blue_count = 0;
+    let mut red_count = 0;
+    let mut blue_reward_total = 0u64;
+    for hash in competing_hashes {
+        let reward = client.get_block_reward_info_call(None, GetBlockRewardInfoRequest { hash }).await.unwrap();
+        assert_eq!(reward.merging_chain_block_hash, Some(merging_hash));
+
+        match reward.block_color {
+            RpcBlockColor::Blue => {
+                blue_count += 1;
+                let amount = reward.reward_amount.expect("blue block must expose its coinbase reward");
+                assert_eq!(amount, expected_subsidy, "a blue sibling must not receive the merger's red aggregate");
+                blue_reward_total = blue_reward_total.checked_add(amount).expect("reward total must not overflow");
+            }
+            RpcBlockColor::Red => {
+                red_count += 1;
+                assert!(reward.reward_amount.is_none(), "red blocks must not receive a separate blue reward");
+            }
+            _ => panic!("merged sibling must be classified as blue or red"),
+        }
+    }
+    assert_eq!(blue_count, 3, "k=2 with five siblings must select three blue blocks");
+    assert_eq!(red_count, 2, "k=2 with five siblings must classify two red blocks");
+    assert_eq!(
+        blue_reward_total + actual_red_reward,
+        coinbase_total,
+        "blue sibling rewards plus the merger's own red aggregate must equal actual coinbase outputs"
+    );
+
+    let unmerged = client.get_block_reward_info_call(None, GetBlockRewardInfoRequest { hash: merging_hash }).await.unwrap();
+    assert_eq!(unmerged.block_color, RpcBlockColor::Unknown);
+    assert!(unmerged.reward_amount.is_none());
+    assert!(unmerged.merging_chain_block_hash.is_none());
+
+    // Once a child merges this block, its reward includes its own red aggregate
+    // and the blue payout in the child's coinbase.
+    let child = client.get_block_template(regular_address, vec![]).await.unwrap();
+    let child_header: Header = (&child.block.header).try_into().unwrap();
+    let child_outputs = &child.block.transactions[0].outputs;
+    assert_eq!(child_outputs.len(), 1, "the merger is the child's sole blue parent");
+    let child_blue_reward = child_outputs[0].value;
+    assert_eq!(child_blue_reward, expected_subsidy);
+    let submitted = client.submit_block(child.block, false).await.unwrap();
+    assert_eq!(submitted.report, SubmitBlockReport::Success);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while client.get_sink().await.unwrap().sink != child_header.hash {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("child must become the selected sink");
+    let merger_reward = client.get_block_reward_info(merging_hash).await.unwrap();
+    assert_eq!(merger_reward.block_color, RpcBlockColor::Blue);
+    assert_eq!(merger_reward.merging_chain_block_hash, Some(child_header.hash));
+    assert_eq!(merger_reward.reward_amount, Some(child_blue_reward + actual_red_reward));
+
+    println!("Multiple red aggregation and reward RPC test passed!");
 
     // Cleanup
     std::fs::remove_file(&override_file).ok();

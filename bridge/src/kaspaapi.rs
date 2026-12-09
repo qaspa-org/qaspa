@@ -1,3 +1,4 @@
+use crate::app_config::ExpectedPqIdentity;
 use crate::log_colors::LogColors;
 use crate::share_handler::KaspaApiTrait;
 use anyhow::{Context, Result};
@@ -8,11 +9,13 @@ use kaspa_notify::{listener::ListenerId, scope::NewBlockTemplateScope};
 use kaspa_rpc_core::notify::mode::NotificationMode;
 use kaspa_rpc_core::{
     GetBlockDagInfoRequest, GetBlockTemplateRequest, GetConnectedPeerInfoRequest, GetCurrentBlockColorRequest, GetInfoRequest,
-    GetServerInfoRequest, Notification, RpcHash, RpcRawBlock, SubmitBlockRequest, SubmitBlockResponse, api::rpc::RpcApi,
+    GetServerInfoRequest, GetServerInfoResponse, Notification, RpcHash, RpcRawBlock, SubmitBlockRequest, SubmitBlockResponse,
+    api::rpc::RpcApi,
 };
 use once_cell::sync::Lazy;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -104,6 +107,10 @@ impl BlockSubmitGuard {
     fn remove(&mut self, hash: &str, now: Instant) {
         self.prune(now);
         self.entries.remove(hash);
+        // A confirmed rejection permits re-submission. Remove the old FIFO
+        // slot too: otherwise a later insertion of this hash can be evicted
+        // ahead of older unrelated entries by a stale queue position.
+        self.order.retain(|entry| entry != hash);
     }
 }
 
@@ -131,154 +138,222 @@ pub static NODE_STATUS: Lazy<Mutex<NodeStatusSnapshot>> = Lazy::new(|| Mutex::ne
 /// Kaspa API client wrapper using RPC client
 /// Both use gRPC under the hood, but through an RPC client wrapper abstraction
 pub struct KaspaApi {
-    client: Arc<GrpcClient>,
+    client: RwLock<Arc<GrpcClient>>,
+    reconnect: tokio::sync::Mutex<()>,
+    address: String,
+    expected_identity: Option<ExpectedPqIdentity>,
+    shutdown_rx: watch::Receiver<bool>,
+    notification_tx: mpsc::UnboundedSender<Notification>,
     notification_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<Notification>>>>,
-    connected: Arc<Mutex<bool>>,
     coinbase_tag: Vec<u8>,
 }
 
+const NODE_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn node_operation<T, E>(
+    shutdown_rx: &watch::Receiver<bool>,
+    operation: impl Future<Output = std::result::Result<T, E>>,
+) -> Result<T>
+where
+    E: Into<anyhow::Error>,
+{
+    let mut shutdown_rx = shutdown_rx.clone();
+    tokio::select! {
+        biased;
+        _ = shutdown_rx.wait_for(|v| *v) => Err(anyhow::anyhow!("shutdown requested")),
+        result = tokio::time::timeout(NODE_OPERATION_TIMEOUT, operation) => {
+            result.context("node operation timed out")?.map_err(Into::into)
+        }
+    }
+}
+
+fn verify_node_identity(info: &GetServerInfoResponse, expected: Option<ExpectedPqIdentity>) -> Result<()> {
+    match expected {
+        Some(expected) => info.verify_pq_identity(expected.chain_id, expected.genesis_hash).context("PQ node identity mismatch"),
+        None if info.pq_chain_id.is_some() || info.pq_payment_version.is_some() => {
+            Err(anyhow::anyhow!("PQ node identity requires configured expected_pq_identity (chain_id and genesis_hash)"))
+        }
+        None => Ok(()),
+    }
+}
+
+async fn disconnect_client(client: &GrpcClient) {
+    // Wake the direct-mode forwarder even when the transport has already stopped.
+    client.notification_channel_receiver().close();
+    if let Err(error) = tokio::time::timeout(NODE_OPERATION_TIMEOUT, client.disconnect()).await {
+        warn!("node client disconnect timed out: {error}");
+    }
+}
+
+async fn connect_client(address: &str, shutdown_rx: &watch::Receiver<bool>) -> Result<Arc<GrpcClient>> {
+    // A request validated on this connection must never be replayed on a replacement.
+    let client = node_operation(
+        shutdown_rx,
+        GrpcClient::connect_with_args(
+            NotificationMode::Direct,
+            address.to_owned(),
+            None,
+            false,
+            None,
+            false,
+            Some(10_000),
+            Default::default(),
+        ),
+    )
+    .await?;
+    Ok(Arc::new(client))
+}
+
+// A caller may cancel setup while it owns a live but unpublished connection.
+// Ensure that connection's background tasks are stopped as well.
+struct PendingClient(Option<Arc<GrpcClient>>);
+
+impl Drop for PendingClient {
+    fn drop(&mut self) {
+        if let Some(client) = self.0.take() {
+            tokio::spawn(async move {
+                disconnect_client(&client).await;
+            });
+        }
+    }
+}
+
+async fn prepare_client(
+    client: &Arc<GrpcClient>,
+    expected: Option<ExpectedPqIdentity>,
+    shutdown_rx: &watch::Receiver<bool>,
+) -> Result<()> {
+    let mut pending = PendingClient(Some(client.clone()));
+    let result = async {
+        let info = node_operation(shutdown_rx, client.get_server_info()).await?;
+        verify_node_identity(&info, expected)?;
+        // Retain transient subscription retry, bounded by the same setup deadline.
+        node_operation(shutdown_rx, async {
+            loop {
+                match client.start_notify(ListenerId::default(), NewBlockTemplateScope {}.into()).await {
+                    Ok(()) => return Ok::<_, kaspa_rpc_core::RpcError>(()),
+                    Err(error) if !client.is_connected() => return Err(error),
+                    Err(error) => warn!("node template subscription not ready: {error}"),
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        disconnect_client(client).await;
+    }
+    pending.0 = None;
+    result
+}
+
 impl KaspaApi {
-    /// Create a new Kaspa API client
-    pub async fn new(
+    /// Legacy configuration shares the same verified connection path, without PQ trust.
+    pub async fn new(address: String, coinbase_tag_suffix: Option<String>, shutdown_rx: watch::Receiver<bool>) -> Result<Arc<Self>> {
+        Self::new_with_identity(address, coinbase_tag_suffix, None, shutdown_rx).await
+    }
+
+    pub async fn new_with_identity(
         address: String,
         coinbase_tag_suffix: Option<String>,
+        expected_identity: Option<ExpectedPqIdentity>,
         mut shutdown_rx: watch::Receiver<bool>,
     ) -> Result<Arc<Self>> {
-        info!("Connecting to Kaspa node at {}", address);
-
-        // GrpcClient requires explicit "grpc://" prefix for connection
-        // Always add it if not present (avoids unnecessary connection failure)
-        let grpc_address = if address.starts_with("grpc://") { address.clone() } else { format!("grpc://{}", address) };
-
-        // Log connection attempt (detailed logs moved to debug)
-        debug!("{} {}", LogColors::api("[API]"), LogColors::label("Establishing RPC connection to Kaspa node:"));
-        debug!("{} {} {}", LogColors::api("[API]"), LogColors::label("  - Address:"), &grpc_address);
-        debug!("{} {} {}", LogColors::api("[API]"), LogColors::label("  - Protocol:"), "gRPC (via RPC client wrapper)");
-
-        let mut attempt: u64 = 0;
-        let mut backoff_ms: u64 = 250;
-
+        let address = if address.starts_with("grpc://") { address } else { format!("grpc://{address}") };
+        info!("Connecting to node at {address}");
+        let mut backoff_ms = 250;
         let client = loop {
-            attempt += 1;
-            let connect_fut = GrpcClient::connect_with_args(
-                NotificationMode::Direct,
-                grpc_address.clone(),
-                None,
-                true,
-                None,
-                false,
-                Some(500_000),
-                Default::default(),
-            );
-
-            let res = tokio::select! {
-                _ = shutdown_rx.wait_for(|v| *v) => {
-                    return Err(anyhow::anyhow!("shutdown requested"));
-                }
-                res = connect_fut => res,
-            };
-
-            match res {
-                Ok(client) => break Arc::new(client),
-                Err(e) => {
-                    let backoff = Duration::from_millis(backoff_ms);
-                    warn!(
-                        "failed to connect to kaspa node at {} (attempt {}): {}, retrying in {:.2}s",
-                        grpc_address,
-                        attempt,
-                        e,
-                        backoff.as_secs_f64()
-                    );
-
+            match connect_client(&address, &shutdown_rx).await {
+                Ok(client) => break client,
+                Err(error) => {
+                    warn!("node connection failed: {error}; retrying in {backoff_ms} ms");
                     tokio::select! {
-                        _ = shutdown_rx.wait_for(|v| *v) => {
-                            return Err(anyhow::anyhow!("shutdown requested"));
-                        }
-                        _ = sleep(backoff) => {}
+                        _ = shutdown_rx.wait_for(|v| *v) => return Err(anyhow::anyhow!("shutdown requested")),
+                        _ = sleep(Duration::from_millis(backoff_ms)) => {}
                     }
-
-                    backoff_ms = (backoff_ms.saturating_mul(2)).min(5_000);
+                    backoff_ms = (backoff_ms * 2).min(5_000);
                 }
             }
         };
+        prepare_client(&client, expected_identity, &shutdown_rx).await?;
+        let (notification_tx, notification_rx) = mpsc::unbounded_channel();
+        let api = Arc::new(Self {
+            client: RwLock::new(client.clone()),
+            reconnect: tokio::sync::Mutex::new(()),
+            address,
+            expected_identity,
+            shutdown_rx: shutdown_rx.clone(),
+            notification_tx,
+            notification_rx: Arc::new(Mutex::new(Some(notification_rx))),
+            coinbase_tag: build_coinbase_tag_bytes(coinbase_tag_suffix.as_deref()),
+        });
+        api.forward_notifications(client);
+        let stats_api = api.clone();
+        let mut stats_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = stats_shutdown.wait_for(|v| *v) => {},
+                _ = stats_api.start_stats_thread() => {},
+            }
+        });
+        let status_api = api.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = shutdown_rx.wait_for(|v| *v) => {},
+                _ = status_api.start_node_status_thread() => {},
+            }
+        });
+        Ok(api)
+    }
 
-        // Log successful connection (detailed logs moved to debug)
-        debug!("{} {}", LogColors::api("[API]"), LogColors::block("RPC Connection Established Successfully"));
-        debug!("{} {} {}", LogColors::api("[API]"), LogColors::label("  - Connected to:"), &grpc_address);
-        debug!("{} {} {}", LogColors::api("[API]"), LogColors::label("  - Connection Type:"), "gRPC (via RPC client wrapper)");
-
-        // Start the client (no notify needed for Direct mode)
-        client.start(None).await;
-
-        // Subscribe to block template notifications
-        // Some nodes may take time to accept notification subscriptions; retry until it succeeds.
-        // This retry logic with exponential backoff handles transient failures where nodes are not
-        // immediately ready to accept subscriptions after connection, preventing tight-looping and log spam.
-        let mut attempt: u64 = 0;
-        let mut backoff_ms: u64 = 250;
-        loop {
-            attempt += 1;
-            let notify_fut = client.start_notify(ListenerId::default(), NewBlockTemplateScope {}.into());
-
-            let res = tokio::select! {
-                _ = shutdown_rx.wait_for(|v| *v) => {
-                    return Err(anyhow::anyhow!("shutdown requested"));
-                }
-                res = notify_fut => res,
-            };
-
-            match res {
-                Ok(_) => break,
-                Err(e) => {
-                    let backoff = Duration::from_millis(backoff_ms);
-                    warn!(
-                        "failed to subscribe to block template notifications (attempt {}): {}, retrying in {:.2}s",
-                        attempt,
-                        e,
-                        backoff.as_secs_f64()
-                    );
-
-                    tokio::select! {
-                        _ = shutdown_rx.wait_for(|v| *v) => {
-                            return Err(anyhow::anyhow!("shutdown requested"));
-                        }
-                        _ = sleep(backoff) => {}
+    fn forward_notifications(&self, client: Arc<GrpcClient>) {
+        let receiver = client.notification_channel_receiver();
+        let sender = self.notification_tx.clone();
+        let mut shutdown_rx = self.shutdown_rx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = shutdown_rx.wait_for(|v| *v) => break,
+                    notification = receiver.recv() => match notification {
+                        Ok(notification) => if sender.send(notification).is_err() { break; },
+                        Err(_) => break,
                     }
-                    backoff_ms = (backoff_ms.saturating_mul(2)).min(5_000);
                 }
+            }
+            disconnect_client(&client).await;
+        });
+    }
+
+    async fn verified_client(&self) -> Result<Arc<GrpcClient>> {
+        let mut client = self.client.read().clone();
+        if !client.is_connected() {
+            // Serialize replacements, not ordinary RPC calls. Waits and setup are bounded.
+            let mut shutdown_rx = self.shutdown_rx.clone();
+            let _reconnect = tokio::select! {
+                _ = shutdown_rx.wait_for(|v| *v) => return Err(anyhow::anyhow!("shutdown requested")),
+                guard = tokio::time::timeout(NODE_OPERATION_TIMEOUT, self.reconnect.lock()) => guard.context("node reconnect busy")?,
+            };
+            client = self.client.read().clone();
+            if !client.is_connected() {
+                *NODE_STATUS.lock() = NodeStatusSnapshot::default();
+                // Retire the old receiver and timeout monitor before any new setup.
+                disconnect_client(&client).await;
+                let replacement = connect_client(&self.address, &self.shutdown_rx).await?;
+                prepare_client(&replacement, self.expected_identity, &self.shutdown_rx).await?;
+                self.forward_notifications(replacement.clone());
+                *self.client.write() = replacement.clone();
+                client = replacement;
             }
         }
-
-        // Start receiving notifications
-        let notification_rx = {
-            let receiver = client.notification_channel_receiver();
-            // Convert async_channel::Receiver to tokio::sync::mpsc::UnboundedReceiver
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let receiver_clone = receiver.clone();
-            tokio::spawn(async move {
-                while let Ok(notification) = receiver_clone.recv().await {
-                    let _ = tx.send(notification);
-                }
-            });
-            Arc::new(Mutex::new(Some(rx)))
-        };
-
-        let coinbase_tag = build_coinbase_tag_bytes(coinbase_tag_suffix.as_deref());
-        let api = Arc::new(Self { client, notification_rx, connected: Arc::new(Mutex::new(true)), coinbase_tag });
-
-        // Start network stats thread
-        let api_clone = Arc::clone(&api);
-        tokio::spawn(async move {
-            api_clone.start_stats_thread().await;
-        });
-
-        // Start node status polling thread (for console status display)
-        let api_clone = Arc::clone(&api);
-        tokio::spawn(async move {
-            api_clone.start_node_status_thread().await;
-        });
-
-        Ok(api)
+        let info = node_operation(&self.shutdown_rx, client.get_server_info()).await?;
+        if let Err(error) = verify_node_identity(&info, self.expected_identity) {
+            *NODE_STATUS.lock() = NodeStatusSnapshot::default();
+            disconnect_client(&client).await;
+            return Err(error);
+        }
+        Ok(client)
     }
 
     /// Start network stats thread
@@ -291,15 +366,21 @@ impl KaspaApi {
         loop {
             interval.tick().await;
 
-            // Get block DAG info
-            // GetBlockDagInfoRequest is a unit struct, construct directly
-            let dag_response = match self.client.get_block_dag_info_call(None, GetBlockDagInfoRequest {}).await {
-                Ok(r) => r,
-                Err(e) => {
-                    warn!("failed to get network hashrate from kaspa, prom stats will be out of date: {}", e);
+            let client = match self.verified_client().await {
+                Ok(client) => client,
+                Err(error) => {
+                    warn!("node unavailable for network stats: {error}");
                     continue;
                 }
             };
+            let dag_response =
+                match node_operation(&self.shutdown_rx, client.get_block_dag_info_call(None, GetBlockDagInfoRequest {})).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        warn!("failed to get network hashrate from kaspa, prom stats will be out of date: {}", e);
+                        continue;
+                    }
+                };
 
             // Get tip hash (first one)
             // tip_hashes is Vec<Hash> in the response (already parsed)
@@ -314,10 +395,11 @@ impl KaspaApi {
             // Estimate network hashes per second
             // new(window_size: u32, start_hash: Option<RpcHash>)
             // RpcHash is the same as Hash, so we can use tip_hash directly
-            let hashrate_response = match self
-                .client
-                .estimate_network_hashes_per_second_call(None, EstimateNetworkHashesPerSecondRequest::new(1000, tip_hash))
-                .await
+            let hashrate_response = match node_operation(
+                &self.shutdown_rx,
+                client.estimate_network_hashes_per_second_call(None, EstimateNetworkHashesPerSecondRequest::new(1000, tip_hash)),
+            )
+            .await
             {
                 Ok(r) => r,
                 Err(e) => {
@@ -336,18 +418,30 @@ impl KaspaApi {
         loop {
             interval.tick().await;
 
-            let connected = self.client.is_connected();
-
-            let server_info_fut = self.client.get_server_info_call(None, GetServerInfoRequest {});
-            let dag_info_fut = self.client.get_block_dag_info_call(None, GetBlockDagInfoRequest {});
-            let peers_fut = self.client.get_connected_peer_info_call(None, GetConnectedPeerInfoRequest {});
-            let info_fut = self.client.get_info_call(None, GetInfoRequest {});
+            let client = match self.verified_client().await {
+                Ok(client) => client,
+                Err(_) => {
+                    *NODE_STATUS.lock() = NodeStatusSnapshot::default();
+                    continue;
+                }
+            };
+            let server_info_fut = node_operation(&self.shutdown_rx, client.get_server_info_call(None, GetServerInfoRequest {}));
+            let dag_info_fut = node_operation(&self.shutdown_rx, client.get_block_dag_info_call(None, GetBlockDagInfoRequest {}));
+            let peers_fut =
+                node_operation(&self.shutdown_rx, client.get_connected_peer_info_call(None, GetConnectedPeerInfoRequest {}));
+            let info_fut = node_operation(&self.shutdown_rx, client.get_info_call(None, GetInfoRequest {}));
 
             let (server_info, dag_info, peers_info, info_resp) = tokio::join!(server_info_fut, dag_info_fut, peers_fut, info_fut);
 
             let mut snapshot = NODE_STATUS.lock();
+            *snapshot = NodeStatusSnapshot::default();
+            if !client.is_connected()
+                || server_info.as_ref().is_ok_and(|info| verify_node_identity(info, self.expected_identity).is_err())
+            {
+                continue;
+            }
             snapshot.last_updated = Some(std::time::Instant::now());
-            snapshot.is_connected = connected;
+            snapshot.is_connected = true;
 
             if let Ok(server_info) = server_info {
                 snapshot.is_synced = Some(server_info.is_synced);
@@ -384,6 +478,10 @@ impl KaspaApi {
 
     /// Submit a block
     pub async fn submit_block(&self, block: Block) -> Result<SubmitBlockResponse> {
+        // A failed reconnect or identity check happens before the block is
+        // marked or sent: the node cannot have it, so say so explicitly
+        // rather than leave it to lost-acknowledgement reconciliation.
+        let client = self.verified_client().await.map_err(|e| anyhow::anyhow!("{BLOCK_NOT_SENT} {e:#}"))?;
         // Use kaspa_consensus_core::hashing::header::hash() for block hash calculation
         // In Kaspa, the block hash is the header hash (transactions are represented by hash_merkle_root in header)
         use kaspa_consensus_core::hashing::header;
@@ -417,19 +515,13 @@ impl KaspaApi {
 
         // Submit block (don't allow non-DAA blocks)
         debug!("{} {}", LogColors::api("[API]"), "Calling submit_block via RPC client...");
-        let result =
-            self.client.submit_block_call(None, SubmitBlockRequest::new(rpc_block, false)).await.context("Failed to submit block");
+        let result = node_operation(&self.shutdown_rx, client.submit_block_call(None, SubmitBlockRequest::new(rpc_block, false)))
+            .await
+            .context("Failed to submit block");
 
-        if let Err(e) = &result {
-            let error_str = e.to_string();
-            let is_duplicate = error_str.contains("ErrDuplicateBlock") || error_str.contains("duplicate");
-            if !is_duplicate {
-                let now = Instant::now();
-                let mut guard = BLOCK_SUBMIT_GUARD.lock();
-                guard.remove(&block_hash, now);
-            }
-        }
-
+        // A transport error is not a confirmed rejection: the node may have
+        // accepted the block before its RPC reply was lost. Retain the existing
+        // hash guard until its bounded TTL; a definitive Reject below clears it.
         match &result {
             Ok(response) => {
                 // IMPORTANT: The RPC call can succeed while the node still rejects the block.
@@ -486,7 +578,8 @@ impl KaspaApi {
 
                 // Optional: Check if block appears in tip hashes (verifies propagation)
                 // This is informational only - block may still propagate even if not immediately in tips
-                let client_clone = Arc::clone(&self.client);
+                let client_clone = client.clone();
+                let shutdown_rx = self.shutdown_rx.clone();
                 let block_hash_clone = block_hash.clone();
                 let block_hash_for_check = header::hash(&block.header); // Use the actual Hash type
                 tokio::spawn(async move {
@@ -494,7 +587,9 @@ impl KaspaApi {
                     tokio::time::sleep(Duration::from_secs(2)).await;
 
                     // Check if block appears in tip hashes
-                    if let Ok(dag_response) = client_clone.get_block_dag_info_call(None, GetBlockDagInfoRequest {}).await {
+                    if let Ok(dag_response) =
+                        node_operation(&shutdown_rx, client_clone.get_block_dag_info_call(None, GetBlockDagInfoRequest {})).await
+                    {
                         // Check if our block hash is in tip hashes
                         let in_tips = dag_response.tip_hashes.contains(&block_hash_for_check);
 
@@ -579,31 +674,14 @@ impl KaspaApi {
         result
     }
 
-    /// Wait for node to sync
-    async fn wait_for_sync(&self) -> Result<()> {
-        loop {
-            match self.client.get_sync_status().await {
-                Ok(is_synced) => {
-                    if is_synced {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    debug!("failed to get sync status: {}, retrying...", e);
-                }
-            }
-
-            sleep(Duration::from_secs(10)).await;
-        }
-
-        Ok(())
-    }
-
     pub async fn wait_for_sync_with_shutdown(&self, mut shutdown_rx: watch::Receiver<bool>) -> Result<()> {
         debug!("checking kaspad sync state");
 
         loop {
-            let sync_fut = self.client.get_sync_status();
+            let sync_fut = async {
+                let client = self.verified_client().await?;
+                node_operation(&self.shutdown_rx, client.get_sync_status()).await
+            };
             let sync_res = tokio::select! {
                 _ = shutdown_rx.wait_for(|v| *v) => {
                     return Err(anyhow::anyhow!("shutdown requested"));
@@ -638,7 +716,7 @@ impl KaspaApi {
 
     /// Check if connected
     pub fn is_connected(&self) -> bool {
-        *self.connected.lock()
+        !*self.shutdown_rx.borrow() && self.client.read().is_connected()
     }
 
     /// Get block template for a client
@@ -649,15 +727,17 @@ impl KaspaApi {
         let mut last_error = None;
 
         for attempt in 0..max_retries {
+            let client = self.verified_client().await?;
             // Parse wallet address each time (in case Address doesn't implement Clone)
             let address =
                 Address::try_from(wallet_addr).map_err(|e| anyhow::anyhow!("Could not decode address {}: {}", wallet_addr, e))?;
 
             // Request block template using RPC client wrapper
-            let response = match self
-                .client
-                .get_block_template_call(None, GetBlockTemplateRequest::new(address, self.coinbase_tag.clone()))
-                .await
+            let response = match node_operation(
+                &self.shutdown_rx,
+                client.get_block_template_call(None, GetBlockTemplateRequest::new(address, self.coinbase_tag.clone())),
+            )
+            .await
             {
                 Ok(r) => r,
                 Err(e) => {
@@ -737,15 +817,17 @@ impl KaspaApi {
 
     /// Get balances by addresses (for Prometheus metrics)
     pub async fn get_balances_by_addresses(&self, addresses: &[String]) -> Result<Vec<(String, u64)>> {
+        let client = self.verified_client().await?;
         let parsed_addresses: Result<Vec<Address>, _> = addresses.iter().map(|addr| Address::try_from(addr.as_str())).collect();
 
         let addresses = parsed_addresses.map_err(|e| anyhow::anyhow!("Failed to parse addresses: {:?}", e))?;
 
-        let utxos = self
-            .client
-            .get_utxos_by_addresses_call(None, kaspa_rpc_core::GetUtxosByAddressesRequest::new(addresses))
-            .await
-            .context("Failed to get UTXOs by addresses")?;
+        let utxos = node_operation(
+            &self.shutdown_rx,
+            client.get_utxos_by_addresses_call(None, kaspa_rpc_core::GetUtxosByAddressesRequest::new(addresses)),
+        )
+        .await
+        .context("Failed to get UTXOs by addresses")?;
 
         // Calculate balances from UTXOs
         // Group entries by address
@@ -762,11 +844,26 @@ impl KaspaApi {
         Ok(balances)
     }
 
-    pub async fn get_current_block_color(&self, block_hash: &str) -> Result<bool> {
+    /// Reconcile an uncertain submission without confusing acceptance with reward
+    /// attribution. An unmerged selected tip has no BLUE/RED merger context yet.
+    pub async fn block_observed(&self, block_hash: &str) -> Result<bool> {
+        let client = self.verified_client().await?;
         let hash = RpcHash::from_str(block_hash).context("Failed to parse block hash")?;
-        let resp = self
-            .client
-            .get_current_block_color_call(None, GetCurrentBlockColorRequest { hash })
+        let dag = node_operation(&self.shutdown_rx, client.get_block_dag_info_call(None, GetBlockDagInfoRequest {})).await?;
+        if dag.sink == hash {
+            return Ok(true);
+        }
+        // Only a successful merged-context query establishes presence here.
+        // Header-only or merely stored side blocks do not suffice.
+        node_operation(&self.shutdown_rx, client.get_current_block_color_call(None, GetCurrentBlockColorRequest { hash }))
+            .await
+            .map(|_| true)
+    }
+
+    pub async fn get_current_block_color(&self, block_hash: &str) -> Result<bool> {
+        let client = self.verified_client().await?;
+        let hash = RpcHash::from_str(block_hash).context("Failed to parse block hash")?;
+        let resp = node_operation(&self.shutdown_rx, client.get_current_block_color_call(None, GetCurrentBlockColorRequest { hash }))
             .await
             .context("Failed to query current block color")?;
         Ok(resp.blue)
@@ -775,73 +872,12 @@ impl KaspaApi {
     /// Start listening for block template notifications
     /// Uses RegisterForNewBlockTemplateNotifications with ticker fallback
     /// This provides immediate notifications when new blocks are available, with polling as fallback
-    pub async fn start_block_template_listener<F>(self: Arc<Self>, block_wait_time: Duration, mut block_cb: F) -> Result<()>
+    pub async fn start_block_template_listener<F>(self: Arc<Self>, block_wait_time: Duration, block_cb: F) -> Result<()>
     where
         F: FnMut() + Send + 'static,
     {
-        let mut rx = self.notification_rx.lock().take().ok_or_else(|| anyhow::anyhow!("Notification receiver already taken"))?;
-
-        let api_clone = Arc::clone(&self);
-        tokio::spawn(async move {
-            let mut restart_channel = true;
-            let mut ticker = tokio::time::interval(block_wait_time);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-            loop {
-                // Check sync state and reconnect if needed
-                if let Err(e) = api_clone.wait_for_sync().await {
-                    error!("error checking kaspad sync state, attempting reconnect: {}", e);
-                    // Note: gRPC client handles reconnection automatically, but we log it
-                    // In Go, reconnect() is called explicitly, but Rust gRPC handles it
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    restart_channel = true;
-                }
-
-                // Re-register for notifications if needed
-                if restart_channel {
-                    // In Go, RegisterForNewBlockTemplateNotifications is called here when restartChannel is true
-                    // In Rust, we already subscribed in new(), and the notification channel persists
-                    // If the connection is lost, the gRPC client handles reconnection automatically
-                    // The notification subscription should be maintained by the gRPC client
-                    // If notifications stop working, we'll fall back to ticker polling
-                    restart_channel = false;
-                }
-
-                // Wait for either notification or ticker timeout
-                tokio::select! {
-                    // Notification received
-                    notification_result = rx.recv() => {
-                        match notification_result {
-                            Some(Notification::NewBlockTemplate(_)) => {
-                                // Drain any additional notifications
-                                while rx.try_recv().is_ok() {}
-
-                                // Call callback
-                                block_cb();
-
-                                // Reset ticker
-                                ticker = tokio::time::interval(block_wait_time);
-                                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                            }
-                            Some(_) => {
-                                // Other notification types - ignore
-                            }
-                            None => {
-                                // Channel closed - exit loop
-                                warn!("Block template notification channel closed");
-                                break;
-                            }
-                        }
-                    }
-                    // Ticker timeout - manually check for new blocks
-                    _ = ticker.tick() => {
-                        block_cb();
-                    }
-                }
-            }
-        });
-
-        Ok(())
+        let shutdown_rx = self.shutdown_rx.clone();
+        self.start_block_template_listener_with_shutdown(block_wait_time, shutdown_rx, block_cb).await
     }
 
     pub async fn start_block_template_listener_with_shutdown<F>(
@@ -857,7 +893,6 @@ impl KaspaApi {
 
         let api_clone = Arc::clone(&self);
         tokio::spawn(async move {
-            let mut restart_channel = true;
             let mut ticker = tokio::time::interval(block_wait_time);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -866,14 +901,9 @@ impl KaspaApi {
                     break;
                 }
 
-                if let Err(e) = api_clone.wait_for_sync().await {
-                    error!("error checking kaspad sync state, attempting reconnect: {}", e);
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    restart_channel = true;
-                }
-
-                if restart_channel {
-                    restart_channel = false;
+                if let Err(error) = api_clone.wait_for_sync_with_shutdown(shutdown_rx.clone()).await {
+                    debug!("block template listener stopped: {error}");
+                    break;
                 }
 
                 tokio::select! {
@@ -908,8 +938,15 @@ impl KaspaApi {
     }
 }
 
+/// Prefix of a submit error raised before the block reached the node.
+pub const BLOCK_NOT_SENT: &str = "Block not sent to node:";
+
 #[async_trait::async_trait]
 impl KaspaApiTrait for KaspaApi {
+    fn requires_pq_payout(&self) -> bool {
+        self.expected_identity.is_some()
+    }
+
     async fn get_block_template(
         &self,
         wallet_addr: &str,
@@ -940,9 +977,152 @@ impl KaspaApiTrait for KaspaApi {
             .map_err(|e| Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send + Sync>)
     }
 
+    async fn block_observed(&self, block_hash: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        KaspaApi::block_observed(self, block_hash)
+            .await
+            .map_err(|e| Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send + Sync>)
+    }
+
     async fn get_current_block_color(&self, block_hash: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         KaspaApi::get_current_block_color(self, block_hash)
             .await
             .map_err(|e| Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send + Sync>)
+    }
+}
+
+#[cfg(test)]
+mod submit_guard_tests {
+    use super::*;
+
+    #[test]
+    fn reinserted_hash_has_only_its_new_fifo_position() {
+        let now = Instant::now();
+        let mut guard = BlockSubmitGuard::new(Duration::from_secs(60), 2);
+        assert!(guard.try_mark("a", now));
+        assert!(guard.try_mark("b", now));
+        guard.remove("a", now);
+        assert!(guard.try_mark("a", now));
+        assert!(!guard.try_mark("a", now), "active hash remains guarded");
+        assert_eq!(guard.order.iter().map(String::as_str).collect::<Vec<_>>(), vec!["b", "a"]);
+
+        // Under pressure, the oldest unrelated hash must go first, not the
+        // freshly reinserted one.
+        assert!(guard.try_mark("c", now));
+        assert!(guard.try_mark("d", now));
+        assert!(guard.entries.contains_key("a"));
+        assert!(!guard.entries.contains_key("b"));
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use kaspa_consensus_core::network::{NetworkId, NetworkType};
+
+    fn pq_info() -> GetServerInfoResponse {
+        GetServerInfoResponse {
+            rpc_api_version: 0,
+            rpc_api_revision: 0,
+            server_version: "fixture".into(),
+            network_id: NetworkId::new(NetworkType::Devnet),
+            has_utxo_index: false,
+            is_synced: false,
+            virtual_daa_score: 0,
+            has_stealth_support: false,
+            has_mldsa_master: false,
+            mldsa_master_enabled: false,
+            mldsa_master_activation_daa: None,
+            pq_chain_id: Some(RpcHash::from(1)),
+            genesis_hash: Some(RpcHash::from(2)),
+            pq_payment_version: Some(1),
+        }
+    }
+
+    fn expected() -> ExpectedPqIdentity {
+        ExpectedPqIdentity { chain_id: RpcHash::from(1), genesis_hash: RpcHash::from(2) }
+    }
+
+    #[test]
+    fn pq_advertisement_requires_operator_trust() {
+        let mut info = pq_info();
+        assert!(verify_node_identity(&info, None).is_err());
+        info.pq_chain_id = None;
+        assert!(verify_node_identity(&info, None).is_err(), "a partial PQ advertisement must not become legacy");
+        info.pq_chain_id = Some(RpcHash::from(1));
+        info.pq_payment_version = None;
+        assert!(verify_node_identity(&info, None).is_err());
+    }
+
+    #[test]
+    fn trusted_pq_binding_uses_the_core_identity_contract() {
+        let info = pq_info();
+        assert!(verify_node_identity(&info, Some(expected())).is_ok());
+        let invalid: [fn(&mut GetServerInfoResponse); 5] = [
+            |info| info.pq_chain_id = Some(RpcHash::from(3)),
+            |info| info.genesis_hash = Some(RpcHash::from(3)),
+            |info| info.pq_payment_version = None,
+            |info| info.network_id = NetworkId::new(NetworkType::Simnet),
+            |info| info.has_mldsa_master = true,
+        ];
+        for invalidate in invalid {
+            let mut info = info.clone();
+            invalidate(&mut info);
+            assert!(verify_node_identity(&info, Some(expected())).unwrap_err().to_string().contains("PQ node identity"));
+        }
+    }
+
+    #[test]
+    fn legacy_node_may_report_genesis_without_pq_trust() {
+        let mut info = pq_info();
+        info.pq_chain_id = None;
+        info.pq_payment_version = None;
+        info.has_mldsa_master = true;
+        assert!(verify_node_identity(&info, None).is_ok());
+        assert!(verify_node_identity(&info, Some(expected())).is_err());
+    }
+
+    #[tokio::test]
+    async fn node_operation_observes_shutdown_before_polling_work() {
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        shutdown_tx.send(true).unwrap();
+        let work = std::future::poll_fn(|_| -> std::task::Poll<Result<(), std::io::Error>> {
+            panic!("work must not start after shutdown");
+        });
+        assert!(node_operation(&shutdown_rx, work).await.unwrap_err().to_string().contains("shutdown"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retired_connection_releases_notification_forwarder() {
+        use kaspa_testing_integration::common::daemon::Daemon;
+        use kaspad_lib::args::Args;
+
+        let args = Args { simnet: true, disable_upnp: true, disable_dns_seeding: true, outbound_target: 0, ..Default::default() };
+        let mut node = Daemon::new_random_with_args(args, 16);
+        let node_client = node.start().await;
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let api = KaspaApi::new(format!("127.0.0.1:{}", node.rpc_port), None, shutdown_rx).await.unwrap();
+        let original = api.client.read().clone();
+        let notifications = original.notification_channel_receiver();
+        let retired = Arc::downgrade(&original);
+        assert!(!notifications.is_closed());
+
+        // Lose the transport while the bridge still owns its forwarding task.
+        original.disconnect().await.unwrap();
+        let replacement = api.verified_client().await.unwrap();
+        assert!(!Arc::ptr_eq(&original, &replacement));
+        assert!(notifications.is_closed());
+        drop(original);
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while retired.upgrade().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("retired connection is still held by a forwarding or status task");
+
+        shutdown_tx.send(true).unwrap();
+        disconnect_client(&replacement).await;
+        node_client.disconnect().await.unwrap();
+        node.shutdown();
     }
 }

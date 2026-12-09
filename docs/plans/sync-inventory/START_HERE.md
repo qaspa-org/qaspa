@@ -1,5 +1,7 @@
 # Начать реализацию синхронизации Qaspa
 
+> **Historical planning snapshot — 2026-12-09.** The selected synchronization was integrated by [PR #29](https://github.com/qaspa-org/qaspa/pull/29). These pinned ledgers, plans, and tools are retained for provenance and reproducibility, not as a new implementation assignment or current runtime qualification. For remaining work use [current product status](../../product/STATUS.md) and [acceptance ledger](../../product/REMAINING_WORK_LEDGER.md). Preserve current master workflow policy and existing TEST_COMMANDS.md; do not reapply old patches or promote deferred Stage A scope.
+
 Это единая точка входа для разработчика и его агентов: как использовать готовый
 upstream-аудит при реализации принятого [плана продукта](../../product/README.md).
 Сначала полный прозрачный PQ-релиз **B**, затем совместимое invoice-получение **A**

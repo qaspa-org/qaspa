@@ -179,18 +179,22 @@ Only declared native/WASM/offline surfaces need qualification. Generic PSKT APIs
 
 P0-05/P0-08 must record **which standardized external interface is used**, the exact application-message construction, context bytes, suite and library entry points. Review the transaction-digest security separately from the public-key commitment. A library implementing an approved algorithm does not automatically establish the claimed security of this composed payment construction.
 
+Qualify one ordinary pure ML-DSA external interface with the fixed context first; a second HashML-DSA mode is not required by B. If Qaspa signs an application-level digest, define every intermediate/final hash and its binding claim. FIPS 204 §5.4 places conditions on application prehashing as well as HashML-DSA; inheriting a BLAKE2b transaction helper does not by itself establish those conditions. Do not label arbitrary digest signing as HashML-DSA, call low-level `sign_internal`/precomputed-mu APIs without their required framing, or claim the whole payment construction inherits FIPS assurance from the primitive. The selected construction and any resulting claim difference must close before byte-dependent consumers implement it.
+
 Production hedging/fail-closed RNG behavior belongs to the official signer and release qualification. Consensus deterministically verifies accepted signatures; it cannot reject a valid signature solely because a node believes the remote signer used an unapproved entropy source. Do not add entropy attestations or backup proofs to the chain. Fixed randomness is confined to clearly marked conformance/test fixtures; it is not a silent production fallback.
 
 ### 6.2 Concrete intake and platform table
 
 [The workspace manifest][src-cargo] declares prerelease dependency ranges; Phase 0 already records the separate lockfile resolution. PR #19 enables the dependency's zeroization feature and changes seed/secret handling, while its inspected signing wrapper still uses the generic API. Neither a feature name nor a version bump closes context, hedging or platform assurance.
 
+**Dated intake, 6 December 2026:** the stable documentation inspected is [`ml-dsa 0.1.2`][stable-crate]. Qualify [`sign_randomized(M, ctx, rng)`][stable-expanded] and [`verify_with_context`][stable-verify] first, including the signing API's `rand_core` feature, fallible RNG/signature traits and supported targets. Its supported per-key seed API is a candidate for new B key storage; close the [material/import contract](WALLET_RECOVERY.md#33-key-material-format-and-dependency-transition) with W before schema implementation. The crate states it has not been independently audited. This intake chooses what to evaluate first; it is neither a production dependency pin nor review approval. Recheck current advisories/errata and the exact selected release when implementing.
+
 | Item | Small required artifact / action | Completion evidence | Scope boundary |
 |---|---|---|---|
 | Dependency selection | Exact selected commit/lock resolution, transitive trait/features, compiler and supported target set | Compiled API call sites and vectors for that resolution; relevant advisory/errata disposition | No custom lattice implementation to avoid API migration |
 | Key generation | Actual source of entropy, selected construction and error propagation per target | Supported-platform generation plus controlled source-failure handling; no exposure of partial/failed key record | Seed length alone is not an assurance argument |
 | Hedged signing | Context-aware fallible API and RNG integration | Valid variable-signature cases, fixed public verification cases and controlled RNG failure before new signed output | Do not require identical live signatures; verifier does not depend on RNG |
-| Key import/restore | Canonical bytes, suite, public/private correspondence and recomputed commitment | Restore/import leads to a usable matching key; conflicting data is rejected before exposure | Length checks alone are insufficient; reuse reviewed derivation/pair-consistency facilities |
+| Key import/restore | One explicit new-B material kind/version/suite/length, public-key reconstruction and a declared legacy-import boundary | Dependency/storage continuity fixtures preserve the same key/commitment and sign/verify after restore; unsupported/conflicting data fails before exposure | Do not infer a lost seed from expanded bytes or use an unchecked deprecated decoder; reuse reviewed derivation/pair-consistency facilities |
 | Secret lifecycle | Ownership/copies, zeroization features, temporary buffers and error paths across wrapper/dependency | Focused code review and applicable tests at the selected build | Do not promise erasure of every compiler/OS copy from one `Drop` implementation |
 | Native release target | Named OS/architecture/toolchain and actual RNG/backend path | Crypto, storage and first-money-path qualification on that supported target | A successful build on another platform does not inherit PASS |
 | Browser/WASM, if included | Runtime RNG path, bindings/serialization and supported environment | Same contract vectors and explicit unavailable-source failure | Do not infer conformance from a `wasm` feature or JS randomness API name |
@@ -348,3 +352,6 @@ The delivery work remains in [team execution](../TEAM_EXECUTION.md) and [handoff
 [nist-page]: https://csrc.nist.gov/pubs/fips/204/final
 [nist-cavp]: https://csrc.nist.gov/Projects/Cryptographic-Algorithm-Validation-Program
 [nist-cmvp]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/validated-modules
+[stable-crate]: https://docs.rs/ml-dsa/0.1.2/ml_dsa/
+[stable-expanded]: https://docs.rs/ml-dsa/0.1.2/ml_dsa/struct.ExpandedSigningKey.html
+[stable-verify]: https://docs.rs/ml-dsa/0.1.2/ml_dsa/struct.VerifyingKey.html

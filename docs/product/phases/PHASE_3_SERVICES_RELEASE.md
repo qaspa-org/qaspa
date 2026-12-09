@@ -8,6 +8,8 @@
 
 **Detailed data/control contract:** [Chain, reward and service accounting](../details/CHAIN_ACCOUNTING.md) defines canonical rows, accepted delta/cursor units, SQL/wire ranges, current UTXOs versus historical receipts, query budgets and capability readiness. It includes the refreshed PR #20 reuse boundary.
 
+**Avoid future Explorer/indexer rewrite:** [S cross-component handoff matrix](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). Preserve node-authoritative accepted money, exact script version/bytes, canonical txid/outpoint and full-hash provenance where needed, integer sompi, and incomplete/accepted/removed views. Do not duplicate MuHash/a future root in SQL or advertise fully PQ-verified chain state from an address label. Changing an internal UTXO commitment should not require reindexing accepted monetary tables unless an actual on-chain fact changes. Services' disposable-key live E2E is valuable but not backed-wallet H2/H4 or authoritative covered-reward H3; keep independent S fixes moving.
+
 ## 1. Result and minimal architecture
 
 The existing node → indexer → PostgreSQL → REST API/Socket.IO → browser path must show consistent chain, accepted transactions, balances and UTXOs for the same declared view and accounting category as the wallet/node comparison. Current virtual UTXOs, a closed selected-chain acceptance prefix and wallet-available funds are distinct views; label their authority and lag rather than assuming a matching tip makes them equal. Restore, restart and reorganization must repair the declared view without duplicate balances or silent history gaps. Release artifacts and operator instructions must reproduce the qualified configuration.
@@ -42,6 +44,8 @@ The pinned PR #20 branch is not merged implementation merely because it contains
 | Stage A update | Optional invoices on the existing B contract | Phase 4 and same-chain compatibility evidence against released B binaries; additional privacy review; no new consensus behavior in this first update |
 
 Run local development and demo-candidate work while hardware access or mainnet review is outstanding. Do not waive a public-release gate by relabeling a demo result. The owner has accepted the sequence, not a mainnet launch date, a hosting budget or a promise that a small initial hashrate provides mature economic security.
+
+**Public Testnet implementation routing (owner-approved, 9 December 2026):** [owner-approved Public Testnet execution split](../QASPA_MVP.md#public-testnet--owner-approved-execution-split-9-december-2026). Artem (`artemrootman`) owns the existing W/S follow-ups (#58/#55), including Testnet-specific consumer configuration, deployment preparation, monitoring, backup and recovery under P3-05–P3-07. C/N provide the authoritative public network profile, genesis/identity and seed/bootstrap inputs; integration owns #60 coordination, combined qualification, independent operator rehearsal and actual P3-08 authorization. Use matured mined test funds and ordinary PQ transfers; defer faucet. No live deployment, hosting spend, new infrastructure subsystem or public readiness claim is authorized by this preparation.
 
 ### Parallel preparation and integration joins
 

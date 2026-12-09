@@ -1,6 +1,7 @@
 // ============================================================================
 // TEST SUITE FOR RKSTRATUM BRIDGE
 // ============================================================================
+// This module is compiled from `main.rs` under `#[cfg(test)]` (stratum-bridge binary).
 // This file contains comprehensive tests for the RKStratum Bridge.
 // Tests are organized into several categories:
 //
@@ -480,6 +481,57 @@ fn test_bind_addr_from_port_empty() {
     assert_eq!(bind_addr_from_port("   "), "");
 }
 
+// Stratum line buffer tests (issue #1017 — cap incomplete lines to prevent memory exhaustion)
+#[cfg(test)]
+#[test]
+fn test_append_line_data_accepts_data_under_limit() {
+    use kaspa_stratum_bridge::append_line_data;
+    let mut buf = String::new();
+    assert!(append_line_data(&mut buf, "{\"jsonrpc\":\"2.0\"}\n"));
+    assert_eq!(buf, "{\"jsonrpc\":\"2.0\"}\n");
+}
+
+#[cfg(test)]
+#[test]
+fn test_append_line_data_accepts_incremental_chunks_under_limit() {
+    use kaspa_stratum_bridge::{MAX_STRATUM_LINE_BYTES, append_line_data};
+    let mut buf = String::new();
+    let chunk_size = 1024;
+    let chunks = MAX_STRATUM_LINE_BYTES / chunk_size;
+    for _ in 0..chunks {
+        assert!(append_line_data(&mut buf, &"x".repeat(chunk_size)));
+    }
+    assert_eq!(buf.len(), chunks * chunk_size);
+}
+
+#[cfg(test)]
+#[test]
+fn test_append_line_data_rejects_when_limit_exceeded() {
+    use kaspa_stratum_bridge::{MAX_STRATUM_LINE_BYTES, append_line_data};
+    let mut buf = "x".repeat(MAX_STRATUM_LINE_BYTES);
+    assert!(!append_line_data(&mut buf, "y"));
+    assert_eq!(buf.len(), MAX_STRATUM_LINE_BYTES);
+}
+
+#[cfg(test)]
+#[test]
+fn test_append_line_data_rejects_single_oversized_chunk() {
+    use kaspa_stratum_bridge::{MAX_STRATUM_LINE_BYTES, append_line_data};
+    let mut buf = String::new();
+    assert!(!append_line_data(&mut buf, &"x".repeat(MAX_STRATUM_LINE_BYTES + 1)));
+    assert!(buf.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn test_append_line_data_accepts_exactly_at_limit() {
+    use kaspa_stratum_bridge::{MAX_STRATUM_LINE_BYTES, append_line_data};
+    let mut buf = String::new();
+    assert!(append_line_data(&mut buf, &"x".repeat(MAX_STRATUM_LINE_BYTES)));
+    assert_eq!(buf.len(), MAX_STRATUM_LINE_BYTES);
+    assert!(!append_line_data(&mut buf, "y"));
+}
+
 // JSON-RPC event tests
 #[cfg(test)]
 #[test]
@@ -744,7 +796,7 @@ fn test_mining_state_job_management() {
     // Create a dummy job using Block::from_precomputed_hash (test helper)
     let hash1 = Hash::from_bytes([1; 32]);
     let block1 = Block::from_precomputed_hash(hash1, vec![]);
-    let job1 = Job { block: block1, pre_pow_hash: Hash::default() };
+    let job1 = Job { block: block1, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
 
     // Add job
     let job_id = state.add_job(job1);
@@ -758,7 +810,7 @@ fn test_mining_state_job_management() {
     // Test adding another job
     let hash2 = Hash::from_bytes([2; 32]);
     let block2 = Block::from_precomputed_hash(hash2, vec![]);
-    let job2 = Job { block: block2, pre_pow_hash: Hash::default() };
+    let job2 = Job { block: block2, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
     let job_id_2 = state.add_job(job2);
     assert_eq!(job_id_2, 2, "Second job should have ID 2");
     let retrieved2 = state.get_job(2);
@@ -950,7 +1002,6 @@ fn test_unmarshal_event_with_very_long_string() {
 #[cfg(test)]
 #[test]
 fn test_parse_instance_spec_with_all_fields() {
-    use crate::cli::parse_instance_spec;
     let spec = "port=:5555,diff=8192,prom=:9090,wait=1000,extranonce=4,log=true,var_diff=true,shares_per_min=30,var_diff_stats=true,pow2_clamp=false";
     let result = parse_instance_spec(spec, None);
     assert!(result.is_ok());
@@ -968,7 +1019,6 @@ fn test_parse_instance_spec_with_all_fields() {
 #[cfg(test)]
 #[test]
 fn test_parse_instance_spec_with_whitespace() {
-    use crate::cli::parse_instance_spec;
     let spec = "  port = :5555 , diff = 8192  ";
     let result = parse_instance_spec(spec, None);
     assert!(result.is_ok());
@@ -980,7 +1030,6 @@ fn test_parse_instance_spec_with_whitespace() {
 #[cfg(test)]
 #[test]
 fn test_parse_instance_spec_invalid_diff() {
-    use crate::cli::parse_instance_spec;
     let spec = "port=:5555,diff=not_a_number";
     let result = parse_instance_spec(spec, None);
     assert!(result.is_err());
@@ -989,7 +1038,6 @@ fn test_parse_instance_spec_invalid_diff() {
 #[cfg(test)]
 #[test]
 fn test_parse_instance_spec_invalid_wait() {
-    use crate::cli::parse_instance_spec;
     let spec = "port=:5555,diff=8192,wait=invalid";
     let result = parse_instance_spec(spec, None);
     assert!(result.is_err());
@@ -998,7 +1046,6 @@ fn test_parse_instance_spec_invalid_wait() {
 #[cfg(test)]
 #[test]
 fn test_parse_instance_spec_unknown_key() {
-    use crate::cli::parse_instance_spec;
     let spec = "port=:5555,diff=8192,unknown_key=value";
     let result = parse_instance_spec(spec, None);
     assert!(result.is_err());
@@ -1007,7 +1054,6 @@ fn test_parse_instance_spec_unknown_key() {
 #[cfg(test)]
 #[test]
 fn test_parse_instance_spec_multiple_ports() {
-    use crate::cli::parse_instance_spec;
     let spec = "port=:5555,port=:5556,diff=8192";
     let result = parse_instance_spec(spec, None);
     // Last port should win, or it should error
@@ -1049,7 +1095,11 @@ mod integration {
             "--utxoindex".into(),
         ];
 
-        let node_args = kaspad_args::Args::parse(argv).unwrap();
+        let mut node_args = kaspad_args::Args::parse(argv).unwrap();
+        node_args.listen = Some("127.0.0.1:0".parse().unwrap());
+        node_args.disable_upnp = true;
+        node_args.disable_dns_seeding = true;
+        node_args.outbound_target = 0;
         let inprocess_node = crate::inprocess_node::InProcessNode::start_from_args(node_args).unwrap();
 
         // Wait a bit for the node to start
@@ -1062,7 +1112,7 @@ mod integration {
         // Create bridge config
         let bridge_config = StratumBridgeConfig {
             instance_id: "test-instance".to_string(),
-            stratum_port: ":0".to_string(), // Use port 0 for testing
+            stratum_port: "127.0.0.1:0".to_string(), // Local ephemeral port
             kaspad_address: rpc_address.clone(),
             prom_port: String::new(),
             print_stats: false,
@@ -1186,16 +1236,6 @@ mod integration {
 // ============================================================================
 // COMPREHENSIVE TEST SUITE FOR BRIDGE FUNCTIONALITY
 // ============================================================================
-// These tests demonstrate how the bridge works and help developers understand
-// the codebase. They cover:
-// 1. Stratum protocol flow (subscribe, authorize, submit)
-// 2. Share validation and PoW checking
-// 3. Miner compatibility (IceRiver, Bitmain, BzMiner)
-// 4. Extranonce assignment and detection
-// 5. Job management and stale job handling
-// 6. Difficulty calculations
-// 7. VarDiff logic
-// ============================================================================
 
 #[cfg(test)]
 mod comprehensive_tests {
@@ -1210,6 +1250,7 @@ mod comprehensive_tests {
         hasher::KaspaDiff,
         jsonrpc_event::JsonRpcEvent,
         mining_state::{GetMiningState, Job, MiningState},
+        prom::{WorkerContext, init_metrics, record_share_found},
         share_handler::ShareHandler,
         stratum_context::StratumContext,
     };
@@ -1417,7 +1458,7 @@ mod comprehensive_tests {
         let state = MiningState::new();
         let block = create_test_block(1000, 0x1e7fffff, 0);
         let pre_pow_hash = Hash::default();
-        let job = Job { block, pre_pow_hash };
+        let job = Job { block, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         // Add first job
         let job_id1 = state.add_job(job.clone());
@@ -1446,7 +1487,7 @@ mod comprehensive_tests {
         let state = MiningState::new();
         let block = create_test_block(1000, 0x1e7fffff, 0);
         let pre_pow_hash = Hash::default();
-        let job = Job { block, pre_pow_hash };
+        let job = Job { block, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         // Add jobs up to MAX_JOBS
         for i in 1..=300 {
@@ -1454,18 +1495,14 @@ mod comprehensive_tests {
             assert_eq!(job_id, i as u64, "Job ID should match counter");
         }
 
-        // Add one more job - should wrap around to slot 0
+        // Job 301 reuses slot 1 (301 % 300), replacing job 1.
         let job_id_301 = state.add_job(job.clone());
         assert_eq!(job_id_301, 301, "Job ID should be 301");
         assert_eq!(state.current_job_counter(), 301, "Counter should be 301");
 
-        // Job 1 should be overwritten (slot 0 now has job 301)
-        // But get_job(1) will still return what's at slot 1 (which is job 2)
-        let slot_0_job = state.get_job(301);
-        assert!(slot_0_job.is_some(), "Job 301 should be at slot 0");
-
-        // Job 1 is now at slot 1%300 = slot 1, but slot 1 has job 2
-        // This demonstrates the circular buffer behavior
+        assert!(state.get_job(301).is_some(), "Current job must be retrievable");
+        assert!(state.get_job(1).is_none(), "Overwritten job ID must be stale, not alias job 301");
+        assert!(state.get_job(2).is_some(), "Unrelated slots remain valid");
     }
 
     #[test]
@@ -1479,8 +1516,8 @@ mod comprehensive_tests {
         let pre_pow_hash = Hash::default();
 
         // Add two jobs
-        let job_id1 = state.add_job(Job { block: block1, pre_pow_hash });
-        let job_id2 = state.add_job(Job { block: block2, pre_pow_hash });
+        let job_id1 = state.add_job(Job { block: block1, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 });
+        let job_id2 = state.add_job(Job { block: block2, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 });
 
         assert_eq!(job_id1, 1);
         assert_eq!(job_id2, 2);
@@ -1717,10 +1754,57 @@ mod comprehensive_tests {
     }
 
     #[test]
+    fn test_worker_prom_session_syncs_start_time_for_current_wallet() {
+        use prometheus::gather;
+
+        init_metrics();
+
+        let handler = ShareHandler::new("Instance 1".to_string());
+        let ctx = create_test_context_sync();
+        *ctx.worker_name.lock() = "ks0".to_string();
+
+        // Stats entry created before wallet is known (no prom session yet).
+        let stats_before_wallet = handler.get_create_stats(&ctx);
+        assert_eq!(*stats_before_wallet.worker_name.lock(), "ks0");
+
+        let wallet = "kaspa:qr8example123456789012345678901234567890123456789012345678901234567890".to_string();
+        *ctx.wallet_addr.lock() = wallet.clone();
+
+        // Wallet-scoped stats must not reuse the pre-authorization entry, but must initialize
+        // their own Prometheus session once the wallet identity is known.
+        let stats_after_wallet = handler.get_create_stats(&ctx);
+        assert!(!Arc::ptr_eq(&stats_before_wallet.worker_name, &stats_after_wallet.worker_name));
+
+        record_share_found(&WorkerContext::from_stratum("Instance 1", &ctx, ""), 8192.0);
+
+        let mut found_start_time = false;
+        for family in gather() {
+            if family.name() != "ks_worker_start_time" {
+                continue;
+            }
+            for metric in family.get_metric() {
+                let labels: std::collections::HashMap<&str, &str> = metric.get_label().iter().map(|l| (l.name(), l.value())).collect();
+                if labels.get("instance") == Some(&"Instance 1")
+                    && labels.get("worker") == Some(&"ks0")
+                    && labels.get("wallet") == Some(&wallet.as_str())
+                    && metric.get_gauge().value() > 0.0
+                {
+                    found_start_time = true;
+                }
+            }
+        }
+
+        assert!(found_start_time, "ks_worker_start_time must exist for the authorized wallet label set");
+    }
+
+    #[test]
     fn test_share_handler_vardiff_management() {
         // Test: VarDiff difficulty management
         let handler = ShareHandler::new("test-instance".to_string());
         let ctx = create_test_context_sync();
+        *ctx.worker_name.lock() = "worker1".to_string();
+        *ctx.wallet_addr.lock() = "kaspatest:test".to_string();
+        handler.get_create_stats(&ctx);
 
         // Set initial difficulty
         let prev = handler.set_client_vardiff(&ctx, 8192.0);
@@ -1772,6 +1856,9 @@ mod comprehensive_tests {
         // This test verifies the ShareHandler can manage VarDiff
         let handler = ShareHandler::new("test-instance".to_string());
         let ctx = create_test_context_sync();
+        *ctx.worker_name.lock() = "worker1".to_string();
+        *ctx.wallet_addr.lock() = "kaspatest:test".to_string();
+        handler.get_create_stats(&ctx);
 
         // Set initial difficulty
         handler.set_client_vardiff(&ctx, 8192.0);
@@ -1845,7 +1932,7 @@ mod comprehensive_tests {
         // 7. Add a job
         let block = create_test_block(1000, 0x1e7fffff, 0);
         let pre_pow_hash = Hash::default();
-        let job = Job { block, pre_pow_hash };
+        let job = Job { block, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 };
         let job_id = state.add_job(job);
 
         assert!(job_id > 0, "Job should be added");
@@ -2596,6 +2683,9 @@ mod comprehensive_tests {
         // Note: set_client_vardiff stores the value as-is; clamping happens during VarDiff computation
         let handler = ShareHandler::new("test-instance".to_string());
         let ctx = create_test_context_sync();
+        *ctx.worker_name.lock() = "worker1".to_string();
+        *ctx.wallet_addr.lock() = "kaspatest:test".to_string();
+        handler.get_create_stats(&ctx);
 
         // Test minimum difficulty (1.0)
         handler.set_client_vardiff(&ctx, 1.0);
@@ -2619,6 +2709,9 @@ mod comprehensive_tests {
         // Test: Scenarios where VarDiff should not change
         let handler = ShareHandler::new("test-instance".to_string());
         let ctx = create_test_context_sync();
+        *ctx.worker_name.lock() = "worker1".to_string();
+        *ctx.wallet_addr.lock() = "kaspatest:test".to_string();
+        handler.get_create_stats(&ctx);
 
         // Set initial difficulty
         handler.set_client_vardiff(&ctx, 8192.0);
@@ -2777,15 +2870,15 @@ mod comprehensive_tests {
         // Create multiple jobs
         let hash1 = Hash::from_bytes([1; 32]);
         let block1 = Block::from_precomputed_hash(hash1, vec![]);
-        let job1 = Job { block: block1, pre_pow_hash: Hash::default() };
+        let job1 = Job { block: block1, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         let hash2 = Hash::from_bytes([2; 32]);
         let block2 = Block::from_precomputed_hash(hash2, vec![]);
-        let job2 = Job { block: block2, pre_pow_hash: Hash::default() };
+        let job2 = Job { block: block2, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         let hash3 = Hash::from_bytes([3; 32]);
         let block3 = Block::from_precomputed_hash(hash3, vec![]);
-        let job3 = Job { block: block3, pre_pow_hash: Hash::default() };
+        let job3 = Job { block: block3, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         // Add jobs and verify IDs are sequential
         let id1 = state.add_job(job1);
@@ -2836,6 +2929,20 @@ mod comprehensive_tests {
         // Set ID to 0 (should return None)
         ctx.set_id(0);
         assert!(ctx.id().is_none(), "ID 0 should return None");
+    }
+
+    #[test]
+    fn test_default_worker_name_when_miner_omits_dot_worker() {
+        let ctx = create_test_context_sync();
+        ctx.set_id(9);
+        assert!(ctx.worker_name.lock().is_empty());
+
+        ctx.ensure_default_worker_name();
+        assert_eq!(ctx.effective_worker_name(), "asic-9");
+        assert!(!ctx.effective_worker_name().contains("127.0.0.1"));
+
+        *ctx.worker_name.lock() = "rig-a".to_string();
+        assert_eq!(ctx.effective_worker_name(), "rig-a");
     }
 
     #[test]

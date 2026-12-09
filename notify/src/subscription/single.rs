@@ -370,6 +370,10 @@ impl UtxosChangedSubscriptionData {
         self.indexes.iter().filter_map(|index| context.address_tracker.get_address_at_index(*index, prefix)).collect_vec()
     }
 
+    fn canonical_addresses(&self, context: &SubscriptionContext) -> Vec<Address> {
+        self.indexes.iter().filter_map(|index| context.address_tracker.canonical_address_at_index(*index)).collect_vec()
+    }
+
     pub fn register(&mut self, addresses: Vec<Address>, context: &SubscriptionContext) -> Result<Vec<Address>> {
         Ok(context.address_tracker.register(&mut self.indexes, addresses)?)
     }
@@ -379,8 +383,7 @@ impl UtxosChangedSubscriptionData {
     }
 
     pub fn unregister_indexes(&mut self, context: &SubscriptionContext) -> Vec<Address> {
-        // TODO: consider using a provided prefix
-        let removed = self.to_addresses(Prefix::Mainnet, context);
+        let removed = self.canonical_addresses(context);
         context.address_tracker.unregister_indexes(&mut self.indexes);
         removed
     }
@@ -655,8 +658,7 @@ impl Subscription for UtxosChangedSubscription {
     }
 
     fn scope(&self, context: &SubscriptionContext) -> Scope {
-        // TODO: consider using a provided prefix
-        UtxosChangedScope::new(self.data().to_addresses(Prefix::Mainnet, context)).into()
+        UtxosChangedScope::new(self.data().canonical_addresses(context)).into()
     }
 }
 
@@ -1261,6 +1263,49 @@ mod tests {
             },
         ]);
         tests.run(&context)
+    }
+
+    #[test]
+    fn test_pq_selected_subscription_cleanup_and_wildcard() {
+        let address = Address::new(Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash, &[7; 32]);
+        let selected = UtxosChangedScope::new(vec![address.clone()]);
+        let wildcard = UtxosChangedScope::default();
+        for policy in [UtxosChangedMutationPolicy::AddressSet, UtxosChangedMutationPolicy::Wildcard] {
+            for command in [Command::Stop, Command::Start] {
+                let context = SubscriptionContext::new();
+                let current: DynSubscription =
+                    Arc::new(UtxosChangedSubscription::with_addresses(true, vec![address.clone()], 1, &context));
+                assert_eq!(current.scope(&context), selected.clone().into());
+                let (index, count) = context.address_tracker.get_address(&address).unwrap();
+                assert_eq!(count, 1);
+                assert!(context.address_tracker.get_address_at_index(index, Prefix::Mainnet).is_none());
+
+                let mut other = Indexes::new(vec![]);
+                context.address_tracker.register(&mut other, vec![address.clone()]).unwrap();
+                let outcome = current
+                    .apply_mutation(&current, Mutation::new(command, wildcard.clone().into()), MutationPolicies::new(policy), &context)
+                    .unwrap();
+                assert!(outcome.has_new_state());
+                assert_eq!(current.active(), command == Command::Start);
+                assert_eq!(context.address_tracker.get_address(&address).unwrap().1, 1);
+                let expected = match (policy, command) {
+                    (UtxosChangedMutationPolicy::AddressSet, Command::Stop) => {
+                        vec![Mutation::new(Command::Stop, selected.clone().into())]
+                    }
+                    (UtxosChangedMutationPolicy::AddressSet, Command::Start) => vec![
+                        Mutation::new(Command::Stop, selected.clone().into()),
+                        Mutation::new(Command::Start, wildcard.clone().into()),
+                    ],
+                    (UtxosChangedMutationPolicy::Wildcard, Command::Stop) => {
+                        vec![Mutation::new(Command::Stop, wildcard.clone().into())]
+                    }
+                    (UtxosChangedMutationPolicy::Wildcard, Command::Start) => vec![],
+                };
+                assert_eq!(outcome.mutations, expected);
+                context.address_tracker.unregister_indexes(&mut other);
+                assert_eq!(context.address_tracker.get_address(&address).unwrap().1, 0);
+            }
+        }
     }
 
     #[test]

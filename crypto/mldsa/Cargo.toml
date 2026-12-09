@@ -13,7 +13,6 @@ crate-type = ["lib"]
 [dependencies]
 # Post-quantum cryptography (FIPS 204 final)
 ml-dsa.workspace = true
-signature.workspace = true
 
 # Random number generation for keypair
 rand.workspace = true

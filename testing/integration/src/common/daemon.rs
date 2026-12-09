@@ -15,6 +15,20 @@ use tempfile::TempDir;
 
 use kaspa_grpc_client::ClientPool;
 
+// Own the directory before core construction too: an initialization panic must
+// not delete the persisted database that the test was trying to reopen.
+struct DaemonDirectory(Option<TempDir>);
+
+impl Drop for DaemonDirectory {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Some(directory) = self.0.take()
+        {
+            eprintln!("preserved failed daemon test data at {}", directory.keep().display());
+        }
+    }
+}
+
 pub struct ClientManager {
     pub args: RwLock<Args>,
 
@@ -40,9 +54,13 @@ impl ClientManager {
     }
 
     pub async fn new_client(&self) -> GrpcClient {
+        self.try_new_client().await.unwrap()
+    }
+
+    async fn try_new_client(&self) -> kaspa_grpc_client::error::Result<GrpcClient> {
         GrpcClient::connect_with_args(
             NotificationMode::Direct,
-            format!("grpc://localhost:{}", self.rpc_port),
+            format!("grpc://127.0.0.1:{}", self.rpc_port),
             Some(self.context.clone()),
             false,
             None,
@@ -51,7 +69,6 @@ impl ClientManager {
             Default::default(),
         )
         .await
-        .unwrap()
     }
 
     pub async fn new_clients(&self, count: usize) -> Vec<GrpcClient> {
@@ -63,18 +80,41 @@ impl ClientManager {
     }
 
     pub async fn new_multi_listener_client(&self) -> GrpcClient {
-        GrpcClient::connect_with_args(
-            NotificationMode::MultiListeners,
-            format!("grpc://localhost:{}", self.rpc_port),
-            Some(self.context.clone()),
-            true,
-            None,
-            false,
-            Some(500_000),
-            Default::default(),
-        )
-        .await
-        .unwrap()
+        let url = format!("grpc://127.0.0.1:{}", self.rpc_port);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                panic!("Timed out connecting to gRPC server at {url} within 10 seconds");
+            }
+            let attempt_timeout = remaining.min(Duration::from_secs(1));
+            let last_error = match tokio::time::timeout(
+                attempt_timeout,
+                GrpcClient::connect_with_args(
+                    NotificationMode::MultiListeners,
+                    url.clone(),
+                    Some(self.context.clone()),
+                    true,
+                    None,
+                    false,
+                    Some(500_000),
+                    Default::default(),
+                ),
+            )
+            .await
+            {
+                Ok(Ok(client)) => return client,
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "connection attempt timed out".to_string(),
+            };
+
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                panic!("Failed to connect to gRPC server at {url} within 10 seconds: {last_error}");
+            }
+            tokio::time::sleep(Duration::from_millis(25).min(remaining)).await;
+        }
     }
 
     pub async fn new_client_pool<T: Send + 'static>(&self, pool_size: usize, distribution_channel_capacity: usize) -> ClientPool<T> {
@@ -95,7 +135,7 @@ pub struct Daemon {
     rpc_core_service: Arc<RpcCoreService>,
     workers: Option<Vec<std::thread::JoinHandle<()>>>,
 
-    _appdir_tempdir: TempDir,
+    appdir_tempdir: Option<DaemonDirectory>,
 }
 
 impl Daemon {
@@ -130,10 +170,10 @@ impl Daemon {
             _ => next_unique(),
         };
 
-        args.rpclisten = Some(format!("0.0.0.0:{rpc_port}").try_into().unwrap());
-        args.listen = Some(format!("0.0.0.0:{p2p_port}").try_into().unwrap());
-        args.rpclisten_json = Some(format!("0.0.0.0:{rpc_json_port}").parse().unwrap());
-        args.rpclisten_borsh = Some(format!("0.0.0.0:{rpc_borsh_port}").parse().unwrap());
+        args.rpclisten = Some(format!("127.0.0.1:{rpc_port}").try_into().unwrap());
+        args.listen = Some(format!("127.0.0.1:{p2p_port}").try_into().unwrap());
+        args.rpclisten_json = Some(format!("127.0.0.1:{rpc_json_port}").parse().unwrap());
+        args.rpclisten_borsh = Some(format!("127.0.0.1:{rpc_borsh_port}").parse().unwrap());
     }
 
     pub fn new_random(fd_total_budget: i32) -> Daemon {
@@ -142,20 +182,32 @@ impl Daemon {
         Self::new_random_with_args(args, fd_total_budget)
     }
 
-    pub fn new_random_with_args(mut args: Args, fd_total_budget: i32) -> Daemon {
+    pub fn new_random_with_args(args: Args, fd_total_budget: i32) -> Daemon {
+        Self::new_random_with_prepared_directory(args, fd_total_budget, |_| {})
+    }
+
+    /// Prepare a fresh owned test directory before opening any database handles.
+    /// The existing panic guard preserves a failed restore for diagnosis.
+    pub fn new_random_with_prepared_directory(mut args: Args, fd_total_budget: i32, prepare: impl FnOnce(&std::path::Path)) -> Daemon {
         Self::fill_args_with_random_ports(&mut args);
         let client_manager = Arc::new(ClientManager::new(args));
-        Self::with_manager(client_manager, fd_total_budget)
+        let directory = DaemonDirectory(Some(get_kaspa_tempdir()));
+        prepare(directory.0.as_ref().unwrap().path());
+        Self::with_directory(client_manager, directory, fd_total_budget)
     }
 
     pub fn with_manager(client_manager: Arc<ClientManager>, fd_total_budget: i32) -> Daemon {
-        let appdir_tempdir = get_kaspa_tempdir();
-        client_manager.args.write().appdir = Some(appdir_tempdir.path().to_str().unwrap().to_owned());
+        Self::with_directory(client_manager, DaemonDirectory(Some(get_kaspa_tempdir())), fd_total_budget)
+    }
+
+    fn with_directory(client_manager: Arc<ClientManager>, appdir_tempdir: DaemonDirectory, fd_total_budget: i32) -> Daemon {
+        client_manager.args.write().appdir = Some(appdir_tempdir.0.as_ref().unwrap().path().to_str().unwrap().to_owned());
         let (core, _) = create_core_with_runtime(&Default::default(), &client_manager.args.read(), fd_total_budget);
-        let async_service = &Arc::downcast::<AsyncRuntime>(core.find(AsyncRuntime::IDENT).unwrap().arc_any()).unwrap();
-        let rpc_core_service = &Arc::downcast::<RpcCoreService>(async_service.find(RpcCoreService::IDENT).unwrap().arc_any()).unwrap();
+        let async_service = &Arc::downcast::<AsyncRuntime>(core.find(AsyncRuntime::IDENT).unwrap().into_any_arc()).unwrap();
+        let rpc_core_service =
+            &Arc::downcast::<RpcCoreService>(async_service.find(RpcCoreService::IDENT).unwrap().into_any_arc()).unwrap();
         let shutdown_requested = rpc_core_service.core_shutdown_request_listener();
-        let grpc_server = &Arc::downcast::<GrpcService>(async_service.find(GrpcService::IDENT).unwrap().arc_any()).unwrap();
+        let grpc_server = &Arc::downcast::<GrpcService>(async_service.find(GrpcService::IDENT).unwrap().into_any_arc()).unwrap();
         let grpc_server_started = grpc_server.started();
         Daemon {
             client_manager,
@@ -164,7 +216,7 @@ impl Daemon {
             shutdown_requested,
             rpc_core_service: rpc_core_service.clone(),
             workers: None,
-            _appdir_tempdir: appdir_tempdir,
+            appdir_tempdir: Some(appdir_tempdir),
         }
     }
 
@@ -196,9 +248,40 @@ impl Daemon {
 
     pub async fn start(&mut self) -> GrpcClient {
         self.run();
-        // Wait for the node to initialize before connecting to RPC
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        self.new_client().await
+        let mut last_error = None;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            self.grpc_server_started.clone().await;
+            // The service signal precedes the spawned listener's socket bind. A
+            // successful RPC handshake, rather than elapsed time, establishes readiness.
+            loop {
+                match self.try_new_client().await {
+                    Ok(client) => break client,
+                    Err(error) => last_error = Some(error),
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("daemon {} RPC startup timed out on port {}: {last_error:?}", self.network, self.rpc_port))
+    }
+
+    /// Stop and release the old core before reopening its existing data directory.
+    /// Disconnect clients first; call `start` on the returned daemon to resume it.
+    pub fn reopen(mut self, fd_total_budget: i32) -> Daemon {
+        self.shutdown();
+        let client_manager = self.client_manager.clone();
+        let appdir_tempdir = self.appdir_tempdir.take().unwrap();
+        drop(self);
+        Self::with_directory(client_manager, appdir_tempdir, fd_total_budget)
+    }
+
+    /// Release the daemon and its DB handles before inspecting the retained
+    /// directory. Keep the existing failure-preservation and TempDir ownership.
+    pub fn with_stopped_directory<R>(mut self, inspect: impl FnOnce(&std::path::Path) -> R) -> R {
+        self.shutdown();
+        let directory = self.appdir_tempdir.take().unwrap();
+        drop(self);
+        inspect(directory.0.as_ref().unwrap().path())
     }
 
     pub fn shutdown(&mut self) {
@@ -218,5 +301,29 @@ impl Deref for Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.shutdown()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DaemonDirectory;
+
+    #[test]
+    fn directory_cleanup_preserves_failure() {
+        let parent = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir_in(parent.path()).unwrap();
+        let path = directory.path().to_owned();
+        std::fs::write(path.join("existing-data"), b"persisted checkpoint").unwrap();
+        let failed = std::panic::catch_unwind(|| {
+            let _directory = DaemonDirectory(Some(directory));
+            panic!("injected core initialization failure");
+        });
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read(path.join("existing-data")).unwrap(), b"persisted checkpoint");
+
+        let directory = tempfile::tempdir_in(parent.path()).unwrap();
+        let path = directory.path().to_owned();
+        drop(DaemonDirectory(Some(directory)));
+        assert!(!path.exists(), "successful cleanup must still remove disposable data");
     }
 }

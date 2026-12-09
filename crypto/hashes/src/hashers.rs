@@ -24,6 +24,7 @@ blake2b_hasher! {
     struct TransactionHash => b"TransactionHash",
     struct TransactionID => b"TransactionID",
     struct TransactionSigningHash => b"TransactionSigningHash",
+    struct QaspaPaymentKeyHash => b"QaspaPaymentKeyV1",
     struct BlockHash => b"BlockHash",
     struct ProofOfWorkHash => b"ProofOfWorkHash",
     struct MerkleBranchHash => b"MerkleBranchHash",

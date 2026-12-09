@@ -2687,11 +2687,40 @@ pub struct GetServerInfoResponse {
     /// DAA height of the activation if set (None for `never`, Some(0) for `always`)
     #[serde(default)]
     pub mldsa_master_activation_daa: Option<u64>,
+    /// Explicit immutable PQ identity. Missing on a legacy server/profile.
+    #[serde(default)]
+    pub pq_chain_id: Option<RpcHash>,
+    /// Configured genesis, compared with trusted client configuration.
+    #[serde(default)]
+    pub genesis_hash: Option<RpcHash>,
+    /// The supported compact monetary contract, not a software version.
+    #[serde(default)]
+    pub pq_payment_version: Option<u16>,
+}
+
+impl GetServerInfoResponse {
+    /// Check the advertised identity against trusted configuration. The expected
+    /// values must not be learned from this same response. This establishes
+    /// configured agreement, not correctness of an untrusted server's chain view.
+    pub fn verify_pq_identity(&self, expected_chain: RpcHash, expected_genesis: RpcHash) -> crate::RpcResult<()> {
+        if self.network_id != RpcNetworkId::new(kaspa_consensus_core::network::NetworkType::Devnet)
+            || self.pq_chain_id != Some(expected_chain)
+            || self.genesis_hash != Some(expected_genesis)
+            || self.pq_payment_version != Some(1)
+        {
+            return Err(crate::RpcError::General("PQ payment identity, genesis or contract mismatch".into()));
+        }
+        if self.has_stealth_support || self.has_mldsa_master || self.mldsa_master_enabled || self.mldsa_master_activation_daa.is_some()
+        {
+            return Err(crate::RpcError::General("PQ profile advertises an unsupported legacy monetary capability".into()));
+        }
+        Ok(())
+    }
 }
 
 impl Serializer for GetServerInfoResponse {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        store!(u16, &4, writer)?; // Version 4: added mldsa_master_enabled + activation_daa
+        store!(u16, &5, writer)?; // Version 5: explicit PQ identity/genesis/contract
 
         store!(u16, &self.rpc_api_version, writer)?;
         store!(u16, &self.rpc_api_revision, writer)?;
@@ -2705,6 +2734,9 @@ impl Serializer for GetServerInfoResponse {
         store!(bool, &self.has_mldsa_master, writer)?; // v3
         store!(bool, &self.mldsa_master_enabled, writer)?; // v4
         store!(Option<u64>, &self.mldsa_master_activation_daa, writer)?; // v4
+        store!(Option<RpcHash>, &self.pq_chain_id, writer)?; // v5
+        store!(Option<RpcHash>, &self.genesis_hash, writer)?; // v5
+        store!(Option<u16>, &self.pq_payment_version, writer)?; // v5
 
         Ok(())
     }
@@ -2728,6 +2760,9 @@ impl Deserializer for GetServerInfoResponse {
         let has_mldsa_master = if version >= 3 { load!(bool, reader)? } else { false };
         let mldsa_master_enabled = if version >= 4 { load!(bool, reader)? } else { false };
         let mldsa_master_activation_daa = if version >= 4 { load!(Option<u64>, reader)? } else { None };
+        let pq_chain_id = if version >= 5 { load!(Option<RpcHash>, reader)? } else { None };
+        let genesis_hash = if version >= 5 { load!(Option<RpcHash>, reader)? } else { None };
+        let pq_payment_version = if version >= 5 { load!(Option<u16>, reader)? } else { None };
 
         Ok(Self {
             rpc_api_version,
@@ -2741,6 +2776,9 @@ impl Deserializer for GetServerInfoResponse {
             has_mldsa_master,
             mldsa_master_enabled,
             mldsa_master_activation_daa,
+            pq_chain_id,
+            genesis_hash,
+            pq_payment_version,
         })
     }
 }
@@ -3134,6 +3172,125 @@ impl Deserializer for GetCurrentBlockColorResponse {
         let blue = load!(bool, reader)?;
 
         Ok(Self { blue })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+#[serde(rename_all = "lowercase")]
+#[borsh(use_discriminant = true)]
+#[repr(i32)]
+pub enum RpcBlockColor {
+    Unknown = 0,
+    Blue = 1,
+    Red = 2,
+}
+
+impl From<RpcBlockColor> for i32 {
+    fn from(value: RpcBlockColor) -> Self {
+        value as i32
+    }
+}
+
+impl From<i32> for RpcBlockColor {
+    fn from(value: i32) -> Self {
+        match value {
+            1 => Self::Blue,
+            2 => Self::Red,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl Serializer for RpcBlockColor {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        store!(u8, &1, writer)?;
+        store!(i32, &i32::from(*self), writer)?;
+        Ok(())
+    }
+}
+
+impl Deserializer for RpcBlockColor {
+    fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let _version = load!(u8, reader)?;
+        let value = load!(i32, reader)?;
+        Ok(RpcBlockColor::from(value))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetBlockRewardInfoRequest {
+    pub hash: RpcHash,
+}
+
+impl GetBlockRewardInfoRequest {
+    pub fn new(hash: RpcHash) -> Self {
+        Self { hash }
+    }
+}
+
+impl Serializer for GetBlockRewardInfoRequest {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        store!(u16, &1, writer)?;
+        store!(RpcHash, &self.hash, writer)?;
+        Ok(())
+    }
+}
+
+impl Deserializer for GetBlockRewardInfoRequest {
+    fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let _version = load!(u16, reader)?;
+        let hash = load!(RpcHash, reader)?;
+        Ok(Self { hash })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetBlockRewardInfoResponse {
+    pub header: RpcHeader,
+    pub block_color: RpcBlockColor,
+    /// guaranteed to be populated when block color != Unknown
+    pub confirmation_count: Option<u64>,
+    /// guaranteed to be populated when block color != Unknown
+    pub merging_chain_block_hash: Option<RpcHash>,
+    /// guaranteed to be populated when block color == Blue
+    pub reward_amount: Option<u64>,
+}
+
+impl GetBlockRewardInfoResponse {
+    pub fn new(
+        header: RpcHeader,
+        block_color: RpcBlockColor,
+        confirmation_count: Option<u64>,
+        merging_chain_block_hash: Option<RpcHash>,
+        reward_amount: Option<u64>,
+    ) -> Self {
+        Self { header, block_color, confirmation_count, merging_chain_block_hash, reward_amount }
+    }
+}
+
+impl Serializer for GetBlockRewardInfoResponse {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        store!(u16, &1, writer)?;
+        store!(RpcHeader, &self.header, writer)?;
+        store!(RpcBlockColor, &self.block_color, writer)?;
+        store!(Option<u64>, &self.confirmation_count, writer)?;
+        store!(Option<RpcHash>, &self.merging_chain_block_hash, writer)?;
+        store!(Option<u64>, &self.reward_amount, writer)?;
+        Ok(())
+    }
+}
+
+impl Deserializer for GetBlockRewardInfoResponse {
+    fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let _version = load!(u16, reader)?;
+        let header = load!(RpcHeader, reader)?;
+        let block_color = load!(RpcBlockColor, reader)?;
+        let confirmation_count = load!(Option<u64>, reader)?;
+        let merging_chain_block_hash = load!(Option<RpcHash>, reader)?;
+        let reward_amount = load!(Option<u64>, reader)?;
+        Ok(Self { header, block_color, confirmation_count, merging_chain_block_hash, reward_amount })
     }
 }
 
