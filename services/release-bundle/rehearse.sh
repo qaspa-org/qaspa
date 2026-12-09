@@ -151,10 +151,16 @@ node_recovery_seconds=$(since "$t0")
 import json, sys, urllib.request
 from tests.live_check import rpc
 api, address = sys.argv[1:]
+# Selected-chain acceptance lags the virtual by its own mergeset: outputs created at the virtual DAA score are not
+# accepted by a chain block yet (CHAIN_ACCOUNTING.md; the same rule as tests/test_live_node.py).
+virtual = int(rpc("getBlockDagInfoRequest")["getBlockDagInfoResponse"]["virtualDaaScore"])
+entries = rpc("getUtxosByAddressesRequest", {"addresses": [address]})["getUtxosByAddressesResponse"]["entries"]
 node = int(rpc("getBalanceByAddressRequest", {"address": address})["getBalanceByAddressResponse"]["balance"])
+tail = sum(int(e["utxoEntry"]["amount"]) for e in entries if int(e["utxoEntry"]["blockDaaScore"]) == virtual)
+assert sum(int(e["utxoEntry"]["amount"]) for e in entries) == node
 rest = json.load(urllib.request.urlopen(f"{api}/addresses/{address}/balance"))["balance"]
-assert str(node) == rest and node > 0, (node, rest)
-print(f"   payout balance after the node kill: node {node} == REST {rest}")
+assert str(node - tail) == rest and node - tail > 0, (node, tail, rest)
+print(f"   payout balance after the node kill: node {node} - virtual tail {tail} == REST {rest}")
 PY
 )
 harness node-sigkill-recovery "$node_recovery_seconds" ok
