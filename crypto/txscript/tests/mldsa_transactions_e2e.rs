@@ -55,6 +55,13 @@ fn read_log(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| format!("unable to read node log {}: {error}", path.display()))
 }
 
+fn log_tail(path: &Path) -> String {
+    let contents = read_log(path);
+    let mut lines = contents.lines().rev().take(80).collect::<Vec<_>>();
+    lines.reverse();
+    lines.join("\n")
+}
+
 #[derive(Clone, Debug)]
 struct UtxoInfo {
     transaction_id: Hash,
@@ -68,7 +75,6 @@ struct UtxoInfo {
 struct TestNode {
     process: Child,
     client: GrpcClient,
-    rpc_port: u16,
     p2p_port: u16,
     id: usize,
     log_path: PathBuf,
@@ -130,7 +136,7 @@ impl TestNode {
                 match GrpcClient::connect(format!("grpc://127.0.0.1:{rpc_port}")).await {
                     Ok(client) => match client.get_server_info().await {
                         Ok(_) => {
-                            return Ok(Self { process, client, rpc_port, p2p_port, id, log_path });
+                            return Ok(Self { process, client, p2p_port, id, log_path });
                         }
                         Err(error) => last_error = format!("gRPC server-info request failed: {error}"),
                     },
@@ -260,21 +266,20 @@ impl Drop for TestNode {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
-        let _ = &self.log_path;
-        let _ = self.rpc_port;
     }
 }
 
 struct TestNetwork {
     nodes: Vec<TestNode>,
     _temp_dir: TempDir,
+    completed: bool,
 }
 
 impl TestNetwork {
     fn new() -> Self {
         let binary = kaspad_bin();
         assert!(binary.is_file(), "kaspad binary is required for Docker E2E: {}", binary.display());
-        Self { nodes: Vec::new(), _temp_dir: TempDir::new().expect("create isolated test network directory") }
+        Self { nodes: Vec::new(), _temp_dir: TempDir::new().expect("create isolated test network directory"), completed: false }
     }
 
     async fn add_node(&mut self, seed_port: Option<u16>) -> Result<(), Box<dyn Error>> {
@@ -282,6 +287,10 @@ impl TestNetwork {
         let node = TestNode::spawn(id, seed_port, self._temp_dir.path()).await?;
         self.nodes.push(node);
         Ok(())
+    }
+
+    fn mark_completed(&mut self) {
+        self.completed = true;
     }
 
     async fn wait_for_connectivity(&self) -> Result<bool, Box<dyn Error>> {
@@ -309,6 +318,16 @@ impl TestNetwork {
             }
         }
         Ok(true)
+    }
+}
+
+impl Drop for TestNetwork {
+    fn drop(&mut self) {
+        if !self.completed {
+            for node in &self.nodes {
+                eprintln!("kaspad node {} log tail:\n{}", node.id, log_tail(&node.log_path));
+            }
+        }
     }
 }
 
@@ -367,7 +386,7 @@ fn create_signed_transaction(
         );
         let mut signature = sign_message(sighash.as_bytes())?;
         signature.push(SIG_HASH_ALL.to_u8());
-        mutable.tx.inputs[index].signature_script = ScriptBuilder::new().add_data(&signature)?.drain();
+        mutable.tx.inputs[index].signature_script = ScriptBuilder::new().add_data(&signature).unwrap().drain();
     }
 
     Ok(mutable.tx)
@@ -478,6 +497,7 @@ async fn test_mldsa_transaction_creation_and_mining() -> Result<(), Box<dyn Erro
     assert_eq!(seed_output.amount, amount);
     assert_eq!(peer_output.amount, amount);
     assert_eq!(seed_output.block_daa_score, peer_output.block_daa_score);
+    network.mark_completed();
     Ok(())
 }
 
@@ -534,6 +554,7 @@ async fn test_mixed_schnorr_mldsa_block() -> Result<(), Box<dyn Error>> {
     assert_eq!(mldsa_seed.block_daa_score, schnorr_seed.block_daa_score, "both transaction families must be in the same block");
     assert_eq!(mldsa_seed.block_daa_score, mldsa_peer.block_daa_score);
     assert_eq!(schnorr_seed.block_daa_score, schnorr_peer.block_daa_score);
+    network.mark_completed();
     Ok(())
 }
 
@@ -562,5 +583,6 @@ async fn test_mldsa_transaction_propagation() -> Result<(), Box<dyn Error>> {
             index + 1
         );
     }
+    network.mark_completed();
     Ok(())
 }
