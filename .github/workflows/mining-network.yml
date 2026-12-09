@@ -1,0 +1,342 @@
+name: Mining Network Baseline
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'consensus/src/processes/coinbase.rs'
+      - 'consensus/src/processes/difficulty.rs'
+      - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
+      - 'consensus/src/consensus/**'
+      - 'consensus/src/pipeline/virtual_processor/**'
+      - 'protocol/flows/**'
+      - 'consensus/core/**'
+      - 'build-info/**'
+      - 'mining/**'
+      - 'kaspad/**'
+      - 'rpc/**'
+      - 'bridge/**'
+      - 'Cargo.*'
+      - 'testing/integration/**'
+      - 'testing/fixtures/**'
+      - '.github/workflows/mining-network.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - '.github/workflows/wallet-stage-b.yml'
+      - '.github/workflows/services-live-chain.yml'
+      - 'AGENTS.md'
+      - 'README.md'
+      - 'docs/product/execution/**'
+      - 'docs/product/REMAINING_WORK_LEDGER.md'
+  pull_request:
+    paths:
+      - 'consensus/src/processes/coinbase.rs'
+      - 'consensus/src/processes/difficulty.rs'
+      - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
+      - 'consensus/src/consensus/**'
+      - 'consensus/src/pipeline/virtual_processor/**'
+      - 'protocol/flows/**'
+      - 'consensus/core/**'
+      - 'build-info/**'
+      - 'mining/**'
+      - 'kaspad/**'
+      - 'rpc/**'
+      - 'bridge/**'
+      - 'Cargo.*'
+      - 'testing/integration/**'
+      - 'testing/fixtures/**'
+      - '.github/workflows/mining-network.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - 'AGENTS.md'
+      - 'README.md'
+      - 'docs/product/execution/**'
+      - 'docs/product/REMAINING_WORK_LEDGER.md'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  local-network:
+    name: Local profile, bridge, persistence and reward ledger
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      QASPA_H3_ARTIFACT_DIR: ${{ github.workspace }}/mining-network-logs/h3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mining-network-release
+      - name: Record exact source and environment
+        run: |
+          mkdir -p mining-network-logs
+          git rev-parse HEAD | tee mining-network-logs/source.txt
+          git rev-parse 'HEAD^{tree}' > mining-network-logs/source-tree.txt
+          rustc --version --verbose | tee mining-network-logs/toolchain.txt
+          uname -a | tee mining-network-logs/host.txt
+          sha256sum Cargo.lock docs/protocol/PQ_PAYMENT_V1.md testing/fixtures/pq_payment_v1.json testing/fixtures/pq_payment_v1.schema.json testing/fixtures/pq_payment_v1.py testing/fixtures/pq_genesis_reference.py testing/fixtures/pq_emission_reference.py > mining-network-logs/source-inputs.sha256
+          python3 testing/fixtures/pq_genesis_reference.py > mining-network-logs/genesis.json
+          python3 testing/fixtures/pq_emission_reference.py > mining-network-logs/emission.json
+      - name: H3 to H4 offline contract regression (synthetic inputs only)
+        run: python3 -m unittest discover -s testing/fixtures -p test_pq_mining_h3_handoff.py -v
+      - name: Independent reward ledger and inherited coinbase regression
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-consensus --lib processes::coinbase::tests -- --nocapture 2>&1 | tee mining-network-logs/coinbase.log
+          grep -F 'test processes::coinbase::tests::reward_ledger_filters_blues_and_preserves_red_contributions ... ok' mining-network-logs/coinbase.log
+          grep -F 'test processes::coinbase::tests::reward_ledger_omits_zero_red_aggregate ... ok' mining-network-logs/coinbase.log
+      - name: Pruning UTXO import integrity regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p kaspa-consensus --lib pruning_point_utxo_import_tests -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-import.log
+          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored;' mining-network-logs/pruning-utxo-import.log
+          cargo test --release --locked -p kaspa-consensus --lib pruning_utxo_multiset_tests -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-multiset.log
+          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/pruning-utxo-multiset.log
+          grep -F 'PRUNING_UTXO_IMPORT_BENCH entries=10000' mining-network-logs/pruning-utxo-import.log
+      - name: Selected-profile sampled DAA and index failure contract
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-consensus --lib processes::difficulty::tests::pq_sampled_daa_stall_and_recovery -- --exact --nocapture 2>&1 | tee mining-network-logs/daa.log
+          grep -F 'test processes::difficulty::tests::pq_sampled_daa_stall_and_recovery ... ok' mining-network-logs/daa.log
+          cargo test --release --locked -p kaspa-rpc-service --lib service::tests::index_query_failure_is_not_a_successful_empty_view -- --exact --nocapture 2>&1 | tee mining-network-logs/index-failure.log
+          grep -F 'test service::tests::index_query_failure_is_not_a_successful_empty_view ... ok' mining-network-logs/index-failure.log
+      - name: Selected PQ reward maturity boundary and reacceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p kaspa-consensus --lib processes::transaction_validator::tx_validation_in_utxo_context::tests::pq_coinbase_maturity_at_entry_boundary_and_reacceptance -- --exact --nocapture 2>&1 | tee mining-network-logs/maturity-boundary.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/maturity-boundary.log
+      - name: Three-node indexed-state and persisted reopen regression
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-testing-integration --lib daemon_integration_tests::daemon_local_three_node_reopen_test -- --exact --nocapture 2>&1 | tee mining-network-logs/three-node.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/three-node.log
+      - name: Preserve original data if initialization panics
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-testing-integration --lib common::daemon::tests::directory_cleanup_preserves_failure -- --exact --nocapture 2>&1 | tee mining-network-logs/directory.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/directory.log
+      - name: Existing template and notification regression
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-testing-integration --lib daemon_integration_tests::daemon_mining_test -- --exact --nocapture 2>&1 | tee mining-network-logs/template.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/template.log
+      - name: Shared genesis and profile contract
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-consensus-core --lib config::genesis::pq_profile_tests -- --nocapture 2>&1 | tee mining-network-logs/profile-contract.log
+          grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored;' mining-network-logs/profile-contract.log
+      - name: Immutable directory and local network guards
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspad --lib profile::tests -- --nocapture 2>&1 | tee mining-network-logs/profile-directory.log
+          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/profile-directory.log
+          cargo test --release --locked -p kaspad --lib pq_ -- --nocapture 2>&1 | tee mining-network-logs/profile-startup.log
+          grep -F 'test result: ok. 7 passed; 0 failed; 0 ignored;' mining-network-logs/profile-startup.log
+          cargo test --release --locked -p kaspad --lib --features devnet-prealloc args::pq_network_tests::pq_profile_rejects_preallocated_utxos -- --exact --nocapture 2>&1 | tee mining-network-logs/profile-prealloc.log
+          grep -F 'test args::pq_network_tests::pq_profile_rejects_preallocated_utxos ... ok' mining-network-logs/profile-prealloc.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/profile-prealloc.log
+      - name: Bridge identity and retained component regressions
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p kaspa-stratum-bridge --lib --bin stratum-bridge -- --nocapture 2>&1 | tee mining-network-logs/bridge-components.log
+          grep -F 'test kaspaapi::identity_tests::trusted_pq_binding_uses_the_core_identity_contract ... ok' mining-network-logs/bridge-components.log
+          grep -F 'test kaspaapi::identity_tests::node_operation_observes_shutdown_before_polling_work ... ok' mining-network-logs/bridge-components.log
+          grep -F 'test kaspaapi::identity_tests::retired_connection_releases_notification_forwarder ... ok' mining-network-logs/bridge-components.log
+      - name: Build and execute exact preserved profile qualification binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p mining-network-logs/executables
+          build_json="$(mktemp)"
+          cargo test --release --locked -p kaspa-stratum-bridge --test profile_binding --no-run --message-format=json > "$build_json"
+          binary="$(python3 - "$build_json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              messages = [json.loads(line) for line in stream]
+          binaries = [msg["executable"] for msg in messages
+                      if msg.get("reason") == "compiler-artifact"
+                      and msg.get("target", {}).get("name") == "profile_binding"
+                      and "test" in msg.get("target", {}).get("kind", [])
+                      and msg.get("executable")]
+          assert len(binaries) == 1, binaries
+          print(binaries[0])
+          PY
+          )"
+          rm "$build_json"
+          install -m 755 "$binary" mining-network-logs/executables/profile_binding
+          cd bridge
+          evidence="$GITHUB_WORKSPACE/mining-network-logs"
+          check() {
+            "$evidence/executables/profile_binding" "$1" --exact --nocapture --test-threads=1 2>&1 | tee "$evidence/$2.log"
+            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$evidence/$2.log"
+          }
+          check pq_profile_bridge_reopen_and_replacement profile-binding
+          grep -F 'H3_SNAPSHOT_REOPEN PASS:' "$evidence/profile-binding.log"
+          check pq_reward_reorg_recalculates_virtual_entry_score reorg
+          check pq_stratum_wire_authorize_submit_and_reauthorize stratum-wire
+          grep -h '^PQ_REWARD_CHECKPOINT ' "$evidence"/{profile-binding,reorg,stratum-wire}.log |
+            sed 's/^PQ_REWARD_CHECKPOINT //' > "$evidence/reward-checkpoints.jsonl"
+      - name: Verify and hash the retained H3 node handoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s mining-network-logs/h3/h3-receipt.json
+          test -d mining-network-logs/h3/node-data
+          mkdir -p mining-network-logs/corpus
+          cp testing/fixtures/pq_mining_h2_payout.json mining-network-logs/corpus/
+          cp testing/fixtures/{pq_mining_h3_handoff.py,pq_payment_v1.py} mining-network-logs/h3/
+          (
+            cd mining-network-logs/h3
+            find node-data -type f -print0 | sort -z | xargs -0 -r sha256sum > node-data.sha256
+            test -s node-data.sha256
+            sha256sum h3-receipt.json > receipt.sha256
+          )
+          # The converter recomputes both manifests and binds node-data's profile marker to the receipt.
+          python3 -B mining-network-logs/h3/pq_mining_h3_handoff.py mining-network-logs/h3/h3-receipt.json --check
+          du -sh mining-network-logs/h3/node-data | tee mining-network-logs/h3/node-data-size.txt
+      - name: Qualify and measure signed PQ relay and three-node reopen (excluding compilation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          lscpu > mining-network-logs/cpu.txt
+          cat /proc/meminfo > mining-network-logs/memory-host.txt
+          build_json="$(mktemp)"
+          cargo test --release --locked -p kaspa-testing-integration --lib --no-run --message-format=json > "$build_json"
+          binary="$(python3 - "$build_json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              messages = [json.loads(line) for line in stream]
+          binaries = [msg["executable"] for msg in messages
+                      if msg.get("reason") == "compiler-artifact"
+                      and msg.get("target", {}).get("name") == "kaspa_testing_integration"
+                      and msg.get("profile", {}).get("test")
+                      and msg.get("executable")]
+          assert len(binaries) == 1, binaries
+          print(binaries[0])
+          PY
+          )"
+          rm "$build_json"
+          install -m 755 "$binary" mining-network-logs/executables/signed-relay
+          binary="$GITHUB_WORKSPACE/mining-network-logs/executables/signed-relay"
+          sha256sum "$binary" testing/fixtures/pq_payment_v1.json > mining-network-logs/relay-inputs.sha256
+          rx_before="$(cat /sys/class/net/lo/statistics/rx_bytes)"
+          tx_before="$(cat /sys/class/net/lo/statistics/tx_bytes)"
+          status=0
+          LC_ALL=C /usr/bin/time -v -o mining-network-logs/relay-resource.txt "$binary" \
+            pq_payment_tests::pq_payment_three_node_relay_and_reopen --exact --nocapture --test-threads=1 \
+            2>&1 | tee mining-network-logs/signed-relay.log || status=$?
+          rx_after="$(cat /sys/class/net/lo/statistics/rx_bytes)"
+          tx_after="$(cat /sys/class/net/lo/statistics/tx_bytes)"
+          printf 'scope=runner_loopback_not_per_node\nrx_bytes=%s\ntx_bytes=%s\nexit_status=%s\n' \
+            "$((rx_after - rx_before))" "$((tx_after - tx_before))" "$status" > mining-network-logs/relay-network.txt
+          test "$status" -eq 0
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/signed-relay.log
+          grep -F 'PQ_PAYMENT_THREE_NODE_REOPEN PASS:' mining-network-logs/signed-relay.log
+          grep -F 'PQ_PAYMENT_CONFLICT_REORG PASS:' mining-network-logs/signed-relay.log
+      - name: Compact PQ reward pruning and history capability (short-depth component only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mining-network-logs/executables/signed-relay pq_payment_tests::pq_pruned_history_preserves_compact_reward \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/pruned-history.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/pruned-history.log
+          grep -F 'PQ_PRUNED_HISTORY_COMPONENT PASS:' mining-network-logs/pruned-history.log
+      - name: Sample existing uncached PQ VM calibration
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p kaspa-txscript --example pq_payment_calibration
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          install -m 755 "$target_dir/release/examples/pq_payment_calibration" mining-network-logs/executables/pq_payment_calibration
+          binary="$GITHUB_WORKSPACE/mining-network-logs/executables/pq_payment_calibration"
+          sha256sum "$binary" >> mining-network-logs/relay-inputs.sha256
+          : > mining-network-logs/vm-samples.jsonl
+          for sample in $(seq 1 20); do
+            "$binary" 1 >> mining-network-logs/vm-samples.jsonl
+          done
+          python3 - <<'PY' | tee mining-network-logs/vm-distribution.json
+          import collections, json, math
+          samples = collections.defaultdict(list)
+          with open("mining-network-logs/vm-samples.jsonl") as stream:
+              for line in stream:
+                  row = json.loads(line)
+                  if row.get("kind") == "vm_measurement":
+                      assert row["iterations"] == 1
+                      samples[(row["case"], row["scenario"])].append(int(row["elapsed_ns"]))
+          assert samples
+          result = []
+          for (case, scenario), values in sorted(samples.items()):
+              assert len(values) == 20, (case, scenario, len(values))
+              values.sort()
+              result.append({"case": case, "scenario": scenario, "samples": len(values),
+                             "min_ns": values[0], "p50_ns": values[math.ceil(len(values)*0.5)-1],
+                             "p95_ns": values[math.ceil(len(values)*0.95)-1], "max_ns": values[-1]})
+          print(json.dumps(result, indent=2))
+          PY
+      - name: Retain same-source development binaries and public corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p kaspad -p kaspa-stratum-bridge --bin kaspad --bin stratum-bridge
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          mkdir -p mining-network-logs/built-cli mining-network-logs/corpus
+          install -m 755 "$target_dir/release/kaspad" mining-network-logs/built-cli/kaspad
+          install -m 755 "$target_dir/release/stratum-bridge" mining-network-logs/built-cli/stratum-bridge
+          mining-network-logs/built-cli/kaspad --version > mining-network-logs/kaspad-version.txt
+          mining-network-logs/built-cli/stratum-bridge --version > mining-network-logs/stratum-bridge-version.txt
+          cp testing/fixtures/{pq_payment_v1.json,pq_payment_v1.schema.json,README.md} mining-network-logs/corpus/
+          printf '%s\n' 'executables/: exact executed test/calibration binaries' \
+            'built-cli/: same-source builds, version smoke only; not external-process qualified' \
+            'corpus/: public synthetic contract vectors and non-secret H2 payout provenance; never fund synthetic keys' \
+            'reward-checkpoints.jsonl: actual indexed checkpoints; profile-binding qualifies H3 to H2-covered payout; reorg/Stratum rows are disposable' \
+            'H2 backup: public address, batch digest and backup SHA only; encrypted backup and password are not included' \
+            'h3/: retained stopped node, offline receipt validation and converter for explicitly supplied resumed-node endpoints' \
+            'pruned-history.log: real storage pruning under shortened test-only depths and synthetic PoW; not selected-profile pruning qualification' \
+            'H4 spend/restore and physical ASIC G5 remain NOT RUN' \
+            'Development evidence only; no H6/public-release claim' > mining-network-logs/artifact-scope.txt
+          (
+            cd mining-network-logs
+            find executables built-cli corpus h3 -type f -print0 | sort -z | xargs -0 sha256sum
+            sha256sum maturity-boundary.log signed-relay.log pruned-history.log relay-resource.txt relay-network.txt profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
+          ) > mining-network-logs/artifact-inputs.sha256
+      - name: Capture Cargo lock resolver delta after a failed locked gate
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          original="$RUNNER_TEMP/mining-Cargo.lock"
+          cp Cargo.lock "$original"
+          restore_lock() {
+            cp "$original" Cargo.lock
+          }
+          trap restore_lock EXIT
+          status=0
+          cargo metadata --format-version 1 >/dev/null 2> mining-network-logs/cargo-metadata.stderr || status=$?
+          diff -u "$original" Cargo.lock > mining-network-logs/cargo-lock-resolution.diff || true
+          printf 'cargo_metadata_exit_status=%s\n' "$status" > mining-network-logs/cargo-lock-resolution.status
+
+      - name: Preserve focused results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mining-network-${{ github.event.pull_request.head.sha || github.sha }}
+          path: mining-network-logs
+          if-no-files-found: error
+          # The retained disposable node database must not lose hidden files on extraction.
+          include-hidden-files: true

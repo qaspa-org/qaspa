@@ -263,6 +263,48 @@ mod tests {
     }
 
     #[test]
+    fn pq_coinbase_maturity_at_entry_boundary_and_reacceptance() {
+        let params = kaspa_consensus_core::config::params::pq_devnet_params();
+        let maturity = params.coinbase_maturity();
+        assert_eq!(maturity, 10);
+        let tv = TransactionValidator::new_for_tests(
+            params.max_tx_inputs,
+            params.max_tx_outputs,
+            params.max_signature_script_len,
+            params.max_script_public_key_len,
+            params.coinbase_payload_script_public_key_max_len,
+            maturity,
+            params.ghostdag_k(),
+            Default::default(),
+        )
+        .with_pq_chain_id(params.pq_chain_id);
+        let prev_tx_id = TransactionId::from_str("746915c8dfc5e1550eacbe1d87625a105750cf1a65aaddd1baa60f8bcf7e953c").unwrap();
+        let outpoint = TransactionOutpoint::new(prev_tx_id, 0);
+        let script = ScriptPublicKey::new(1, vec![0x42; 32].into());
+        let tx = Transaction::new(
+            0,
+            vec![TransactionInput::new(outpoint, vec![], 0, 1)],
+            vec![TransactionOutput::new(900_000, script.clone())],
+            0,
+            SubnetworkId::from_bytes([0; 20]),
+            0,
+            vec![],
+        );
+
+        // Separate validation contexts for the same unspent outpoint.
+        // Reaccepting it at a later entry DAA must move its eligibility boundary.
+        for (entry_daa, pov_daa, immature) in [(2, 11, true), (2, 12, false), (2, 13, false), (3, 12, true), (3, 13, false)] {
+            let populated = PopulatedTransaction::new(&tx, vec![UtxoEntry::new(1_000_000, script.clone(), entry_daa, true)]);
+            let expected =
+                if immature { Err(TxRuleError::ImmatureCoinbaseSpend(0, outpoint, entry_daa, pov_daa, maturity)) } else { Ok(()) };
+            assert_eq!(tv.check_transaction_coinbase_maturity(&populated, pov_daa), expected);
+        }
+
+        let ordinary = PopulatedTransaction::new(&tx, vec![UtxoEntry::new(1_000_000, script, 3, false)]);
+        assert_eq!(tv.check_transaction_coinbase_maturity(&ordinary, 3), Ok(()));
+    }
+
+    #[test]
     fn check_signature_test() {
         let mut params = MAINNET_PARAMS.clone();
         params.max_tx_inputs = 10;

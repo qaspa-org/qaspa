@@ -27,7 +27,7 @@ use crate::{
             selected_chain::SelectedChainStore,
             statuses::StatusesStoreReader,
             tips::{TipsStore, TipsStoreReader},
-            utxo_set::{UtxoSetStore, UtxoSetStoreReader},
+            utxo_set::UtxoSetStoreReader,
             virtual_state::VirtualState,
         },
     },
@@ -157,6 +157,24 @@ impl Deref for Consensus {
     fn deref(&self) -> &Self::Target {
         &self.storage
     }
+}
+
+/// Validate a streamed pruning-point UTXO chunk before either persisting it or
+/// incorporating it into the authenticated MuHash. The caller supplies a lookup
+/// against the already imported prefix, keeping memory bounded to this chunk.
+fn validate_pruning_point_utxo_chunk<I, F>(outpoints: I, mut is_already_imported: F) -> PruningImportResult<()>
+where
+    I: IntoIterator<Item = TransactionOutpoint>,
+    F: FnMut(&TransactionOutpoint) -> Result<bool, String>,
+{
+    let outpoints = outpoints.into_iter();
+    let mut chunk_outpoints = HashSet::with_capacity(outpoints.size_hint().0);
+    for outpoint in outpoints {
+        if !chunk_outpoints.insert(outpoint) || is_already_imported(&outpoint).map_err(PruningImportError::UtxoSetImportError)? {
+            return Err(PruningImportError::DuplicateUtxoOutpoint(outpoint.to_string()));
+        }
+    }
+    Ok(())
 }
 
 impl Consensus {
@@ -1132,9 +1150,23 @@ impl ConsensusApi for Consensus {
         self.services.pruning_proof_manager.import_pruning_points(&pruning_points)
     }
 
-    fn append_imported_pruning_point_utxos(&self, utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)], current_multiset: &mut MuHash) {
+    fn append_imported_pruning_point_utxos(
+        &self,
+        utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)],
+        current_multiset: &mut MuHash,
+    ) -> PruningImportResult<()> {
         let mut pruning_meta_write = self.pruning_meta_stores.write();
-        pruning_meta_write.utxo_set.write_many(utxoset_chunk).unwrap();
+
+        // Reject duplicates before writing or changing the authenticated multiset.
+        // The set is bounded by the incoming chunk; prior chunks are checked in the DB.
+        validate_pruning_point_utxo_chunk(utxoset_chunk.iter().map(|(outpoint, _)| *outpoint), |outpoint| {
+            pruning_meta_write.utxo_set.get(outpoint).optional().map(|existing| existing.is_some()).map_err(|error| error.to_string())
+        })?;
+
+        pruning_meta_write
+            .utxo_set
+            .write_from_iterator_without_cache(utxoset_chunk.iter().map(|(outpoint, entry)| (*outpoint, Arc::new(entry.clone()))))
+            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
         // Parallelize processing using the context of an existing thread pool.
         let inner_multiset = self.virtual_processor.install(|| {
@@ -1145,6 +1177,7 @@ impl ConsensusApi for Consensus {
         });
 
         current_multiset.combine(&inner_multiset);
+        Ok(())
     }
 
     fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_utxo_multiset: MuHash) -> PruningImportResult<()> {
@@ -1491,5 +1524,141 @@ impl ConsensusApi for Consensus {
             .chain((0..pruning_index).rev().map(|ind| self.past_pruning_points_store.get(ind).unwrap()))
             .take(n)
             .collect_vec()
+    }
+}
+
+#[cfg(test)]
+mod pruning_point_utxo_import_tests {
+    use super::*;
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
+    use kaspa_consensus_core::config::params::pq_devnet_params;
+
+    fn outpoint(tx_id: u64, index: u32) -> TransactionOutpoint {
+        TransactionOutpoint::new(tx_id.into(), index)
+    }
+
+    fn test_config() -> Config {
+        ConfigBuilder::new(pq_devnet_params())
+            .skip_proof_of_work()
+            .edit_consensus_params(|params| {
+                params.finality_depth = 2;
+                params.mergeset_size_limit = 2;
+                params.ghostdag_k = 2;
+                params.merge_depth = 3;
+                params.pruning_depth = 100;
+            })
+            .build()
+    }
+
+    #[test]
+    fn rejects_duplicate_outpoints_within_one_chunk() {
+        let duplicate = outpoint(1, 0);
+        let result = validate_pruning_point_utxo_chunk([duplicate, duplicate], |_| Ok(false));
+        assert!(matches!(result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+    }
+
+    #[test]
+    fn rejects_duplicate_outpoints_across_chunks() {
+        let first = outpoint(1, 0);
+        let second = outpoint(2, 0);
+        let mut imported_prefix = HashSet::new();
+
+        validate_pruning_point_utxo_chunk([first, second], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+        imported_prefix.insert(first);
+        imported_prefix.insert(second);
+
+        let result = validate_pruning_point_utxo_chunk([first], |candidate| Ok(imported_prefix.contains(candidate)));
+        assert!(matches!(result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+    }
+
+    #[test]
+    fn accepts_unique_outpoints_across_chunks() {
+        let first = outpoint(1, 0);
+        let second = outpoint(2, 1);
+        let third = outpoint(3, 0);
+        let mut imported_prefix = HashSet::new();
+
+        validate_pruning_point_utxo_chunk([first, second], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+        imported_prefix.insert(first);
+        imported_prefix.insert(second);
+
+        validate_pruning_point_utxo_chunk([third], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+    }
+
+    #[test]
+    fn aborts_when_existing_outpoint_lookup_fails() {
+        let candidate = outpoint(1, 0);
+        let result = validate_pruning_point_utxo_chunk([candidate], |_| Err("database read failed".to_owned()));
+        assert!(matches!(result, Err(PruningImportError::UtxoSetImportError(_))));
+    }
+
+    #[test]
+    fn measures_duplicate_preflight_overhead_against_streaming_store_write() {
+        use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+        use std::time::Instant;
+
+        let config = test_config();
+        let entries: Vec<_> = (0..10_000u64).map(|id| (outpoint(id, 0), UtxoEntry::default())).collect();
+        let baseline = TestConsensus::new(&config);
+        let checked = TestConsensus::new(&config);
+
+        let baseline_started = Instant::now();
+        {
+            let mut pruning_meta = baseline.pruning_meta_stores.write();
+            pruning_meta
+                .utxo_set
+                .write_from_iterator_without_cache(entries.iter().map(|(outpoint, entry)| (*outpoint, Arc::new(entry.clone()))))
+                .unwrap();
+        }
+        let mut baseline_multiset = baseline.virtual_processor.install(|| {
+            entries.par_iter().map(|(outpoint, entry)| MuHash::from_utxo(outpoint, entry)).reduce(MuHash::new, |mut left, right| {
+                left.combine(&right);
+                left
+            })
+        });
+        let baseline_elapsed = baseline_started.elapsed();
+
+        let mut checked_multiset = MuHash::new();
+        let checked_started = Instant::now();
+        checked.append_imported_pruning_point_utxos(&entries, &mut checked_multiset).unwrap();
+        let checked_elapsed = checked_started.elapsed();
+
+        assert_eq!(baseline_multiset.finalize(), checked_multiset.finalize());
+        eprintln!(
+            concat!(
+                "PRUNING_UTXO_IMPORT_BENCH entries={} ",
+                "baseline_stream_write_and_muhash_us={} ",
+                "duplicate_checked_import_us={} added_us={}"
+            ),
+            entries.len(),
+            baseline_elapsed.as_micros(),
+            checked_elapsed.as_micros(),
+            checked_elapsed.saturating_sub(baseline_elapsed).as_micros()
+        );
+    }
+
+    #[test]
+    fn production_append_rejects_duplicates_before_store_or_multiset_mutation() {
+        let config = test_config();
+        let consensus = TestConsensus::new(&config);
+        let first = outpoint(1, 0);
+        let second = outpoint(2, 0);
+        let entry = UtxoEntry::default();
+        let mut multiset = MuHash::new();
+
+        consensus.append_imported_pruning_point_utxos(&[(first, entry.clone())], &mut multiset).unwrap();
+        let accepted_prefix_hash = multiset.clone().finalize();
+
+        let cross_chunk_duplicate = consensus.append_imported_pruning_point_utxos(&[(first, entry.clone())], &mut multiset);
+        assert!(matches!(cross_chunk_duplicate, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+        assert_eq!(multiset.clone().finalize(), accepted_prefix_hash);
+
+        let same_chunk_duplicate = [(second, entry.clone()), (second, entry.clone())];
+        let same_chunk_result = consensus.append_imported_pruning_point_utxos(&same_chunk_duplicate, &mut multiset);
+        assert!(matches!(same_chunk_result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+        assert_eq!(multiset.clone().finalize(), accepted_prefix_hash);
+
+        // The rejected same-chunk write must not have inserted its first entry.
+        consensus.append_imported_pruning_point_utxos(&[(second, entry)], &mut multiset).unwrap();
     }
 }

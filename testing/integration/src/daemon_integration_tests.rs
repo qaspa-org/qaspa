@@ -123,6 +123,145 @@ async fn daemon_mining_test() {
     }
 }
 
+/// Local legacy/simnet persistence and peer regression, not B/H3 funding:
+/// inherited simnet skips proof of work and this payout is classical. No spend,
+/// policy override, maturity/restore or immutable B identity is qualified here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn daemon_local_three_node_reopen_test() {
+    use kaspa_consensus_core::tx::Transaction;
+    use kaspa_rpc_core::{RpcHash, RpcTransactionOutpoint, RpcUtxoEntry};
+    use std::collections::HashMap;
+
+    type Ledger = HashMap<RpcTransactionOutpoint, RpcUtxoEntry>;
+
+    async fn checkpoint(client: &GrpcClient, address: &Address, sink: RpcHash, expected: &Ledger, label: &str) {
+        let mut last_view = None;
+        let mut last_entries = Ledger::new();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let view = client.get_block_dag_info().await.unwrap();
+                let entries = client.get_utxos_by_addresses(vec![address.clone()]).await.unwrap();
+                let mut actual = Ledger::new();
+                for entry in entries {
+                    assert_eq!(entry.address.as_ref(), Some(address));
+                    assert!(actual.insert(entry.outpoint, entry.utxo_entry).is_none(), "duplicate indexed outpoint");
+                }
+                let after = client.get_block_dag_info().await.unwrap();
+                let stable = view.sink == sink && after.sink == sink && view.virtual_daa_score == after.virtual_daa_score;
+                if stable && actual == *expected {
+                    eprintln!("{label}: sink {sink}, virtual DAA {}, accepted ledger {actual:?}", after.virtual_daa_score);
+                    return;
+                }
+                last_view = Some(after);
+                last_entries = actual;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("{label}: expected sink {sink}, ledger {expected:?}; last view {last_view:?}, indexed entries {last_entries:?}")
+        });
+    }
+
+    async fn mine_rewards(client: &GrpcClient, address: &Address, count: usize, ledger: &mut Ledger) -> RpcHash {
+        let script = pay_to_address_script(address).unwrap();
+        let mut sink = None;
+        for _ in 0..count {
+            let template = client.get_block_template(address.clone(), vec![]).await.unwrap();
+            let header: Header = (&template.block.header).try_into().unwrap();
+            let coinbase: Transaction = template.block.transactions[0].clone().try_into().unwrap();
+            let report = client.submit_block(template.block, false).await.unwrap().report;
+            assert!(report.is_success(), "submission of {}: {report:?}", header.hash);
+            let mut last_view = None;
+            let acceptance_score = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let view = client.get_block_dag_info().await.unwrap();
+                    if view.sink == header.hash && view.virtual_daa_score > header.daa_score {
+                        return view.virtual_daa_score;
+                    }
+                    last_view = Some(view);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("submitted block {} did not become virtual sink: {last_view:?}", header.hash));
+            // Record the actual accepting virtual context separately from the
+            // containing header. Template construction alone never credits funds:
+            // checkpoint() requires these exact entries in the authoritative index.
+            for (index, output) in coinbase.outputs.iter().enumerate() {
+                assert_eq!(output.script_public_key, script);
+                assert_eq!(output.value, SIMNET_PARAMS.pre_deflationary_phase_base_subsidy);
+                let outpoint = RpcTransactionOutpoint { transaction_id: coinbase.id(), index: index as u32 };
+                let entry = RpcUtxoEntry::new(output.value, script.clone(), acceptance_score, true);
+                assert!(ledger.insert(outpoint, entry).is_none(), "duplicate constructed reward");
+            }
+            sink = Some(header.hash);
+        }
+        sink.expect("the fixture must submit at least one block")
+    }
+
+    init_allocator_with_default_settings();
+    kaspa_core::log::try_init_logger("INFO");
+    let args = Args {
+        simnet: true,
+        unsafe_rpc: true,
+        enable_unsynced_mining: true,
+        disable_upnp: true,
+        disable_dns_seeding: true,
+        outbound_target: 0,
+        utxoindex: true,
+        block_template_cache_lifetime: Some(0),
+        ..Default::default()
+    };
+    let mut node1 = Daemon::new_random_with_args(args.clone(), 10);
+    let mut node2 = Daemon::new_random_with_args(args.clone(), 10);
+    let client1 = node1.start().await;
+    let client2 = node2.start().await;
+    let directory2 = node2.args.read().appdir.clone();
+    assert_ne!(node1.args.read().appdir, directory2);
+    let peer1 = format!("127.0.0.1:{}", node1.p2p_port);
+    client2.add_peer(peer1.clone().try_into().unwrap(), false).await.unwrap();
+    let address = Address::new(node1.network.into(), kaspa_addresses::Version::PubKey, &[7; 32]);
+    let mut ledger = Ledger::new();
+    let initial_sink = mine_rewards(&client1, &address, 4, &mut ledger).await;
+    assert!(!ledger.is_empty(), "the indexed checkpoint must contain actual rewards");
+    checkpoint(&client1, &address, initial_sink, &ledger, "node 1 initial").await;
+    checkpoint(&client2, &address, initial_sink, &ledger, "node 2 relay").await;
+
+    // A late third instance starts with a distinct empty directory and must
+    // synchronize actual outpoints, not merely display the same tip.
+    let mut node3 = Daemon::new_random_with_args(args, 10);
+    assert_ne!(node3.args.read().appdir, directory2);
+    assert_ne!(node3.args.read().appdir, node1.args.read().appdir);
+    let client3 = node3.start().await;
+    assert!(client3.get_utxos_by_addresses(vec![address.clone()]).await.unwrap().is_empty());
+    client3.add_peer(peer1.clone().try_into().unwrap(), false).await.unwrap();
+    checkpoint(&client3, &address, initial_sink, &ledger, "node 3 fresh sync").await;
+
+    let persisted_ledger = ledger.clone();
+    client2.disconnect().await.unwrap();
+    drop(client2);
+    node2.shutdown();
+    let final_sink = mine_rewards(&client1, &address, 3, &mut ledger).await;
+    assert!(ledger.len() > persisted_ledger.len());
+    checkpoint(&client1, &address, final_sink, &ledger, "node 1 advanced").await;
+    checkpoint(&client3, &address, final_sink, &ledger, "node 3 advanced").await;
+
+    node2 = node2.reopen(10);
+    assert_eq!(node2.args.read().appdir, directory2);
+    let client2 = node2.start().await;
+    assert!(client2.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+    checkpoint(&client2, &address, initial_sink, &persisted_ledger, "node 2 persisted before reconnect").await;
+    client2.add_peer(peer1.try_into().unwrap(), false).await.unwrap();
+    checkpoint(&client2, &address, final_sink, &ledger, "node 2 reconnected").await;
+    for client in [&client1, &client2, &client3] {
+        let info = client.get_server_info().await.unwrap();
+        assert!(info.has_utxo_index);
+        assert_eq!(info.network_id, node1.network);
+        client.disconnect().await.unwrap();
+    }
+}
+
 /// `cargo test --release --package kaspa-testing-integration --lib -- daemon_integration_tests::daemon_utxos_propagation_test`
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn daemon_utxos_propagation_test() {

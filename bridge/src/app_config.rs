@@ -2,7 +2,16 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::net_utils::normalize_port;
+use kaspa_rpc_core::RpcHash;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Operator-supplied identity; neither value is learned from the connected node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedPqIdentity {
+    pub chain_id: RpcHash,
+    pub genesis_hash: RpcHash,
+}
 
 /// Instance-specific configuration
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -28,6 +37,8 @@ pub struct InstanceConfig {
 #[serde(default)]
 pub struct GlobalConfig {
     pub kaspad_address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_pq_identity: Option<ExpectedPqIdentity>,
     #[serde(deserialize_with = "deserialize_duration_ms", serialize_with = "serialize_duration_ms")]
     pub block_wait_time: Duration,
     pub print_stats: bool,
@@ -188,6 +199,7 @@ impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
             kaspad_address: "localhost:16110".to_string(),
+            expected_pq_identity: None,
             block_wait_time: Duration::from_millis(1000),
             print_stats: true,
             log_to_file: true,
@@ -278,5 +290,30 @@ impl BridgeConfig {
     pub(crate) fn to_yaml(&self) -> Result<String, serde_yaml::Error> {
         let yaml = BridgeConfigYaml { global: &self.global, instances: &self.instances };
         serde_yaml::to_string(&yaml)
+    }
+}
+
+#[cfg(test)]
+mod identity_config_tests {
+    use super::*;
+
+    #[test]
+    fn trusted_pq_identity_requires_both_valid_hashes() {
+        let chain_id = RpcHash::from(1);
+        let genesis_hash = RpcHash::from(2);
+        let yaml = format!("expected_pq_identity:\n  chain_id: '{chain_id}'\n  genesis_hash: '{genesis_hash}'\n");
+        let config = BridgeConfig::from_yaml(&yaml).unwrap();
+        assert_eq!(config.global.expected_pq_identity, Some(ExpectedPqIdentity { chain_id, genesis_hash }));
+        let roundtrip = BridgeConfig::from_yaml(&config.to_yaml().unwrap()).unwrap();
+        assert_eq!(roundtrip.global.expected_pq_identity, config.global.expected_pq_identity);
+        for invalid in [
+            format!("expected_pq_identity:\n  chain_id: '{chain_id}'\n"),
+            format!("expected_pq_identity:\n  genesis_hash: '{genesis_hash}'\n"),
+            format!("expected_pq_identity:\n  chain_id: 'invalid'\n  genesis_hash: '{genesis_hash}'\n"),
+            format!("{yaml}  payment_version: 2\n"),
+        ] {
+            assert!(BridgeConfig::from_yaml(&invalid).is_err(), "unexpectedly accepted {invalid}");
+        }
+        assert!(BridgeConfig::from_yaml("stratum_port: ':5555'\n").unwrap().global.expected_pq_identity.is_none());
     }
 }
