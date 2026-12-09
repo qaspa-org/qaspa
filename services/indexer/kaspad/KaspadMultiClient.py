@@ -84,10 +84,15 @@ class KaspadMultiClient(object):
             pruning = await self._block_or_none(k, dag.get("pruningPointHash"))
             if pruning is None:
                 return "unknown_identity"
-            if int(pruning["header"]["daaScore"]) <= anchor_daa:
-                return "wrong_chain"  # it retains history back past the anchor, yet does not know the anchor
-            # pruned past the anchor: the same chain only if its genesis or its pruning point is one we indexed
+            # Same chain: it serves the expected genesis as a parentless block, or its pruning point is a block we
+            # indexed. A missing anchor is not evidence of another chain: the anchor may not have reached this node
+            # yet (propagation, a parallel block of its own), so a DAA score at or past the anchor's proves nothing.
             same_chain = genesis is not None or self.stored_block(dag["pruningPointHash"])
+            if int(pruning["header"]["daaScore"]) <= anchor_daa:
+                # it keeps history back past the anchor but does not have it yet: never used until it does, and
+                # reclassified on every pass, so it is used again once it has the anchor
+                return "lagging" if same_chain else "unknown_identity"
+            # pruned past the anchor
             return "history_unavailable" if same_chain else "unknown_identity"
         except Exception:
             return "unavailable"
@@ -146,6 +151,10 @@ class KaspadMultiClient(object):
 
     async def request(self, command, params=None, timeout=60):
         """Answer from one verified endpoint whose session is unchanged after the response; else reverify, fail over."""
+        if self.status:
+            # No endpoint was usable at the last pass. Lagging, unknown and unavailable states are transient:
+            # reclassify before refusing, so an endpoint that has caught up is verified and used again.
+            await self.initialize_all()
         for retry in (1, 3):
             k = self.__get_kaspad()
             try:

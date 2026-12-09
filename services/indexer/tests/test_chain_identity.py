@@ -99,11 +99,41 @@ def test_correct_chain_behind_cursor_is_lagging_not_a_new_start():
     unusable(client(FakeNode("not-synced", synced=False)), "lagging")
 
 
-@pytest.mark.parametrize("bad", [dict(network="kaspa-mainnet"), dict(genesis_parents=True), dict(blocks=(GENESIS,))],
-                         ids=["other-network", "other-genesis", "anchor-unknown-past-it"])
+@pytest.mark.parametrize("bad", [dict(network="kaspa-mainnet"), dict(genesis_parents=True)],
+                         ids=["other-network", "other-genesis"])
 def test_wrong_genesis_or_network_fails_closed(bad):
     unusable(client(FakeNode("bad", **bad)), "wrong_chain")
     assert used(client(FakeNode("bad", **bad), FakeNode("good"))) == "good"
+
+
+def test_same_chain_without_the_anchor_is_transient_not_another_chain(caplog):
+    """
+    The node serves the expected genesis and keeps history past the anchor, its DAA score is at or past the anchor's,
+    but the anchor has not reached it (propagation, or a parallel block of its own). That proves no other chain: it
+    is lagging, never used and never named as refused, and it is used once it has the anchor.
+    """
+    node = FakeNode("parallel", blocks=(GENESIS,), daa=100, pruning_daa=0)
+    c = client(node)
+    unusable(c, "lagging")
+    assert node.state == "lagging"
+    assert not [r for r in caplog.records if r.getMessage().startswith("Refusing kaspad")]
+    node.blocks.add(ANCHOR)  # it caught up: the next request reclassifies and uses it
+    assert (used(c), node.state, c.status) == ("parallel", "ok", "")
+
+
+def test_same_chain_proof_through_an_indexed_pruning_point_and_fail_closed_without_it():
+    # genesis not served, so only an indexed pruning point ties the node to the chain
+    unusable(client(FakeNode("no-genesis", blocks=(), pruning_daa=0), stored=(PRUNING,)), "lagging")
+    unusable(client(FakeNode("no-genesis", blocks=(), pruning_daa=0)), "unknown_identity")
+
+
+def test_a_transient_primary_is_used_again_after_failover_once_it_has_the_anchor():
+    primary, secondary = FakeNode("primary", blocks=(GENESIS,)), FakeNode("secondary")
+    c = client(primary, secondary)
+    assert (primary.state, used(c)) == ("lagging", "secondary")
+    primary.blocks.add(ANCHOR)
+    secondary.up = False  # the next failover pass reclassifies the primary
+    assert used(c) == "primary"
 
 
 def test_a_wrong_chain_endpoint_is_named_once_while_it_stays_refused(caplog):
@@ -159,7 +189,7 @@ def test_both_endpoints_unavailable():
 
 
 def test_secondary_on_a_different_chain_is_not_a_failover():
-    primary, secondary = FakeNode("primary"), FakeNode("secondary", blocks=(GENESIS,))
+    primary, secondary = FakeNode("primary"), FakeNode("secondary", genesis_parents=True)
     c = client(primary, secondary)
     primary.up = False
     unusable(c, "wrong_chain")
