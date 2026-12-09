@@ -312,19 +312,21 @@ for _ in $(seq 180); do same_dag && break; sleep 1; done
 same_dag || fail "A and B did not converge after the reorg"
 SINK_AFTER=$(sink $RPC_PORT)
 
-# the wallet's state must agree with the node's view of the payment's inputs at this point, whatever it is
+# Check this exact payment's output, not merely whether its inputs are spent: another transaction
+# can spend the same inputs while pR itself is absent from the selected chain.
 session g3 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PR_ID" "^operation $ID [a-z]" "pq keys list" "batch 1"
 STATE=$(op_state g3 "$PR_ID")
 INPUTS=$(grab g3 'inputs=([0-9a-f:,]+)')
-"$OBSERVER_PYTHON" - "$work/g3.out" "$here/observe.py" "127.0.0.1:$RPC_PORT" "$INPUTS" "$STATE" <<'PY' || fail "wallet state after the reorg disagrees with the node"
+"$OBSERVER_PYTHON" - "$work/g3.out" "$here/observe.py" "127.0.0.1:$RPC_PORT" "$INPUTS" "$STATE" "$PR" "$BOB" <<'PY' || fail "wallet state after the reorg disagrees with the node"
 import json, re, subprocess, sys
 out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
-addresses = sorted(set(re.findall(r"(qaspa-dev1[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M)))
+addresses = sorted(set(re.findall(r"(qaspa-dev1[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M)) | {sys.argv[7]})
 node = json.loads(subprocess.check_output([sys.executable, sys.argv[2], sys.argv[3], "utxos", *addresses]))
-inputs, state = sys.argv[4].split(","), sys.argv[5]
-accepted_on_node = not any(i in node for i in inputs)
-assert (state == "accepted") == accepted_on_node, (state, inputs, accepted_on_node)
-print(f"   node view: inputs {'spent' if accepted_on_node else 'unspent'}; wallet: {state}")
+inputs, state, txid = sys.argv[4].split(","), sys.argv[5], sys.argv[6]
+payment_output = node.get(f"{txid}:0")
+accepted_on_node = payment_output is not None and payment_output[0] == 400000000
+assert (state == "accepted") == accepted_on_node, (state, txid, payment_output, inputs, [i for i in inputs if i in node])
+print(f"   node view: pR output {'present' if accepted_on_node else 'absent'}; Alice inputs unspent: {any(i in node for i in inputs)}; wallet: {state}")
 PY
 echo "   after the reorg (A and B agree: $(echo "$SINK_AFTER" | cut -c1-40)...) the wallet reports pR $STATE"
 mine 10
