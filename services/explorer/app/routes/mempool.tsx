@@ -63,9 +63,9 @@ export default function Mempool() {
   const formatAmount = (sompiString: string) => {
     const sompi = parseSompi(sompiString);
     if (sompi >= 1000n * SOMPI_PER_KAS) {
-      return formatSompi(sompi, { group: true, maxDecimals: 0 }) + " KAS";
+      return formatSompi(sompi, { group: true, maxDecimals: 0 }) + " QASPA";
     }
-    return formatSompi(sompi, { minDecimals: 2, maxDecimals: 2 }) + " KAS";
+    return formatSompi(sompi, { minDecimals: 2, maxDecimals: 2 }) + " QASPA";
   };
 
   return (
@@ -80,7 +80,7 @@ export default function Mempool() {
           <Card
             loading={isLoadingMempool}
             title="Total Fees"
-            value={mempoolData ? formatAmount(mempoolData.total_fees) : "0 KAS"}
+            value={mempoolData ? formatAmount(mempoolData.total_fees) : "0 QASPA"}
           />
           <Card
             loading={isLoadingFee}

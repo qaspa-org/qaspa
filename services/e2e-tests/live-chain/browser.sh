@@ -37,6 +37,7 @@ browser_tests() {
         LIVE_PAYOUT_ADDRESS="$PAYOUT_ADDRESS" LIVE_API_URL="http://127.0.0.1:$API_PORT" \
         LIVE_WRONG_CHAIN_BASE_URL="http://127.0.0.1:${WRONG_BROWSER_PORT:-5175}" LIVE_MONEY="${live_money:-}" \
         LIVE_H4_RECEIPT="${h4_receipt:-}" LIVE_START_MINING="$work/start-browser-miner" \
+        LIVE_SHOTS_DIR="${LIVE_SHOTS_DIR:-}" LIVE_PHASE="$phase" \
         PLAYWRIGHT_JSON_OUTPUT_FILE="$work/browser-$phase.json" \
         npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --forbid-only --reporter=line,json "$@") \
         || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; curl -sS "http://127.0.0.1:$API_PORT/ready" || true; return 1; }
@@ -70,7 +71,7 @@ browser_qualification() {
     "$PYTHON" - "$work/browser-live.json" "$work/browser-checkpoint.json" <<'PY'
 import json,sys
 total=0
-for filename, expected in zip(sys.argv[1:], (3, 5)):
+for filename, expected in zip(sys.argv[1:], (3, 6)):
     stats=json.load(open(filename))["stats"]
     assert stats["expected"] == expected and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
     total += stats["expected"]

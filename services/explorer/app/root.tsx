@@ -5,7 +5,6 @@ import { IndexStatus } from "./IndexStatus";
 import "./app.css";
 import ErrorIcon from "./assets/error.svg";
 import Info from "./assets/info.svg";
-import { MarketDataProvider } from "./context/MarketDataProvider";
 import Footer from "./footer/Footer";
 import Header from "./header/Header";
 import MainBox from "./layout/MainBox";
@@ -32,7 +31,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <head>
-        <title>Kaspa Explorer</title>
+        <title>Qaspa Explorer</title>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" rel="stylesheet" />
@@ -46,18 +45,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <body>
         <div className="flex h-screen w-full flex-col items-center justify-start text-base transition-colors dark:text-gray-100">
           <QueryClientProvider client={queryClient}>
-            <MarketDataProvider>
-              <Header expanded={expanded} setExpanded={setExpanded} />
-              <IndexStatus />
-              {!expanded && (
-                <>
-                  <div className="flex w-full max-w-[1600px] grow flex-col items-center justify-start gap-y-2 py-2 sm:px-2">
-                    {children}
-                  </div>
-                  <Footer />
-                </>
-              )}
-            </MarketDataProvider>
+            <Header expanded={expanded} setExpanded={setExpanded} />
+            <IndexStatus />
+            {!expanded && (
+              <>
+                <div className="flex w-full max-w-[1600px] grow flex-col items-center justify-start gap-y-2 py-2 sm:px-2">
+                  {children}
+                </div>
+                <Footer />
+              </>
+            )}
           </QueryClientProvider>
         </div>
         <ScrollRestoration />

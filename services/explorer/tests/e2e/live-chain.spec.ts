@@ -3,8 +3,8 @@
  * Skipped unless LIVE_PAYOUT_ADDRESS is set; a skip is not a pass.
  */
 import { formatSompi, parseSompi } from "../../app/utils/sompi";
-import { expect, test } from "@playwright/test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { expect, type Page, test } from "@playwright/test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const address = process.env.LIVE_PAYOUT_ADDRESS ?? "";
 const apiBase = process.env.LIVE_API_URL ?? "";
@@ -18,6 +18,34 @@ test.beforeEach(({ page }) => {
   page.on("response", (r) => r.status() >= 400 && console.log(`http ${r.status()} ${r.url()}`));
   page.on("console", (m) => m.type() === "error" && console.log(`console ${m.text()}`));
 });
+
+// Full-page screenshots for the visual review (integrated.sh sets LIVE_SHOTS_DIR): desktop and 390px mobile, light and
+// dark. Each view is reloaded in each mode and waits for `ready` before the shot.
+const shotsDir = process.env.LIVE_SHOTS_DIR;
+const shoot = async (page: Page, name: string, ready: string) => {
+  if (!shotsDir) return;
+  mkdirSync(shotsDir, { recursive: true });
+  const url = page.url();
+  for (const theme of ["light", "dark"]) {
+    for (const [device, width, height] of [
+      ["desktop", 1440, 900],
+      ["mobile", 390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate((t) => localStorage.setItem("theme", t), theme);
+      await page.goto(url);
+      await expect(page.getByTestId(ready).first()).toBeVisible({ timeout: 30_000 });
+      await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+      await page.screenshot({
+        path: `${shotsDir}/${process.env.LIVE_PHASE ?? "live"}-${name}-${device}-${theme}.png`,
+        fullPage: true,
+      });
+    }
+  }
+  await page.evaluate(() => localStorage.removeItem("theme"));
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(url);
+};
 
 // In the integration harness the miner is held until a live browser has established its baseline.
 const startLiveMining = () => {
@@ -54,7 +82,7 @@ test("history rows show what each accepted transaction paid, and an uppercase ad
     await expect(async () => {
       const paid = await newestPaid(request);
       expect(paid).not.toMatch(/^[+-]?0\.00$/);
-      expect(await page.getByTestId("tx-amount").first().textContent()).toBe(`${paid} KAS`);
+      expect(await page.getByTestId("tx-amount").first().textContent()).toBe(paid);
       expect(await page.getByTestId("balance").textContent()).toBe(await apiBalance(request));
     }).toPass({ timeout: 30_000 });
   }
@@ -165,6 +193,11 @@ test("index state while the only source is lagging: the page names it and does n
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
   await expect(page.getByTestId("balance-state")).toContainText("Not verified");
   await expect(page.getByText(/^Verified zero/)).toHaveCount(0);
+  await expect(page.getByTestId("network")).toHaveText("Devnet");
+  await shoot(page, "address-lagging", "balance");
+  await page.goto("/");
+  await expect(page.getByTestId("index-tag")).toHaveText("History incomplete");
+  await shoot(page, "dashboard-lagging", "index-tag");
 });
 
 test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ page }) => {
@@ -174,7 +207,10 @@ test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ 
   await expect(page.getByTestId("balance")).toHaveCount(0);
 });
 
-test("a real PQ payment: the recipient shows the exact amount and the transaction its exact fee", async ({ page, request }) => {
+test("a real PQ payment: the recipient shows the exact amount and the transaction its exact fee", async ({
+  page,
+  request,
+}) => {
   test.skip(!process.env.LIVE_MONEY && !process.env.LIVE_H4_RECEIPT, "no money phase");
   const h4 = process.env.LIVE_H4_RECEIPT ? JSON.parse(readFileSync(process.env.LIVE_H4_RECEIPT, "utf8")) : null;
   if (h4) expect(h4.label).toBe("H4");
@@ -194,14 +230,24 @@ test("a real PQ payment: the recipient shows the exact amount and the transactio
   );
   await expect(page.getByTestId("balance-state")).toHaveCount(0);
   await expect(page.getByTestId("tx-amount").first()).toHaveText(
-    `${formatSompi(BigInt(last.amount), { group: true, minDecimals: 2, signed: true })} KAS`,
+    formatSompi(BigInt(last.amount), { group: true, minDecimals: 2, signed: true }),
   );
+  await expect(page.getByTestId("address-kind")).toHaveText("PQ Address · ML-DSA-44");
   for (const pay of h4 ? pays : [pay1]) {
     await page.goto(`/transactions/${pay.txid}`);
-    await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay.fee)));
+    await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay.fee), { group: true, minDecimals: 2 }));
+    // the classification the page shows for a real payment: every input and output is an ML-DSA-44 PQ output
+    await expect(page.getByTestId("tx-kind")).toHaveText("PQ Payment");
+    await expect(page.getByTestId("tx-status")).toHaveText("Accepted");
+    await expect(page.getByTestId("output-kind").first()).toBeVisible();
+    for (const kind of await page.getByTestId("output-kind").allTextContents())
+      expect(kind).toBe("PQ Output · ML-DSA-44");
+    expect(await page.getByTestId("output-amount").allTextContents()).toContain(
+      formatSompi(BigInt(pay.amount), { group: true, minDecimals: 2 }),
+    );
   }
-  await page.goto(`/transactions/${pay1.txid}?tab=inputs`); // the per-input amounts live on the inputs tab
-  await expect(page.getByText("Sig Op Count").first()).toBeVisible(); // the inputs table rendered, so the count below is real
+  await page.goto(`/transactions/${pay1.txid}`);
+  await expect(page.getByTestId("inputs").getByTestId("output-kind").first()).toBeVisible(); // inputs rendered
   await expect(page.getByTestId("input-amount-unknown")).toHaveCount(0);
 });
 
@@ -217,13 +263,88 @@ test("selected-chain state of a transaction: removed is Not accepted, reaccepted
   const tx = await r.json();
   expect(tx.is_accepted).toBe(state === "accepted");
   await page.goto(`/transactions/${txid}`);
+  await expect(page.getByTestId("tx-kind")).toHaveText("PQ Payment");
   if (state === "accepted") {
-    await expect(page.getByText("Not accepted", { exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("tx-status")).toHaveText("Accepted");
     await expect(page.getByText("Transaction is not accepted.", { exact: true })).toHaveCount(0);
-    await expect(page.getByText("Accepted", { exact: true })).toBeVisible();
     await expect(page.getByText(tx.accepting_block_hash).first()).toBeVisible();
   } else {
-    await expect(page.getByText("Not accepted", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("tx-status")).toHaveText("Not accepted");
     await expect(page.getByText("Transaction is not accepted.", { exact: true })).toBeVisible();
+    // a removed transaction's outputs are not called spent or unspent
+    await expect(page.getByTestId("output-spent")).toHaveCount(0);
   }
+  await shoot(page, "tx-reorg", "tx-status");
+});
+
+// The views a first-time visitor sees, with the tags and exact amounts of real chain data; shots for the visual review.
+test("visual tour: dashboard, block, PQ payment, mining rewards and addresses show the real classification", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(300_000);
+  const ready = await (await request.get(`${apiBase}/ready`)).json();
+  const network = ready.coverage.network_name as string;
+  await page.goto("/");
+  await expect(page.getByTestId("network")).toHaveText("Devnet");
+  await expect(page.getByTestId("network-identity")).toContainText(network);
+  await expect(page.getByTestId("index-tag")).toHaveText("Index current");
+  await expect(page.getByText(/Kaspa|\bKAS\b|\$\d/)).toHaveCount(0);
+  await shoot(page, "dashboard", "index-tag");
+
+  // mining rewards to the payout address: the newest and the oldest, with the maturity the node rule gives
+  const utxos = (await (await request.get(`${apiBase}/addresses/${address}/utxos`)).json()).utxos as Array<{
+    outpoint: { transactionId: string };
+    utxoEntry: { blockDaaScore: number; isCoinbase: boolean; amount: string };
+  }>;
+  const rewards = utxos
+    .filter((u) => u.utxoEntry.isCoinbase)
+    .sort((a, b) => a.utxoEntry.blockDaaScore - b.utxoEntry.blockDaaScore);
+  expect(rewards.length).toBeGreaterThan(0);
+  const maturityDaa = 10; // pq-devnet-1 coinbase maturity (consensus params, integrated.sh COINBASE_MATURITY)
+  expect(network).toBe("qaspa-pq-devnet-1");
+  const picks = [...new Set([rewards[rewards.length - 1], rewards[0]])];
+  for (const [i, reward] of picks.entries()) {
+    const now = (await (await request.get(`${apiBase}/ready`)).json()).coverage.node_virtual_daa_score;
+    // the node's rule, as integrated.sh checks it against the wallet: immature while daa + maturity > virtual
+    const expected = reward.utxoEntry.blockDaaScore + maturityDaa > now ? "Immature" : "Mature";
+    await page.goto(`/transactions/${reward.outpoint.transactionId}`);
+    await expect(page.getByTestId("tx-kind")).toHaveText("Mining Reward");
+    await expect(page.getByTestId("tx-status")).toHaveText("Accepted");
+    await expect(page.getByTestId("maturity").first()).toHaveText(expected);
+    expect(await page.getByTestId("output-amount").allTextContents()).toContain(
+      formatSompi(parseSompi(reward.utxoEntry.amount), { group: true, minDecimals: 2 }),
+    );
+    await shoot(page, `tx-reward-${i ? "oldest" : "newest"}-${expected.toLowerCase()}`, "maturity");
+  }
+
+  await page.goto(`/addresses/${address}?tab=utxos`);
+  await expect(page.getByTestId("balance")).toHaveText(await apiBalance(request));
+  await expect(page.getByTestId("maturity").first()).toBeVisible();
+  await shoot(page, "address-payout-utxos", "maturity");
+  await page.goto(`/addresses/${address}`);
+  await shoot(page, "address-payout", "tx-amount");
+
+  const pays = process.env.LIVE_MONEY
+    ? readFileSync(process.env.LIVE_MONEY, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l))
+    : [];
+  for (const [i, pay] of pays.entries()) {
+    await page.goto(`/transactions/${pay.txid}`);
+    await expect(page.getByTestId("tx-kind")).toHaveText("PQ Payment");
+    await expect(page.getByTestId("output-spent").first()).toBeVisible();
+    await shoot(page, `tx-pq-payment-${i + 1}`, "tx-fee");
+    await page.goto(`/addresses/${pay.to}`);
+    await expect(page.getByTestId("balance")).toBeVisible();
+    await shoot(page, `address-recipient-${i + 1}`, "balance");
+  }
+  // the block that accepted the first payment (or the newest reward), with its transactions classified
+  const tx = await (
+    await request.get(`${apiBase}/transactions/${pays[0]?.txid ?? picks[0].outpoint.transactionId}`)
+  ).json();
+  await page.goto(`/blocks/${tx.accepting_block_hash}`);
+  await expect(page.getByTestId("tx-kind").first()).toBeVisible();
+  await shoot(page, "block", "tx-kind");
 });
