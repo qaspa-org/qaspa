@@ -583,6 +583,130 @@ wrong_chain_refused() {
     echo "   refused; restored copy unchanged $after; /ready 503 $(cat "$work/wrong-node-ready.json")"
 }
 
+source_fingerprint() { # cursor and the rows only the block/acceptance processors write (not the address mapper)
+    (cd "$services/indexer" && SQL_URI="$db_url" "$PYTHON" -c "
+from sqlalchemy import text
+from dbsession import engine
+with engine.connect() as c:
+    print([c.execute(text(q)).scalar() for q in ('select value from vars where key = \'vspc_last_start_hash\'',
+          'select count(*) from blocks', 'select count(*) from transactions', 'select count(*) from utxos')])")
+}
+cursor_daa() { # DAA score of the durable acceptance cursor's block
+    (cd "$services/indexer" && SQL_URI="$db_url" "$PYTHON" -c "
+from sqlalchemy import text
+from dbsession import engine
+with engine.connect() as c:
+    print(c.execute(text('select b.daa_score from vars v join blocks b on b.hash = v.value '
+                         'where v.key = \'vspc_last_start_hash\'')).scalar())")
+}
+start_indexer_on() { # log endpoint...: an indexer on the current database with only these endpoints, in this order
+    local log=$1 i=1 e hosts=(); shift
+    for e in "$@"; do hosts+=("KASPAD_HOST_$i=$e"); i=$((i + 1)); done
+    (cd "$services/indexer" && exec env "${hosts[@]}" ENABLE_STEALTH_INDEXING=false \
+        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "$PYTHON" main.py) >>"$work/$log" 2>&1 &
+    indexer=$!
+    pids+=($indexer)
+}
+browser_index_state() { # stage state: the explorer's index status while the index is visibly not current
+    export LIVE_EXPECT_INDEX_STATE="$2"
+    if ! browser_tests "index-$1" --grep "only source is lagging"; then
+        tests_executed=$((tests_executed + 1)); tests_failed=$((tests_failed + 1))
+        return 1
+    fi
+    unset LIVE_EXPECT_INDEX_STATE
+    "$PYTHON" - "$work/browser-index-$1.json" <<'PY'
+import json, sys
+stats = json.load(open(sys.argv[1]))["stats"]
+assert stats["expected"] == 1 and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
+PY
+    tests_executed=$((tests_executed + 1)); tests_passed=$((tests_passed + 1))
+}
+lagging_ready() { # /ready is 503 and names the lagging source as the acceptance gap
+    local code
+    code=$(curl -s -o "$work/lagging-ready.json" -w '%{http_code}' "http://127.0.0.1:$API_PORT/ready") || true
+    [ "$code" = 503 ] && "$PYTHON" - "$work/lagging-ready.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["status"] == "not_ready" and r["checks"]["index_progress"] == "incomplete_history", r
+assert r["checks"]["capabilities"] == "incomplete" and r["checks"]["chain"] == "ok", r
+assert r["coverage"]["views"]["acceptance"] == "source_lagging", r
+assert "source_lagging" in r["coverage"]["incomplete_reason"].split(","), r
+caps = r["coverage"]["history_capabilities"]
+assert caps["accepted_transactions"] == "incomplete" and caps["current_funds"] == "unavailable", caps
+PY
+}
+
+# G7.3/G9.7 lagging source: B (stopped while A mined) restarts isolated, so it is the same chain but behind the
+# verified cursor. As the only endpoint it is never used: the index stays unchanged and visibly incomplete (live
+# incomplete-source boundary: /ready 503, capabilities incomplete, explorer "Not verified"). Listed before A, it is
+# skipped: the indexer uses A and continues from the verified cursor, never from B's tip.
+lagging_source_failover() {
+    mine_blocks A 20  # B, stopped, falls further behind than the virtual/sink DAA gap
+    wait_for "$INDEX_DEADLINE" "indexer at A's sink before the lagging source" indexed
+    start_node B "$B_P2P"  # no --connect, and neither A nor C dials B: isolated on its old data
+    local cursor b_daa before after
+    cursor=$(cursor_daa)
+    b_daa=$(virtual_daa B)
+    [ "$b_daa" -lt "$cursor" ] || fail "B (virtual DAA $b_daa) is not behind the cursor (DAA $cursor)"
+    stop_pids "$indexer"
+    before=$(source_fingerprint)
+    start_indexer_on indexer-lagging.log "127.0.0.1:$B_RPC"
+    wait_for "$REFUSAL_DEADLINE" "the lagging-only source is not used" \
+        grep -Fq "No usable kaspad: {'127.0.0.1:$B_RPC': 'lagging'}" "$work/indexer-lagging.log" \
+        || { tail -n 30 "$work/indexer-lagging.log"; return 1; }
+    wait_for "$READY_DEADLINE" "/ready 503 naming source_lagging" lagging_ready \
+        || { cat "$work/lagging-ready.json"; return 1; }
+    browser_index_state lagging incomplete_history
+    if grep -Eq 'Indexer loop ready|Start hash:' "$work/indexer-lagging.log"; then
+        fail "the indexer entered its loop with only a lagging source"
+    fi
+    stop_pids "$indexer"
+    after=$(source_fingerprint)
+    [ "$before" = "$after" ] || fail "the lagging source changed the index: $before -> $after"
+    echo "   lagging-only: B virtual DAA $b_daa < cursor DAA $cursor; never used; index unchanged $after; /ready 503"
+    start_indexer_on indexer-failover.log "127.0.0.1:$B_RPC" "127.0.0.1:$A_RPC"
+    mine_blocks A 5
+    wait_for "$INDEX_DEADLINE" "indexer (lagging B first, A second) at A's sink" indexed \
+        || { tail -n 30 "$work/indexer-failover.log"; return 1; }
+    grep -q 'Indexer loop ready' "$work/indexer-failover.log" || fail "the failover indexer did not start its loop"
+    if grep -q 'No usable kaspad' "$work/indexer-failover.log"; then fail "a synced A was not used"; fi
+    after=$(cursor_daa)
+    [ "$after" -gt "$cursor" ] || fail "the cursor did not continue from the verified one ($cursor -> $after)"
+    wait_for "$READY_DEADLINE" "API ready after the failover" ready
+    echo "   lagging B listed first: indexer used A; cursor DAA $cursor -> $after, never B's tip ($b_daa)"
+    stop_pids "$indexer"
+    start_indexer
+    stop_node B  # it rejoins A in the next step
+}
+
+# G7.3/G9.7 same-chain node replacement: the indexer's active source (C, its first endpoint) stops while the
+# indexer runs; the same process continues on A (same chain, verified on failover) without a restart or cursor reset.
+same_chain_replacement() {
+    wait_for "$SYNC_DEADLINE" "A, B and C share one DAG" same_dag A B C
+    stop_pids "$indexer"
+    start_indexer_on indexer-replace.log "127.0.0.1:$C_RPC" "127.0.0.1:$A_RPC"
+    local p=$indexer before after
+    wait_for "$INDEX_DEADLINE" "indexer on C (first endpoint) at the sink" indexed
+    wait_for 60 "indexer loop on C" grep -q 'Indexer loop ready' "$work/indexer-replace.log"
+    before=$(cursor_daa)
+    stop_node C
+    mine_blocks A 5
+    wait_for "$INDEX_DEADLINE" "the same indexer continues on A after C stopped" indexed \
+        || { tail -n 30 "$work/indexer-replace.log"; return 1; }
+    kill -0 "$p" 2>/dev/null || fail "the indexer exited when its source stopped"
+    if grep -Eq 'No usable kaspad|script crashed' "$work/indexer-replace.log"; then
+        fail "the replacement source was not used"
+    fi
+    [ "$(grep -c 'Indexer loop ready' "$work/indexer-replace.log")" = 1 ] || fail "the indexer restarted"
+    after=$(cursor_daa)
+    [ "$after" -gt "$before" ] || fail "the cursor did not advance on the replacement ($before -> $after)"
+    echo "   C stopped under the running indexer (pid $p); continued on A, cursor DAA $before -> $after"
+    start_node C "$C_P2P" --connect=127.0.0.1:$A_P2P
+    wait_for "$SYNC_DEADLINE" "C rejoins A and B" same_dag A B C
+    stop_pids "$indexer"
+    start_indexer
+}
+
 resume_on_restored() {
     mine_blocks A 5   # the chain moves on while the copy is prepared
     stop_pids "$indexer"
@@ -635,7 +759,7 @@ for name in ("p1", "p3"):  # the last recipient (bob's "final" address) received
     print(json.dumps({k: str(plan[name][k]) for k in ("txid", "to", "amount", "fee")}))
 PY
     browser_qualification "$A_RPC" || { tests_failed=$((tests_failed + 1)); return 1; }
-    tests_executed=$((tests_executed + 7)); tests_passed=$((tests_passed + 7))
+    tests_executed=$((tests_executed + 8)); tests_passed=$((tests_passed + 8))
 }
 
 # ======================================================================================================================
@@ -656,11 +780,15 @@ step "maturity: wallet = node, premature spend refused" maturity_refusal
 step "delay: node B stops (data kept)" stop_node B
 step "p1: alice pays bob 1234567891 with change" pay p1 a4 alice alice "$BOB" 1234567891
 step "p1 accepted" confirm p1 alice alice
+step "recovery: lagging source never used, incomplete visible; failover to A from the verified cursor" \
+    lagging_source_failover
 step "node B restarts on its data and catches up" start_node B "$B_P2P" --connect=127.0.0.1:$A_P2P
 step "B and C hold p1" wait_for "$SYNC_DEADLINE" "A, B and C share one DAG" same_dag A B C
 step "checkpoint p1" checkpoint p1 "p1=accepted" A,B,C
 step "p2: bob spends the received output to alice with change" bob_spends
 step "checkpoint p2" checkpoint p2 "p1=accepted,p2=accepted" A,B,C
+step "recovery: active source C stops under the indexer; same-chain replacement A" same_chain_replacement
+step "checkpoint replaced" checkpoint replaced "p1=accepted,p2=accepted" A,B,C
 step "partition: node C isolated" partition_c
 step "pr: alice pays bob 400000000 while C is away" pay pr g1 alice alice "$BOB" 400000000
 step "pr accepted on A" confirm pr alice alice

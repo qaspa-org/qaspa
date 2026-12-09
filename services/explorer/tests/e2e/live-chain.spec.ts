@@ -104,11 +104,67 @@ test("missed real socket hints recover from the authoritative API without reload
   expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
 });
 
+test("an explicit reload after missed socket hints shows the authoritative REST balance", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  // every block hint is dropped, before and after the reload: only the reload's REST requests can update the page
+  let dropped = 0;
+  await page.routeWebSocket("**/ws/socket.io/**", (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      if (typeof message === "string" && message.includes('"new-block"')) {
+        dropped += 1;
+        return;
+      }
+      socket.send(message);
+    });
+  });
+  await page.goto(`/addresses/${address}`);
+  await expect(page.getByTestId("balance")).toBeVisible();
+  const before = (await page.getByTestId("balance").textContent()) ?? "";
+  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+  startLiveMining();
+  await expect.poll(() => dropped, { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect.poll(() => apiBalance(request), { timeout: 60_000 }).not.toBe(before);
+  // the hints were missed: the page still shows the old balance although the API moved on
+  await expect(page.getByTestId("balance")).toHaveText(before);
+  const answers: string[] = [];
+  page.on("response", async (r) => {
+    if (r.request().method() === "GET" && new URL(r.url()).pathname.endsWith(`/addresses/${address}/balance`)) {
+      if (r.status() !== 200) answers.push(`http ${r.status()}`);
+      else answers.push(formatSompi(parseSompi((await r.json()).balance), { group: true, minDecimals: 2 }));
+    }
+  });
+  await page.reload();
+  expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBeUndefined();
+  await expect.poll(() => answers.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  expect(answers.every((a) => !a.startsWith("http "))).toBe(true);
+  // the page shows exactly what the reload's REST request answered, not the stale value
+  await expect(async () => {
+    const shown = (await page.getByTestId("balance").textContent()) ?? "";
+    expect(shown).not.toBe(before);
+    expect(answers).toContain(shown);
+    expect(shown).toBe(answers[answers.length - 1]);
+  }).toPass({ timeout: 30_000 });
+  expect(dropped).toBeGreaterThan(0);
+});
+
 test("an explorer whose API expects another chain says so and does not verify the balance", async ({ page }) => {
   test.skip(!wrongChainBase, "no wrong-chain explorer");
   await page.goto(`${wrongChainBase}/addresses/${address}`);
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", "wrong_chain", { timeout: 30_000 });
   await expect(page.getByTestId("balance-state")).toContainText("Not verified");
+});
+
+// integrated.sh: LIVE_EXPECT_INDEX_STATE while the indexer's only endpoint is a same-chain node behind the cursor.
+test("index state while the only source is lagging: the page names it and does not verify the balance", async ({
+  page,
+}) => {
+  const expected = process.env.LIVE_EXPECT_INDEX_STATE;
+  test.skip(!expected, "no integrated lagging-source checkpoint");
+  await page.goto(`/addresses/${address}`);
+  await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
+  await expect(page.getByTestId("balance-state")).toContainText("Not verified");
+  await expect(page.getByText(/^Verified zero/)).toHaveCount(0);
 });
 
 test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ page }) => {

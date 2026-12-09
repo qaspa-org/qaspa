@@ -55,7 +55,7 @@ browser_qualification() {
     ) >>"$work/miner.log" 2>&1 &
     local browser_miner=$!
     pids+=($browser_miner)
-    local live_pattern='socket block hints refresh|missed real socket hints recover'
+    local live_pattern='socket block hints refresh|missed real socket hints recover|explicit reload after missed socket hints'
     browser_tests live --grep "$live_pattern"
     stop_pids "$browser_miner"
 
@@ -66,11 +66,11 @@ browser_qualification() {
         || { tail -40 "$work/indexer.log"; exit 1; }
     wait_for 60 "verified index after live events" curl -fsS "http://127.0.0.1:$API_PORT/ready" \
         || { curl -sS "http://127.0.0.1:$API_PORT/ready"; tail -40 "$work/indexer.log"; exit 1; }
-    browser_tests checkpoint --grep-invert "$live_pattern|selected-chain state"
+    browser_tests checkpoint --grep-invert "$live_pattern|selected-chain state|only source is lagging"
     "$PYTHON" - "$work/browser-live.json" "$work/browser-checkpoint.json" <<'PY'
 import json,sys
 total=0
-for filename, expected in zip(sys.argv[1:], (2, 5)):
+for filename, expected in zip(sys.argv[1:], (3, 5)):
     stats=json.load(open(filename))["stats"]
     assert stats["expected"] == expected and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
     total += stats["expected"]
