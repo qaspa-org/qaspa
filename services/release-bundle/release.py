@@ -44,7 +44,7 @@ COMPONENTS = (
     ("kaspa-cli", "built-cli/kaspa-cli", "elf", CARGO, "release/kaspa-cli"),
     ("miner-agent", "built-cli/miner-agent", "elf", CARGO, "release/miner-agent"),
     ("stratum-bridge", "built-cli/stratum-bridge", "elf", CARGO, "release/stratum-bridge"),
-    ("api", "services/api", "elf", "make -C services/api build", "services/api/bin/api"),
+    ("api", "services/bin/api", "elf", "make -C services/api build", "services/api/bin/api"),
     ("explorer", "services/explorer", "tree", "npm ci && npm run build (in services/explorer)",
      "services/explorer/build"),
     ("migrations", "services/migrations", "tree", "copied from " + MIGRATIONS, MIGRATIONS),
