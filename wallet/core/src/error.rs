@@ -74,6 +74,15 @@ pub enum Error {
     #[error("Wallet is not open")]
     WalletNotOpen,
 
+    #[error("Wallet profile is in use by another writer: {0}")]
+    WalletProfileInUse(String),
+
+    #[error("Wallet storage state is uncertain; close and reopen the wallet before further changes: {0}")]
+    WalletStorageUncertain(String),
+
+    #[error("No covered {0:?} payment key is available: generate a new batch and verify its backup")]
+    PaymentKeysExhausted(crate::storage::payment_keys::KeyRole),
+
     #[error("Wallet is not connected")]
     NotConnected,
 

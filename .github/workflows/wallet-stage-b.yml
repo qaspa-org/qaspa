@@ -1,0 +1,178 @@
+name: Wallet Stage B qualification
+
+on:
+  pull_request:
+    paths:
+      - 'wallet/core/src/**'
+      - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
+      - 'cli/src/modules/pq.rs'
+      - '.github/workflows/wallet-stage-b.yml'
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'wallet/core/src/**'
+      - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
+      - 'cli/src/modules/pq.rs'
+      - '.github/workflows/wallet-stage-b.yml'
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: wallet-stage-b-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native wallet tests, real-node rehearsal and H3 join
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wallet-stage-b
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare independent RPC observer and validate scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -r services/indexer/requirements.txt
+          for script in wallet/e2e/*.sh; do bash -n "$script"; done
+          # H4 drivers invoke each other directly; normalize checkout execute bits before running them.
+          chmod +x wallet/e2e/h4_from_artifact.sh wallet/e2e/h4_standin.sh wallet/e2e/h4.sh wallet/e2e/h4_supplement.sh
+          python -m compileall -q wallet/e2e
+          mkdir -p wallet-evidence
+          git rev-parse HEAD | tee wallet-evidence/source.txt
+      - name: Native Wallet storage and exact reconciliation regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -p kaspa-wallet-core --lib -- --test-threads=1 2>&1 | tee wallet-evidence/unit.log
+          grep -F 'reconciliation_follows_the_node_through_a_reorg_and_distrusts_restored_records ... ok' wallet-evidence/unit.log
+          grep -F 'descendants_follow_exact_signed_inputs_not_local_reservations ... ok' wallet-evidence/unit.log
+          grep -F 'h2_payout_fixture_restores_its_payout_key ... ok' wallet-evidence/unit.log
+          cargo test --release --locked -p kaspa-wallet-core --test pq_payment -- --test-threads=1 2>&1 | tee wallet-evidence/pq-payment.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' wallet-evidence/pq-payment.log
+      - name: Build exact wallet, node and software miner
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p kaspad -p kaspa-cli -p miner-agent --bin kaspad --bin kaspa-cli --bin miner-agent
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          {
+            echo "KASPAD_BIN=$target_dir/release/kaspad"
+            echo "MINER_BIN=$target_dir/release/miner-agent"
+            echo "CLI_LINUX_BIN=$target_dir/release/kaspa-cli"
+            echo "OBSERVER_PYTHON=$(command -v python)"
+          } >> "$GITHUB_ENV"
+      - name: Real-node wallet rehearsal
+        shell: bash
+        run: |
+          set -euo pipefail
+          wallet/e2e/run.sh 2>&1 | tee wallet-evidence/rehearsal.log
+          grep -F '== PASS (transcript ' wallet-evidence/rehearsal.log
+      - name: Consume genuine H3 if qualified, otherwise rehearse without claiming H4
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Sibling mode (PRs, branches): H3 from the exact current head of Mining PR #34.
+          # Combined mode (push to master): H3 only from Mining's run on this same checkout; PR heads are never
+          # consulted, and a missing same-checkout H3 fails the gate instead of leaving it green.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/master ]; then
+            mode=combined
+            export H4_MINING_COMMIT="$GITHUB_SHA"
+          else
+            mode=sibling
+          fi
+          required_mining_head() {
+            if [ "$mode" = combined ]; then echo "$GITHUB_SHA"; else gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid; fi
+          }
+          mining_head="$(required_mining_head)"
+          find_h3_run() {
+            gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$mining_head" -f status=success -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Mining Network Baseline" and .conclusion == "success")] | first | .id // empty'
+          }
+          run="$(find_h3_run)"
+          active=""
+          if [ -z "$run" ]; then
+            active="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$mining_head" -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Mining Network Baseline" and .status != "completed")] | first | .id // empty')"
+          fi
+          if [ -n "$active" ]; then
+            echo "Waiting for the already-running exact-head Mining qualification $active ($mining_head)"
+            timeout 45m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60 || true
+            current_mining_head="$(required_mining_head)"
+            [ "$current_mining_head" = "$mining_head" ] || { echo "Mining HEAD changed during H3 wait: $mining_head -> $current_mining_head"; exit 1; }
+            run="$(find_h3_run)"
+            if [ -z "$run" ]; then
+              printf 'H4=NOT_RUN (active Mining run %s ended without exact-head success for %s)\n' "$active" "$mining_head" | tee wallet-evidence/h4-status.txt
+              exit 1
+            fi
+          fi
+          if [ -z "$run" ]; then
+            wallet/e2e/h4_standin.sh 2>&1 | tee wallet-evidence/h4-rehearsal.log
+            grep -F '== STAND-IN PASS' wallet-evidence/h4-rehearsal.log
+            printf 'H4=NOT_RUN (%s mode: no successful or active exact-head Mining Baseline for %s)\n' "$mode" "$mining_head" | tee wallet-evidence/h4-status.txt
+            exit 1
+          else
+            # The script rechecks actual run provenance and retains only public receipt and closed node data.
+            RUN_H4_SUPPLEMENT=1 H4_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/h4" wallet/e2e/h4_from_artifact.sh --run "$run" 2>&1 | tee wallet-evidence/h4.log
+            grep -F '== H4 SUPPLEMENT PASS' wallet-evidence/h4.log
+            test -s wallet-evidence/h4/h4-receipt.json
+            test -s wallet-evidence/h4/h4-artifact.sha256
+            test -s wallet-evidence/h4/h4-supplement-receipt.json
+            grep -Eq '^[0-9a-f]{64}  h4-supplement-receipt\.json$' wallet-evidence/h4/h4-artifact.sha256
+            latest_mining_head="$(required_mining_head)"
+            [ "$latest_mining_head" = "$mining_head" ] || { echo "Mining HEAD changed before H4 handoff: $mining_head -> $latest_mining_head"; exit 1; }
+            printf 'H4=PASS (%s mode; Mining run %s; source %s)\n' "$mode" "$run" "$mining_head" | tee wallet-evidence/h4-status.txt
+          fi
+      - name: Preserve qualification output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-stage-b-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            wallet-evidence/source.txt
+            wallet-evidence/unit.log
+            wallet-evidence/pq-payment.log
+            wallet-evidence/rehearsal.log
+            wallet-evidence/h4-rehearsal.log
+            wallet-evidence/h4.log
+            wallet-evidence/h4-status.txt
+          if-no-files-found: error
+      - name: Preserve actual H4 public handoff
+        if: success() && hashFiles('wallet-evidence/h4/h4-artifact.sha256') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-h4-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            wallet-evidence/h4/h4-receipt.json
+            wallet-evidence/h4/h4-supplement-receipt.json
+            wallet-evidence/h4/h3-receipt.original.json
+            wallet-evidence/h4/h4-artifact.sha256
+            wallet-evidence/h4/kaspad
+            wallet-evidence/h4/appdir
+          include-hidden-files: true
+          if-no-files-found: error
