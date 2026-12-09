@@ -11,6 +11,11 @@ on:
     branches: ['mvp/**', master]
     paths-ignore: ['docs/**']
   workflow_dispatch:
+    inputs:
+      diagnose_symbols:
+        description: Also build an unstripped kaspad on both runners and diff it symbol by symbol
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,6 +64,21 @@ jobs:
           python3 -B services/release-bundle/release.py build --repo . --bundle "$RUNNER_TEMP/bundle" 2>&1 | tee "$RUNNER_TEMP/build.log"
           grep -E '^RELEASE_BUNDLE=GENERATED [0-9a-f]{40} ' "$RUNNER_TEMP/build.log"
           test -z "$(git status --porcelain)"
+      - name: Unstripped kaspad for symbol-level rebuild diagnosis
+        if: inputs.diagnose_symbols
+        run: |
+          set -euo pipefail
+          # same command and SOURCE_DATE_EPOCH as release.py build; only symbols kept, in a separate target dir
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)" CARGO_PROFILE_RELEASE_STRIP=false CARGO_TARGET_DIR="$RUNNER_TEMP/unstripped-target" \
+            cargo build --release --locked -p kaspad --bin kaspad
+          mkdir -p "$RUNNER_TEMP/unstripped"
+          cp "$RUNNER_TEMP/unstripped-target/release/kaspad" "$RUNNER_TEMP/unstripped/kaspad"
+      - uses: actions/upload-artifact@v4
+        if: inputs.diagnose_symbols
+        with:
+          name: unstripped-kaspad-a-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/unstripped/kaspad
+          if-no-files-found: error
       - name: Verify without and with the checkout
         run: |
           set -euo pipefail
@@ -169,6 +189,21 @@ jobs:
           # the ELF outputs too, so a differing binary can be diagnosed section by section
           cp -a "$RUNNER_TEMP/bundle/built-cli" "$RUNNER_TEMP/bundle/services" "$RUNNER_TEMP/meta-b/"
           echo "runner $(uname -n) $(nproc) cpus"
+      - name: Unstripped kaspad for symbol-level rebuild diagnosis
+        if: inputs.diagnose_symbols
+        run: |
+          set -euo pipefail
+          # same command and SOURCE_DATE_EPOCH as release.py build; only symbols kept, in a separate target dir
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)" CARGO_PROFILE_RELEASE_STRIP=false CARGO_TARGET_DIR="$RUNNER_TEMP/unstripped-target" \
+            cargo build --release --locked -p kaspad --bin kaspad
+          mkdir -p "$RUNNER_TEMP/unstripped"
+          cp "$RUNNER_TEMP/unstripped-target/release/kaspad" "$RUNNER_TEMP/unstripped/kaspad"
+      - uses: actions/upload-artifact@v4
+        if: inputs.diagnose_symbols
+        with:
+          name: unstripped-kaspad-b-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/unstripped/kaspad
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: release-meta-b-${{ github.event.pull_request.head.sha || github.sha }}
@@ -231,7 +266,8 @@ jobs:
               if a.get(n) != b.get(n):
                   print(f"   section {n}: A size {a.get(n, (None,))[0]} B size {b.get(n, (None,))[0]}")
           PY
-            diff <(strings -n 12 "$a" | sort -u) <(strings -n 12 "$b" | sort -u) | head -20 || true
+            # short strings too: __DATE__ ("Dec  9 2026") and __TIME__ are 11 and 8 characters
+            diff <(strings -n 6 "$a" | sort -u) <(strings -n 6 "$b" | sort -u) | head -20 || true
           done
 
   clean-install:
@@ -370,3 +406,45 @@ jobs:
             ${{ runner.temp }}/evidence/
             ${{ runner.temp }}/rehearsal.log
           if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        if: always() && inputs.diagnose_symbols
+        with:
+          pattern: unstripped-kaspad-*
+          path: ${{ runner.temp }}/unstripped
+      - name: Symbol-level diff of the unstripped kaspad builds
+        if: always() && inputs.diagnose_symbols
+        run: |
+          set -euo pipefail
+          a="$(ls "$RUNNER_TEMP"/unstripped/unstripped-kaspad-a-*/kaspad)" b="$(ls "$RUNNER_TEMP"/unstripped/unstripped-kaspad-b-*/kaspad)"
+          echo "unstripped: $(cmp -l "$a" "$b" | wc -l) differing bytes"
+          python3 - "$a" "$b" <<'PY'
+          import collections, hashlib, struct, subprocess, sys
+          def load(path):
+              data = open(path, "rb").read()
+              shoff, = struct.unpack_from("<Q", data, 0x28)
+              shentsize, shnum, _ = struct.unpack_from("<HHH", data, 0x3A)
+              secs = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+              syms = {}
+              for line in subprocess.run(["nm", "-S", "--defined-only", path], capture_output=True, text=True).stdout.splitlines():
+                  parts = line.split(maxsplit=3)
+                  if len(parts) != 4 or parts[2] not in "tTrRdD":
+                      continue
+                  addr, size, name = int(parts[0], 16), int(parts[1], 16), parts[3]
+                  sec = next((h for h in secs if h[3] <= addr < h[3] + h[5] and h[1] != 8), None)
+                  body = data[sec[4] + addr - sec[3]:sec[4] + addr - sec[3] + size] if sec else b""
+                  syms.setdefault(name, []).append((addr, size, hashlib.sha256(body).hexdigest()))
+              return syms
+          a, b = (load(p) for p in sys.argv[1:])
+          moved = [n for n in a if n in b and [x[0] for x in a[n]] != [x[0] for x in b[n]]]
+          resized = [n for n in a if n in b and sorted(x[1] for x in a[n]) != sorted(x[1] for x in b[n])]
+          changed = [n for n in a if n in b and sorted(x[2] for x in a[n]) != sorted(x[2] for x in b[n])]
+          only = sorted(set(a) ^ set(b))
+          print(f"symbols {len(a)}/{len(b)}; only in one {len(only)}; moved {len(moved)}; resized {len(resized)}; bytes changed {len(changed)}")
+          demangle = lambda names: subprocess.run(["c++filt"], input="\n".join(names), capture_output=True, text=True).stdout.splitlines()
+          for title, names in (("only in one", only), ("resized", resized), ("bytes changed (first 40 by address)", sorted(changed, key=lambda n: a[n][0][0])[:40])):
+              print(f"-- {title}")
+              for n in demangle(names[:40]):
+                  print("  ", n[:200])
+          crates = collections.Counter(n.split("::")[0].lstrip("_<") for n in demangle(changed))
+          print("-- bytes-changed symbols by leading path segment:", crates.most_common(25))
+          PY

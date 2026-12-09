@@ -251,7 +251,7 @@ class BridgeYamlTest(PreflightFixture):
 
     def test_dashboard_and_health_check_effective_binds_are_checked(self):
         for source, label in (
-            ("web_dashboard_port: '127.0.0.1:3030'\nstratum_port: '127.0.0.1:5555'\n", "web_dashboard_port"),
+            ("web_dashboard_port: '0.0.0.0:3030'\nstratum_port: '127.0.0.1:5555'\n", "web_dashboard_port"),
             ("health_check_port: '0.0.0.0:8081'\nstratum_port: '127.0.0.1:5555'\n", "health_check_port"),
         ):
             errors = self.check_bridge(source)

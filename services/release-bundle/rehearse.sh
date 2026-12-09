@@ -165,6 +165,51 @@ PY
 )
 harness node-sigkill-recovery "$node_recovery_seconds" ok
 
+echo "== harness: G9.6 demo on the installed bundle (bundled kaspa-cli pq, node direct; services running)"
+wallet_pq=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("wallet_pq", False))' \
+    "$QASPA_HOME/bundle/release-manifest.json")
+if [ "$wallet_pq" = True ]; then
+    t0=$(now)
+    demo_state=$(mktemp -d)   # wallet homes and backups: never under QASPA_HOME (not service state)
+    demo() {
+        (. "$ops"; load_services_env
+         KASPA_CLI="$B/built-cli/kaspa-cli" NODE_RPC=$NODE_RPC NODE_BORSH=$NODE_BORSH API_URL=$API_URL \
+             PYTHONPATH="$B/services/indexer" "$PY_INDEXER" -B "$B/services/release-bundle/wallet_demo.py" "$demo_state" "$@") \
+            2>&1 | tee -a "$ev/wallet-demo.txt" | sed 's/^/   /'
+    }
+    confirm_mined() { # name: mine (runbook step) until the wallet, node, SQL and REST agree that it is accepted
+        local i
+        for i in 1 2 3 4; do
+            step mine
+            step wait-indexed
+            demo confirm "$1" && return 0
+            echo "   $1 not yet accepted everywhere (round $i)"
+        done
+        return 1
+    }
+    original_payout=$MINER_PAYOUT_ADDRESS
+    demo keys
+    export MINER_PAYOUT_ADDRESS; MINER_PAYOUT_ADDRESS=$(sed -n 's/^PAYOUT=//p' "$ev/wallet-demo.txt")
+    MINE_SECONDS=40
+    step mine
+    step wait-indexed
+    demo refuse-and-pay
+    MINE_SECONDS=10
+    confirm_mined p1
+    demo pay-back
+    confirm_mined p2
+    demo restore-and-pay
+    confirm_mined p3
+    step check
+    MINER_PAYOUT_ADDRESS=$original_payout
+    cp "$demo_state/demo.json" "$ev/wallet-demo.json"
+    sed 's/^/ /' "$demo_state/transcripts.log" >"$ev/wallet-demo-transcripts.log"
+    rm -rf "$demo_state"
+    harness stage-b-demo-on-bundle "$(since "$t0")" ok
+else
+    harness stage-b-demo-on-bundle 0 "NOT_RUN (kaspa-cli of this commit has no pq wallet)"
+fi
+
 pg_bytes=$(. "$ops"; load_services_env; psql "$DATABASE_URL" -tAc 'SELECT pg_database_size(current_database())')
 step backup
 backup_bytes=$(stat -L -c %s "$QASPA_HOME/backups/latest.dump")

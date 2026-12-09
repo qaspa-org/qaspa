@@ -260,7 +260,8 @@ def generate(repo, bundle):
         "schema": SCHEMA, "release_class": RELEASE_CLASS,
         "repository": "qaspa-org/qaspa", "source": {"commit": commit, "tree": tree},
         "toolchain": toolchain,
-        "build": {"target": TARGET, "cargo_profile": "release", "features": [], "cargo_flags": ["--locked"]},
+        "build": {"target": TARGET, "cargo_profile": "release", "features": [], "cargo_flags": ["--locked"],
+                  "source_date_epoch": int(source_date_epoch(repo))},
         "lockfiles": {p: inputs[p] for p in LOCKFILES},
         "protocol": {k: {"path": p, "sha256": inputs[p]} for k, p in PROTOCOL.items()},
         "profile": {"name": genesis["profile"], "chain_id": genesis["chain_id"], "genesis_hash": genesis["genesis_hash"],
@@ -378,6 +379,10 @@ def compare(bundle, other, explained=()):
     return report
 
 
+def source_date_epoch(repo):
+    return git(repo, "log", "-1", "--format=%ct", "HEAD")
+
+
 def build(repo, bundle):
     """Run the existing locked build commands from a clean checkout and stage their outputs."""
     repo, bundle = Path(repo).resolve(), Path(bundle).resolve()
@@ -390,11 +395,14 @@ def build(repo, bundle):
     versions = [rustc] + [subprocess.run(c, check=True, capture_output=True, text=True).stdout
                           for c in (["cargo", "--version"], ["go", "version"], ["node", "--version"],
                                     ["npm", "--version"], [sys.executable, "--version"])]
-    run = lambda cmd, cwd=repo: subprocess.run(cmd, cwd=cwd, check=True, shell=isinstance(cmd, str))  # noqa: E731
+    # SOURCE_DATE_EPOCH = commit time: GCC then expands __DATE__/__TIME__ (mimalloc's options.c, compiled by
+    # libmimalloc-sys for kaspa-alloc, which only kaspad and stratum-bridge link) to a source-derived value.
+    env = {**os.environ, "SOURCE_DATE_EPOCH": source_date_epoch(repo)}
+    run = lambda cmd, cwd=repo, extra=None: subprocess.run(  # noqa: E731
+        cmd, cwd=cwd, check=True, shell=isinstance(cmd, str), env={**env, **(extra or {})})
     run(CARGO)
     run(["make", "-C", "services/api", "build"])
-    subprocess.run("npm ci && npm run build", cwd=repo / "services/explorer", check=True, shell=True,
-                   env={**os.environ, **EXPLORER_ENV})
+    run("npm ci && npm run build", repo / "services/explorer", EXPLORER_ENV)
     target = Path(json.loads(subprocess.run(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
                                             cwd=repo, check=True, capture_output=True).stdout)["target_directory"])
     for name, path, kind, _, output in COMPONENTS:

@@ -1,98 +1,109 @@
 # G9 evidence and coverage map
 
-What proves each G9.5–G9.7 item, and what does not exist yet. "clean-install" is the job of
-`.github/workflows/services-release-bundle.yml` that installs the downloaded bundle without any checkout by running
-`RUNBOOK.md` literally (`rehearse.sh`); "integrated" is the job "Integrated Stage B E2E" of
-`services-live-chain.yml` (`services/e2e-tests/live-chain/integrated.sh`, binaries built from the same commit, not
-from the bundle); "live" is the job "Real PostgreSQL, PQ node, REST, Socket.IO and browser" (`run.sh`).
-State comparisons in "integrated" use the independent oracle (`tests/oracle.py`); "clean-install" compares the
-index cursor with the node's sink, `/ready`, and the payout balance on the node with REST.
+Sources of evidence:
+
+- **clean-install**: job of `.github/workflows/services-release-bundle.yml` that installs the downloaded bundle with
+  no checkout by running `RUNBOOK.md` literally (`rehearse.sh`); the G9.6 demo there drives the bundled
+  `kaspa-cli pq` (`wallet_demo.py`).
+- **integrated**: "Integrated Stage B E2E" of `services-live-chain.yml` (`integrated.sh`; binaries built from the
+  same commit, not the bundle), with the independent oracle `tests/oracle.py`.
+- **live**: "Real PostgreSQL, PQ node, REST, Socket.IO and browser" (`run.sh`).
+
+Columns: **Implemented** = the check exists in code; **Qualified** = an executed run in which it passed (run id);
+**Partial / NOT RUN** = what that run does not prove, or why nothing ran. A run id counts only for its head SHA.
+Run 48335210210 is the `workflow_dispatch` run at `e17cb46f`. Checks added after `e17cb46f` (demo on the bundle,
+`SOURCE_DATE_EPOCH`, schema ranges) are qualified only by the dispatch run on the final head, which is listed in
+the PR report, not here.
 
 ## G9.5 clean installation
 
-| # | Item | Proof |
-|---|---|---|
-| 1 | Clean environment | clean-install: empty workspace, no `.git`, fresh `QASPA_HOME`, disposable PostgreSQL. Limitation: a GitHub-hosted runner image, which has Rust/Go preinstalled (never invoked) |
-| 2 | Obtain bundle, verify every checksum | steps `fetch` (out-of-band seal, `sha256sum -c`) and `verify` (closed set, identity, git tree ids) |
-| 3 | Install node, wallet CLI, miner, services | step `install` (venvs from the bundled requirements, `npm ci --omit=dev`) |
-| 4 | Apply profile, validate identity before writes | `configure` (static preflight) and `preflight` (live, read-only) before `migrate` |
-| 5 | Start node, sync to the declared checkpoint | `start-node`, `mine` (single node; peer sync is covered by integrated, 3 nodes) |
-| 6 | PostgreSQL and supported migration | `migrate` (`api migrate` with the bundled migrations) |
-| 7 | Indexer and declared coverage | `start-indexer`, `wait-indexed` (cursor = node sink), `check` (`history_from_genesis`) |
-| 8 | API/socket readiness | `start-api`, `check` (`/ready` = ready, expected Genesis), `start-socket` |
-| 9 | Explorer shows the current checkpoint | Partial. clean-install: Explorer serves and its build targets the checked API. Browser verification of exact amounts: live and integrated (Playwright, source build), not on the bundle |
-| 10 | Wallet directly against its source | clean-install `wallet-cli-direct`: the bundled `kaspa-cli` connects over wRPC with indexer/API/Socket/Explorer stopped; block count, pruning point and Genesis equal the node. when the manifest says `wallet_pq` (a commit that contains the Wallet module, e.g. master after #37) the `pq` commands must also be present |
-| 11 | Every manual action recorded | Only runbook blocks run; host prerequisites are RUNBOOK §0 (CI installs them with setup-python/node and apt) |
+| # | Item | Implemented | Qualified | Partial / NOT RUN |
+|---|---|---|---|---|
+| 1 | Clean environment | clean-install: empty workspace, no `.git`, fresh `QASPA_HOME`, disposable PostgreSQL | 48335210210 | GitHub-hosted runner image (Rust/Go preinstalled, never invoked) |
+| 2 | Obtain bundle, verify checksums | out-of-band seal; verified extraction before any bundle code runs (`UNTRUSTED_HARNESS=REJECTED_BEFORE_EXECUTION`); steps `fetch`, `verify` | 48335210210 | — |
+| 3 | Install node, wallet CLI, miner, services | step `install` | 48335210210 | indexer packages from version ranges (manifest limitation) |
+| 4 | Profile/identity before writes | `configure` (static preflight), `preflight` (live, read-only) before `migrate` | 48335210210 | — |
+| 5 | Node to the declared checkpoint | `start-node`, `mine` | 48335210210 | single node; peer sync only in integrated |
+| 6 | PostgreSQL migration | `migrate` | 48335210210 | — |
+| 7 | Indexer and declared coverage | `start-indexer`, `wait-indexed` (cursor = sink), `check` (`history_from_genesis`) | 48335210210 | — |
+| 8 | API/socket readiness | `start-api`, `check`, `start-socket` | 48335210210 | — |
+| 9 | Explorer shows the checkpoint | `start-explorer`: serves; its build targets the checked API | 48335210210 | **Partial**: no browser on the installed bundle (Playwright/Chromium are dev dependencies, not bundle contents); exact browser amounts only in live/integrated on source builds |
+| 10 | Wallet directly against its source | `wallet-cli-direct`: bundled `kaspa-cli` over wRPC with indexer/API/Socket/Explorer stopped; block count, pruning point, Genesis = node; `pq` present when `wallet_pq` | 48335210210 (`WALLET_CLI=OK pq=True block_count 100`) | — |
+| 11 | Every manual action recorded | only runbook blocks run; host prerequisites = RUNBOOK §0 | 48335210210 | — |
+| — | Second operator repeats it | — | — | **NOT RUN**: no human execution |
 
-Acceptance "a second operator repeats it": **NOT RUN** (no human execution).
+## G9.6 Stage B demonstration on the installed bundle
 
-## G9.6 full controlled Stage B demonstration
+`wallet_demo.py` (clean-install phase `stage-b-demo-on-bundle`): alice and bob created with the bundled
+`kaspa-cli pq`, backups exported, verified and custody-recorded; real PoW to alice's covered payout (runbook
+`mine`); wallet = node UTXOs; maturity of every output checked against the virtual DAA score and a spendable+1 send
+refused; p1 alice -> bob with change; p2 bob spends the received output with change; alice restored from her backup
+into a clean profile, wallet = node, p3 to bob spending only recovered outputs. Each payment: wallet `accepted` =
+exactly once on the node's selected chain = SQL `transactions.is_accepted` and `tx_outputs` = REST
+`/transactions/{txid}` outputs, inputs, change and fee.
 
-Proved by integrated on binaries built from the same commit (wallet CLI from the Wallet PR head in sibling mode,
-from this commit in combined mode), not by the installed bundle: real PoW reward (1–3), refused premature spend (4),
-wallet payment with change (5–7), node/SQL/REST/socket/Explorer checkpoints (8), wallet backup, clean restore,
-discovery and spend of a recovered output (9–12), "counted once" checkpoints (13). On the installed bundle: NOT RUN (the clean-install
-job checks only that the bundled CLI reaches the node and, with `wallet_pq`, carries the `pq` commands).
+| Items | Implemented | Qualified | Partial / NOT RUN |
+|---|---|---|---|
+| 1–7, 9–13 | as above | final-head dispatch run (PR report) | — |
+| 8 Node / SQL / REST | as above | final-head dispatch run (PR report) | — |
+| 8 Socket / Explorer | — | — | **NOT RUN on the bundle** (no browser or socket client in the clean-install job); qualified on source builds in integrated (socket recorder, Playwright) |
 
 ## G9.7 recovery rehearsal
 
-| Scenario | Proof |
-|---|---|
-| Normal node restart | integrated "node B restarts on its data and catches up" |
-| Abrupt node termination | clean-install `node-sigkill-recovery`: SIGKILL, restart on the same appdir, cursor = sink, `/ready`, payout balance node = REST |
-| Same-chain node replacement | **NOT RUN** live (RUNBOOK §9). DB-level with a simulated node: `test_recovery_db.py::test_failover_never_mixes_chains_or_resets_the_cursor`, `test_source_replaced_while_a_batch_is_in_flight` |
-| Wrong-chain replacement refused | integrated "wrong-chain RPC endpoint refused"; live (wrong Genesis, simnet node) |
-| Indexer graceful restart | live (`run_indexer_until_caught_up TERM`) |
-| Indexer SIGKILL | integrated "indexer SIGKILL during mining"; live |
-| PostgreSQL backup/restore to a separate DB | integrated `backup_restore`; clean-install `backup`, `restore` (identity equal, preflight on the copy) |
-| Resume from the restored cursor | integrated `resume_on_restored`; clean-install `resume-restored` |
-| RPC outage and recovery | clean-install: the node SIGKILL is an RPC outage for indexer and API; both recover without restart |
-| Lagging source failover | **NOT RUN** live. Simulated: `test_chain_identity.py::test_correct_chain_behind_cursor_is_lagging_not_a_new_start` |
-| Incomplete/pruned history source | **NOT RUN** live (a devnet node does not prune within a CI run). Simulated: `test_pruned_node_without_genesis_is_identified_by_an_indexed_pruning_point`, `test_pruned_start_declares_its_range_and_never_invents_balances`; `test_preflight.py::test_index_identity_and_history` (preflight check 10) |
-| Socket outage/reconnect | integrated `restart_api_and_socket` |
-| Browser reload after missed events | Partial: live "missed real socket hints recover from the authoritative API without reloading"; an explicit reload is **NOT RUN** |
-| Reorg after the last checkpoint | integrated partition and heavier branch; live reorg |
-| Reacceptance after reconnect | integrated `reaccept_pr` |
-| Post-recovery real PQ payment | integrated p3 from the restored wallet |
+| Scenario | Implemented | Qualified | Partial / NOT RUN |
+|---|---|---|---|
+| Normal node restart | integrated "node B restarts on its data" | live-chain workflow (integrated job) | — |
+| Abrupt node termination | clean-install `node-sigkill-recovery`: SIGKILL, restart, new blocks indexed with every service still running, `/ready`, payout node (minus virtual tail) = REST | 48335210210 (`node 435600000000 - virtual tail 4400000000 == REST 431200000000`) | cursor/REST comparison, not the full oracle |
+| Same-chain node replacement | RUNBOOK §9; simulated: `test_recovery_db.py::test_failover_never_mixes_chains_or_resets_the_cursor` | Services Python | **NOT RUN live** (live-chain/e2e owner) |
+| Wrong-chain replacement refused | integrated, live | live-chain workflow | — |
+| Indexer graceful restart | live | live-chain workflow | — |
+| Indexer SIGKILL | integrated, live | live-chain workflow | — |
+| PostgreSQL backup -> separate DB | integrated; clean-install `backup`, `restore` (identity equal, preflight on the copy) | 48335210210 | — |
+| Resume from the restored cursor | integrated; clean-install `resume-restored` | 48335210210 | — |
+| RPC outage and recovery | clean-install: the node SIGKILL is an RPC outage for indexer and API | 48335210210 | single node |
+| Lagging source failover | simulated: `test_chain_identity.py::test_correct_chain_behind_cursor_is_lagging_not_a_new_start` | Services Python | **NOT RUN live** (live-chain/e2e owner) |
+| Incomplete/pruned history | simulated: `test_pruned_node_without_genesis_is_identified_by_an_indexed_pruning_point`, `test_pruned_start_declares_its_range_and_never_invents_balances`, `test_preflight.py::test_index_identity_and_history` | Services Python | **NOT RUN live** (live-chain/e2e owner) |
+| Socket outage/reconnect | integrated `restart_api_and_socket` | live-chain workflow | — |
+| Browser reload after missed events | live: missed socket hints recover without a reload | live-chain workflow | explicit reload **NOT RUN** (live-chain/e2e owner) |
+| Reorg after the checkpoint | integrated, live | live-chain workflow | — |
+| Reacceptance after reconnect | integrated `reaccept_pr` | live-chain workflow | — |
+| Post-recovery real PQ payment | integrated p3; clean-install demo p3 (restored wallet, installed bundle) | integrated; bundle: final-head dispatch run | — |
 
-## G9.9
+## G9.2 rebuild comparison
 
-The runbook covers all 15 items (index at the top of `RUNBOOK.md`). Execution by a non-author human: **NOT RUN**.
+| Item | Implemented | Qualified | Partial / NOT RUN |
+|---|---|---|---|
+| Build from a clean checkout, verify with/without `--repo` | build A | 48335210210 | — |
+| Negative cases on the real bundle | flipped byte, extra file, missing file, resealed source edit | 48335210210 (4/4 rejected) | other negatives are unit tests |
+| Independent rebuild | build B (no cache, separate runner), `release.py compare` | **FAILED** in 48321508487 and 48335210210 | see below |
 
-## Recorded CI evidence
+In both runs the manifest identity fields were equal and every file was identical except `built-cli/kaspad` and
+`built-cli/stratum-bridge` (equal sizes; `.text`, `.rodata`, `.rela.dyn`, build id; 6494/7751 and 6889/8098
+differing bytes). A source of variation found so far: mimalloc's `options.c` expands `__DATE__`/`__TIME__`
+(libmimalloc-sys compiles it with `-Wno-error=date-time`), and `kaspa-alloc`, which links mimalloc, is a dependency
+of only kaspad and stratum-bridge. `release.py build` now sets `SOURCE_DATE_EPOCH` to the commit time (recorded as
+`build.source_date_epoch`); GCC uses it for both macros. Whether that removes every difference is decided only by
+the final-head compare job. Any remainder is located with the `diagnose_symbols` dispatch input (unstripped,
+symbol-level diff). No difference is allowlisted.
 
-Workflow `services-release-bundle.yml`, `workflow_dispatch` run 48335210210 at `e17cb46f` (the final head's run is
-listed in the PR report):
+## G9.8 measurements (clean-install run 48335210210, commit `e17cb46f`)
 
-- Build A: `release.py build` from a clean checkout, `verify` without (`source NOT recomputed`) and with `--repo`
-  (`source recomputed`); negative cases on the real bundle: flipped byte in `built-cli/kaspad`, extra
-  `built-cli/kaspa-cli-extra`, missing `services/bin/api`, resealed edit of `services/indexer/main.py` (git tree
-  mismatch): 4/4 rejected.
-- Clean install: `UNTRUSTED_HARNESS=REJECTED_BEFORE_EXECUTION`, then every RUNBOOK step and harness check `ok`,
-  `WALLET_CLI=OK pq=True` with indexer/API/Socket/Explorer stopped, the bundle verified unchanged after the run,
-  `== REHEARSAL PASS`.
-- Independent rebuild (build B, separate runner, no cache): **reproducibility NOT demonstrated** for two files.
-  Manifest identity fields are equal and every other file is byte-identical (kaspa-cli, miner-agent, api,
-  Explorer build, migrations, sources). `built-cli/kaspad` and `built-cli/stratum-bridge` (which links the kaspad
-  library) have equal sizes but differ in `.text`, `.rodata`, `.rela.dyn` and the build id (6494/7751 and
-  6889/8098 bytes in two run pairs; no differing strings): a code/data layout difference somewhere in the kaspad
-  dependency closure. The root cause is not identified, so the compare job stays failed rather than declaring it
-  explained.
-
-### Measurements (G9.8), clean-install run 48335210210
-
-Single GitHub-hosted runner, loopback only, one node, `--target-bps 1` for 60 s + 30 s + 10 s of mining (100
-blocks). Commands: `rehearse.sh` (process-tree RSS every 2 s, `docker stats` for PostgreSQL; durations are the
-timed runbook steps). Not a capacity, latency or TPS statement.
+Single GitHub-hosted runner, loopback only, one node, `--target-bps 1`, 100 blocks. Commands: `rehearse.sh`
+(process-tree RSS every 2 s, `docker stats` for PostgreSQL; durations are timed runbook steps). Not a capacity,
+latency or TPS statement.
 
 | Measure | Value |
 |---|---|
 | Runner | 4 vCPU Intel Xeon 6975P-C, 15.3 GiB RAM, kernel 7.0.0-1018-aws |
 | RSS peak / steady median (MiB) | kaspad 92.6 / 89.1; indexer 75.6 / 75.4; API 21.4 / 20.9; Socket.IO 84.0 / 83.1; Explorer 113.2 / 97.6; PostgreSQL container 65.8 / 45.3 |
-| Disk | node appdir 747,806 B; PostgreSQL database 9,886,743 B (100 blocks) |
-| Backfill | 60 blocks from an empty migrated DB to the node sink in 1.3 s (46 blocks/s; too short to extrapolate) |
-| Catch-up | max DAA lag 8 while mining with everything running (30 samples); cursor = sink 0.3 s after mining stopped |
-| Readiness | `/ready` = ready 1.2 s after API start |
-| Abrupt node kill | SIGKILL -> restart -> new blocks indexed -> ready again: 11.9 s (includes 10 s of mining) |
+| Disk | node appdir 747,806 B; PostgreSQL database 9,886,743 B |
+| Backfill | 60 blocks, empty migrated DB to node sink, 1.3 s (46 blocks/s; too short to extrapolate) |
+| Catch-up | max DAA lag 8 while mining with all services running (30 samples); cursor = sink 0.3 s after mining stopped |
+| Readiness | `/ready` ready 1.2 s after API start |
+| Abrupt node kill | SIGKILL -> restart -> new blocks indexed -> ready: 11.9 s (includes 10 s mining) |
 | Backup / restore | dump 104,752 B in 0.2 s; restore to a separate DB 0.5 s (incl. preflight); resume to sink 1.3 s |
-| Not measured | network bandwidth (loopback only); index growth over long history; recovery of other scenarios |
+| NOT measured | network bandwidth (loopback); index growth over long history; recovery time of scenarios outside clean-install |
+
+## G9.9
+
+The runbook covers all 15 items (index at the top of `RUNBOOK.md`). Execution by a non-author human: **NOT RUN**.
