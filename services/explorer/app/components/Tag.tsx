@@ -137,7 +137,7 @@ export const NetworkTag = () => {
     <Tag
       tone="pq"
       testId="network"
-      tip={name ? `Network reported by the indexed node: ${name}` : "The network is not known yet."}
+      tip={name ? `Network name reported by the indexed node: ${name}` : "The network is not known yet."}
     >
       {networkKind(name)}
     </Tag>

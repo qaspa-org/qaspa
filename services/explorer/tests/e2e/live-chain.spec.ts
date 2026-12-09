@@ -283,11 +283,9 @@ test("visual tour: dashboard, block, PQ payment, mining rewards and addresses sh
   request,
 }) => {
   test.setTimeout(300_000);
-  const ready = await (await request.get(`${apiBase}/ready`)).json();
-  const network = ready.coverage.network_name as string;
   await page.goto("/");
   await expect(page.getByTestId("network")).toHaveText("Devnet");
-  await expect(page.getByTestId("network-identity")).toContainText(network);
+  await expect(page.getByTestId("network-identity")).toHaveText("Qaspa Devnet · pq-devnet-1");
   await expect(page.getByTestId("index-tag")).toHaveText("Index current");
   await expect(page.getByText(/Kaspa|\bKAS\b|\$\d/)).toHaveCount(0);
   await shoot(page, "dashboard", "index-tag");
@@ -302,7 +300,6 @@ test("visual tour: dashboard, block, PQ payment, mining rewards and addresses sh
     .sort((a, b) => a.utxoEntry.blockDaaScore - b.utxoEntry.blockDaaScore);
   expect(rewards.length).toBeGreaterThan(0);
   const maturityDaa = 10; // pq-devnet-1 coinbase maturity (consensus params, integrated.sh COINBASE_MATURITY)
-  expect(network).toBe("qaspa-pq-devnet-1");
   const picks = [...new Set([rewards[rewards.length - 1], rewards[0]])];
   for (const [i, reward] of picks.entries()) {
     const now = (await (await request.get(`${apiBase}/ready`)).json()).coverage.node_virtual_daa_score;

@@ -2,7 +2,7 @@ import KasLink from "./KasLink";
 import PageTable from "./PageTable";
 import { api } from "./api/http";
 import { Amount } from "./components/Amount";
-import { AcceptanceTag, IndexTag, NetworkTag, TxKindTag } from "./components/Tag";
+import { AcceptanceTag, IndexTag, TxKindTag } from "./components/Tag";
 import SearchBox from "./header/SearchBox";
 import { useBlocks } from "./hooks/useBlocks";
 import { useHashrate } from "./hooks/useHashrate";
@@ -38,7 +38,7 @@ const Dashboard = () => {
   const { blocksPerSecond } = useIncomingBlocks();
   const coverage = ready?.coverage;
   const name = coverage?.network_name;
-  const profile = knownProfile(name);
+  const profile = knownProfile(coverage);
   // The indexed supply is the sum of indexed unspent outputs: shown only when a balance would be verified too.
   const supplyVerified = state === "ready" && balanceLabel(state, ready, 1n) === null;
   const { data: supply } = useQuery({
@@ -68,11 +68,12 @@ const Dashboard = () => {
       <div className="flex w-full flex-col gap-y-4 rounded-4xl bg-white px-4 py-8 sm:px-8 md:px-14 md:py-12 dark:bg-slate-800">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-3xl lg:text-[44px] dark:text-gray-100">Qaspa Explorer</h1>
-          <NetworkTag />
           <IndexTag state={state} />
         </div>
         <span className="text-lg text-gray-600 dark:text-gray-300" data-testid="network-identity">
-          {name ? `Qaspa ${networkKind(name)} · ${name}` : "Network not reported yet"}
+          {name
+            ? `Qaspa ${networkKind(name)} · ${profile?.profile ?? `node network ${name}`}`
+            : "Network not reported yet"}
         </span>
         <SearchBox value={search} onChange={setSearch} className="w-full py-3" />
       </div>

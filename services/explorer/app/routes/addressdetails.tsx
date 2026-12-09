@@ -129,7 +129,7 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
   const unsupportedAddress = balanceFailed && (balanceError as AxiosError | null)?.response?.status === 400;
   const balanceSompi = parseSompi(data?.balance ?? "0");
   const label = balanceLabel(indexStatus, ready, balanceSompi);
-  const profile = knownProfile(ready?.coverage?.network_name);
+  const profile = knownProfile(ready?.coverage);
   const pqAddress = isPQAddressCandidate(address) && !!parsePQAddress(address);
   const LoadingSpinner = () => <Spinner className="h-5 w-5" />;
 

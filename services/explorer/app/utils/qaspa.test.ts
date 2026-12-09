@@ -5,15 +5,17 @@ const pq = { script_public_key_type: "pubkey_mldsa_hash", script_version: 1 };
 
 describe("network identity", () => {
   it("reads the kind from the node's network name", () => {
-    expect(networkKind("qaspa-pq-devnet-1")).toBe("Devnet");
+    expect(networkKind("kaspa-devnet")).toBe("Devnet");
     expect(networkKind("qaspa-testnet-10")).toBe("Testnet");
     expect(networkKind("qaspa-mainnet")).toBe("Mainnet");
     expect(networkKind(undefined)).toBe("Unknown");
     expect(networkKind("something")).toBe("Unknown");
   });
   it("knows the maturity only of a known profile", () => {
-    expect(knownProfile("qaspa-pq-devnet-1")?.coinbaseMaturityDaa).toBe(10);
-    expect(knownProfile("qaspa-mainnet")).toBeUndefined();
+    const genesis = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8";
+    expect(knownProfile({ history_start_hash: genesis, history_from_genesis: true })?.coinbaseMaturityDaa).toBe(10);
+    expect(knownProfile({ history_start_hash: genesis, history_from_genesis: false })).toBeUndefined();
+    expect(knownProfile({ history_start_hash: "00".repeat(32), history_from_genesis: true })).toBeUndefined();
   });
 });
 

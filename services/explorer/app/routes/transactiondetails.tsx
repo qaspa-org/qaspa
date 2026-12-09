@@ -56,7 +56,7 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
   const inputSum = inputs.every((i) => i.previous_outpoint_amount != null)
     ? inputs.reduce((sum, i) => sum + parseSompi(i.previous_outpoint_amount!), 0n)
     : null;
-  const profile = knownProfile(ready?.coverage?.network_name);
+  const profile = knownProfile(ready?.coverage);
   const rewardMaturity =
     coinbase && transaction.is_accepted
       ? maturity(

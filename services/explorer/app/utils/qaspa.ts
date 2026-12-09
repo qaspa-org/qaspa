@@ -11,7 +11,7 @@ export const STAGE_A_PRIVACY = config.features.stealth;
 
 export type NetworkKind = "Devnet" | "Testnet" | "Mainnet" | "Unknown";
 
-/** The kind of network the node names itself (GET /ready coverage.network_name, e.g. "qaspa-pq-devnet-1"). */
+/** The kind of network the node names itself (GET /ready coverage.network_name; pq-devnet-1 nodes say "kaspa-devnet"). */
 export function networkKind(name: string | undefined): NetworkKind {
   const n = (name ?? "").toLowerCase();
   if (/devnet|simnet/.test(n)) return "Devnet";
@@ -20,11 +20,18 @@ export function networkKind(name: string | undefined): NetworkKind {
   return "Unknown";
 }
 
-/** Consensus parameters of the profiles this explorer knows (consensus/core/src/config/params.rs). */
+/** Consensus parameters of the profiles this explorer knows, by genesis hash (consensus/core/src/config/params.rs). */
 const PROFILES: Record<string, { profile: string; coinbaseMaturityDaa: number }> = {
-  "qaspa-pq-devnet-1": { profile: "pq-devnet-1", coinbaseMaturityDaa: 10 }, // pq_devnet_params()
+  // pq_devnet_params(); genesis: testing/fixtures/pq_genesis_reference.py
+  "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8": {
+    profile: "pq-devnet-1",
+    coinbaseMaturityDaa: 10,
+  },
 };
-export const knownProfile = (networkName: string | undefined) => (networkName ? PROFILES[networkName] : undefined);
+
+/** The profile of the indexed chain: known only when the index starts at a known genesis (GET /ready coverage). */
+export const knownProfile = (coverage: { history_start_hash?: string; history_from_genesis?: boolean } | undefined) =>
+  coverage?.history_from_genesis && coverage.history_start_hash ? PROFILES[coverage.history_start_hash] : undefined;
 
 export const COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000";
 
