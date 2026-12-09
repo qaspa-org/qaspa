@@ -10,6 +10,8 @@
 
 This is a continuation of the accepted MVP, not a new product phase, protocol, infrastructure platform or release authorization.
 
+**Immediate environment — owner clarification (9 December 2026):** first operate the [closed shared pilot](../QASPA_MVP.md#closed-shared-pilot--owner-clarification-9-december-2026) for the owner and Artem on one server. Reuse the existing PQ devnet contract, real PoW/rewards/payments, separate node processes/data directories and the persistent bundle lifecycle. C/N supply the controlled inputs and H3 receipts now; W/S consume them without waiting for public genesis or seeds. Keep normal stop/restart separate from an explicit coordinated reset, preserve wallet backups, and record actual miner pacing and history coverage. This intermediate pilot receipt does not weaken the full DONE criteria below or qualify public network/independent-operator claims; public-profile integration remains a subsequent milestone.
+
 ## 1. Goal and exact finish line
 
 **The central purpose of this Goal is to integrate the actual Stage B components into one coherent candidate and prove end-to-end that the complete system behaves as designed.** It is not a collection of isolated Wallet, API, Indexer or Explorer checks. The decisive result is one reproducible run in which the real node/mining path, PQ Wallet, accepted-state indexer, PostgreSQL, REST API, Socket.IO and Explorer all observe the same chain identity, accepted transactions, outpoints, exact amounts and recovery transitions.

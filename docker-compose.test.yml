@@ -13,6 +13,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.test
+      target: builder
     image: kaspa-mldsa-test:latest
     volumes:
       # Mount cargo cache for faster rebuilds (optional)
@@ -60,8 +61,8 @@ services:
   e2e-comprehensive:
     extends: base
     command: >
-      cargo test -p kaspa-txscript --release
-      e2e_comprehensive
+      cargo test --locked -p kaspa-txscript --release
+      --test e2e_comprehensive
       -- --ignored --nocapture
 
   # All Integration Tests
@@ -73,10 +74,10 @@ services:
       cargo test -p kaspa-mldsa --release &&
       echo '' &&
       echo '===== ML-DSA Integration Tests =====' &&
-      cargo test -p kaspa-txscript --release integration_mldsa -- --ignored --nocapture &&
+      cargo test --locked -p kaspa-txscript --release --test integration_mldsa -- --ignored --nocapture &&
       echo '' &&
       echo '===== ML-DSA E2E Comprehensive Tests =====' &&
-      cargo test -p kaspa-txscript --release e2e_comprehensive -- --ignored --nocapture &&
+      cargo test --locked -p kaspa-txscript --release --test e2e_comprehensive -- --ignored --nocapture &&
       echo '' &&
       echo '===== ML-DSA Transaction E2E Tests =====' &&
       cargo test --locked -p kaspa-testing-integration --release --lib mldsa_transactions_e2e -- --ignored --nocapture --test-threads=1 &&

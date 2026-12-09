@@ -1,4 +1,4 @@
-FROM rust:1.88-slim AS chef
+FROM rust:1.88-slim AS builder
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
@@ -13,29 +13,9 @@ RUN apt-get update && apt-get install -y \
     git \
     && rm -rf /var/lib/apt/lists/*
 
-# Pin build-only dependency tooling so the Docker dependency layer is reproducible.
-RUN cargo install cargo-chef --locked --version 0.1.78 && cargo chef --version
-
 RUN protoc --version
 
 WORKDIR /app
-
-# Resolve the workspace dependency graph independently of application source files.
-FROM chef AS planner
-COPY . .
-RUN cargo chef prepare --recipe-path recipe.json
-
-# Compile only the daemon and txscript test dependency graphs before copying source.
-FROM chef AS builder
-WORKDIR /app
-COPY --from=planner /app/recipe.json recipe.json
-COPY --from=planner /app/.cargo .cargo
-
-RUN cargo chef cook --locked --release --recipe-path recipe.json --package kaspad
-RUN cargo chef cook --locked --release --recipe-path recipe.json --package kaspa-txscript --tests
-RUN cargo chef cook --locked --release --recipe-path recipe.json --package kaspa-testing-integration --tests
-
-# Source-only changes now invalidate the application build, not the dependency cook.
 COPY . .
 
 # Build the real daemon and test binaries in the cacheable stage.

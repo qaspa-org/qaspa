@@ -127,13 +127,15 @@ where
 {
     let mut i: u64 = 0;
     loop {
-        i += 1;
-        tokio::time::sleep(Duration::from_millis(sleep_millis)).await;
+        // Check immediately; callers often arrive after the awaited event has
+        // already updated local wallet state. Keep the same maximum wait window.
         if success().await {
             break;
         } else if i >= max_iterations {
             panic!("{}", panic_message);
         }
+        i += 1;
+        tokio::time::sleep(Duration::from_millis(sleep_millis)).await;
     }
 }
 
