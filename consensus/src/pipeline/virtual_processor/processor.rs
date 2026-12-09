@@ -448,6 +448,9 @@ impl VirtualStateProcessor {
         // lock is acquired: this prevents IBD from lowering the stable flag while an in-flight
         // resolve is still committing against the old virtual UTXO set. The import path takes
         // metadata before virtual stores, so this also preserves its lock order.
+        // Follow the pruning lock order before taking store locks. The guard is released
+        // after the tips snapshot, before the expensive virtual resolve.
+        let prune_guard = self.pruning_lock.blocking_read();
         let pruning_point_read = self.pruning_point_store.read();
         let pruning_meta_read = self.pruning_meta_stores.read();
         if !pruning_meta_read.pruning_utxoset_stable_flag() {
@@ -469,7 +472,6 @@ impl VirtualStateProcessor {
         //      2. Such tips cannot be merged by virtual since they are violating the merge depth
         //         bound (merge depth <= finality depth).
         // (both claims are true by induction for any block in their past as well)
-        let prune_guard = self.pruning_lock.blocking_read();
         let tips = self
             .body_tips_store
             .read()
