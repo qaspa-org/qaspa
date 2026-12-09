@@ -78,37 +78,158 @@ async fn bounded<T>(step: impl std::future::Future<Output = Result<T>>, deadline
     }
 }
 
+/// One window for stopping a temporary watch client. A stop still running after it gets a transport abort and one
+/// more window; a client that has not stopped after both is reported, never waited for without bound.
 const WATCH_CLEANUP_MS: u64 = 2_000;
 
-/// A cancelled connect/identity check must still stop the temporary RPC client's background services.
-/// Disconnect is bounded; a broken socket is aborted once before one bounded shutdown retry.
-async fn disconnect_after_watch_error<T, F, Fut, A>(error: Error, mut disconnect: F, abort: A) -> Result<T>
+/// Runs `stop` to completion in a task of its own and waits for it at most `2 * WATCH_CLEANUP_MS`, calling `abort`
+/// once after the first window. The stop itself is never cancelled part way: `KaspaRpcClient::stop` marks its
+/// background services stopped only at its very end, so a second stop after a cut-off first one could wait forever
+/// for a service that already exited. A stop that outlives both windows keeps running and finishes on its own.
+async fn stop_within_bound<A>(stop: impl std::future::Future<Output = Result<()>> + Send + 'static, abort: A) -> Result<()>
 where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<()>>,
     A: FnOnce() -> Result<()>,
 {
-    let first_deadline = now_ms() + WATCH_CLEANUP_MS;
-    match bounded(disconnect(), first_deadline, "watch disconnect").await {
-        Ok(()) => Err(error),
-        Err(first_cleanup) => {
-            let abort_result = abort();
-            let retry_deadline = now_ms() + WATCH_CLEANUP_MS;
-            match bounded(disconnect(), retry_deadline, "watch disconnect after abort").await {
-                Ok(()) => Err(Error::custom(format!(
-                    "{error}; watch cleanup required a forced transport abort after: {first_cleanup}{}",
-                    abort_result.err().map(|e| format!(" (abort: {e})")).unwrap_or_default()
-                ))),
-                Err(retry_cleanup) => {
-                    let abort_status = abort_result.err().map(|e| e.to_string()).unwrap_or_else(|| "requested".to_string());
-                    Err(Error::custom(format!(
-                        "{error}; failed to stop temporary watch client after forced transport abort \
-                         (first cleanup: {first_cleanup}; abort: {abort_status}; retry: {retry_cleanup})"
-                    )))
-                }
+    use futures::{FutureExt, select};
+    let (done, finished) = workflow_core::channel::oneshot::<Result<()>>();
+    workflow_core::task::spawn(async move {
+        let _ = done.send(stop.await).await;
+    });
+    let mut abort = Some(abort);
+    let mut abort_error = None;
+    for _ in 0..2 {
+        select! {
+            result = finished.recv().fuse() => {
+                return result.map_err(|err| Error::custom(format!("watch client stop was lost: {err}")))?;
             }
+            _ = workflow_core::task::sleep(std::time::Duration::from_millis(WATCH_CLEANUP_MS)).fuse() => {}
+        }
+        if let Some(abort) = abort.take() {
+            abort_error = abort().err();
         }
     }
+    Err(Error::custom(format!(
+        "the temporary watch client did not stop within {} ms, even after a forced transport abort{}",
+        2 * WATCH_CLEANUP_MS,
+        abort_error.map(|e| format!(" (abort: {e})")).unwrap_or_default()
+    )))
+}
+
+/// The longest a temporary watch connection attempt may take, including the reconnect attempts the WebSocket client
+/// makes by itself after a dropped socket.
+const WATCH_CONNECT_MS: u64 = 3_000;
+
+/// The most a [`stop_watch_client`] call may take: two stop windows, the connect window of a reconnect attempt that
+/// was already under way, and two more stop windows if that attempt connected.
+#[cfg(test)]
+const WATCH_STOP_BOUND_MS: u64 = 4 * WATCH_CLEANUP_MS + WATCH_CONNECT_MS;
+
+async fn stop_watch_client_once(watch: &Arc<KaspaRpcClient>) -> Result<()> {
+    let client = watch.clone();
+    stop_within_bound(async move { client.disconnect().await.map_err(|err| Error::custom(err.to_string())) }, || {
+        watch.trigger_abort().map_err(|err| Error::custom(err.to_string()))
+    })
+    .await
+}
+
+/// Stops a temporary watch client: its transport, its reconnect loop and both background RPC services
+/// (`KaspaRpcClient::disconnect`), within `WATCH_STOP_BOUND_MS`. Every end of a watch connection goes through here.
+///
+/// The WebSocket client reconnects a dropped socket by itself, whatever the connect strategy. `disconnect` stops
+/// further attempts, but one already past that check still finishes: it fails within `WATCH_CONNECT_MS` (its task
+/// ends), or it connects, and then it is stopped again. So after a lost transport (`transport_lost`, or not connected
+/// now) the client is watched for one connect window.
+async fn stop_watch_client(watch: &Arc<KaspaRpcClient>, transport_lost: bool) -> Result<()> {
+    let reconnecting = transport_lost || !watch.rpc_client().is_connected();
+    stop_watch_client_once(watch).await?;
+    if reconnecting {
+        let until = now_ms() + WATCH_CONNECT_MS;
+        while now_ms() < until {
+            if watch.rpc_client().is_connected() {
+                return stop_watch_client_once(watch).await;
+            }
+            workflow_core::task::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+    Ok(())
+}
+
+/// The transport events of one temporary watch connection, registered before it connects. The WebSocket client
+/// reconnects a dropped socket by itself, to whatever answers at that URL, with no identity check: once it has
+/// disconnected, the connection is never trusted again, even when it is connected again.
+struct WatchTransport {
+    events: workflow_core::channel::MultiplexerChannel<workflow_rpc::client::Ctl>,
+    lost: std::sync::atomic::AtomicBool,
+}
+
+impl WatchTransport {
+    fn new(watch: &KaspaRpcClient) -> Self {
+        Self { events: watch.ctl_multiplexer().channel(), lost: Default::default() }
+    }
+
+    /// Whether the socket has disconnected at any time since the connection was opened. A notification relayed over a
+    /// reconnected socket is queued only after the disconnect event, so checking this before applying it rejects it.
+    fn lost(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        while let Ok(event) = self.events.try_recv() {
+            if matches!(event, workflow_rpc::client::Ctl::Disconnect) {
+                self.lost.store(true, Ordering::SeqCst);
+            }
+        }
+        self.lost.load(Ordering::SeqCst)
+    }
+}
+
+/// A failed watch setup stops its client and keeps the setup error visible, with any cleanup failure appended.
+async fn stop_after_watch_error<T>(watch: &Arc<KaspaRpcClient>, transport: &WatchTransport, error: Error) -> Result<T> {
+    match stop_watch_client(watch, transport.lost()).await {
+        Ok(()) => Err(error),
+        Err(cleanup) => Err(Error::custom(format!("{error}; {cleanup}"))),
+    }
+}
+
+/// Opens a new temporary connection to `url` for one watch subscription and checks the identity of exactly this
+/// connection (chain ID, genesis, contract, synced) before anything is subscribed or read over it. Connect and the
+/// check are each bounded by `deadline`; on any failure the client is stopped before returning.
+async fn open_watch_client(
+    encoding: kaspa_wrpc_client::WrpcEncoding,
+    url: String,
+    deadline: u64,
+) -> Result<(Arc<KaspaRpcClient>, WatchTransport)> {
+    use kaspa_wrpc_client::prelude::{ConnectOptions, ConnectStrategy};
+    let watch = Arc::new(KaspaRpcClient::new_with_args(encoding, Some(&url), None, None, None)?);
+    let transport = WatchTransport::new(&watch);
+    // the transport's own connect timeout ends every attempt (a reconnect too) within WATCH_CONNECT_MS, and no later
+    // than the bound below gives up on the first one
+    let budget = deadline.saturating_sub(now_ms()).clamp(1000, WATCH_CONNECT_MS);
+    let options = ConnectOptions {
+        block_async_connect: true,
+        strategy: ConnectStrategy::Fallback,
+        url: Some(url),
+        connect_timeout: Some(std::time::Duration::from_millis(budget)),
+        ..Default::default()
+    };
+    if let Err(err) = bounded(async { Ok(watch.connect(Some(options)).await.map(|_| ())?) }, deadline, "watch connect").await {
+        return stop_after_watch_error(&watch, &transport, err).await;
+    }
+    // This is a distinct transport: the wallet's earlier identity check does not establish this socket's peer.
+    let identity = bounded(
+        async {
+            let info = watch.rpc_api().get_server_info().await?;
+            verify_pq_server_info(&info)
+        },
+        deadline,
+        "watch node identity check",
+    )
+    .await;
+    if let Err(err) = identity {
+        return stop_after_watch_error(&watch, &transport, err).await;
+    }
+    // the answer may have come over a socket reconnected to another peer after the first one dropped
+    if transport.lost() {
+        return stop_after_watch_error(&watch, &transport, Error::custom("the watch connection dropped while it was set up")).await;
+    }
+    Ok((watch, transport))
 }
 
 /// Validate the identity and readiness advertised by the exact RPC connection being used.
@@ -355,8 +476,8 @@ impl Wallet {
             // subscriber with the wallet's own processor, whose Unsubscribe queued on a dead socket at a transport
             // loss holds every later subscription back until it times out: a new subscription over it may not reach
             // the node for the whole watch. A fresh connection has no such queue and no stale subscription state.
-            let watch = match self.pq_watch_connection(deadline).await {
-                Ok(watch) => watch,
+            let (watch, transport) = match self.pq_watch_connection(deadline).await {
+                Ok(connection) => connection,
                 Err(err) if now_ms() >= deadline => return Err(err),
                 Err(_) => {
                     workflow_core::task::sleep(std::time::Duration::from_millis(500)).await;
@@ -366,15 +487,27 @@ impl Wallet {
             let channel = Channel::<Notification>::unbounded();
             let listener =
                 watch.register_new_listener(ChannelConnection::new("pq watch", channel.sender.clone(), ChannelType::Persistent));
-            let outcome =
-                self.pq_watch_subscription(&owned, &watch, &channel, listener, &mut view, &mut report, deadline, &mut on_change).await;
-            if watch.rpc_client().is_connected() {
+            let outcome = self
+                .pq_watch_subscription(
+                    &owned,
+                    &watch,
+                    &transport,
+                    &channel,
+                    listener,
+                    &mut view,
+                    &mut report,
+                    deadline,
+                    &mut on_change,
+                )
+                .await;
+            let lost = transport.lost() || matches!(outcome, Ok(WatchEnd::Disconnected));
+            if !lost && watch.rpc_client().is_connected() {
                 let _ = bounded(async { Ok(watch.stop_notify(listener, scope().into()).await?) }, deadline, "stop_notify").await;
                 let _ = bounded(async { Ok(watch.unregister_listener(listener).await?) }, deadline, "unregister_listener").await;
             }
-            // disconnect shuts down the transport AND both temporary background RPC services. Do not
-            // cancel this cleanup future at the watch deadline: dropping it would leave those services running.
-            let disconnect = watch.disconnect().await;
+            // Every end of the subscription (deadline, lost transport, a start_notify that failed, an error) stops
+            // the temporary client the same bounded way: transport, reconnect loop and both background services.
+            let disconnect = stop_watch_client(&watch, lost).await;
             let end = match (outcome, disconnect) {
                 (Err(err), Ok(())) => return Err(err),
                 (Err(err), Err(cleanup)) => {
@@ -426,46 +559,12 @@ impl Wallet {
         Ok(())
     }
 
-    /// A new connection to the wallet's node, with the wallet's encoding, for one watch subscription.
-    async fn pq_watch_connection(&self, deadline: u64) -> Result<Arc<KaspaRpcClient>> {
-        use kaspa_wrpc_client::prelude::{ConnectOptions, ConnectStrategy};
+    /// A new connection to the wallet's node, with the wallet's encoding, for one watch subscription. Every call
+    /// verifies the new connection's own identity: nothing is carried over from an earlier connection.
+    async fn pq_watch_connection(&self, deadline: u64) -> Result<(Arc<KaspaRpcClient>, WatchTransport)> {
         let main = self.try_wrpc_client().ok_or_else(|| Error::custom("the wallet has no wRPC client to watch with"))?;
         let url = main.url().ok_or_else(|| Error::custom("the wallet's node has no URL"))?;
-        let watch = Arc::new(KaspaRpcClient::new_with_args(main.encoding(), Some(&url), None, None, None)?);
-        let options = ConnectOptions {
-            block_async_connect: true,
-            strategy: ConnectStrategy::Fallback,
-            url: Some(url),
-            connect_timeout: Some(std::time::Duration::from_millis(WATCH_STEP_MS)),
-            ..Default::default()
-        };
-        if let Err(err) = bounded(async { Ok(watch.connect(Some(options)).await.map(|_| ())?) }, deadline, "watch connect").await {
-            return disconnect_after_watch_error(
-                err,
-                || async { watch.disconnect().await.map_err(|err| Error::custom(err.to_string())) },
-                || watch.trigger_abort().map_err(|err| Error::custom(err.to_string())),
-            )
-            .await;
-        }
-        // This is a distinct transport: the wallet's earlier identity check does not establish this socket's peer.
-        let identity = bounded(
-            async {
-                let info = watch.rpc_api().get_server_info().await?;
-                verify_pq_server_info(&info)
-            },
-            deadline,
-            "watch node identity check",
-        )
-        .await;
-        if let Err(err) = identity {
-            return disconnect_after_watch_error(
-                err,
-                || async { watch.disconnect().await.map_err(|err| Error::custom(err.to_string())) },
-                || watch.trigger_abort().map_err(|err| Error::custom(err.to_string())),
-            )
-            .await;
-        }
-        Ok(watch)
+        open_watch_client(main.encoding(), url, deadline).await
     }
 
     /// A UTXO query that ends the subscription as `Disconnected` when the connection is (about to be reported) lost:
@@ -490,6 +589,7 @@ impl Wallet {
         &self,
         owned: &AHashMap<Address, [u8; 32]>,
         watch: &Arc<KaspaRpcClient>,
+        transport: &WatchTransport,
         channel: &workflow_core::channel::Channel<kaspa_rpc_core::Notification>,
         listener: kaspa_notify::listener::ListenerId,
         view: &mut UtxoView,
@@ -536,7 +636,10 @@ impl Wallet {
         // applies everything queued to the view (counted), and returns it for a candidate built from a fresh query
         let mut drain = |view: &mut UtxoView, report: &mut PqWatchReport| -> Result<Vec<UtxoChanges>> {
             let mut drained = vec![];
-            while let Ok(notification) = channel.receiver.try_recv() {
+            // nothing relayed after a disconnect is applied: it may come from an unchecked, reconnected peer
+            while !transport.lost()
+                && let Ok(notification) = channel.receiver.try_recv()
+            {
                 let Some(change) = changes(notification)? else { continue };
                 report.notifications += 1;
                 report.notifications_last_subscription += 1;
@@ -558,6 +661,9 @@ impl Wallet {
             let Some(mut candidate) = self.pq_watch_scan(owned).await? else { return Ok(None) };
             for change in drain(view, report)? {
                 apply_utxo_changes(&mut candidate, &change);
+            }
+            if transport.lost() {
+                return Ok(None);
             }
             Ok(Some(candidate))
         };
@@ -587,7 +693,7 @@ impl Wallet {
                 return Ok(WatchEnd::Deadline);
             }
             // checked every iteration, so a stream of notifications cannot starve disconnect detection or the check
-            if !self.is_connected() || !watch.rpc_client().is_connected() {
+            if !self.is_connected() || !watch.rpc_client().is_connected() || transport.lost() {
                 return Ok(WatchEnd::Disconnected);
             }
             if now_ms() >= next_check {
@@ -602,6 +708,9 @@ impl Wallet {
             }
             select_biased! {
                 notification = channel.receiver.recv().fuse() => {
+                    if transport.lost() {
+                        return Ok(WatchEnd::Disconnected);
+                    }
                     if let Ok(notification) = notification
                         && let Some(change) = changes(notification)?
                     {
@@ -1117,6 +1226,8 @@ impl Wallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use kaspa_wrpc_client::WrpcEncoding;
 
     fn valid_pq_server_info() -> kaspa_rpc_core::GetServerInfoResponse {
         let params = params();
@@ -1139,96 +1250,367 @@ mod tests {
     }
 
     #[test]
-    fn timed_out_watch_connect_is_cancelled_and_temporary_client_cleanup_is_awaited() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+    fn a_stalled_stop_is_aborted_once_and_reported_within_its_bound() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+        // a stop that never finishes: one abort, then an error after two windows, never a hang
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let counted = aborts.clone();
+        let started = std::time::Instant::now();
+        let stalled = runtime.block_on(stop_within_bound(futures::future::pending(), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let elapsed = started.elapsed();
+        assert!(stalled.expect_err("a stop that never ends is reported").to_string().contains("did not stop"));
+        assert_eq!(aborts.load(Ordering::SeqCst), 1, "the transport is aborted exactly once");
+        assert!(elapsed >= std::time::Duration::from_millis(2 * WATCH_CLEANUP_MS), "{elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_millis(2 * WATCH_CLEANUP_MS + 1000), "{elapsed:?}");
 
-        struct DropFlag(Arc<AtomicBool>);
-        impl Drop for DropFlag {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
+        // a stop that finishes only after the abort is not cancelled and restarted: the same stop completes
+        let (release, released) = workflow_core::channel::oneshot::<()>();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let polled = polls.clone();
+        let result = runtime.block_on(stop_within_bound(
+            async move {
+                polled.fetch_add(1, Ordering::SeqCst);
+                released.recv().await.map_err(|e| Error::custom(e.to_string()))
+            },
+            move || {
+                release.try_send(()).unwrap();
+                Ok(())
+            },
+        ));
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "one stop, never a second one after a cut-off first");
+
+        // the stop's own failure is returned as it is
+        let failed = runtime.block_on(stop_within_bound(async { Err(Error::custom("broken transport")) }, || Ok(())));
+        assert!(failed.expect_err("a failed stop is not hidden").to_string().contains("broken transport"));
+    }
+
+    /// A minimal wRPC (JSON) peer on a local socket for the temporary watch client: real TCP, real WebSocket framing,
+    /// scripted answers. It records every request method and when the client closed each connection.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod peer {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        #[derive(Clone)]
+        pub enum Answer {
+            /// accept TCP, never complete the WebSocket handshake
+            StallHandshake,
+            /// complete the handshake, never answer a request
+            StallRpc,
+            /// answer `getServerInfo` with this, every other request with `{}`
+            Identity(Box<kaspa_rpc_core::GetServerInfoResponse>),
+            /// answer `getServerInfo` with this, then drop the socket a moment later (mid-stream)
+            IdentityThenDrop(Box<kaspa_rpc_core::GetServerInfoResponse>),
+        }
+
+        #[derive(Default)]
+        pub struct Log {
+            pub methods: Vec<String>,
+            /// connections the client closed (or that ended), when
+            pub closed: Vec<Instant>,
+            pub accepted: usize,
+        }
+
+        pub struct Peer {
+            pub url: String,
+            pub log: Arc<Mutex<Log>>,
+        }
+
+        /// Serves the next connection with `answers[0]`, the one after with `answers[1]`, ... (the last one repeats).
+        pub fn start(answers: Vec<Answer>) -> Peer {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            let log = Arc::new(Mutex::new(Log::default()));
+            let shared = log.clone();
+            std::thread::spawn(move || {
+                for (n, stream) in listener.incoming().enumerate() {
+                    let Ok(stream) = stream else { return };
+                    shared.lock().unwrap().accepted += 1;
+                    let answer = answers[n.min(answers.len() - 1)].clone();
+                    let log = shared.clone();
+                    std::thread::spawn(move || {
+                        serve(stream, answer, &log);
+                        log.lock().unwrap().closed.push(Instant::now());
+                    });
+                }
+            });
+            Peer { url, log }
+        }
+
+        fn drain(mut stream: TcpStream) {
+            let mut buf = [0u8; 1024];
+            while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+        }
+
+        fn serve(mut stream: TcpStream, answer: Answer, log: &Mutex<Log>) {
+            let mut request = vec![];
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte) {
+                    Ok(1) => request.push(byte[0]),
+                    _ => return,
+                }
+            }
+            if matches!(answer, Answer::StallHandshake) {
+                return drain(stream);
+            }
+            let request = String::from_utf8_lossy(&request).to_string();
+            let key = request
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().starts_with("sec-websocket-key:").then(|| l[18..].trim().to_string()))
+                .unwrap();
+            use base64::Engine;
+            use sha1::Digest;
+            let accept = base64::engine::general_purpose::STANDARD
+                .encode(sha1::Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()));
+            let response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            if stream.write_all(response.as_bytes()).is_err() {
+                return;
+            }
+            while let Some((opcode, payload)) = read_frame(&mut stream) {
+                match opcode {
+                    0x1 => {
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        let method = request["method"].to_string().trim_matches('"').to_string();
+                        log.lock().unwrap().methods.push(method.clone());
+                        let params = match (&answer, method.to_ascii_lowercase().contains("serverinfo")) {
+                            (Answer::StallRpc, _) => continue,
+                            (Answer::Identity(info) | Answer::IdentityThenDrop(info), true) => serde_json::to_value(&**info).unwrap(),
+                            _ => serde_json::json!({}),
+                        };
+                        let reply = serde_json::json!({ "id": request["id"], "params": params }).to_string();
+                        if write_frame(&mut stream, 0x1, reply.as_bytes()).is_err() {
+                            return;
+                        }
+                        if matches!(answer, Answer::IdentityThenDrop(_)) {
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            return;
+                        }
+                    }
+                    0x8 => {
+                        let _ = write_frame(&mut stream, 0x8, &payload);
+                        return drain(stream);
+                    }
+                    0x9 => {
+                        let _ = write_frame(&mut stream, 0xA, &payload);
+                    }
+                    _ => {}
+                }
             }
         }
 
-        let connect_dropped = Arc::new(AtomicBool::new(false));
-        let disconnect_called = Arc::new(AtomicBool::new(false));
-        let dropped = connect_dropped.clone();
-        let disconnected = disconnect_called.clone();
-        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let result = runtime.block_on(async move {
-            let connect_error = bounded(
-                async move {
-                    let _guard = DropFlag(dropped);
-                    futures::future::pending::<Result<()>>().await
-                },
-                now_ms() + 1,
-                "watch connect",
-            )
-            .await
-            .expect_err("a stalled connect must be bounded");
-            assert!(connect_dropped.load(Ordering::SeqCst), "the timed-out connect future was cancelled");
+        fn read_frame(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+            let mut head = [0u8; 2];
+            stream.read_exact(&mut head).ok()?;
+            let mut len = (head[1] & 0x7f) as u64;
+            if len == 126 {
+                let mut b = [0u8; 2];
+                stream.read_exact(&mut b).ok()?;
+                len = u16::from_be_bytes(b) as u64;
+            } else if len == 127 {
+                let mut b = [0u8; 8];
+                stream.read_exact(&mut b).ok()?;
+                len = u64::from_be_bytes(b);
+            }
+            let mut mask = [0u8; 4];
+            if head[1] & 0x80 != 0 {
+                stream.read_exact(&mut mask).ok()?;
+            }
+            let mut payload = vec![0u8; len as usize];
+            stream.read_exact(&mut payload).ok()?;
+            payload.iter_mut().enumerate().for_each(|(i, b)| *b ^= mask[i % 4]);
+            Some((head[0] & 0x0f, payload))
+        }
 
-            let cleanup_error = disconnect_after_watch_error::<(), _, _, _>(
-                connect_error,
-                || {
-                    let disconnected = disconnected.clone();
-                    async move {
-                        disconnected.store(true, Ordering::SeqCst);
-                        Ok::<(), Error>(())
-                    }
-                },
-                || Ok(()),
-            )
-            .await
-            .expect_err("a failed connect remains an error after cleanup");
-            assert!(disconnect_called.load(Ordering::SeqCst), "temporary client disconnect must be awaited");
-            cleanup_error
+        fn write_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+            let mut frame = vec![0x80 | opcode];
+            match payload.len() {
+                n if n < 126 => frame.push(n as u8),
+                n if n <= u16::MAX as usize => {
+                    frame.push(126);
+                    frame.extend_from_slice(&(n as u16).to_be_bytes());
+                }
+                n => {
+                    frame.push(127);
+                    frame.extend_from_slice(&(n as u64).to_be_bytes());
+                }
+            }
+            frame.extend_from_slice(payload);
+            stream.write_all(&frame)
+        }
+    }
+
+    /// Tasks alive on this test's own runtime: the temporary client's transport, reconnect, timeout, receiver,
+    /// control and notifier tasks all run there, and nothing else does.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn alive_tasks() -> usize {
+        tokio::runtime::Handle::current().metrics().num_alive_tasks()
+    }
+
+    /// Waits up to `bound_ms` for every task of the runtime to end; returns how long that took.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn tasks_end_within(bound_ms: u64) -> std::time::Duration {
+        let started = std::time::Instant::now();
+        while alive_tasks() > 0 {
+            assert!(
+                started.elapsed() < std::time::Duration::from_millis(bound_ms),
+                "{} temporary client tasks still alive after {bound_ms} ms",
+                alive_tasks()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        started.elapsed()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn watch_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()
+    }
+
+    /// A peer that accepts TCP and never completes the WebSocket handshake: the bounded connect gives up, and the real
+    /// client's connect task, transport and background services all end within the connect budget plus the stop bound.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_stalled_watch_connect_stops_the_real_client_within_a_measured_bound() {
+        let peer = peer::start(vec![peer::Answer::StallHandshake]);
+        watch_runtime().block_on(async {
+            assert_eq!(alive_tasks(), 0);
+            let started = std::time::Instant::now();
+            let Err(err) = open_watch_client(WrpcEncoding::SerdeJson, peer.url.clone(), now_ms() + 1000).await else {
+                panic!("a stalled peer cannot become the watch connection")
+            };
+            assert!(err.to_string().contains("watch connect"), "{err}");
+            let ended = tasks_end_within(WATCH_STOP_BOUND_MS).await;
+            let total = started.elapsed();
+            println!("stalled connect: error after {:?}, all client tasks ended {ended:?} later", total - ended);
+            assert!(total < std::time::Duration::from_millis(1000 + WATCH_STOP_BOUND_MS), "{total:?}");
         });
-        assert!(result.to_string().contains("watch connect did not return"));
+        // the peer sees its socket closed: nothing is left connected to it
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while peer.log.lock().unwrap().closed.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the stalled socket was never closed");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(peer.log.lock().unwrap().methods.is_empty());
     }
 
+    /// The wallet's own RPC is on the expected chain, but the watch connection reaches another peer: wrong chain,
+    /// wrong genesis or not synced. The actual second connection is checked; nothing is subscribed over it, and its
+    /// client stops within the bound. A peer that never answers the check is treated the same way.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn stalled_watch_disconnect_aborts_transport_and_retries_with_a_bound() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let disconnect_calls = Arc::new(AtomicUsize::new(0));
-        let abort_called = Arc::new(AtomicBool::new(false));
-        let calls = disconnect_calls.clone();
-        let aborted = abort_called.clone();
-        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let result = runtime
-            .block_on(disconnect_after_watch_error::<(), _, _, _>(
-                Error::custom("watch identity check failed"),
-                move || {
-                    let call = calls.fetch_add(1, Ordering::SeqCst);
-                    async move { if call == 0 { futures::future::pending::<Result<()>>().await } else { Ok(()) } }
-                },
-                move || {
-                    aborted.store(true, Ordering::SeqCst);
-                    Ok(())
-                },
-            ))
-            .expect_err("the original watch setup error must remain visible");
-        assert_eq!(disconnect_calls.load(Ordering::SeqCst), 2, "cleanup retries once after abort");
-        assert!(abort_called.load(Ordering::SeqCst), "a stalled disconnect forces the underlying transport closed");
-        assert!(result.to_string().contains("watch identity check failed"));
-        assert!(result.to_string().contains("forced transport abort"));
+    fn a_watch_connection_to_another_chain_is_refused_before_any_subscription_and_stopped() {
+        let valid = valid_pq_server_info();
+        let mut wrong_chain = valid.clone();
+        wrong_chain.pq_chain_id = Some(kaspa_hashes::Hash::from_bytes([0xA5; 32]));
+        let mut wrong_genesis = valid.clone();
+        wrong_genesis.genesis_hash = Some(kaspa_hashes::Hash::from_bytes([0x5A; 32]));
+        let mut unsynced = valid.clone();
+        unsynced.is_synced = false;
+        for (name, answer, expected) in [
+            ("wrong chain", peer::Answer::Identity(Box::new(wrong_chain)), "not pq-devnet-1"),
+            ("wrong genesis", peer::Answer::Identity(Box::new(wrong_genesis)), "not pq-devnet-1"),
+            ("unsynced", peer::Answer::Identity(Box::new(unsynced)), "not synced"),
+            ("silent", peer::Answer::StallRpc, "watch node identity check did not return"),
+        ] {
+            let peer = peer::start(vec![answer]);
+            watch_runtime().block_on(async {
+                let Err(err) = open_watch_client(WrpcEncoding::SerdeJson, peer.url.clone(), now_ms() + 1500).await else {
+                    panic!("{name}: a different peer must not become the watch connection")
+                };
+                assert!(err.to_string().contains(expected), "{name}: {err}");
+                let ended = tasks_end_within(WATCH_STOP_BOUND_MS).await;
+                println!("{name}: refused; all client tasks ended {ended:?} after the error");
+            });
+            let log = peer.log.lock().unwrap();
+            assert_eq!(log.methods, vec!["getServerInfo".to_string()], "{name}: only the identity check reached the peer");
+        }
     }
 
+    /// Each (re)connection checks its own peer: after a valid connection served a subscription and was stopped,
+    /// the next connection to the same URL reaches a peer on another chain and is refused. Trust is never reused.
+    /// A peer that drops the socket mid-stream (a broken transport) is stopped within the same bound.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn watch_disconnect_failure_is_preserved_with_the_connect_error() {
-        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let result = runtime
-            .block_on(disconnect_after_watch_error::<(), _, _, _>(
-                Error::custom("connect timed out"),
-                || async { Err(Error::custom("broken transport")) },
-                || Ok(()),
-            ))
-            .expect_err("cleanup failure must not be hidden");
-        assert!(result.to_string().contains("connect timed out"));
-        assert!(result.to_string().contains("failed to stop temporary watch client"));
-        assert!(result.to_string().contains("broken transport"));
+    fn every_watch_reconnect_revalidates_its_peer_and_every_end_stops_the_client() {
+        let valid = valid_pq_server_info();
+        let mut wrong_genesis = valid.clone();
+        wrong_genesis.genesis_hash = Some(kaspa_hashes::Hash::from_bytes([0x5A; 32]));
+        let peer = peer::start(vec![
+            peer::Answer::Identity(Box::new(valid.clone())),
+            peer::Answer::IdentityThenDrop(Box::new(valid)),
+            peer::Answer::Identity(Box::new(wrong_genesis)),
+        ]);
+        watch_runtime().block_on(async {
+            use kaspa_notify::connection::{ChannelConnection, ChannelType};
+            use kaspa_notify::scope::UtxosChangedScope;
+            // a valid peer: subscribed, then the normal end of the subscription
+            let (watch, transport) =
+                open_watch_client(WrpcEncoding::SerdeJson, peer.url.clone(), now_ms() + 3000).await.expect("valid peer");
+            let channel = workflow_core::channel::Channel::<kaspa_rpc_core::Notification>::unbounded();
+            let listener =
+                watch.register_new_listener(ChannelConnection::new("pq watch", channel.sender.clone(), ChannelType::Persistent));
+            let owned = Address::new(Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash, &[7; 32]);
+            watch.start_notify(listener, UtxosChangedScope::new(vec![owned]).into()).await.unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !peer.log.lock().unwrap().methods.iter().any(|m| m == "subscribe") {
+                assert!(std::time::Instant::now() < deadline, "the subscription never reached the peer");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(!transport.lost());
+            let started = std::time::Instant::now();
+            stop_watch_client(&watch, false).await.expect("normal stop");
+            let ended = tasks_end_within(2 * WATCH_CLEANUP_MS).await;
+            println!("normal end: stop returned after {:?}, all client tasks ended {ended:?} later", started.elapsed() - ended);
+            drop(watch);
+
+            // a broken transport: the peer drops the socket after the identity check. The WebSocket client then
+            // reconnects by itself to whatever answers at the URL (here: a peer on another chain); that connection
+            // is never trusted, and the stop also ends a reconnect attempt that is under way or has connected.
+            let (watch, transport) =
+                open_watch_client(WrpcEncoding::SerdeJson, peer.url.clone(), now_ms() + 3000).await.expect("valid peer");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !transport.lost() {
+                assert!(std::time::Instant::now() < deadline, "the dropped socket was never noticed");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while !watch.rpc_client().is_connected() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            println!("broken transport: reconnected by itself = {}", watch.rpc_client().is_connected());
+            assert!(transport.lost(), "a reconnected socket stays untrusted");
+            let started = std::time::Instant::now();
+            stop_watch_client(&watch, true).await.expect("stop after a broken transport");
+            let ended = tasks_end_within(WATCH_STOP_BOUND_MS).await;
+            println!("broken transport: stop returned after {:?}, all client tasks ended {ended:?} later", started.elapsed() - ended);
+            drop(watch);
+
+            // the reconnect reaches a peer on another chain: refused, nothing subscribed
+            let Err(err) = open_watch_client(WrpcEncoding::SerdeJson, peer.url.clone(), now_ms() + 3000).await else {
+                panic!("the reconnected peer must be checked again")
+            };
+            assert!(err.to_string().contains("not pq-devnet-1"), "{err}");
+            tasks_end_within(WATCH_STOP_BOUND_MS).await;
+        });
+        let log = peer.log.lock().unwrap();
+        assert!(log.accepted >= 3);
+        let subscriptions = log.methods.iter().filter(|m| *m == "subscribe").count();
+        assert_eq!(log.methods.last().map(String::as_str), Some("getServerInfo"), "{:?}", log.methods);
+        assert!(subscriptions >= 1, "{:?}", log.methods);
+        // the last subscription request came before the refused peer's identity check
+        let last_subscription = log.methods.iter().rposition(|m| m == "subscribe").unwrap();
+        assert!(last_subscription < log.methods.len() - 1);
     }
 
     #[test]
