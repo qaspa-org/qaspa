@@ -95,9 +95,9 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE
-  AND (block_daa_score < $1 OR (block_daa_score = $1 AND transaction_id > $2))
-ORDER BY block_daa_score DESC, transaction_id
-LIMIT $3;
+  AND (block_daa_score < $1 OR (block_daa_score = $1 AND (transaction_id > $2 OR (transaction_id = $2 AND output_index > $3))))
+ORDER BY block_daa_score DESC, transaction_id, output_index
+LIMIT $4;
 
 -- name: ListStealthOutputsUnspent :many
 -- Список непотраченных stealth outputs
@@ -136,9 +136,9 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE
-  AND (block_daa_score < $1 OR (block_daa_score = $1 AND transaction_id > $2))
-ORDER BY block_daa_score DESC, transaction_id
-LIMIT $3;
+  AND (block_daa_score < $1 OR (block_daa_score = $1 AND (transaction_id > $2 OR (transaction_id = $2 AND output_index > $3))))
+ORDER BY block_daa_score DESC, transaction_id, output_index
+LIMIT $4;
 
 -- name: ListStealthOutputsByAnchor :many
 -- Список stealth outputs по anchor hint
@@ -177,9 +177,9 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND anchor_hint = $1
-  AND (block_daa_score < $2 OR (block_daa_score = $2 AND transaction_id > $3))
-ORDER BY block_daa_score DESC, transaction_id
-LIMIT $4;
+  AND (block_daa_score < $2 OR (block_daa_score = $2 AND (transaction_id > $3 OR (transaction_id = $3 AND output_index > $4))))
+ORDER BY block_daa_score DESC, transaction_id, output_index
+LIMIT $5;
 
 -- name: ListStealthOutputsUnspentByAnchor :many
 -- Список непотраченных stealth outputs по anchor hint
@@ -219,6 +219,6 @@ SELECT
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE
   AND anchor_hint = $1
-  AND (block_daa_score < $2 OR (block_daa_score = $2 AND transaction_id > $3))
-ORDER BY block_daa_score DESC, transaction_id
-LIMIT $4;
+  AND (block_daa_score < $2 OR (block_daa_score = $2 AND (transaction_id > $3 OR (transaction_id = $3 AND output_index > $4))))
+ORDER BY block_daa_score DESC, transaction_id, output_index
+LIMIT $5;
