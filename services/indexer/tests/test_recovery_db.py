@@ -355,6 +355,9 @@ def test_accepted_spend_then_conflicting_reorg(node):
     assert st["spent"][(h("pay"), 0)] == h("conflict")
     assert st["balances"] == {ADDR_CAROL: 29_500, ADDR_MINER: 19_000}
     assert (ADDR_BOB, h("spend"), False) not in st["history"]
+    # the replaced spend leaves no stale rows: neither its output as unspent nor its spend of pay:0
+    assert (h("spend"), 0) not in st["unspent"] and h("spend") not in st["spent"].values()
+    assert h("spend") not in st["accepted"] and (h("conflict"), 0) in st["unspent"]
 
     node.select(CHAIN_SPEND)
     accept(node)
@@ -550,6 +553,31 @@ def test_a_second_indexer_process_is_refused(node):
     finally:
         dbsession._writer_connection = None
     assert snapshot()["raw"] == {h("cb1")}
+
+
+def test_schema_outside_the_known_range_is_refused(node):
+    """G9.1: the writer opens only the schema it was built for; an older or a newer (unknown) migration is refused."""
+    import dbsession
+    with pytest.raises(RuntimeError, match="api migrate"):
+        dbsession.require_schema()  # reset_schema applies the SQL without goose's version table
+    with dbsession.engine.begin() as c:
+        c.execute(text("CREATE TABLE goose_db_version (id serial PRIMARY KEY, version_id bigint NOT NULL, "
+                       "is_applied boolean NOT NULL, tstamp timestamp DEFAULT now())"))
+        c.execute(text("INSERT INTO goose_db_version (version_id, is_applied) "
+                       "SELECT v, true FROM generate_series(0, :n) v"), {"n": dbsession.REQUIRED_SCHEMA_VERSION - 1})
+    with pytest.raises(RuntimeError, match="api migrate"):
+        dbsession.require_schema()
+    with dbsession.engine.begin() as c:
+        c.execute(text("INSERT INTO goose_db_version (version_id, is_applied) VALUES (:n, true)"),
+                  {"n": dbsession.REQUIRED_SCHEMA_VERSION})
+    assert dbsession.require_schema() == dbsession.REQUIRED_SCHEMA_VERSION
+    before = snapshot()
+    with dbsession.engine.begin() as c:  # a newer release migrated this database
+        c.execute(text("INSERT INTO goose_db_version (version_id, is_applied) VALUES (:n, true)"),
+                  {"n": dbsession.REQUIRED_SCHEMA_VERSION + 1})
+    with pytest.raises(RuntimeError, match="newer than this indexer"):
+        dbsession.require_schema()
+    assert snapshot() == before
 
 
 def test_small_batches_match_one_batch(node, monkeypatch):

@@ -158,6 +158,36 @@ def test_restored_partial_index_keeps_expected_genesis_and_rejects_reconfigurati
         assert KeyValueStore.get("expected_genesis_hash") == GENESIS
 
 
+def test_restored_partial_history_backup_keeps_its_coverage_partial():
+    """A backup of an index whose history starts at a pruning point (B2) restores, and resumes, as partial history."""
+    reset_schema()
+    node = PlanNode(identity=("test", h("B2"), False))
+    KeyValueStore.initialize_chain_identity(*node.identity, expected_genesis=GENESIS)
+    ingest(node, "B2", "B3", "B4")
+    chain = [("B3", ["pay"]), ("B4", ["spend"])]
+    node.select(chain)
+    accept(node)
+    mapping_pass()
+    partial = {"history_start_hash": h("B2"), "history_from_genesis": False,
+               "accepted_transactions": "complete_in_range", "address_history": "complete_in_range",
+               "current_funds": "unavailable", "full_history_to_checkpoint": False}
+    assert capabilities() == partial
+    source = snapshot()
+
+    with use_database(backup_and_restore()):
+        assert KeyValueStore.chain_identity()[0] == "test"
+        KeyValueStore.verify_expected_genesis(GENESIS)
+        assert snapshot() == source
+        assert capabilities() == partial  # never upgraded to full history or indexed funds by the restore
+        ingest(node, "F0")
+        node.select(chain + [("F0", [])])
+        accept(node)
+        mapping_pass()
+        assert snapshot()["cursor"] == h("F0")
+        assert capabilities() == partial
+    assert snapshot() == source
+
+
 def test_restored_copy_with_a_wrong_chain_endpoint_stays_not_ready_and_intact(node):
     ingest(node, "B1", "B2", "B3")
     node.select(CHAIN_PAY)
