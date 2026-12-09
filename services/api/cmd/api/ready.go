@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,93 @@ const knownSchemaVersion = 4
 
 // coverageViews are the indexer's per-view coverage keys (coverage_<view>, services/indexer/helper/KeyValueStore.py).
 var coverageViews = []string{"acceptance", "backfill", "address_mapping"}
+
+// historyCapabilities is the indexer's explicit history_capabilities record (KeyValueStore.capabilities).
+type historyCapabilities struct {
+	HistoryStartHash        *string `json:"history_start_hash"`
+	HistoryFromGenesis      bool    `json:"history_from_genesis"`
+	AcceptedTransactions    string  `json:"accepted_transactions"`
+	AddressHistory          string  `json:"address_history"`
+	CurrentFunds            string  `json:"current_funds"`
+	FullHistoryToCheckpoint bool    `json:"full_history_to_checkpoint"`
+}
+
+// The enum values KeyValueStore.capabilities writes; anything else is not a claim this binary understands.
+var (
+	historyRangeValues  = map[string]bool{"complete": true, "complete_in_range": true, "incomplete": true}
+	currentFundsValues  = map[string]bool{"indexed": true, "unavailable": true}
+	capabilityFieldKeys = []string{"history_start_hash", "history_from_genesis", "accepted_transactions",
+		"address_history", "current_funds", "full_history_to_checkpoint"}
+)
+
+// parseCapabilities accepts exactly the indexer's schema: every field present with its type and enum, no other field.
+func parseCapabilities(raw string) (historyCapabilities, error) {
+	var c historyCapabilities
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil || fields == nil {
+		return c, errors.New("not a JSON object")
+	}
+	if len(fields) != len(capabilityFieldKeys) {
+		return c, errors.New("unexpected field set")
+	}
+	for _, k := range capabilityFieldKeys {
+		v, ok := fields[k]
+		if !ok || (k != "history_start_hash" && string(v) == "null") {
+			return c, errors.New("missing field " + k)
+		}
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return c, err
+	}
+	if !historyRangeValues[c.AcceptedTransactions] || !historyRangeValues[c.AddressHistory] ||
+		!currentFundsValues[c.CurrentFunds] {
+		return c, errors.New("unknown capability value")
+	}
+	return c, nil
+}
+
+func (c historyCapabilities) equal(o historyCapabilities) bool {
+	deref := func(p *string) (string, bool) {
+		if p == nil {
+			return "", false
+		}
+		return *p, true
+	}
+	a, aok := deref(c.HistoryStartHash)
+	b, bok := deref(o.HistoryStartHash)
+	c.HistoryStartHash, o.HistoryStartHash = nil, nil
+	return a == b && aok == bok && c == o
+}
+
+// expectedCapabilities is what the indexer derives (KeyValueStore.capabilities) from the stored identity and per-view
+// gaps; a present record that differs from it contradicts the metadata it claims to summarize.
+func expectedCapabilities(st indexState) historyCapabilities {
+	var start *string
+	if st.HistoryStart != "" {
+		start = &st.HistoryStart
+	}
+	gap := func(v string) bool { return st.Views[v] != "" }
+	accepted := gap("acceptance") || gap("backfill")
+	inRange := "complete_in_range"
+	if st.HistoryFromGenes {
+		inRange = "complete"
+	}
+	c := historyCapabilities{HistoryStartHash: start, HistoryFromGenesis: st.HistoryFromGenes,
+		AcceptedTransactions: inRange, AddressHistory: inRange, CurrentFunds: "unavailable",
+		FullHistoryToCheckpoint: st.HistoryFromGenes && !accepted && !gap("address_mapping")}
+	if accepted {
+		c.AcceptedTransactions = "incomplete"
+	}
+	if accepted || gap("address_mapping") {
+		c.AddressHistory = "incomplete"
+	}
+	if st.HistoryFromGenes && !accepted {
+		c.CurrentFunds = "indexed"
+	}
+	return c
+}
 
 // indexState is what the database says about the indexed view.
 type indexState struct {
@@ -120,30 +208,51 @@ func evaluateReadiness(dbErr error, st indexState, expectedGenesis string, nodeD
 		r.Checks["freshness"] = "ok"
 	}
 
-	// What the index claims per view (G7.4). It never makes an index ready; a malformed or incomplete claim makes it
-	// not ready even when index_incomplete_reason is empty.
+	// What the index claims per view (G7.4). It never makes an index ready; a present claim that is malformed, does
+	// not follow the indexer's explicit schema, contradicts the stored identity or per-view coverage, or reports a gap
+	// makes the index not ready even when index_incomplete_reason is empty. A completely absent record is a legacy
+	// index (written before the claim existed) and is judged by the other checks alone, as before.
 	if st.Capabilities != "" {
-		var caps map[string]any
-		if err := json.Unmarshal([]byte(st.Capabilities), &caps); err != nil || caps == nil {
+		caps, err := parseCapabilities(st.Capabilities)
+		var shown map[string]any // the record as stored, shown only once it follows the schema
+		if err == nil {
+			err = json.Unmarshal([]byte(st.Capabilities), &shown)
+		}
+		switch {
+		case err != nil:
 			fail("capabilities", "malformed")
-		} else {
-			r.Coverage["history_capabilities"] = caps
-			if caps["accepted_transactions"] == "incomplete" || caps["address_history"] == "incomplete" {
-				fail("capabilities", "incomplete")
-			} else {
-				r.Checks["capabilities"] = "ok"
-			}
+		case caps.AcceptedTransactions == "incomplete" || caps.AddressHistory == "incomplete":
+			r.Coverage["history_capabilities"] = shown
+			fail("capabilities", "incomplete")
+		case !caps.equal(expectedCapabilities(st)):
+			fail("capabilities", "inconsistent")
+		default:
+			r.Coverage["history_capabilities"] = shown
+			r.Checks["capabilities"] = "ok"
 		}
 	}
 	if len(st.Views) > 0 {
 		views := map[string]string{}
-		for v, gap := range st.Views {
+		var gaps []string
+		for _, v := range coverageViews {
+			gap, ok := st.Views[v]
+			if gap != "" {
+				gaps = append(gaps, gap)
+			}
+			if !ok {
+				continue
+			}
 			if gap == "" {
 				gap = "complete"
 			}
 			views[v] = gap
 		}
 		r.Coverage["views"] = views
+		// The indexer writes index_incomplete_reason as the comma-joined view gaps in the same transaction as each
+		// view (KeyValueStore.set_coverage). A view gap missing from the aggregate is inconsistent metadata.
+		if st.IncompleteReason != strings.Join(gaps, ",") {
+			fail("coverage", "inconsistent")
+		}
 	}
 
 	r.Coverage["history_start_hash"] = st.HistoryStart

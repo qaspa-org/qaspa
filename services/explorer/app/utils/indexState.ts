@@ -15,7 +15,7 @@ export interface ReadyResponse {
     node_virtual_daa_score?: number;
     network_name?: string;
     incomplete_reason?: string;
-    /** The indexer's per-capability claim (G7.4), when the index reports it. */
+    /** The indexer's per-capability claim (G7.4), present only when the API validated it (checks.capabilities). */
     history_capabilities?: {
       accepted_transactions?: string;
       address_history?: string;
@@ -115,14 +115,20 @@ export type BalanceLabel = { kind: "verified_zero" | "stale" | "not_verified"; t
 
 /**
  * The label next to a displayed balance. A zero is "verified" only when the index is ready for the expected chain and
- * can derive current funds; a balance from a lagging index is "stale"; any other not-ready state is "not verified".
- * A ready, non-zero balance needs no label.
+ * the API validated an explicit claim that the index derives current funds (checks.capabilities "ok" and
+ * current_funds "indexed"). A missing, unvalidated or other claim never verifies a balance: a legacy index without the
+ * claim, or a ready answer without it, is "not verified". A balance from a lagging index is "stale"; any other
+ * not-ready state is "not verified". A ready, non-zero balance with a validated claim needs no label.
  */
 export function balanceLabel(state: IndexState, ready: ReadyResponse | undefined, balance: bigint): BalanceLabel {
   if (state === "ready") {
     const funds = ready?.coverage?.history_capabilities?.current_funds;
-    if (funds !== undefined && funds !== "indexed") {
-      return { kind: "not_verified", text: `Not verified: ${INDEX_STATE_TEXT.incomplete_history}` };
+    if (ready?.checks?.capabilities !== "ok" || funds !== "indexed") {
+      const why =
+        funds === undefined || ready?.checks?.capabilities !== "ok"
+          ? "The index did not report a validated claim that it can derive current funds."
+          : INDEX_STATE_TEXT.incomplete_history;
+      return { kind: "not_verified", text: `Not verified: ${why}` };
     }
     return balance === 0n
       ? { kind: "verified_zero", text: "Verified zero: the index is complete and current for this chain." }

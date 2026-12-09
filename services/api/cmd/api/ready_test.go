@@ -26,6 +26,12 @@ func goodState() indexState {
 const completeCaps = `{"accepted_transactions":"complete","address_history":"complete","current_funds":"indexed",` +
 	`"full_history_to_checkpoint":true,"history_from_genesis":true,"history_start_hash":"` + genesis + `"}`
 
+func caps(raw string) func(*indexState) { return func(s *indexState) { s.Capabilities = raw } }
+
+func capsReplace(old, new string) func(*indexState) {
+	return caps(strings.Replace(completeCaps, old, new, 1))
+}
+
 func TestEvaluateReadiness(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -58,6 +64,55 @@ func TestEvaluateReadiness(t *testing.T) {
 		{"incomplete capabilities without a reason", nil, func(s *indexState) {
 			s.Capabilities = strings.Replace(completeCaps, `"address_history":"complete"`, `"address_history":"incomplete"`, 1)
 		}, genesis, u64(1100), "capabilities", "incomplete"},
+		// A present record must follow the indexer's explicit schema (KeyValueStore.capabilities), fail closed.
+		{"empty capabilities object", nil, caps(`{}`), genesis, u64(1100), "capabilities", "malformed"},
+		{"null capabilities", nil, caps(`null`), genesis, u64(1100), "capabilities", "malformed"},
+		{"capabilities array", nil, caps(`[]`), genesis, u64(1100), "capabilities", "malformed"},
+		{"unknown accepted_transactions value", nil, capsReplace(`"accepted_transactions":"complete"`, `"accepted_transactions":"partial"`), genesis, u64(1100), "capabilities", "malformed"},
+		{"unknown address_history value", nil, capsReplace(`"address_history":"complete"`, `"address_history":"COMPLETE"`), genesis, u64(1100), "capabilities", "malformed"},
+		{"unknown current_funds value", nil, capsReplace(`"current_funds":"indexed"`, `"current_funds":"maybe"`), genesis, u64(1100), "capabilities", "malformed"},
+		{"current_funds null", nil, capsReplace(`"current_funds":"indexed"`, `"current_funds":null`), genesis, u64(1100), "capabilities", "malformed"},
+		{"enum with wrong type", nil, capsReplace(`"accepted_transactions":"complete"`, `"accepted_transactions":1`), genesis, u64(1100), "capabilities", "malformed"},
+		{"bool as string", nil, capsReplace(`"full_history_to_checkpoint":true`, `"full_history_to_checkpoint":"true"`), genesis, u64(1100), "capabilities", "malformed"},
+		{"start hash wrong type", nil, capsReplace(`"history_start_hash":"`+genesis+`"`, `"history_start_hash":7`), genesis, u64(1100), "capabilities", "malformed"},
+		{"missing current_funds", nil, capsReplace(`"current_funds":"indexed",`, ``), genesis, u64(1100), "capabilities", "malformed"},
+		{"unknown extra field", nil, capsReplace(`{`, `{"extra":"x",`), genesis, u64(1100), "capabilities", "malformed"},
+		// Well-formed, but contradicting the stored identity or per-view coverage it summarizes.
+		{"current funds unavailable on a complete genesis index", nil, capsReplace(`"current_funds":"indexed"`, `"current_funds":"unavailable"`), genesis, u64(1100), "capabilities", "inconsistent"},
+		{"claim names another history start", nil, capsReplace(`"history_start_hash":"`+genesis+`"`, `"history_start_hash":"bb"`), genesis, u64(1100), "capabilities", "inconsistent"},
+		{"claim says partial history", nil, capsReplace(`"history_from_genesis":true`, `"history_from_genesis":false`), genesis, u64(1100), "capabilities", "inconsistent"},
+		{"complete claim over a view gap", nil, func(s *indexState) {
+			s.Capabilities = completeCaps
+			s.Views = map[string]string{"address_mapping": "address_mapping_behind"}
+			s.IncompleteReason = "address_mapping_behind"
+		}, genesis, u64(1100), "capabilities", "inconsistent"},
+		// A nonempty per-view gap must appear in the aggregate index_incomplete_reason.
+		{"view gap without the aggregate, legacy record", nil, func(s *indexState) {
+			s.Views = map[string]string{"acceptance": "", "backfill": "", "address_mapping": "address_mapping_behind"}
+		}, genesis, u64(1100), "coverage", "inconsistent"},
+		{"view gap without the aggregate, with capabilities", nil, func(s *indexState) {
+			s.Views = map[string]string{"address_mapping": "address_mapping_behind"}
+			s.Capabilities = strings.NewReplacer(`"address_history":"complete"`, `"address_history":"incomplete"`,
+				`"full_history_to_checkpoint":true`, `"full_history_to_checkpoint":false`).Replace(completeCaps)
+		}, genesis, u64(1100), "coverage", "inconsistent"},
+		{"aggregate without a view gap", nil, func(s *indexState) {
+			s.Views = map[string]string{"acceptance": ""}
+			s.IncompleteReason = "acceptance_rpc_unavailable"
+		}, genesis, u64(1100), "coverage", "inconsistent"},
+		{"view gaps with their aggregate", nil, func(s *indexState) {
+			s.Views = map[string]string{"acceptance": "source_lagging", "backfill": "", "address_mapping": "address_mapping_behind"}
+			s.IncompleteReason = "source_lagging,address_mapping_behind"
+		}, genesis, u64(1100), "index_progress", "incomplete_history"},
+		{"covered views and a consistent claim", nil, func(s *indexState) {
+			s.Views = map[string]string{"acceptance": "", "backfill": "", "address_mapping": ""}
+			s.Capabilities = completeCaps
+		}, genesis, u64(1100), "", ""},
+		{"absent legacy record", nil, func(s *indexState) { s.Capabilities, s.Views = "", nil }, genesis, u64(1100), "", ""},
+		{"consistent partial-history claim is still not ready", nil, func(s *indexState) {
+			s.HistoryFromGenes, s.HistoryStart = false, "aa"
+			s.Capabilities = `{"accepted_transactions":"complete_in_range","address_history":"complete_in_range",` +
+				`"current_funds":"unavailable","full_history_to_checkpoint":false,"history_from_genesis":false,"history_start_hash":"aa"}`
+		}, genesis, u64(1100), "capabilities", "ok"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

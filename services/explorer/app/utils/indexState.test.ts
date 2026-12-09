@@ -114,14 +114,13 @@ describe("socket hints refetch REST", () => {
 });
 
 describe("balanceLabel", () => {
-  const withFunds = (current_funds: string): ReadyResponse => ({
+  const withFunds = (current_funds?: string, capabilities: string | null = "ok"): ReadyResponse => ({
     status: "ready",
-    checks: {},
-    coverage: { history_capabilities: { current_funds } },
+    checks: capabilities === null ? {} : { capabilities },
+    coverage: { history_capabilities: current_funds === undefined ? {} : { current_funds } },
   });
 
   it("labels a zero as verified only when the index is ready and can derive current funds", () => {
-    expect(balanceLabel("ready", ready("ready", {}), 0n)?.kind).toBe("verified_zero");
     expect(balanceLabel("ready", withFunds("indexed"), 0n)).toEqual({
       kind: "verified_zero",
       text: "Verified zero: the index is complete and current for this chain.",
@@ -131,6 +130,22 @@ describe("balanceLabel", () => {
     expect(balanceLabel("incomplete_history", undefined, 0n)?.kind).toBe("not_verified");
     expect(balanceLabel("unavailable", undefined, 0n)?.kind).toBe("not_verified");
     expect(balanceLabel("loading", undefined, 0n)?.kind).toBe("not_verified");
+  });
+
+  it("never verifies a zero without a validated current-funds claim", () => {
+    const notVerified = /^Not verified: The index did not report a validated claim/;
+    // a legacy index without the record: ready, but no claim
+    expect(balanceLabel("ready", ready("ready", {}), 0n)).toMatchObject({ kind: "not_verified", text: notVerified });
+    expect(balanceLabel("ready", undefined, 0n)?.kind).toBe("not_verified");
+    // a claim without current_funds (e.g. a malformed "{}")
+    expect(balanceLabel("ready", withFunds(undefined), 0n)).toMatchObject({ kind: "not_verified", text: notVerified });
+    // "indexed", but the API did not validate the record
+    expect(balanceLabel("ready", withFunds("indexed", null), 0n)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", withFunds("indexed", "malformed"), 0n)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", withFunds("indexed", "inconsistent"), 0n)?.kind).toBe("not_verified");
+    // an unknown enum value
+    expect(balanceLabel("ready", withFunds("maybe"), 0n)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", withFunds(undefined), 5n)?.kind).toBe("not_verified");
   });
 
   it("labels a balance from a lagging index as stale", () => {
