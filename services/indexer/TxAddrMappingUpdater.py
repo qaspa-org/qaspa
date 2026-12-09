@@ -183,6 +183,7 @@ class TxAddrMappingUpdater(object):
             (SELECT sq.*, transactions.block_time FROM (SELECT transaction_id, script_public_key_address
             FROM tx_outputs
             WHERE tx_outputs.id > :minId and tx_outputs.id <= :maxId
+               AND tx_outputs.script_public_key_address IS NOT NULL  -- the mapping address is NOT NULL
             ORDER by tx_outputs.id DESC) as sq
             JOIN transactions ON transactions.transaction_id = sq.transaction_id)
 

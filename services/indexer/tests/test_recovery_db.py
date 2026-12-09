@@ -59,6 +59,8 @@ PLAN = {"B1": block("B1", 1, [CB1]), "B2": block("B2", 2, [PAY], "B1"), "B3": bl
         "B4": block("B4", 4, [SPEND], "B3"), "B3b": block("B3b", 3, [], "B2"), "B3c": block("B3c", 3, [], "B2"),
         "B4b": block("B4b", 4, [CONFLICT], "B3"), "B5": block("B5", 5, [LATE], "B4"),
         "B2dup": block("B2dup", 2, [PAY], "B1")}
+NONSTANDARD = {"amount": "5", "scriptPublicKey": {"version": 0, "scriptPublicKey": "6a"}}  # no address
+PLAN["B6"] = block("B6", 6, [tx("nonstd", [NONSTANDARD, out(7, ADDR_ALICE)])], "B5")
 PLAN.update({f"F{i}": block(f"F{i}", 10 + i, [], "B4") for i in range(12)})  # later traffic, accepts nothing
 CHAIN_PAY = [("B1", []), ("B2", ["cb1"]), ("B3", ["pay"])]
 CHAIN_SPEND = CHAIN_PAY + [("B4", ["spend"])]
@@ -414,6 +416,12 @@ def test_missing_address_mapping_prerequisite(node, monkeypatch):
     ingest(node, "B1", "B2", "B3", "B4", "B5")
     assert mapping_pass() == recovered | {(h("late"), ADDR_DAVE)} == expected(node).address_mapping()
     assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_inputs"
+
+
+def test_output_without_address_does_not_stall_the_mapping(node):
+    ingest(node, "B6")
+    assert mapping_pass() == {(h("nonstd"), ADDR_ALICE)} == expected(node).address_mapping()
+    assert int(KeyValueStore.get("last_id_counter_outputs")) == 2
 
 
 def test_mapping_backlog_and_coverage_views_join_in_the_readiness_reason(node, monkeypatch):
