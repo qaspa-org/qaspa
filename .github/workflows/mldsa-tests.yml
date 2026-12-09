@@ -151,6 +151,8 @@ jobs:
           push: false
           load: false
           outputs: type=cacheonly
+          # Reuse compilation, but execute the real E2E suites on every run.
+          no-cache-filters: verify
           cache-from: type=local,src=/tmp/.buildx-cache
           cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
 
