@@ -5,6 +5,7 @@ use kaspa_pow::State as PowState;
 use kaspa_rpc_core::RpcExtraData;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use rayon::prelude::*;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -140,8 +141,8 @@ impl Miner {
                 }
             }
 
-            // Rate limiting (skip if target_bps is invalid to avoid division issues)
-            if let Some(target_bps) = self.config.target_bps.filter(|bps| *bps > 0.0 && bps.is_finite()) {
+            // Rate limiting applies to each mining/submit iteration, not only accepted blocks.
+            if let Some(target_bps) = self.config.target_bps {
                 // Clamp to safe range: 0.001..1000 BPS to prevent Duration overflow
                 let safe_bps = target_bps.clamp(0.001, 1000.0);
                 let delay = Duration::from_secs_f64(1.0 / safe_bps);
@@ -171,12 +172,7 @@ impl Miner {
             let end_nonce = start_nonce.wrapping_add(batch_size);
 
             // Parallel search within the batch
-            let result = (start_nonce..end_nonce).into_par_iter().find_any(|&nonce| {
-                let (valid, _) = pow_state.check_pow(nonce);
-                valid
-            });
-
-            stats.hashes_computed.fetch_add(batch_size, Ordering::Release);
+            let result = search_nonce_batch(&pow_state, start_nonce..end_nonce, &stats);
 
             if let Some(nonce) = result {
                 return Some(nonce);
@@ -203,5 +199,42 @@ impl Miner {
     /// Get mining statistics as Arc (for sharing with HTTP server)
     pub fn stats_arc(&self) -> Arc<MiningStats> {
         self.stats.clone()
+    }
+}
+
+fn search_nonce_batch(pow_state: &PowState, nonces: Range<u64>, stats: &MiningStats) -> Option<u64> {
+    nonces.into_par_iter().find_any(|&nonce| {
+        let (valid, _) = pow_state.check_pow(nonce);
+        // find_any stops early; count completed PoW checks, not the batch's capacity.
+        stats.hashes_computed.fetch_add(1, Ordering::Relaxed);
+        valid
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::config::genesis::pq_devnet_genesis;
+
+    #[test]
+    fn early_pow_success_does_not_count_unsearched_nonces() {
+        let state = PowState::new(&Header::from(&pq_devnet_genesis()));
+        let stats = MiningStats::new();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let nonce = pool.install(|| search_nonce_batch(&state, 0..100_000, &stats)).expect("easy PQ target must be solved");
+        assert!(state.check_pow(nonce).0);
+        let attempts = stats.hashes_computed.load(Ordering::Relaxed);
+        assert!(attempts > 0 && attempts < 100_000, "early success reported {attempts} PoW checks");
+    }
+
+    #[test]
+    fn unsuccessful_batch_counts_every_check_once() {
+        let mut header = Header::from(&pq_devnet_genesis());
+        header.bits = 0;
+        let state = PowState::new(&header);
+        let stats = MiningStats::new();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        assert!(pool.install(|| search_nonce_batch(&state, 0..128, &stats)).is_none());
+        assert_eq!(stats.hashes_computed.load(Ordering::Relaxed), 128);
     }
 }
