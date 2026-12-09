@@ -322,11 +322,17 @@ import json, re, subprocess, sys
 out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
 addresses = sorted(set(re.findall(r"(qaspa-dev1[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M)) | {sys.argv[7]})
 node = json.loads(subprocess.check_output([sys.executable, sys.argv[2], sys.argv[3], "utxos", *addresses]))
+selected = json.loads(subprocess.check_output([sys.executable, sys.argv[2], sys.argv[3], "selected", "--current", sys.argv[6]]))
 inputs, state, txid = sys.argv[4].split(","), sys.argv[5], sys.argv[6]
 payment_output = node.get(f"{txid}:0")
-accepted_on_node = payment_output is not None and payment_output[0] == 400000000
-assert (state == "accepted") == accepted_on_node, (state, txid, payment_output, inputs, [i for i in inputs if i in node])
-print(f"   node view: pR output {'present' if accepted_on_node else 'absent'}; Alice inputs unspent: {any(i in node for i in inputs)}; wallet: {state}")
+accepted_on_selected_chain = txid in selected.get("accepted", [])
+assert (state == "accepted") == accepted_on_selected_chain, (
+    state, txid, accepted_on_selected_chain, payment_output, inputs, [i for i in inputs if i in node], selected
+)
+print(
+    f"   selected chain: pR {'accepted' if accepted_on_selected_chain else 'not accepted'}; "
+    f"UTXO index output: {payment_output}; Alice inputs unspent: {any(i in node for i in inputs)}; wallet: {state}"
+)
 PY
 echo "   after the reorg (A and B agree: $(echo "$SINK_AFTER" | cut -c1-40)...) the wallet reports pR $STATE"
 mine 10
