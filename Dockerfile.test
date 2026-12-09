@@ -38,12 +38,17 @@ RUN cargo chef cook --locked --release --recipe-path recipe.json --package kaspa
 # Source-only changes now invalidate the application build, not the dependency cook.
 COPY . .
 
-# Run the comprehensive ML-DSA E2E suite in the build step.
-# The CI workflow uses cache-only outputs to avoid loading large images.
+# Build the real daemon and test binaries in the cacheable stage.
 RUN echo "Building kaspad..." && \
     cargo build --locked --release -p kaspad && \
     ls -lh target/release/kaspad
 
+RUN cargo test --locked -p kaspa-txscript --release --test e2e_comprehensive --no-run && \
+    cargo test --locked -p kaspa-testing-integration --release --lib --no-run
+
+# CI disables cache for this stage only: a warm dependency/build cache must
+# never substitute previously executed tests for this run's E2E evidence.
+FROM builder AS verify
 RUN echo "Running txscript E2E comprehensive tests..." && \
     cargo test --locked -p kaspa-txscript --release --test e2e_comprehensive -- --ignored --nocapture --test-threads=1
 
