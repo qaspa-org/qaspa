@@ -440,13 +440,19 @@ impl VirtualStateProcessor {
         // A failed pruning-point UTXO import may leave the virtual store partially rebuilt.
         // The durable flag remains false until IBD has completed the full import, so do not
         // process blocks against a virtual UTXO set that is not known to match its state.
-        if !self.pruning_meta_stores.read().pruning_utxoset_stable_flag() {
+        // Keep the pruning metadata read lock until the virtual-store lock is acquired.
+        // This follows the import path's pruning-metadata -> virtual-store lock order and
+        // prevents an importer from lowering the stable flag and replacing the store between
+        // our check and acquisition of the virtual state.
+        let pruning_meta_read = self.pruning_meta_stores.read();
+        if !pruning_meta_read.pruning_utxoset_stable_flag() {
             trace!("skipping virtual processing while the pruning-point UTXO set is unstable");
             return;
         }
 
         let pruning_point = self.pruning_point_store.read().pruning_point().unwrap();
         let virtual_read = self.virtual_stores.upgradable_read();
+        drop(pruning_meta_read);
         let prev_state = virtual_read.state.get().unwrap();
         let finality_point = self.virtual_finality_point(&prev_state.ghostdag_data, pruning_point);
 
