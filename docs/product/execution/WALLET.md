@@ -42,6 +42,54 @@ Defined, Implemented and Qualified are separate. "Rehearsed" means run end to en
 
 These are subdivisions of existing packages, not new backlog IDs. The original Wallet feature is merged. The table above is historical and does not override the final producer receipt. In #58, preserve all existing regressions and close only demonstrably missing W3–W5 acceptance, including distinct node-accepted/lost-acknowledgement recovery and cancellation/restore behavior. Requalify current exact source; do not create a second wallet authority.
 
+### #58 residual W3/W4 recovery matrix
+
+Native tests run in Wallet Stage B as `cargo test --release --locked -p kaspa-wallet-core --lib` and `--test pq_payment`, both with `--test-threads=1`, on Linux x86_64. CLI cases are fresh `kaspa-cli pq` processes on a disposable pq-devnet-1 node: `wallet/e2e/run.sh` (the rehearsal, funded by its own miner) and `wallet/e2e/h4_supplement.sh` (the genuine H4 chain). The node is checked through `wallet/e2e/observe.py` over gRPC, with no wallet code. Results are listed in the qualification record below.
+
+| Case | Existing test | Property checked | Gap and #58 change |
+|---|---|---|---|
+| Pre-submission cancellation | `only_a_never_submitted_operation_can_be_cancelled`, `cancelling_an_unsigned_operation_returns_its_change_key` (native) | A Preparing or Signed operation cancels, releases its inputs and is never submitted afterwards. An unsigned operation returns its change key; a signed one keeps it. Submitting, Submitted and Accepted operations refuse cancellation. | None for the state machine. A cancellation that succeeds through the CLI is not exercised, because the CLI cannot leave a signed, unsubmitted operation without a crash between signing and the marker. |
+| Cancellation after the durable possibly-submitted marker | `run.sh` a6cancel/a6check, `h4_supplement.sh` s2cancel/s2check (`09ef27e3`) | `pq cancel` is refused with "may have reached a node and cannot be cancelled". After reopening, `pq status` shows the same txid, full hash and witness digest. The node's mempool still lacks the held transaction, so cancel and status did not submit it. | None. Qualified below. |
+| Restore of a signed or possibly-submitted operation | `a_restore_starts_a_new_retry_scope_and_never_revives_stale_operations`, `every_copy_of_an_exported_artifact_draws_its_own_retry_scope`, `reconciliation_follows_the_node_through_a_reorg_and_distrusts_restored_records` (native); `run.sh` r1 (backup made before any operation: `pq resume` says "no payment operation") | Restore starts a new retry scope. An unsigned operation is abandoned. A restored signed operation is resubmitted only on an explicit `restored` request. A possibly-submitted one may resend only its original bytes. A restored record becomes accepted only on exact evidence: its own output or the selected chain, never spent inputs alone. | Missing: a CLI restore of a backup that holds a possibly-submitted operation. **Added** in `run.sh` la1/la2/la5: a backup exported while the operation is possibly submitted is restored into a clean profile. It shows the operation `[restored]` with the same txid, full hash and witness digest; `pq resume` there reports accepted with `attempts=1`. A restored *signed-only* operation through the CLI stays native-only, for the reason given in the first row. |
+| Lost preparation handle | `an_operation_is_bound_to_its_intent_and_its_change_key` (a retry of the same operation resumes it with the same change key), `h2_lost_reservation_acknowledgement_recovers_the_same_key`, `lost_acknowledgement_after_replacement_is_uncertain_until_reopen` (native, real store) | A lost write acknowledgement locks the session until reopen. The reopened profile shows what is on disk and reuses the same reservation. | None at the backend. A CLI kill before the marker is not exercised. |
+| Lost acknowledgement, held before the node | `run.sh` a5–a8, `h4_supplement.sh` s1–s4 | The marker is durable and the frame never reaches the node. After the kill the operation is possibly submitted, and a second payment is refused. `pq resume` sends identical bytes: the node's mempool witnesses equal the saved digest. | None. |
+| Lost acknowledgement, **accepted by the node** | none before #58 | — | **Added**: `run.sh` la0–la5 (below). |
+| Changed intent or fee | `an_operation_is_bound_to_its_intent_and_its_change_key`, `a_send_all_has_no_change_and_spends_exactly_its_total`, `coin_control_is_confirmed_with_the_intent_and_survives_storage` (native) | A changed amount, destination or fee envelope cannot continue an operation. A fee above the envelope, or change to any other key, is refused at signing. Signed bytes are never replaced. The send-all total and coin-control inputs are part of the intent. | Missing: proof through the CLI that a new fee envelope cannot bypass an unresolved payment. **Added** in `run.sh` la1: `pq send` with the same destination and amount and a doubled max fee is refused as "unresolved payment", and no operation is created. |
+| Concurrent confirmation | `concurrent_operations_cannot_share_inputs_or_change` (native), `h2_concurrent_last_key_reservation_commits_once`, `second_writer_in_process_is_refused`, `second_writer_process_is_refused_while_the_first_holds_the_profile` (real store, real second process) | Two operations cannot reserve the same input or change key. Two concurrent reservations of the last key commit exactly once. A second CLI process, or a second in-process writer, cannot open a held profile, so one profile confirms one command at a time. A duplicate intent is refused under the same writer (`matching_unresolved`): `run.sh` a6/la1, `h4_supplement.sh` s2 and the native `the_send_gate_*` tests. | No test races two same-intent `pq_send` calls inside one process. The supported client cannot issue them, because each process takes the profile lock and runs one command at a time. Recorded as a limitation; no test was added. |
+
+**Node-accepted lost acknowledgement (`run.sh`, after p3).** A proxy (`hold_proxy.py … drop-reply`) forwards Alice's submission to the node, then drops everything the node sends back on that connection. Before the wallet runs again, `observe.py mempool-all` must show exactly one new mempool transaction paying the amount. The CLI is then killed; its transcript must hold no `submitted: txid=` acknowledgement.
+
+After restart, `pq status` shows the operation possibly submitted. Its txid, full hash, witness SHA-256, inputs, change output and fee equal the node's mempool entry, and `attempts=1`. `pq send` with the same intent is refused, both at the original fee and at a doubled fee. No operation is created and the saved line is unchanged.
+
+A backup exported then restores the same operation `[restored]` into a clean profile. `pq status <op>` reconciles it to `submitted` from the node's mempool. After mining, `pq resume` from the original profile and from the restored one both report accepted, with the same bytes and `attempts=1`: no resubmission.
+
+The node shows the recipient's only output, `<txid>:0` with the exact amount. The selected chain accepts the transaction, and no mempool transaction spends its inputs. `hold_proxy.py` without a mode keeps the held-before-node behavior used by the existing cases.
+
+**#58 qualification record (code `39aff3ea`, which is the last code change; later commits on this branch change documentation only).** [Wallet Stage B 48342941835](https://github.com/qaspa-org/qaspa/actions/runs/48342941835) (job 148442147640) concluded success on `39aff3ea986505a92963a2d40dde38f52c24270f`. Artifacts: `wallet-stage-b-39aff3ea…` and `wallet-h4-39aff3ea…`.
+
+- Native tests: `--lib` ran 246, 246 passed, 0 failed, 0 ignored. `--test pq_payment` ran 6, 6 passed.
+- Rehearsal (`wallet/e2e/run.sh`): `== PASS`.
+  - Held submission p2 `7c788bd3…72ffdf`: cancellation refused and bytes unchanged (`a6cancel`/`a6check`), then resumed with the same bytes.
+  - Node-accepted lost acknowledgement: operation `910231dac9b6deed-2`, tx `3e197ca490c68447705e0dd4df563cc62ba792b9cc5e8fea586c95c1cc148f2b`.
+    - Input: `f8fd084a…b8136:0`. Outputs: 250000000 to the fixture key 5 address and change 4150000000. Fee: 15940.
+    - Wallet and node agree on the txid, full hash, witness digest, inputs, outputs and fee.
+    - `<tx>:0 = 250000000` is the recipient's only output, accepted on the selected chain. Both profiles report accepted with `attempts=1`.
+  - The send-all, watch/restart, reorg and conflicting-reorg regressions passed unchanged.
+- Genuine H3→H4, sibling mode: H3 artifact of Mining Network Baseline run 48224576042 at merged #34 head `97a38771b7c398debd0b7f71505522093f624214`.
+  - H3 reward: `ab377766…e2c7:0` = 4400000000, coinbase, DAA 2, maturity 10.
+  - p1 `a37b7b45…5b1d`: bob 1100000000 + fee 15940 + change 3299984060.
+  - B1 covers change `a37b7b45…:1` = 3299984060 and receive `a8fda451…:0` = 550000000.
+  - Result: `H4=PASS (sibling mode; Mining run 48224576042; source 97a38771…)`.
+- Supplement: `== H4 SUPPLEMENT PASS`, op `5e9c1a089a522ddf-2`, tx `54ee9bd69fed13860475560460c59c70e10eabfe3344daf6a68aac9ae9afc965`. Cancellation was refused (`s2cancel`/`s2check`), and the operation resumed with the same bytes; bob holds 100000000.
+- Earlier evidence: Iliya's 20 lines (`09ef27e3`) ran on `ac906524` (first parent `09ef27e3` plus nine documentation files) in run 48329619078 and passed, with the same counts. Run 48323562595 on `09ef27e3` was cancelled by concurrency and is not counted.
+
+**Limitations and NOT RUN:**
+- Combined (master) mode H4 was not run here. Its final provenance check is fixed separately in #60 (`0cdcd12c`).
+- H5/Services qualification belongs to #55.
+- The node-accepted lost-acknowledgement case runs in the rehearsal on the rehearsal chain, not on the H4 chain. The supplement on the H4 chain still covers only the held-before-node case.
+- These CLI cases are not exercised: a successful pre-submission cancel, a CLI restore of a signed-only operation, a kill during preparation, and a race between two same-intent sends inside one process.
+- `Tests` run 48342941884 failed in `kaspad/tests/newer_db_version.rs` (`newer_db_requires_confirmation_and_preserves_refused_data`: the child exit code was `None`). The change under test does not touch that code, and it passed on `ac906524`.
+
 ## Allowed paths and ownership
 
 | Surface | Owner and permitted work |
