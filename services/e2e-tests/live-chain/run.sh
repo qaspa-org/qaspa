@@ -198,12 +198,48 @@ else
         LIVE_SNAPSHOT="$work/first.json" LIVE_EXPECT_SAME=1 "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
 fi
 
-echo "== indexer: refuses a node without the configured genesis"
-(cd "$services/indexer" && exec "${indexer_env[@]}" EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) "$PYTHON" main.py) \
-    >"$work/indexer-genesis.log" 2>&1 && { echo "indexer accepted a wrong genesis" >&2; exit 1; }
-grep -q 'not on the expected chain' "$work/indexer-genesis.log" || { tail -20 "$work/indexer-genesis.log"; exit 1; }
-grep -q 'Node has the expected genesis' "$work/indexer.log" || { echo "real genesis was not checked" >&2; exit 1; }
-echo "   refused"
+db_fingerprint() { # cursor and row counts: a refused source must not change them
+    (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c "
+from sqlalchemy import text
+from dbsession import engine
+with engine.connect() as c:
+    print([c.execute(text(q)).scalar() for q in ('select value from vars where key = \'vspc_last_start_hash\'',
+          'select count(*) from blocks', 'select count(*) from transactions', 'select count(*) from utxos')])")
+}
+db_state() { # db_fingerprint plus every stored identity/coverage/cursor variable, byte for byte
+    db_fingerprint
+    (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c "
+import hashlib
+from sqlalchemy import text
+from dbsession import engine
+with engine.connect() as c:
+    rows = c.execute(text('select key, value from vars order by key')).all()
+print(len(rows), hashlib.sha256(repr([tuple(r) for r in rows]).encode()).hexdigest())")
+}
+
+# The index is already bound to the trusted genesis. A different EXPECTED_GENESIS_HASH must be refused by the
+# durable binding (KeyValueStore.verify_expected_genesis) before any node request or state mutation: nonzero exit,
+# that exact refusal, no endpoint verification and an unchanged DB/cursor. Any other failure is not this refusal.
+echo "== indexer: refuses a configured genesis that differs from the index's stored genesis"
+wrong_genesis=$(printf '0%.0s' {1..64})
+before=$(db_state)
+status=0
+(cd "$services/indexer" && exec "${indexer_env[@]}" EXPECTED_GENESIS_HASH=$wrong_genesis "$PYTHON" main.py) \
+    >"$work/indexer-genesis.log" 2>&1 || status=$?
+[ "$status" != 0 ] || { echo "indexer accepted a configured genesis other than the stored one" >&2; exit 1; }
+genesis_refusal="RuntimeError: The index is bound to expected Genesis $EXPECTED_GENESIS_HASH, EXPECTED_GENESIS_HASH is $wrong_genesis"
+grep -qxF "$genesis_refusal" "$work/indexer-genesis.log" \
+    || { echo "expected exactly: $genesis_refusal" >&2; tail -20 "$work/indexer-genesis.log"; exit 1; }
+grep -q 'in verify_expected_genesis' "$work/indexer-genesis.log" \
+    || { echo "refusal did not come from KeyValueStore.verify_expected_genesis" >&2; exit 1; }
+if grep -E 'Node has the expected genesis|Refusing kaspad|Indexer loop ready|Start hash:' "$work/indexer-genesis.log"; then
+    echo "the refused configuration reached a node or the indexing loop" >&2; exit 1
+fi
+[ "$(db_state)" = "$before" ] || { echo "the refused configuration changed the index: $before" >&2; exit 1; }
+# the actual node's genesis was verified when the index was bound (bootstrap on the real node)
+grep -q "Node has the expected genesis $EXPECTED_GENESIS_HASH" "$work/indexer.log" \
+    || { echo "real genesis was not checked" >&2; exit 1; }
+echo "   refused (exit $status); DB and cursor unchanged"
 
 # The stored identity names another network than every endpoint. No network name is configured, so the stored data
 # cannot be refused at startup (unlike a stored genesis that differs from EXPECTED_GENESIS_HASH, above): each endpoint
@@ -213,14 +249,6 @@ grep -q 'not on the indexed chain' "$work/indexer.log" && { echo "the real node 
 set_network() {
     (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c \
         "import sys; from helper import KeyValueStore; v = KeyValueStore.get('network_name'); KeyValueStore.set('network_name', sys.argv[1]); print(v)" "$1")
-}
-db_fingerprint() { # cursor and row counts: a refused source must not change them
-    (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c "
-from sqlalchemy import text
-from dbsession import engine
-with engine.connect() as c:
-    print([c.execute(text(q)).scalar() for q in ('select value from vars where key = \'vspc_last_start_hash\'',
-          'select count(*) from blocks', 'select count(*) from transactions', 'select count(*) from utxos')])")
 }
 network=$(set_network kaspa-othernet)
 before=$(db_fingerprint)
