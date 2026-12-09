@@ -1,0 +1,394 @@
+"""
+G7.1 crash/replay regressions against a real, disposable PostgreSQL database (INDEXER_TEST_DATABASE_URL, see
+test_accepted_state_db). Crashes are injected at the SQL commit boundaries; every recovered database is compared with
+the independent oracle (tests/oracle.py) and with a clean, uninterrupted replay of the same observations.
+
+Commit boundaries (indexer, this branch):
+  accepted VirtualChainProcessor.apply_virtual_chain_response + the caller's commit: removals, accepted additions,
+           UTXO/address-history/stealth state and the cursor in one SQL transaction, under an advisory lock, only while
+           the response's start hash is still the durable cursor. Effects and cursor cannot diverge.
+  flags    KeyValueStore.set without a session (index_incomplete_reason on RPC failure): a coverage flag, no money.
+Raw resume is the acceptance cursor (main.py starts BlocksProcessor at it), so raw replay after any crash is a
+superset of what was lost and is idempotent by canonical keys.
+"""
+import asyncio
+
+import pytest
+
+# first: checks INDEXER_TEST_DATABASE_URL (or skips) and points the engine at it before any indexer import
+from tests.test_accepted_state_db import h, out, tx, block, reset_schema, ADDR_ALICE, ADDR_BOB, ADDR_MINER
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
+
+import VirtualChainProcessor as vcp_module
+from BlocksProcessor import BlocksProcessor
+from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_response, durable_cursor, \
+    CURSOR_KEY, INCOMPLETE_KEY
+from dbsession import session_maker
+from helper import KeyValueStore
+from models import AddressTx, Transaction, TxOutput, Utxo
+from models.Block import Block
+from models.TransactionBlock import TransactionBlock
+from tests.oracle import Oracle
+
+GENESIS = h("genesis")
+ADDR_CAROL = "qaspa-dev1synthetic-carol"
+ADDR_DAVE = "qaspa-dev1synthetic-dave"
+
+# Controlled plan. B1 mines cb1 (50_000 to miner), accepted by B2. pay (B2) sends 30_000 to alice and 19_000 change,
+# accepted by B3. spend (B4) sends alice's 30_000 output on to bob; conflict (B4b) spends the same output to carol.
+# B3b/B3c compete with B3. late (B5) spends an output from before the indexed history.
+CB1 = tx("cb1", [out(50_000, ADDR_MINER)], coinbase=True)
+PAY = tx("pay", [out(30_000, ADDR_ALICE), out(19_000, ADDR_MINER)], inputs=[("cb1", 0)])
+SPEND = tx("spend", [out(29_000, ADDR_BOB)], inputs=[("pay", 0)])
+CONFLICT = tx("conflict", [out(29_500, ADDR_CAROL)], inputs=[("pay", 0)])
+LATE = tx("late", [out(10_000, ADDR_DAVE)], inputs=[("ancient", 0)])
+PLAN = {"B1": block("B1", 1, [CB1]), "B2": block("B2", 2, [PAY], "B1"), "B3": block("B3", 3, [], "B2"),
+        "B4": block("B4", 4, [SPEND], "B3"), "B3b": block("B3b", 3, [], "B2"), "B3c": block("B3c", 3, [], "B2"),
+        "B4b": block("B4b", 4, [CONFLICT], "B3"), "B5": block("B5", 5, [LATE], "B4"),
+        "B2dup": block("B2dup", 2, [PAY], "B1")}
+CHAIN_PAY = [("B1", []), ("B2", ["cb1"]), ("B3", ["pay"])]
+CHAIN_SPEND = CHAIN_PAY + [("B4", ["spend"])]
+
+
+class PlanNode:
+    """Node RPC stand-in serving the controlled plan: the observed blocks and the current selected chain."""
+
+    def __init__(self):
+        self.observed = []  # block names, in observation order
+        self.chain = []  # [(block hash, [accepted tx ids])]
+
+    def select(self, chain):
+        self.chain = [(h(b), [h(t) for t in ts]) for b, ts in chain]
+
+    def delta(self, start):
+        hashes = [GENESIS] + [b for b, _ in self.chain]
+        removed, cur = [], start
+        while cur not in hashes:
+            removed.append(cur)
+            cur = next(b for n, b in PLAN.items() if h(n) == cur)["verboseData"]["selectedParentHash"]
+        added = self.chain[hashes.index(cur):]
+        return {"removedChainBlockHashes": removed, "addedChainBlockHashes": [b for b, _ in added],
+                "acceptedTransactionIds": [{"acceptingBlockHash": b, "acceptedTransactionIds": ids}
+                                           for b, ids in added]}
+
+    async def request(self, command, params=None, timeout=60):
+        if command == "getBlocksRequest":
+            names = self.observed[self.observed.index(params["lowHash"]):] \
+                if params["lowHash"] in self.observed else self.observed
+            return {"getBlocksResponse": {"blockHashes": [h(n) for n in names], "blocks": [PLAN[n] for n in names]}}
+        if command == "getBlockDagInfoRequest":
+            return {"getBlockDagInfoResponse": {"tipHashes": [h(self.observed[-1])]}}
+        if command == "getVirtualSelectedParentChainFromBlockRequest":
+            return {"getVirtualSelectedParentChainFromBlockResponse": self.delta(params["startHash"])}
+        raise AssertionError(command)
+
+
+@pytest.fixture
+def node():
+    reset_schema()
+    KeyValueStore.initialize_chain_identity("test", GENESIS, True)
+    return PlanNode()
+
+
+def ingest(node, *names):
+    """Stores blocks through the real raw path: BlocksProcessor queues and commit_all."""
+    processor = BlocksProcessor(node)
+
+    async def run():
+        for n in names:
+            await processor._BlocksProcessor__add_block_to_queue(h(n), PLAN[n])
+            await processor._BlocksProcessor__add_tx_to_queue(h(n), PLAN[n])
+        await processor.commit_all()
+
+    asyncio.run(run())
+    node.observed += [n for n in names if n not in node.observed]
+
+
+def accept(node):
+    """Runs the real acceptance updater until its durable cursor stops moving."""
+    for _ in range(20):
+        before = durable_cursor()
+        asyncio.run(VirtualChainProcessor(node, before).yield_to_database())
+        if durable_cursor() == before:
+            return
+
+
+def snapshot():
+    with session_maker() as s:
+        view = {
+            "blocks": set(s.execute(select(Block.hash)).scalars()),
+            "raw": set(s.execute(select(Transaction.transaction_id)).scalars()),
+            "appearances": set(s.execute(select(TransactionBlock.transaction_id, TransactionBlock.block_hash)).all()),
+            "accepted": dict(s.execute(select(Transaction.transaction_id, Transaction.accepting_block_hash)
+                                       .where(Transaction.is_accepted.is_(True))).all()),
+            "unspent": {(u.transaction_id, u.output_index): (u.address, u.amount)
+                        for u in s.execute(select(Utxo)).scalars()},
+            "spent": {(o.transaction_id, o.output_index): o.spending_tx_id
+                      for o in s.execute(select(TxOutput).where(TxOutput.is_spent.is_(True))).scalars()},
+            "history": {(a.address, a.transaction_id, a.is_input): a.amount
+                        for a in s.execute(select(AddressTx)).scalars()},
+            "cursor": durable_cursor(s),
+        }
+    balances = {}
+    for address, amount in view["unspent"].values():
+        balances[address] = balances.get(address, 0) + amount
+    view["balances"] = balances
+    view["incomplete"] = KeyValueStore.get(INCOMPLETE_KEY)
+    return view
+
+
+def expected(node):
+    oracle = Oracle(GENESIS)
+    oracle.observe_blocks((h(n), PLAN[n]) for n in node.observed)
+    oracle.observe_chain(node.chain)
+    return oracle
+
+
+def check(node, oracle=None):
+    """Recovered DB == oracle view and == a clean replay of the same observations and chain. Returns the snapshot."""
+    recovered = snapshot()
+    oracle = oracle or expected(node)
+    assert {k: v for k, v in recovered.items() if k != "incomplete"} == oracle.view()
+    assert all(type(v) is int for v in recovered["balances"].values())
+
+    observed, node.observed = node.observed, []
+    reset_schema()
+    KeyValueStore.initialize_chain_identity("test", GENESIS, True)
+    ingest(node, *observed)
+    accept(node)
+    assert snapshot() == recovered
+    return recovered
+
+
+class Crash(Exception):
+    pass
+
+
+def crash_at_commit(monkeypatch, nth=1, after=False):
+    """The nth Session.commit fails; with after=True it commits first and then loses the acknowledgement."""
+    from sqlalchemy.orm import Session
+    real, calls = Session.commit, []
+
+    def commit(self):
+        calls.append(1)
+        if len(calls) == nth:
+            if after:
+                real(self)
+            raise Crash(f"injected at commit {nth}")
+        return real(self)
+
+    monkeypatch.setattr(Session, "commit", commit)
+
+
+def test_crash_after_raw_before_accepted_effects(node, monkeypatch):
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_SPEND)
+    monkeypatch.setattr(vcp_module, "_spend_inputs_of", lambda s, ids: (_ for _ in ()).throw(Crash()))
+    with pytest.raises(Crash):
+        accept(node)
+    monkeypatch.undo()
+    st = snapshot()
+    assert (st["accepted"], st["unspent"], st["spent"], st["history"], st["cursor"]) == ({}, {}, {}, {}, GENESIS)
+    assert len(st["raw"]) == 3
+
+    accept(node)
+    check(node)
+
+
+def test_crash_after_accepted_effects_before_cursor(node, monkeypatch):
+    ingest(node, "B1", "B2", "B3")
+    node.select(CHAIN_PAY)
+    real_set = KeyValueStore._set
+    monkeypatch.setattr(KeyValueStore, "_set",
+                        lambda s, k, v: (_ for _ in ()).throw(Crash()) if k == CURSOR_KEY else real_set(s, k, v))
+    with pytest.raises(Crash):
+        accept(node)
+    monkeypatch.undo()
+    st = snapshot()
+    assert (st["accepted"], st["unspent"], st["cursor"]) == ({}, {}, GENESIS)
+
+    accept(node)
+    assert check(node)["balances"] == {ADDR_ALICE: 30_000, ADDR_MINER: 19_000}
+
+
+def test_crash_after_cursor_commit_attempt(node, monkeypatch):
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_PAY)
+    updater = VirtualChainProcessor(node, GENESIS)
+    crash_at_commit(monkeypatch, after=True)
+    with pytest.raises(Crash):
+        asyncio.run(updater.yield_to_database())
+    monkeypatch.undo()
+    assert updater.start_point == GENESIS  # acknowledgement lost
+    assert snapshot()["cursor"] == h("B3")  # but the unit is durable
+
+    # A replay of the delta from the stale point is rejected; the same updater resyncs from the durable cursor.
+    with session_maker() as s:
+        assert apply_virtual_chain_response(s, node.delta(GENESIS), GENESIS) is None
+        s.commit()
+    node.select(CHAIN_SPEND)
+    asyncio.run(updater.yield_to_database())
+    assert updater.start_point == h("B4")
+    check(node)
+
+
+def test_duplicate_delta_and_duplicate_appearance(node):
+    ingest(node, "B1", "B2", "B3")
+    node.select(CHAIN_PAY)
+    delta = node.delta(GENESIS)
+    for _ in range(2):
+        with session_maker() as s:
+            apply_virtual_chain_response(s, delta, GENESIS)
+            s.commit()
+    accept(node)  # a duplicate notification: the node now returns an empty delta
+    ingest(node, "B2dup", "B2")  # pay appears in a second block; B2 is observed again
+    st = check(node)
+    assert (h("pay"), h("B2dup")) in st["appearances"]
+    assert st["balances"] == {ADDR_ALICE: 30_000, ADDR_MINER: 19_000}
+
+
+def test_empty_delta_changes_nothing(node):
+    accept(node)  # nothing selected yet
+    assert snapshot()["cursor"] == GENESIS
+    ingest(node, "B1", "B2", "B3")
+    node.select(CHAIN_PAY)
+    accept(node)
+    before = snapshot()
+    with session_maker() as s:
+        assert apply_virtual_chain_response(s, node.delta(h("B3")), h("B3")) is None
+        s.commit()
+    assert snapshot() == before
+    check(node)
+
+
+def test_removed_then_reaccepted_transaction(node):
+    ingest(node, "B1", "B2", "B3", "B3b", "B3c")
+    node.select(CHAIN_PAY)
+    accept(node)
+    oracle = expected(node)
+    check(node, oracle)
+
+    for chain in ([("B1", []), ("B2", ["cb1"]), ("B3b", ["pay"])],  # pay moves to B3b
+                  [("B1", []), ("B2", ["cb1"]), ("B3c", [])],  # pay leaves the selected chain
+                  CHAIN_PAY):  # and is reaccepted by B3
+        node.select(chain)
+        accept(node)
+        oracle.observe_chain(node.chain)
+        check(node, oracle)
+    assert oracle.removed == oracle.reaccepted == {h("pay")}
+    assert snapshot()["accepted"][h("pay")] == h("B3")
+
+
+def test_accepted_spend_then_conflicting_reorg(node):
+    ingest(node, "B1", "B2", "B3", "B4", "B4b")
+    node.select(CHAIN_SPEND)
+    accept(node)
+    assert check(node)["spent"][(h("pay"), 0)] == h("spend")
+
+    node.select(CHAIN_PAY + [("B4b", ["conflict"])])
+    accept(node)
+    st = check(node)
+    assert st["spent"][(h("pay"), 0)] == h("conflict")
+    assert st["balances"] == {ADDR_CAROL: 29_500, ADDR_MINER: 19_000}
+    assert (ADDR_BOB, h("spend"), False) not in st["history"]
+
+    node.select(CHAIN_SPEND)
+    accept(node)
+    assert check(node)["balances"] == {ADDR_BOB: 29_000, ADDR_MINER: 19_000}
+
+
+def test_missing_previous_output(node):
+    # Inside history: the creating transaction's block is not stored yet, so neither it nor the spend is applied.
+    ingest(node, "B1", "B3", "B4")
+    node.select(CHAIN_SPEND)
+    accept(node)
+    st = check(node)
+    assert (st["cursor"], st["spent"], st["incomplete"]) == (h("B1"), {}, "missing_accepting_block")
+
+    ingest(node, "B2")
+    accept(node)
+    assert check(node)["incomplete"] == ""
+
+    # Outside history: the spent output can never be stored; nothing is marked and no value is invented.
+    ingest(node, "B5")
+    node.select(CHAIN_SPEND + [("B5", ["late"])])
+    accept(node)
+    oracle = expected(node)
+    st = check(node, oracle)
+    assert oracle.spends_outside_history() == {(h("ancient"), 0): h("late")}
+    assert st["balances"] == {ADDR_BOB: 29_000, ADDR_MINER: 19_000, ADDR_DAVE: 10_000}
+    assert (ADDR_DAVE, h("late"), True) not in st["history"]
+
+
+def test_two_batches_completing_out_of_order(node):
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_PAY)
+    first = node.delta(GENESIS)
+    node.select(CHAIN_SPEND)
+    second = node.delta(h("B3"))
+
+    def apply_from(delta, start):
+        with session_maker() as s:
+            result = apply_virtual_chain_response(s, delta, start)
+            s.commit()
+        return result
+
+    assert apply_from(second, h("B3")) is None  # completed first: its predecessor is not applied
+    assert snapshot()["accepted"] == {}
+    assert apply_from(first, GENESIS) == h("B3")
+    assert apply_from(second, h("B3")) == h("B4")
+    assert apply_from(first, GENESIS) is None  # late duplicate cannot move the cursor back
+    check(node)
+
+
+def test_second_updater_waits_for_the_first(node):
+    ingest(node, "B1", "B2", "B3")
+    node.select(CHAIN_PAY)
+    delta = node.delta(GENESIS)
+    with session_maker() as first, session_maker() as second:
+        assert apply_virtual_chain_response(first, delta, GENESIS) == h("B3")
+        second.execute(text("SET LOCAL lock_timeout = '200ms'"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            apply_virtual_chain_response(second, delta, GENESIS)
+        second.rollback()
+        first.commit()
+        assert apply_virtual_chain_response(second, delta, GENESIS) is None
+    check(node)
+
+
+def test_small_batches_match_one_batch(node, monkeypatch):
+    monkeypatch.setattr(vcp_module, "MAX_ACCEPTED_BLOCKS_PER_BATCH", 1)
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_SPEND)
+    accept(node)
+    monkeypatch.undo()
+    check(node)
+
+
+def test_final_batch_below_threshold_reaches_accepted_state(node, monkeypatch):
+    """Five blocks never fill a cluster; the idle poll stores them and runs acceptance without later blocks."""
+    import BlocksProcessor as bp_module
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(bp_module.asyncio, "sleep", lambda _: real_sleep(0))
+    names = ["B1", "B2", "B3", "B4", "B5"]
+    node.observed = list(names)
+    node.select(CHAIN_SPEND + [("B5", ["late"])])
+    processor = BlocksProcessor(node)
+    updater = VirtualChainProcessor(node, GENESIS)
+
+    async def on_commit(_):
+        await updater.yield_to_database()
+    processor.on_commited += on_commit
+
+    async def run():
+        task = asyncio.create_task(processor.loop(GENESIS))
+        for _ in range(300):
+            await real_sleep(0.01)
+            if durable_cursor() == h("B5"):
+                break
+        task.cancel()
+
+    asyncio.run(run())
+    monkeypatch.undo()
+    check(node)
