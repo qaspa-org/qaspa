@@ -653,7 +653,7 @@ impl Wallet {
         if candidates.is_empty() {
             return Ok(());
         }
-        self.pq_verify_node().await?;
+        bounded(self.pq_verify_node(), now_ms() + WATCH_STEP_MS, "node identity check").await?;
         for (id, txid, accepting, anchor) in candidates {
             let acceptance = self.pq_chain_acceptance(txid, accepting, anchor).await?.ok_or_else(|| {
                 Error::custom(format!("cannot verify selected-chain status for accepted payment {id}; refusing a duplicate send"))
@@ -1084,7 +1084,12 @@ impl Wallet {
         let rpc = self.rpc_api();
         let mut from = kaspa_hashes::Hash::from_bytes(start);
         for page in 0..MAX_PAGES {
-            let view = rpc.get_virtual_chain_from_block(from, true, None).await?;
+            let view = bounded(
+                async { Ok(rpc.get_virtual_chain_from_block(from, true, None).await?) },
+                now_ms() + WATCH_STEP_MS,
+                "selected-chain acceptance query",
+            )
+            .await?;
             if page == 0 {
                 if accepting.is_some() && !view.removed_chain_block_hashes.contains(&from) {
                     return Ok(Some(ChainAcceptance::AcceptedBy(start)));
