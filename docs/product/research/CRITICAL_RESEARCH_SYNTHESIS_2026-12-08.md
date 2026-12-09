@@ -1,11 +1,13 @@
 # Qaspa critical research synthesis — 8 December 2026
 
-**Snapshot:** Qaspa master `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` (the intervening PR #45 change narrows a CI build scope; the reviewed consensus/P2P code blobs are unchanged).  
+**Snapshot:** Qaspa master `bc8f0e04983adb68fb9f4f6d0d1bff3ff7835f75`. The consensus/P2P source audit is pinned to `90cc09675cacd4bd4ab76c443c513b3ca5028747`; subsequent master changes are CI/documentation-only and do not alter those audited source blobs.  
 **Purpose:** decision-grade integration of existing RQ-01–RQ-19 evidence and the latest source audits. Non-normative. No new D-item, consensus rule, MVP feature, implementation package or CI gate is created.
 
 ## Executive position
 
 The project has enough broad research coverage. The remaining risk is not a shortage of surveys; it is a small set of unresolved, high-impact assumptions that need concrete attack games, source-level verification, independent review and measurements.
+
+**Implementation handoff boundary (9 Dec):** the new [Stage B End-to-End Integration, System Integrity and Recovery Goal](../execution/NETWORK_RECOVERY_RELEASE_GOAL.md) now defines the downstream Wallet/Services integration and G7–G9 recovery/release qualification. It does not transfer ownership of P0-03/G1 public Genesis/Chain ID/bootstrap to Services; that remains Core/Network-owned. This research package supplies evidence and open questions, not a second implementation plan or a new protocol decision.
 
 **LtHash candidate update:** the DagKnight fork's `dk-lthash-shadow` branch implements an unaudited devnet-only shadow (1024×16, 512-bit Blake2b seed split across two ChaCha20 streams), never used for validation. It reports strong single-machine CPU results but 5.33× serialized state size (+1,664 bytes per retained block), and leaves major cryptographic questions open: Wagner 200-vs-255-bit discrepancy, custom expansion review, SIS/BKZ, quantum k-tree and 32-byte digest width. Under ideal generic models, the 512-bit element seed would imply ~2^170.7 BHT collision queries and ~2^225.35 multi-target Grover second-preimage queries at the current maximum UTXO target count; the 256-bit final digest is a separate whole-state game. The specific ePrint 2026/2083 support-bound attack appears infeasible under the current source-derived Kaspa/Qaspa issuance bound, but that does not settle the other questions. Treat it as a research candidate, not a production replacement; see RQ Deep Review §2.12a.
 
