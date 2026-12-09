@@ -101,21 +101,14 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-fn combine_pruning_utxo_entries(
-    multiset: &mut MuHash,
-    entries: &[(TransactionOutpoint, Arc<UtxoEntry>)],
-) {
+fn combine_pruning_utxo_entries(multiset: &mut MuHash, entries: &[(TransactionOutpoint, Arc<UtxoEntry>)]) {
     for (outpoint, entry) in entries {
         multiset.combine(&MuHash::from_utxo(outpoint, entry));
     }
 }
 
 fn verify_persisted_pruning_utxo_multiset(expected: Hash, actual: Hash) -> PruningImportResult<()> {
-    if expected == actual {
-        Ok(())
-    } else {
-        Err(PruningImportError::PersistedMultisetHashMismatch(expected, actual))
-    }
+    if expected == actual { Ok(()) } else { Err(PruningImportError::PersistedMultisetHashMismatch(expected, actual)) }
 }
 
 #[cfg(test)]
@@ -140,20 +133,12 @@ mod pruning_utxo_multiset_tests {
         let outpoint = TransactionOutpoint::new(1.into(), 0);
         {
             let mut pruning_meta = consensus.pruning_meta_stores.write();
-            pruning_meta
-                .utxo_set
-                .write_from_iterator_without_cache([(outpoint, Arc::new(UtxoEntry::default()))])
-                .unwrap();
+            pruning_meta.utxo_set.write_from_iterator_without_cache([(outpoint, Arc::new(UtxoEntry::default()))]).unwrap();
         }
 
-        let result = consensus
-            .virtual_processor()
-            .import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
+        let result = consensus.virtual_processor().import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
 
-        assert!(matches!(
-            result,
-            Err(PruningImportError::PersistedMultisetHashMismatch(_, _))
-        ));
+        assert!(matches!(result, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
     }
 
     #[test]
@@ -177,27 +162,17 @@ mod pruning_utxo_multiset_tests {
             let mut batch = WriteBatch::default();
             pruning_meta.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
             processor.db.write(batch).unwrap();
-            pruning_meta
-                .utxo_set
-                .write_from_iterator_without_cache([(unexpected, Arc::new(UtxoEntry::default()))])
-                .unwrap();
+            pruning_meta.utxo_set.write_from_iterator_without_cache([(unexpected, Arc::new(UtxoEntry::default()))]).unwrap();
         }
 
         let state_before = {
             let virtual_stores = processor.virtual_stores.read();
             let state = virtual_stores.state.get().unwrap();
-            (
-                state.ghostdag_data.selected_parent,
-                state.daa_score,
-                state.multiset.clone().finalize(),
-            )
+            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
         };
 
         let failed = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
-        assert!(matches!(
-            failed,
-            Err(PruningImportError::PersistedMultisetHashMismatch(_, _))
-        ));
+        assert!(matches!(failed, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
         assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
         assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).unwrap().is_some());
 
@@ -220,9 +195,7 @@ mod pruning_utxo_multiset_tests {
         // Model the normal IBD retry: clear the incomplete pruning set, import the
         // authenticated genesis set, and publish stable only after import succeeds.
         processor.pruning_meta_stores.write().utxo_set.clear().unwrap();
-        processor
-            .import_pruning_point_utxo_set(config.genesis.hash, MuHash::new())
-            .unwrap();
+        processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new()).unwrap();
         {
             let mut pruning_meta = processor.pruning_meta_stores.write();
             let mut batch = WriteBatch::default();
@@ -238,14 +211,8 @@ mod pruning_utxo_multiset_tests {
     #[test]
     fn persisted_store_multiset_matches_the_exact_imported_outpoint_set() {
         let entries = vec![
-            (
-                TransactionOutpoint::new(1.into(), 0),
-                Arc::new(UtxoEntry::default()),
-            ),
-            (
-                TransactionOutpoint::new(2.into(), 1),
-                Arc::new(UtxoEntry::default()),
-            ),
+            (TransactionOutpoint::new(1.into(), 0), Arc::new(UtxoEntry::default())),
+            (TransactionOutpoint::new(2.into(), 1), Arc::new(UtxoEntry::default())),
         ];
 
         let mut imported = MuHash::new();
@@ -256,9 +223,7 @@ mod pruning_utxo_multiset_tests {
         combine_pruning_utxo_entries(&mut persisted, &entries);
         let persisted_hash = persisted.finalize();
 
-        assert!(
-            verify_persisted_pruning_utxo_multiset(expected_hash, persisted_hash).is_ok()
-        );
+        assert!(verify_persisted_pruning_utxo_multiset(expected_hash, persisted_hash).is_ok());
 
         let mut incomplete_store = MuHash::new();
         combine_pruning_utxo_entries(&mut incomplete_store, &entries[..1]);
@@ -1336,25 +1301,18 @@ impl VirtualStateProcessor {
             let mut virtual_write = self.virtual_stores.write();
             let mut persisted_multiset = MuHash::new();
 
-            virtual_write
-                .utxo_set
-                .clear()
-                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            virtual_write.utxo_set.clear().map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
             for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
                 let entries: Vec<_> = chunk
                     .collect::<Result<_, _>>()
-                    .map_err(|error: Box<dyn std::error::Error>| {
-                        PruningImportError::UtxoSetImportError(error.to_string())
-                    })?;
+                    .map_err(|error: Box<dyn std::error::Error>| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
                 combine_pruning_utxo_entries(&mut persisted_multiset, &entries);
 
                 virtual_write
                     .utxo_set
                     .write_from_iterator_without_cache(entries.into_iter())
-                    .map_err(|error| {
-                        PruningImportError::UtxoSetImportError(error.to_string())
-                    })?;
+                    .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
             }
 
             let persisted_multiset_hash = persisted_multiset.finalize();
@@ -1408,9 +1366,7 @@ impl VirtualStateProcessor {
         pruning_meta_write
             .set_utxoset_position(&mut batch, new_pruning_point)
             .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-        self.db
-            .write(batch)
-            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+        self.db.write(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
         Ok(())
     }
