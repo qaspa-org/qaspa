@@ -10,12 +10,12 @@ import (
 )
 
 const countAddressTransactions = `-- name: CountAddressTransactions :one
-SELECT COUNT(*)::int AS count
+SELECT COUNT(DISTINCT transaction_id)::int AS count
 FROM address_tx
 WHERE address = $1
 `
 
-// Количество записей транзакций для адреса
+// Number of transactions for the address (one row per transaction in GetAddressTransactions)
 func (q *Queries) CountAddressTransactions(ctx context.Context, address string) (int32, error) {
 	row := q.db.QueryRow(ctx, countAddressTransactions, address)
 	var count int32
@@ -159,13 +159,14 @@ func (q *Queries) GetAddressTransactionCount(ctx context.Context, address string
 const getAddressTransactions = `-- name: GetAddressTransactions :many
 SELECT
     transaction_id,
-    block_daa_score,
-    block_time,
-    is_input,
-    amount
+    MAX(block_daa_score)::bigint AS block_daa_score,
+    MAX(block_time)::bigint AS block_time,
+    COALESCE(SUM(amount) FILTER (WHERE NOT is_input), 0)::bigint AS received,
+    COALESCE(SUM(amount) FILTER (WHERE is_input), 0)::bigint AS spent
 FROM address_tx
 WHERE address = $1
-ORDER BY block_daa_score DESC
+GROUP BY transaction_id
+ORDER BY block_daa_score DESC, transaction_id
 LIMIT $2 OFFSET $3
 `
 
@@ -179,11 +180,12 @@ type GetAddressTransactionsRow struct {
 	TransactionID string `json:"transaction_id"`
 	BlockDaaScore int64  `json:"block_daa_score"`
 	BlockTime     int64  `json:"block_time"`
-	IsInput       bool   `json:"is_input"`
-	Amount        uint64 `json:"amount"`
+	Received      int64  `json:"received"`
+	Spent         int64  `json:"spent"`
 }
 
-// Транзакции адреса с пагинацией
+// One row per transaction: what the address received and spent in it. address_tx holds up to two rows per
+// transaction (spent and received), so pages and totals count transactions, with a stable tiebreak.
 func (q *Queries) GetAddressTransactions(ctx context.Context, arg GetAddressTransactionsParams) ([]*GetAddressTransactionsRow, error) {
 	rows, err := q.db.Query(ctx, getAddressTransactions, arg.Address, arg.Limit, arg.Offset)
 	if err != nil {
@@ -197,8 +199,8 @@ func (q *Queries) GetAddressTransactions(ctx context.Context, arg GetAddressTran
 			&i.TransactionID,
 			&i.BlockDaaScore,
 			&i.BlockTime,
-			&i.IsInput,
-			&i.Amount,
+			&i.Received,
+			&i.Spent,
 		); err != nil {
 			return nil, err
 		}
@@ -212,15 +214,18 @@ func (q *Queries) GetAddressTransactions(ctx context.Context, arg GetAddressTran
 
 const getAddressUTXOs = `-- name: GetAddressUTXOs :many
 SELECT
-    transaction_id,
-    output_index,
-    amount,
-    script_type,
-    is_coinbase,
-    block_daa_score
-FROM utxos
-WHERE address = $1
-ORDER BY amount DESC
+    u.transaction_id,
+    u.output_index,
+    u.amount,
+    u.script_type,
+    u.script_public_key,
+    o.script_version,
+    u.is_coinbase,
+    u.block_daa_score
+FROM utxos u
+JOIN tx_outputs o ON o.transaction_id = u.transaction_id AND o.output_index = u.output_index
+WHERE u.address = $1
+ORDER BY u.amount DESC, u.transaction_id, u.output_index
 LIMIT $2 OFFSET $3
 `
 
@@ -231,15 +236,18 @@ type GetAddressUTXOsParams struct {
 }
 
 type GetAddressUTXOsRow struct {
-	TransactionID string `json:"transaction_id"`
-	OutputIndex   int32  `json:"output_index"`
-	Amount        uint64 `json:"amount"`
-	ScriptType    string `json:"script_type"`
-	IsCoinbase    bool   `json:"is_coinbase"`
-	BlockDaaScore int64  `json:"block_daa_score"`
+	TransactionID   string `json:"transaction_id"`
+	OutputIndex     int32  `json:"output_index"`
+	Amount          uint64 `json:"amount"`
+	ScriptType      string `json:"script_type"`
+	ScriptPublicKey []byte `json:"script_public_key"`
+	ScriptVersion   int16  `json:"script_version"`
+	IsCoinbase      bool   `json:"is_coinbase"`
+	BlockDaaScore   int64  `json:"block_daa_score"`
 }
 
 // UTXO адреса с пагинацией
+// script bytes and version are the actual output script (tx_outputs keeps the version)
 func (q *Queries) GetAddressUTXOs(ctx context.Context, arg GetAddressUTXOsParams) ([]*GetAddressUTXOsRow, error) {
 	rows, err := q.db.Query(ctx, getAddressUTXOs, arg.Address, arg.Limit, arg.Offset)
 	if err != nil {
@@ -254,6 +262,8 @@ func (q *Queries) GetAddressUTXOs(ctx context.Context, arg GetAddressUTXOsParams
 			&i.OutputIndex,
 			&i.Amount,
 			&i.ScriptType,
+			&i.ScriptPublicKey,
+			&i.ScriptVersion,
 			&i.IsCoinbase,
 			&i.BlockDaaScore,
 		); err != nil {

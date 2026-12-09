@@ -23,6 +23,7 @@ import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
 import React, { useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router";
+import { formatSompi, parseSompi } from "../utils/sompi";
 
 dayjs().locale("en");
 dayjs.extend(relativeTime);
@@ -282,7 +283,7 @@ export default function Blocks({ loaderData }: Route.ComponentProps) {
               <ul>
                 {transaction.outputs?.map((output, outputIndex) => (
                   <li key={`amount-${outputIndex}`}>
-                    {numeral(output.amount / 1_0000_0000).format("0,0.00[000000]")}
+                    {formatSompi(parseSompi(output.amount), { group: true, minDecimals: 2 })}
                     <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
                   </li>
                 ))}

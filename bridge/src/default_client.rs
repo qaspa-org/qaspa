@@ -86,9 +86,18 @@ pub async fn handle_subscribe(
         event.params.len()
     );
 
-    // Extract remote app from params if present
+    // An active authorization binds its jobs to this connection's miner
+    // mode and extranonce. A mode change requires a fresh connection.
+    let authorized = !ctx.wallet_addr.lock().is_empty();
+    let previous_app = ctx.remote_app.lock().clone();
     if let Some(Value::String(app)) = event.params.first() {
-        *ctx.remote_app.lock() = app.clone();
+        if authorized && *app != previous_app {
+            ctx.reply(JsonRpcResponse::error(event.id.clone(), -32602, "miner mode change requires reconnect", None)).await?;
+            return Ok(());
+        }
+        if !authorized {
+            *ctx.remote_app.lock() = app.clone();
+        }
         tracing::debug!("[SUBSCRIBE] Extracted app from params[0]: '{}'", app);
     } else {
         tracing::warn!("[SUBSCRIBE] No app string in params[0], params: {:?}", event.params);
@@ -98,8 +107,9 @@ pub async fn handle_subscribe(
 
     tracing::info!("[HANDSHAKE] subscribe parsed app='{}' from {}:{}", remote_app, ctx.remote_addr, ctx.remote_port);
 
-    // Auto-detect miner type and assign appropriate extranonce
-    if let Some(handler) = client_handler {
+    // A repeated subscribe on an authorized connection must not rotate
+    // its extranonce while previously issued work is still live.
+    if !authorized && let Some(handler) = client_handler {
         handler.assign_extranonce_for_miner(&ctx, &remote_app);
     }
 
@@ -218,12 +228,24 @@ pub async fn handle_authorize(
 
     // Clean and validate wallet address
     tracing::debug!("[AUTHORIZE] Cleaning wallet address: '{}'", address);
-    address = clean_wallet(&address)?;
+    address = if kaspa_api.as_ref().is_some_and(|api| api.requires_pq_payout()) {
+        match clean_pq_wallet(&address) {
+            Ok(address) => address,
+            Err(_) => {
+                // Reject before changing the authorization generation or publishing work.
+                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32602, "PQ profile requires a compact PQ payout address", None))
+                    .await?;
+                return Ok(());
+            }
+        }
+    } else {
+        clean_wallet(&address)?
+    };
     tracing::debug!("[AUTHORIZE] Cleaned address: '{}'", address);
 
     tracing::debug!("[AUTHORIZE] Final parsed - address: '{}', worker: '{}', canxium: '{}'", address, worker_name, canxium_address);
 
-    *ctx.wallet_addr.lock() = address.clone();
+    ctx.set_authorized_address(address.clone());
     *ctx.worker_name.lock() = worker_name;
     ctx.ensure_default_worker_name();
     let worker_name = ctx.effective_worker_name();
@@ -322,6 +344,17 @@ fn process_canxium_address(address: &str) -> String {
     addr
 }
 
+/// The PQ profile must not use legacy prefix coercion or substring recovery.
+fn clean_pq_wallet(input: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    use kaspa_addresses::{Prefix, Version};
+
+    let address = Address::try_from(input)?;
+    if address.prefix != Prefix::PqDevnet || address.version != Version::PubKeyMLDSAHash {
+        return Err("unsupported PQ payout".into());
+    }
+    Ok(address.to_string())
+}
+
 /// Clean and validate wallet address
 fn clean_wallet(input: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     // Try to decode as Kaspa address (supports kaspa:, kaspatest:, kaspadev:)
@@ -393,4 +426,26 @@ async fn send_extranonce(ctx: Arc<StratumContext>) -> Result<(), Box<dyn std::er
 
     tracing::debug!("[EXTRANONCE] ===== EXTRANONCE SENT TO {} =====", ctx.remote_addr);
     Ok(())
+}
+
+#[cfg(test)]
+mod pq_authorize_tests {
+    use super::*;
+    use kaspa_addresses::{Prefix, Version};
+
+    #[test]
+    fn canonical_pq_payout_is_preserved_without_legacy_prefix_or_truncation() {
+        let address = Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string();
+        assert_eq!(address.len(), 70);
+        assert!(address.starts_with("qaspa-dev11"));
+        assert_eq!(clean_wallet(&address).unwrap(), address);
+        assert_eq!(clean_pq_wallet(&address).unwrap(), address);
+        assert_eq!(clean_pq_wallet(&address.to_ascii_uppercase()).unwrap(), address);
+        let legacy = Address::new(Prefix::Devnet, Version::PubKey, &[7; 32]).to_string();
+        assert!(clean_pq_wallet(&legacy).is_err());
+        assert!(clean_pq_wallet(&format!("kaspa:{address}")).is_err());
+        assert!(clean_pq_wallet(&address[..address.len() - 1]).is_err());
+        assert!(clean_wallet(&format!("kaspa:{address}")).is_err());
+        assert!(clean_wallet(&address[..address.len() - 1]).is_err());
+    }
 }

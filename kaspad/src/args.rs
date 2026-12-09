@@ -160,6 +160,56 @@ impl Default for Args {
 }
 
 impl Args {
+    pub(crate) fn data_network_name(&self) -> String {
+        if self.pq_devnet { "qaspa-pq-devnet-1".into() } else { self.network().to_prefixed() }
+    }
+
+    /// The qualification profile never discovers or exposes a public network.
+    /// Normalize a copy so callers retain their original command/test arguments.
+    pub(crate) fn with_profile_defaults(&self) -> Self {
+        let mut args = self.clone();
+        if args.pq_devnet {
+            args.listen.get_or_insert_with(ContextualNetAddress::loopback);
+            args.rpclisten.get_or_insert_with(ContextualNetAddress::loopback);
+            args.disable_upnp = true;
+            args.disable_dns_seeding = true;
+            args.outbound_target = 0;
+        }
+        args
+    }
+
+    pub(crate) fn validate_pq_network(&self) -> std::io::Result<()> {
+        if !self.pq_devnet {
+            return Ok(());
+        }
+        if self.override_params_file.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "PQ devnet uses compiled immutable consensus parameters; --override-params-file is not permitted",
+            ));
+        }
+        #[cfg(feature = "devnet-prealloc")]
+        if self.num_prealloc_utxos.is_some() || self.prealloc_address.is_some() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "PQ devnet does not permit preallocated UTXOs"));
+        }
+        let loopback = |address: &ContextualNetAddress| address.normalize(0).ip.is_loopback();
+        let wrpc_loopback = |address: &WrpcNetAddress| match address {
+            WrpcNetAddress::Default => true,
+            WrpcNetAddress::Public => false,
+            WrpcNetAddress::Custom(address) => loopback(address),
+        };
+        if [self.listen, self.rpclisten, self.externalip].iter().flatten().any(|address| !loopback(address))
+            || self.connect_peers.iter().chain(&self.add_peers).any(|address| !loopback(address))
+            || [self.rpclisten_json.as_ref(), self.rpclisten_borsh.as_ref()].iter().flatten().any(|address| !wrpc_loopback(address))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "PQ devnet requires loopback listeners, explicit peers and external addresses",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn apply_to_config(&self, config: &mut Config) {
         config.utxoindex = self.utxoindex;
         config.disable_upnp = self.disable_upnp;
@@ -487,10 +537,7 @@ a large RAM (~64GB) can set this value to ~3.0-4.0 and gain superior performance
 pub fn parse_args() -> Args {
     match Args::parse(std::env::args_os()) {
         Ok(args) => args,
-        Err(err) => {
-            println!("{err}");
-            std::process::exit(1);
-        }
+        Err(err) => err.exit(),
     }
 }
 
@@ -585,6 +632,98 @@ fn arg_match_many_unwrap_or<T: Clone + Send + Sync + 'static>(m: &clap::ArgMatch
     match m.get_many::<T>(arg_id) {
         Some(val_ref) => val_ref.cloned().collect(),
         None => default,
+    }
+}
+
+#[cfg(test)]
+mod pq_network_tests {
+    use super::*;
+
+    #[test]
+    fn pq_defaults_disable_discovery_without_mutating_caller_args() {
+        let args = Args { pq_devnet: true, ..Default::default() };
+        args.validate_pq_network().unwrap();
+        let local = args.with_profile_defaults();
+        assert!(local.listen.unwrap().normalize(0).ip.is_loopback());
+        assert!(local.rpclisten.unwrap().normalize(0).ip.is_loopback());
+        assert!(local.disable_upnp && local.disable_dns_seeding);
+        assert_eq!(local.outbound_target, 0);
+        assert!(args.listen.is_none() && args.rpclisten.is_none());
+        assert!(!args.disable_upnp && !args.disable_dns_seeding);
+        assert_eq!(args.outbound_target, 8);
+    }
+
+    #[test]
+    fn pq_accepts_only_explicit_loopback_network_endpoints() {
+        let args = Args {
+            pq_devnet: true,
+            listen: Some("127.0.0.1:16111".parse().unwrap()),
+            rpclisten: Some("[::1]:16110".parse().unwrap()),
+            rpclisten_json: Some(WrpcNetAddress::Default),
+            rpclisten_borsh: Some("[::1]:17110".parse().unwrap()),
+            externalip: Some("127.0.0.2".parse().unwrap()),
+            add_peers: vec!["127.0.0.3:16111".parse().unwrap()],
+            ..Default::default()
+        };
+        args.validate_pq_network().unwrap();
+        let mutations: [fn(&mut Args); 7] = [
+            |args| args.listen = Some("0.0.0.0:16111".parse().unwrap()),
+            |args| args.rpclisten = Some("[::]:16110".parse().unwrap()),
+            |args| args.externalip = Some("192.0.2.1".parse().unwrap()),
+            |args| args.add_peers = vec!["192.0.2.1:16111".parse().unwrap()],
+            |args| args.connect_peers = vec!["192.0.2.1:16111".parse().unwrap()],
+            |args| args.rpclisten_json = Some(WrpcNetAddress::Public),
+            |args| args.rpclisten_borsh = Some("192.0.2.1:17110".parse().unwrap()),
+        ];
+        for mutate in mutations {
+            let mut invalid = args.clone();
+            mutate(&mut invalid);
+            assert!(invalid.validate_pq_network().is_err());
+        }
+    }
+
+    #[test]
+    fn pq_profile_rejects_external_consensus_parameter_overrides() {
+        let args = Args { pq_devnet: true, override_params_file: Some("untracked-params.toml".into()), ..Default::default() };
+        let error = args.validate_pq_network().unwrap_err();
+        assert!(error.to_string().contains("override-params-file"));
+    }
+
+    #[cfg(feature = "devnet-prealloc")]
+    #[test]
+    fn pq_profile_rejects_preallocated_utxos() {
+        // The feature supplies a nonzero default amount even when no preallocation is requested.
+        let defaults = Args { pq_devnet: true, ..Default::default() };
+        assert_ne!(defaults.prealloc_amount, 0);
+        defaults.validate_pq_network().unwrap();
+        let args = Args {
+            pq_devnet: true,
+            num_prealloc_utxos: Some(1),
+            prealloc_address: Some("unused".into()),
+            prealloc_amount: 1,
+            ..Default::default()
+        };
+        let error = args.validate_pq_network().unwrap_err();
+        assert!(error.to_string().contains("preallocated UTXOs"));
+        let count_only = Args { num_prealloc_utxos: Some(1), ..defaults.clone() };
+        assert!(count_only.validate_pq_network().is_err());
+        let address_only = Args { prealloc_address: Some("unused".into()), ..defaults };
+        assert!(address_only.validate_pq_network().is_err());
+    }
+
+    #[test]
+    fn retained_profile_network_settings_are_not_rewritten() {
+        let args = Args {
+            devnet: true,
+            listen: Some("0.0.0.0:16111".parse().unwrap()),
+            rpclisten_json: Some(WrpcNetAddress::Public),
+            ..Default::default()
+        };
+        args.validate_pq_network().unwrap();
+        let retained = args.with_profile_defaults();
+        assert!(retained.listen.unwrap().normalize(0).ip.is_unspecified());
+        assert_eq!(retained.outbound_target, args.outbound_target);
+        assert!(!retained.disable_upnp && !retained.disable_dns_seeding);
     }
 }
 

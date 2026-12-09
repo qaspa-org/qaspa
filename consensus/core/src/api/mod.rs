@@ -261,7 +261,11 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
-    fn append_imported_pruning_point_utxos(&self, utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)], current_multiset: &mut MuHash) {
+    fn append_imported_pruning_point_utxos(
+        &self,
+        utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)],
+        current_multiset: &mut MuHash,
+    ) -> PruningImportResult<()> {
         unimplemented!()
     }
 

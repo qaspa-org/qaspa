@@ -165,7 +165,7 @@ type GetTransactionCountInRangeParams struct {
 // STATS QUERIES
 // =============================================================================
 // Константа для исключения coinbase
-// coinbaseSubnetworkID = "0000000000000000000000000000000000000001"
+// coinbaseSubnetworkID = "0100000000000000000000000000000000000000"
 // Количество транзакций за период (исключая coinbase)
 func (q *Queries) GetTransactionCountInRange(ctx context.Context, arg GetTransactionCountInRangeParams) (int64, error) {
 	row := q.db.QueryRow(ctx, getTransactionCountInRange, arg.FromTime, arg.ToTime, arg.SubnetworkID)

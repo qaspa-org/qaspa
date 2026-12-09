@@ -1,40 +1,44 @@
 # Mining and Network — Owner Execution Card
 
-**Owner:** the project owner / core implementer holds N together with C and integration.
-**Status:** assignment prepared; implementation and runtime qualification are not claimed.
+**Implementation owner:** N for remaining Mining/network gates; the original Mining delivery #34 is merged. C owns the shared payment contract; integration owns parent intake. The project owner retains consensus, D07 economics, scope and release decisions.
+**Status:** #34 merged at `d0412f4e`. Final H3/H4/H5 producer chain passed on `97a38771` / `bf43457d` / `d41d5f26`. Combined master qualification pending at this snapshot; physical ASIC, full-depth recovery, economics and public release remain separate.
 **Stage:** transparent B; existing P2-01–P2-09 work, with no additional work packages.
-**Initial profile:** native Linux x86_64, controlled local development network, separate data
-directories. This does not qualify other platforms or authorize a public network launch.
+**Initial profile:** native Linux x86_64, controlled local development network, separate data directories. This does not qualify other platforms or authorize a public network launch.
 
-Read [execution coordination](README.md), [core foundation](CORE_FOUNDATION.md),
-[Phase 2](../phases/PHASE_2_MINING_NETWORK.md), [accounting](../details/CHAIN_ACCOUNTING.md),
-[handoffs](../details/DELIVERY_HANDOFFS.md) and [acceptance](../MVP_ACCEPTANCE.md).
-The shared P0 contract owns bytes and rules. This card allocates no additional opcode,
-address format, signing mode, block rate, maturity value or emission schedule.
+## Current implementation and integration checkpoint — 9 December 2026
 
-**7 December 2026 non-blocking R&D handoff:** [RQ-01 and state/Mining consequences](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). Preserve accepted-set, selected-parent/reorg/pruning and reward evidence in existing N tests, but do not port Kaspa's proposed hash queue or create a parallel root store/Stratum field before a specific approved consensus decision. H3 requires W's actual backup-covered payout key; disposable-key software PoW and bridge work continue independently. See the [Kaspa PQ accumulator comparison](../research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md).
+**Post-merge checkpoint — 9 December 2026.** Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash.
+
+Mining #34 `97a38771` / H3 [48224576042](https://github.com/qaspa-org/qaspa/actions/runs/48224576042); Wallet #37 `bf43457d` / H4 and supplement [48307677962](https://github.com/qaspa-org/qaspa/actions/runs/48307677962); Services #35 `d41d5f26` / H5 [48313247332](https://github.com/qaspa-org/qaspa/actions/runs/48313247332). The actual H5 job 148335904577 logged H5_JOIN=PASS in sibling mode against those H3/H4 runs; Chromium 7 passed, zero skipped/failed/flaky. Wallet H4 artifact 16290807481 has GitHub-reported SHA-256 7052ba6d4695d785e35dbf30f7975e1587c772a6321ceb587dbc3adb2e8e08c9. This is recorded producer-source evidence, not a new independent download/hash verification or a combined master receipt.
+
+[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, observed head `09ef27e3`) is assigned to **Artem (`artemrootman`), W**, for residual W3–W5/G4 qualification and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `e469c7a2`) is assigned to **Artem (`artemrootman`), S**, for the remaining original P3-01–P3-05 acceptance together with the already assigned service-side G7/G8/G9 recovery, integrated E2E, release bundle and runbook. Both are Draft and target master; at this snapshot both contain master `f294ded8` with zero commits behind. This is one Services continuation, not a reason to create a third Services PR. Wallet implementation stays in #58. Independent public identity, full-depth node pruning, physical ASIC, public economics and release authorization retain their C/N/owner boundaries.
+
+**Current qualification:** see [STATUS.md](../STATUS.md#qualification-at-this-snapshot) for the dated exact-head run/job results, including failed tests hidden by a green workflow. Preserve the final producer receipts above as historical source evidence; they do not qualify #55, #58 or a new combined master. The failed final #37/#35 Package Trial lanes remain recorded there.
+
+Historical exact receipts, measured pruning-import cost and hardware exclusions remain in [MINING_NETWORK_RECEIPT.md](MINING_NETWORK_RECEIPT.md), especially §44. The original Mining PR is merged; do not re-merge its source after squash. Mining/N retains full-depth IBD/pruning/archive recovery, physical ASIC and owner-approved launch/economics boundaries. Original intake/implementation text below is preserved as acceptance and historical source guidance, not a direction to recreate #34.
 
 ## 1. Delivery boundary and current inputs
 
-The first core PR has bounded foundation acceptance. It does not promise all P2, H3/H4
-or hardware evidence before the wallet's required inputs exist. Disposable test keys and
-actual node validation can qualify a named core boundary; that is not covered-wallet H3.
-Later N work can use `mvp/mining-network` as a sibling of wallet/services based on core
-when a separate change is needed. No empty branch or extra PR is required by this card.
-Follow the parent-update and retarget rules in the execution README.
+Sync #29 and Core #33 are merged to master; Core merge commit is
+`ae341d771216d7c165e356e673a3cf06b1b9cdfa`. Mining #34 is merged at `d0412f4e`;
+consume that delivery from master. The original `mvp/mining-network` branch is historical.
+Remaining N-owned gates stay with N/C; do not replay the parent stack or merged feature. The code-bearing checkpoint and exact checks are at the top of
+this card; the append-only source/artifact evidence is in `MINING_NETWORK_RECEIPT.md`.
+The earlier intake refs below remain provenance, not the active branch base.
 
-| Input / owner | Required before | Current meaning |
+| Input / handoff | Current state | Evidence and remaining boundary |
 |---|---|---|
-| H0 / integration | Editing shared node/bridge contracts | Intake: sync #29 at `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`; master `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`. Recheck the selected branch before coding. |
-| H1 / C | Identity/output/signing-dependent implementation | Pending: exact candidate profile, output/address/verifier, resource formulas, API fields and corpus. |
-| D07 / owner with N | Qualifying release genesis/economics | Fresh genesis/no premine accepted; numerical release values still require decision and derivation. An explicitly provisional, isolated development profile may be prepared earlier under the settled identity and monetary rules. |
-| H2 / W, P1-04 | Covered-wallet H3 funding receipt | Pending: actual durable key, verified independent backup coverage, reserved payout destination and non-secret fixture reference. |
-| P1-01 / C with N | Early H3 reward construction and node acceptance | Pending: actual common output builder/class and applicable reward validation. Full wallet signing is not an H3 prerequisite. |
-| P1-01–03 / C | Ordinary spend/relay and the H4 money path | Pending: actual signer/witness/resource implementation in addition to the common output; no private mining copy. |
-| H3 / N | Funded wallet H4 and initial live service assertions | Not run: actual accepted reward outpoints and contextual maturity data. |
-| H4 / C+W+N | Full reward spend/restore and money qualification | Not run: extends H3; not a prerequisite for producing H3. |
-| Named ASIC / N | Physical-device P2-06 / G5 result | Not run: record authorized model/firmware availability; simulator/bridge CI is insufficient. |
-| H6 / integration | Released-B compatibility claim | Not run: preserve qualified candidates first; attach publication references only after publication. |
+| H0 / integration | **DONE** | Sync #29 and Core #33 are merged to master; Core merge `ae341d771216d7c165e356e673a3cf06b1b9cdfa`. |
+| H1 / C | **CONSUMED BY N** | The shared identity, profile, compact-output and RPC contract was supplied by C and integrated through normal parent merges; details and exact source SHAs are in receipt §7. Do not recreate a Mining-specific contract. |
+| D07 / owner with N | **OWNER DECISION PENDING** | Fresh genesis/no premine is the accepted direction; public numerical economics and the release manifest still require explicit derivation/approval. This does not block bounded software qualification. |
+| H2 / W, P1-04 | **CONSUMED BY N** | Wallet #37's non-secret covered-payout fixture is consumed by Mining. No private key, backup or passphrase belongs in this PR. |
+| P1-01 / C with N | **IMPLEMENTED ON THE PRIOR QUALIFIED CANDIDATE** | Mining uses the shared canonical output path. The current candidate requalifies the H3 handoff and its stricter artifact checks. |
+| P1-01–03 / C | **SHARED IMPLEMENTATION AVAILABLE** | Ordinary signer/witness/resource ownership remains with C/W; Mining must not duplicate it. Final producer sources are Mining `97a38771` and Wallet `bf43457d`; older pairs in receipt §42 remain historical. |
+| H3 / N | **PASS — final merged producer source** | Mining `97a38771`, Baseline run `48224576042`; see the current checkpoint and append-only receipt for source/artifact provenance. New master workflow status is recorded separately in STATUS. |
+| H4 / C+W+N | **PASS — final merged producer source** | Wallet `bf43457d`, run `48307677962`, consumes Mining run `48224576042`; #37 is merged. W-owned residual recovery stays in #58. |
+| H5 / S | **PASS — final sibling-source join** | Services `d41d5f26`, run `48313247332`, joins the final H3/H4 pair. Remaining service acceptance and G7/G8/G9 stay in #55; combined master qualification is separate. |
+| Named ASIC / N | **NOT RUN** | Physical-device P2-06 / G5 requires an authorized named model/firmware and actual device evidence. Simulator or software bridge CI is not a substitute. |
+| H6 / integration | **NOT RUN** | Public B compatibility/release evidence and publication references remain separate; no public launch is authorized by this PR. |
 
 Sync #29 owns its selected upstream routes and regressions. Consume its bridge, database,
 RPC, dependency and guard work once. Relevant parent fixes enter through the integration
@@ -61,35 +65,28 @@ availability. S owns DB projections, cursors/checkpoints and browser presentatio
 node reward/acceptance facts, profile/reward fixtures and jobs. One implementation may
 satisfy both a P-package and a source route; do not duplicate its code or evidence budget.
 
-## 3. First assignment and independent work
+## 3. Original intake slice — historical, completed
 
-Start with the P2-01/P2-02 **profile and harness intake**, not a command to complete all of P2.
-This is a bounded slice of the existing packages, with no new task ID or coordination service.
+The initial P2-01/P2-02 profile and harness intake has already been implemented in PR #34.
+Do not assign it again as new work. The source/consumer map, development-profile receipt,
+H1 integration, H2 payout consumption, independent reward fixtures and initial three-node
+harness are recorded in receipt §§2–8 and the later exact-head checkpoints.
 
-1. Read the selected parameter/genesis, daemon, RPC and bridge paths in section 4 and the
-   relevant #29 changes. Record the exact source and assign each shared edit to C or N.
-2. In the existing profile/PR receipt, map each chain-sensitive consumer to the immutable
-   identity it checks, its trusted expected value, configuration entry point and data directory.
-   Name missing fields for C rather than filling them from a display prefix or inherited network enum.
-3. Record each development-profile value with its unit and provenance: explicitly retained,
-   explicit local override or pending producer decision. Separate this from the public D07 manifest.
-   Unresolved public supply/block-rate values do not block the configuration map or test harness.
-4. Reuse the existing daemon/client helpers for isolated node directories, loopback endpoints,
-   explicit peers, condition-based waits and cleanup. Name the actual baseline tests from section 7
-   and their limits; do not create a second node launcher or funding service.
-5. Prepare an independent integer reward ledger and the three-node scenario rows below. Record
-   available ASIC model/firmware and operator configuration only if that access already exists.
+For the current assignment, start with the live checkpoint at the top of this card and
+current master and the N-owned remaining gates. Continue with demonstrated residual defects, exact-source qualification and
+the handoffs in §1; do not repeat the initial source inventory or create another launcher,
+funding service or task backlog.
 
-**First delivery:** a source/consumer map, a clearly provisional development-profile receipt,
-the selected existing test targets and the missing H1 fields. If a concrete inherited-boundary
-correction is implemented, include its real focused result; a source map alone remains Defined.
-Stop this slice when its receipt is reproducible and every missing input has an owner. The next
-code slice is profile binding once its required H1 fields arrive; H2 is not needed for that work.
+The original intake sequence remains useful as implementation provenance: it required a
+source/consumer map, explicit provenance for development-profile values, reuse of the
+existing daemon/client helpers, an independent integer reward ledger and a three-node
+scenario. Those bounded results are now present in the existing PR/receipt. The detailed
+implementation and acceptance order in §5 remains normative.
 
-Do not freeze byte-dependent parsers, payout destinations or public parameters before H1.
-Do not expose payout keys before H2 or claim database-inserted/preallocated funds as H3.
-A missing input blocks only its dependent slice; name its producer and continue independent
-work. Final release measurements are not prerequisites for the code needed to obtain them.
+H1 still controls byte-dependent parsers, payout destinations and public parameters.
+H2 is still required for covered-wallet H3; direct UTXO insertion, preallocation or a
+classical faucet never qualify as H3. Missing inputs block only their dependent assertion.
+Public D07 values, physical ASIC qualification and release measurements remain separate gates.
 
 ## 4. Source surfaces verified at the intake revision
 
@@ -323,7 +320,8 @@ open until the applicable wallet, services, network, hardware and review evidenc
 
 ## 7. Verified test entry points and their limits
 
-The commands below refer to existing packages/targets inspected at the recorded source.
+The commands below are source-inspected regression entry points, not a live status board.
+The latest executed results and their exact SHAs are in [MINING_NETWORK_RECEIPT.md §44](MINING_NETWORK_RECEIPT.md#44-mining-mvp-b-merged-to-master-and-exact-h3h4h5-qualification--9-december-2026).
 They were not executed by this planning change. Run from the repository root on the actual
 implementation revision, with the recorded toolchain/features. Select the affected baseline;
 the list is not a requirement to rerun every suite after every document or unrelated edit.

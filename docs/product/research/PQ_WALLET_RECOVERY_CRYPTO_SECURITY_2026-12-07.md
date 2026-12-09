@@ -1,6 +1,6 @@
 # RQ-02 / RQ-06 / RQ-13 — PQ signing, wallet recovery and irreversibility research
 
-**Research snapshot:** 7 December 2026. **Owners for a decision:** Core C (cryptography and canonical key/signing bytes), Wallet W (durability/backup/operation lifecycle), N (covered mining payout and actual UTXO semantics), product owner (accepted user recovery guarantee). **Status:** unapproved research alternatives, not a second wallet implementation, code change, cryptographic audit, new required CI check, or suspension of existing Wallet PR #37.
+**Research snapshot:** 7 December 2026. **Owners for a decision:** Core C (cryptography and canonical key/signing bytes), Wallet W (durability/backup/operation lifecycle), N (covered mining payout and actual UTXO semantics), product owner (accepted user recovery guarantee). **Status:** unapproved research alternatives, not a second wallet implementation, code change, cryptographic audit, new required CI check, or changes to the accepted wallet delivery.
 
 Read together with the [MVP coordination/criticality matrix](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md), [first Kaspa/Qaspa PQ study](KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md), [second study](KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md), [Wallet execution](https://github.com/qaspa-org/qaspa/blob/mvp/wallet-storage/docs/product/execution/WALLET_GOAL.md), [actual Wallet PR #37](https://github.com/qaspa-org/qaspa/pull/37) and [C-owned current candidate](https://github.com/qaspa-org/qaspa/blob/mvp/core/docs/protocol/PQ_PAYMENT_V1.md).
 
@@ -8,7 +8,7 @@ Read together with the [MVP coordination/criticality matrix](MVP_DECISION_IMPACT
 
 Core #33's current B candidate is **ML-DSA-44 / FIPS 204**, 32-byte `ml-dsa-seed` with explicit kind/version/suite, fixed `Qaspa/PQPayment/v1` context, fresh randomized/hedged signer entropy, canonical public key 1,312 B, signature 2,420 B, exact full-message authorization for supported 1–6 inputs/1–2 outputs, canonical 3,739 B witness, ScriptPublicKey v1 with 32-byte public-key commitment and a dev-profile Chain ID. C's `PaymentKey::from_seed` reconstructs; W must consume that API, not serialize internal expanded signing objects or implement its own signer.
 
-**Wallet PR #37 has started.** Its recorded W1 slice replaces in-place truncation with temp-write/file fsync/atomic rename/directory fsync for Linux local profiles, uses a stable `flock` lock and an uncertain-write state, serializes writes and tests crash boundaries. The author reports 191 wallet-core tests PASS for the W1 tested source in Linux Docker and macOS development. These are **reported test results**, not independently reproduced by this research; W1 evidence does not by itself establish H2 covered-key backups or H4 funded restore/spend. The same PR now contains an in-progress W2 `wallet/core/src/storage/payment_keys.rs` typed payment inventory; do not describe W as “not started”.
+**Historical 7 December snapshot: Wallet PR #37 had started.** Its recorded W1 slice replaces in-place truncation with temp-write/file fsync/atomic rename/directory fsync for Linux local profiles, uses a stable `flock` lock and an uncertain-write state, serializes writes and tests crash boundaries. The author reports 191 wallet-core tests PASS for the W1 tested source in Linux Docker and macOS development. These are **reported test results**, not independently reproduced by this research; W1 evidence does not by itself establish H2 covered-key backups or H4 funded restore/spend. At that snapshot, the same PR also contained an in-progress W2 `wallet/core/src/storage/payment_keys.rs` typed payment inventory; do not describe W as “not started”.
 
 **Current source-specific boundary to retain:**
 - `PaymentKeyRecord` carries material kind/version/suite, seed, public commitment, role, batch and allocation state. `reconstruct()` verifies the actual public key's commitment after `from_seed`.
@@ -159,3 +159,43 @@ Test on every **declared signing platform**: generate → seed export/import →
 6. **Independent audit:** request a human cryptographic review for the combined 256-bit commitment/ML-DSA authorization, entropy and future upgrade safety. This research note is not such an audit.
 
 **Conclusion:** current Core and W1/W2 direction remains reasonable. A seeded HD wallet could reduce backup friction, but absent formal derivation, multi-device/scan and migration answers it is not unambiguously safer. The newly identified **1,024-key lifetime limit** merits explicit pre-public capacity policy and focused tests, **not** removal of old keys or rewriting current H2. Preserve independent actual Wallet #37 progress and avoid a new wallet subsystem.
+
+## 11. Historical Wallet #37 source re-check — 8 December 2026
+
+At the 8 December review, Wallet #37 was an open candidate at `edc3abde030008399ce777712b2f2384eea62f70`. The observations below preserve that source snapshot. They are superseded for implementation status by §12; do not report these repaired findings as current master defects.
+
+### Confirmed progress
+
+- The earlier spent-input-only false acceptance was fixed: reconciliation no longer marks an operation accepted merely because all inputs are spent.
+- The current candidate adds a selected-chain anchor / accepting-block proof and a real two-node conflicting-spend scenario. This is stronger evidence than address-balance heuristics alone.
+- The backup path uses create-new semantics and no-clobber publication; do not regress to overwrite/rename behavior that can replace an existing backup.
+
+### Findings open at the historical review
+
+1. **Temporary-file ownership cleanup:** the backup publisher's cleanup path can attempt to remove the random temporary path even when `OpenOptions::create_new` failed and the process did not create/own that file. Cleanup must be conditional on successful creation/ownership. The random suffix makes ordinary collision unlikely; it does not justify deleting a path after a failed exclusive create.
+2. **Watch RPC identity:** `pq_watch_connection` establishes a separate watch RPC connection but does not run the same expected chain/genesis identity verification as the primary scan connection. Watch notifications currently trigger scans through the primary connection, so this is not proof of false balances by itself; nevertheless, an unverified watch endpoint can cause cross-network wakeups, stale refresh behavior and denial-of-service. Bind the watch endpoint to the same immutable chain/genesis identity before trusting it as part of the wallet session.
+3. **CI path coverage:** `.github/workflows/wallet-stage-b.yml` path filters omit wallet storage files involved in backup publication and payload handling. A change to those files can therefore miss the Stage B workflow that is meant to qualify them.
+4. **Exact integrated H4 evidence:** a branch-pair H4 artifact that includes Mining #34's head is not automatically evidence for the final integrated source. The artifact helper and receipt must bind to the exact combined source SHA, with H3/H4 executed against that same source snapshot after the parent changes are integrated.
+
+### Qualification boundary
+
+A passing wallet candidate suite does not by itself close independent cryptographic review, multi-device backup rollback, real selected-chain reorg recovery, or cross-platform signer qualification. Do not claim the public wallet is release-ready until the remaining findings are fixed and H4 evidence is attached to the exact integrated source.
+
+Primary source:
+- [Wallet #37](https://github.com/qaspa-org/qaspa/pull/37)
+- [Backup publication implementation at inspected head](https://github.com/qaspa-org/qaspa/blob/edc3abde030008399ce777712b2f2384eea62f70/wallet/core/src/storage/local/wallet.rs)
+- [Wallet payment reconciliation at inspected head](https://github.com/qaspa-org/qaspa/blob/edc3abde030008399ce777712b2f2384eea62f70/wallet/core/src/wallet/payments.rs)
+- [Stage B workflow at inspected head](https://github.com/qaspa-org/qaspa/blob/edc3abde030008399ce777712b2f2384eea62f70/.github/workflows/wallet-stage-b.yml)
+
+
+
+## 12. Merged Stage B delivery and remaining recovery — 9 December 2026
+
+Wallet #37 is merged into master as `8956a46979c244ba820c2ec104ebfb38cf13dbb7`; its final PR source is `bf43457dfe0ad85ce7f92493a693ab2ad19b7162`. The earlier `edc3abde` / `222b2723` source reviews and failing test-runtime snapshots are historical.
+
+- The final [Wallet H4 run 48307677962](https://github.com/qaspa-org/qaspa/actions/runs/48307677962) passed with a source-bound Mining H3 join. [Services H5 48313247332](https://github.com/qaspa-org/qaspa/actions/runs/48313247332) passed while consuming that H4 and the retained Mining H3 receipt. These are exact-source sibling-delivery receipts.
+- The reviewed source findings were addressed: cleanup follows successful exclusive temp-file ownership; the watch connection verifies expected chain/genesis identity; explicit `NotAccepted` overrides stale-positive UTXO evidence; the public acceptance-evidence bypass is removed; wallet-core changes are covered by the Stage B workflow. The real-node test checks the exact payment transaction's selected-chain acceptance; output/input presence is diagnostic and is not its acceptance oracle.
+- The separate combined master qualification at `f294ded87468b69edb025a2bca72f7e541f284b6` has [H3 48314187874](https://github.com/qaspa-org/qaspa/actions/runs/48314187874) **PASS**, [H4 48314188004](https://github.com/qaspa-org/qaspa/actions/runs/48314188004) **FAIL** and [H5 48314188071](https://github.com/qaspa-org/qaspa/actions/runs/48314188071) **FAIL**. After the reward/restore/spend steps, H4's final provenance guard incorrectly compares the combined master SHA with the closed Mining PR's head; H5 consequently has no qualified H4 artifact and fails its required join. The [critical synthesis §2](CRITICAL_RESEARCH_SYNTHESIS_2026-12-08.md) records the exact logs. Fix and requalify this harness path in the implementation follow-up; these failed runs are not integrated PASS and do not establish a production payment failure.
+- [Wallet recovery #58](https://github.com/qaspa-org/qaspa/pull/58) owns the remaining P1-04–P1-08/G4 recovery acceptance. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) owns its G7/G8/G9 follow-up. The 64-key batch / 1,024-key inventory and Linux-only payment-signing boundary still constrain public product promises.
+
+A merged, tested bounded delivery is not a declaration that all wallet recovery, independent crypto assurance or public release gates are complete. The package-trial aggregate at the final Wallet source also included a cancelled macOS TLS job; it must not be described as fully green. Use the [Stage B integration/recovery Goal](../execution/NETWORK_RECOVERY_RELEASE_GOAL.md) and current execution receipts for remaining acceptance.

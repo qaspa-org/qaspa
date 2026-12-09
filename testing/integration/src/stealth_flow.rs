@@ -200,7 +200,8 @@ impl StealthTestEnv {
             let header: Header = (&block.header).try_into().expect("Failed to convert raw header");
             let expected_hash = header.hash;
             self.block_added_listener.drain();
-            self.rpc_client.submit_block(template.block, false).await.expect("Failed to submit block");
+            let report = self.rpc_client.submit_block(template.block, false).await.expect("Failed to submit block").report;
+            assert!(report.is_success(), "Fixture block {expected_hash} rejected: {report:?}");
             self.cache_coinbase_from_block(&block, header.daa_score).await;
 
             // BlockAdded confirms DAG acceptance for this exact hash; wallet/UTXO
