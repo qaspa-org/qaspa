@@ -44,7 +44,7 @@ async def emit_stealth_stats():
             emit_info = {
                 'periodStartDaa': STEALTH_STATS['period_start_daa'],
                 'totalStealthOutputs': STEALTH_STATS['total_outputs'],
-                'totalStealthAmount': STEALTH_STATS['total_amount'],
+                'totalStealthAmount': str(STEALTH_STATS['total_amount']),
                 'blockCount': STEALTH_STATS['block_count'],
             }
 

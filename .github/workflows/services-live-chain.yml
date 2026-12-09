@@ -1,0 +1,249 @@
+name: Services live-chain qualification
+
+on:
+  pull_request:
+    paths:
+      - 'services/indexer/**'
+      - 'services/api/**'
+      - 'services/docker-compose.yml'
+      - 'services/socket/**'
+      - 'services/explorer/**'
+      - 'services/e2e-tests/live-chain/**'
+      - 'services/e2e-tests/explorer/**'
+      - 'testing/integration/examples/pq_pay.rs'
+      - '.github/workflows/services-live-chain.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
+  workflow_dispatch:
+  push:
+    branches: [master, mvp/services]
+    paths:
+      - 'services/indexer/**'
+      - 'services/api/**'
+      - 'services/docker-compose.yml'
+      - 'services/socket/**'
+      - 'services/explorer/**'
+      - 'services/e2e-tests/live-chain/**'
+      - 'services/e2e-tests/explorer/**'
+      - 'testing/integration/examples/pq_pay.rs'
+      - '.github/workflows/services-live-chain.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - 'consensus/src/processes/coinbase.rs'
+      - 'consensus/src/processes/difficulty.rs'
+      - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
+      - 'consensus/src/consensus/**'
+      - 'consensus/src/pipeline/virtual_processor/**'
+      - 'protocol/flows/**'
+      - 'consensus/core/**'
+      - 'build-info/**'
+      - 'mining/**'
+      - 'kaspad/**'
+      - 'rpc/**'
+      - 'bridge/**'
+      - 'Cargo.*'
+      - 'testing/integration/**'
+      - 'testing/fixtures/**'
+      - 'wallet/core/src/**'
+      - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
+      - 'cli/src/modules/pq.rs'
+      - '.github/workflows/mining-network.yml'
+      - '.github/workflows/wallet-stage-b.yml'
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+
+concurrency:
+  group: services-live-chain-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: Real PostgreSQL, PQ node, REST, Socket.IO and browser
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: qaspa_services_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test -d qaspa_services_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      DATABASE_URL: postgresql://test:test@127.0.0.1:5432/qaspa_services_test
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: services-live-chain
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/api/go.mod
+          cache-dependency-path: services/api/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: services/explorer/package-lock.json
+      - name: Install service test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p services-evidence
+          git rev-parse HEAD | tee services-evidence/source.txt
+          bash -n services/e2e-tests/live-chain/run.sh
+          python -m pip install -r services/indexer/requirements.txt pytest
+          python -m compileall -q services/indexer
+          cd services/explorer
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Verify real PostgreSQL acceptance and readiness regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd services/indexer && INDEXER_TEST_DATABASE_URL="$DATABASE_URL" python -m pytest -q -rs tests/test_accepted_state_db.py tests/test_chain_identity.py) | tee services-evidence/postgres.log
+          grep -E '[1-9][0-9]* passed' services-evidence/postgres.log
+          (cd services/api && go test ./cmd/api ./internal/features/stealth/adapters/postgres -count=1 -v \
+            -run '^(TestLoadIndexState_Integration|TestStealthReadsFollowSelectedChainState_Integration)$') | tee services-evidence/readiness.log
+          grep -F -- '--- PASS: TestLoadIndexState_Integration' services-evidence/readiness.log
+          grep -F -- '--- PASS: TestStealthReadsFollowSelectedChainState_Integration' services-evidence/readiness.log
+      - name: Build the exact devnet node, miner and Core-signed test payment
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p kaspad -p miner-agent --bin kaspad --bin miner-agent
+          cargo build --release --locked -p kaspa-testing-integration --example pq_pay
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          {
+            echo "KASPAD_BIN=$target_dir/release/kaspad"
+            echo "MINER_BIN=$target_dir/release/miner-agent"
+            echo "PQ_PAY_BIN=$target_dir/release/examples/pq_pay"
+            echo "PYTHON=$(command -v python)"
+            echo "RUN_BROWSER=1"
+          } >> "$GITHUB_ENV"
+      - name: Independent real money, restart, reorg, socket and browser rehearsal
+        shell: bash
+        run: |
+          set -euo pipefail
+          services/e2e-tests/live-chain/run.sh 2>&1 | tee services-evidence/rehearsal.log
+          grep -Fx '== PASS' services-evidence/rehearsal.log
+          grep -E 'Browser qualification: [7-9][0-9]* passed|Browser qualification: [1-9][0-9]+ passed' services-evidence/rehearsal.log
+          printf -- '- Independent Services rehearsal (this checkout): PASS\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Consume current genuine H4 if available
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          services_head="$(git rev-parse HEAD)"
+          services_ref_name="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          # Sibling mode (PRs, mvp/services): qualify against the exact current #37/#34 heads.
+          # Combined mode (master): Wallet, Mining and their H3/H4 receipts must all be this same checkout; PR heads are
+          # never consulted, and a missing same-checkout receipt fails the gate instead of leaving it green.
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$GITHUB_REF" = refs/heads/master ]; then mode=combined; else mode=sibling; fi
+          current_heads() {
+            current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
+            if [ "$mode" = combined ]; then
+              current_wallet="$services_head"
+              current_mining="$services_head"
+            else
+              current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+              current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+            fi
+          }
+          verdict() {
+            printf 'H5_JOIN=%s\n' "$1" | tee services-evidence/h5-status.txt
+            printf -- '- H5 producer join (%s mode): H5_JOIN=%s\n' "$mode" "$1" >> "$GITHUB_STEP_SUMMARY"
+            case "$1" in PASS*) exit 0 ;; esac
+            if [ "$mode" = combined ]; then echo "::error::combined H5 is a required gate and did not pass"; exit 1; fi
+            exit 0
+          }
+          current_heads
+          wallet_head="$current_wallet"
+          mining_head="$current_mining"
+          find_h4_run() {
+            local runs candidate count
+            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f status=success -f per_page=100 --jq '.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .conclusion == "success") | .id')"
+            for candidate in $runs; do
+              count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts" --jq "[.artifacts[] | select(.name == \"wallet-h4-$wallet_head\" and .expired == false)] | length")"
+              if [ "$count" = 1 ]; then printf '%s\n' "$candidate"; return; fi
+            done
+          }
+          run="$(find_h4_run)"
+          if [ -z "$run" ]; then
+            # All independent service checks have finished. Wait once for the exact already-active producer,
+            # rather than discarding the built candidate or repeatedly starting new workflows.
+            active="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .status != "completed")] | first | .id // empty')"
+            if [ -n "$active" ]; then
+              echo "Watching exact Wallet run $active (head $wallet_head), no restart"
+              if ! timeout 180m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60; then
+                echo "Wallet run did not finish successfully within the bounded watch; verify available artifacts"
+              fi
+              current_heads
+              if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
+                verdict 'NOT_RUN (Services or producer head changed during the watch)'
+              fi
+              run="$(find_h4_run)"
+            fi
+          fi
+          if [ -z "$run" ]; then
+            verdict "$(printf 'NOT_RUN (no genuine H4 artifact at %s)' "$wallet_head")"
+          fi
+          artifact="$(mktemp -d)"
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "wallet-h4-$wallet_head" -D "$artifact"
+          (cd "$artifact" && sha256sum -c h4-artifact.sha256 >/dev/null)
+          actual_mining="$(python - "$artifact/h4-receipt.json" "$wallet_head" <<'PY'
+          import json,sys
+          receipt=json.load(open(sys.argv[1]))
+          assert receipt["label"] == "H4" and receipt["wallet_commit"] == sys.argv[2]
+          print(receipt["h3_receipt"]["source"]["mining_commit"])
+          PY
+          )"
+          if [ "$actual_mining" != "$mining_head" ]; then
+            verdict "$(printf 'NOT_RUN (H4 consumes Mining %s; required %s)' "$actual_mining" "$mining_head")"
+          fi
+          mining_run="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["h3_receipt"]["source"]["mining_run_id"])' "$artifact/h4-receipt.json")"
+          actual="$(gh run view "$mining_run" -R "$GITHUB_REPOSITORY" --json name,status,conclusion,headSha -q '"\(.name)|\(.status)|\(.conclusion)|\(.headSha)"')"
+          test "$actual" = "Mining Network Baseline|completed|success|$mining_head"
+          current_heads
+          if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
+            verdict 'NOT_RUN (Services or producer head changed before H5)'
+          fi
+          LIVE_H4_ARTIFACT="$artifact" services/e2e-tests/live-chain/run.sh 2>&1 | tee services-evidence/h5.log
+          grep -F '== H5 money checkpoint and restart PASS' services-evidence/h5.log
+          grep -E 'Browser qualification: [7-9][0-9]* passed|Browser qualification: [1-9][0-9]+ passed' services-evidence/h5.log
+          # Preserve the exact H4 producer receipt even if this long H5 run becomes historical.
+          cp "$artifact/h4-receipt.json" services-evidence/h4-receipt.json
+          # H5 is long-running: the producer pair must still be current after every H5 check.
+          current_heads
+          if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
+            verdict 'NOT_RUN (Services or producer head changed during H5)'
+          fi
+          verdict "$(printf 'PASS (%s mode; H4 run %s, Mining run %s; exact node/SQL/REST/browser money checkpoint and restart)' "$mode" "$run" "$mining_run")"
+      - name: Preserve actual qualification output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: services-live-chain-${{ github.event.pull_request.head.sha || github.sha }}
+          path: services-evidence/
+          if-no-files-found: error

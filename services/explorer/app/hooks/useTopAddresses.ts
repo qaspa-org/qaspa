@@ -18,6 +18,6 @@ interface TopAddresses {
   ranking: {
     rank: number;
     address: string;
-    amount: number;
+    amount: string; // sompi, canonical decimal string
   }[];
 }

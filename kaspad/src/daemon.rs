@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf, process::exit, sync::Arc, time::Duration};
+use std::{fs, io, path::PathBuf, process::exit, sync::Arc, time::Duration};
 
 use async_channel::unbounded;
 use kaspa_build_info::git;
@@ -62,7 +62,7 @@ pub const MINIMUM_DAEMON_SOFT_FD_LIMIT: u64 = 4 * 1024;
 const MINIMUM_RETENTION_PERIOD_DAYS: f64 = 2.0;
 const ONE_GIGABYTE: f64 = 1_000_000_000.0;
 
-use crate::args::Args;
+use crate::{args::Args, profile};
 
 const DEFAULT_DATA_DIR: &str = "datadir";
 const CONSENSUS_DB: &str = "consensus";
@@ -121,6 +121,26 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
         return Err(ConfigError::MaxTrackedAddressesTooHigh(Tracker::MAX_ADDRESS_UPPER_BOUND));
     }
     Ok(())
+}
+
+/// Read-only startup preflight, shared by the CLI runtime and embedded daemon.
+/// In particular, --yes and --reset-db cannot approve a different PQ identity.
+pub fn validate_startup(args: &Args) -> io::Result<()> {
+    args.validate_pq_network()?;
+    validate_args(args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let expected = args.pq_devnet.then(|| profile::identity(&kaspa_consensus_core::config::params::pq_devnet_params()).unwrap());
+    profile::check(&data_dir(args), expected.as_deref()).map(|_| ())
+}
+
+fn validate_startup_or_exit(args: &Args) {
+    if let Err(error) = validate_startup(args) {
+        eprintln!("Node startup refused: {error}");
+        exit(1);
+    }
+}
+
+fn data_dir(args: &Args) -> PathBuf {
+    get_app_dir_from_args(args).join(args.data_network_name()).join(DEFAULT_DATA_DIR)
 }
 
 fn request_database_deletion_approval(approve: bool) -> bool {
@@ -204,18 +224,19 @@ pub fn get_app_dir_from_args(args: &Args) -> PathBuf {
 
 /// Get the log directory from the supplied [`Args`].
 pub fn get_log_dir(args: &Args) -> Option<String> {
-    let network = args.network();
     let app_dir = get_app_dir_from_args(args);
 
     // Logs directory is usually under the application directory, unless otherwise specified
     let log_dir = args.logdir.clone().unwrap_or_default().replace('~', get_home_dir().as_path().to_str().unwrap());
-    let log_dir = if log_dir.is_empty() { app_dir.join(network.to_prefixed()).join(DEFAULT_LOG_DIR) } else { PathBuf::from(log_dir) };
+    let log_dir =
+        if log_dir.is_empty() { app_dir.join(args.data_network_name()).join(DEFAULT_LOG_DIR) } else { PathBuf::from(log_dir) };
 
     if args.no_log_files { None } else { log_dir.to_str().map(String::from) }
 }
 
 impl Runtime {
     pub fn from_args(args: &Args) -> Self {
+        validate_startup_or_exit(args);
         let log_dir = get_log_dir(args);
 
         // Initialize the logger
@@ -313,6 +334,9 @@ fn configure_rocksdb(args: &Args) -> (RocksDbPreset, Option<usize>, Option<PathB
 /// (dropped) before the `Core` is shut down.
 ///
 pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget: i32) -> (Arc<Core>, Arc<RpcCoreService>) {
+    validate_startup_or_exit(args);
+    let normalized_args = args.with_profile_defaults();
+    let args = &normalized_args;
     let network = args.network();
     let mut fd_remaining = fd_total_budget;
     let utxo_files_limit = if args.utxoindex {
@@ -325,12 +349,6 @@ pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget:
 
     // Configure RocksDB parameters
     let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args);
-
-    // Make sure args forms a valid set of properties
-    if let Err(err) = validate_args(args) {
-        println!("{}", err);
-        exit(1);
-    }
 
     let params = {
         let params: Params = if args.pq_devnet { kaspa_consensus_core::config::params::pq_devnet_params() } else { network.into() };
@@ -360,8 +378,8 @@ pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget:
     );
 
     let app_dir = get_app_dir_from_args(args);
-    let data_network = if args.pq_devnet { "qaspa-pq-devnet-1".to_owned() } else { network.to_prefixed() };
-    let db_dir = app_dir.join(data_network).join(DEFAULT_DATA_DIR);
+    let db_dir = data_dir(args);
+    let profile_identity = profile::identity(&config.params);
 
     // Print package name and version
     info!("{} v{}", env!("CARGO_PKG_NAME"), git::with_short_hash(version()));
@@ -393,6 +411,10 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         fs::remove_dir_all(&db_dir).unwrap();
     }
 
+    if let Err(error) = profile::initialize(&db_dir, profile_identity.as_deref()) {
+        eprintln!("Node directory initialization refused: {error}");
+        exit(1);
+    }
     fs::create_dir_all(consensus_db_dir.as_path()).unwrap();
     fs::create_dir_all(meta_db_dir.as_path()).unwrap();
     if args.utxoindex {
@@ -541,6 +563,10 @@ Do you confirm? (y/n)";
         fs::remove_dir_all(db_dir.clone()).unwrap();
 
         // Recreate the empty folders
+        if let Err(error) = profile::initialize(&db_dir, profile_identity.as_deref()) {
+            eprintln!("Node directory initialization refused: {error}");
+            exit(1);
+        }
         fs::create_dir_all(consensus_db_dir.as_path()).unwrap();
         fs::create_dir_all(meta_db_dir.as_path()).unwrap();
 
@@ -876,5 +902,59 @@ mod db_version_tests {
 
         let meta_db = kaspa_database::prelude::ConnBuilder::default().with_db_path(meta_path).with_files_limit(5).build().unwrap();
         assert_eq!(MultiConsensusManagementStore::new(meta_db).version().unwrap(), 6);
+    }
+}
+
+#[cfg(test)]
+mod pq_startup_tests {
+    use super::*;
+
+    #[test]
+    fn yes_and_reset_never_bypass_wrong_profile_preflight() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut args = Args { pq_devnet: true, appdir: Some(temp.path().to_str().unwrap().into()), ..Default::default() };
+        let directory = data_dir(&args);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("pq-profile"), b"wrong immutable identity").unwrap();
+        fs::write(directory.join("existing-data"), b"preserve me").unwrap();
+        for (yes, reset_db) in [(false, false), (true, false), (false, true), (true, true)] {
+            args.yes = yes;
+            args.reset_db = reset_db;
+            assert!(validate_startup(&args).is_err());
+            assert_eq!(fs::read(directory.join("pq-profile")).unwrap(), b"wrong immutable identity");
+            assert_eq!(fs::read(directory.join("existing-data")).unwrap(), b"preserve me");
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+            assert!(!directory.parent().unwrap().join(DEFAULT_LOG_DIR).exists());
+        }
+    }
+
+    #[test]
+    fn external_consensus_override_is_rejected_before_creating_any_profile_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let appdir = temp.path().join("unused");
+        let args = Args {
+            pq_devnet: true,
+            appdir: Some(appdir.to_str().unwrap().into()),
+            override_params_file: Some("not-read.toml".into()),
+            ..Default::default()
+        };
+        let error = validate_startup(&args).unwrap_err();
+        assert!(error.to_string().contains("override-params-file"));
+        assert!(!appdir.exists());
+    }
+
+    #[test]
+    fn public_endpoint_is_rejected_before_creating_any_profile_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let appdir = temp.path().join("unused");
+        let args = Args {
+            pq_devnet: true,
+            appdir: Some(appdir.to_str().unwrap().into()),
+            listen: Some("0.0.0.0:16111".parse().unwrap()),
+            ..Default::default()
+        };
+        let error = validate_startup(&args).unwrap_err();
+        assert!(error.to_string().contains("loopback"));
+        assert!(!appdir.exists());
     }
 }

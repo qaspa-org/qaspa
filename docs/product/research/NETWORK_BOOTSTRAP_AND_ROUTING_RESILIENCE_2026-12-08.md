@@ -1,10 +1,12 @@
 # RQ-19 — Public network bootstrap, peer diversity and routing resilience
 
-**Status:** source collection v6, updated 9 December 2026. The detailed read-only source table remains pinned to its 8 December audit snapshot (`8b8133ef`); the audited consensus/P2P source blobs were rechecked at master `90cc0967` and remain unchanged through current master `bc8f0e04` (subsequent changes are documentation-only). The same inherited genesis/seed/network-ID and network-string-only P2P handshake gap remains in current master and all three active candidates. Adds the explicit `MAINNET_PARAMS.pq_chain_id: None` observation. Comparative protocol sources remain non-normative; no identity wire format, seed operator, peer policy or network architecture is selected.
+**Status:** source collection v6, implementation-status refresh 9 December 2026 at master `f294ded87468b69edb025a2bca72f7e541f284b6`. The detailed table preserves the 8 December source audit. Public Mainnet/Testnet profiles retain inherited genesis/seeds and `pq_chain_id: None`; the controlled PQ devnet has an existing Chain ID + genesis binding in the Version network string. Mining #34, Wallet #37 and Services #35 are now merged. Their bounded local evidence does not close public P0-03/G1. Comparative sources establish no Qaspa-specific public-network thresholds; no public network design is selected here.
 
 **Existing authority:** [QASPA MVP — P0 network identity](../QASPA_MVP.md), [D02/D13/D17](../DECISION_REGISTER.md), [R12/R19](../RISK_REGISTER.md), [Testnet/Mainnet readiness checklist](../LAUNCH_READINESS_CHECKLIST.md), [current status](../STATUS.md), [RQ-18 mining and pool research](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md). [Stage B integration/recovery Goal](../execution/NETWORK_RECOVERY_RELEASE_GOAL.md).
 **9 Dec execution-boundary cross-check:** the new [Stage B End-to-End Integration, System Integrity and Recovery Goal](../execution/NETWORK_RECOVERY_RELEASE_GOAL.md) consumes the existing immutable identity contract for service-side source verification (including G7.3), but explicitly leaves the independent public Qaspa Genesis/Chain ID/bootstrap implementation (P0-03/G1) with Core/Network owners. Therefore, service-side endpoint identity checks must not be reported as closure of the public P2P identity gap documented here. The Goal is an implementation/recovery handoff, not a new wire-format decision or approval of a particular Chain ID encoding.
 
+
+**Current source clarification:** `Params::network_name()` returns a string containing the PQ Chain ID and genesis hash when `pq_chain_id` is configured; `FlowContext::initialize_connection` compares that full value and rejects a mismatch before normal peer operation. Thus the absence of separate protobuf fields does **not** mean the controlled PQ devnet has no immutable identity binding. Public profiles without a configured PQ Chain ID retain the legacy name path. This distinction was under-specified in the original source table and supersedes any broader absence claim below. Sources: [profile identity](https://github.com/qaspa-org/qaspa/blob/f294ded87468b69edb025a2bca72f7e541f284b6/consensus/core/src/config/params.rs), [handshake comparison](https://github.com/qaspa-org/qaspa/blob/f294ded87468b69edb025a2bca72f7e541f284b6/protocol/flows/src/flow_context.rs), [merged Mining receipt](../execution/MINING_NETWORK_RECEIPT.md).
 
 ## 1. Why this is a separate research question
 
@@ -93,7 +95,7 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 **Layering takeaway (not a design selection):** compare separately (1) configured chain identity/genesis, (2) peer protocol/fork compatibility, (3) transport encryption and any actual peer authentication, and (4) address-family encoding and routing/ASN grouping. Reusing one field name such as `networkid`, changing an HRP, or enabling encrypted transport cannot silently satisfy all four responsibilities.
 ## 4. Historical Qaspa public-profile source audit — 8 Dec snapshot
 
-**Audit snapshot:** Qaspa master `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` (8 Dec 2026, commit timestamp 13:22:03 UTC). This is a source/configuration audit, not a live DNS query or a deployed-network measurement. The upstream comparison remains `kaspanet/rusty-kaspa` master `68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1` (latest upstream master checked in this pass).
+**Audit snapshot:** Qaspa master `8b8133efa56d998b0e3ad20af5dc639f5e4b9865` (8 Dec 2026, commit timestamp 21:29:07 UTC). This is a source/configuration audit, not a live DNS query or a deployed-network measurement. The upstream comparison remains `kaspanet/rusty-kaspa` master `68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1` (latest upstream master checked in this pass).
 
 **Historical candidate cross-check (8 Dec earlier snapshot; do not treat these SHAs as current heads):** Sync #29 and Core #33 were merged into Qaspa master (merge commits `9997a346e848ca256df853244f53c9aaf878c8c7` and `ae341d771216d7c165e356e673a3cf06b1b9cdfa`). At that audit point, Mining #34 was `27ea2316ae354b98570e910aa986eac87d793b36`, Services #35 was `a5ce161aa0ae472a3185c00aea639c3f520ab0a8`, and Wallet #37 was `ef9447d9f878c1b2f5b8b70edc188c4246cbbd67`. The nine audited network/identity code-file blobs were identical across that master and those candidate snapshots. This establishes a dated source comparison only; it is not a claim about later branch heads.
 
@@ -103,7 +105,7 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 | Mainnet/Testnet seed lists and chain-ID configuration | `MAINNET_PARAMS` still names Kaspa-operated DNS domains; `TESTNET_PARAMS` still names Kaspa Testnet seed domains. `MAINNET_PARAMS` sets `pq_chain_id: None` and uses the inherited `GENESIS`. | [Current params.rs](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/core/src/config/params.rs#L549-L675) (`7b98ffc7`). No live DNS answer set was captured; this is a code/configuration finding only. |
 | Network ID, name, ports and address prefix | `NetworkId` is `{ network_type, suffix }`, documents itself as a Kaspa network instance and `to_prefixed()` emits `kaspa-`. It is not the accepted immutable Qaspa Chain ID. | [Current network.rs](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/core/src/network.rs#L28-L115) and [NetworkId](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/consensus/core/src/network.rs#L198-L280) (`3e2be95b`). |
 | P2P version message | The wire `VersionMessage` contains a protocol version and a `network` string, but no immutable Chain ID or genesis-hash field. | [Current p2p.proto](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/protocol/p2p/proto/p2p.proto#L145-L157) (`d8a35cac`); [version conversion](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/protocol/p2p/src/convert/model/version.rs#L10-L48) (`02a14aaa`). |
-| Handshake validation | The connection initializer builds the version message using `config.network_name()`, then rejects a peer if the returned network string differs. It subsequently negotiates protocol-version flows. No immutable Chain ID/genesis comparison is visible in this handshake path. | [Current flow_context.rs](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/protocol/flows/src/flow_context.rs#L707-L746) (`b9c4c886`). A protocol-version mismatch is incidental and must not be treated as network isolation. |
+| Handshake validation | The initializer compares `config.network_name()` with the peer Version network value. For a configured PQ devnet, that value binds Chain ID + genesis; for the inherited public profiles it is a legacy network name. The original audit omitted this configuration distinction. | [Pinned flow_context.rs](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/protocol/flows/src/flow_context.rs#L707-L746) and [current Params::network_name](https://github.com/qaspa-org/qaspa/blob/f294ded87468b69edb025a2bca72f7e541f284b6/consensus/core/src/config/params.rs). |
 | DNS resolution and outbound selection | The connection manager resolves each configured seeder with the OS `ToSocketAddrs` resolver and inserts returned IPs into the address manager. No signed seed record or seed-source provenance is persisted in this path. | [Current DNS seeding](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/components/connectionmanager/src/lib.rs#L294-L330) (`f3d270e4`). OS resolver/DNSSEC configuration is outside this code's explicit verification contract. |
 | Peer address gossip and source provenance | An accepted peer can return up to 2,500 addresses; the node sends up to 1,000 stored addresses. The address-store entry records the address and connection-failure count, not the peer/source that supplied it. | [Address exchange](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/protocol/flows/src/v7/address.rs#L14-L95) (`98fdf5fe`); [stored entry](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/components/addressmanager/src/stores/address_store.rs#L12-L24) (`fe4ddb24`). |
 | Public address admission | `AddressManager.add_address` rejects loopback and unspecified addresses, but does not itself require a publicly routable address. Private/link-local/documentation/multicast/reserved handling needs an explicit public-profile policy and tests; private/dev profiles may intentionally need local addresses. | [Current admission](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/components/addressmanager/src/lib.rs#L261-L275) (`a230d78a`). Do not label private-network support a defect without checking profile context. |
@@ -111,37 +113,29 @@ RQ-19 therefore studies the public network's ability to bootstrap and remain con
 | DNS seeding controls | When explicit `--connect` peers are absent and DNS seeding is enabled, the daemon passes configured DNS seeders to ConnectionManager. `--connect` disables ordinary DNS seeding and inbound/outbound peer targets for connect-only mode. | [Current daemon selection](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/kaspad/src/daemon.rs#L575-L585) (`7e1da500`); [Args field](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/kaspad/src/args.rs#L80-L100) (`8f8350c9`). |
 | Existing network E2E scope | The shell network E2E starts local devnet nodes, disables DNS seeding and connects peers through loopback addresses. This proves a local harness path, not public DNS, independent operators, ASNs, routing or cross-network identity. | [Current network_e2e.sh](https://github.com/qaspa-org/qaspa/blob/8b8133efa56d998b0e3ad20af5dc639f5e4b9865/tests/network_e2e.sh#L85-L170) (`8abd85fa`). |
 
-**Code-blob equality across candidates:** `genesis.rs` `fb8aff2e`, `params.rs` `7b98ffc7`, `network.rs` `3e2be95b`, `p2p.proto` `d8a35cac`, `flow_context.rs` `b9c4c886`, `version.rs` `02a14aaa`, `connectionmanager` `f3d270e4`, `addressmanager` `a230d78a`, and `utils/networking.rs` `b7a33977` match between current master and PRs #34/#35/#37.
+**Historical code-blob equality at the 8 December candidate snapshot:** `genesis.rs` `fb8aff2e`, `params.rs` `7b98ffc7`, `network.rs` `3e2be95b`, `p2p.proto` `d8a35cac`, `flow_context.rs` `b9c4c886`, `version.rs` `02a14aaa`, `connectionmanager` `f3d270e4`, `addressmanager` `a230d78a`, and `utils/networking.rs` `b7a33977` matched between the pinned master and the then-current PRs #34/#35/#37.
 
-These are unmerged candidate snapshots, not a claim that any active PR has passed full integration or release qualification. The identity finding is current across master and all active Stage B candidates, not a stale #29/#33 branch observation.
+These were unmerged candidate snapshots on 8 December. All three PRs have since merged. The remaining public-profile genesis/bootstrap gap must be separated from the controlled devnet identity contract, which is already implemented.
 ### Source-audit conclusion boundary
 
 This audit identifies a **pre-launch identity/bootstrap gap**, not a selected fix:
 
-- The accepted fresh-Qaspa-genesis and immutable-Chain-ID direction is not represented by the current inherited GENESIS, NetworkId, address-prefix, seed-list and P2P version-message baseline.
+- The accepted independent public identity/bootstrap direction is not established by the inherited Mainnet/Testnet genesis, seed lists and legacy profile names. The controlled PQ devnet binding is a separate existing implementation.
 - Kaspa seed domains are not a Qaspa seed-provider set. Current upstream protocol-version differences may cause connection failures, but version mismatch is incidental and cannot establish cryptographic network separation.
 - Prefix-bucket balancing reduces one narrow form of IP concentration; it does not establish ASN/operator/hosting diversity or resist a coordinated eclipse by an adversary controlling several prefixes.
 - Current local E2E evidence does not qualify DNS bootstrap, peer-source poisoning, cross-network rejection or public Internet propagation.
 
 Do not solve this by merely renaming the HRP, changing a port, replacing a DNS hostname or bumping PROTOCOL_VERSION. P0-03/D02 requires one consistent expected identity across genesis, P2P handshake, RPC, wallet/signing, mining, services and the release manifest. The exact byte/field construction remains governed by the normative P0-03 contract and owner decisions; this research report does not invent it.
 
-### Minimal identity contract to evaluate — not yet selected
+### Public identity requirements to qualify — no wire redesign selected
 
-The source audit supports one narrow recommendation: use **one canonical immutable Qaspa Chain ID**, already owned by the normative P0-03 contract, consistently across the genesis commitment, signing domain, P2P handshake, RPC identity and release manifest. Do not create a second independent "network ID" authority.
+Use the canonical Chain ID and genesis identity already owned by P0-03 across the node, signing domain, P2P handshake, RPC, bridge, Wallet, Services and release manifest. The controlled profile already encodes the tuple into the Version network string. A separate protobuf field is one possible representation, not a new requirement imposed by this research; do not add a second identity authority merely because the current wire message has a field named `network`.
 
-A minimal candidate handshake contract is:
+For the approved public profile, demonstrate that absent or mismatched identity fails before normal gossip/IBD/relay, and that each RPC/watch/bridge connection verifies its own endpoint. Dedicated Qaspa genesis and bootstrap configuration remain necessary public-profile evidence. The existing private/dev workflow must retain its bounded scope.
 
-1. Extend the P2P version/handshake message with the canonical Chain ID and the configured genesis hash (or a single versioned identity digest that unambiguously commits both).
-2. For Qaspa profiles, reject a missing field or either mismatch **before** accepting peer addresses, starting IBD or relaying blocks. There is no fallback to a matching human-readable `network` string or protocol version.
-3. Keep the existing network name for display and compatibility diagnostics only. It is not a security boundary.
-4. Reuse the same identity tuple in RPC `get_server_info`, bridge, Wallet, Services and mining endpoint checks. A new connection must verify its own endpoint; matching URLs do not prove matching chain identity.
-5. Configure Qaspa-owned genesis and seed domains. Do not reuse Kaspa Mainnet/Testnet DNS seeds or genesis as a Qaspa public network identity.
+The Version value is self-asserted by a peer. Matching the expected identity prevents accidental cross-network operation; it does not authenticate an honest operator or make invalid headers, transactions or state acceptable. Normal consensus validation remains mandatory.
 
-**Important limit:** the version message is self-asserted by the remote peer. A malicious peer can claim the expected ID; this field prevents accidental cross-network peering and downgrade, but it is not cryptographic authentication of an honest peer or its UTXO state. Normal header, PoW, transaction and consensus validation remain mandatory. Transport authentication, if later required, is a separate layer and should not be smuggled into this identity fix.
-
-**Smallest negative matrix:** same network name + wrong Chain ID; correct Chain ID + wrong genesis; missing fields; legacy peer with no identity; malicious peer that self-asserts the correct identity but sends invalid headers; DNS seed resolving to Kaspa; and RPC/bridge/Wallet connections whose same URL resolves to a different chain identity. Assert fail-closed before gossip/IBD/relay, and preserve the existing private/dev profile loopback workflow.
-
-This is a comparison-ready candidate contract, not an owner-approved wire format or an implementation request.
+Qualification should cover correct identity, wrong Chain ID, wrong genesis, a legacy/missing identity, and an endpoint that changes identity across reconnect. These are existing identity requirements to qualify, not authorization for a new transport-authentication system or wire format.
 
 ### Required evidence to close this research lane
 
@@ -193,9 +187,9 @@ These are evidence items within existing network identity, G7/G9, D02/D13/D17 an
 - Bitcoin-era routing attack resource estimates cannot be transferred to Qaspa without fresh topology and routing measurements.
 - No source here establishes a universally safe peer count, seed count, confirmation depth or network diversity threshold.
 
-## 8.1 Exact source re-check after the research merge — 8 December 2026
+## 8. Historical exact-source recheck — 8 December 2026
 
-Qaspa master advanced to 8b8133efa56d998b0e3ad20af5dc639f5e4b9865 after the documentation-only research merge and a CI-only devnet-prealloc workflow change. Rechecked the current master and active implementation heads:
+Qaspa master advanced to 8b8133efa56d998b0e3ad20af5dc639f5e4b9865 after the documentation-only research merge and a CI-only devnet-prealloc workflow change. The following table records the master and active implementation heads checked then:
 
 | Source file | master 8b8133 | Mining #34 a73bdaa | Services #35 a5ce161 | Wallet #37 edc3abde |
 |---|---|---|---|---|
@@ -203,14 +197,14 @@ Qaspa master advanced to 8b8133efa56d998b0e3ad20af5dc639f5e4b9865 after the docu
 | protocol/p2p/src/convert/model/version.rs | 02a14aaa9cb890ddbbd7cb55aee279b6fe18befa | same | same | same |
 | protocol/flows/src/flow_context.rs | b9c4c886c9f0513e6e61aa39446902aa11b34bba | same | same | same |
 
-The P2P version message still carries protocol version and network string but not an immutable PQ Chain ID or genesis hash. This is not fixed by the latest Mining #34 RPC patch: that patch rejects non-loopback add_peer requests when pq_chain_id is configured, but it does not change the P2P handshake or authenticate the peer's chain identity. Likewise, the PR's UTXO-index error propagation is valuable fail-closed behavior, but is a separate RPC correctness improvement.
+The P2P version message carries a protocol version and network string without separate Chain ID/genesis fields. The `network_name()` configuration path nevertheless embeds both for the controlled PQ devnet, as clarified at the top of this report. The historical Mining RPC non-loopback guard and UTXO-index error propagation are additional service-layer checks; neither alone describes the complete handshake identity behavior.
 
-The three matching blob SHAs make this a source-confirmed, cross-branch gap, not an inference from stale docs. The current Mainnet parameter configuration and seed/genesis inheritance still require an exact profile-level review before public network claims.
+The matching blob SHAs establish the exact historical source snapshot. They do not prove absence of identity data inside the network string. Public Mainnet configuration and inherited seeds/genesis still require public-profile qualification.
 
 This re-check does not select a new wire format or operator model. P0-03/G1 remains the owner-facing closure boundary.
 
-## 8. Agent handoff
+## 9. Agent handoff
 
-Next useful work is to inspect the exact Qaspa P2P/seed implementation and configuration, then prepare a repeatable multi-operator Testnet measurement plan. Do not introduce new discovery infrastructure, mandatory operator identities, peer allowlists, routing dependencies or consensus changes from this report alone.
+Next useful work is to qualify the owner-approved public P0-03 profile against the existing identity implementation, then prepare a repeatable multi-operator Testnet measurement plan. Do not introduce new discovery infrastructure, mandatory operator identities, peer allowlists, routing dependencies or consensus changes from this report alone.
 
 **Research boundary:** RQ-19A–F is a source and evidence collection lane under existing D02/D13/D17 and R12/R19, with the identity/bootstrap gap routed to existing P0-03/G1. It does not reopen the accepted kHeavyHash/GHOSTDAG direction, select a seed operator or authorize a new network architecture, and it does not block independent Core, Wallet, Mining or Services implementation.

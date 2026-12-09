@@ -10,6 +10,7 @@ import (
 	"github.com/qaspa-org/qaspa/services/api/internal/features/stealth/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/stealth/domain"
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/httpserver"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // Handler handles HTTP requests for stealth.
@@ -84,12 +85,12 @@ func (h *Handler) ScanOutputs(w http.ResponseWriter, r *http.Request) {
 
 	fromDAAScore := uint64(0)
 	if fromStr := r.URL.Query().Get("from_daa"); fromStr != "" {
-		parsed, err := strconv.ParseUint(fromStr, 10, 64)
-		if err != nil {
-			httpserver.BadRequest(w, "from_daa must be a valid unsigned integer")
+		parsed, err := strconv.ParseInt(fromStr, 10, 64)
+		if err != nil || parsed < 0 {
+			httpserver.BadRequest(w, "from_daa must be a non-negative signed 64-bit integer")
 			return
 		}
-		fromDAAScore = parsed
+		fromDAAScore = uint64(parsed)
 	}
 
 	const maxLimit = 10000
@@ -110,12 +111,18 @@ func (h *Handler) ScanOutputs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	cursor := r.URL.Query().Get("cursor")
 	result, err := h.scanOutputs.Execute(r.Context(), app.ScanOutputsInput{
 		ViewTag:      uint8(viewTag),
 		FromDAAScore: fromDAAScore,
+		Cursor:       cursor,
 		Limit:        limit,
 	})
 
+	if errors.Is(err, app.ErrInvalidCursor) {
+		httpserver.BadRequest(w, "Invalid cursor format")
+		return
+	}
 	if err != nil {
 		httpserver.InternalError(w, err)
 		return
@@ -134,7 +141,7 @@ func (h *Handler) ScanOutputs(w http.ResponseWriter, r *http.Request) {
 			ViewTag:           o.ViewTag,
 			EphemeralPubkey:   o.EphemeralPubkey,
 			DestinationPubkey: o.DestinationPubkey,
-			Amount:            o.Amount,
+			Amount:            types.Sompi(o.Amount),
 			BlockHash:         o.BlockHash,
 			BlockDAAScore:     o.BlockDAAScore,
 			BlockTime:         o.BlockTime,
@@ -148,6 +155,7 @@ func (h *Handler) ScanOutputs(w http.ResponseWriter, r *http.Request) {
 		Outputs:      outputs,
 		LastDAAScore: result.LastDAAScore,
 		HasMore:      result.HasMore,
+		NextCursor:   result.NextCursor,
 	})
 }
 
@@ -201,7 +209,7 @@ func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
 	httpserver.JSON(w, http.StatusOK, StatsDTO{
 		TotalOutputs:       result.TotalOutputs,
 		TotalUnspent:       result.TotalUnspent,
-		TotalAmountSompi:   result.TotalAmountSompi,
-		UnspentAmountSompi: result.UnspentAmountSompi,
+		TotalAmountSompi:   types.Sompi(result.TotalAmountSompi),
+		UnspentAmountSompi: types.Sompi(result.UnspentAmountSompi),
 	})
 }

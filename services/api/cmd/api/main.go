@@ -21,34 +21,34 @@ import (
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/websocket"
 
 	// Blocks
-	blocksApp "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/app"
 	blocksRepo "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/adapters/postgres"
+	blocksApp "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/app"
 	blocksHttp "github.com/qaspa-org/qaspa/services/api/internal/features/blocks/transport/http"
 
 	// Transactions
-	txApp "github.com/qaspa-org/qaspa/services/api/internal/features/transactions/app"
 	txRepo "github.com/qaspa-org/qaspa/services/api/internal/features/transactions/adapters/postgres"
+	txApp "github.com/qaspa-org/qaspa/services/api/internal/features/transactions/app"
 	txHttp "github.com/qaspa-org/qaspa/services/api/internal/features/transactions/transport/http"
 
 	// Addresses
-	addrApp "github.com/qaspa-org/qaspa/services/api/internal/features/addresses/app"
 	addrRepo "github.com/qaspa-org/qaspa/services/api/internal/features/addresses/adapters/postgres"
+	addrApp "github.com/qaspa-org/qaspa/services/api/internal/features/addresses/app"
 	addrHttp "github.com/qaspa-org/qaspa/services/api/internal/features/addresses/transport/http"
 
 	// Stealth
-	stealthApp "github.com/qaspa-org/qaspa/services/api/internal/features/stealth/app"
 	stealthRepo "github.com/qaspa-org/qaspa/services/api/internal/features/stealth/adapters/postgres"
+	stealthApp "github.com/qaspa-org/qaspa/services/api/internal/features/stealth/app"
 	stealthHttp "github.com/qaspa-org/qaspa/services/api/internal/features/stealth/transport/http"
 
 	// Info
-	infoApp "github.com/qaspa-org/qaspa/services/api/internal/features/info/app"
-	infoRepo "github.com/qaspa-org/qaspa/services/api/internal/features/info/adapters/postgres"
 	infoKaspad "github.com/qaspa-org/qaspa/services/api/internal/features/info/adapters/kaspad"
+	infoRepo "github.com/qaspa-org/qaspa/services/api/internal/features/info/adapters/postgres"
+	infoApp "github.com/qaspa-org/qaspa/services/api/internal/features/info/app"
 	infoHttp "github.com/qaspa-org/qaspa/services/api/internal/features/info/transport/http"
 
 	// Mempool
-	mempoolApp "github.com/qaspa-org/qaspa/services/api/internal/features/mempool/app"
 	mempoolKaspad "github.com/qaspa-org/qaspa/services/api/internal/features/mempool/adapters/kaspad"
+	mempoolApp "github.com/qaspa-org/qaspa/services/api/internal/features/mempool/app"
 	mempoolHttp "github.com/qaspa-org/qaspa/services/api/internal/features/mempool/transport/http"
 
 	// Search
@@ -56,8 +56,8 @@ import (
 	searchHttp "github.com/qaspa-org/qaspa/services/api/internal/features/search/transport/http"
 
 	// Stats
-	statsApp "github.com/qaspa-org/qaspa/services/api/internal/features/stats/app"
 	statsRepo "github.com/qaspa-org/qaspa/services/api/internal/features/stats/adapters/postgres"
+	statsApp "github.com/qaspa-org/qaspa/services/api/internal/features/stats/app"
 	statsHttp "github.com/qaspa-org/qaspa/services/api/internal/features/stats/transport/http"
 
 	// Domain types for adapters
@@ -77,6 +77,13 @@ func main() {
 		log.Fatal("DATABASE_URL environment variable is required")
 	}
 
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		if err := runMigrations(cfg.Database.URL); err != nil {
+			log.Fatalf("migrate: %v", err)
+		}
+		return
+	}
+
 	// Initialize logger
 	logger, err := observability.NewLogger(cfg.LogLevel)
 	if err != nil {
@@ -93,6 +100,14 @@ func main() {
 		zap.Bool("websocket_enabled", cfg.WebSocket.Enabled),
 		zap.Bool("kaspad_enabled", cfg.Kaspad.Enabled),
 	)
+
+	switch cfg.Readiness.AddressProfile {
+	case "":
+	case "pq-devnet-1":
+		addrApp.PQOnly = true
+	default:
+		logger.Fatal("unsupported ADDRESS_PROFILE", zap.String("value", cfg.Readiness.AddressProfile))
+	}
 
 	// Connect to database
 	ctx := context.Background()
@@ -198,6 +213,35 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 				"websocket": cfg.WebSocket.Enabled,
 			},
 		})
+	})
+
+	// Readiness: the indexed view is current for the expected chain (/health and /ping only report liveness)
+	nodeDAACache := &daaCache{ttl: 2 * time.Second, now: time.Now}
+	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		dbErr := database.Health(ctx)
+		var st indexState
+		if dbErr == nil {
+			st, dbErr = loadIndexState(ctx, database.Pool)
+		}
+		var nodeDAA *uint64
+		if dbErr == nil && kaspadClient != nil {
+			if epoch := kaspadClient.ConnectionEpoch(); epoch != 0 {
+				key := daaCacheKey{network: st.NetworkName, genesis: cfg.Readiness.ExpectedGenesisHash, epoch: epoch}
+				nodeDAA = nodeDAACache.get(ctx, key, func(ctx context.Context) (uint64, error) {
+					if key.genesis == "" {
+						// Legacy unconfigured test networks may observe lag but never report ready.
+						return kaspadClient.GetVirtualDAAScore(ctx)
+					}
+					return kaspadClient.GetVerifiedVirtualDAAScore(ctx, key.network, key.genesis, epoch)
+				})
+				if kaspadClient.ConnectionEpoch() != epoch {
+					nodeDAA = nil
+				}
+			}
+		}
+		body, code := evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
+		httpserver.JSON(w, code, body)
 	})
 
 	// WebSocket stats endpoint
@@ -434,6 +478,6 @@ var _ searchApp.AddressSearcher = (*addressSearcherAdapter)(nil)
 
 // Compile-time check for domain type conversions
 var (
-	_ *blocksDomain.Block      = (*blocksDomain.Block)(nil)
-	_ *txDomain.Transaction    = (*txDomain.Transaction)(nil)
+	_ *blocksDomain.Block   = (*blocksDomain.Block)(nil)
+	_ *txDomain.Transaction = (*txDomain.Transaction)(nil)
 )

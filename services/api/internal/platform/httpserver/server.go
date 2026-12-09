@@ -27,7 +27,8 @@ func NewServer(cfg *config.Config, logger *zap.Logger) *Server {
 
 	// Global middleware
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	// No middleware.RealIP: RemoteAddr must stay the socket peer so forwarding headers cannot rotate the
+	// rate-limit identity (see peerIP).
 	r.Use(middleware.Recoverer)
 	r.Use(RequestLogger(logger))
 	r.Use(SecurityHeaders)

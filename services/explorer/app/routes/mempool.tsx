@@ -12,6 +12,7 @@ import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
 import { useState } from "react";
 import { getMempoolTransactions, getFeeEstimate, type MempoolTransaction } from "../api/qaspa-api-client";
+import { SOMPI_PER_KAS, formatSompi, parseSompi } from "../utils/sompi";
 
 dayjs.extend(relativeTime);
 
@@ -59,12 +60,12 @@ export default function Mempool() {
     return numeral(rate).format("0.00");
   };
 
-  const formatAmount = (sompi: number) => {
-    const kas = sompi / 100000000;
-    if (kas >= 1000) {
-      return numeral(kas).format("0,0") + " KAS";
+  const formatAmount = (sompiString: string) => {
+    const sompi = parseSompi(sompiString);
+    if (sompi >= 1000n * SOMPI_PER_KAS) {
+      return formatSompi(sompi, { group: true, maxDecimals: 0 }) + " KAS";
     }
-    return numeral(kas).format("0.00") + " KAS";
+    return formatSompi(sompi, { minDecimals: 2, maxDecimals: 2 }) + " KAS";
   };
 
   return (
@@ -144,7 +145,7 @@ export default function Mempool() {
               rows={(mempoolData?.transactions ?? []).map((tx: MempoolTransaction) => [
                 <KasLink key={tx.transaction_id} linkType="transaction" link to={tx.transaction_id} mono />,
                 `${formatFeeRate(tx.fee_rate)} sompi/g`,
-                `${tx.fee} sompi`,
+                `${parseSompi(tx.fee)} sompi`,
                 formatAmount(tx.total_amount),
                 tx.inputs_count,
                 tx.outputs_count,

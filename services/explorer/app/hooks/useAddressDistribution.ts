@@ -14,7 +14,7 @@ export interface AddressDistribution {
   tiers: {
     tier: number;
     count: number;
-    amount: number;
+    amount: string; // sompi, canonical decimal string
   }[];
   timestamp: number;
 }

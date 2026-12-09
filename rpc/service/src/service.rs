@@ -90,6 +90,11 @@ use std::{
 use tokio::join;
 use workflow_rpc::server::WebSocketCounters as WrpcServerCounters;
 
+/// Preserve index failures: an unavailable authoritative view is not an empty balance.
+fn index_query_result<T, E: std::fmt::Display>(result: Result<T, E>) -> RpcResult<T> {
+    result.map_err(|error| RpcError::General(format!("Database error: {error}")))
+}
+
 fn ensure_v2_acceptance_data_available(transitional_ibd: bool) -> RpcResult<()> {
     if transitional_ibd { Err(RpcError::ConsensusInTransitionalIbdState) } else { Ok(()) }
 }
@@ -358,7 +363,7 @@ impl RpcCoreService {
         let Some(utxoindex) = self.utxoindex.clone() else {
             return Err(RpcError::NoUtxoIndex);
         };
-        Ok(utxoindex.get_utxos_by_script_public_keys(script_public_keys).await.unwrap_or_default())
+        index_query_result(utxoindex.get_utxos_by_script_public_keys(script_public_keys).await)
     }
 
     async fn get_balance_by_script_public_key<'a>(
@@ -371,7 +376,7 @@ impl RpcCoreService {
         let Some(utxoindex) = self.utxoindex.clone() else {
             return Err(RpcError::NoUtxoIndex);
         };
-        Ok(utxoindex.get_balance_by_script_public_keys(script_public_keys).await.unwrap_or_default())
+        index_query_result(utxoindex.get_balance_by_script_public_keys(script_public_keys).await)
     }
 
     fn extract_tx_query(&self, filter_transaction_pool: bool, include_orphan_pool: bool) -> RpcResult<TransactionQuery> {
@@ -924,10 +929,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let cursor_key = request.cursor.as_ref().and_then(|c| if c.cursor_key.is_empty() { None } else { Some(c.cursor_key.clone()) });
 
         let utxoindex = self.utxoindex.clone().ok_or(RpcError::NoUtxoIndex)?;
-        let mut raw_entries = utxoindex
-            .get_utxos_by_script_version(target_version, cursor_key, fetch_limit)
-            .await
-            .map_err(|e| RpcError::General(format!("Database error: {}", e)))?;
+        let mut raw_entries =
+            index_query_result(utxoindex.get_utxos_by_script_version(target_version, cursor_key, fetch_limit).await)?;
 
         let mut next_cursor_raw: Option<(RpcTransactionOutpoint, Vec<u8>)> = None;
         if raw_entries.len() == fetch_limit
@@ -1244,6 +1247,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Err(RpcError::UnavailableInSafeMode);
         }
         let peer_address = request.peer_address.normalize(self.config.net.default_p2p_port());
+        if self.config.pq_chain_id.is_some() && !peer_address.ip.is_loopback() {
+            return Err(RpcError::General("PQ development profile only permits explicit loopback peers".into()));
+        }
         if let Some(connection_manager) = self.flow_context.connection_manager() {
             connection_manager.add_connection_request(peer_address.into(), request.is_permanent).await;
         } else {
@@ -1767,6 +1773,20 @@ impl AsyncService for RpcCoreService {
 mod tests {
     use super::*;
     use kaspa_consensus_core::config::params::{DEVNET_PARAMS, ForkActivation};
+
+    #[test]
+    fn index_query_failure_is_not_a_successful_empty_view() {
+        let utxos = index_query_result::<UtxoSetByScriptPublicKey, _>(Err("injected index read failure"));
+        assert!(matches!(utxos, Err(RpcError::General(message)) if message.contains("injected index read failure")));
+        let balances = index_query_result::<BalanceByScriptPublicKey, _>(Err("injected index read failure"));
+        assert!(matches!(balances, Err(RpcError::General(message)) if message.contains("injected index read failure")));
+
+        // An actual successful empty index result remains a legitimate empty view.
+        let utxos = index_query_result(Ok::<_, &str>(UtxoSetByScriptPublicKey::new())).unwrap();
+        let balances = index_query_result(Ok::<_, &str>(BalanceByScriptPublicKey::new())).unwrap();
+        assert!(utxos.is_empty());
+        assert!(balances.is_empty());
+    }
 
     #[test]
     fn virtual_chain_v2_rejects_transitional_ibd_without_changing_synced_behavior() {
