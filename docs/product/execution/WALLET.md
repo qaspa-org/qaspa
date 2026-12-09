@@ -90,6 +90,64 @@ The node shows the recipient's only output, `<txid>:0` with the exact amount. Th
 - These CLI cases are not exercised: a successful pre-submission cancel, a CLI restore of a signed-only operation, a kill during preparation, and a race between two same-intent sends inside one process.
 - `Tests` run 48342941884 failed in `kaspad/tests/newer_db_version.rs` (`newer_db_requires_confirmation_and_preserves_refused_data`: the child exit code was `None`). The change under test does not touch that code, and it passed on `ac906524`.
 
+## Testnet consumer contract (preparation in #58)
+
+The owner (C/N) supplies one versioned Public Testnet profile ([QASPA_MVP.md, "Public Testnet — owner-approved execution split"](../QASPA_MVP.md)). The Wallet consumes that profile and does not define a network, genesis, chain ID, address format or signing domain of its own. Until the profile lands, the only PQ profile is the controlled `pq-devnet-1` (`pq_devnet_params()`); nothing here qualifies a Testnet.
+
+**Inputs the Wallet needs from the owner's profile.**
+
+1. One Core `Params` value for the Testnet, exported by Core like `pq_devnet_params()`. The Wallet reads these fields from it: `net` (network id), `genesis.hash`, `pq_chain_id` (the immutable chain ID and the PQ signing domain) and `coinbase_maturity()`.
+2. The compact PQ address binding for that network: a `Prefix` and its string form, returned by `Params::prefix()` for the profile, and accepted by the address type together with `Version::PubKeyMLDSAHash`.
+3. The node identity a Testnet node advertises in `GetServerInfo`: `network_id`, `pq_chain_id`, `genesis_hash` and `pq_payment_version = 1`. `GetServerInfoResponse::verify_pq_identity` must accept that profile.
+4. The node selection and data directory for the profile (today `kaspad --pq-devnet`, data network `qaspa-pq-devnet-1`), and the wallet `network <id>` value that equals the profile's `net`.
+5. For H2/H4 evidence: the profile's chain ID and genesis hex, its coinbase maturity, a payment corpus (`testing/fixtures/pq_payment_v1.*`) for the profile's chain, and an H3 receipt that names the profile.
+
+**How the Wallet consumes them.** `wallet/core/src/storage/payment_keys.rs` `pq_profile()` is the single lookup. To consume the owner's profile, replace its one line. Every other Wallet binding reads that lookup:
+
+| Binding | Where it is enforced |
+|---|---|
+| Key batches, and the destinations derived from them, are bound to the profile's chain ID; the batch digest commits to that chain | `payment_keys.rs` `prefix_for_chain`, `KeyBatch.chain`, `batch_digest`, `generate_batch_with`, `validate` |
+| A backup, a restore or the opening of a profile bound to another chain is refused | `validate()` in `LocalStoreInner::try_load` and `try_import` (`storage/local/interface.rs`); `verify_restored_batch` compares chain and digest |
+| The wallet's own network setting must equal the profile's `net` | `payments.rs` `check_pq_network`, called from `pq_verify_node` |
+| The node must advertise the profile's network id, chain ID, genesis and contract, and be synced. This is checked before every scan, submit and reconcile, and on every watch connection and reconnect | `payments.rs` `verify_pq_server_info` and `pq_verify_node`; `open_watch_client` |
+| `pq send` and `pq send-all` accept only the profile's prefix with the compact PQ version | `payments.rs` `check_pq_destination` |
+| The signing domain is the profile's chain ID; maturity is the profile's coinbase maturity | `PqPaymentSigner::new(chain_id()?, …)` and `params().coinbase_maturity()` in `payments.rs` |
+
+**Wrong-network regression tests (native `--lib`).** These use only networks that already exist:
+
+- `a_node_of_another_network_is_refused` refuses ordinary devnet, simnet, testnet and mainnet nodes, and a node that claims the profile's chain under another network id.
+- `a_wallet_set_to_another_network_is_refused`.
+- `a_destination_of_another_network_is_refused` refuses mainnet, testnet, simnet and devnet addresses.
+- `a_backup_bound_to_another_chain_is_refused_by_import` imports the H2 backup re-bound to a chain ID one bit away from the profile's, with its digests recomputed. That chain ID is a test value, not a network definition.
+- Existing tests: `a_watch_connection_to_another_chain_is_refused_before_any_subscription_and_stopped`, `every_watch_reconnect_revalidates_its_peer_and_every_end_stops_the_client`, `watch_connection_identity_rejects_wrong_chain_genesis_and_unsynced_peer` and the "unknown chain" case of `payment_keys` validation.
+
+**Rerun when the profile lands.** Rerun on the exact profile revision, on Linux x86_64 in Wallet Stage B:
+
+- `cargo test --release --locked -p kaspa-wallet-core --lib` and `--test pq_payment` (the latter needs the profile's corpus).
+- `wallet/e2e/run.sh` (identity, payments, backup/restore, lost-acknowledgement retry, reorgs, spend after recovery).
+- A new H2 (`wallet/e2e/h2_payout.sh`). The current H2 backup is bound to `pq-devnet-1` and is refused by design on any other profile.
+- `wallet/e2e/h4.sh` through `h4_from_artifact.sh`, and `h4_supplement.sh`, on the owner's H3 for the profile.
+
+The constants those scripts carry today are data, not logic, and change with the profile:
+
+- the `CHAIN`/`GENESIS` hex and the maturity of 10 in `h4.sh`;
+- the `qaspa-dev1` address pattern;
+- `network devnet` in `lib.sh` and `h2_payout.sh`;
+- `--pq-devnet` in the node start lines;
+- `"network": "pq-devnet-1"` in the H2 fixture.
+
+**Limitations.**
+
+- One wallet build consumes one PQ profile. A wallet holding batches of two profiles is unsupported, and is refused at open.
+- `pq-devnet-1` and ordinary devnet share the network id `devnet`. Only the chain ID and genesis in the node identity tell them apart.
+- These Core/Network definitions must change before a Testnet profile can work at all; the Wallet does not change them:
+  - `Params::prefix()` returns `Prefix::PqDevnet` for every profile with a chain ID.
+  - The address type ties the compact PQ version to `Prefix::PqDevnet`.
+  - `verify_pq_identity` requires `NetworkType::Devnet`.
+  - `PqPaymentSigner` (`signer.rs`) and the compact PQ change check in `generator.rs` accept only `Prefix::PqDevnet`.
+  - `get_consensus_params_by_address` (`tx/consensus.rs`) maps only `Prefix::PqDevnet` to the PQ params.
+  - The node's PQ profile flag, its data directory name and the loopback-only `AddPeer` rule are `pq-devnet-1`-specific.
+
 ## Allowed paths and ownership
 
 | Surface | Owner and permitted work |
