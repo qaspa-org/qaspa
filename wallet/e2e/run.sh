@@ -339,6 +339,12 @@ mine 10
 session g4 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PR_ID" "^operation $ID [a-z]"
 [ "$(op_state g4 "$PR_ID")" = "accepted" ] || fail "pR not accepted after the reorg"
 [ "$(grab g4 'txid=(\w+)')" = "$PR" ] || fail "the reorg changed pR's transaction"
+"$OBSERVER_PYTHON" "$here/observe.py" "$NODE_GRPC" selected --current "$PR" >"$work/reaccepted-selected.json"
+"$OBSERVER_PYTHON" - "$work/reaccepted-selected.json" "$PR" <<'PY' || fail "pR was not accepted by the selected chain after re-mining"
+import json, sys
+selected, txid = json.load(open(sys.argv[1])), sys.argv[2]
+assert txid in selected["accepted"], selected
+PY
 observe utxos "$BOB" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin); assert u.get(sys.argv[1]+":0",[0])[0]==400000000, u' "$PR" \
     || fail "bob's pR output after the reorg"
 echo "   pR $PR accepted again after the reorg; bob holds its 400000000 on the node; never re-signed"
