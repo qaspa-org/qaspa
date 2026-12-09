@@ -125,6 +125,7 @@ jobs:
           services/e2e-tests/live-chain/run.sh 2>&1 | tee services-evidence/rehearsal.log
           grep -Fx '== PASS' services-evidence/rehearsal.log
           grep -E 'Browser qualification: [7-9][0-9]* passed|Browser qualification: [1-9][0-9]+ passed' services-evidence/rehearsal.log
+          printf -- '- Independent Services rehearsal (this checkout): PASS\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Consume current genuine H4 if available
         shell: bash
         env:
@@ -133,8 +134,30 @@ jobs:
           set -euo pipefail
           services_head="$(git rev-parse HEAD)"
           services_ref_name="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
-          wallet_head="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
-          mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          # Sibling mode (PRs, mvp/services): qualify against the exact current #37/#34 heads.
+          # Combined mode (master): Wallet, Mining and their H3/H4 receipts must all be this same checkout; PR heads are
+          # never consulted, and a missing same-checkout receipt fails the gate instead of leaving it green.
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$GITHUB_REF" = refs/heads/master ]; then mode=combined; else mode=sibling; fi
+          current_heads() {
+            current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
+            if [ "$mode" = combined ]; then
+              current_wallet="$services_head"
+              current_mining="$services_head"
+            else
+              current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+              current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+            fi
+          }
+          verdict() {
+            printf 'H5_JOIN=%s\n' "$1" | tee services-evidence/h5-status.txt
+            printf -- '- H5 producer join (%s mode): H5_JOIN=%s\n' "$mode" "$1" >> "$GITHUB_STEP_SUMMARY"
+            case "$1" in PASS*) exit 0 ;; esac
+            if [ "$mode" = combined ]; then echo "::error::combined H5 is a required gate and did not pass"; exit 1; fi
+            exit 0
+          }
+          current_heads
+          wallet_head="$current_wallet"
+          mining_head="$current_mining"
           find_h4_run() {
             local runs candidate count
             runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f status=success -f per_page=100 --jq '.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .conclusion == "success") | .id')"
@@ -153,19 +176,15 @@ jobs:
               if ! timeout 30m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60; then
                 echo "Wallet run did not finish successfully within the bounded watch; verify available artifacts"
               fi
-              current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
-              current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
-              current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+              current_heads
               if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
-                printf 'H5_JOIN=NOT_RUN (Services or producer head changed during the watch)\n' | tee services-evidence/h5-status.txt
-                exit 0
+                verdict 'NOT_RUN (Services or producer head changed during the watch)'
               fi
               run="$(find_h4_run)"
             fi
           fi
           if [ -z "$run" ]; then
-            printf 'H5_JOIN=NOT_RUN (no genuine H4 artifact at %s)\n' "$wallet_head" | tee services-evidence/h5-status.txt
-            exit 0
+            verdict "$(printf 'NOT_RUN (no genuine H4 artifact at %s)' "$wallet_head")"
           fi
           artifact="$(mktemp -d)"
           gh run download "$run" -R "$GITHUB_REPOSITORY" -n "wallet-h4-$wallet_head" -D "$artifact"
@@ -178,18 +197,14 @@ jobs:
           PY
           )"
           if [ "$actual_mining" != "$mining_head" ]; then
-            printf 'H5_JOIN=NOT_RUN (H4 consumes superseded Mining %s; current %s)\n' "$actual_mining" "$mining_head" | tee services-evidence/h5-status.txt
-            exit 0
+            verdict "$(printf 'NOT_RUN (H4 consumes Mining %s; required %s)' "$actual_mining" "$mining_head")"
           fi
           mining_run="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["h3_receipt"]["source"]["mining_run_id"])' "$artifact/h4-receipt.json")"
           actual="$(gh run view "$mining_run" -R "$GITHUB_REPOSITORY" --json name,status,conclusion,headSha -q '"\(.name)|\(.status)|\(.conclusion)|\(.headSha)"')"
           test "$actual" = "Mining Network Baseline|completed|success|$mining_head"
-          current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
-          current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
-          current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          current_heads
           if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
-            printf 'H5_JOIN=NOT_RUN (Services or producer head changed before H5)\n' | tee services-evidence/h5-status.txt
-            exit 0
+            verdict 'NOT_RUN (Services or producer head changed before H5)'
           fi
           LIVE_H4_ARTIFACT="$artifact" services/e2e-tests/live-chain/run.sh 2>&1 | tee services-evidence/h5.log
           grep -F '== H5 money checkpoint and restart PASS' services-evidence/h5.log
@@ -197,14 +212,11 @@ jobs:
           # Preserve the exact H4 producer receipt even if this long H5 run becomes historical.
           cp "$artifact/h4-receipt.json" services-evidence/h4-receipt.json
           # H5 is long-running: the producer pair must still be current after every H5 check.
-          current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
-          current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
-          current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          current_heads
           if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
-            printf 'H5_JOIN=NOT_RUN (Services or producer head changed during H5)\n' | tee services-evidence/h5-status.txt
-            exit 0
+            verdict 'NOT_RUN (Services or producer head changed during H5)'
           fi
-          printf 'H5_JOIN=PASS (H4 run %s, Mining run %s; exact node/SQL/REST/browser money checkpoint and restart)\n' "$run" "$mining_run" | tee services-evidence/h5-status.txt
+          verdict "$(printf 'PASS (%s mode; H4 run %s, Mining run %s; exact node/SQL/REST/browser money checkpoint and restart)' "$mode" "$run" "$mining_run")"
       - name: Preserve actual qualification output
         if: always()
         uses: actions/upload-artifact@v4
