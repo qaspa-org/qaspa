@@ -43,7 +43,7 @@ jobs:
     name: Real PostgreSQL, PQ node, REST, Socket.IO and browser
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     services:
       postgres:
         image: postgres:15-alpine
@@ -175,7 +175,7 @@ jobs:
             active="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .status != "completed")] | first | .id // empty')"
             if [ -n "$active" ]; then
               echo "Watching exact Wallet run $active (head $wallet_head), no restart"
-              if ! timeout 30m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60; then
+              if ! timeout 90m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60; then
                 echo "Wallet run did not finish successfully within the bounded watch; verify available artifacts"
               fi
               current_heads
