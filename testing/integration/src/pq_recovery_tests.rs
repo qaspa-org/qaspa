@@ -467,6 +467,9 @@ async fn run_full_depth() {
         .try_sign(SignableTransaction::with_entries(tx, vec![entry]), std::slice::from_ref(&owner))
         .unwrap();
     let txid = signed.tx.id();
+    // The fresh block also advances the native 500ms announcement cadence.
+    // Respect it before submitting: a queued inventory has no timer-only flush.
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(recovered_rpc.submit_transaction((&signed.tx).into(), false).await.unwrap(), txid);
     eventually(
         Duration::from_secs(30),
