@@ -405,10 +405,10 @@ impl VirtualStateProcessor {
         // This follows the import path's pruning-metadata -> virtual-store lock order and
         // prevents an importer from lowering the stable flag and replacing the store between
         // our check and acquisition of the virtual state.
-        // Keep the same pruning-point -> pruning-metadata -> virtual-store lock order
-        // as the IBD transition. Holding both read guards until the virtual lock is acquired
-        // prevents a transition from publishing an unstable store between the flag check
-        // and the virtual-store snapshot.
+        // Hold the pruning-point lock first: the IBD transition holds its write lock while
+        // publishing the new point and lowering the stable flag. Keep the metadata read lock
+        // until the virtual-store lock is acquired so an import cannot begin between the flag
+        // check and the virtual-store snapshot.
         let pruning_point_read = self.pruning_point_store.read();
         let pruning_meta_read = self.pruning_meta_stores.read();
         if !pruning_meta_read.pruning_utxoset_stable_flag() {
