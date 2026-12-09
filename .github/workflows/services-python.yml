@@ -41,7 +41,13 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest
       # -rs lists skips; the DB module must run here, not skip
-      - run: python -m pytest -rs tests
+      # G7.6 runs pg_dump/pg_restore of the server's own version inside the service container
+      - env:
+          INDEXER_TEST_PG_TOOLS: docker exec -i ${{ job.services.postgres.id }}
+          INDEXER_TEST_PG_TOOLS_URL: postgresql://test:test@localhost:5432/qaspa_indexer_test
+        run: |
+          python -m pytest -rs tests 2>&1 | tee pytest.log
+          if grep -E '^SKIPPED' pytest.log | grep -v 'tests/test_live_'; then echo 'only live-node modules may skip here' >&2; exit 1; fi
   release-bundle:
     name: Release bundle manifest, verifier and preflight (real PostgreSQL)
     runs-on: ubuntu-latest
