@@ -213,12 +213,15 @@ impl From<PaymentKeyInventoryV2> for PaymentKeyInventory {
         let PaymentKeyInventoryV2 { batches, keys, mut operations, retry_scope, next_operation } = v2;
         // V2 has no selected-chain anchors. Never trust its cached Accepted state as current payment proof:
         // retain the exact signed transaction and reservations, but require reconciliation before it is treated as paid.
-        // Its chain record has neither an anchor nor an accepting block (none is invented): from then on only a
-        // selected-chain block that accepts it makes it Accepted again, never UTXO evidence alone.
+        // Every operation that may have reached a node gets a chain record with neither an anchor nor an accepting
+        // block (none is invented, and a later resubmission adds none): from then on only a selected-chain block that
+        // accepts it makes it Accepted, never UTXO evidence alone.
         let mut chain = vec![];
         for operation in &mut operations {
             if operation.state == OperationState::Accepted {
                 operation.state = OperationState::Submitted;
+            }
+            if matches!(operation.state, OperationState::Submitting | OperationState::Submitted) {
                 chain.push(OperationChain { id: operation.id.clone(), anchor: None, accepting_block: None });
             }
         }
@@ -960,7 +963,7 @@ mod tests {
         // every other state and record migrates as it was
         let b = migrated.operation("b").unwrap();
         assert_eq!((&b.state, &b.inputs), (&OperationState::Submitted, &inv.operation("b").unwrap().inputs));
-        assert!(migrated.operation_chain("b").is_none());
+        assert!(migrated.operation_chain("b").unwrap().needs_chain_proof(), "possibly submitted, never anchored: same rule");
         assert_eq!((migrated.retry_scope, migrated.next_operation), (inv.retry_scope, inv.next_operation));
 
         // After the backup: the outputs of "a" were spent, then a conflicting reorg removed its accepting block while
@@ -1000,6 +1003,69 @@ mod tests {
         let back = Payload::try_from_slice(&borsh::to_vec(&payload).unwrap()).unwrap().payment_keys.clone();
         assert_eq!(back.operation_chain("a"), migrated.operation_chain("a"));
         assert_eq!(back.operation("a").unwrap().state, OperationState::Accepted);
+    }
+
+    /// Resuming a migrated operation (`pq resume` submits it again, which anchors a fresh operation at the node's sink)
+    /// never anchors it: an anchor after an earlier acceptance would hide that acceptance from every chain read and
+    /// clear the migrated marker. Both outcomes: it was in fact accepted before the resume (the resubmission is
+    /// refused), or it never was and the resubmission is accepted later.
+    #[test]
+    fn resuming_a_migrated_operation_keeps_it_unanchored_until_the_chain_proves_it() {
+        use crate::storage::local::Payload;
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("accepted", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "accepted", vec![input(1)]).unwrap();
+        inv.mark_submitting("accepted", false).unwrap();
+        inv.reconcile("accepted", &NodeEvidence { own_output_present: true, ..Default::default() }).unwrap();
+        inv.begin_operation("pending", &devnet(), "qaspa-dev1y", 7, 50).unwrap();
+        signed(&mut inv, "pending", vec![input(2)]).unwrap();
+        inv.mark_submitting("pending", false).unwrap();
+        inv.mark_submitted("pending").unwrap();
+        let mut migrated = Payload::try_from_slice(&version_2_bytes(&inv)).unwrap().payment_keys.clone();
+
+        for id in ["accepted", "pending"] {
+            let bytes = borsh::to_vec(migrated.operation(id).unwrap().transaction.as_ref().unwrap()).unwrap();
+            // what pq_resume -> pq_submit does: the possibly-submitted marker, then the anchor at the current sink
+            let resent = migrated.mark_submitting(id, false).unwrap();
+            assert_eq!(borsh::to_vec(&resent).unwrap(), bytes, "{id}: the original bytes go again");
+            migrated.anchor_operation(id, [5; 32]).unwrap();
+            let record = migrated.operation_chain(id).unwrap();
+            assert_eq!((record.anchor, record.accepting_block), (None, None), "{id}: no anchor is added by a resume");
+            assert!(record.needs_chain_proof(), "{id}");
+            // the chain cannot be read: UTXO evidence alone (an own output) does not make it Accepted
+            migrated
+                .reconcile(id, &NodeEvidence { own_output_present: true, spent_by_later_operation: true, ..Default::default() })
+                .unwrap();
+            assert_ne!(migrated.operation(id).unwrap().state, OperationState::Accepted, "{id}");
+        }
+
+        // accepted before the resume: the node refuses the resubmission (inputs spent), and the read from the retention
+        // root finds the original acceptance
+        migrated
+            .reconcile("accepted", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([8; 32])), ..Default::default() })
+            .unwrap();
+        assert_eq!(migrated.operation("accepted").unwrap().state, OperationState::Accepted);
+        assert_eq!(migrated.operation_chain("accepted").unwrap().accepting_block, Some([8; 32]));
+        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_none(), "resolved: no push to a separate payment");
+
+        // never accepted before: not yet on the chain, in the mempool after the resubmission, then accepted
+        migrated
+            .reconcile("pending", &NodeEvidence { in_mempool: true, chain: Some(ChainAcceptance::NotAccepted), ..Default::default() })
+            .unwrap();
+        assert_eq!(migrated.operation("pending").unwrap().state, OperationState::Submitted);
+        assert!(migrated.operation_chain("pending").unwrap().needs_chain_proof());
+        migrated
+            .reconcile("pending", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([12; 32])), ..Default::default() })
+            .unwrap();
+        assert_eq!(migrated.operation("pending").unwrap().state, OperationState::Accepted);
+        assert_eq!(migrated.operation_chain("pending").unwrap().anchor, None);
+
+        // a version 3 operation still gets its first anchor, and keeps it
+        migrated.begin_sweep("new", &devnet(), "qaspa-dev1z", 1000, 50).unwrap();
+        migrated.attach_signed("new", vec![input(3)], None, 10, tx(3)).unwrap();
+        migrated.anchor_operation("new", [6; 32]).unwrap();
+        migrated.anchor_operation("new", [7; 32]).unwrap();
+        assert_eq!(migrated.operation_chain("new").unwrap().anchor, Some([6; 32]));
     }
 
     /// Measures the encrypted-payload size of a full wallet: MAX_INVENTORY_KEYS keys and MAX_OPERATIONS operations of
@@ -1090,8 +1156,8 @@ mod tests {
 // ~~~ ordinary payment operations (P1-05)
 
 /// An operation's place on the node's selected chain. A record with neither an anchor nor an accepting block marks an
-/// operation whose cached acceptance was dropped when a version 2 payload was migrated: it needs a selected-chain
-/// block accepting it (read from the node's retention root) before it is Accepted again.
+/// operation migrated from a version 2 payload (possibly submitted, or with its cached acceptance dropped): it needs a
+/// selected-chain block accepting it (read from the node's retention root) before it is Accepted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct OperationChain {
     pub id: String,
@@ -1442,10 +1508,14 @@ impl PaymentKeyInventory {
     }
 
     /// Records the node's sink before the operation's first submission; later submissions keep the first anchor.
+    /// Only an operation without a chain record gets one: an existing record keeps its anchor, and a migrated record
+    /// (no anchor) never gets one. A resubmission's sink says nothing about an acceptance before it, and anchoring
+    /// there would hide an earlier acceptance from every later chain read and clear the migrated marker.
     pub fn anchor_operation(&mut self, id: &str, sink: [u8; 32]) -> Result<()> {
         self.operation(id)?;
-        let chain = self.chain_mut(id);
-        chain.anchor.get_or_insert(sink);
+        if self.operation_chain(id).is_none() {
+            self.chain.push(OperationChain { id: id.to_string(), anchor: Some(sink), accepting_block: None });
+        }
         Ok(())
     }
 
