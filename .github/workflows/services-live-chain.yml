@@ -102,8 +102,10 @@ jobs:
           set -euo pipefail
           (cd services/indexer && INDEXER_TEST_DATABASE_URL="$DATABASE_URL" python -m pytest -q -rs tests/test_accepted_state_db.py tests/test_chain_identity.py) | tee services-evidence/postgres.log
           grep -E '[1-9][0-9]* passed' services-evidence/postgres.log
-          (cd services/api && go test ./cmd/api -run '^TestLoadIndexState_Integration$' -count=1 -v) | tee services-evidence/readiness.log
+          (cd services/api && go test ./cmd/api ./internal/features/stealth/adapters/postgres -count=1 -v \
+            -run '^(TestLoadIndexState_Integration|TestStealthReadsFollowSelectedChainState_Integration)$') | tee services-evidence/readiness.log
           grep -F -- '--- PASS: TestLoadIndexState_Integration' services-evidence/readiness.log
+          grep -F -- '--- PASS: TestStealthReadsFollowSelectedChainState_Integration' services-evidence/readiness.log
       - name: Build the exact devnet node, miner and Core-signed test payment
         shell: bash
         run: |
