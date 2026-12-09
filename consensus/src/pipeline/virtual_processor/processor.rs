@@ -188,6 +188,25 @@ mod pruning_utxo_multiset_tests {
         assert_eq!(state_after_failure, state_before);
         assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_some());
 
+        // Reconstruct the consensus services over the same durable database. The incomplete
+        // pruning set and unstable flag must survive the restart; a fresh virtual processor
+        // must still refuse to process the partially imported UTXO store.
+        let db = processor.db.clone();
+        drop(processor);
+        drop(consensus);
+        let (notification_sender, _) = async_channel::unbounded();
+        let reopened = TestConsensus::with_db(db, &config, notification_sender);
+        let processor = reopened.virtual_processor().clone();
+        assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_some());
+        let reopened_state = {
+            let virtual_stores = processor.virtual_stores.read();
+            let state = virtual_stores.state.get().unwrap();
+            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
+        };
+        assert_eq!(reopened_state, state_before);
+        processor.resolve_virtual();
+
         // Model the normal IBD retry: clear the incomplete pruning set, import the
         // authenticated genesis set, and publish stable only after import succeeds.
         processor.pruning_meta_stores.write().utxo_set.clear().unwrap();
