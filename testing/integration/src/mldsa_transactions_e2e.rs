@@ -34,7 +34,9 @@ use std::{
 use tempfile::TempDir;
 use tokio::time::sleep;
 
-const PAYMENT_AMOUNT: u64 = 1_000_000_000;
+// Raw ML-DSA payment and change outputs need enough value to satisfy the
+// existing standard storage-mass policy without changing node limits.
+const PAYMENT_AMOUNT: u64 = 10_000_000_000;
 const FEE: u64 = 100_000;
 const FUNDING_AMOUNT: u64 = 2 * PAYMENT_AMOUNT;
 const RPC_START_TIMEOUT_ATTEMPTS: usize = 120;
