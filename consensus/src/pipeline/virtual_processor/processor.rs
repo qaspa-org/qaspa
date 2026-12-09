@@ -188,7 +188,7 @@ mod pruning_utxo_multiset_tests {
 
         // The worker's normal virtual-processing entry point must not observe the
         // partial store while the stable flag is false.
-        processor.resolve_virtual();
+        assert!(!processor.resolve_virtual());
 
         let state_after_failure = {
             let virtual_stores = processor.virtual_stores.read();
@@ -223,7 +223,7 @@ mod pruning_utxo_multiset_tests {
             (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
         };
         assert_eq!(reopened_state, state_before);
-        processor.resolve_virtual();
+        assert!(!processor.resolve_virtual());
 
         // Model the normal IBD retry: clear the incomplete pruning set, import the
         // authenticated genesis set, and publish stable only after import succeeds.
@@ -238,7 +238,7 @@ mod pruning_utxo_multiset_tests {
 
         assert!(processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
         assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_none());
-        processor.resolve_virtual();
+        assert!(processor.resolve_virtual());
         drop(processor);
         drop(reopened);
         drop(reopened_db);
@@ -417,10 +417,24 @@ impl VirtualStateProcessor {
             // This is done since virtual processing is not a per-block
             // operation, so it benefits from max available info
 
-            let messages: Vec<VirtualStateProcessingMessage> = std::iter::once(msg).chain(self.receiver.try_iter()).collect();
+            let mut messages: Vec<VirtualStateProcessingMessage> = std::iter::once(msg).chain(self.receiver.try_iter()).collect();
             trace!("virtual processor received {} tasks", messages.len());
 
-            self.resolve_virtual();
+            if messages.iter().any(VirtualStateProcessingMessage::is_exit_message) {
+                break 'outer;
+            }
+
+            // An unstable pruning UTXO set means IBD is incomplete. Keep ordinary tasks
+            // pending rather than acknowledging them with stale StatusUTXOValid values.
+            // New tasks remain queued here until the stable flag is restored or shutdown arrives.
+            while !self.resolve_virtual() {
+                match self.receiver.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(VirtualStateProcessingMessage::Exit) => break 'outer,
+                    Ok(message) => messages.push(message),
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break 'outer,
+                }
+            }
 
             let statuses_read = self.statuses_store.read();
             for msg in messages {
@@ -438,7 +452,7 @@ impl VirtualStateProcessor {
         self.pruning_sender.send(PruningProcessingMessage::Exit).unwrap();
     }
 
-    fn resolve_virtual(self: &Arc<Self>) {
+    fn resolve_virtual(self: &Arc<Self>) -> bool {
         // A failed pruning-point UTXO import may leave the virtual store partially rebuilt.
         // The durable flag remains false until IBD has completed the full import, so do not
         // process blocks against a virtual UTXO set that is not known to match its state.
@@ -454,7 +468,7 @@ impl VirtualStateProcessor {
         let pruning_meta_read = self.pruning_meta_stores.read();
         if !pruning_meta_read.pruning_utxoset_stable_flag() {
             trace!("skipping virtual processing while the pruning-point UTXO set is unstable");
-            return;
+            return false;
         }
 
         let virtual_read = self.virtual_stores.upgradable_read();
@@ -548,6 +562,8 @@ impl VirtualStateProcessor {
                 )))
                 .expect("expecting an open unbounded channel");
         }
+
+        true
     }
 
     pub(crate) fn virtual_finality_point(&self, virtual_ghostdag_data: &GhostdagData, pruning_point: Hash) -> Hash {
