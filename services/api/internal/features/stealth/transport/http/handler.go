@@ -111,12 +111,18 @@ func (h *Handler) ScanOutputs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	cursor := r.URL.Query().Get("cursor")
 	result, err := h.scanOutputs.Execute(r.Context(), app.ScanOutputsInput{
 		ViewTag:      uint8(viewTag),
 		FromDAAScore: fromDAAScore,
+		Cursor:       cursor,
 		Limit:        limit,
 	})
 
+	if errors.Is(err, app.ErrInvalidCursor) {
+		httpserver.BadRequest(w, "Invalid cursor format")
+		return
+	}
 	if err != nil {
 		httpserver.InternalError(w, err)
 		return
@@ -149,6 +155,7 @@ func (h *Handler) ScanOutputs(w http.ResponseWriter, r *http.Request) {
 		Outputs:      outputs,
 		LastDAAScore: result.LastDAAScore,
 		HasMore:      result.HasMore,
+		NextCursor:   result.NextCursor,
 	})
 }
 
