@@ -97,8 +97,7 @@ jobs:
           grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored;' mining-network-logs/pruning-utxo-import.log
           cargo test --release --locked -p kaspa-consensus --lib pruning_utxo_multiset_tests -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-multiset.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/pruning-utxo-multiset.log
-          cargo test --release --locked -p kaspa-consensus --lib measures_duplicate_preflight_overhead_against_streaming_store_write -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-import-benchmark.log
-          grep -F 'PRUNING_UTXO_IMPORT_BENCH entries=10000' mining-network-logs/pruning-utxo-import-benchmark.log
+          grep -F 'PRUNING_UTXO_IMPORT_BENCH entries=10000' mining-network-logs/pruning-utxo-import.log
       - name: Selected-profile sampled DAA and index failure contract
         run: |
           set -o pipefail
