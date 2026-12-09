@@ -97,8 +97,9 @@ class PlanNode:
             return {"getBlocksResponse": {"blockHashes": [h(n) for n in names], "blocks": [PLAN[n] for n in names]}}
         if command == "getBlockDagInfoRequest":
             virtual_daa = max((int(PLAN[n]["header"]["daaScore"]) for n in self.observed), default=0) + 1
+            tip_hashes = [h(self.observed[-1])] if self.observed else [self.identity[1]]
             return {"getBlockDagInfoResponse": {"networkName": self.identity[0], "pruningPointHash": self.identity[1],
-                                                "virtualDaaScore": str(virtual_daa), "tipHashes": [h(self.observed[-1])]}}
+                                                "virtualDaaScore": str(virtual_daa), "tipHashes": tip_hashes}}
         if command == "getVirtualSelectedParentChainFromBlockRequest":
             return {"getVirtualSelectedParentChainFromBlockResponse": self.delta(params["startHash"])}
         raise AssertionError(command)
@@ -449,7 +450,7 @@ def test_unaccepted_junk_spend_does_not_hold_readiness(node):
 
 def test_partial_history_does_not_track_pre_history_predecessors(node):
     reset_schema()
-    KeyValueStore.initialize_chain_identity("test", GENESIS, False)
+    KeyValueStore.initialize_chain_identity("test", GENESIS, False, expected_genesis=GENESIS)
     ingest(node, "B1", "B2", "B3", "B4", "B5")
     node.select(CHAIN_SPEND + [("B5", ["late"])])
     accept(node)
@@ -823,7 +824,7 @@ def test_pruned_start_declares_its_range_and_never_invents_balances():
     """History from a pruning point (B2): cb1 and its reward output predate it."""
     reset_schema()
     node = PlanNode(identity=("test", h("B2"), False))
-    KeyValueStore.initialize_chain_identity(*node.identity)
+    KeyValueStore.initialize_chain_identity(*node.identity, expected_genesis=GENESIS)
     ingest(node, "B2", "B3", "B4")
     node.select([("B3", ["pay"]), ("B4", ["spend"])])
     accept(node)

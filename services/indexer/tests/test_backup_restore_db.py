@@ -81,6 +81,8 @@ def verify_before_start(expected_identity):
     assert KeyValueStore.chain_identity()[0] == network
     assert (KeyValueStore.get("history_start_hash"), KeyValueStore.get("history_from_genesis")) == \
         (start, "true" if from_genesis else "false")
+    assert KeyValueStore.get("expected_genesis_hash") == GENESIS
+    KeyValueStore.verify_expected_genesis(GENESIS)
 
 
 def fresh(target_daa=None):
@@ -139,6 +141,21 @@ def test_restored_incomplete_history_backup_stays_incomplete(node):
         run_indexer(node, cursor_at("B4"))
         assert KeyValueStore.get(KeyValueStore.INCOMPLETE_KEY) == "backfill_in_progress"  # DAA 4 < target 10
         assert capabilities()["full_history_to_checkpoint"] is False
+
+
+def test_restored_partial_index_keeps_expected_genesis_and_rejects_reconfiguration(node):
+    reset_schema()
+    start = h("B2")
+    KeyValueStore.initialize_chain_identity("test", start, False, expected_genesis=GENESIS)
+    KeyValueStore.set("vspc_last_start_hash", start)
+    before = snapshot()
+    with use_database(backup_and_restore()):
+        assert KeyValueStore.chain_identity() == ("test", start)
+        KeyValueStore.verify_expected_genesis(GENESIS)
+        with pytest.raises(RuntimeError, match="expected Genesis"):
+            KeyValueStore.verify_expected_genesis("bb" * 32)
+        assert snapshot() == before
+        assert KeyValueStore.get("expected_genesis_hash") == GENESIS
 
 
 def test_restored_copy_with_a_wrong_chain_endpoint_stays_not_ready_and_intact(node):
