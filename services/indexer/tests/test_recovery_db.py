@@ -145,6 +145,7 @@ def snapshot():
             "history": {(a.address, a.transaction_id, a.is_input): a.amount
                         for a in s.execute(select(AddressTx)).scalars()},
             "cursor": durable_cursor(s),
+            "chain_blocks": set(s.execute(select(Block.hash).where(Block.is_chain_block.is_(True))).scalars()),
         }
     balances = {}
     for address, amount in view["unspent"].values():

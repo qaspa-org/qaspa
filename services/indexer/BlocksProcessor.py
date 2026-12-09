@@ -279,7 +279,6 @@ class BlocksProcessor(object):
         block_entity = Block(hash=block_hash,
                              accepted_id_merkle_root=block["header"]["acceptedIdMerkleRoot"],
                              difficulty=block["verboseData"]["difficulty"],
-                             is_chain_block=block["verboseData"].get("isChainBlock", False),
                              selected_parent_hash=block["verboseData"]["selectedParentHash"],
                              bits=block["header"]["bits"],
                              blue_score=int(block["header"]["blueScore"]),
@@ -292,6 +291,7 @@ class BlocksProcessor(object):
                              utxo_commitment=block["header"]["utxoCommitment"],
                              version=block["header"]["version"])
 
+        # is_chain_block is left to VirtualChainProcessor: it follows the applied selected chain, not this observation
         # Remove existing block_parents for this block (will be re-added)
         self.block_parents_to_add = [bp for bp in self.block_parents_to_add if bp.block_hash != block_hash]
 

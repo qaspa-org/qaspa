@@ -25,6 +25,7 @@ class Oracle:
         self.removed = set()  # ever lost selected-chain acceptance (including a move to another block)
         self.reaccepted = set()  # removed, then accepted again
         self.checkpoint = history_start
+        self.chain_blocks = set()  # stored selected-chain blocks of the complete prefix
 
     def observe_blocks(self, blocks):
         """blocks: iterable of (block hash, RPC block)."""
@@ -37,20 +38,21 @@ class Oracle:
 
     def observe_chain(self, chain):
         """chain: [(chain block hash, [accepted transaction ids])] after the history start, in chain order."""
-        accepted, checkpoint = {}, self.history_start
+        accepted, checkpoint, chain_blocks = {}, self.history_start, set()
         for block_hash, tx_ids in chain:
             if block_hash not in self.blocks or any(t not in self.txs for t in tx_ids):
                 break
             for t in tx_ids:
                 accepted.setdefault(t, block_hash)
             checkpoint = block_hash
+            chain_blocks.add(block_hash)
         for t, block_hash in self.accepted.items():
             if accepted.get(t) != block_hash:
                 self.removed.add(t)
         for t, block_hash in accepted.items():
             if t in self.removed and self.accepted.get(t) != block_hash:
                 self.reaccepted.add(t)
-        self.accepted, self.checkpoint = accepted, checkpoint
+        self.accepted, self.checkpoint, self.chain_blocks = accepted, checkpoint, chain_blocks
 
     def created(self):
         """Outputs of accepted transactions: outpoint -> (address, amount, script version)."""
@@ -84,7 +86,8 @@ class Oracle:
         return {"blocks": set(self.blocks), "raw": set(self.txs), "appearances": set(self.appearances),
                 "accepted": dict(self.accepted), "unspent": unspent,
                 "spent": {op: t for op, t in spends.items() if op in created},
-                "history": history, "balances": balances, "cursor": self.checkpoint}
+                "history": history, "balances": balances, "cursor": self.checkpoint,
+                "chain_blocks": set(self.chain_blocks)}
 
     def spends_outside_history(self):
         created = self.created()

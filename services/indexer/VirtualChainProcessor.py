@@ -167,6 +167,7 @@ def apply_virtual_chain_response(s, response, start_hash):
         removed_tx_ids = list(s.execute(select(Transaction.transaction_id)
                                         .where(Transaction.accepting_block_hash.in_(removed))).scalars())
         _unaccept(s, removed_tx_ids)
+        s.execute(update(Block).where(Block.hash.in_(removed)).values(is_chain_block=False))
 
     # 2. accept the prefix
     newly_accepted = []
@@ -185,6 +186,8 @@ def apply_virtual_chain_response(s, response, start_hash):
             _add_address_history(s, new_ids, block)
             newly_accepted.extend(new_ids)
     last_known_chain_block = prefix[-1][0].hash
+    # the API's latest chain block is the applied selected chain, in the same unit as its effects and cursor
+    s.execute(update(Block).where(Block.hash.in_([b.hash for b, _ in prefix])).values(is_chain_block=True))
 
     # outputs created anywhere in this batch exist before the batch's spends are applied
     _spend_inputs_of(s, newly_accepted)
