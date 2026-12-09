@@ -52,6 +52,13 @@ client.expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
 async def main():
     # Reject legacy/partial metadata before the first node request or any identity write.
     identity = KeyValueStore.chain_identity()
+    # A bound genesis history names its chain: a different configured genesis is a wrong deployment, refused before
+    # any node is used (an unserved genesis on a node proves nothing, so this cannot be left to the endpoint checks).
+    expected = client.expected_genesis
+    start = KeyValueStore.get("history_start_hash")
+    if identity is not None and expected and KeyValueStore.get("history_from_genesis") == "true" and start != expected:
+        raise RuntimeError(f"The index is not on the expected chain: its history starts at genesis {start}, "
+                           f"EXPECTED_GENESIS_HASH is {expected}")
     await client.initialize_all()
     while client.status:  # no endpoint verified against the bound identity (or, unbound, none synced and indexed)
         _logger.info(f'No verified synced indexed node yet ({client.status}). Waiting...')
