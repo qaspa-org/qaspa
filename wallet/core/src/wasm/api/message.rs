@@ -67,11 +67,18 @@ fn js_value_to_optional_u64(value: JsValue, field: &str) -> Result<Option<u64>> 
         return Ok(None);
     }
 
+    if value.is_bigint() {
+        let big_int: js_sys::BigInt = value.unchecked_into();
+        let v: u64 =
+            big_int.try_into().map_err(|v| Error::InvalidArgument(format!("{field}: unable to convert BigInt value {v:?}")))?;
+        return Ok(Some(v));
+    }
+
     if let Some(num) = value.as_f64() {
         return Ok(Some(f64_to_u64_safe_integer(num, field)?));
     }
 
-    Err(Error::InvalidArgument(format!("{field} must be a number")))
+    Err(Error::InvalidArgument(format!("{field} must be a number or bigint")))
 }
 
 fn u64_to_u8_checked(value: u64, field: &str) -> Result<u8> {

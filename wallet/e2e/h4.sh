@@ -260,10 +260,15 @@ if [ -n "$miner" ]; then
 fi
 selected_checkpoint >"$work/selected.json" || fail "H4 lost selected-chain acceptance at the paused checkpoint"
 
-# Qualified H4 must still refer to the exact Mining head whose H3 artifact was consumed.
+# Qualified H4 must still refer to the exact Mining head whose H3 artifact was consumed: PR #34's live head in
+# sibling mode, or the fixed same-checkout commit H4_MINING_COMMIT in combined mode (master), never PR #34 there.
 if [ -n "${H4_EXPECTED_MINING_HEAD:-}" ]; then
-    command -v gh >/dev/null 2>&1 || fail "gh is required for the final H3 provenance check"
-    current_mining_head="$(gh pr view 34 -R qaspa-org/qaspa --json headRefOid -q .headRefOid)"
+    if [ -n "${H4_MINING_COMMIT:-}" ]; then
+        current_mining_head="$H4_MINING_COMMIT"
+    else
+        command -v gh >/dev/null 2>&1 || fail "gh is required for the final H3 provenance check"
+        current_mining_head="$(gh pr view 34 -R qaspa-org/qaspa --json headRefOid -q .headRefOid)"
+    fi
     [ "$current_mining_head" = "$H4_EXPECTED_MINING_HEAD" ] || fail "Mining HEAD changed during H4: $H4_EXPECTED_MINING_HEAD -> $current_mining_head"
 fi
 

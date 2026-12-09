@@ -80,18 +80,41 @@ impl ClientManager {
     }
 
     pub async fn new_multi_listener_client(&self) -> GrpcClient {
-        GrpcClient::connect_with_args(
-            NotificationMode::MultiListeners,
-            format!("grpc://localhost:{}", self.rpc_port),
-            Some(self.context.clone()),
-            true,
-            None,
-            false,
-            Some(500_000),
-            Default::default(),
-        )
-        .await
-        .unwrap()
+        let url = format!("grpc://127.0.0.1:{}", self.rpc_port);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                panic!("Timed out connecting to gRPC server at {url} within 10 seconds");
+            }
+            let attempt_timeout = remaining.min(Duration::from_secs(1));
+            let last_error = match tokio::time::timeout(
+                attempt_timeout,
+                GrpcClient::connect_with_args(
+                    NotificationMode::MultiListeners,
+                    url.clone(),
+                    Some(self.context.clone()),
+                    true,
+                    None,
+                    false,
+                    Some(500_000),
+                    Default::default(),
+                ),
+            )
+            .await
+            {
+                Ok(Ok(client)) => return client,
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "connection attempt timed out".to_string(),
+            };
+
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                panic!("Failed to connect to gRPC server at {url} within 10 seconds: {last_error}");
+            }
+            tokio::time::sleep(Duration::from_millis(25).min(remaining)).await;
+        }
     }
 
     pub async fn new_client_pool<T: Send + 'static>(&self, pool_size: usize, distribution_channel_capacity: usize) -> ClientPool<T> {

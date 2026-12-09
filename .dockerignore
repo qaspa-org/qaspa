@@ -1,8 +1,7 @@
 # Docker ignore file for faster builds
 
-# Build artifacts
+# Build artifacts: compile the daemon from the checked-out source in Docker.
 target/
-!target/release/kaspad
 
 # Flutter wallet (huge, not needed for Rust tests)
 wallet/flutter/
