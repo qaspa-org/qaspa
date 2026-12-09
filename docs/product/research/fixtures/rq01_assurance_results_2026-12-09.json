@@ -1,0 +1,167 @@
+{
+  "elapsed_seconds": 0.334957,
+  "independent_c_element_checks": 227,
+  "independent_c_finalization_checks": 30,
+  "known_answers": {
+    "retained_empty_and_add_remove_vectors": 2,
+    "source_singleton_and_cumulative_pairs": 3
+  },
+  "libsodium": "1.0.18",
+  "limitations": [
+    "No Rust rebuild, live node, real signature or peer-network test.",
+    "Sample agreement and nonzero elements do not prove collision resistance, map-wide nonzero support, or PQ security.",
+    "Historical native traces use version 0 scripts only and skipped PoW.",
+    "No cumulative monetary-supply theorem, valid-state reduction, primality certificate or independent crypto audit.",
+    "No malformed snapshot, collision search, forged state or exploit reproduction."
+  ],
+  "native_traces": [
+    {
+      "archive": "rq01-native-dag-trace.zip",
+      "archive_sha256": "e3a75c05af68422de71b250f5e03eff79b6d72808b788eecc799f004274bc681",
+      "block_roots": 15,
+      "native_stage_b_version_1_coverage": false,
+      "script_lengths": {
+        "0": 18,
+        "1": 28
+      },
+      "script_versions": {
+        "0": 46
+      },
+      "source": "native TestConsensus / seeded MAINNET_PARAMS / PoW skipped / research only",
+      "trace_sha256": "e9c039ade3fbf88ef360f4efcf5a1e4fef803c1beac2a38b2cc860450638faab",
+      "unique_records": 46,
+      "virtual_roots": 15
+    },
+    {
+      "archive": "rq01-native-dag-daa-reacceptance.zip",
+      "archive_sha256": "3a3a28381472a4644d3f7228b8aecf2fe10d2b9348714b420dab59c1c9f7cfd8",
+      "block_roots": 15,
+      "native_stage_b_version_1_coverage": false,
+      "script_lengths": {
+        "0": 18,
+        "1": 24
+      },
+      "script_versions": {
+        "0": 42
+      },
+      "source": "native TestConsensus / seeded MAINNET_PARAMS / PoW skipped / research only",
+      "trace_sha256": "d4d677c5665e127059e0eaeda107d095961ca4dca335c7111182316644aede48",
+      "unique_records": 42,
+      "virtual_roots": 15
+    }
+  ],
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.16 (main, Oct 26 2026, 14:08:45) [Clang 23.1.3 ]",
+  "result": "PASS",
+  "schema": "rq01-assurance-checks-v1",
+  "seed": 20261209,
+  "source_commit": "c0aef05407bc542ab1e645d6940fea5dc94ee43a",
+  "source_manifest": {
+    "consensus/core/src/constants.rs": {
+      "git_blob_sha1": "94de9f598d7fbd8022dfa421e7ba75c9b4ce3525",
+      "sha256": "98073146c7d0e3104e2c74e56dce41e0b51a5d5220a54898442876c08b36b536"
+    },
+    "consensus/core/src/hashing/mod.rs": {
+      "git_blob_sha1": "b51bb68b7d40cd390658b5c9e04739316d7efc2c",
+      "sha256": "f37076dbd54ccf57c15717d31d32693aca3afa6d40762996d3ae9997c5148daf"
+    },
+    "consensus/core/src/muhash.rs": {
+      "git_blob_sha1": "0286596eba116db1e481edaf146dfaf9dd4fce2c",
+      "sha256": "74f2e0347a8374885ad7aafa68966587d4000e1dba12b797eafa94d5f5f05e66"
+    },
+    "consensus/src/consensus/mod.rs": {
+      "git_blob_sha1": "21fb7f8ee787b74665d04d52bdec9c52fe45b895",
+      "sha256": "2be5616c0b34d29132d513cfb572d60d0718e0db1ff66da76e074d6c6bfe36ad"
+    },
+    "consensus/src/pipeline/body_processor/body_validation_in_context.rs": {
+      "git_blob_sha1": "169cd510fadcc72195142e30444a553d9285c488",
+      "sha256": "05f0cd1a59d4c59327a34a80604436fb4e45beb6cfe4405a12656210bf93a759"
+    },
+    "consensus/src/pipeline/virtual_processor/processor.rs": {
+      "git_blob_sha1": "0001754684e65d840aca56904e4abe92c3843d63",
+      "sha256": "4b5c3de6d549f5673223a54f759a5d1853aac74cc0ef9bffb69a2c9767f41198"
+    },
+    "consensus/src/pipeline/virtual_processor/utxo_validation.rs": {
+      "git_blob_sha1": "57d40d829f5ffbc7b464d855fa5a39e1141d2f2c",
+      "sha256": "0e9ccdda7308572d2d1141d5475d8242c4bb3d8d5db33393b60372ec65a86770"
+    },
+    "consensus/src/processes/coinbase.rs": {
+      "git_blob_sha1": "d454abc6a3115f7dd1ddea9697238479ca3b16f1",
+      "sha256": "6541ea400e55d30cb2d01e87716f1c6cfc31ada781f81ad7f91e2bf3d6eb04a9"
+    },
+    "consensus/src/processes/difficulty.rs": {
+      "git_blob_sha1": "a93d4abe0721c4a16bfcc17b4a19946553e50a8a",
+      "sha256": "7aa6e56c140af55c1e737a7a4b627dcc9060f64c57094beaf9f6ff630f1b5757"
+    },
+    "consensus/src/processes/transaction_validator/tx_validation_in_isolation.rs": {
+      "git_blob_sha1": "d837df437a2364e7b854541a3b129f541a33b541",
+      "sha256": "7799fee934a35c2c04833ce6f8e4e0738aa35c22b15241d2c68a2ff519eeef45"
+    },
+    "consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs": {
+      "git_blob_sha1": "80a458ad98f5c5cf21e5674ed53a8c12c16247d4",
+      "sha256": "be497c0a2469ed2bdcc65d783b15df1793e5497e55bdb1e072c22e0f81b06a24"
+    },
+    "crypto/hashes/src/hashers.rs": {
+      "git_blob_sha1": "69e5a5ce6d589b3d522f5c093ffdd52045bb2cd1",
+      "sha256": "958651595a63f460fbba790277496c1121ac6b576a171e80ee0a982c6fd8b9f5"
+    },
+    "crypto/muhash/src/lib.rs": {
+      "git_blob_sha1": "fe94be0b68b954e09fd902786501015a28112e01",
+      "sha256": "b061448f4ef6368ae6c214ab1cf6e39a0626f0b105ffd12a336c43352359e516"
+    },
+    "crypto/muhash/src/u3072.rs": {
+      "git_blob_sha1": "3b8116beb440c9cb0013e207fb45c0704e940a38",
+      "sha256": "f3251c8d347aaf66e57bf48a2c929eeb8ab3cfbbeeb895b5fc1f3852b9719fd9"
+    },
+    "docs/product/research/fixtures/rq01_assurance_checks.py": {
+      "git_blob_sha1": "28b33e8e81d86f7193e275f16ff09d4c9b2f663d",
+      "sha256": "95ff496f201f71766ce565a7c636c3e5d7b3d1a4daab065d9c0814b37aee9292"
+    },
+    "docs/product/research/fixtures/rq01_native_muhash_verify.py": {
+      "git_blob_sha1": "f78e61d7c5910039a9dcf3f83004c609afd839fd",
+      "sha256": "c356925a827af88bad3dcf2f2ed45db29b7cbe97e9d80c32ca4155a86764886b"
+    },
+    "indexes/utxoindex/src/index.rs": {
+      "git_blob_sha1": "71cf39aec763be3a3ac2dd703b305b9996bb2659",
+      "sha256": "4855972d235157f85a0420d9f6e916a283c2f24518995869e30930d041c4d615"
+    },
+    "indexes/utxoindex/src/stores/supply.rs": {
+      "git_blob_sha1": "22ddbae9f78391b40ef48cc0f1a80e66c3c25913",
+      "sha256": "068a3c0ad243f812aebea574e3f876949f9eecc18b7accf70ad0d6862cf7d7eb"
+    },
+    "rpc/service/src/service.rs": {
+      "git_blob_sha1": "7ea333c92d25ca6e786ced63a2a0ee57bc652ba7",
+      "sha256": "ca3a361f06733f451531f05aeb8917cfc5c19cf106992b0f9acfaf71c0c3010b"
+    },
+    "testing/fixtures/pq_emission_reference.py": {
+      "git_blob_sha1": "b7ed93050688cfa3845900c152b7998b82986ecd",
+      "sha256": "5a1dd7430dddb0e9c08d8b7bda90ad5d188b9fb24dc9a6fbbc8caac109b8cbdb"
+    }
+  },
+  "synthetic": {
+    "corpus_sha256": "be01080ac31223c4825dcf36ac1671485630c71c46e0baceca047644722d3fea",
+    "exact_removals": 128,
+    "field_roundtrips": 128,
+    "field_sensitivity": [
+      "txid",
+      "index",
+      "accepting_daa",
+      "amount",
+      "coinbase",
+      "script_version",
+      "script_bytes"
+    ],
+    "partition_counts": [
+      1,
+      2,
+      7,
+      16,
+      64
+    ],
+    "permutations": 8,
+    "records": 128,
+    "root": "e579baf7cb5d0174305ca945b28d093b4c616ab9dbb8d4301812d63bbca3fda4",
+    "scope": "serialization shapes only; not valid transactions or native v1 consensus acceptance",
+    "version_1_32_byte_shapes": 64
+  }
+}

@@ -24,6 +24,29 @@ fn common_corpus_reconstructs_every_public_disposable_payment_key() {
 }
 
 #[test]
+fn independent_payment_fixtures_match_production_keygen_and_verifier() {
+    // Independent Python and OpenSSL implementations generated these public fixtures.
+    // Unlike the common corpus, their signatures do not originate in this crate.
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../docs/product/research/fixtures/mldsa_payment_independent_v1.json")).unwrap();
+    assert_eq!(fixture["schema_version"], 1);
+    assert_eq!(bytes(&fixture["context_hex"]), PAYMENT_CONTEXT);
+    let cases = fixture["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let key = PaymentKey::from_seed(&bytes(&case["seed_hex"])).unwrap();
+        let public_key = bytes(&case["public_key_hex"]);
+        assert_eq!(public_key.len(), 1312);
+        assert_eq!(key.public_key().as_bytes(), public_key, "{}", case["id"]);
+        for field in ["signature_hex", "openssl_signature_hex"] {
+            let signature = bytes(&case[field]);
+            assert_eq!(signature.len(), 2420);
+            assert!(verify_payment(&bytes(&case["message_hex"]), &signature, &public_key), "{} {field}", case["id"]);
+        }
+    }
+}
+
+#[test]
 fn common_corpus_signatures_require_exact_message_key_and_nonempty_context() {
     let corpus = corpus();
     let mut verified = 0;

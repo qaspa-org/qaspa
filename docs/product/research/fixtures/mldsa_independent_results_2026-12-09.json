@@ -1,0 +1,77 @@
+{
+  "status": "PASS",
+  "scope": "functional ML-DSA-44 conformance and interoperability, not an audit",
+  "source_baseline": "c0aef05407bc542ab1e645d6940fea5dc94ee43a",
+  "python_reference_commit": "9a462683e14f00bfde14e7c885569b52253cabc8",
+  "python": "3.12.16",
+  "cryptography": "50.0.0",
+  "openssl": "OpenSSL 4.0.1 9 Jun 2026",
+  "script_sha256": "9683a343326041c9b063fa0576bf4db97dad95b45781d07989081321cda571d7",
+  "qaspa_corpus": {
+    "keys_per_independent_implementation": 6,
+    "signatures_per_independent_implementation": 16,
+    "binding_controls_per_independent_implementation": 64,
+    "corpus_sha256": "cb1d258df7d0ef05d2182e21b7bc8494078bfaecc9120e0bdfda1256df71edef",
+    "encoding_check": [
+      "Encoding/commitment/resource checks passed: 6 keys, 5 shapes, 16 witnesses. SHA-256 cb1d258df7d0ef05d2182e21b7bc8494078bfaecc9120e0bdfda1256df71edef",
+      "ML-DSA verification is performed by the Rust corpus consumers, not this Python checker."
+    ]
+  },
+  "interoperability": {
+    "independent_fixture_sha256": "c36595d23fe0414e51d0a5d0471e7da3dbb329b21b785fa462953fe48ed483e2",
+    "rust_output_sha256": "f71efa3162b6c53d150ca21ff1ad845daac4bb7311c5782b8cfc98ae09339ee2",
+    "distinct_messages": 3,
+    "foreign_signatures_rechecked_by_both_references": 6,
+    "fresh_rust_signatures_accepted_by_each_reference": 3,
+    "fresh_openssl_signatures_accepted_by_python": 3
+  },
+  "nist": {
+    "repository_commit": "c719d09ba78c58c8a2083f0967c23fafb2e088bc",
+    "input_sha256": {
+      "ML-DSA-keyGen-FIPS204/prompt.json": "e452891e6849605ece0dedaf0d4cd216cda283abd950d7503921e7b46a3f7953",
+      "ML-DSA-keyGen-FIPS204/expectedResults.json": "2de20e48f07d0e3895b84197917f564504670f17c368a36eae1eed4bc20dbf85",
+      "ML-DSA-sigGen-FIPS204-tr1/prompt.json": "86899023a5ecea4885771516b1e89bd2b480313d21aff820075a2a73f05c9dbf",
+      "ML-DSA-sigGen-FIPS204-tr1/expectedResults.json": "944cc5224d1b310f6998f965e28f50dff91ca6179efc57dd6e20e74c2c6b9d07",
+      "ML-DSA-sigVer-FIPS204/prompt.json": "c079f98addbde09bb8a577fa37683fa592a32e82ea116f1de21c91eda8c8c9bb",
+      "ML-DSA-sigVer-FIPS204/expectedResults.json": "09404115e6ae01df4d7da39d26923f5e7d0f4f4aa8337968e06151ec322e4013"
+    },
+    "groups": [
+      {
+        "suite": "ML-DSA-keyGen-FIPS204",
+        "tgId": 1,
+        "passed": 25,
+        "expected_rejections": 0,
+        "deterministic": null
+      },
+      {
+        "suite": "ML-DSA-sigGen-FIPS204-tr1",
+        "tgId": 1,
+        "passed": 15,
+        "expected_rejections": 0,
+        "deterministic": true
+      },
+      {
+        "suite": "ML-DSA-sigGen-FIPS204-tr1",
+        "tgId": 25,
+        "passed": 15,
+        "expected_rejections": 0,
+        "deterministic": false
+      },
+      {
+        "suite": "ML-DSA-sigVer-FIPS204",
+        "tgId": 1,
+        "passed": 15,
+        "expected_rejections": 12,
+        "deterministic": null
+      }
+    ],
+    "not_exercised": [
+      "ML-DSA-65/87",
+      "prehash and external-mu/internal interfaces",
+      "expanded-key signing",
+      "ACVP certification service",
+      "zeroization, physical entropy quality and side-channel resistance"
+    ]
+  },
+  "elapsed_seconds": 2.914738
+}
