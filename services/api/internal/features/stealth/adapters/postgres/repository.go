@@ -213,12 +213,10 @@ func (r *Repository) ListOutputs(ctx context.Context, limit int, cursor string, 
 	}
 
 	var nextCursor string
-	if limit > 0 && len(outputs) > limit {
+	hasMore := limit > 0 && len(outputs) > limit
+	if hasMore {
 		outputs = outputs[:limit]
-	}
-	if len(outputs) > 0 && limit > 0 && len(outputs) == limit {
-		lastOutput := outputs[len(outputs)-1]
-		nextCursor = encodeOutputCursor(lastOutput)
+		nextCursor = encodeOutputCursor(outputs[len(outputs)-1])
 	}
 
 	return &app.ListResult{
