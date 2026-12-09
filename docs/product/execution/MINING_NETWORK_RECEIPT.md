@@ -1361,3 +1361,27 @@ The following remain outside this bounded software MVP B completion:
 - H6/public release and public launch authorization: **NOT RUN**.
 
 The H3/H4/H5 software money path is therefore qualified for the exact producer set above. This does not claim full Public Testnet/Mainnet readiness or physical-miner readiness.
+
+
+## 45. Current child-branch integration and exact Wallet head requalification — 9 December 2026
+
+This entry supplements §44 without changing its historical exact-pair evidence.
+
+### Current PR heads and branch ancestry
+
+- Mining #34 remains merged to `master`: final source `97a38771b7c398debd0b7f71505522093f624214`, squash merge `d0412f4e5eeb95e58ac1fc62fc28de1c3386834b`.
+- Wallet #37 remains open on `mvp/wallet-storage`; current head is `2f2456e8b0dc610ac96e60f0cf0fec5049257347`. Compared with its previously H4-qualified head `2893c852227e45c066331c4c97ec33f9e7c43239`, the current commit changes only `.github/workflows/wallet-stage-b.yml` and `wallet/e2e/h4_from_artifact.sh`; no Rust runtime source changed in that one-commit delta.
+- Services #35 remains open on `mvp/services`, head `77715f8119b5164c76d99866925d3441b0cffa79`.
+- Both child branches still have merge base `bc8f0e04983adb68fb9f4f6d0d1bff3ff7835f75`, which predates Mining #34's merge to master. They do not yet contain merge commit `d0412f4e`. Before merging either child PR, merge current `master` into the child branch using a **merge commit**, not squash; then rerun the branch's own checks. This preserves parent/child integration topology.
+
+### Current Wallet qualification
+
+- The previously qualified exact pair remains valid as historical evidence: Mining `97a38771` H3 → Wallet `2893c852` H4 → Services `77715f81` H5. H5 run `48268286593` / job `148247609072` explicitly reports `H5_JOIN=PASS` with H4 run `48280402572` and Mining run `48224576042`.
+- Wallet current HEAD `2f2456e8` triggered Wallet Stage B run `48305591087` / job `148309040670`. At this snapshot, native wallet regressions were in progress; binary builds, real-node rehearsal and H4 artifact consumption had not yet completed. Do not call H4 PASS for `2f2456e8` until that run publishes a matching receipt/artifact.
+- A Mining Network Baseline workflow also ran on the Wallet child branch: run `48305590893` / job `148309040519` failed during initial evidence capture because the old child checkout lacks `testing/fixtures/pq_emission_reference.py`, which arrived on master with the Mining merge. This is evidence of the branch's stale parent base, not a failure of the already-qualified Mining source `97a38771`. Integrate master into Wallet before interpreting or rerunning this branch-scoped Mining workflow.
+- Tests `48305590877` were queued; PQ Core `48305590894` was in progress; Package Trial `48305590958` was queued at the last check.
+- After Wallet's exact current H4 completes and the child branch is integrated with master, rerun Services H5 so the H5 receipt binds the final Wallet head and current Mining/master source set.
+
+### Scope boundary
+
+No Mining runtime change is implied by the Wallet workflow-only delta. Do not rewrite §44's exact H3/H4/H5 source identities: they remain valid for the exact producer pair stated there. This section records the newer open-branch state and the additional qualification needed before merging Wallet/Services.
