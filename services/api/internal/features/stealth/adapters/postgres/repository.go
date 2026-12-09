@@ -516,7 +516,7 @@ func decodeOutputCursor(cursor string) (uint64, string, int32, error) {
 		return 0, "", 0, fmt.Errorf("%w: expected format daa_score:tx_id[:output_index]", app.ErrInvalidCursor)
 	}
 	score, err := strconv.ParseUint(parts[0], 10, 64)
-	if err != nil {
+	if err != nil || score > uint64(1<<63-1) {
 		return 0, "", 0, fmt.Errorf("%w: invalid daa_score", app.ErrInvalidCursor)
 	}
 	if parts[1] == "" {
