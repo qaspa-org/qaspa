@@ -486,6 +486,19 @@ def test_acceptance_refuses_a_snapshot_that_could_predate_the_lock(node):
     assert snapshot()["cursor"] == GENESIS
 
 
+def test_a_second_indexer_process_is_refused(node):
+    import dbsession
+    dbsession.hold_writer_lock()
+    first = dbsession._writer_connection
+    try:
+        with pytest.raises(RuntimeError, match="another indexer"):
+            dbsession.hold_writer_lock()  # what a second process would do: another connection, same lock
+    finally:
+        first.invalidate()  # process exit: the server session ends
+    dbsession.hold_writer_lock()
+    dbsession._writer_connection.invalidate()
+
+
 def test_small_batches_match_one_batch(node, monkeypatch):
     monkeypatch.setattr(vcp_module, "MAX_ACCEPTED_BLOCKS_PER_BATCH", 1)
     ingest(node, "B1", "B2", "B3", "B4")

@@ -51,6 +51,26 @@ def require_schema(min_version=REQUIRED_SCHEMA_VERSION):
     return version
 
 
+WRITER_LOCK_ID = 0x7161737061_00
+_writer_connection = None
+
+
+def hold_writer_lock():
+    """
+    One indexer process writes a database: take a session-level advisory lock on a dedicated connection held for the
+    life of the process, and fail fast if another process holds it. Raw ingestion and the mapper assume that single
+    writer (row ids commit in order). The lock ends with the connection, also when the process dies.
+    """
+    global _writer_connection
+    from sqlalchemy import text
+    connection = engine.connect()
+    if not connection.execute(text("SELECT pg_try_advisory_lock(:id)"), {"id": WRITER_LOCK_ID}).scalar():
+        connection.invalidate()
+        raise RuntimeError("another indexer process is writing this database")
+    connection.commit()
+    _writer_connection = connection
+
+
 def dispose_engine():
     """Dispose the database engine, closing all connections."""
     global engine

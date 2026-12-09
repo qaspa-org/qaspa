@@ -7,7 +7,7 @@ import threading
 from BlocksProcessor import BlocksProcessor
 from TxAddrMappingUpdater import TxAddrMappingUpdater
 from VirtualChainProcessor import VirtualChainProcessor
-from dbsession import require_schema
+from dbsession import require_schema, hold_writer_lock
 from helper import KeyValueStore
 from kaspad.KaspadMultiClient import KaspadMultiClient
 
@@ -26,6 +26,7 @@ _logger = logging.getLogger(__name__)
 
 # the schema comes from the API migrations; do not create a divergent one here
 _logger.info(f'Database schema version {require_schema()}.')
+hold_writer_lock()
 
 kaspad_hosts = []
 
