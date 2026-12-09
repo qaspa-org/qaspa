@@ -686,7 +686,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 .clone()
                 .spawn_blocking(move |c| {
                     c.append_imported_pruning_point_utxos(&chunk, &mut multiset)?;
-                    Ok(multiset)
+                    Ok::<MuHash, kaspa_consensus_core::errors::pruning::PruningImportError>(multiset)
                 })
                 .await?;
         }
