@@ -2,8 +2,9 @@
 # Wallet Stage B funded scenario through the supported CLI path (`kaspa-cli pq ...`) on a real pq-devnet-1 node:
 # keys + verified backup -> covered payout -> mined rewards mature -> pay with change -> lost submission and process
 # kill between the durable marker and the RPC -> resume with the original bytes -> restore the earlier backup into a
-# clean profile -> discover the recovered funds -> spend them. Every amount is checked against the node over gRPC by
-# observe.py, which shares no code with the wallet.
+# clean profile -> discover the recovered funds -> spend them -> lost acknowledgement (the node accepts the submission,
+# its reply is dropped, the CLI is killed; restart, backup restore and reconcile keep the original operation). Every
+# amount is checked against the node over gRPC by observe.py, which shares no code with the wallet.
 #
 # Funding: by default this script runs its own miner to the wallet's payout address (a REHEARSAL, not H4). H4 uses
 # Mining's H3 receipt for the reward instead; see the Wallet PR.
@@ -197,7 +198,7 @@ grep -q 'allocated to' "$work/r1.out" && fail "the backup predates every allocat
 balance_matches_node r1
 
 echo "== spend recovered funds: a new covered batch for change, then pay bob"
-session r2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq keys generate 1 2 0" "batch 1 generated" \
+session r2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq keys generate 1 3 0" "batch 1 generated" \
     "pq backup export /work/alice-b1.wallet" "sha256 [0-9a-f]{64}"
 SHA_A1=$(grab r2 'sha256 ([0-9a-f]{64})')
 cp "$work/alice-b1.wallet" "$work/offline/"
@@ -218,6 +219,98 @@ want = {f"{sys.argv[2]}:0": 1234567891, f"{sys.argv[3]}:0": 200000000, f"{sys.ar
 assert {k: v[0] for k, v in u.items()} == want, u
 PY
 echo "   p3 $P3 spent recovered funds; bob holds exactly p1+p2+p3 on the node"
+
+echo "== lost acknowledgement: the submission reaches the node and is accepted there, the node's reply is dropped by a"
+echo "   proxy and the CLI is killed; after restart the original operation is reconciled, never re-signed or paid again"
+LA_TO=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"][5]["address"])' "$here/../../testing/fixtures/pq_payment_v1.json")
+LA_AMOUNT=250000000
+[ "$(observe utxos "$LA_TO")" = "{}" ] || fail "the lost-acknowledgement recipient is not fresh"
+observe mempool-all >"$work/la-mempool-before.json"
+rm -f "$work/forwarded"
+"$OBSERVER_PYTHON" "$here/hold_proxy.py" "$PROXY_PORT" "127.0.0.1:$BORSH_PORT" 3000 "$work/forwarded" drop-reply 2>/dev/null &
+proxy=$!; pids+=($proxy)
+sleep 1
+( KILLED_SESSION=1 session la0 alice2 "$PROXY_URL" "pq open alice" "opened alice" "pq send $LA_TO $LA_AMOUNT 1000000" "never" ) &
+lost_session=$!
+for _ in $(seq 120); do [ -f "$work/forwarded" ] && break; sleep 1; done
+[ -f "$work/forwarded" ] || fail "the submission never reached the proxy"
+# independent node observation, before the wallet runs again: exactly one new mempool transaction, paying LA_AMOUNT
+for _ in $(seq 30); do
+    observe mempool-all >"$work/la-mempool.json"
+    "$OBSERVER_PYTHON" - "$work/la-mempool-before.json" "$work/la-mempool.json" "$LA_AMOUNT" >"$work/la-node.json" 2>/dev/null <<'PY' && break
+import json, sys
+before = {t["txid"] for t in json.load(open(sys.argv[1]))}
+new = [t for t in json.load(open(sys.argv[2])) if t["txid"] not in before]
+assert len(new) == 1 and new[0]["outputs"][0] == int(sys.argv[3]) and new[0]["txid"] and new[0]["full_hash"], new
+print(json.dumps(new[0]))
+PY
+    sleep 1
+done
+[ -s "$work/la-node.json" ] || fail "the node did not accept the forwarded submission into its mempool"
+LA_TX=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["txid"])' "$work/la-node.json")
+kill_cli
+wait "$lost_session" 2>/dev/null || true
+kill "$proxy" 2>/dev/null || true
+wait "$proxy" 2>/dev/null || true
+! grep -q 'submitted: txid=' "$work/la0.out" || fail "the CLI received the node's acknowledgement"
+echo "   the node holds $LA_TX in its mempool; the CLI got no reply and was killed"
+
+echo "== after restart: the saved operation is the node's transaction byte for byte; the same intent, also with another"
+echo "   fee envelope, is refused; a backup taken now carries the possibly-submitted operation"
+session la1 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status" "possibly submitted" \
+    "pq send $LA_TO $LA_AMOUNT 1000000" "unresolved payment $ID" \
+    "pq send $LA_TO $LA_AMOUNT 2000000" "unresolved payment $ID" \
+    "pq backup export /work/alice-la.wallet" "sha256 [0-9a-f]{64}" \
+    "pq status" "possibly submitted"
+LA_ID=$(grab la1 "^operation ($ID) possibly submitted[^:]*: txid=$LA_TX ")
+LA_LINE="^operation $LA_ID possibly submitted[^:]*: txid=$LA_TX to=$LA_TO amount=$LA_AMOUNT fee=(\\d+) change=(\\d+) inputs=(\\S+) attempts=1 full_hash=(\\w+) witness_sha256=(\\w+)"
+"$OBSERVER_PYTHON" - "$work/la1.out" "$work/la-node.json" "$LA_LINE" <<'PY' || fail "the saved operation differs from the node's transaction"
+import json, re, sys
+outs = [json.loads(l)["output"] for l in open(sys.argv[1])]
+node = json.load(open(sys.argv[2]))
+fee, change, inputs, full_hash, witness = re.search(sys.argv[3], outs[3], re.M).groups()  # the first pq status
+assert (full_hash, witness, int(fee)) == (node["full_hash"], node["witness_sha256"], node["fee"]), (full_hash, witness, fee, node)
+assert sorted(inputs.split(",")) == sorted(node["inputs"]), (inputs, node["inputs"])
+assert node["outputs"][1:] == ([int(change)] if int(change) else []), (change, node["outputs"])
+assert re.search(sys.argv[3], outs[-1], re.M), "the refused sends changed the saved operation"
+ops = lambda out: sorted(re.findall(r"^operation (\S+) ", out, re.M))
+assert ops(outs[3]) == ops(outs[-1]), "a refused send created an operation"
+print(f"   op {node['txid']}: inputs {node['inputs']}, outputs {node['outputs']}, fee {fee}: wallet = node")
+PY
+LA_HASH=$(grab la1 "^operation $LA_ID .*full_hash=(\\w+)"); LA_WIT=$(grab la1 "^operation $LA_ID .*witness_sha256=(\\w+)")
+
+echo "== restore that backup into a clean profile: the possibly-submitted operation comes back with the same bytes"
+session la2 alice3 "$NODE_URL" "pq restore /work/alice-la.wallet" "restored alice" "pq status" "possibly submitted"
+grep -q "^operation $LA_ID possibly submitted[^:]*\\[restored\\]: txid=$LA_TX .*full_hash=$LA_HASH witness_sha256=$LA_WIT" \
+    <("$OBSERVER_PYTHON" -c 'import json,sys; [print(json.loads(l)["output"]) for l in open(sys.argv[1])]' "$work/la2.out") \
+    || fail "the restored operation lost its original bytes"
+
+echo "== reconcile the original operation against the node, mine, then resume it from both profiles: nothing is resent"
+session la3 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $LA_ID" "^operation $ID [a-z]"
+[ "$(op_state la3 "$LA_ID")" = "submitted" ] || fail "the node's mempool entry did not reconcile $LA_ID to submitted"
+mine 8
+session la4 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq resume $LA_ID" "^operation $ID [a-z]"
+session la5 alice3 "$NODE_URL" "pq open alice" "opened alice" "pq resume $LA_ID" "^operation $ID [a-z]"
+for s in la4 la5; do
+    [ "$(op_state $s "$LA_ID")" = "accepted" ] || fail "$s: $LA_ID not accepted"
+    grab $s "^operation $LA_ID accepted[^:]*: txid=($LA_TX) .* attempts=1 full_hash=$LA_HASH witness_sha256=$LA_WIT" >/dev/null \
+        || fail "$s: resume changed or resubmitted the original operation"
+done
+observe utxos "$LA_TO" >"$work/la-to.json"
+"$OBSERVER_PYTHON" "$here/observe.py" "$NODE_GRPC" selected --current "$LA_TX" >"$work/la-selected.json"
+observe mempool-all >"$work/la-mempool-after.json"
+"$OBSERVER_PYTHON" - "$work/la-to.json" "$work/la-selected.json" "$work/la-mempool-after.json" "$work/la-node.json" "$LA_AMOUNT" <<'PY' \
+    || fail "the node does not show exactly one payment"
+import json, sys
+u, selected, mempool, node = (json.load(open(p)) for p in sys.argv[1:5])
+txid = node["txid"]
+assert {k: v[0] for k, v in u.items()} == {f"{txid}:0": int(sys.argv[5])}, ("not exactly one output to the recipient", u)
+assert txid in selected["accepted"], ("not accepted on the selected chain", selected)
+spent = set(node["inputs"])
+assert not [t for t in mempool if spent & set(t["inputs"])], ("another transaction spends the same inputs", mempool)
+print(f"   {txid}:0 = {sys.argv[5]} is the recipient's only output, accepted on the selected chain; no other spend pending")
+PY
+echo "   lost acknowledgement: $LA_ID ($LA_TX) accepted once, with the original txid, full hash and witnesses"
 
 echo "== send-all: alice's 40+ outputs exceed one compact transaction and are refused; bob sweeps his 3 outputs"
 session s1 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq receive from-bob" "^(qaspa-dev1[0-9a-z]+)" \
