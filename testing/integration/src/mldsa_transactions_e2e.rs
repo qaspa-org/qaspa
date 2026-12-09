@@ -466,7 +466,11 @@ async fn spendable_funding(node: &TestNode, address: &Address, minimum: u64) -> 
     Err("insufficient mature funding UTXOs".into())
 }
 
-async fn fund_mldsa_wallet(network: &TestNetwork, miner: &SchnorrWallet, recipient: &MLDSAWallet) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
+async fn fund_mldsa_wallet(
+    network: &TestNetwork,
+    miner: &SchnorrWallet,
+    recipient: &MLDSAWallet,
+) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
     // A raw legacy ML-DSA public key exceeds the 150-byte simnet coinbase
     // payload limit. Mine to a valid Schnorr payout and fund ML-DSA via a
     // normal signed transaction. The strict PQ-only profile is separate.

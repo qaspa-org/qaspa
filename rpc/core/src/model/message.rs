@@ -1553,7 +1553,8 @@ impl Deserializer for GetUtxosByScriptVersionRequest {
 const SCRIPT_VERSION_CURSOR_PREFIX_LEN: usize = std::mem::size_of::<u16>() + std::mem::size_of::<u64>();
 const SCRIPT_VERSION_CURSOR_OUTPOINT_LEN: usize = kaspa_hashes::HASH_SIZE + std::mem::size_of::<u32>();
 const MIN_SCRIPT_VERSION_CURSOR_KEY_LEN: usize = SCRIPT_VERSION_CURSOR_PREFIX_LEN + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN;
-const MAX_SCRIPT_VERSION_CURSOR_KEY_LEN: usize = SCRIPT_VERSION_CURSOR_PREFIX_LEN + MAX_SCRIPTS_SIZE + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN;
+const MAX_SCRIPT_VERSION_CURSOR_KEY_LEN: usize =
+    SCRIPT_VERSION_CURSOR_PREFIX_LEN + MAX_SCRIPTS_SIZE + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN;
 
 fn validate_script_version_cursor_key_len(key_len: usize) -> std::io::Result<()> {
     if !(MIN_SCRIPT_VERSION_CURSOR_KEY_LEN..=MAX_SCRIPT_VERSION_CURSOR_KEY_LEN).contains(&key_len) {
@@ -1565,9 +1566,7 @@ fn validate_script_version_cursor_key_len(key_len: usize) -> std::io::Result<()>
 fn validate_script_version_cursor_key(key: &[u8]) -> std::io::Result<()> {
     validate_script_version_cursor_key_len(key.len())?;
     let script_len = u64::from_le_bytes(
-        key[std::mem::size_of::<u16>()..SCRIPT_VERSION_CURSOR_PREFIX_LEN]
-            .try_into()
-            .expect("fixed-width script length field"),
+        key[std::mem::size_of::<u16>()..SCRIPT_VERSION_CURSOR_PREFIX_LEN].try_into().expect("fixed-width script length field"),
     );
     let expected_key_len = (SCRIPT_VERSION_CURSOR_PREFIX_LEN as u64)
         .checked_add(script_len)
@@ -4558,8 +4557,7 @@ mod rpc_script_version_cursor_tests {
     #[test]
     fn rejects_embedded_script_length_mismatch() {
         let mut key = canonical_index_key(&[]);
-        key[std::mem::size_of::<u16>()..SCRIPT_VERSION_CURSOR_PREFIX_LEN]
-            .copy_from_slice(&1u64.to_le_bytes());
+        key[std::mem::size_of::<u16>()..SCRIPT_VERSION_CURSOR_PREFIX_LEN].copy_from_slice(&1u64.to_le_bytes());
         let bytes = cursor_wire_bytes(key.len() as u32, &key);
         let error = decode(&bytes).expect_err("mismatched embedded script length must be rejected");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
