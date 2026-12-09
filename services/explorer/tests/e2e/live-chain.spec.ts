@@ -148,3 +148,25 @@ test("a real PQ payment: the recipient shows the exact amount and the transactio
   await expect(page.getByText("Sig Op Count").first()).toBeVisible(); // the inputs table rendered, so the count below is real
   await expect(page.getByTestId("input-amount-unknown")).toHaveCount(0);
 });
+
+// integrated.sh: LIVE_TX_STATE="<txid>=accepted|removed" at a closed checkpoint (a reorg removed or reaccepted it).
+test("selected-chain state of a transaction: removed is Not accepted, reaccepted names its new block", async ({
+  page,
+  request,
+}) => {
+  test.skip(!process.env.LIVE_TX_STATE, "no integrated reorg checkpoint");
+  const [txid, state] = process.env.LIVE_TX_STATE!.split("=");
+  const r = await request.get(`${apiBase}/transactions/${txid}`);
+  expect(r.status()).toBe(200); // a removed transaction keeps its raw observation
+  const tx = await r.json();
+  expect(tx.is_accepted).toBe(state === "accepted");
+  await page.goto(`/transactions/${txid}`);
+  if (state === "accepted") {
+    await expect(page.getByText("Not accepted")).toHaveCount(0);
+    await expect(page.getByText("Accepted", { exact: true })).toBeVisible();
+    await expect(page.getByText(tx.accepting_block_hash).first()).toBeVisible();
+  } else {
+    await expect(page.getByText("Not accepted")).toBeVisible();
+    await expect(page.getByText("Transaction is not accepted.")).toBeVisible();
+  }
+});

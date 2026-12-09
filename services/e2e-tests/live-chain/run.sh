@@ -19,6 +19,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 services=$(cd "$here/../.." && pwd)
 repo=$(cd "$services/.." && pwd)
+# LIVE_SCENARIO=integrated: the three-node wallet-CLI scenario with recovery (G7.5/G8); see integrated.sh for its inputs
+if [[ "${LIVE_SCENARIO:-}" == integrated ]]; then exec "$here/integrated.sh"; fi
 : "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${DATABASE_URL:?}" "${PYTHON:?}"
 MINE_SECONDS=${MINE_SECONDS:-40}
 RPC_PORT=${RPC_PORT:-26610}
@@ -304,75 +306,19 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
     pids+=($!)
     SOCKET_PORT=$((API_PORT + 2))
-    docker build -q -t qaspa-socket-live:dev "$services/socket" >/dev/null
-    # On Linux Docker's bridge cannot reach a node bound to host loopback. Keep both services on
-    # loopback using host networking and the existing gunicorn entrypoint; Docker Desktop uses its host alias.
-    if [[ "$(uname -s)" == Linux ]]; then
-        socket_container=$(docker run -d --rm --network host --no-healthcheck \
-            -e KASPAD_HOST_1="127.0.0.1:$RPC_PORT" qaspa-socket-live:dev \
-            gunicorn -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120)
-    else
-        socket_container=$(docker run -d --rm -p "127.0.0.1:$SOCKET_PORT:8081" \
-            -e KASPAD_HOST_1="host.docker.internal:$RPC_PORT" qaspa-socket-live:dev)
-    fi
+    # shellcheck source=browser.sh
+    source "$here/browser.sh"
+    start_socket_server "$RPC_PORT"
     trap 'docker rm -f "$socket_container" >/dev/null 2>&1 || true; cleanup' EXIT
-    explorer() { # port api_port: production build (the API URL is baked in at build time), then react-router-serve
-        (cd "$services/explorer" && VITE_API_BASE="http://127.0.0.1:$2" VITE_SOCKET_URL="http://127.0.0.1:$SOCKET_PORT" \
-            npx react-router build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
-        # copied under node_modules so the server bundle still resolves its dependencies; react-router-serve
-        # finds build/client relative to its working directory
-        local out="$services/explorer/node_modules/.live-explorer-$1"
-        rm -rf "$out" && mkdir -p "$out" && cp -R "$services/explorer/build" "$out/build"
-        (cd "$out" && HOST=127.0.0.1 PORT=$1 \
-            exec "$services/explorer/node_modules/.bin/react-router-serve" build/server/index.js) >"$work/explorer-$1.log" 2>&1 &
-        pids+=($!)
-    }
-    explorer 5174 "$API_PORT"
-    explorer 5175 $((API_PORT + 1))
+    start_explorer 5174 "$API_PORT"
+    start_explorer 5175 $((API_PORT + 1))
     wait_for 120 "explorer" curl -fsS http://127.0.0.1:5174/ || { cat "$work/explorer-5174.log"; exit 1; }
     wait_for 120 "wrong-chain explorer" curl -fsS http://127.0.0.1:5175/
     wait_for 60 "socket server" curl -fsS "http://127.0.0.1:$SOCKET_PORT/docs"
     # Live hints and exact money verification have different observation checkpoints.
     # During mining /ready must remain free to report an incomplete index; never relax it to satisfy a test.
     wait_for 60 "initial verified index" curl -fsS "http://127.0.0.1:$API_PORT/ready"
-    browser_tests() {
-        local phase=$1; shift
-        (cd "$services/explorer" && CI=1 TEST_BASE_URL=http://127.0.0.1:5174 LIVE_PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
-            LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_WRONG_CHAIN_BASE_URL=http://127.0.0.1:5175 LIVE_MONEY="$live_money" LIVE_H4_RECEIPT="$h4_receipt" \
-            LIVE_START_MINING="$work/start-browser-miner" PLAYWRIGHT_JSON_OUTPUT_FILE="$work/browser-$phase.json" \
-            npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --forbid-only --reporter=line,json "$@") \
-            || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; curl -sS "http://127.0.0.1:$API_PORT/ready" || true; return 1; }
-    }
-
-    # Start real mining only when a live browser has captured its initial balance.
-    (
-        wait_for 120 "browser baseline" test -s "$work/start-browser-miner"
-        exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
-            --threads 2 --target-bps 1 --stats-port 0
-    ) >>"$work/miner.log" 2>&1 &
-    browser_miner=$!
-    pids+=($browser_miner)
-    live_pattern='socket block hints refresh|missed real socket hints recover'
-    browser_tests live --grep "$live_pattern"
-    kill -TERM "$browser_miner"; wait "$browser_miner" 2>/dev/null || true
-
-    # The prior CI failure occurred because the exact money test raced the live miner and /ready correctly returned 503.
-    # Stop funding, require the actual selected-chain cursor and a successful readiness response, then verify the UI.
-    (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
-        "$PYTHON" -c "from tests import live_check; live_check.wait_caught_up(timeout=300)") \
-        || { tail -40 "$work/indexer.log"; exit 1; }
-    wait_for 60 "verified index after live events" curl -fsS "http://127.0.0.1:$API_PORT/ready" \
-        || { curl -sS "http://127.0.0.1:$API_PORT/ready"; tail -40 "$work/indexer.log"; exit 1; }
-    browser_tests checkpoint --grep-invert "$live_pattern"
-    "$PYTHON" - "$work/browser-live.json" "$work/browser-checkpoint.json" <<'PY'
-import json,sys
-total=0
-for filename, expected in zip(sys.argv[1:], (2, 5)):
-    stats=json.load(open(filename))["stats"]
-    assert stats["expected"] == expected and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
-    total += stats["expected"]
-print(f"Browser qualification: {total} passed, 0 skipped, 0 failed, 0 flaky")
-PY
+    browser_qualification "$RPC_PORT"
 fi
 
 if [[ -n "$h4_receipt" ]]; then
