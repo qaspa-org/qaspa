@@ -551,7 +551,7 @@ class Endpoint:
 
     async def request(self, command, params=None, timeout=60, retry=0):
         if command == "getBlockDagInfoRequest":
-            return {"getBlockDagInfoResponse": {"networkName": self.network, "pruningPointHash": GENESIS,
+            return {"getBlockDagInfoResponse": {"networkName": self.network, "pruningPointHash": h("B2"),
                                                 "virtualDaaScore": str(self.daa)}}
         if command == "getBlockRequest":
             known = {GENESIS} | {h(n) for n in self.node.observed} - self.hidden
@@ -566,7 +566,7 @@ class Endpoint:
 
 def via(endpoints):
     c = KaspadMultiClient([])
-    c.kaspads, c.identity = list(endpoints), KeyValueStore.anchor
+    c.kaspads, c.identity, c.stored_block = list(endpoints), KeyValueStore.anchor, KeyValueStore.block_stored
     asyncio.run(c.initialize_all())
     return VirtualChainProcessor(c, None)
 

@@ -130,3 +130,9 @@ def anchor():
             return None
         network, block_hash = identity
         return network, block_hash, s.execute(select(Block.daa_score).where(Block.hash == block_hash)).scalar()
+
+
+def block_stored(block_hash):
+    from models.Block import Block
+    with session_maker() as s:
+        return s.execute(select(Block.hash).where(Block.hash == block_hash)).first() is not None

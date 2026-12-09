@@ -29,6 +29,7 @@ class KaspadMultiClient(object):
         # anchor is the durable cursor (or history start) the next request continues from.
         self.identity = lambda: None
         self.expected_genesis = ""
+        self.stored_block = lambda block_hash: False  # is this block in the index (same chain up to it)?
         self.status = "unavailable"  # "" when an endpoint is usable, else the best reason none is
 
     def __get_kaspad(self):
@@ -64,31 +65,35 @@ class KaspadMultiClient(object):
                 return "unknown_identity"
             if dag["networkName"] != network:
                 return "wrong_chain"
-            await self._verify_genesis(k, self.expected_genesis)
-        except RuntimeError:
-            return "wrong_chain"
+            # Genesis is a pruning-proof header that a node synced from a pruning point may not serve (node source:
+            # pruning_processor/processor.rs keeps proof headers only with a valid status; get_block needs one), so an
+            # unserved genesis proves nothing; a served block with parents under that hash is another chain.
+            genesis = await self._block_or_none(k, self.expected_genesis) if self.expected_genesis else None
+            if genesis is not None and genesis["header"].get("parents"):
+                return "wrong_chain"
+            if await self._block_or_none(k, anchor) is not None:  # a block hash commits to its whole past
+                return "ok" if k.is_synced and k.is_utxo_indexed else "lagging"
+            if anchor_daa is None:
+                return "unknown_identity"
+            if int(dag.get("virtualDaaScore") or 0) < anchor_daa:
+                return "lagging"  # never used: its tip must not replace the verified cursor
+            pruning = await self._block_or_none(k, dag.get("pruningPointHash"))
+            if pruning is None:
+                return "unknown_identity"
+            if int(pruning["header"]["daaScore"]) <= anchor_daa:
+                return "wrong_chain"  # it retains history back past the anchor, yet does not know the anchor
+            # pruned past the anchor: the same chain only if its genesis or its pruning point is one we indexed
+            same_chain = genesis is not None or self.stored_block(dag["pruningPointHash"])
+            return "history_unavailable" if same_chain else "unknown_identity"
         except Exception:
             return "unavailable"
+
+    @classmethod
+    async def _block_or_none(cls, k, block_hash):
         try:
-            await self._require_block(k, anchor)
-            known = True
+            return await cls._require_block(k, block_hash)
         except RuntimeError:
-            known = False
-        except Exception:
-            return "unavailable"
-        if known:
-            return "ok" if k.is_synced and k.is_utxo_indexed else "lagging"
-        if anchor_daa is None:
-            return "unknown_identity"
-        if int(dag.get("virtualDaaScore") or 0) < anchor_daa:
-            return "lagging"  # never used: its tip must not replace the verified cursor
-        try:
-            pruning = await self._require_block(k, dag.get("pruningPointHash"))
-            if int(pruning["header"]["daaScore"]) > anchor_daa:
-                return "history_unavailable"
-        except Exception:
-            return "unknown_identity"
-        return "wrong_chain"  # past the anchor, history retained, yet the anchor is unknown
+            return None
 
     @staticmethod
     async def _require_block(k, block_hash):
@@ -110,9 +115,6 @@ class KaspadMultiClient(object):
             except RuntimeError as exc:
                 raise RuntimeError(f"kaspad is not on the expected chain: {exc}") from exc
             _logger.info("Node has the expected genesis %s.", expected_genesis)
-
-    async def verify_expected_genesis(self, expected_genesis):
-        await self._verify_genesis(self.__get_kaspad(), expected_genesis)
 
     async def bootstrap_identity(self, expected_genesis):
         """Read bootstrap metadata from one selected endpoint, not a mixture of failover responses."""

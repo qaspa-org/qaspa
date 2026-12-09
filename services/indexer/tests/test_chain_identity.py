@@ -16,10 +16,10 @@ IDENTITY = ("kaspa-devnet", ANCHOR, 50)  # the durable cursor block and its DAA 
 
 class FakeNode:
     def __init__(self, name, network="kaspa-devnet", blocks=(ANCHOR, GENESIS), daa=100, pruning_daa=0, up=True,
-                 synced=True):
+                 synced=True, genesis_parents=False):
         self.kaspad_host, self.kaspad_port = name, "1"
         self.network, self.blocks, self.daa, self.pruning_daa = network, set(blocks), daa, pruning_daa
-        self.up, self.synced, self.p2p_id = up, synced, None
+        self.up, self.synced, self.p2p_id, self.genesis_parents = up, synced, None, genesis_parents
         self.node_id = name + "-1"
         self.during_request = None  # called while a data request is in flight
         self.is_utxo_indexed = self.is_synced = None
@@ -42,7 +42,7 @@ class FakeNode:
                 return {"getBlockResponse": {"block": {"header": {"daaScore": str(self.pruning_daa), "parents": [{}]},
                                                        "verboseData": {"hash": h}}}}
             if h in self.blocks:
-                return {"getBlockResponse": {"block": {"header": {"parents": [] if h == GENESIS else [{}]},
+                return {"getBlockResponse": {"block": {"header": {"parents": [] if h == GENESIS and not self.genesis_parents else [{}]},
                                                        "verboseData": {"hash": h}}}}
             return {"getBlockResponse": {"error": {"message": "block not found"}}}
         if self.during_request:
@@ -52,8 +52,9 @@ class FakeNode:
         return {"node": self.kaspad_host}
 
 
-def client(*nodes, identity=IDENTITY, genesis=GENESIS):
+def client(*nodes, identity=IDENTITY, genesis=GENESIS, stored=()):
     c = KaspadMultiClient([])
+    c.stored_block = lambda block_hash: block_hash in stored
     c.kaspads = list(nodes)
     c.identity = lambda: identity
     c.expected_genesis = genesis
@@ -80,12 +81,20 @@ def test_correct_chain_insufficient_range_is_history_unavailable():
     unusable(client(FakeNode("pruned", blocks=(GENESIS,), pruning_daa=80)), "history_unavailable")
 
 
+def test_pruned_node_without_genesis_is_identified_by_an_indexed_pruning_point():
+    """A node synced from a pruning point may not serve genesis: that alone is not a wrong chain."""
+    assert used(client(FakeNode("no-genesis", blocks=(ANCHOR,)))) == "no-genesis"  # the anchor proves the chain
+    pruned = dict(blocks=(), pruning_daa=80)
+    unusable(client(FakeNode("pruned", **pruned), stored=(PRUNING,)), "history_unavailable")
+    unusable(client(FakeNode("pruned", **pruned)), "unknown_identity")  # nothing ties it to the indexed chain
+
+
 def test_correct_chain_behind_cursor_is_lagging_not_a_new_start():
     unusable(client(FakeNode("behind", blocks=(GENESIS,), daa=40)), "lagging")
     unusable(client(FakeNode("not-synced", synced=False)), "lagging")
 
 
-@pytest.mark.parametrize("bad", [dict(network="kaspa-mainnet"), dict(blocks=(ANCHOR,)), dict(blocks=(GENESIS,))],
+@pytest.mark.parametrize("bad", [dict(network="kaspa-mainnet"), dict(genesis_parents=True), dict(blocks=(GENESIS,))],
                          ids=["other-network", "other-genesis", "anchor-unknown-past-it"])
 def test_wrong_genesis_or_network_fails_closed(bad):
     unusable(client(FakeNode("bad", **bad)), "wrong_chain")

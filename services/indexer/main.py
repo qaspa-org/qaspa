@@ -45,6 +45,7 @@ shutdown_event = threading.Event()
 
 
 client.identity = KeyValueStore.anchor
+client.stored_block = KeyValueStore.block_stored
 client.expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
 
 
@@ -68,7 +69,7 @@ async def main():
         await client.initialize_all()
     else:
         _, start_hash = identity
-    await client.verify_expected_genesis(expected_genesis)
+    # bootstrap_identity verified the genesis; a bound index verifies every endpoint in initialize_all
 
     _logger.info(f"Start hash: {start_hash}, network: {KeyValueStore.get('network_name')}")
 
