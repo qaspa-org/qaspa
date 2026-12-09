@@ -9,6 +9,8 @@ Commit boundaries (indexer, this branch):
   accepted VirtualChainProcessor.apply_virtual_chain_response + the caller's commit: removals, accepted additions,
            UTXO/address-history/stealth state and the cursor in one SQL transaction, under an advisory lock, only while
            the response's start hash is still the durable cursor. Effects and cursor cannot diverge.
+  mapping  TxAddrMappingUpdater.step: output/input address mappings and both id counters in one SQL transaction; an
+           input passed before its previous output is stored is mapped by the pass that stores that output.
   flags    KeyValueStore.set without a session (index_incomplete_reason on RPC failure): a coverage flag, no money.
 Raw resume is the acceptance cursor (main.py starts BlocksProcessor at it), so raw replay after any crash is a
 superset of what was lost and is idempotent by canonical keys.
@@ -28,7 +30,8 @@ from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_res
     CURSOR_KEY, INCOMPLETE_KEY
 from dbsession import session_maker
 from helper import KeyValueStore
-from models import AddressTx, Transaction, TxOutput, Utxo
+from models import AddressTx, Transaction, TxAddrMapping, TxOutput, Utxo
+from TxAddrMappingUpdater import TxAddrMappingUpdater
 from models.Block import Block
 from models.TransactionBlock import TransactionBlock
 from tests.oracle import Oracle
@@ -362,6 +365,42 @@ def test_missing_previous_output(node):
     assert oracle.spends_outside_history() == {(h("ancient"), 0): h("late")}
     assert st["balances"] == {ADDR_BOB: 29_000, ADDR_MINER: 19_000, ADDR_DAVE: 10_000}
     assert (ADDR_DAVE, h("late"), True) not in st["history"]
+
+
+def mapping_pass():
+    updater = TxAddrMappingUpdater()
+    updater.precondition()
+    updater.step()
+    with session_maker() as s:
+        return set(s.execute(select(TxAddrMapping.transaction_id, TxAddrMapping.address)).all())
+
+
+def test_missing_address_mapping_prerequisite(node, monkeypatch):
+    # The spender is stored and passed by the input counter before the output it spends exists.
+    ingest(node, "B3", "B4")
+    assert mapping_pass() == {(h("spend"), ADDR_BOB)}
+    assert int(KeyValueStore.get("last_id_counter_inputs")) == 1
+
+    # The pass storing that output can crash: nothing of it is kept, and the retry completes the mapping.
+    ingest(node, "B1", "B2")
+    crash_at_commit(monkeypatch)
+    with pytest.raises(Crash):
+        mapping_pass()
+    monkeypatch.undo()
+    assert int(KeyValueStore.get("last_id_counter_outputs")) == 1
+    recovered = mapping_pass()
+    assert (h("spend"), ADDR_ALICE) in recovered
+    assert recovered == expected(node).address_mapping()
+
+    # Outside history: the previous output of "late" is never stored, so only its own output is mapped.
+    ingest(node, "B5")
+    assert mapping_pass() - recovered == {(h("late"), ADDR_DAVE)}
+
+    observed, node.observed = node.observed, []
+    reset_schema()
+    KeyValueStore.initialize_chain_identity("test", GENESIS, True)
+    ingest(node, "B1", "B2", "B3", "B4", "B5")
+    assert mapping_pass() == recovered | {(h("late"), ADDR_DAVE)} == expected(node).address_mapping()
 
 
 def test_two_batches_completing_out_of_order(node):

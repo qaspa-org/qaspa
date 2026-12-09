@@ -51,28 +51,10 @@ class TxAddrMappingUpdater(object):
         _logger.debug('Start TxAddrMappingUpdater')  # type: TxAddrMapping
 
         while not self._should_shutdown():
-
-            # get max id ( either LIMIT or maximum in DB )
-            with session_maker() as s:
-                max_in = min(self.id_counter_inputs + LIMIT,
-                             s.execute(
-                                 text("SELECT id FROM tx_inputs ORDER by id DESC LIMIT 1"))
-                             .scalar() or 0)
-
-                max_out = min(self.id_counter_outputs + LIMIT,
-                              s.execute(
-                                  text("SELECT id FROM tx_outputs ORDER by id DESC LIMIT 1"))
-                              .scalar() or 0)
-
+            last_id_counter_inputs = self.id_counter_inputs
+            last_id_counter_outputs = self.id_counter_outputs
             try:
-                count_outputs, new_last_block_time_outputs = self.update_outputs(self.id_counter_outputs,
-                                                                                 max_out)
-                count_inputs, new_last_block_time_inputs = self.update_inputs(self.id_counter_inputs,
-                                                                              max_in)
-                # save last runs ids in case of restart
-                KeyValueStore.set("last_id_counter_inputs", max_in)
-                KeyValueStore.set("last_id_counter_outputs", max_out)
-
+                count_inputs, count_outputs = self.step()
             except Exception:
                 error_cnt += 1
                 if error_cnt <= 3:
@@ -82,27 +64,47 @@ class TxAddrMappingUpdater(object):
 
             _logger.info(f"Updated {count_inputs} input mappings.")
             _logger.info(f"Updated {count_outputs} outputs mappings.")
-
-            last_id_counter_inputs = self.id_counter_inputs
-            last_id_counter_outputs = self.id_counter_outputs
-
-            # next start id is the maximum of last request
-            self.id_counter_inputs = max_in
-            self.id_counter_outputs = max_out
-
-            _logger.debug(f"Next TX-Input ID: {self.id_counter_inputs}." +
-                          (f" ({datetime.fromtimestamp(new_last_block_time_inputs / 1000).isoformat()})"
-                           if new_last_block_time_inputs else ""))
-
-            _logger.debug(f"Next TX-Output ID: {self.id_counter_outputs}." +
-                          (f" ({datetime.fromtimestamp(new_last_block_time_outputs / 1000).isoformat()})"
-                           if new_last_block_time_outputs else ""))
+            _logger.debug(f"Next TX-Input ID: {self.id_counter_inputs}. Next TX-Output ID: {self.id_counter_outputs}.")
 
             if last_id_counter_inputs + LIMIT > self.id_counter_inputs and \
                     last_id_counter_outputs + LIMIT > self.id_counter_outputs:
                 self._interruptible_sleep(10)
 
         _logger.info('TxAddrMappingUpdater shutting down gracefully')
+
+    def step(self):
+        """
+        One mapping pass in one SQL transaction: outputs and inputs in the next id ranges, inputs stored earlier whose
+        previous output arrived in this output range, then both counters. The counters can therefore pass an input
+        whose previous output is not stored yet without losing it: the pass that stores that output maps the input.
+        A previous output outside the indexed history is never stored and its input stays unmapped.
+        """
+        with session_maker() as s:
+            max_in = min(self.id_counter_inputs + LIMIT,
+                         s.execute(text("SELECT id FROM tx_inputs ORDER by id DESC LIMIT 1")).scalar() or 0)
+            max_out = min(self.id_counter_outputs + LIMIT,
+                          s.execute(text("SELECT id FROM tx_outputs ORDER by id DESC LIMIT 1")).scalar() or 0)
+            count_outputs, _ = self.update_outputs(self.id_counter_outputs, max_out, s)
+            count_inputs, _ = self.update_inputs(self.id_counter_inputs, max_in, s)
+            count_inputs += self.update_inputs_of_outputs(self.id_counter_outputs, max_out, s)
+            KeyValueStore.set("last_id_counter_inputs", max_in, session=s)
+            KeyValueStore.set("last_id_counter_outputs", max_out, session=s)
+            s.commit()
+        self.id_counter_inputs, self.id_counter_outputs = max_in, max_out
+        return count_inputs, count_outputs
+
+    @staticmethod
+    def update_inputs_of_outputs(min_id: int, max_id: int, s):
+        """Maps already stored inputs that spend outputs with ids in (min_id, max_id]."""
+        return s.execute(text("""INSERT INTO tx_id_address_mapping (transaction_id, address, block_time)
+            SELECT DISTINCT tx_inputs.transaction_id, tx_outputs.script_public_key_address, transactions.block_time
+            FROM tx_outputs
+            JOIN tx_inputs ON tx_inputs.previous_outpoint_hash = tx_outputs.transaction_id
+                AND tx_inputs.previous_outpoint_index = tx_outputs.output_index
+            JOIN transactions ON transactions.transaction_id = tx_inputs.transaction_id
+            WHERE tx_outputs.id > :minId AND tx_outputs.id <= :maxId
+               AND tx_outputs.script_public_key_address IS NOT NULL
+            ON CONFLICT DO NOTHING"""), {"minId": min_id, "maxId": max_id}).rowcount
 
     def get_last_block_time(self, start_block_time):
         with session_maker() as s:
@@ -119,31 +121,27 @@ class TxAddrMappingUpdater(object):
         except (TypeError, IndexError):
             return start_block_time
 
-    def update_inputs(self, min_id: int, max_id: int):
-        with session_maker() as s:
+    def update_inputs(self, min_id: int, max_id: int, s):
+        result = s.execute(text("""INSERT INTO tx_id_address_mapping (transaction_id, address, block_time)
 
-            result = s.execute(text("""INSERT INTO tx_id_address_mapping (transaction_id, address, block_time)
+            SELECT DISTINCT * FROM (
+                SELECT tx_inputs.transaction_id,
+                       tx_outputs.script_public_key_address,
+                       transactions.block_time FROM tx_inputs
+                LEFT JOIN tx_outputs ON
 
-                SELECT DISTINCT * FROM (
-                    SELECT tx_inputs.transaction_id,
-                           tx_outputs.script_public_key_address,
-                           transactions.block_time FROM tx_inputs
-                    LEFT JOIN tx_outputs ON
+                    tx_outputs.transaction_id = tx_inputs.previous_outpoint_hash AND
+                    tx_outputs.output_index = tx_inputs.previous_outpoint_index
 
-                        tx_outputs.transaction_id = tx_inputs.previous_outpoint_hash AND
-                        tx_outputs.output_index = tx_inputs.previous_outpoint_index
+                LEFT JOIN transactions ON transactions.transaction_id = tx_inputs.transaction_id
 
-                    LEFT JOIN transactions ON transactions.transaction_id = tx_inputs.transaction_id
+                WHERE tx_inputs.id > :minId AND tx_inputs.id <= :maxId
+                   AND tx_outputs.script_public_key_address IS NOT NULL
+                ORDER by tx_inputs.id
+                ) as distinct_query
 
-                    WHERE tx_inputs.id > :minId AND tx_inputs.id <= :maxId
-                       AND tx_outputs.script_public_key_address IS NOT NULL
-                    ORDER by tx_inputs.id
-                    ) as distinct_query
-
-                 ON CONFLICT DO NOTHING
-                         RETURNING block_time;"""), {"minId": min_id, "maxId": max_id})
-
-            s.commit()
+             ON CONFLICT DO NOTHING
+                     RETURNING block_time;"""), {"minId": min_id, "maxId": max_id})
 
         try:
             result = result.all()
@@ -151,21 +149,18 @@ class TxAddrMappingUpdater(object):
         except IndexError:
             return 0, None
 
-    def update_outputs(self, min_id: int, max_id: int):
-        with session_maker() as s:
-            result = s.execute(text("""
-                INSERT INTO tx_id_address_mapping (transaction_id, address, block_time)
+    def update_outputs(self, min_id: int, max_id: int, s):
+        result = s.execute(text("""
+            INSERT INTO tx_id_address_mapping (transaction_id, address, block_time)
 
-                (SELECT sq.*, transactions.block_time FROM (SELECT transaction_id, script_public_key_address
-                FROM tx_outputs
-                WHERE tx_outputs.id > :minId and tx_outputs.id <= :maxId
-                ORDER by tx_outputs.id DESC) as sq
-                JOIN transactions ON transactions.transaction_id = sq.transaction_id)
+            (SELECT sq.*, transactions.block_time FROM (SELECT transaction_id, script_public_key_address
+            FROM tx_outputs
+            WHERE tx_outputs.id > :minId and tx_outputs.id <= :maxId
+            ORDER by tx_outputs.id DESC) as sq
+            JOIN transactions ON transactions.transaction_id = sq.transaction_id)
 
-                 ON CONFLICT DO NOTHING
-                 RETURNING block_time;"""), {"minId": min_id, "maxId": max_id})
-
-            s.commit()
+             ON CONFLICT DO NOTHING
+             RETURNING block_time;"""), {"minId": min_id, "maxId": max_id})
 
         try:
             result = result.all()
