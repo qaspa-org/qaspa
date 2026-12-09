@@ -76,6 +76,8 @@ Use historical Stage 0 checklists below as regression requirements only. Do not 
 
 Artem (`artemrootman`) owns the residual Wallet acceptance in #58 and the original Services residuals plus service-side/release portions of this Goal in #55. The project owner retains C, N and overall integration/release authorization.
 
+**Owner-approved Public Testnet continuation (9 December 2026):** [owner-approved Public Testnet execution split](../QASPA_MVP.md#public-testnet--owner-approved-execution-split-9-december-2026). Finish #55/#58 and prepare the existing Wallet, Explorer, API, Socket.IO, Indexer and PostgreSQL configuration/packaging for the single owner-provided Testnet profile. Include operational monitoring, backup/restore, secure configuration and the documented deployment/recovery path; keep development and Testnet data/configuration separated. The owner/C/N supply public genesis, immutable identity, profile, bootstrap/seeds and node-side history/recovery evidence. Continue independent W/S preparation before those inputs arrive, then qualify the affected consumers on the actual profile. #60 fixes the existing same-checkout H4 join; integration coordinates the final H3/H4/H5 evidence and a non-author runbook rehearsal. #55 remains Artem's implementation responsibility; no competing writer or redundant Services PR. Defer faucet; fund test wallets by ordinary PQ transfers of matured test mining rewards. Actual public deployment and paid infrastructure remain separately authorized.
+
 | Surface | Owner | Contributor's permitted work |
 |---|---|---|
 | Wallet storage, key inventory, backup, payment operation state and CLI | W | Preserve merged #37 invariants; close residual W3–W5/G4 cases in #58 and qualify current-source H4. Do not redefine key material, signer, witness or consensus bytes. |
@@ -953,11 +955,11 @@ This Goal does not qualify or authorize:
 - Full selected-profile pruning/archive recovery if no supported archive source exists. In that case the supported incomplete-history boundary must be explicit.
 - Final protocol freeze, independent cryptographic review or a claim that the entire L1 is quantum-secure.
 - D19/MuHash replacement or a new accumulator.
-- Public Testnet/Mainnet deployment, irreversible Genesis publication, public announcements or real-funds operation.
+- Actual public Testnet/Mainnet deployment, irreversible Genesis publication, public announcements or real-funds operation. Preparation of Testnet-only consumer configuration, artifacts and runbooks is assigned above; execution against an approved public target is a separate owner decision.
 - Stage A invoice/private-receive work (P3-09/P4).
 - New PoW, merge mining, slow-start, whitelist, identity caps or pool/sharechain.
 
-The G9 work here prepares and rehearses a controlled candidate bundle. The project owner retains the actual public release decision and all remaining applicable G0–G9 gates.
+The G9 work here prepares and rehearses a controlled candidate bundle and the assigned Testnet consumer deployment path once the owner-supplied public profile is available. The project owner retains the actual public release decision and all remaining applicable G0–G9 gates.
 
 ## 17. Progress and handoff receipt
 

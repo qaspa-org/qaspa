@@ -191,6 +191,26 @@ A queued workflow is not PASS. A successful build is not a payment E2E. A servic
 
 The owner's accepted direction is recorded here and in the decisions document. Unspecified constants and unresolved protocol choices must be resolved before becoming Genesis rules; owner acceptance does not substitute for technical qualification or a public-launch decision.
 
+### Public Testnet — owner-approved execution split (9 December 2026)
+
+The nearest Stage B milestone is **integration, recovery and a reproducible Public Testnet candidate**, not a new product phase. The controlled PQ devnet already has an implementation of independent identity/genesis; that does not qualify the public Testnet profile or bootstrap. Mining #34, Wallet #37 and Services #35 are merged implementation baselines. Their historical sibling receipts do not establish the final combined-master result.
+
+**Ownership (approved by the product owner):**
+
+| Workstream | Accountable owner | Required delivery |
+|---|---|---|
+| Public Testnet network profile, genesis and immutable Chain ID; network/address/signing binding; P2P bootstrap, seed nodes and discovery | Product owner / C + N | One reviewed, reproducible Testnet-only manifest and supported node profile; Qaspa-specific bootstrap and identity/recovery evidence, including wrong-network rejection and fresh-node sync. Actual public seed locations/operators, domains and parameters are not chosen by this assignment. |
+| Node/mining/reward qualification, full-depth IBD/pruning and node-side recovery | Product owner / N with C | Authoritative producer receipts and qualified history/UTXO capabilities; physical ASIC evidence remains a separate applicable G5 requirement. |
+| Wallet compatibility, durable ownership and recovery | Artem (@artemrootman), W — [#58](https://github.com/qaspa-org/qaspa/pull/58) | Consume the owner-provided profile and existing signer/storage interfaces. Verify identity, actual payments, backup/restore, original-operation retry and spend after recovery against that profile. No new cryptographic or network identity contract. |
+| Explorer, REST API, Socket.IO, Indexer and PostgreSQL; service deployment preparation | Artem (@artemrootman), S — [#55](https://github.com/qaspa-org/qaspa/pull/55) | Complete the existing service-side G7/G8/G9 and original P3 acceptance; prepare the Testnet-only deployment configuration, release artifacts, dependency/startup checks, monitoring, backup/restore, recovery and operator instructions using the current stack. |
+| Cross-lane integration and final publication/launch | Product owner / integration, with Artem's W/S consumer evidence | Resolve the known combined H4 provenance fix in [#60](https://github.com/qaspa-org/qaspa/pull/60) through normal integration; prove the final H3 → H4 (+ supplement) → H5 on one exact candidate SHA and configuration, including applicable G7–G9 cases. Arrange independent execution of the runbook by a non-author, review its receipt and make the go/no-go decision. |
+
+**Execution and handoff:** #55 remains Artem's implementation responsibility; do not introduce competing writers, a third Services continuation PR, or repeat completed #34/#35/#37 code. #58 retains Wallet recovery. #60 is the narrow shared H4 harness fix, not a second wallet implementation. Artem may continue independent W/S corrections, deployment templates and controlled rehearsals before the public profile is settled. C/N supply the single versioned profile/genesis/identity, expected RPC capabilities and bootstrap inputs; consumers verify them without duplicating their definitions. Requalify affected tests when those inputs change. Keep the existing [integration/recovery Goal](execution/NETWORK_RECOVERY_RELEASE_GOAL.md), [execution routing](execution/README.md) and [launch checklist](LAUNCH_READINESS_CHECKLIST.md) as the detailed acceptance path.
+
+**Test funds:** defer a public faucet for the initial Testnet. Use legitimately mined, matured testnet rewards and ordinary PQ transfers to fund test wallets; document that test coins have no production value and the supported way to obtain them. Do not enable an inherited classical faucet, preallocate test balances in service databases, or create new faucet infrastructure to satisfy the first milestone. Revisit only if real external testing demonstrates a need and the owner separately approves it.
+
+**Authorization and finish line:** this approves preparation and implementation ownership, not a live deployment, domain/hosting purchase, public seed deployment or an announcement. Actual deployment uses an owner-approved target, budget, network manifest and qualified artifacts. A software-only early Testnet may be explicitly limited under the existing checklist; it is not physical-ASIC qualification, Mainnet readiness or a whole-L1 PQ security claim. Independent cryptographic review, D19 claim disposition, remaining public identity/network/economic requirements and all applicable existing release gates stay in force. No new package IDs, decisions, CI gates or product features are introduced.
+
 ## 8. Supporting documents
 
 - [Execution map and current phase estimates](README.md)
