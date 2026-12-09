@@ -451,6 +451,14 @@ class BlocksProcessor(object):
                 ).first()
 
                 if not exists:
+                    # Transactions commit before their stealth rows, so after a crash between the two the
+                    # transaction may already be accepted (and the output spent) when the row is re-observed.
+                    # Take both from the selected-chain state rather than the observation defaults.
+                    so.is_accepted = session.query(Transaction.is_accepted).filter(
+                        Transaction.transaction_id == so.transaction_id).scalar() is True
+                    so.is_spent = session.query(TxOutput.is_spent).filter(
+                        TxOutput.transaction_id == so.transaction_id,
+                        TxOutput.output_index == so.output_index).scalar() is True
                     session.add(so)
 
             try:

@@ -430,6 +430,43 @@ def test_stealth_outputs_follow_selected_chain_acceptance_spends_and_reorgs():
     assert stealth_state() == (False, False)
 
 
+def test_stealth_row_observed_after_acceptance_takes_selected_chain_state():
+    # Transactions and stealth rows commit separately: after a crash between them the transaction can be accepted
+    # and its output spent before the block is re-observed and the stealth row is finally written.
+    store_blocks(*BLOCKS)
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
+
+    def observe(index):
+        processor = BlocksProcessor(FakeClient())
+        processor.stealth_outputs = [StealthOutput(
+            transaction_id=h("pay"), output_index=index, view_tag=7,
+            ephemeral_pubkey="02" + "11" * 32, destination_pubkey="22" * 32,
+            amount=30_000, block_hash=h("B2"), block_daa_score=2,
+            block_time=1_700_000_000_002, is_coinbase=False, is_spent=False,
+        )]
+        asyncio.run(processor.commit_stealth_outputs())
+
+    def rows():
+        with session_maker() as s:
+            return {r.output_index: (r.is_accepted, r.is_spent)
+                    for r in s.execute(select(StealthOutput).where(StealthOutput.transaction_id == h("pay"))).scalars()}
+
+    observe(0)  # accepted and spent by the accepted "spend"
+    observe(1)  # accepted, unspent change
+    assert rows() == {0: (True, True), 1: (True, False)}
+
+    # Replaying the same observation neither duplicates the row nor resets its selected-chain state.
+    observe(0)
+    assert rows() == {0: (True, True), 1: (True, False)}
+
+    # Later reorgs still move the late rows: the spender leaves, then the creator.
+    store_blocks(("B4b", block("B4b", 4, [], "B3")), ("B3b", block("B3b", 3, [], "B2")))
+    apply(accepted(("B4b", []), removed=["B4"]))
+    assert rows() == {0: (True, False), 1: (True, False)}
+    apply(accepted(("B3b", []), removed=["B4b", "B3"]))
+    assert rows() == {0: (False, False), 1: (False, False)}
+
+
 def test_legacy_identity_is_not_bound_to_an_arbitrary_node():
     KeyValueStore.set(CURSOR_KEY, h("B2"))
     with pytest.raises(RuntimeError, match="explicit reindex"):
