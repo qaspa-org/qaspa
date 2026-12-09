@@ -14,6 +14,10 @@ Commit boundaries (indexer, this branch):
   flags    KeyValueStore.set without a session (index_incomplete_reason on RPC failure): a coverage flag, no money.
 Sources: KaspadMultiClient answers only from an endpoint verified against the network, expected genesis and durable
 cursor anchor, and only if its session (P2P id) is unchanged after the response; nothing is written otherwise.
+Progress and coverage: raw_last_block_hash (raw), the acceptance cursor and the address-mapping counters are kept
+separately; coverage_<view> gaps (acceptance, backfill until the cursor reaches the DAA target captured with the
+identity, address_mapping while inputs are unresolved or the mapper is behind) are joined into
+index_incomplete_reason, which /ready reports. A queued block is stored within BlocksProcessor.FLUSH_BOUND_SECONDS.
 Raw resume is the acceptance cursor (main.py starts BlocksProcessor at it), so raw replay after any crash is a
 superset of what was lost and is idempotent by canonical keys.
 """
@@ -55,6 +59,7 @@ PLAN = {"B1": block("B1", 1, [CB1]), "B2": block("B2", 2, [PAY], "B1"), "B3": bl
         "B4": block("B4", 4, [SPEND], "B3"), "B3b": block("B3b", 3, [], "B2"), "B3c": block("B3c", 3, [], "B2"),
         "B4b": block("B4b", 4, [CONFLICT], "B3"), "B5": block("B5", 5, [LATE], "B4"),
         "B2dup": block("B2dup", 2, [PAY], "B1")}
+PLAN.update({f"F{i}": block(f"F{i}", 10 + i, [], "B4") for i in range(12)})  # later traffic, accepts nothing
 CHAIN_PAY = [("B1", []), ("B2", ["cb1"]), ("B3", ["pay"])]
 CHAIN_SPEND = CHAIN_PAY + [("B4", ["spend"])]
 
@@ -82,8 +87,9 @@ class PlanNode:
 
     async def request(self, command, params=None, timeout=60):
         if command == "getBlocksRequest":
-            names = self.observed[self.observed.index(params["lowHash"]):] \
-                if params["lowHash"] in self.observed else self.observed
+            hashes = [h(n) for n in self.observed]
+            names = self.observed[hashes.index(params["lowHash"]):] \
+                if params["lowHash"] in hashes else self.observed
             return {"getBlocksResponse": {"blockHashes": [h(n) for n in names], "blocks": [PLAN[n] for n in names]}}
         if command == "getBlockDagInfoRequest":
             return {"getBlockDagInfoResponse": {"tipHashes": [h(self.observed[-1])]}}
@@ -383,6 +389,7 @@ def test_missing_address_mapping_prerequisite(node, monkeypatch):
     ingest(node, "B3", "B4")
     assert mapping_pass() == {(h("spend"), ADDR_BOB)}
     assert int(KeyValueStore.get("last_id_counter_inputs")) == 1
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_inputs"  # not ready while unresolved
 
     # The pass storing that output can crash: nothing of it is kept, and the retry completes the mapping.
     ingest(node, "B1", "B2")
@@ -394,16 +401,34 @@ def test_missing_address_mapping_prerequisite(node, monkeypatch):
     recovered = mapping_pass()
     assert (h("spend"), ADDR_ALICE) in recovered
     assert recovered == expected(node).address_mapping()
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
 
     # Outside history: the previous output of "late" is never stored, so only its own output is mapped.
     ingest(node, "B5")
     assert mapping_pass() - recovered == {(h("late"), ADDR_DAVE)}
+    assert KeyValueStore.get("address_mapping_unresolved_inputs") == "1"  # outside history: stays visible
 
     observed, node.observed = node.observed, []
     reset_schema()
     KeyValueStore.initialize_chain_identity("test", GENESIS, True)
     ingest(node, "B1", "B2", "B3", "B4", "B5")
     assert mapping_pass() == recovered | {(h("late"), ADDR_DAVE)} == expected(node).address_mapping()
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_inputs"
+
+
+def test_mapping_backlog_and_coverage_views_join_in_the_readiness_reason(node, monkeypatch):
+    import TxAddrMappingUpdater as mapper_module
+    monkeypatch.setattr(mapper_module, "LIMIT", 1)
+    ingest(node, "B1", "B2", "B3")
+    node.select([("B1", []), ("B2", ["cb1"]), ("B3b", ["pay"])])  # B3b not stored: acceptance stops at B2
+    accept(node)
+    mapping_pass()
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "missing_accepting_block,address_mapping_behind"
+    for _ in range(3):
+        mapping_pass()
+    node.select(CHAIN_PAY)
+    accept(node)
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
 
 
 def test_two_batches_completing_out_of_order(node):
@@ -550,4 +575,123 @@ def test_source_replaced_while_a_batch_is_in_flight(node):
 
     endpoint.during_request, endpoint.network = None, "test"
     asyncio.run(via([endpoint]).yield_to_database())
+    check(node)
+
+
+def run_indexer(node, until, events=(), start=None):
+    """
+    Runs the real raw loop with the coalescing acceptance wake-up from the durable cursor (or ``start``) on a simulated
+    clock. ``events`` are (simulated second, change to the plan). Returns the simulated second at which until() holds;
+    the run is then cancelled like a killed process (queued, uncommitted blocks are lost).
+    """
+    import BlocksProcessor as bp_module
+    clock, real_sleep, pending = [0.0], asyncio.sleep, sorted(events, key=lambda e: e[0])
+
+    async def sleep(seconds):
+        for _ in range(5):  # tasks ready now (the acceptance pass) run before simulated time moves on
+            await real_sleep(0)
+        clock[0] += seconds
+        await real_sleep(0)
+
+    async def run():
+        processor, updater = BlocksProcessor(node), VirtualChainProcessor(node, None)
+        processor.on_commited += updater.on_blocks_committed
+        task = asyncio.create_task(processor.loop(start or durable_cursor()))
+        try:
+            seen = None
+            for _ in range(20_000):
+                await real_sleep(0)
+                if task.done():
+                    task.result()  # a crash in the raw loop ends the run like a dead process
+                while pending and pending[0][0] <= clock[0]:
+                    pending.pop(0)[1]()
+                if clock[0] != seen:
+                    seen = clock[0]
+                    if until():
+                        return clock[0]
+            raise AssertionError(f"not reached by simulated second {clock[0]}")
+        finally:
+            task.cancel()
+            await asyncio.gather(task, *([updater._task] if updater._task else []), return_exceptions=True)
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(bp_module.asyncio, "sleep", sleep)
+        m.setattr(bp_module, "_now", lambda: clock[0])
+        return asyncio.run(run())
+
+
+def serve(node, *names, chain=None):
+    def change():
+        node.observed += [n for n in names if n not in node.observed]
+        if chain is not None:
+            node.select(chain)
+    return change
+
+
+def cursor_at(name):
+    return lambda: durable_cursor() == h(name)
+
+
+@pytest.mark.parametrize("traffic", [0, 12], ids=["quiet", "one-block-per-poll"])
+def test_final_payment_is_applied_within_the_flush_bound(node, monkeypatch, traffic):
+    """
+    A last payment needs no unrelated later blocks. With traffic that never leaves a poll idle and never fills a
+    cluster (as before sync, where a cluster is 3,600 blocks), the queue-age bound stores it.
+    """
+    import BlocksProcessor as bp_module
+    from BlocksProcessor import FLUSH_BOUND_SECONDS
+    monkeypatch.setattr(bp_module, "CLUSTER_SIZE_SYNCED", 1_000)
+    node.observed, added_at = ["B1", "B2", "B3"], 100
+    node.select(CHAIN_PAY)
+    events = [(added_at, serve(node, "B4", chain=CHAIN_SPEND))]
+    events += [(added_at + 3 * (i + 1), serve(node, f"F{i}")) for i in range(traffic)]
+    latency = run_indexer(node, cursor_at("B4"), events) - added_at
+    print(f"measured flush+acceptance latency ({traffic} later blocks): {latency} simulated s")
+    assert latency <= FLUSH_BOUND_SECONDS
+    ingest(node, *node.observed)  # what was served but still queued when the run stopped (a restart stores it)
+    check(node)
+
+
+def test_acceptance_change_during_backfill(node):
+    reset_schema()
+    KeyValueStore.initialize_chain_identity("test", GENESIS, True, target_daa=4)
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "backfill_in_progress"
+    node.observed = ["B1", "B2", "B3", "B3b", "B4"]
+    node.select(CHAIN_PAY)
+    oracle = expected(node)
+    reorged = [("B1", []), ("B2", ["cb1"]), ("B3b", ["pay"])]
+    run_indexer(node, cursor_at("B3"))
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "backfill_in_progress"  # DAA 3 < target 4
+
+    # the selected chain changes while the backfill is still short of its target
+    run_indexer(node, cursor_at("B3b"), [(0, lambda: node.select(reorged))])
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "backfill_in_progress"
+    oracle.observe_chain(node.chain)
+
+    run_indexer(node, cursor_at("B4"), [(0, lambda: node.select(CHAIN_SPEND))])
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""  # target reached: the backfill view is complete
+    oracle.observe_chain(node.chain)
+    assert oracle.removed == oracle.reaccepted == {h("pay")}
+    check(node, oracle)
+
+
+def test_restart_during_cutover_and_duplicate_overlap(node, monkeypatch):
+    node.observed = ["B1", "B2", "B3"]
+    node.select(CHAIN_PAY)
+    run_indexer(node, cursor_at("B3"))
+
+    # killed during cutover: the overlap and the next block are fetched and queued, and their raw commit fails
+    serve(node, "B4", chain=CHAIN_SPEND)()
+    crash_at_commit(monkeypatch)
+    with pytest.raises(Crash):
+        run_indexer(node, lambda: False)
+    monkeypatch.undo()
+    assert durable_cursor() == h("B3") and h("spend") not in snapshot()["raw"]
+
+    # restart from the durable cursor: overlapping blocks are fetched again and stored once
+    run_indexer(node, cursor_at("B4"))
+    before = snapshot()
+    # a restart from the history start replays every block: a full duplicate overlap changes nothing
+    run_indexer(node, lambda: snapshot()["raw"] == before["raw"] and durable_cursor() == h("B4"), start=GENESIS)
+    assert snapshot() == before
     check(node)

@@ -126,7 +126,8 @@ class KaspadMultiClient(object):
         from_genesis = not block["header"].get("parents")
         if expected_genesis and from_genesis and start != expected_genesis:
             raise RuntimeError("Initial history belongs to another genesis")
-        return network, start, from_genesis
+        # the backfill target is observed together with the identity, on the same endpoint
+        return network, start, from_genesis, int(dag.get("virtualDaaScore") or 0)
 
     async def _same_session(self, k):
         return bool(await k.ping()) and getattr(k, "p2p_id", None) == getattr(k, "session", None)

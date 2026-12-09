@@ -1,5 +1,6 @@
 # encoding: utf-8
 from sqlalchemy import select, update, insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from dbsession import session_maker
 from models.Variable import KeyValueModel
@@ -69,8 +70,12 @@ def chain_identity(session=None):
         return _chain_identity(s)
 
 
-def initialize_chain_identity(network, start_hash, from_genesis):
-    """Bind only an empty index; commit all three identity fields together before indexing."""
+def initialize_chain_identity(network, start_hash, from_genesis, target_daa=None):
+    """
+    Bind only an empty index; commit all three identity fields together before indexing. ``target_daa`` is the
+    source's virtual DAA score observed with the identity: the initial backfill is incomplete until the applied
+    acceptance cursor reaches it.
+    """
     if not network or not start_hash:
         raise ValueError("Incomplete node identity")
     with session_maker() as s:
@@ -79,7 +84,40 @@ def initialize_chain_identity(network, start_hash, from_genesis):
         set("network_name", network, session=s)
         set("history_start_hash", start_hash, session=s)
         set("history_from_genesis", "true" if from_genesis else "false", session=s)
+        if target_daa is not None:
+            set(BACKFILL_TARGET_KEY, str(int(target_daa)), session=s)
+            set_coverage("backfill", "backfill_in_progress", session=s)
         s.commit()
+
+
+INCOMPLETE_KEY = "index_incomplete_reason"
+BACKFILL_TARGET_KEY = "backfill_target_daa"
+# views whose coverage gaps /ready reports through index_incomplete_reason, in this order
+COVERAGE_VIEWS = ("acceptance", "backfill", "address_mapping")
+
+
+def set_coverage(view, reason, session=None):
+    """
+    Record one view's coverage gap ("" when covered) as coverage_<view> and keep index_incomplete_reason, which /ready
+    reads, as the comma-joined gaps of all views. The aggregate row is locked first, so writers in different
+    transactions (acceptance updater, mapper) cannot lose each other's gap.
+    """
+    if session is None:
+        with session_maker() as s:
+            set_coverage(view, reason, s)
+            s.commit()
+        return
+    session.execute(pg_insert(KeyValueModel).values(key=INCOMPLETE_KEY, value="").on_conflict_do_nothing())
+    session.execute(select(KeyValueModel.value).where(KeyValueModel.key == INCOMPLETE_KEY).with_for_update())
+    _set(session, f"coverage_{view}", reason)
+    gaps = dict(session.execute(select(KeyValueModel.key, KeyValueModel.value).where(
+        KeyValueModel.key.in_([f"coverage_{v}" for v in COVERAGE_VIEWS]))).all())
+    _set(session, INCOMPLETE_KEY, ",".join(gaps[f"coverage_{v}"] for v in COVERAGE_VIEWS
+                                           if gaps.get(f"coverage_{v}")))
+
+
+def get_in(session, key):
+    return session.execute(select(KeyValueModel.value).where(KeyValueModel.key == key)).scalar()
 
 
 def anchor():

@@ -2,11 +2,13 @@
 
 import asyncio
 import logging
+import time
 from datetime import datetime
 
 from sqlalchemy import select
 
 from dbsession import session_maker
+from helper import KeyValueStore
 from models.Block import Block
 from models.BlockParent import BlockParent
 from models.Transaction import Transaction, TxOutput, TxInput
@@ -24,6 +26,12 @@ COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
 CLUSTER_SIZE_INITIAL = 180 * 20
 CLUSTER_SIZE_SYNCED = 5
 CLUSTER_WAIT_SECONDS = 4
+IDLE_POLL_SECONDS = 2
+# A queued block is stored at the first poll that finds nothing new or that comes MAX_QUEUE_SECONDS after it was
+# queued: within FLUSH_BOUND_SECONDS (plus RPC time), whatever the traffic or sync state.
+MAX_QUEUE_SECONDS = 10
+FLUSH_BOUND_SECONDS = MAX_QUEUE_SECONDS + IDLE_POLL_SECONDS + CLUSTER_WAIT_SECONDS
+_now = time.monotonic
 
 
 class BlocksProcessor(object):
@@ -58,22 +66,19 @@ class BlocksProcessor(object):
     async def loop(self, start_point):
         # go through each block added to DAG
         async for block_hash, block in self.blockiter(start_point):
-            if block_hash is None:
-                # idle poll: store a partial cluster so the last blocks do not wait for later ones, and let the
-                # acceptance update retry a prefix that was incomplete
-                if self.blocks_to_add:
-                    await self.commit_all()
-                else:
-                    await self.on_commited()
-                continue
+            if block_hash is not None:
+                if not self.blocks_to_add:
+                    self._queued_at = _now()
+                await self.__add_block_to_queue(block_hash, block)
+                await self.__add_tx_to_queue(block_hash, block)
 
-            # prepare add block and tx to database
-            await self.__add_block_to_queue(block_hash, block)
-            await self.__add_tx_to_queue(block_hash, block)
-
-            # if cluster size is reached, insert to database
-            if len(self.blocks_to_add) >= (CLUSTER_SIZE_INITIAL if not self.synced else CLUSTER_SIZE_SYNCED):
+            # store a full cluster, a partial one on an idle poll or once its oldest block waited MAX_QUEUE_SECONDS
+            if self.blocks_to_add and (
+                    block_hash is None or _now() - self._queued_at >= MAX_QUEUE_SECONDS
+                    or len(self.blocks_to_add) >= (CLUSTER_SIZE_INITIAL if not self.synced else CLUSTER_SIZE_SYNCED)):
                 await self.commit_all()
+            elif block_hash is None:
+                await self.on_commited()  # let the acceptance update retry a prefix that was incomplete
 
     async def commit_all(self):
         """
@@ -87,6 +92,8 @@ class BlocksProcessor(object):
             self._add_txs(session)
             self._add_transaction_blocks(session)
             self._add_stealth_outputs(session)
+            if self.blocks_to_add:  # raw progress, distinct from the acceptance cursor (restart resumes from that)
+                KeyValueStore.set("raw_last_block_hash", self.blocks_to_add[-1].hash, session=session)
             session.commit()
         _logger.debug(f'Stored {len(self.blocks_to_add)} blocks and {len(self.txs)} transactions')
 
@@ -132,9 +139,8 @@ class BlocksProcessor(object):
             if len(resp["getBlocksResponse"].get("blockHashes", [])) > 1:
                 low_hash = resp["getBlocksResponse"]["blockHashes"][-1]
             else:
-                if self.synced:
-                    yield None, None  # nothing new: lets the caller flush a partial cluster
-                await asyncio.sleep(2)
+                yield None, None  # nothing new (also before sync): lets the caller flush a partial cluster
+                await asyncio.sleep(IDLE_POLL_SECONDS)
 
             # if synced, poll blocks after 1s
             if self.synced:

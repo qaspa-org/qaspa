@@ -40,7 +40,6 @@ if not kaspad_hosts:
 
 # create Kaspad client
 client = KaspadMultiClient(kaspad_hosts)
-task_runner = None
 shutdown_event = threading.Event()
 
 
@@ -60,8 +59,8 @@ async def main():
     expected_genesis = client.expected_genesis
     if identity is None:
         # Choose the history start and verify the expected genesis on the same node.
-        network, start_hash, from_genesis = await client.bootstrap_identity(expected_genesis)
-        KeyValueStore.initialize_chain_identity(network, start_hash, from_genesis)
+        network, start_hash, from_genesis, target_daa = await client.bootstrap_identity(expected_genesis)
+        KeyValueStore.initialize_chain_identity(network, start_hash, from_genesis, target_daa)
         # All subsequent failovers must match the identity just committed.
         await client.initialize_all()
     else:
@@ -74,26 +73,8 @@ async def main():
     bp = BlocksProcessor(client)
     vcp = VirtualChainProcessor(client, start_hash)
 
-    async def handle_blocks_commited(e):
-        """
-        this function is executed, when a new cluster of blocks were added to the database
-        """
-        global task_runner
-        if task_runner and not task_runner.done():
-            return
-
-        _logger.debug('Update is_accepted for TXs.')
-
-        async def run_with_error_handling():
-            try:
-                await vcp.yield_to_database()
-            except Exception as ex:
-                _logger.exception(f'Error in yield_to_database: {ex}')
-
-        task_runner = asyncio.create_task(run_with_error_handling())
-
-    # set up event to fire after adding new blocks
-    bp.on_commited += handle_blocks_commited
+    # acceptance runs after each raw commit and idle poll; wake-ups during a running pass are coalesced, not dropped
+    bp.on_commited += vcp.on_blocks_committed
 
     # SIGTERM/SIGINT: stop polling, store the queued partial cluster and apply acceptance once more, then exit.
     # (signal.signal handlers alone only set the thread's event; the asyncio loop never stopped.)
@@ -116,8 +97,8 @@ async def main():
     except asyncio.CancelledError:
         if bp.blocks_to_add:
             await bp.commit_all()
-        if task_runner and not task_runner.done():
-            await task_runner
+        if vcp._task and not vcp._task.done():
+            await vcp._task
         await vcp.yield_to_database()
         _logger.info('Shutdown complete.')
     except Exception:

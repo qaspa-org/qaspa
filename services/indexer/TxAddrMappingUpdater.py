@@ -12,6 +12,7 @@ from models.TxAddrMapping import TxAddrMapping
 
 LIMIT = 1000
 PRECONDITION_RETRIES = 2
+UNRESOLVED_KEY = "address_mapping_unresolved_inputs"
 
 _logger = logging.getLogger(__name__)
 
@@ -79,19 +80,45 @@ class TxAddrMappingUpdater(object):
         whose previous output is not stored yet without losing it: the pass that stores that output maps the input.
         A previous output outside the indexed history is never stored and its input stays unmapped.
         """
+        old_in, old_out = self.id_counter_inputs, self.id_counter_outputs
         with session_maker() as s:
-            max_in = min(self.id_counter_inputs + LIMIT,
-                         s.execute(text("SELECT id FROM tx_inputs ORDER by id DESC LIMIT 1")).scalar() or 0)
-            max_out = min(self.id_counter_outputs + LIMIT,
-                          s.execute(text("SELECT id FROM tx_outputs ORDER by id DESC LIMIT 1")).scalar() or 0)
-            count_outputs, _ = self.update_outputs(self.id_counter_outputs, max_out, s)
-            count_inputs, _ = self.update_inputs(self.id_counter_inputs, max_in, s)
-            count_inputs += self.update_inputs_of_outputs(self.id_counter_outputs, max_out, s)
+            latest_in = s.execute(text("SELECT id FROM tx_inputs ORDER by id DESC LIMIT 1")).scalar() or 0
+            latest_out = s.execute(text("SELECT id FROM tx_outputs ORDER by id DESC LIMIT 1")).scalar() or 0
+            max_in, max_out = min(old_in + LIMIT, latest_in), min(old_out + LIMIT, latest_out)
+            count_outputs, _ = self.update_outputs(old_out, max_out, s)
+            count_inputs, _ = self.update_inputs(old_in, max_in, s)
+            count_inputs += self.update_inputs_of_outputs(old_out, max_out, s)
+
+            # Address coverage: inputs passed by the counter whose previous output is not mapped yet. One writer
+            # stores raw rows in id order, one transaction per cluster, so every id up to a visible maximum is
+            # committed and an input counted here is resolved exactly once, by the pass that maps its output.
+            unresolved = KeyValueStore.get_in(s, UNRESOLVED_KEY)
+            unresolved = int(unresolved) if unresolved is not None else self._unresolved(s, 0, old_in, old_out)
+            unresolved += self._unresolved(s, old_in, max_in, max_out) - s.execute(text("""SELECT count(*)
+                FROM tx_outputs o JOIN tx_inputs i ON i.previous_outpoint_hash = o.transaction_id
+                    AND i.previous_outpoint_index = o.output_index
+                WHERE o.id > :minOut AND o.id <= :maxOut AND i.id <= :maxIn"""),
+                {"minOut": old_out, "maxOut": max_out, "maxIn": old_in}).scalar()
+            gap = "address_mapping_unresolved_inputs" if unresolved else \
+                "address_mapping_behind" if (max_in, max_out) != (latest_in, latest_out) else ""
+            if (KeyValueStore.get_in(s, "coverage_address_mapping") or "") != gap:
+                KeyValueStore.set_coverage("address_mapping", gap, session=s)
+
+            KeyValueStore.set(UNRESOLVED_KEY, str(unresolved), session=s)
             KeyValueStore.set("last_id_counter_inputs", max_in, session=s)
             KeyValueStore.set("last_id_counter_outputs", max_out, session=s)
             s.commit()
         self.id_counter_inputs, self.id_counter_outputs = max_in, max_out
         return count_inputs, count_outputs
+
+    @staticmethod
+    def _unresolved(s, min_in, max_in, max_out):
+        """Inputs with ids in (min_in, max_in] whose previous output is not among outputs with ids <= max_out."""
+        return s.execute(text("""SELECT count(*) FROM tx_inputs i
+            LEFT JOIN tx_outputs o ON o.transaction_id = i.previous_outpoint_hash
+                AND o.output_index = i.previous_outpoint_index
+            WHERE i.id > :minIn AND i.id <= :maxIn AND (o.id IS NULL OR o.id > :maxOut)"""),
+            {"minIn": min_in, "maxIn": max_in, "maxOut": max_out}).scalar()
 
     @staticmethod
     def update_inputs_of_outputs(min_id: int, max_id: int, s):

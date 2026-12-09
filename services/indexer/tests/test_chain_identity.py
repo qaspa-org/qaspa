@@ -156,6 +156,6 @@ def test_before_the_first_start_any_synced_node_is_used():
 
 def test_bootstrap_verifies_exact_genesis_on_selected_node():
     c = client(FakeNode("good"), identity=None)
-    assert asyncio.run(c.bootstrap_identity(GENESIS)) == ("kaspa-devnet", PRUNING, False)
+    assert asyncio.run(c.bootstrap_identity(GENESIS)) == ("kaspa-devnet", PRUNING, False, 100)
     with pytest.raises(RuntimeError, match="cannot verify block"):
         asyncio.run(c.bootstrap_identity("bb" * 32))

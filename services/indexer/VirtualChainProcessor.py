@@ -1,4 +1,5 @@
 # encoding: utf-8
+import asyncio
 import logging
 
 from sqlalchemy import select, update, delete, text
@@ -24,6 +25,7 @@ class VirtualChainProcessor(object):
         self.virtual_chain_response = None
         self.start_point = start_point
         self.client = client
+        self._pending, self._task = False, None
 
     async def __update_transactions_in_db(self):
         """
@@ -43,6 +45,24 @@ class VirtualChainProcessor(object):
         # Clear the current response
         self.virtual_chain_response = None
 
+    async def on_blocks_committed(self, _=None):
+        """
+        Wake-up after raw blocks are stored. A wake-up while an update runs schedules one more pass instead of being
+        dropped, so the last stored blocks never wait for unrelated later commits.
+        """
+        self._pending = True
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._drain())
+
+    async def _drain(self):
+        while self._pending:
+            self._pending = False
+            try:
+                await self.yield_to_database()
+            except Exception as ex:
+                _logger.exception(f'Error in yield_to_database: {ex}')
+                return
+
     async def yield_to_database(self):
         """
         Fetch the selected-chain delta from the durable cursor and apply it. The cursor is re-read every time, so a
@@ -57,19 +77,19 @@ class VirtualChainProcessor(object):
         except Exception:
             # nothing is applied; name why no verified source answered (wrong chain, lagging, pruned, unavailable)
             status = getattr(self.client, "status", "")
-            KeyValueStore.set(INCOMPLETE_KEY, f"source_{status}" if status else "acceptance_rpc_unavailable")
+            KeyValueStore.set_coverage("acceptance", f"source_{status}" if status else "acceptance_rpc_unavailable")
             raise
 
         self.virtual_chain_response = resp.get("getVirtualSelectedParentChainFromBlockResponse")
         if self.virtual_chain_response is None:
-            KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable")
+            KeyValueStore.set_coverage("acceptance", "acceptance_rpc_unavailable")
             return
         await self.__update_transactions_in_db()
 
 
 COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
 CURSOR_KEY = "vspc_last_start_hash"
-INCOMPLETE_KEY = "index_incomplete_reason"
+INCOMPLETE_KEY = KeyValueStore.INCOMPLETE_KEY
 MAX_ACCEPTED_BLOCKS_PER_BATCH = 5000
 # transaction-scoped PostgreSQL advisory lock: one acceptance updater per database
 ACCEPTANCE_LOCK_ID = 0x7161737061_01
@@ -106,11 +126,11 @@ def apply_virtual_chain_response(s, response, start_hash):
 
     # Do not mistake a failed/pruned RPC or incomplete acceptance data for an empty successful response.
     if response.get("error"):
-        KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable", session=s)
+        KeyValueStore.set_coverage("acceptance", "acceptance_rpc_unavailable", session=s)
         return None
     all_accepted = response.get("acceptedTransactionIds") or []
     if [item.get("acceptingBlockHash") for item in all_accepted] != (response.get("addedChainBlockHashes") or []):
-        KeyValueStore.set(INCOMPLETE_KEY, "acceptance_data_incomplete", session=s)
+        KeyValueStore.set_coverage("acceptance", "acceptance_data_incomplete", session=s)
         return None
     accepted = all_accepted[:MAX_ACCEPTED_BLOCKS_PER_BATCH]
     accepting_hashes = [x['acceptingBlockHash'] for x in accepted]
@@ -135,7 +155,7 @@ def apply_virtual_chain_response(s, response, start_hash):
     # expose the coverage gap (including when a pruned source can never supply it) and retry the same cursor.
     if not prefix and response.get("removedChainBlockHashes") and not incomplete:
         incomplete = "acceptance_data_incomplete"
-    KeyValueStore.set(INCOMPLETE_KEY, incomplete, session=s)
+    KeyValueStore.set_coverage("acceptance", incomplete, session=s)
     if incomplete:
         _logger.warning("Incomplete index coverage: %s; preserving the accepted prefix", incomplete)
     if not prefix:
@@ -169,8 +189,12 @@ def apply_virtual_chain_response(s, response, start_hash):
     # outputs created anywhere in this batch exist before the batch's spends are applied
     _spend_inputs_of(s, newly_accepted)
 
-    # 3. cursor, in the same transaction
+    # 3. cursor, in the same transaction; the initial backfill is complete once the cursor reaches its target
     KeyValueStore.set(CURSOR_KEY, last_known_chain_block, session=s)
+    target = KeyValueStore.get_in(s, KeyValueStore.BACKFILL_TARGET_KEY)
+    if target is not None and prefix[-1][0].daa_score >= int(target) \
+            and KeyValueStore.get_in(s, "coverage_backfill"):
+        KeyValueStore.set_coverage("backfill", "", session=s)
 
     _logger.debug(f'Removed {len(removed)} chain blocks, accepted {len(newly_accepted)} transactions, '
                   f'cursor {last_known_chain_block}')
