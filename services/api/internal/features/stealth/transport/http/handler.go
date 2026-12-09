@@ -85,12 +85,12 @@ func (h *Handler) ScanOutputs(w http.ResponseWriter, r *http.Request) {
 
 	fromDAAScore := uint64(0)
 	if fromStr := r.URL.Query().Get("from_daa"); fromStr != "" {
-		parsed, err := strconv.ParseUint(fromStr, 10, 64)
-		if err != nil {
-			httpserver.BadRequest(w, "from_daa must be a valid unsigned integer")
+		parsed, err := strconv.ParseInt(fromStr, 10, 64)
+		if err != nil || parsed < 0 {
+			httpserver.BadRequest(w, "from_daa must be a non-negative signed 64-bit integer")
 			return
 		}
-		fromDAAScore = parsed
+		fromDAAScore = uint64(parsed)
 	}
 
 	const maxLimit = 10000
