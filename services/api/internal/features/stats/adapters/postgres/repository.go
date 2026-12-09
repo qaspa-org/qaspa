@@ -2,14 +2,16 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/stats/domain"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // coinbaseSubnetworkID is excluded from regular transaction counts.
-const coinbaseSubnetworkID = "0000000000000000000000000000000000000001"
+const coinbaseSubnetworkID = "0100000000000000000000000000000000000000"
 
 // Repository provides stats data access using sqlc.
 type Repository struct {
@@ -54,7 +56,11 @@ func (r *Repository) GetNetworkStats(ctx context.Context, from, to time.Time) (*
 	if err != nil {
 		return nil, err
 	}
-	stats.TotalVolume = uint64(volume)
+	totalVolume, err := types.SompiFromInt64(volume)
+	if err != nil {
+		return nil, fmt.Errorf("total volume: %w", err)
+	}
+	stats.TotalVolume = uint64(totalVolume)
 
 	// Active addresses
 	activeAddr, err := r.q.GetActiveAddressesInRange(ctx, sqlcdb.GetActiveAddressesInRangeParams{

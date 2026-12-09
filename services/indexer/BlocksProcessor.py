@@ -11,7 +11,7 @@ from models.Block import Block
 from models.BlockParent import BlockParent
 from models.Transaction import Transaction, TxOutput, TxInput
 from models.TransactionBlock import TransactionBlock
-from models.Stealth import StealthOutput, Utxo, AddressTx, SCRIPT_VERSION_STEALTH
+from models.Stealth import StealthOutput, SCRIPT_VERSION_STEALTH
 from stealth_enricher import StealthEnricher, is_stealth_output, get_script_type
 from config import config
 from utils.Event import Event
@@ -19,7 +19,7 @@ from utils.Event import Event
 _logger = logging.getLogger(__name__)
 
 # Coinbase subnetwork ID
-COINBASE_SUBNETWORK = "0000000000000000000000000000000000000001"
+COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
 
 CLUSTER_SIZE_INITIAL = 180 * 20
 CLUSTER_SIZE_SYNCED = 5
@@ -43,10 +43,8 @@ class BlocksProcessor(object):
         self.txs_input = []
         self.tx_blocks_to_add = []
 
-        # Stealth/UTXO/AddressTx queues
+        # Stealth queue
         self.stealth_outputs = []
-        self.utxos = []
-        self.address_txs = []
 
         # Stealth enricher for RPC calls
         self.stealth_enricher = StealthEnricher(client) if config.ENABLE_STEALTH_INDEXING else None
@@ -60,20 +58,30 @@ class BlocksProcessor(object):
     async def loop(self, start_point):
         # go through each block added to DAG
         async for block_hash, block in self.blockiter(start_point):
+            if block_hash is None:
+                # idle poll: store a partial cluster so the last blocks do not wait for later ones, and let the
+                # acceptance update retry a prefix that was incomplete
+                if self.blocks_to_add:
+                    await self.commit_all()
+                else:
+                    await self.on_commited()
+                continue
+
             # prepare add block and tx to database
             await self.__add_block_to_queue(block_hash, block)
             await self.__add_tx_to_queue(block_hash, block)
 
             # if cluster size is reached, insert to database
             if len(self.blocks_to_add) >= (CLUSTER_SIZE_INITIAL if not self.synced else CLUSTER_SIZE_SYNCED):
-                await self.commit_blocks()
-                await self.commit_block_parents()
-                await self.commit_txs()
-                await self.commit_transaction_blocks()
-                await self.commit_stealth_outputs()
-                await self.commit_utxos()
-                await self.commit_address_txs()
-                await self.on_commited()
+                await self.commit_all()
+
+    async def commit_all(self):
+        await self.commit_blocks()
+        await self.commit_block_parents()
+        await self.commit_txs()
+        await self.commit_transaction_blocks()
+        await self.commit_stealth_outputs()
+        await self.on_commited()
 
     async def blockiter(self, start_point):
         """
@@ -113,7 +121,8 @@ class BlocksProcessor(object):
             if len(resp["getBlocksResponse"].get("blockHashes", [])) > 1:
                 low_hash = resp["getBlocksResponse"]["blockHashes"][-1]
             else:
-                _logger.debug('')
+                if self.synced:
+                    yield None, None  # nothing new: lets the caller flush a partial cluster
                 await asyncio.sleep(2)
 
             # if synced, poll blocks after 1s
@@ -150,9 +159,6 @@ class BlocksProcessor(object):
                     block_hash=block_hash
                 ))
 
-                # Track addresses for address_tx
-                address_amounts = {}
-
                 # Add transactions output
                 for index, out in enumerate(transaction.get("outputs", [])):
                     script_public_key = out["scriptPublicKey"]
@@ -169,7 +175,7 @@ class BlocksProcessor(object):
                         amount=amount,
                         script_public_key=bytes.fromhex(script_hex) if script_hex else b'',
                         script_version=script_version,
-                        script_type=verbose_data.get("scriptPublicKeyType", script_type),
+                        script_type=script_type,
                         script_public_key_address=address))
 
                     # Process stealth outputs (script_version == 16)
@@ -181,23 +187,8 @@ class BlocksProcessor(object):
                         if stealth_data:
                             self.stealth_outputs.append(stealth_data)
 
-                    # Process UTXO for non-stealth addressable outputs
-                    elif config.ENABLE_UTXO_TABLE and address:
-                        self.utxos.append(Utxo(
-                            transaction_id=tx_id,
-                            output_index=index,
-                            address=address,
-                            amount=amount,
-                            script_public_key=script_hex,
-                            script_type=script_type,
-                            is_coinbase=is_coinbase,
-                            block_daa_score=block_daa_score
-                        ))
-
-                        # Track for address_tx (received)
-                        if config.ENABLE_ADDRESS_TX:
-                            key = (address, False)
-                            address_amounts[key] = address_amounts.get(key, 0) + amount
+                    # Non-stealth addressable outputs: the UTXO table and the address history (address_tx) are
+                    # derived from accepted transactions by VirtualChainProcessor, not from observed ones.
 
                 # Add transactions input
                 for index, tx_in in enumerate(transaction.get("inputs", [])):
@@ -214,17 +205,6 @@ class BlocksProcessor(object):
                         sig_op_count=tx_in.get("sigOpCount", 0),
                         sequence=tx_in.get("sequence", 0)))
 
-                # Create address_tx entries
-                if config.ENABLE_ADDRESS_TX:
-                    for (addr, is_input), total_amount in address_amounts.items():
-                        self.address_txs.append(AddressTx(
-                            address=addr,
-                            transaction_id=tx_id,
-                            is_input=is_input,
-                            amount=total_amount,
-                            block_daa_score=block_daa_score,
-                            block_time=block_time
-                        ))
             else:
                 # If the TX is already in the Queue, just add another transaction-block relationship
                 self.tx_blocks_to_add.append(TransactionBlock(
@@ -285,17 +265,7 @@ class BlocksProcessor(object):
                 if tx_input.transaction_id in self.txs:
                     session.add(tx_input)
 
-            # Mark spent outputs based on inputs
-            for tx_input in self.txs_input:
-                if tx_input.transaction_id in self.txs:
-                    session.query(TxOutput).filter(
-                        TxOutput.transaction_id == tx_input.previous_outpoint_hash,
-                        TxOutput.output_index == tx_input.previous_outpoint_index
-                    ).update({
-                        "is_spent": True,
-                        "spending_tx_id": tx_input.transaction_id,
-                        "spending_input_index": tx_input.input_index
-                    })
+            # Spent outputs are marked by VirtualChainProcessor once the spending transaction is accepted.
 
             try:
                 session.commit()
@@ -481,6 +451,14 @@ class BlocksProcessor(object):
                 ).first()
 
                 if not exists:
+                    # Transactions commit before their stealth rows, so after a crash between the two the
+                    # transaction may already be accepted (and the output spent) when the row is re-observed.
+                    # Take both from the selected-chain state rather than the observation defaults.
+                    so.is_accepted = session.query(Transaction.is_accepted).filter(
+                        Transaction.transaction_id == so.transaction_id).scalar() is True
+                    so.is_spent = session.query(TxOutput.is_spent).filter(
+                        TxOutput.transaction_id == so.transaction_id,
+                        TxOutput.output_index == so.output_index).scalar() is True
                     session.add(so)
 
             try:
@@ -492,89 +470,6 @@ class BlocksProcessor(object):
             except IntegrityError:
                 session.rollback()
                 _logger.error('Error adding stealth outputs to database')
-                raise
-
-    async def commit_utxos(self):
-        """
-        Insert queued UTXOs to database.
-        Also marks spent UTXOs based on transaction inputs.
-        """
-        if not config.ENABLE_UTXO_TABLE:
-            return
-
-        with session_maker() as session:
-            # First, mark spent UTXOs from inputs
-            for tx_input in self.txs_input:
-                if tx_input.transaction_id in self.txs:
-                    # Delete UTXO that was spent
-                    session.query(Utxo).filter(
-                        Utxo.transaction_id == tx_input.previous_outpoint_hash,
-                        Utxo.output_index == tx_input.previous_outpoint_index
-                    ).delete()
-
-            # Add new UTXOs (check for duplicates)
-            existing = set()
-            for utxo in self.utxos:
-                key = (utxo.transaction_id, utxo.output_index)
-                if key in existing:
-                    continue
-                existing.add(key)
-
-                # Check if already in DB
-                exists = session.query(Utxo).filter(
-                    Utxo.transaction_id == utxo.transaction_id,
-                    Utxo.output_index == utxo.output_index
-                ).first()
-
-                if not exists:
-                    session.add(utxo)
-
-            try:
-                session.commit()
-                count = len(self.utxos)
-                if count > 0:
-                    _logger.debug(f'Added {count} UTXOs to database')
-                self.utxos = []
-            except IntegrityError:
-                session.rollback()
-                _logger.error('Error adding UTXOs to database')
-                raise
-
-    async def commit_address_txs(self):
-        """
-        Insert queued address_tx entries to database.
-        """
-        if not config.ENABLE_ADDRESS_TX or not self.address_txs:
-            return
-
-        with session_maker() as session:
-            # Check for duplicates (same address + tx_id + is_input)
-            existing = set()
-            for atx in self.address_txs:
-                key = (atx.address, atx.transaction_id, atx.is_input)
-                if key in existing:
-                    continue
-                existing.add(key)
-
-                # Check if already in DB
-                exists = session.query(AddressTx).filter(
-                    AddressTx.address == atx.address,
-                    AddressTx.transaction_id == atx.transaction_id,
-                    AddressTx.is_input == atx.is_input
-                ).first()
-
-                if not exists:
-                    session.add(atx)
-
-            try:
-                session.commit()
-                count = len(self.address_txs)
-                if count > 0:
-                    _logger.debug(f'Added {count} address_tx entries to database')
-                self.address_txs = []
-            except IntegrityError:
-                session.rollback()
-                _logger.error('Error adding address_tx entries to database')
                 raise
 
     async def mark_stealth_spent(self, tx_id: str, output_index: int):

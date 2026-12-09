@@ -13,7 +13,7 @@ on:
       - 'docs/product/RISK_REGISTER.md'
       - 'docs/product/DECISION_REGISTER.md'
       - 'docs/product/README.md'
-      # Append-only execution and upstream sync records do not build Rust.
+      # Append-only execution records are not Rust build inputs.
       - 'docs/product/execution/**'
   pull_request:
     paths-ignore:
@@ -23,7 +23,7 @@ on:
 
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
   cancel-in-progress: true
 
 jobs:

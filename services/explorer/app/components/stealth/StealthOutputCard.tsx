@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 
 import type { StealthOutput } from "../../api/qaspa-api-client";
+import { formatSompi, parseSompi } from "../../utils/sompi";
 
 interface Props {
   output: StealthOutput;
@@ -18,11 +19,8 @@ export function StealthOutputCard({
 }: Props) {
   const [expanded, setExpanded] = useState(false);
 
-  const formatAmount = (sompi: number) => {
-    return (sompi / 100_000_000).toLocaleString(undefined, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 8,
-    });
+  const formatAmount = (sompi: string) => {
+    return formatSompi(parseSompi(sompi), { group: true, minDecimals: 2 });
   };
 
   if (compact && !expanded) {

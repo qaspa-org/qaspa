@@ -13,5 +13,5 @@ export const useAddressBalance = (address: string) =>
 
 export interface AddressBalance {
   address: string;
-  balance: number;
+  balance: string; // sompi, canonical decimal string
 }

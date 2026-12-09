@@ -27,6 +27,8 @@ pub mod network;
 pub mod node;
 pub mod open;
 pub mod ping;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pq;
 pub mod pskb;
 pub mod reload;
 pub mod rpc;
@@ -65,6 +67,10 @@ pub fn register_handlers(cli: &Arc<KaspaCli>) -> Result<()> {
             // theme,  start, stop
         ]
     );
+
+    // Stage B PQ commands use the native durable filesystem path; WASM is not a qualified target.
+    #[cfg(not(target_arch = "wasm32"))]
+    register_handlers!(cli, cli.handlers(), [pq]);
 
     Ok(())
 }

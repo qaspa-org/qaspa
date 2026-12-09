@@ -17,14 +17,14 @@ export interface TransactionInput {
   previous_outpoint_index: number;
   signature_script: string;
   sig_op_count: number;
-  previous_outpoint_amount?: number;
+  previous_outpoint_amount?: string; // sompi, canonical decimal string
   previous_outpoint_script_public_key_address?: string | null;
 }
 
 export interface TransactionOutput {
   transaction_id: string;
   index: number;
-  amount: number;
+  amount: string; // sompi, canonical decimal string
   script_public_key: string;
   script_public_key_address: string | null;
   script_public_key_type: string;
@@ -71,7 +71,7 @@ export interface StealthOutput {
   view_tag: number;
   ephemeral_pubkey: string;
   destination_pubkey: string;
-  amount: number;
+  amount: string; // sompi, canonical decimal string
   block_hash: string;
   block_daa_score: number;
   block_time: number;
@@ -100,8 +100,8 @@ export interface ListOutputsResult {
 export interface StealthStats {
   total_outputs: number;
   total_unspent: number;
-  total_amount_sompi: number;
-  unspent_amount_sompi: number;
+  total_amount_sompi: string; // sompi, canonical decimal string
+  unspent_amount_sompi: string; // sompi, canonical decimal string
 }
 
 export interface BlockDagInfo {
@@ -130,19 +130,19 @@ export interface NetworkInfo {
 
 export interface MempoolTransaction {
   transaction_id: string;
-  fee: number;
+  fee: string; // sompi, canonical decimal string
   mass: number;
   fee_rate: number;
   inputs_count: number;
   outputs_count: number;
-  total_amount: number;
+  total_amount: string; // sompi, canonical decimal string
   is_orphan?: boolean;
   received_at: string;
 }
 
 export interface MempoolInfo {
   size: number;
-  total_fees: number;
+  total_fees: string; // sompi, canonical decimal string
   transactions: MempoolTransaction[];
   last_updated: string;
 }
@@ -181,7 +181,7 @@ export interface TransactionCountHistory {
 
 export interface Balance {
   address: string;
-  balance: number;
+  balance: string; // sompi, canonical decimal string
 }
 
 export interface Utxo {
@@ -191,7 +191,7 @@ export interface Utxo {
     index: number;
   };
   utxo_entry: {
-    amount: number;
+    amount: string; // sompi, canonical decimal string
     script_public_key: string;
     block_daa_score: number;
     is_coinbase: boolean;

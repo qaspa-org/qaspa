@@ -1,14 +1,18 @@
 //! End-to-end ML-DSA and mixed Schnorr/ML-DSA transaction tests.
 //!
-//! These tests launch real kaspad processes, use the supported gRPC RPC API,
-//! mine on an isolated simnet, and verify exact transaction outputs on peers.
-//! Run with: cargo test -p kaspa-txscript --release --test mldsa_transactions_e2e -- --ignored --nocapture
+//! These legacy-signature compatibility tests launch real kaspad processes on
+//! isolated simnet (its normal simulated PoW), using gRPC and exact block/UTXO
+//! evidence. They do not qualify the strict compact PQ-only network or its PoW.
+//! Build: cargo build --locked --release -p kaspad
+//! Run: cargo test --locked -p kaspa-testing-integration --release --lib mldsa_transactions_e2e -- --ignored --nocapture --test-threads=1
 
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
+    config::params::SIMNET_PARAMS,
     hashing::sighash::SigHashReusedValuesUnsync,
     hashing::sighash_type::SIG_HASH_ALL,
     header::Header,
+    mass::MassCalculator,
     tx::{MutableTransaction, ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
 };
 use kaspa_grpc_client::GrpcClient;
@@ -19,6 +23,7 @@ use kaspa_txscript::{pay_to_address_script, script_builder::ScriptBuilder};
 use rand::thread_rng;
 use secp256k1::{Keypair, Message, SECP256K1};
 use std::{
+    cmp::Reverse,
     error::Error,
     fs::{self, File},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -29,7 +34,9 @@ use std::{
 use tempfile::TempDir;
 use tokio::time::sleep;
 
-const COINBASE_MATURITY: u64 = 100;
+const PAYMENT_AMOUNT: u64 = 1_000_000_000;
+const FEE: u64 = 100_000;
+const FUNDING_AMOUNT: u64 = 2 * PAYMENT_AMOUNT;
 const RPC_START_TIMEOUT_ATTEMPTS: usize = 120;
 const CONDITION_TIMEOUT_ATTEMPTS: usize = 120;
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -64,7 +71,7 @@ struct UtxoInfo {
     transaction_id: Hash,
     index: u32,
     amount: u64,
-    script_public_key: Vec<u8>,
+    script_public_key: ScriptPublicKey,
     block_daa_score: u64,
     is_coinbase: bool,
 }
@@ -104,6 +111,7 @@ impl TestNode {
             .arg(format!("--rpclisten=127.0.0.1:{rpc_port}"))
             .arg("--appdir")
             .arg(&data_dir)
+            // Retain the existing legacy simnet test policy; never use it on the PQ-only profile.
             .env("KASPA_DISABLE_STEALTH_POLICY", "1")
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(stderr_file));
@@ -147,9 +155,9 @@ impl TestNode {
         Ok(self.client.get_connected_peer_info().await?.peer_info.len())
     }
 
-    async fn wait_for_daa_score(&self, expected: u64) -> Result<bool, Box<dyn Error>> {
+    async fn wait_for_sink(&self, expected: Hash) -> Result<bool, Box<dyn Error>> {
         for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
-            if self.client.get_block_dag_info().await?.virtual_daa_score >= expected {
+            if self.client.get_block_dag_info().await?.sink == expected {
                 return Ok(true);
             }
             sleep(POLL_INTERVAL).await;
@@ -157,29 +165,40 @@ impl TestNode {
         Ok(false)
     }
 
-    async fn mine_blocks(&self, address: &Address, count: u64) -> Result<Vec<Hash>, Box<dyn Error>> {
+    async fn mine_blocks(
+        &self,
+        address: &Address,
+        count: u64,
+        expected_transactions: &[Hash],
+    ) -> Result<Vec<Hash>, Box<dyn Error>> {
         let mut mined = Vec::with_capacity(count as usize);
 
-        for _ in 0..count {
-            let before = self.client.get_block_dag_info().await?.virtual_daa_score;
-            let template = self.client.get_block_template(address.clone(), vec![]).await?;
-            let header: Header = (&template.block.header).try_into()?;
+        for index in 0..count {
+            let expected = if index + 1 == count { expected_transactions } else { &[] };
+            let block = tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let candidate = self.client.get_block_template(address.clone(), vec![]).await?.block;
+                    let ids = candidate
+                        .transactions
+                        .iter()
+                        .map(|transaction| Transaction::try_from(transaction.clone()).map(|tx| tx.id()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if expected.iter().all(|id| ids.contains(id)) {
+                        break Ok::<_, Box<dyn Error>>(candidate);
+                    }
+                    sleep(POLL_INTERVAL).await;
+                }
+            })
+            .await??;
+            let header = Header::try_from(&block.header)?;
             let block_hash = header.hash;
 
-            self.client.submit_block(template.block, false).await?;
-
-            let mut accepted = false;
-            for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
-                let dag = self.client.get_block_dag_info().await?;
-                if dag.tip_hashes.contains(&block_hash) || dag.virtual_daa_score > before {
-                    accepted = true;
-                    break;
-                }
-                sleep(Duration::from_millis(25)).await;
-            }
-
-            if !accepted {
-                return Err(format!("node {} did not accept mined block {block_hash}", self.id).into());
+            // Simnet's existing profile simulates PoW. Require ordinary RPC admission
+            // and the exact submitted block as sink, not unrelated DAA progress.
+            let report = self.client.submit_block(block, false).await?.report;
+            assert!(report.is_success(), "node {} rejected block {block_hash}: {report:?}", self.id);
+            if !self.wait_for_sink(block_hash).await? {
+                return Err(format!("node {} did not select submitted block {block_hash}", self.id).into());
             }
             mined.push(block_hash);
         }
@@ -195,7 +214,7 @@ impl TestNode {
                 transaction_id: entry.outpoint.transaction_id,
                 index: entry.outpoint.index,
                 amount: entry.utxo_entry.amount,
-                script_public_key: entry.utxo_entry.script_public_key.script().to_vec(),
+                script_public_key: entry.utxo_entry.script_public_key,
                 block_daa_score: entry.utxo_entry.block_daa_score,
                 is_coinbase: entry.utxo_entry.is_coinbase,
             })
@@ -208,7 +227,7 @@ impl TestNode {
             .get_utxos_by_address(address)
             .await?
             .into_iter()
-            .filter(|utxo| !utxo.is_coinbase || utxo.block_daa_score.saturating_add(COINBASE_MATURITY) <= virtual_daa_score)
+            .filter(|utxo| !utxo.is_coinbase || utxo.block_daa_score.saturating_add(SIMNET_PARAMS.coinbase_maturity()) <= virtual_daa_score)
             .collect())
     }
 
@@ -227,13 +246,15 @@ impl TestNode {
     }
 
     async fn wait_for_output(&self, address: &Address, transaction_id: Hash, amount: u64) -> Result<Option<UtxoInfo>, Box<dyn Error>> {
+        let expected_script = pay_to_address_script(address)?;
         for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
-            if let Some(output) = self
-                .get_utxos_by_address(address)
-                .await?
-                .into_iter()
-                .find(|utxo| utxo.transaction_id == transaction_id && utxo.amount >= amount)
-            {
+            if let Some(output) = self.get_utxos_by_address(address).await?.into_iter().find(|utxo| {
+                utxo.transaction_id == transaction_id
+                    && utxo.index == 0
+                    && !utxo.is_coinbase
+                    && utxo.amount == amount
+                    && utxo.script_public_key == expected_script
+            }) {
                 return Ok(Some(output));
             }
             sleep(POLL_INTERVAL).await;
@@ -290,10 +311,10 @@ impl TestNetwork {
         Ok(false)
     }
 
-    async fn wait_for_peers_at_daa(&self) -> Result<bool, Box<dyn Error>> {
-        let expected = self.nodes[0].client.get_block_dag_info().await?.virtual_daa_score;
+    async fn wait_for_peers_at_sink(&self) -> Result<bool, Box<dyn Error>> {
+        let expected = self.nodes[0].client.get_block_dag_info().await?.sink;
         for node in self.nodes.iter().skip(1) {
-            if !node.wait_for_daa_score(expected).await? {
+            if !node.wait_for_sink(expected).await? {
                 return Ok(false);
             }
         }
@@ -343,13 +364,17 @@ fn create_signed_transaction(
         .map(|utxo| {
             UtxoEntry::new(
                 utxo.amount,
-                ScriptPublicKey::new(0, utxo.script_public_key.clone().into()),
+                utxo.script_public_key.clone(),
                 utxo.block_daa_score,
                 utxo.is_coinbase,
             )
         })
         .collect::<Vec<_>>();
     let mut mutable = MutableTransaction::with_entries(transaction, utxo_entries);
+    let masses = MassCalculator::new_with_consensus_params(&SIMNET_PARAMS)
+        .calc_contextual_masses(&mutable.as_verifiable())
+        .ok_or("cannot calculate legacy test transaction storage mass")?;
+    mutable.tx.set_mass(masses.storage_mass);
 
     for index in 0..mutable.tx.inputs.len() {
         let reused_values = SigHashReusedValuesUnsync::new();
@@ -364,6 +389,7 @@ fn create_signed_transaction(
         mutable.tx.inputs[index].signature_script = ScriptBuilder::new().add_data(&signature).unwrap().drain();
     }
 
+    mutable.tx.finalize();
     Ok(mutable.tx)
 }
 
@@ -421,12 +447,53 @@ impl SchnorrWallet {
     }
 }
 
-async fn fund_wallet(network: &TestNetwork, address: &Address) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
-    network.nodes[0].mine_blocks(address, COINBASE_MATURITY + 10).await?;
-    assert!(network.wait_for_peers_at_daa().await?, "peer nodes did not synchronize the funding chain");
-    let utxos = network.nodes[0].get_spendable_utxos(address).await?;
-    assert!(!utxos.is_empty(), "mined coinbase outputs did not mature");
-    Ok(utxos)
+async fn spendable_funding(node: &TestNode, address: &Address, minimum: u64) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
+    for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
+        let mut entries = node.get_spendable_utxos(address).await?;
+        entries.sort_by_key(|entry| Reverse(entry.amount));
+        let mut total = 0u64;
+        let mut selected = Vec::new();
+        for entry in entries {
+            total = total.checked_add(entry.amount).ok_or("funding amount overflow")?;
+            selected.push(entry);
+            if total >= minimum {
+                return Ok(selected);
+            }
+        }
+        sleep(POLL_INTERVAL).await;
+    }
+    Err("insufficient mature funding UTXOs".into())
+}
+
+async fn fund_mldsa_wallet(
+    network: &TestNetwork,
+    miner: &SchnorrWallet,
+    recipient: &MLDSAWallet,
+) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
+    // A raw legacy ML-DSA public key exceeds the 150-byte simnet coinbase
+    // payload limit. Mine to a valid Schnorr payout and fund ML-DSA via a
+    // normal signed transaction. The strict PQ-only profile is separate.
+    let seed = &network.nodes[0];
+    seed.mine_blocks(&miner.address, SIMNET_PARAMS.coinbase_maturity() + 10, &[]).await?;
+    assert!(network.wait_for_peers_at_sink().await?, "peers did not synchronize funding blocks");
+    let funding = spendable_funding(seed, &miner.address, FUNDING_AMOUNT + FEE).await?;
+    let transaction = miner.create_transaction(funding, &recipient.address, FUNDING_AMOUNT, FEE)?;
+    let id = seed.submit_transaction(&transaction).await?;
+    assert_eq!(id, transaction.id());
+    for node in &network.nodes {
+        assert!(node.wait_for_mempool(id).await?, "funding transaction did not propagate to node {}", node.id);
+    }
+    seed.mine_blocks(&miner.address, 1, &[id]).await?;
+    seed.mine_blocks(&miner.address, 1, &[]).await?;
+    assert!(network.wait_for_peers_at_sink().await?, "peers did not synchronize the funding payment");
+    for node in &network.nodes {
+        assert!(
+            node.wait_for_output(&recipient.address, id, FUNDING_AMOUNT).await?.is_some(),
+            "node {} did not index the exact funded ML-DSA output",
+            node.id
+        );
+    }
+    Ok(vec![seed.wait_for_output(&recipient.address, id, FUNDING_AMOUNT).await?.expect("funded output")])
 }
 
 #[tokio::test]
@@ -440,20 +507,19 @@ async fn test_mldsa_transaction_creation_and_mining() -> Result<(), Box<dyn Erro
 
     let wallet = MLDSAWallet::new();
     let recipient = MLDSAWallet::new();
-    let utxos = fund_wallet(&network, &wallet.address).await?;
-    let amount = 1_000_000_000;
-    let transaction = wallet.create_transaction(utxos, &recipient.address, amount, 100_000)?;
+    let miner = SchnorrWallet::new();
+    let utxos = fund_mldsa_wallet(&network, &miner, &wallet).await?;
+    let amount = PAYMENT_AMOUNT;
+    let transaction = wallet.create_transaction(utxos, &recipient.address, amount, FEE)?;
     let transaction_id = network.nodes[0].submit_transaction(&transaction).await?;
     assert_eq!(transaction_id, transaction.id(), "RPC returned a different transaction ID");
 
     assert!(network.nodes[1].wait_for_mempool(transaction_id).await?, "exact ML-DSA transaction did not reach the peer mempool");
 
-    let mined = network.nodes[0].mine_blocks(&wallet.address, 1).await?;
+    let mined = network.nodes[0].mine_blocks(&miner.address, 1, &[transaction_id]).await?;
     assert_eq!(mined.len(), 1);
-    assert!(
-        network.nodes[1].wait_for_daa_score(network.nodes[0].client.get_block_dag_info().await?.virtual_daa_score).await?,
-        "peer did not synchronize the mined transaction block"
-    );
+    network.nodes[0].mine_blocks(&miner.address, 1, &[]).await?;
+    assert!(network.wait_for_peers_at_sink().await?, "peer did not synchronize the mined transaction block");
 
     let seed_output = network.nodes[0]
         .wait_for_output(&recipient.address, transaction_id, amount)
@@ -484,12 +550,12 @@ async fn test_mixed_schnorr_mldsa_block() -> Result<(), Box<dyn Error>> {
     let mldsa_recipient = MLDSAWallet::new();
     let schnorr_recipient = SchnorrWallet::new();
 
-    let mldsa_utxos = fund_wallet(&network, &mldsa_sender.address).await?;
-    let schnorr_utxos = fund_wallet(&network, &schnorr_sender.address).await?;
-    let amount = 1_000_000_000;
+    let mldsa_utxos = fund_mldsa_wallet(&network, &schnorr_sender, &mldsa_sender).await?;
+    let schnorr_utxos = spendable_funding(&network.nodes[0], &schnorr_sender.address, PAYMENT_AMOUNT + FEE).await?;
+    let amount = PAYMENT_AMOUNT;
 
-    let mldsa_transaction = mldsa_sender.create_transaction(mldsa_utxos, &mldsa_recipient.address, amount, 100_000)?;
-    let schnorr_transaction = schnorr_sender.create_transaction(schnorr_utxos, &schnorr_recipient.address, amount, 100_000)?;
+    let mldsa_transaction = mldsa_sender.create_transaction(mldsa_utxos, &mldsa_recipient.address, amount, FEE)?;
+    let schnorr_transaction = schnorr_sender.create_transaction(schnorr_utxos, &schnorr_recipient.address, amount, FEE)?;
     let mldsa_id = network.nodes[0].submit_transaction(&mldsa_transaction).await?;
     let schnorr_id = network.nodes[0].submit_transaction(&schnorr_transaction).await?;
     assert_eq!(mldsa_id, mldsa_transaction.id());
@@ -498,10 +564,10 @@ async fn test_mixed_schnorr_mldsa_block() -> Result<(), Box<dyn Error>> {
     assert!(network.nodes[1].wait_for_mempool(mldsa_id).await?, "ML-DSA transaction did not reach the peer mempool");
     assert!(network.nodes[1].wait_for_mempool(schnorr_id).await?, "Schnorr transaction did not reach the peer mempool");
 
-    let mined = network.nodes[0].mine_blocks(&mldsa_sender.address, 1).await?;
+    let mined = network.nodes[0].mine_blocks(&schnorr_sender.address, 1, &[mldsa_id, schnorr_id]).await?;
     assert_eq!(mined.len(), 1);
-    let seed_daa = network.nodes[0].client.get_block_dag_info().await?.virtual_daa_score;
-    assert!(network.nodes[1].wait_for_daa_score(seed_daa).await?, "peer did not synchronize the mixed transaction block");
+    network.nodes[0].mine_blocks(&schnorr_sender.address, 1, &[]).await?;
+    assert!(network.wait_for_peers_at_sink().await?, "peer did not synchronize the mixed transaction block");
 
     let mldsa_seed = network.nodes[0]
         .wait_for_output(&mldsa_recipient.address, mldsa_id, amount)
@@ -539,9 +605,10 @@ async fn test_mldsa_transaction_propagation() -> Result<(), Box<dyn Error>> {
 
     let wallet = MLDSAWallet::new();
     let recipient = MLDSAWallet::new();
-    let utxos = fund_wallet(&network, &wallet.address).await?;
-    let amount = 1_000_000_000;
-    let transaction = wallet.create_transaction(utxos, &recipient.address, amount, 100_000)?;
+    let miner = SchnorrWallet::new();
+    let utxos = fund_mldsa_wallet(&network, &miner, &wallet).await?;
+    let amount = PAYMENT_AMOUNT;
+    let transaction = wallet.create_transaction(utxos, &recipient.address, amount, FEE)?;
     let transaction_id = network.nodes[0].submit_transaction(&transaction).await?;
     assert_eq!(transaction_id, transaction.id());
 

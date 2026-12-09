@@ -1,6 +1,6 @@
 # Goal: Stage B Wallet — durable ownership, ordinary payments and recovery
 
-**Accountable owner:** Wallet contributor (W). **Repository:** `qaspa-org/qaspa`. **Scope:** existing P1-04–P1-08 only. This is the wallet implementation and qualification goal, not a new product scope, public launch or whole-chain MVP release.
+**Accountable owner:** Artem (`artemrootman`), Wallet (W), in #58. **Repository:** `qaspa-org/qaspa`. **Scope:** existing P1-04–P1-08 only. This is the wallet implementation and qualification goal, not a new product scope, public launch or whole-chain MVP release.
 
 **Authoritative instructions:** [WALLET.md](WALLET.md) for source paths, ownership, exact steps and acceptance; [Phase 1](../phases/PHASE_1_PQ_WALLET.md) for P1 package boundaries; [Wallet Recovery](../details/WALLET_RECOVERY.md) for storage/backup/operation semantics; [H2–H4 handoffs](../details/DELIVERY_HANDOFFS.md); [composed failures](../details/COMPOSED_FAILURES.md); [Core ownership](CORE_FOUNDATION.md); product [scope](../QASPA_MVP.md); repository [AGENTS.md](../../../AGENTS.md). These documents refine the existing plan; do not create new package IDs or a second wallet specification.
 
@@ -14,19 +14,19 @@ Deliver one supported native Stage B wallet path that can safely create and own 
 
 A storage-only pass, successful decryption, generated address, mocked signer, public test-vector seed, screenshot or green parent CI is **not** H2/H4. H2 is an early independently useful wallet result; it does not claim later funded outputs were covered or restored. H4 is the funded wallet recovery result.
 
-**Do not wait idly for C or N.** Begin the independent existing-storage writer slice immediately. When C's exact key-material API is not ready, do not guess a PQ key encoding: finish writer/reopen/locking tests and continue independent restore/client preparation. When N's H3 receipt is not ready, finish H2 and all independent P1-05–P1-07 work whose exact C interfaces are available; mark funded H4 NOT RUN with the exact missing producer input. Do not claim the full wallet goal complete until H4 actually runs.
+**Current execution:** preserve the writer, covered inventory and payment path already merged in #37. Continue the independent residual recovery matrix in #58 while exact producer checks run; a missing current H3 receipt delays its funded H4 join only. Do not recreate completed W1/W2 implementation or claim the new head qualified from the old H4 result.
 
-## Current stacked inputs and branch rules
+## Current inputs and branch rules — post-merge
 
-Snapshot checked 7 December 2026 immediately before this plan clarification; these are checkpoints, not permission to ignore newer refs. Recheck live PR heads and the branch before work and integration.
+**Post-merge checkpoint — 9 December 2026.** Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash.
 
-- [Sync #29](https://github.com/qaspa-org/qaspa/pull/29), checked `dfa15046`: upstream synchronization is owned by its owner. Do not edit it or cherry-pick its commits independently into Wallet.
-- [Core #33](https://github.com/qaspa-org/qaspa/pull/33), checked `2cf18cb3`: **Wallet is a child of the current `mvp/core` branch.** Consume the actual [PQ payment contract](../../protocol/PQ_PAYMENT_V1.md) and [shared corpus](../../../testing/fixtures/pq_payment_v1.json); check the corpus digest and exact source before use. The contract remains an implementation candidate until required qualification/release gates close.
-- [Mining #34](https://github.com/qaspa-org/qaspa/pull/34), checked `7105226f`: sibling of Wallet. Read its live [execution receipt](MINING_NETWORK_RECEIPT.md) and use only the real H3 reward/outpoint/acceptance/maturity handoff when produced. Do not use Mining as the Wallet base or copy its node/bridge/reward implementation.
-- [Services #35](https://github.com/qaspa-org/qaspa/pull/35), checked `3bc6b416`: sibling. Wallet does **not** depend on Indexer, PostgreSQL, API, Socket.IO or Explorer. Use node RPC and the Wallet's declared source/coverage rules. Do not add a Services dependency merely to show balances or transaction status.
-- Revalidate all SHAs at dispatch. The integration owner coordinates parent merge/rebase and final retarget. A historical source receipt never overrides the live branch.
+Mining #34 `97a38771` / H3 [48224576042](https://github.com/qaspa-org/qaspa/actions/runs/48224576042); Wallet #37 `bf43457d` / H4 and supplement [48307677962](https://github.com/qaspa-org/qaspa/actions/runs/48307677962); Services #35 `d41d5f26` / H5 [48313247332](https://github.com/qaspa-org/qaspa/actions/runs/48313247332). The actual H5 job 148335904577 logged H5_JOIN=PASS in sibling mode against those H3/H4 runs; Chromium 7 passed, zero skipped/failed/flaky. Wallet H4 artifact 16290807481 has GitHub-reported SHA-256 7052ba6d4695d785e35dbf30f7975e1587c772a6321ceb587dbc3adb2e8e08c9. This is recorded producer-source evidence, not a new independent download/hash verification or a combined master receipt.
 
-Create branch `mvp/wallet-storage` from the exact current `mvp/core` head. Open one **Draft PR** with base `mvp/core` after the first real bounded implementation/test commit; push incremental commits as ready. Do not open an empty PR. Wallet remains a child contribution: do not merge Wallet back into Core or Sync. Keep the PR diff limited to Wallet-owned changes. After #29/Core merge, the integration owner coordinates retarget/rebase onto current `master`; after squash/rebase verify the diff contains only Wallet's own changes and rerun affected tests.
+[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, observed head `09ef27e3`) is assigned to **Artem (`artemrootman`), W**, for residual W3–W5/G4 qualification and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `e469c7a2`) is assigned to **Artem (`artemrootman`), S**, for the remaining original P3-01–P3-05 acceptance together with the already assigned service-side G7/G8/G9 recovery, integrated E2E, release bundle and runbook. Both are Draft and target master; at this snapshot both contain master `f294ded8` with zero commits behind. This is one Services continuation, not a reason to create a third Services PR. Wallet implementation stays in #58. Independent public identity, full-depth node pruning, physical ASIC, public economics and release authorization retain their C/N/owner boundaries.
+
+**Current qualification:** see [STATUS.md](../STATUS.md#qualification-at-this-snapshot) for the dated exact-head run/job results, including failed tests hidden by a green workflow. Preserve the final producer receipts above as historical source evidence; they do not qualify #55, #58 or a new combined master. The failed final #37/#35 Package Trial lanes remain recorded there.
+
+Work in #58 only. Use the existing Core contract/corpus and the actual master-derived node/Wallet source. Preserve the already merged H2/H4 delivery and scope. The remaining W3/W4/W5 cases must be mapped to existing tests first; only gaps receive new tests or narrow fixes. The H4 held-before-node fault is not evidence of node-accepted/lost-ack recovery. Re-check the actual head, receipts, contract and corpus before final qualification. No reopening #37 or independent Services dependency.
 
 ## Ownership and non-overlap — mandatory
 
@@ -60,10 +60,12 @@ The current branch contract is an implementation candidate, not a release-frozen
 
 ## Execution order — preserve prerequisites
 
+W0–W5 below retain the original acceptance contract. W0–W2 implementation is already in merged #37; use its existing tests as regressions. The active #58 assignment is the remaining W3/W4 matrix, accepted-node/lost-reply case and final W5 qualification. Historical source findings below require current-source verification before any new fix.
+
 ### W0. Intake and source map — P1-04 entry
 
-1. Read this goal, [WALLET.md](WALLET.md), Phase 1, Wallet Recovery, H2–H4 and AGENTS.md. Record actual current `mvp/core`, #29 and #34 SHAs and exact PQ contract/corpus revision.
-2. Inspect the existing native storage path and selected tests: `LocalStore::commit` → inner `store` → `WalletStorage::try_store`, including batch mode, deferred commits, cache publication, export/import, password change, close/reopen and rename. The recorded source review found that batch-mode `commit` may return without writing and native `try_store` creates/truncates the destination; reproduce current behavior before changing it.
+1. Read this goal, [WALLET.md](WALLET.md), Phase 1, Wallet Recovery, H2–H4 and AGENTS.md. Record current master, #58 and Mining producer SHAs and exact PQ contract/corpus revision.
+2. Inspect the existing native storage path and selected tests: `LocalStore::commit` → inner `store` → `WalletStorage::try_store`, including batch mode, deferred commits, cache publication, export/import, password change, close/reopen and rename. The original pre-implementation source review identified batch-mode and create/truncate write hazards; the durable-writer delivery is now merged. Preserve its regression evidence and change only a demonstrated residual defect.
 3. Map authoritative encrypted snapshot fields versus derived history/cache. Identify every writer that can mutate the snapshot, exact durable acknowledgement, selected Linux filesystem/profile assumptions and existing export/import format. Do not introduce a second authority.
 4. Record a short source/ownership/input table in the Wallet PR: path, owner, existing behavior, proposed minimal change, producer dependency and exact test. This is not a new tracker.
 

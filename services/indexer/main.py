@@ -7,7 +7,7 @@ import threading
 from BlocksProcessor import BlocksProcessor
 from TxAddrMappingUpdater import TxAddrMappingUpdater
 from VirtualChainProcessor import VirtualChainProcessor
-from dbsession import create_all
+from dbsession import require_schema
 from helper import KeyValueStore
 from kaspad.KaspadMultiClient import KaspadMultiClient
 
@@ -24,9 +24,8 @@ logging.getLogger('sqlalchemy').setLevel(logging.ERROR)
 # get file logger
 _logger = logging.getLogger(__name__)
 
-# create tables in database
-_logger.info('Creating DBs if not exist.')
-create_all(drop=False)
+# the schema comes from the API migrations; do not create a divergent one here
+_logger.info(f'Database schema version {require_schema()}.')
 
 kaspad_hosts = []
 
@@ -42,26 +41,33 @@ if not kaspad_hosts:
 # create Kaspad client
 client = KaspadMultiClient(kaspad_hosts)
 task_runner = None
+shutdown_event = threading.Event()
+
+
+client.identity = KeyValueStore.chain_identity
 
 
 async def main():
-    # initialize kaspads
+    # Reject legacy/partial metadata before the first node request or any identity write.
+    identity = KeyValueStore.chain_identity()
     await client.initialize_all()
-
-    # wait for client to be synced
-    while client.kaspads[0].is_synced == False:
-        _logger.info('Client not synced yet. Waiting...')
+    while not any(k.is_synced and k.is_utxo_indexed for k in client.kaspads):
+        _logger.info('No synced indexed node yet. Waiting...')
         await asyncio.sleep(60)
+        await client.initialize_all()
 
-    # find last acceptedTx's block hash, when restarting this tool
-    start_hash = KeyValueStore.get("vspc_last_start_hash")
+    expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
+    if identity is None:
+        # Choose the history start and verify the expected genesis on the same node.
+        network, start_hash, from_genesis = await client.bootstrap_identity(expected_genesis)
+        KeyValueStore.initialize_chain_identity(network, start_hash, from_genesis)
+        # All subsequent failovers must match the identity just committed.
+        await client.initialize_all()
+    else:
+        _, start_hash = identity
+    await client.verify_expected_genesis(expected_genesis)
 
-    # if there is nothing in the db, just get latest block.
-    if not start_hash:
-        daginfo = await client.request("getBlockDagInfoRequest", {})
-        start_hash = daginfo["getBlockDagInfoResponse"]["virtualParentHashes"][0]
-
-    _logger.info(f"Start hash: {start_hash}")
+    _logger.info(f"Start hash: {start_hash}, network: {KeyValueStore.get('network_name')}")
 
     # create instances of blocksprocessor and virtualchainprocessor
     bp = BlocksProcessor(client)
@@ -88,19 +94,37 @@ async def main():
     # set up event to fire after adding new blocks
     bp.on_commited += handle_blocks_commited
 
+    # SIGTERM/SIGINT: stop polling, store the queued partial cluster and apply acceptance once more, then exit.
+    # (signal.signal handlers alone only set the thread's event; the asyncio loop never stopped.)
+    main_task = asyncio.current_task()
+    loop = asyncio.get_running_loop()
+
+    def request_shutdown(sig):
+        _logger.info(f'Received {sig.name}, shutting down after storing queued blocks.')
+        shutdown_event.set()
+        main_task.cancel()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, request_shutdown, sig)
+
+    # The restart harness waits for this process to install its handlers before sending TERM/KILL.
+    _logger.info("Indexer loop ready.")
     # start blocks processor working concurrent
-    while True:
-        try:
-            await bp.loop(start_hash)
-        except Exception:
-            _logger.exception('Exception occured and script crashed..')
-            raise
+    try:
+        await bp.loop(start_hash)
+    except asyncio.CancelledError:
+        if bp.blocks_to_add:
+            await bp.commit_all()
+        if task_runner and not task_runner.done():
+            await task_runner
+        await vcp.yield_to_database()
+        _logger.info('Shutdown complete.')
+    except Exception:
+        _logger.exception('Exception occured and script crashed..')
+        raise
 
 
 if __name__ == '__main__':
-    # Graceful shutdown flag
-    shutdown_event = threading.Event()
-
     def signal_handler(signum, frame):
         _logger.info(f'Received signal {signum}, initiating graceful shutdown...')
         shutdown_event.set()

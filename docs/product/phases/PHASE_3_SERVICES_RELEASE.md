@@ -45,6 +45,8 @@ The pinned PR #20 branch is not merged implementation merely because it contains
 
 Run local development and demo-candidate work while hardware access or mainnet review is outstanding. Do not waive a public-release gate by relabeling a demo result. The owner has accepted the sequence, not a mainnet launch date, a hosting budget or a promise that a small initial hashrate provides mature economic security.
 
+**Public Testnet implementation routing (owner-approved, 9 December 2026):** [owner-approved Public Testnet execution split](../QASPA_MVP.md#public-testnet--owner-approved-execution-split-9-december-2026). Artem (`artemrootman`) owns the existing W/S follow-ups (#58/#55), including Testnet-specific consumer configuration, deployment preparation, monitoring, backup and recovery under P3-05–P3-07. C/N provide the authoritative public network profile, genesis/identity and seed/bootstrap inputs; integration owns #60 coordination, combined qualification, independent operator rehearsal and actual P3-08 authorization. Use matured mined test funds and ordinary PQ transfers; defer faucet. No live deployment, hosting spend, new infrastructure subsystem or public readiness claim is authorized by this preparation.
+
 ### Parallel preparation and integration joins
 
 P3-01 parser/amount contracts, small P3-02 indexing corrections and P3-06 packaging can proceed against the P0 candidate and existing services. P3-03 UI states can be built from the shared fixtures. Their end-to-end qualification joins P1's real payment/restore path and P2-03's early valid funding checkpoint; they do not wait for physical hardware or completion of every mining task.

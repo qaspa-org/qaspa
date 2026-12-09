@@ -1,0 +1,1660 @@
+//!
+//! Typed compact PQ payment keys (P1-04): a bounded inventory of independently generated keys inside the existing
+//! encrypted wallet payload, their verified backup coverage and their allocation to one logical operation each.
+//!
+//! Key material is Core's payment contract v1 (`docs/protocol/PQ_PAYMENT_V1.md`): ML-DSA-44 suite 1, a 32-byte
+//! `ml-dsa-seed` of version 1, reconstructed only by [`PaymentKey::from_seed`] and identified by its
+//! [`payment_commitment`]. Every key is generated independently; nothing here derives keys from a master seed.
+//!
+//! A batch is committed **uncovered**. It becomes covered only after an exported artifact was imported into an
+//! isolated profile and found to hold exactly this batch ([`Coverage`]), and the user separately acknowledged keeping
+//! that artifact outside this device ([`Custody`]). Only keys of covered batches are allocated, and an allocation is
+//! durable before its destination is returned.
+//!
+
+use crate::imports::*;
+use kaspa_addresses::Version;
+use kaspa_mldsa::{PAYMENT_SEED_LEN, PAYMENT_SEED_VERSION, PAYMENT_SUITE, PaymentKey, payment_commitment};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
+
+fn mldsa(err: kaspa_mldsa::MlDsaError) -> Error {
+    Error::custom(format!("payment key: {err}"))
+}
+
+/// Material kind `ml-dsa-seed`.
+pub const MATERIAL_ML_DSA_SEED: u8 = 1;
+/// Keys in one generated batch.
+pub const MAX_BATCH_KEYS: usize = 64;
+/// Keys in one wallet. One record is about 110 bytes, so a full inventory adds about 110 KiB to the snapshot. Spent
+/// and allocated keys are never removed; generation stops here instead.
+pub const MAX_INVENTORY_KEYS: usize = 1024;
+/// Payment operation records in one wallet, resolved ones included: they keep the original signed bytes for reorgs
+/// and are never dropped to make room. At the limit new payments stop (existing ones can still be resumed, reconciled
+/// and cancelled). Measured by `snapshot_bounds_are_measured`.
+pub const MAX_OPERATIONS: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyRole {
+    Receive,
+    Change,
+    /// a deliberately configured mining payout destination; may receive many rewards
+    Payout,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", tag = "state", content = "operation")]
+pub enum KeyState {
+    /// never handed out
+    Fresh,
+    /// reserved for one logical operation; its destination may have been exposed
+    Allocated(String),
+    /// restored from a backup that cannot know whether it was handed out later: owned and watched, never fresh again
+    Retired,
+}
+
+/// One independently generated payment key.
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+pub struct PaymentKeyRecord {
+    pub material: u8,
+    pub version: u8,
+    pub suite: u8,
+    /// boxed: moving or reallocating records moves the pointer, never copies of the seed
+    seed: Box<[u8; PAYMENT_SEED_LEN]>,
+    pub commitment: [u8; 32],
+    pub role: KeyRole,
+    pub batch: u32,
+    pub(crate) state: KeyState,
+}
+
+impl std::fmt::Debug for PaymentKeyRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaymentKeyRecord")
+            .field("commitment", &self.commitment.as_slice().to_hex())
+            .field("role", &self.role)
+            .field("batch", &self.batch)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for PaymentKeyRecord {
+    fn drop(&mut self) {
+        self.seed.zeroize();
+    }
+}
+
+impl PaymentKeyRecord {
+    fn new(key: &PaymentKey, role: KeyRole, batch: u32) -> Result<Self> {
+        if key.seed().len() != PAYMENT_SEED_LEN {
+            return Err(Error::custom("payment key seed has an unexpected length"));
+        }
+        // written straight into its heap slot: no stack copy of the seed
+        let mut seed = Box::new([0u8; PAYMENT_SEED_LEN]);
+        seed.copy_from_slice(key.seed());
+        let commitment = payment_commitment(key.public_key().as_bytes()).map_err(mldsa)?;
+        Ok(Self {
+            material: MATERIAL_ML_DSA_SEED,
+            version: PAYMENT_SEED_VERSION,
+            suite: PAYMENT_SUITE,
+            seed,
+            commitment,
+            role,
+            batch,
+            state: KeyState::Fresh,
+        })
+    }
+
+    pub fn state(&self) -> &KeyState {
+        &self.state
+    }
+
+    /// Reconstructs the key and checks that it is the one this record names. Rejects any other material.
+    pub fn reconstruct(&self) -> Result<PaymentKey> {
+        if (self.material, self.version, self.suite) != (MATERIAL_ML_DSA_SEED, PAYMENT_SEED_VERSION, PAYMENT_SUITE) {
+            return Err(Error::custom(format!(
+                "unsupported payment key material kind {} version {} suite {}",
+                self.material, self.version, self.suite
+            )));
+        }
+        let key = PaymentKey::from_seed(self.seed.as_slice()).map_err(mldsa)?;
+        if payment_commitment(key.public_key().as_bytes()).map_err(mldsa)? != self.commitment {
+            return Err(Error::custom(format!("payment key {} does not match its commitment", self.commitment.as_slice().to_hex())));
+        }
+        Ok(key)
+    }
+
+    /// The compact PQ destination of this key on `chain`.
+    pub fn address(&self, chain: &[u8; 32]) -> Result<Address> {
+        Ok(Address::new(prefix_for_chain(chain)?, Version::PubKeyMLDSAHash, &self.commitment))
+    }
+
+    /// Everything but the seed and the state: what a backup must reproduce exactly.
+    fn identity(&self) -> impl Iterator<Item = u8> + '_ {
+        [self.material, self.version, self.suite, self.role as u8].into_iter().chain(self.commitment).chain(self.batch.to_le_bytes())
+    }
+}
+
+/// The address prefix of a supported chain. Only `pq-devnet-1` is defined by payment contract v1.
+pub fn prefix_for_chain(chain: &[u8; 32]) -> Result<Prefix> {
+    match kaspa_consensus_core::config::params::pq_devnet_params().pq_chain_id {
+        Some(devnet) if &devnet == chain => Ok(Prefix::PqDevnet),
+        _ => Err(Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex()))),
+    }
+}
+
+/// An exported artifact that was imported into an isolated profile and held exactly this batch.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+pub struct Coverage {
+    /// SHA-256 of the exact exported bytes
+    pub artifact_sha256: [u8; 32],
+    pub verified_at_ms: u64,
+    pub custody: Option<Custody>,
+}
+
+/// The user's statement that the verified artifact is kept outside this device. Not verified by the wallet.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+pub struct Custody {
+    pub statement: String,
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
+pub struct KeyBatch {
+    pub id: u32,
+    /// chain ID the batch's destinations belong to
+    pub chain: [u8; 32],
+    /// [`PaymentKeyInventory::batch_digest`] at generation; the batch is immutable
+    pub(crate) digest: [u8; 32],
+    pub(crate) coverage: Option<Coverage>,
+}
+
+impl KeyBatch {
+    pub fn digest(&self) -> &[u8; 32] {
+        &self.digest
+    }
+
+    pub fn coverage(&self) -> Option<&Coverage> {
+        self.coverage.as_ref()
+    }
+
+    pub fn is_covered(&self) -> bool {
+        self.coverage.as_ref().is_some_and(|c| c.custody.is_some())
+    }
+}
+
+/// The wallet's payment keys. Stored inside the encrypted payload.
+#[derive(Clone, Debug, Default, BorshSerialize, BorshDeserialize)]
+pub struct PaymentKeyInventory {
+    pub(crate) batches: Vec<KeyBatch>,
+    pub(crate) keys: Vec<PaymentKeyRecord>,
+    /// ordinary payment operations (P1-05), the authority for their input and change reservations
+    pub(crate) operations: Vec<PaymentOperation>,
+    /// this profile's local retry scope: every operation id is `<scope>-<sequence>`; a restore starts a new scope
+    pub(crate) retry_scope: u64,
+    pub(crate) next_operation: u64,
+    /// each submitted operation's place on the selected chain (payload version 3; a version 2 payload reads with none)
+    pub(crate) chain: Vec<OperationChain>,
+}
+
+/// The inventory as payload version 2 stored it, before chain records.
+#[derive(BorshDeserialize)]
+pub(crate) struct PaymentKeyInventoryV2 {
+    batches: Vec<KeyBatch>,
+    keys: Vec<PaymentKeyRecord>,
+    operations: Vec<PaymentOperation>,
+    retry_scope: u64,
+    next_operation: u64,
+}
+
+impl From<PaymentKeyInventoryV2> for PaymentKeyInventory {
+    fn from(v2: PaymentKeyInventoryV2) -> Self {
+        let PaymentKeyInventoryV2 { batches, keys, mut operations, retry_scope, next_operation } = v2;
+        // V2 has no selected-chain anchors. Never trust its cached Accepted state as current payment proof:
+        // retain the exact signed transaction and reservations, but require reconciliation before it is treated as paid.
+        // Every operation that may have reached a node gets a chain record with neither an anchor nor an accepting
+        // block (none is invented, and a later resubmission adds none): from then on only a selected-chain block that
+        // accepts it makes it Accepted, never UTXO evidence alone.
+        let mut chain = vec![];
+        for operation in &mut operations {
+            if operation.state == OperationState::Accepted {
+                operation.state = OperationState::Submitted;
+            }
+            if matches!(operation.state, OperationState::Submitting | OperationState::Submitted) {
+                chain.push(OperationChain { id: operation.id.clone(), anchor: None, accepting_block: None });
+            }
+        }
+        Self { batches, keys, operations, retry_scope, next_operation, chain }
+    }
+}
+
+/// Wipes every payment key seed (the records also wipe their own seed when dropped).
+impl Zeroize for PaymentKeyInventory {
+    fn zeroize(&mut self) {
+        for key in &mut self.keys {
+            key.seed.zeroize();
+        }
+    }
+}
+
+impl PaymentKeyInventory {
+    pub fn batches(&self) -> &[KeyBatch] {
+        &self.batches
+    }
+
+    pub fn keys(&self) -> &[PaymentKeyRecord] {
+        &self.keys
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.batches.is_empty() && self.keys.is_empty() && self.operations.is_empty()
+    }
+
+    pub fn batch(&self, id: u32) -> Result<&KeyBatch> {
+        self.batches.iter().find(|b| b.id == id).ok_or_else(|| Error::custom(format!("no payment key batch {id}")))
+    }
+
+    fn batch_mut(&mut self, id: u32) -> Result<&mut KeyBatch> {
+        self.batches.iter_mut().find(|b| b.id == id).ok_or_else(|| Error::custom(format!("no payment key batch {id}")))
+    }
+
+    pub fn batch_keys(&self, id: u32) -> impl Iterator<Item = &PaymentKeyRecord> {
+        self.keys.iter().filter(move |k| k.batch == id)
+    }
+
+    /// Commits to the batch's chain and its keys' identities, in order.
+    pub fn batch_digest(&self, id: u32, chain: &[u8; 32]) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"Qaspa/WalletPaymentKeyBatch/v1");
+        hash.update(id.to_le_bytes());
+        hash.update(chain);
+        for key in self.batch_keys(id) {
+            hash.update(key.identity().collect::<Vec<_>>());
+        }
+        hash.finalize().into()
+    }
+
+    /// Generates an uncovered batch of independent keys with Core's key generator. Nothing is exposed.
+    pub fn generate_batch(&mut self, chain: &[u8; 32], roles: &[(KeyRole, usize)]) -> Result<u32> {
+        self.generate_batch_with(chain, roles, || PaymentKey::generate().map_err(mldsa))
+    }
+
+    pub(crate) fn generate_batch_with(
+        &mut self,
+        chain: &[u8; 32],
+        roles: &[(KeyRole, usize)],
+        mut generate: impl FnMut() -> Result<PaymentKey>,
+    ) -> Result<u32> {
+        prefix_for_chain(chain)?;
+        let count: usize = roles.iter().map(|(_, n)| n).sum();
+        if count == 0 || count > MAX_BATCH_KEYS {
+            return Err(Error::custom(format!("a payment key batch holds 1 to {MAX_BATCH_KEYS} keys, not {count}")));
+        }
+        if self.keys.len() + count > MAX_INVENTORY_KEYS {
+            return Err(Error::custom(format!("the wallet holds at most {MAX_INVENTORY_KEYS} payment keys")));
+        }
+        let id = self.batches.iter().map(|b| b.id + 1).max().unwrap_or(0);
+        let mut keys = Vec::with_capacity(count);
+        for (role, n) in roles {
+            for _ in 0..*n {
+                keys.push(PaymentKeyRecord::new(&generate()?, *role, id)?);
+            }
+        }
+        self.keys.extend(keys);
+        let digest = self.batch_digest(id, chain);
+        self.batches.push(KeyBatch { id, chain: *chain, digest, coverage: None });
+        Ok(id)
+    }
+
+    /// Checks every key and batch: material, reconstruction, unique commitments and unchanged batch digests.
+    pub fn validate(&self) -> Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        for key in &self.keys {
+            key.reconstruct()?;
+            if !seen.insert(key.commitment) {
+                return Err(Error::custom(format!("payment key {} appears twice", key.commitment.as_slice().to_hex())));
+            }
+            self.batch(key.batch)?;
+        }
+        let mut ids = std::collections::HashSet::new();
+        for batch in &self.batches {
+            if !ids.insert(batch.id) {
+                return Err(Error::custom(format!("payment key batch {} appears twice", batch.id)));
+            }
+            prefix_for_chain(&batch.chain)?;
+            if self.batch_digest(batch.id, &batch.chain) != batch.digest {
+                return Err(Error::custom(format!("payment key batch {} does not match its digest", batch.id)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that `restored` (decrypted from an artifact) holds batch `id` exactly as this inventory does: the same
+    /// digest, the same keys and seeds, each reconstructing to its commitment.
+    pub fn verify_restored_batch(&self, id: u32, restored: &PaymentKeyInventory) -> Result<()> {
+        let ours = self.batch(id)?;
+        let theirs = restored.batch(id)?;
+        if (theirs.chain, theirs.digest) != (ours.chain, ours.digest) {
+            return Err(Error::custom(format!("the artifact holds a different payment key batch {id}")));
+        }
+        let (ours_keys, theirs_keys): (Vec<_>, Vec<_>) = (self.batch_keys(id).collect(), restored.batch_keys(id).collect());
+        if ours_keys.len() != theirs_keys.len() {
+            return Err(Error::custom(format!("the artifact holds {} of {} keys of batch {id}", theirs_keys.len(), ours_keys.len())));
+        }
+        for (a, b) in ours_keys.iter().zip(&theirs_keys) {
+            if a.identity().ne(b.identity()) || a.seed != b.seed {
+                return Err(Error::custom(format!(
+                    "the artifact holds different material for key {}",
+                    a.commitment.as_slice().to_hex()
+                )));
+            }
+            b.reconstruct()?;
+        }
+        if restored.batch_digest(id, &theirs.chain) != theirs.digest {
+            return Err(Error::custom(format!("the artifact's batch {id} does not match its digest")));
+        }
+        Ok(())
+    }
+
+    /// Records a verified artifact for batch `id`. `digest` is the batch digest the verification checked: a result
+    /// for any other batch content is refused. Replaces an earlier coverage only with a new verified artifact.
+    pub fn record_coverage(&mut self, id: u32, digest: &[u8; 32], artifact_sha256: [u8; 32], now_ms: u64) -> Result<()> {
+        let batch = self.batch_mut(id)?;
+        if &batch.digest != digest {
+            return Err(Error::custom(format!("the verified artifact is for a different payment key batch {id}")));
+        }
+        if batch.coverage.as_ref().is_some_and(|c| c.artifact_sha256 == artifact_sha256) {
+            return Ok(()); // the same artifact verified again: keep its custody acknowledgement
+        }
+        batch.coverage = Some(Coverage { artifact_sha256, verified_at_ms: now_ms, custody: None });
+        Ok(())
+    }
+
+    /// Records the user's custody statement for the verified artifact `artifact_sha256` of batch `id`.
+    pub fn acknowledge_custody(&mut self, id: u32, artifact_sha256: &[u8; 32], statement: &str, now_ms: u64) -> Result<()> {
+        if statement.trim().is_empty() {
+            return Err(Error::custom("a custody statement is required"));
+        }
+        let batch = self.batch_mut(id)?;
+        match &mut batch.coverage {
+            Some(coverage) if &coverage.artifact_sha256 == artifact_sha256 => {
+                coverage.custody = Some(Custody { statement: statement.to_string(), at_ms: now_ms });
+                Ok(())
+            }
+            _ => Err(Error::custom(format!(
+                "artifact {} is not the verified backup of batch {id}",
+                artifact_sha256.as_slice().to_hex()
+            ))),
+        }
+    }
+
+    /// Reserves a covered key of `role` for `operation`, or returns the key it already holds. The caller must durably
+    /// commit before using the destination.
+    pub fn reserve(&mut self, role: KeyRole, operation: &str) -> Result<&PaymentKeyRecord> {
+        if operation.is_empty() {
+            return Err(Error::custom("an operation id is required"));
+        }
+        let held = KeyState::Allocated(operation.to_string());
+        let index = match self.keys.iter().position(|k| k.role == role && k.state == held) {
+            Some(index) => index,
+            None => {
+                let covered: Vec<u32> = self.batches.iter().filter(|b| b.is_covered()).map(|b| b.id).collect();
+                let index = self
+                    .keys
+                    .iter()
+                    .position(|k| k.role == role && k.state == KeyState::Fresh && covered.contains(&k.batch))
+                    .ok_or(Error::PaymentKeysExhausted(role))?;
+                self.keys[index].reconstruct()?;
+                self.keys[index].state = held;
+                index
+            }
+        };
+        Ok(&self.keys[index])
+    }
+
+    /// After restoring from a backup: every key the backup lists as fresh may have been handed out after the backup
+    /// was made. Keep them owned and watched, but never hand them out again.
+    pub fn retire_fresh_keys(&mut self) -> usize {
+        let mut retired = 0;
+        for key in self.keys.iter_mut().filter(|k| k.state == KeyState::Fresh) {
+            key.state = KeyState::Retired;
+            retired += 1;
+        }
+        retired
+    }
+
+    pub fn find_key(&self, commitment: &[u8; 32]) -> Option<&PaymentKeyRecord> {
+        self.keys.iter().find(|k| &k.commitment == commitment)
+    }
+
+    /// Every owned destination, for discovery: all keys in every state.
+    pub fn addresses(&self) -> Result<Vec<(Address, &PaymentKeyRecord)>> {
+        self.keys.iter().map(|k| Ok((k.address(&self.batch(k.batch)?.chain)?, k))).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn devnet() -> [u8; 32] {
+        kaspa_consensus_core::config::params::pq_devnet_params().pq_chain_id.unwrap()
+    }
+
+    /// Deterministic disposable keys (`from_seed`), so these tests run on every platform. Core's `generate` is
+    /// exercised by the storage tests on Linux x86_64.
+    fn inventory(roles: &[(KeyRole, usize)]) -> PaymentKeyInventory {
+        let mut inv = PaymentKeyInventory::default();
+        add_batch(&mut inv, roles);
+        inv
+    }
+
+    fn add_batch(inv: &mut PaymentKeyInventory, roles: &[(KeyRole, usize)]) -> u32 {
+        let mut n = inv.keys.len() as u8;
+        inv.generate_batch_with(&devnet(), roles, || {
+            n += 1;
+            PaymentKey::from_seed(&[n; 32]).map_err(mldsa)
+        })
+        .unwrap()
+    }
+
+    fn cover(inv: &mut PaymentKeyInventory, id: u32) {
+        let digest = inv.batch(id).unwrap().digest;
+        inv.record_coverage(id, &digest, [id as u8; 32], 1).unwrap();
+        inv.acknowledge_custody(id, &[id as u8; 32], "kept offline", 2).unwrap();
+    }
+
+    #[test]
+    fn records_bind_contract_material_and_reconstruct() {
+        let inv = inventory(&[(KeyRole::Receive, 1), (KeyRole::Change, 1), (KeyRole::Payout, 1)]);
+        inv.validate().unwrap();
+        for key in &inv.keys {
+            assert_eq!((key.material, key.version, key.suite), (1, 1, 1));
+            let rebuilt = key.reconstruct().unwrap();
+            assert_eq!(payment_commitment(rebuilt.public_key().as_bytes()).unwrap(), key.commitment);
+            let address = key.address(&devnet()).unwrap();
+            assert_eq!(address.prefix, Prefix::PqDevnet);
+            assert_eq!(address.version, Version::PubKeyMLDSAHash);
+            assert_eq!(address.payload.as_slice(), key.commitment);
+            assert_eq!(Address::try_from(address.to_string().as_str()).unwrap(), address);
+        }
+        assert!(!format!("{:?}", inv.keys[0]).contains(&inv.keys[0].seed.as_slice().to_hex()), "Debug never prints the seed");
+    }
+
+    #[test]
+    fn malformed_or_conflicting_material_is_rejected() {
+        let base = inventory(&[(KeyRole::Receive, 2)]);
+        for tamper in [
+            (|k: &mut PaymentKeyRecord| k.material = 2) as fn(&mut PaymentKeyRecord),
+            |k| k.version = 2,
+            |k| k.suite = 2,
+            |k| k.seed[0] ^= 1,
+            |k| k.commitment[0] ^= 1,
+        ] {
+            let mut inv = base.clone();
+            tamper(&mut inv.keys[0]);
+            assert!(inv.validate().is_err());
+        }
+        let mut inv = base.clone();
+        let dup = inv.keys[0].clone();
+        inv.keys[1] = dup;
+        assert!(inv.validate().is_err(), "duplicate commitment");
+        let mut inv = base.clone();
+        inv.keys[1].role = KeyRole::Change;
+        assert!(inv.validate().is_err(), "a batch is immutable: its digest covers each key's role");
+        let mut inv = base.clone();
+        inv.batches[0].chain = [7; 32];
+        assert!(inv.validate().is_err(), "unknown chain");
+        assert!(PaymentKeyInventory::default().generate_batch_with(&[7; 32], &[(KeyRole::Receive, 1)], || unreachable!()).is_err());
+    }
+
+    #[test]
+    fn only_covered_batches_are_allocated_and_a_retry_reuses_its_key() {
+        let mut inv = inventory(&[(KeyRole::Receive, 1), (KeyRole::Payout, 1)]);
+        assert!(matches!(inv.reserve(KeyRole::Receive, "op1"), Err(Error::PaymentKeysExhausted(KeyRole::Receive))), "uncovered");
+        let digest = inv.batch(0).unwrap().digest;
+        inv.record_coverage(0, &digest, [9; 32], 1).unwrap();
+        assert!(inv.reserve(KeyRole::Receive, "op1").is_err(), "verified but no custody statement yet");
+        assert!(inv.acknowledge_custody(0, &[8; 32], "offline", 2).is_err(), "custody of a different artifact");
+        assert!(inv.acknowledge_custody(0, &[9; 32], " ", 2).is_err(), "empty statement");
+        inv.acknowledge_custody(0, &[9; 32], "offline", 2).unwrap();
+
+        let first = inv.reserve(KeyRole::Receive, "op1").unwrap().commitment;
+        assert_eq!(inv.reserve(KeyRole::Receive, "op1").unwrap().commitment, first, "an intact retry reuses its reservation");
+        assert!(matches!(inv.reserve(KeyRole::Receive, "op2"), Err(Error::PaymentKeysExhausted(KeyRole::Receive))));
+        assert!(inv.reserve(KeyRole::Payout, "op1").is_ok(), "roles are separate");
+        assert!(inv.reserve(KeyRole::Receive, "").is_err());
+    }
+
+    #[test]
+    fn coverage_is_bound_to_the_exact_batch() {
+        let mut inv = inventory(&[(KeyRole::Receive, 2)]);
+        let old_digest = inv.batch(0).unwrap().digest;
+        let id = add_batch(&mut inv, &[(KeyRole::Receive, 1)]);
+        assert!(inv.record_coverage(id, &old_digest, [1; 32], 1).is_err(), "a stale result cannot cover another batch");
+
+        // a restored copy missing one key, or holding a different seed, does not verify
+        let mut restored = inv.clone();
+        restored.keys.pop();
+        assert!(inv.verify_restored_batch(id, &restored).is_err());
+        let mut restored = inv.clone();
+        restored.keys[0].seed[0] ^= 1;
+        assert!(inv.verify_restored_batch(0, &restored).is_err());
+        let restored = inventory(&[(KeyRole::Receive, 2)]); // batch 0 only
+        assert!(inv.verify_restored_batch(id, &restored).is_err(), "an older backup does not hold the new batch");
+        inv.verify_restored_batch(0, &restored).unwrap();
+
+        // re-verifying the same artifact keeps its custody; a new artifact needs a new statement
+        cover(&mut inv, 0);
+        let digest = inv.batch(0).unwrap().digest;
+        inv.record_coverage(0, &digest, [0; 32], 5).unwrap();
+        assert!(inv.batch(0).unwrap().is_covered());
+        inv.record_coverage(0, &digest, [3; 32], 6).unwrap();
+        assert!(!inv.batch(0).unwrap().is_covered());
+    }
+
+    #[test]
+    fn restore_retires_every_fresh_key() {
+        let mut inv = inventory(&[(KeyRole::Receive, 2), (KeyRole::Change, 1)]);
+        cover(&mut inv, 0);
+        let held = inv.reserve(KeyRole::Receive, "op1").unwrap().commitment;
+        assert_eq!(inv.retire_fresh_keys(), 2);
+        assert_eq!(inv.reserve(KeyRole::Receive, "op1").unwrap().commitment, held, "a restored reservation stays");
+        assert!(inv.reserve(KeyRole::Receive, "op2").is_err() && inv.reserve(KeyRole::Change, "op2").is_err());
+        assert_eq!(inv.addresses().unwrap().len(), 3, "retired keys stay owned and watched");
+        let id = add_batch(&mut inv, &[(KeyRole::Change, 1)]);
+        cover(&mut inv, id);
+        assert!(inv.reserve(KeyRole::Change, "op2").is_ok(), "a new verified batch supplies new requests");
+    }
+
+    #[test]
+    fn a_non_empty_inventory_survives_the_version_2_payload() {
+        use crate::storage::local::Payload;
+        let mut inv = inventory(&[(KeyRole::Receive, 2), (KeyRole::Payout, 1)]);
+        cover(&mut inv, 0);
+        inv.reserve(KeyRole::Payout, "payout").unwrap();
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = inv.clone();
+        let back = Payload::try_from_slice(&borsh::to_vec(&payload).unwrap()).unwrap().payment_keys.clone();
+        back.validate().unwrap();
+        let view = |i: &PaymentKeyInventory| {
+            (
+                i.keys.iter().map(|k| (k.commitment, *k.seed, k.role, k.batch, k.state.clone())).collect::<Vec<_>>(),
+                i.batches.iter().map(|b| (b.id, b.chain, b.digest, b.coverage.clone())).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(view(&back), view(&inv));
+        let mut dup = inv.clone();
+        let batch = dup.batches[0].clone();
+        dup.batches.push(batch);
+        assert!(dup.validate().is_err(), "duplicate batch id");
+    }
+
+    // ~~~ payment operations (P1-05)
+
+    fn tx(n: u8) -> kaspa_consensus_core::tx::Transaction {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+        let input = TransactionInput::new(TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([n; 32]), 0), vec![n; 8], 0, 1);
+        Transaction::new(
+            0,
+            vec![input],
+            vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(1, vec![n; 32]))],
+            0,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        )
+    }
+
+    fn input(n: u8) -> ReservedInput {
+        ReservedInput { transaction_id: [n; 32], index: 0, amount: 1000, commitment: [0; 32] }
+    }
+
+    fn with_change_keys(n: usize) -> PaymentKeyInventory {
+        let mut inv = inventory(&[(KeyRole::Change, n)]);
+        cover(&mut inv, 0);
+        inv
+    }
+
+    fn signed(inv: &mut PaymentKeyInventory, id: &str, inputs: Vec<ReservedInput>) -> Result<()> {
+        let change = inv.keys.iter().find(|k| k.state == KeyState::Allocated(id.into())).map(|k| (k.commitment, 5));
+        inv.attach_signed(id, inputs, change, 10, tx(1))
+    }
+
+    #[test]
+    fn an_operation_is_bound_to_its_intent_and_its_change_key() {
+        let mut inv = with_change_keys(2);
+        let to = "qaspa-dev1example";
+        let change = inv.begin_operation("p1", &devnet(), to, 100, 50).unwrap();
+        assert_eq!(inv.begin_operation("p1", &devnet(), to, 100, 50).unwrap(), change, "a retry resumes the same operation");
+        assert!(inv.begin_operation("p1", &devnet(), to, 101, 50).is_err(), "a changed amount is a new operation");
+        assert!(inv.begin_operation("p1", &devnet(), "qaspa-dev1other", 100, 50).is_err());
+        assert!(inv.begin_operation("p1", &devnet(), to, 100, 51).is_err(), "a changed fee envelope needs confirmation");
+        assert_eq!(inv.operations().len(), 1);
+        assert!(inv.begin_operation("p0", &devnet(), to, 0, 50).is_err(), "zero amount");
+        // a change output to anything but the reserved key, or a fee above the envelope, is refused
+        assert!(inv.attach_signed("p1", vec![input(1)], Some(([9; 32], 5)), 10, tx(1)).is_err());
+        let held = inv.keys.iter().find(|k| k.state == KeyState::Allocated("p1".into())).unwrap().commitment;
+        assert!(inv.attach_signed("p1", vec![input(1)], Some((held, 5)), 51, tx(1)).is_err());
+        inv.attach_signed("p1", vec![input(1)], Some((held, 5)), 50, tx(1)).unwrap();
+        assert!(signed(&mut inv, "p1", vec![input(2)]).is_err(), "signed once: the original bytes are never replaced");
+        assert_eq!(inv.operation("p1").unwrap().transaction, Some(tx(1)));
+    }
+
+    #[test]
+    fn concurrent_operations_cannot_share_inputs_or_change() {
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        inv.begin_operation("b", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        assert!(matches!(
+            inv.begin_operation("c", &devnet(), "qaspa-dev1x", 100, 50),
+            Err(Error::PaymentKeysExhausted(KeyRole::Change))
+        ));
+        signed(&mut inv, "a", vec![input(1), input(2)]).unwrap();
+        assert!(signed(&mut inv, "b", vec![input(2)]).is_err(), "input 2 is held by a");
+        assert_eq!(inv.operation("b").unwrap().state, OperationState::Preparing);
+        signed(&mut inv, "b", vec![input(3)]).unwrap();
+        assert_eq!(inv.reserved_outpoints(None).len(), 3);
+    }
+
+    #[test]
+    fn only_a_never_submitted_operation_can_be_cancelled() {
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "a", vec![input(1)]).unwrap();
+        inv.cancel_operation("a").unwrap();
+        assert!(inv.reserved_outpoints(None).is_empty(), "a cancelled operation releases its inputs");
+        assert!(inv.mark_submitting("a", false).is_err(), "a cancelled operation is never submitted");
+        assert!(inv.keys.iter().any(|k| k.state == KeyState::Allocated("a".into())), "its change key is never reused");
+
+        inv.begin_operation("b", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "b", vec![input(1)]).unwrap();
+        assert_eq!(inv.mark_submitting("b", false).unwrap(), tx(1));
+        assert!(inv.cancel_operation("b").is_err(), "possibly submitted: may have reached a node");
+        // a lost reply: resubmission sends the same bytes again, and the inputs stay reserved throughout
+        assert_eq!(inv.mark_submitting("b", false).unwrap(), tx(1));
+        assert_eq!(inv.operation("b").unwrap().attempts, 2);
+        inv.mark_submitted("b").unwrap();
+        assert!(inv.cancel_operation("b").is_err());
+        inv.reconcile("b", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([2; 32])), ..Default::default() }).unwrap();
+        assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "accepted inputs are spent, never offered again");
+        assert!(inv.mark_submitting("b", false).is_err());
+    }
+
+    #[test]
+    fn a_restore_starts_a_new_retry_scope_and_never_revives_stale_operations() {
+        let mut inv = with_change_keys(3);
+        let first = inv.new_operation_id();
+        assert_ne!(inv.new_operation_id(), first);
+        inv.begin_operation("unsigned", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        inv.begin_operation("signed", &devnet(), "qaspa-dev1y", 100, 50).unwrap();
+        signed(&mut inv, "signed", vec![input(1)]).unwrap();
+        inv.begin_operation("sent", &devnet(), "qaspa-dev1z", 100, 50).unwrap();
+        signed(&mut inv, "sent", vec![input(2)]).unwrap();
+        inv.mark_submitting("sent", false).unwrap();
+        assert_eq!(inv.matching_unresolved("qaspa-dev1y", 100, false).unwrap().id, "signed");
+
+        let scope = inv.retry_scope;
+        inv.restore_operations(scope + 2);
+        assert_ne!(inv.retry_scope, scope);
+        assert!(!inv.new_operation_id().starts_with(&format!("{scope:016x}")), "ids of the lost timeline are never issued again");
+        assert_eq!(inv.operation("unsigned").unwrap().state, OperationState::Abandoned);
+        assert!(inv.attach_signed("unsigned", vec![input(3)], None, 1, tx(3)).is_err(), "an abandoned operation is never prepared");
+        assert!(inv.mark_submitting("signed", false).is_err(), "a restored signed operation needs an explicit request");
+        assert_eq!(inv.mark_submitting("signed", true).unwrap(), tx(1));
+        assert_eq!(inv.mark_submitting("sent", false).unwrap(), tx(1), "possibly submitted: the same bytes may always go again");
+        inv.reconcile("sent", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([3; 32])), ..Default::default() }).unwrap();
+        inv.reconcile("sent", &NodeEvidence { chain: Some(ChainAcceptance::NotAccepted), ..Default::default() }).unwrap();
+        assert_eq!(inv.operation("sent").unwrap().state, OperationState::Submitted, "a reorg reopens it");
+    }
+
+    #[test]
+    fn a_send_all_has_no_change_and_spends_exactly_its_total() {
+        let mut inv = with_change_keys(1);
+        assert!(inv.begin_sweep("s", &devnet(), "qaspa-dev1x", 50, 50).is_err(), "nothing left after the fee");
+        inv.begin_sweep("s", &devnet(), "qaspa-dev1x", 2000, 50).unwrap();
+        inv.begin_sweep("s", &devnet(), "qaspa-dev1x", 2000, 50).unwrap();
+        assert!(inv.begin_sweep("s", &devnet(), "qaspa-dev1x", 2001, 50).is_err(), "the total is part of the intent");
+        assert!(inv.begin_operation("s", &devnet(), "qaspa-dev1x", 2000, 50).is_err());
+        assert!(inv.keys.iter().all(|k| k.state == KeyState::Fresh), "no change key is reserved");
+        assert!(inv.attach_signed("s", vec![input(1)], None, 10, tx(1)).is_err(), "inputs total 1000, not 2000");
+        inv.attach_signed("s", vec![input(1), input(2)], None, 10, tx(1)).unwrap();
+    }
+
+    #[test]
+    fn reconciliation_follows_the_node_through_a_reorg_and_distrusts_restored_records() {
+        let e = |unspent: bool, output: bool, mempool: bool| NodeEvidence {
+            any_input_unspent: unspent,
+            own_output_present: output,
+            spent_by_later_operation: false,
+            in_mempool: mempool,
+            chain: None,
+        };
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "a", vec![input(1)]).unwrap();
+        inv.reconcile("a", &e(false, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Signed, "never submitted: evidence does not apply");
+        inv.mark_submitting("a", false).unwrap();
+        inv.reconcile("a", &e(true, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitting, "no evidence: still unknown");
+        inv.reconcile("a", &e(true, false, true)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        // A conflicting transaction may consume the input. Without exact evidence this payment stays unknown.
+        inv.reconcile("a", &e(false, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)));
+        inv.reconcile("a", &e(false, true, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        // A current, exact descendant output can prove acceptance after the root's outputs are spent.
+        inv.reconcile("a", &NodeEvidence { spent_by_later_operation: true, ..e(false, false, false) }).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        // Once accepted, outputs spent later (the recipient spends, no change) do not reopen it: only an input back
+        // in the UTXO set (a reorg) does. Without that, the paid operation would stay unresolved forever.
+        inv.reconcile("a", &e(false, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        assert!(inv.matching_unresolved("qaspa-dev1x", 100, false).is_none(), "a paid operation does not block its intent");
+        inv.reconcile("a", &e(false, true, false)).unwrap();
+        // removed by a reorg: its input is back
+        inv.reconcile("a", &e(true, false, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "the inputs stay reserved");
+        assert_eq!(inv.mark_submitting("a", false).unwrap(), tx(1), "the original bytes may go again");
+        inv.reconcile("a", &e(false, true, false)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted, "re-accepted");
+
+        // a restored record: spent inputs alone do not prove that this transaction spent them
+        inv.begin_operation("b", &devnet(), "qaspa-dev1y", 100, 50).unwrap();
+        signed(&mut inv, "b", vec![input(2)]).unwrap();
+        inv.restore_operations(0);
+        inv.mark_submitting("b", true).unwrap();
+        inv.reconcile("b", &e(false, false, false)).unwrap();
+        assert_eq!(inv.operation("b").unwrap().state, OperationState::Submitting, "inputs spent, outcome unknown");
+        inv.reconcile("b", &e(false, true, false)).unwrap();
+        assert_eq!(inv.operation("b").unwrap().state, OperationState::Accepted, "its own output proves it");
+    }
+
+    #[test]
+    fn the_selected_chain_reopens_an_acceptance_replaced_by_a_conflicting_spend() {
+        let spent = |chain: Option<ChainAcceptance>| NodeEvidence { chain, ..Default::default() };
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "a", vec![input(1)]).unwrap();
+        assert!(inv.anchor_operation("missing", [9; 32]).is_err());
+        inv.anchor_operation("a", [1; 32]).unwrap();
+        inv.mark_submitting("a", false).unwrap();
+        inv.anchor_operation("a", [7; 32]).unwrap();
+        assert_eq!(inv.operation_chain("a").unwrap().anchor, Some([1; 32]), "the first submission's anchor is kept");
+
+        // accepted on the selected chain, and its outputs spent since: the chain still proves it
+        inv.reconcile("a", &spent(Some(ChainAcceptance::AcceptedBy([2; 32])))).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        assert_eq!(inv.operation_chain("a").unwrap().accepting_block, Some([2; 32]));
+        assert_eq!(inv.accepted_intent_ids("qaspa-dev1x", Some(100), false), vec!["a".to_string()]);
+        // no chain answer (unreadable, or below the node's retention root): unchanged, as before
+        inv.reconcile("a", &spent(None)).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        // a reorg replaced its accepting block with a branch where a conflicting transaction spends the same input:
+        // the input stays spent and no output of it remains, but the chain no longer accepts it
+        // Even stale positive UTXO evidence cannot override the selected chain's explicit negative.
+        inv.reconcile(
+            "a",
+            &NodeEvidence { own_output_present: true, spent_by_later_operation: true, ..spent(Some(ChainAcceptance::NotAccepted)) },
+        )
+        .unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        assert_eq!(inv.operation_chain("a").unwrap().accepting_block, None);
+        assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "the inputs stay reserved");
+        assert!(inv.accepted_intent_ids("qaspa-dev1x", Some(100), false).is_empty());
+        assert!(inv.matching_unresolved("qaspa-dev1x", 100, false).is_some(), "unpaid again: the intent is unresolved");
+        // re-accepted by a block of the new chain
+        inv.reconcile("a", &spent(Some(ChainAcceptance::AcceptedBy([3; 32])))).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        assert_eq!(inv.operation_chain("a").unwrap().accepting_block, Some([3; 32]));
+        // an input back in the UTXO set still reopens it, whatever the chain read said a moment earlier
+        inv.reconcile("a", &NodeEvidence { any_input_unspent: true, ..spent(Some(ChainAcceptance::AcceptedBy([3; 32]))) }).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
+        assert_eq!(inv.operation_chain("a").unwrap().accepting_block, None);
+    }
+
+    #[test]
+    fn descendants_follow_exact_signed_inputs_not_local_reservations() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+        let spending = |parent: TransactionId, marker: u8| {
+            Transaction::new(
+                0,
+                vec![TransactionInput::new(TransactionOutpoint::new(parent, 0), vec![marker; 8], 0, 1)],
+                vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(1, vec![marker; 32]))],
+                0,
+                SUBNETWORK_ID_NATIVE,
+                0,
+                vec![],
+            )
+        };
+        let mut inv = with_change_keys(3);
+        inv.begin_operation("root", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "root", vec![input(1)]).unwrap();
+        let root = inv.operation("root").unwrap().clone();
+        let root_id = root.txid().unwrap();
+        inv.begin_operation("child", &devnet(), "qaspa-dev1y", 100, 50).unwrap();
+        let child = spending(root_id, 2);
+        let child_id = child.id();
+        inv.attach_signed("child", vec![input(2)], None, 10, child).unwrap();
+        inv.begin_operation("grandchild", &devnet(), "qaspa-dev1z", 100, 50).unwrap();
+        inv.attach_signed("grandchild", vec![input(3)], None, 10, spending(child_id, 3)).unwrap();
+        let descendants = inv.descendant_operations(&root);
+        assert_eq!(descendants.iter().map(|op| op.id.as_str()).collect::<Vec<_>>(), vec!["child", "grandchild"]);
+        assert!(descendants.iter().all(|op| op.state == OperationState::Signed), "local candidates are not acceptance");
+    }
+
+    #[test]
+    fn every_copy_of_an_exported_artifact_draws_its_own_retry_scope() {
+        let mut exported = with_change_keys(1);
+        exported.new_operation_id();
+        exported.restore_operations(0); // as try_export does
+        let (mut a, mut b) = (exported.clone(), exported.clone());
+        assert_ne!(a.new_operation_id(), b.new_operation_id());
+    }
+
+    #[test]
+    fn cancelling_an_unsigned_operation_returns_its_change_key() {
+        let mut inv = with_change_keys(1);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        inv.cancel_operation("a").unwrap();
+        inv.begin_operation("b", &devnet(), "qaspa-dev1x", 100, 50).expect("the only change key is free again");
+        signed(&mut inv, "b", vec![input(1)]).unwrap();
+        inv.cancel_operation("b").unwrap();
+        assert!(inv.begin_operation("c", &devnet(), "qaspa-dev1x", 100, 50).is_err(), "a signed operation's change key stays");
+        assert!(inv.matching_unresolved("qaspa-dev1x", 100, false).is_some(), "c is preparing");
+        assert!(inv.matching_unresolved("qaspa-dev1x", 7, true).is_none(), "send-all matches only send-all");
+    }
+
+    #[test]
+    fn coin_control_is_confirmed_with_the_intent_and_survives_storage() {
+        use crate::storage::local::Payload;
+        let mut inv = with_change_keys(1);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        inv.set_operation_inputs("a", vec![([1; 32], 0)]).unwrap();
+        inv.set_operation_inputs("a", vec![([1; 32], 0)]).unwrap();
+        assert!(inv.set_operation_inputs("a", vec![([2; 32], 0)]).is_err(), "confirmed inputs are part of the intent");
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = inv.clone();
+        let back = Payload::try_from_slice(&borsh::to_vec(&payload).unwrap()).unwrap().payment_keys.clone();
+        assert_eq!(back.operation("a").unwrap().from, vec![([1; 32], 0)], "a resumed preparation keeps the coin control");
+        signed(&mut inv, "a", vec![input(1)]).unwrap();
+        assert!(inv.set_operation_inputs("a", vec![]).is_err(), "not after signing");
+    }
+
+    #[test]
+    fn operations_survive_the_version_2_payload() {
+        use crate::storage::local::Payload;
+        let mut inv = with_change_keys(1);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "a", vec![input(1)]).unwrap();
+        inv.mark_submitting("a", false).unwrap();
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = inv.clone();
+        let back = Payload::try_from_slice(&borsh::to_vec(&payload).unwrap()).unwrap().payment_keys.clone();
+        let (a, b) = (inv.operation("a").unwrap(), back.operation("a").unwrap());
+        assert_eq!(
+            (&a.state, &a.inputs, &a.change, a.fee, &a.transaction, a.attempts),
+            (&b.state, &b.inputs, &b.change, b.fee, &b.transaction, b.attempts)
+        );
+        assert_eq!(borsh::to_vec(a.transaction.as_ref().unwrap()).unwrap(), borsh::to_vec(b.transaction.as_ref().unwrap()).unwrap());
+    }
+
+    /// The bytes a version 2 writer stored, written field by field in the version 2 layout (header, the four
+    /// account fields, then the inventory without chain records) rather than derived from the current writer.
+    fn version_2_bytes(inv: &PaymentKeyInventory) -> Vec<u8> {
+        use crate::storage::{AccountStorage, AddressBookEntry, PrvKeyData};
+        let mut bytes = borsh::to_vec(&(0x41544144u32, 2u32)).unwrap();
+        borsh::to_writer(&mut bytes, &(Vec::<PrvKeyData>::new(), Vec::<AccountStorage>::new(), Vec::<AddressBookEntry>::new()))
+            .unwrap();
+        borsh::to_writer(&mut bytes, &Option::<EncryptionKind>::None).unwrap();
+        borsh::to_writer(&mut bytes, &(&inv.batches, &inv.keys, &inv.operations, inv.retry_scope, inv.next_operation)).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn v2_accepted_operation_requires_current_chain_proof_after_migration() {
+        use crate::storage::local::Payload;
+        // A version 2 wallet: payment "a" was accepted (an ordinary send with reserved inputs and change), "b" was
+        // only submitted. Version 2 kept no selected-chain records.
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "a", vec![input(1), input(2)]).unwrap();
+        inv.mark_submitting("a", false).unwrap();
+        inv.reconcile("a", &NodeEvidence { own_output_present: true, ..Default::default() }).unwrap();
+        assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        inv.begin_operation("b", &devnet(), "qaspa-dev1y", 7, 50).unwrap();
+        signed(&mut inv, "b", vec![input(3)]).unwrap();
+        inv.mark_submitting("b", false).unwrap();
+        inv.mark_submitted("b").unwrap();
+        assert!(inv.chain.is_empty());
+        let original = inv.operation("a").unwrap().clone();
+        let signed_bytes = borsh::to_vec(original.transaction.as_ref().unwrap()).unwrap();
+
+        // opened by the current reader, through Payload::deserialize_reader's version 2 branch
+        let bytes = version_2_bytes(&inv);
+        assert_eq!(bytes[4..8], 2u32.to_le_bytes());
+        let mut migrated = Payload::try_from_slice(&bytes).unwrap().payment_keys.clone();
+        migrated.validate().unwrap();
+        let reserved = |inv: &PaymentKeyInventory| inv.reserved_outpoints(None);
+        let preserved = |inv: &PaymentKeyInventory| {
+            let op = inv.operation("a").unwrap();
+            assert_eq!(borsh::to_vec(op.transaction.as_ref().unwrap()).unwrap(), signed_bytes, "the original signed bytes");
+            assert_eq!(op.txid(), original.txid());
+            assert_eq!((&op.inputs, &op.change, op.fee), (&original.inputs, &original.change, original.fee));
+            assert!(op.holds_inputs());
+            for outpoint in [([1; 32], 0), ([2; 32], 0)] {
+                assert!(reserved(inv).contains(&outpoint), "input reservations survive");
+            }
+        };
+
+        // the cached Accepted is not current proof: the operation is unresolved, its acceptance must be proven again,
+        // and no anchor or accepting block is invented for it
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted);
+        let record = migrated.operation_chain("a").unwrap();
+        assert_eq!((record.anchor, record.accepting_block), (None, None));
+        assert!(record.needs_chain_proof());
+        preserved(&migrated);
+        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_some(), "a new send of the same intent is refused");
+        // every other state and record migrates as it was
+        let b = migrated.operation("b").unwrap();
+        assert_eq!((&b.state, &b.inputs), (&OperationState::Submitted, &inv.operation("b").unwrap().inputs));
+        assert!(migrated.operation_chain("b").unwrap().needs_chain_proof(), "possibly submitted, never anchored: same rule");
+        assert_eq!((migrated.retry_scope, migrated.next_operation), (inv.retry_scope, inv.next_operation));
+
+        // After the backup: the outputs of "a" were spent, then a conflicting reorg removed its accepting block while
+        // the input stays spent (by the conflicting transaction). No anchor means no chain read: UTXO evidence only.
+        migrated.reconcile("a", &NodeEvidence::default()).unwrap();
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted);
+        // Stale positive UTXO evidence (an own output or descendant from an outdated view) cannot re-promote a
+        // migrated acceptance without a selected-chain block.
+        migrated
+            .reconcile("a", &NodeEvidence { own_output_present: true, spent_by_later_operation: true, ..Default::default() })
+            .unwrap();
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted, "needs selected-chain proof");
+        // the chain read from the node's retention root finds no block accepting it
+        migrated
+            .reconcile(
+                "a",
+                &NodeEvidence { own_output_present: true, chain: Some(ChainAcceptance::NotAccepted), ..Default::default() },
+            )
+            .unwrap();
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Submitted);
+        assert!(migrated.operation_chain("a").unwrap().needs_chain_proof());
+        assert!(migrated.accepted_intent_ids("qaspa-dev1x", Some(100), false).is_empty());
+        preserved(&migrated);
+        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_some(), "still no automatic second payment");
+
+        // a later exact selected-chain proof: a block of the current chain accepts it
+        migrated.reconcile("a", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([9; 32])), ..Default::default() }).unwrap();
+        assert_eq!(migrated.operation("a").unwrap().state, OperationState::Accepted);
+        let record = migrated.operation_chain("a").unwrap();
+        assert_eq!((record.anchor, record.accepting_block), (None, Some([9; 32])), "only the proven block is recorded");
+        assert_eq!(migrated.accepted_intent_ids("qaspa-dev1x", Some(100), false), vec!["a".to_string()]);
+        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_none());
+        preserved(&migrated);
+        // and it survives the version 3 payload as proven
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = migrated.clone();
+        let back = Payload::try_from_slice(&borsh::to_vec(&payload).unwrap()).unwrap().payment_keys.clone();
+        assert_eq!(back.operation_chain("a"), migrated.operation_chain("a"));
+        assert_eq!(back.operation("a").unwrap().state, OperationState::Accepted);
+    }
+
+    /// Resuming a migrated operation (`pq resume` submits it again, which anchors a fresh operation at the node's sink)
+    /// never anchors it: an anchor after an earlier acceptance would hide that acceptance from every chain read and
+    /// clear the migrated marker. Both outcomes: it was in fact accepted before the resume (the resubmission is
+    /// refused), or it never was and the resubmission is accepted later.
+    #[test]
+    fn resuming_a_migrated_operation_keeps_it_unanchored_until_the_chain_proves_it() {
+        use crate::storage::local::Payload;
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("accepted", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        signed(&mut inv, "accepted", vec![input(1)]).unwrap();
+        inv.mark_submitting("accepted", false).unwrap();
+        inv.reconcile("accepted", &NodeEvidence { own_output_present: true, ..Default::default() }).unwrap();
+        inv.begin_operation("pending", &devnet(), "qaspa-dev1y", 7, 50).unwrap();
+        signed(&mut inv, "pending", vec![input(2)]).unwrap();
+        inv.mark_submitting("pending", false).unwrap();
+        inv.mark_submitted("pending").unwrap();
+        let mut migrated = Payload::try_from_slice(&version_2_bytes(&inv)).unwrap().payment_keys.clone();
+
+        for id in ["accepted", "pending"] {
+            let bytes = borsh::to_vec(migrated.operation(id).unwrap().transaction.as_ref().unwrap()).unwrap();
+            // what pq_resume -> pq_submit does: the possibly-submitted marker, then the anchor at the current sink
+            let resent = migrated.mark_submitting(id, false).unwrap();
+            assert_eq!(borsh::to_vec(&resent).unwrap(), bytes, "{id}: the original bytes go again");
+            migrated.anchor_operation(id, [5; 32]).unwrap();
+            let record = migrated.operation_chain(id).unwrap();
+            assert_eq!((record.anchor, record.accepting_block), (None, None), "{id}: no anchor is added by a resume");
+            assert!(record.needs_chain_proof(), "{id}");
+            // the chain cannot be read: UTXO evidence alone (an own output) does not make it Accepted
+            migrated
+                .reconcile(id, &NodeEvidence { own_output_present: true, spent_by_later_operation: true, ..Default::default() })
+                .unwrap();
+            assert_ne!(migrated.operation(id).unwrap().state, OperationState::Accepted, "{id}");
+        }
+
+        // accepted before the resume: the node refuses the resubmission (inputs spent), and the read from the retention
+        // root finds the original acceptance
+        migrated
+            .reconcile("accepted", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([8; 32])), ..Default::default() })
+            .unwrap();
+        assert_eq!(migrated.operation("accepted").unwrap().state, OperationState::Accepted);
+        assert_eq!(migrated.operation_chain("accepted").unwrap().accepting_block, Some([8; 32]));
+        assert!(migrated.matching_unresolved("qaspa-dev1x", 100, false).is_none(), "resolved: no push to a separate payment");
+
+        // never accepted before: not yet on the chain, in the mempool after the resubmission, then accepted
+        migrated
+            .reconcile("pending", &NodeEvidence { in_mempool: true, chain: Some(ChainAcceptance::NotAccepted), ..Default::default() })
+            .unwrap();
+        assert_eq!(migrated.operation("pending").unwrap().state, OperationState::Submitted);
+        assert!(migrated.operation_chain("pending").unwrap().needs_chain_proof());
+        migrated
+            .reconcile("pending", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([12; 32])), ..Default::default() })
+            .unwrap();
+        assert_eq!(migrated.operation("pending").unwrap().state, OperationState::Accepted);
+        assert_eq!(migrated.operation_chain("pending").unwrap().anchor, None);
+
+        // a version 3 operation still gets its first anchor, and keeps it
+        migrated.begin_sweep("new", &devnet(), "qaspa-dev1z", 1000, 50).unwrap();
+        migrated.attach_signed("new", vec![input(3)], None, 10, tx(3)).unwrap();
+        migrated.anchor_operation("new", [6; 32]).unwrap();
+        migrated.anchor_operation("new", [7; 32]).unwrap();
+        assert_eq!(migrated.operation_chain("new").unwrap().anchor, Some([6; 32]));
+    }
+
+    /// Measures the encrypted-payload size of a full wallet: MAX_INVENTORY_KEYS keys and MAX_OPERATIONS operations of
+    /// the largest supported shape (6 inputs with full 3,739-byte witnesses, 2 outputs). Every write re-encrypts the
+    /// whole payload, so this is also the per-write cost bound.
+    #[test]
+    fn snapshot_bounds_are_measured() {
+        use crate::storage::local::Payload;
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+        let mut inv = PaymentKeyInventory::default();
+        for batch in 0..MAX_INVENTORY_KEYS / MAX_BATCH_KEYS {
+            let mut n = 0u32;
+            inv.generate_batch_with(&devnet(), &[(KeyRole::Change, MAX_BATCH_KEYS)], || {
+                n += 1;
+                let mut seed = [0u8; 32];
+                seed[..4].copy_from_slice(&(batch as u32 * 1000 + n).to_le_bytes());
+                PaymentKey::from_seed(&seed).map_err(mldsa)
+            })
+            .unwrap();
+        }
+        assert!(inv.generate_batch_with(&devnet(), &[(KeyRole::Receive, 1)], || unreachable!()).is_err(), "key limit");
+        let keys_only = borsh::to_vec(&inv).unwrap().len();
+        let largest = Transaction::new(
+            0,
+            (0..6u8)
+                .map(|i| {
+                    TransactionInput::new(TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([i; 32]), 0), vec![0; 3739], 0, 1)
+                })
+                .collect(),
+            vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(1, vec![0; 34])); 2],
+            0,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        );
+        for i in 0..MAX_OPERATIONS {
+            inv.operations.push(PaymentOperation {
+                id: format!("{:016x}-{i}", 1u64),
+                chain: devnet(),
+                destination: "qaspa-dev1".to_string() + &"q".repeat(60),
+                amount: 1,
+                sweep: false,
+                max_fee: 1,
+                state: OperationState::Accepted,
+                inputs: (0..6).map(input).collect(),
+                change: Some(([0; 32], 1)),
+                fee: 1,
+                transaction: Some(largest.clone()),
+                attempts: 1,
+                restored: false,
+                from: vec![],
+            });
+        }
+        assert!(inv.begin_operation("over", &devnet(), "qaspa-dev1x", 1, 1).is_err(), "operation limit");
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = inv;
+        let full = borsh::to_vec(&payload).unwrap().len();
+        let start = std::time::Instant::now();
+        let encrypted =
+            crate::encryption::Decrypted::new(payload).encrypt(&Secret::from("x"), EncryptionKind::XChaCha20Poly1305).unwrap();
+        let elapsed = start.elapsed();
+        drop(encrypted);
+        println!(
+            "snapshot bounds: {MAX_INVENTORY_KEYS} keys = {keys_only} bytes; + {MAX_OPERATIONS} largest operations = {full} bytes; serialize+encrypt {elapsed:?}"
+        );
+        assert!(keys_only < 200 * 1024, "{keys_only}");
+        assert!(full < 32 * 1024 * 1024, "{full}");
+    }
+
+    #[test]
+    fn payload_zeroize_wipes_payment_key_seeds() {
+        use crate::storage::local::Payload;
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = inventory(&[(KeyRole::Receive, 2), (KeyRole::Payout, 1)]);
+        assert!(payload.payment_keys.keys.iter().all(|k| *k.seed != [0; 32]));
+        payload.zeroize();
+        assert!(payload.payment_keys.keys.iter().all(|k| *k.seed == [0; 32]), "Payload::zeroize left payment key seeds");
+    }
+
+    #[test]
+    fn inventory_is_bounded() {
+        let mut inv = PaymentKeyInventory::default();
+        assert!(inv.generate_batch_with(&devnet(), &[(KeyRole::Receive, MAX_BATCH_KEYS + 1)], || unreachable!()).is_err());
+        assert!(inv.generate_batch_with(&devnet(), &[(KeyRole::Receive, 0)], || unreachable!()).is_err());
+    }
+}
+
+// ~~~ ordinary payment operations (P1-05)
+
+/// An operation's place on the node's selected chain. A record with neither an anchor nor an accepting block marks an
+/// operation migrated from a version 2 payload (possibly submitted, or with its cached acceptance dropped): it needs a
+/// selected-chain block accepting it (read from the node's retention root) before it is Accepted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct OperationChain {
+    pub id: String,
+    /// the node's sink when the operation was first submitted: its transaction can only be accepted after it
+    pub anchor: Option<[u8; 32]>,
+    /// the selected-chain block that accepted the transaction, as last reconciled
+    pub accepting_block: Option<[u8; 32]>,
+}
+
+/// What the selected chain says about a transaction, read from the operation's accepting block or anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainAcceptance {
+    /// this selected-chain block accepts the transaction now
+    AcceptedBy([u8; 32]),
+    /// no block of the current selected chain after the anchor (or replacing the old accepting block) accepts it
+    NotAccepted,
+}
+
+/// What the node shows about an operation's transaction, gathered by the wallet backend for [`PaymentKeyInventory::reconcile`].
+#[derive(Clone, Debug, Default)]
+pub struct NodeEvidence {
+    /// one of the operation's inputs is in the node's UTXO set
+    pub any_input_unspent: bool,
+    /// an output of this transaction (payment or change) is in the node's UTXO set
+    pub own_output_present: bool,
+    /// a descendant's exact transaction output is present in the current node UTXO view
+    pub spent_by_later_operation: bool,
+    /// the node's mempool holds the transaction
+    pub in_mempool: bool,
+    /// the selected chain's answer; None when the operation has no anchor or the chain could not be read
+    pub chain: Option<ChainAcceptance>,
+}
+
+/// A spent outpoint and what it held, as the node reported it when the operation was prepared.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+pub struct ReservedInput {
+    pub transaction_id: [u8; 32],
+    pub index: u32,
+    pub amount: u64,
+    pub commitment: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationState {
+    /// intent confirmed and change key reserved; nothing signed
+    Preparing,
+    /// signed bytes persisted, never handed to a node
+    Signed,
+    /// the possibly-submitted marker: committed before every submission attempt. A crash or a lost reply leaves
+    /// the operation here: unknown, never released
+    Submitting,
+    /// a node accepted the submission into its mempool
+    Submitted,
+    /// the node reports an output of this transaction (accepted by its virtual chain); reconciled, still subject to reorg
+    Accepted,
+    /// cancelled before any submission; its inputs are released
+    Cancelled,
+    /// restored from a backup before it was signed: what happened to it later is unknown, so it is never prepared
+    /// again. A payment with the same intent is a separate, newly confirmed operation.
+    Abandoned,
+}
+
+/// One logical payment: the confirmed intent, its reservations and the exact signed transaction.
+#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
+pub struct PaymentOperation {
+    pub id: String,
+    pub chain: [u8; 32],
+    pub destination: String,
+    /// what leaves the wallet: the payment output for an ordinary send; inputs total for a send-all (`sweep`), whose
+    /// single output is `amount - fee`
+    pub amount: u64,
+    /// send-all: spends exactly the selected outputs, no change, the recipient's output pays the fee
+    pub sweep: bool,
+    /// coin control confirmed with the intent: only these outputs may fund it (empty: any eligible output)
+    pub from: Vec<([u8; 32], u32)>,
+    /// the confirmed fee envelope: a signed transaction paying more is never accepted for this operation
+    pub max_fee: u64,
+    pub state: OperationState,
+    pub inputs: Vec<ReservedInput>,
+    /// the reserved change key's commitment and the change amount
+    pub change: Option<([u8; 32], u64)>,
+    pub fee: u64,
+    /// the original signed transaction; every (re)submission sends exactly this
+    pub transaction: Option<kaspa_consensus_core::tx::Transaction>,
+    pub attempts: u32,
+    /// restored from a backup: the record may be stale. A restored signed operation is resubmitted only on an explicit
+    /// request, since it may have been cancelled or superseded after the backup.
+    pub restored: bool,
+}
+
+impl PaymentOperation {
+    /// Whether its inputs are reserved: signed and not cancelled. Accepted operations keep them (they are spent).
+    pub fn holds_inputs(&self) -> bool {
+        matches!(
+            self.state,
+            OperationState::Signed | OperationState::Submitting | OperationState::Submitted | OperationState::Accepted
+        )
+    }
+
+    /// The transaction ID, once signed.
+    pub fn txid(&self) -> Option<kaspa_consensus_core::tx::TransactionId> {
+        self.transaction.as_ref().map(|tx| tx.id())
+    }
+
+    /// The full transaction hash, covering witnesses: evidence that the saved bytes are the ones first signed (a new
+    /// signature over the same transaction has the same ID but another full hash).
+    pub fn full_hash(&self) -> Option<kaspa_hashes::Hash> {
+        self.transaction.as_ref().map(kaspa_consensus_core::hashing::tx::hash)
+    }
+
+    /// SHA-256 over the inputs' signature scripts in order: comparable with what a node holds for the transaction.
+    pub fn witness_sha256(&self) -> Option<[u8; 32]> {
+        self.transaction.as_ref().map(|tx| {
+            let mut hash = Sha256::new();
+            for input in &tx.inputs {
+                hash.update(&input.signature_script);
+            }
+            hash.finalize().into()
+        })
+    }
+}
+
+impl OperationChain {
+    /// The migrated-acceptance marker: no anchor and no accepting block.
+    pub fn needs_chain_proof(&self) -> bool {
+        self.anchor.is_none() && self.accepting_block.is_none()
+    }
+}
+
+impl PaymentKeyInventory {
+    pub fn operations(&self) -> &[PaymentOperation] {
+        &self.operations
+    }
+
+    /// Candidate descendants from the original signed transactions, not cached status or reservation metadata.
+    /// Their presence in storage is not acceptance evidence; the caller must observe an exact descendant output
+    /// in the same current node snapshot as the root's inputs.
+    pub(crate) fn descendant_operations(&self, root: &PaymentOperation) -> Vec<&PaymentOperation> {
+        let Some(root_txid) = root.txid() else { return Vec::new() };
+        let mut reachable = std::collections::HashSet::from([root_txid]);
+        let mut descendants = Vec::new();
+        loop {
+            let count = descendants.len();
+            for op in &self.operations {
+                if op.chain != root.chain || !op.holds_inputs() {
+                    continue;
+                }
+                let Some(tx) = &op.transaction else { continue };
+                let txid = tx.id();
+                if !reachable.contains(&txid)
+                    && tx.inputs.iter().any(|input| reachable.contains(&input.previous_outpoint.transaction_id))
+                {
+                    reachable.insert(txid);
+                    descendants.push(op);
+                }
+            }
+            if descendants.len() == count {
+                return descendants;
+            }
+        }
+    }
+
+    pub fn operation(&self, id: &str) -> Result<&PaymentOperation> {
+        self.operations.iter().find(|o| o.id == id).ok_or_else(|| Error::custom(format!("no payment operation {id}")))
+    }
+
+    fn operation_mut(&mut self, id: &str) -> Result<&mut PaymentOperation> {
+        self.operations.iter_mut().find(|o| o.id == id).ok_or_else(|| Error::custom(format!("no payment operation {id}")))
+    }
+
+    /// Outpoints reserved by signed, not cancelled operations other than `except`.
+    pub fn reserved_outpoints(&self, except: Option<&str>) -> std::collections::HashSet<([u8; 32], u32)> {
+        self.operations
+            .iter()
+            .filter(|o| o.holds_inputs() && Some(o.id.as_str()) != except)
+            .flat_map(|o| o.inputs.iter().map(|i| (i.transaction_id, i.index)))
+            .collect()
+    }
+
+    /// Starts (or finds) the operation `id` for this exact intent and reserves its change key. Returns the change
+    /// destination. The same id with a different intent is refused: a changed intent is a new operation.
+    pub fn begin_operation(&mut self, id: &str, chain: &[u8; 32], destination: &str, amount: u64, max_fee: u64) -> Result<Address> {
+        match self.operations.iter().find(|o| o.id == id) {
+            Some(op) if (&op.chain, op.destination.as_str(), op.amount, op.max_fee) != (chain, destination, amount, max_fee) => {
+                return Err(Error::custom(format!("payment operation {id} was confirmed with a different intent")));
+            }
+            Some(_) => {}
+            None => {
+                self.check_operation_capacity()?;
+                if amount == 0 {
+                    return Err(Error::custom("the payment amount must be positive"));
+                }
+                self.operations.push(PaymentOperation {
+                    id: id.to_string(),
+                    chain: *chain,
+                    destination: destination.to_string(),
+                    amount,
+                    max_fee,
+                    state: OperationState::Preparing,
+                    inputs: vec![],
+                    change: None,
+                    fee: 0,
+                    transaction: None,
+                    attempts: 0,
+                    restored: false,
+                    sweep: false,
+                    from: vec![],
+                });
+            }
+        }
+        if self.operation(id)?.sweep {
+            return Err(Error::custom(format!("payment operation {id} is a send-all")));
+        }
+        let change = self.reserve(KeyRole::Change, id)?.clone();
+        change.address(chain)
+    }
+
+    /// Records the coin control confirmed with operation `id` (set once, before it is prepared).
+    pub fn set_operation_inputs(&mut self, id: &str, mut from: Vec<([u8; 32], u32)>) -> Result<()> {
+        from.sort();
+        from.dedup();
+        let op = self.operation_mut(id)?;
+        if op.state != OperationState::Preparing || (!op.from.is_empty() && op.from != from) {
+            return Err(Error::custom(format!("payment operation {id} already has its inputs confirmed")));
+        }
+        op.from = from;
+        Ok(())
+    }
+
+    /// Starts (or finds) the send-all `id` of `total` sompi of selected outputs to `destination`. It has no change.
+    pub fn begin_sweep(&mut self, id: &str, chain: &[u8; 32], destination: &str, total: u64, max_fee: u64) -> Result<()> {
+        match self.operations.iter().find(|o| o.id == id) {
+            Some(op)
+                if (&op.chain, op.destination.as_str(), op.amount, op.max_fee, op.sweep)
+                    != (chain, destination, total, max_fee, true) =>
+            {
+                Err(Error::custom(format!("payment operation {id} was confirmed with a different intent")))
+            }
+            Some(_) => Ok(()),
+            None if total <= max_fee => Err(Error::custom("the spendable total does not exceed the fee envelope")),
+            None => {
+                self.check_operation_capacity()?;
+                self.operations.push(PaymentOperation {
+                    id: id.to_string(),
+                    chain: *chain,
+                    destination: destination.to_string(),
+                    amount: total,
+                    sweep: true,
+                    max_fee,
+                    state: OperationState::Preparing,
+                    inputs: vec![],
+                    change: None,
+                    fee: 0,
+                    transaction: None,
+                    attempts: 0,
+                    restored: false,
+                    from: vec![],
+                });
+                Ok(())
+            }
+        }
+    }
+
+    fn check_operation_capacity(&self) -> Result<()> {
+        if self.operations.len() >= MAX_OPERATIONS {
+            return Err(Error::custom(format!(
+                "the wallet holds its maximum of {MAX_OPERATIONS} payment records; new payments are stopped (existing ones stay available)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Records the signed transaction of a `Preparing` operation. Refuses a cancelled or already signed operation,
+    /// inputs another operation holds, a change output to any but the reserved key, and a fee above the envelope.
+    pub fn attach_signed(
+        &mut self,
+        id: &str,
+        inputs: Vec<ReservedInput>,
+        change: Option<([u8; 32], u64)>,
+        fee: u64,
+        transaction: kaspa_consensus_core::tx::Transaction,
+    ) -> Result<()> {
+        let taken = self.reserved_outpoints(Some(id));
+        if let Some(input) = inputs.iter().find(|i| taken.contains(&(i.transaction_id, i.index))) {
+            return Err(Error::custom(format!(
+                "input {}:{} is reserved by another payment",
+                input.transaction_id.as_slice().to_hex(),
+                input.index
+            )));
+        }
+        let change_key = KeyState::Allocated(id.to_string());
+        if let Some((commitment, _)) = &change
+            && !self.keys.iter().any(|k| &k.commitment == commitment && k.role == KeyRole::Change && k.state == change_key)
+        {
+            return Err(Error::custom("the change output does not use the operation's reserved change key"));
+        }
+        let op = self.operation_mut(id)?;
+        if op.sweep && (change.is_some() || inputs.iter().map(|i| i.amount).sum::<u64>() != op.amount) {
+            return Err(Error::custom("a send-all spends exactly its confirmed total and has no change"));
+        }
+        if op.state != OperationState::Preparing {
+            return Err(Error::custom(format!("payment operation {id} is {:?}, not preparing", op.state)));
+        }
+        if fee > op.max_fee {
+            return Err(Error::custom(format!("the fee {fee} exceeds the confirmed maximum {}", op.max_fee)));
+        }
+        op.inputs = inputs;
+        op.change = change;
+        op.fee = fee;
+        op.transaction = Some(transaction);
+        op.state = OperationState::Signed;
+        Ok(())
+    }
+
+    /// Commits the possibly-submitted marker before a submission of the original bytes; returns them. A restored
+    /// operation that was only signed needs `allow_restored`.
+    pub fn mark_submitting(&mut self, id: &str, allow_restored: bool) -> Result<kaspa_consensus_core::tx::Transaction> {
+        let op = self.operation_mut(id)?;
+        if op.restored && op.state == OperationState::Signed && !allow_restored {
+            return Err(Error::custom(format!(
+                "payment operation {id} was restored from a backup and may have been cancelled or superseded since; resume it explicitly as restored"
+            )));
+        }
+        match op.state {
+            OperationState::Signed | OperationState::Submitting | OperationState::Submitted => {
+                op.state = OperationState::Submitting;
+                op.attempts += 1;
+                op.transaction.clone().ok_or_else(|| Error::custom("signed operation without its transaction"))
+            }
+            ref state => Err(Error::custom(format!("payment operation {id} is {state:?} and cannot be submitted"))),
+        }
+    }
+
+    /// The operation's selected-chain record, if it has one.
+    pub fn operation_chain(&self, id: &str) -> Option<&OperationChain> {
+        self.chain.iter().find(|c| c.id == id)
+    }
+
+    fn chain_mut(&mut self, id: &str) -> &mut OperationChain {
+        match self.chain.iter().position(|c| c.id == id) {
+            Some(i) => &mut self.chain[i],
+            None => {
+                self.chain.push(OperationChain { id: id.to_string(), ..Default::default() });
+                self.chain.last_mut().unwrap()
+            }
+        }
+    }
+
+    /// Records the node's sink before the operation's first submission; later submissions keep the first anchor.
+    /// Only an operation without a chain record gets one: an existing record keeps its anchor, and a migrated record
+    /// (no anchor) never gets one. A resubmission's sink says nothing about an acceptance before it, and anchoring
+    /// there would hide an earlier acceptance from every later chain read and clear the migrated marker.
+    pub fn anchor_operation(&mut self, id: &str, sink: [u8; 32]) -> Result<()> {
+        self.operation(id)?;
+        if self.operation_chain(id).is_none() {
+            self.chain.push(OperationChain { id: id.to_string(), anchor: Some(sink), accepting_block: None });
+        }
+        Ok(())
+    }
+
+    pub fn mark_submitted(&mut self, id: &str) -> Result<()> {
+        let op = self.operation_mut(id)?;
+        if op.state == OperationState::Submitting {
+            op.state = OperationState::Submitted;
+        }
+        Ok(())
+    }
+
+    /// The node's view no longer shows the transaction accepted (a reorg): back to submitted, inputs still reserved.
+    pub fn mark_unaccepted(&mut self, id: &str) -> Result<()> {
+        let op = self.operation_mut(id)?;
+        if op.state == OperationState::Accepted {
+            op.state = OperationState::Submitted;
+        }
+        Ok(())
+    }
+
+    /// A new operation id in this profile's retry scope.
+    pub fn new_operation_id(&mut self) -> String {
+        if self.retry_scope == 0 {
+            self.retry_scope = rand::random::<u64>() | 1;
+        }
+        self.next_operation += 1;
+        format!("{:016x}-{}", self.retry_scope, self.next_operation)
+    }
+
+    /// Accepted records with the exact send intent. Callers must revalidate these against the current selected chain
+    /// before treating them as resolved and allowing a new operation with the same intent.
+    pub(crate) fn accepted_intent_ids(&self, destination: &str, amount: Option<u64>, sweep: bool) -> Vec<String> {
+        self.operations
+            .iter()
+            .filter(|operation| {
+                operation.state == OperationState::Accepted
+                    && operation.destination == destination
+                    && operation.sweep == sweep
+                    && amount.is_none_or(|amount| operation.amount == amount)
+            })
+            .map(|operation| operation.id.clone())
+            .collect()
+    }
+
+    /// An unresolved operation (not yet known accepted, not cancelled) with the same intent: an ordinary payment of
+    /// the same amount to the same destination, or (`sweep`) any send-all to the same destination.
+    pub fn matching_unresolved(&self, destination: &str, amount: u64, sweep: bool) -> Option<&PaymentOperation> {
+        self.operations.iter().find(|o| {
+            o.destination == destination
+                && o.sweep == sweep
+                && (sweep || o.amount == amount)
+                && matches!(
+                    o.state,
+                    OperationState::Preparing | OperationState::Signed | OperationState::Submitting | OperationState::Submitted
+                )
+        })
+    }
+
+    /// After a restore: a new retry scope, and the restored operations marked stale. Unsigned ones are abandoned (their
+    /// later fate is unknown and nothing signed survives); signed ones need an explicit request before resubmission.
+    /// `scope` 0 defers the scope to the first new operation, so every copy of an exported artifact draws its own.
+    pub fn restore_operations(&mut self, scope: u64) {
+        self.retry_scope = scope;
+        self.next_operation = 0;
+        for op in &mut self.operations {
+            op.restored = true;
+            if op.state == OperationState::Preparing {
+                op.state = OperationState::Abandoned;
+            }
+        }
+    }
+
+    /// Applies current node evidence to a submitted, possibly submitted or accepted operation. Spent inputs alone
+    /// never identify their spender, even without a restore: entering Accepted requires exact evidence, an output of
+    /// this transaction or a proven descendant in the node's UTXO view, or a selected-chain block accepting it.
+    /// An accepted operation reopens when one of its inputs is unspent again, or when the selected chain no longer
+    /// accepts it (its accepting block was reorganized away and no replacement block accepts it, as after a
+    /// conflicting spend). Outputs spent later are not a reason. Inputs stay reserved throughout.
+    pub fn reconcile(&mut self, id: &str, evidence: &NodeEvidence) -> Result<()> {
+        let needs_chain_proof = self.operation_chain(id).is_some_and(OperationChain::needs_chain_proof);
+        let op = self.operation_mut(id)?;
+        if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
+            return Ok(());
+        }
+        let on_chain = match evidence.chain {
+            Some(ChainAcceptance::AcceptedBy(block)) => Some(Some(block)),
+            Some(ChainAcceptance::NotAccepted) => Some(None),
+            None => None,
+        };
+        // An explicit selected-chain negative is authoritative over a stale UTXO snapshot. Only when the
+        // chain read is unavailable may an own output or exact descendant prove acceptance by UTXO evidence, and
+        // never for an operation whose cached acceptance was dropped by a migration.
+        let accepted = !evidence.any_input_unspent
+            && match on_chain {
+                Some(Some(_)) => true,
+                Some(None) => false,
+                None => !needs_chain_proof && (evidence.own_output_present || evidence.spent_by_later_operation),
+            };
+        if accepted {
+            op.state = OperationState::Accepted;
+        } else {
+            // Without a selected-chain answer, once its outputs are spent (by the recipient, or a send-all without
+            // change) UTXO evidence is gone for good: only an input back in the UTXO set reopens it.
+            if op.state == OperationState::Accepted && (evidence.any_input_unspent || on_chain == Some(None)) {
+                op.state = OperationState::Submitted;
+            }
+            if evidence.in_mempool && op.state == OperationState::Submitting {
+                op.state = OperationState::Submitted;
+            }
+        }
+        let accepted_now = op.state == OperationState::Accepted;
+        if let Some(block) = on_chain {
+            self.chain_mut(id).accepting_block = if accepted_now { block } else { None };
+        } else if !accepted_now && let Some(chain) = self.chain.iter_mut().find(|c| c.id == id) {
+            chain.accepting_block = None;
+        }
+        Ok(())
+    }
+
+    /// Cancels an operation that was never handed to a node. Its inputs are released. Its change key is released too
+    /// if nothing was ever signed (its destination never left memory); once signed, it stays allocated.
+    pub fn cancel_operation(&mut self, id: &str) -> Result<()> {
+        let op = self.operation_mut(id)?;
+        match op.state {
+            OperationState::Preparing => {
+                op.state = OperationState::Cancelled;
+                let held = KeyState::Allocated(id.to_string());
+                for key in self.keys.iter_mut().filter(|k| k.state == held && k.role == KeyRole::Change) {
+                    key.state = KeyState::Fresh;
+                }
+                Ok(())
+            }
+            OperationState::Signed | OperationState::Cancelled => {
+                op.state = OperationState::Cancelled;
+                Ok(())
+            }
+            ref state => {
+                Err(Error::custom(format!("payment operation {id} is {state:?}: it may have reached a node and cannot be cancelled")))
+            }
+        }
+    }
+}
