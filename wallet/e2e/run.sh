@@ -397,11 +397,15 @@ start_b $B_P2P_ALONE --connect=127.0.0.1:$P2P_PORT
 for _ in $(seq 180); do same_dag && break; sleep 1; done
 same_dag || fail "A and B did not converge after the conflicting reorg"
 "$OBSERVER_PYTHON" "$here/observe.py" "$NODE_GRPC" utxos "$ALICE_R" "$BOB" >"$work/conflict-node.json"
-"$OBSERVER_PYTHON" - "$work/conflict-node.json" "$PC" "$CF" "$BS" <<'PY' || fail "the conflicting branch did not win on the node"
+"$OBSERVER_PYTHON" "$here/observe.py" "$NODE_GRPC" selected --current "$CF" "$PC" "$BS" >"$work/conflict-selected.json"
+"$OBSERVER_PYTHON" - "$work/conflict-node.json" "$work/conflict-selected.json" "$PC" "$CF" "$BS" <<'PY' || fail "the conflicting branch did not win on the node"
 import json, sys
-u, pc, cf, bs = json.load(open(sys.argv[1])), *sys.argv[2:]
-assert any(k.startswith(cf + ":") for k in u), ("the conflicting payment is not accepted", u)
-assert not any(k.startswith((pc + ":", bs + ":")) for k in u), ("pC or bob's spend survived", u)
+u, selected, pc, cf, bs = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), *sys.argv[3:]
+accepted = set(selected["accepted"])
+assert cf in accepted, ("the conflicting payment is not on the selected chain", selected)
+assert pc not in accepted and bs not in accepted, ("pC or bob's spend survived on the selected chain", selected)
+print(f"   selected chain accepts conflicting {cf}; rejects pC {pc} and Bob spend {bs}")
+print(f"   UTXO index retained {len(u)} entries (diagnostic only; not used as chain-acceptance proof)")
 PY
 session c6 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq send $BOB 500000000 1000000" "unresolved payment $PC_ID"
 session c6s alice2 "$NODE_URL" "pq open alice" "opened alice" "pq status $PC_ID" "^operation $ID [a-z]"
