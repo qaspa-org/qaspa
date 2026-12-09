@@ -1552,10 +1552,69 @@ impl Deserializer for GetUtxosByScriptVersionRequest {
 
 const SCRIPT_VERSION_CURSOR_PREFIX_LEN: usize = std::mem::size_of::<u16>() + std::mem::size_of::<u64>();
 const SCRIPT_VERSION_CURSOR_OUTPOINT_LEN: usize = kaspa_hashes::HASH_SIZE + std::mem::size_of::<u32>();
-const MIN_SCRIPT_VERSION_CURSOR_KEY_LEN: usize =
-    SCRIPT_VERSION_CURSOR_PREFIX_LEN + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN;
-const MAX_SCRIPT_VERSION_CURSOR_KEY_LEN: usize =
-    SCRIPT_VERSION_CURSOR_PREFIX_LEN + MAX_SCRIPTS_SIZE + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN;
+const MIN_SCRIPT_VERSION_CURSOR_KEY_LEN: usize = SCRIPT_VERSION_CURSOR_PREFIX_LEN + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN;
+const MAX_SCRIPT_VERSION_CURSOR_KEY_LEN: usize = SCRIPT_VERSION_CURSOR_PREFIX_LEN + MAX_SCRIPTS_SIZE + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN;
+
+fn validate_script_version_cursor_key_len(key_len: usize) -> std::io::Result<()> {
+    if !(MIN_SCRIPT_VERSION_CURSOR_KEY_LEN..=MAX_SCRIPT_VERSION_CURSOR_KEY_LEN).contains(&key_len) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid script-version cursor key length"));
+    }
+    Ok(())
+}
+
+fn validate_script_version_cursor_key(key: &[u8]) -> std::io::Result<()> {
+    validate_script_version_cursor_key_len(key.len())?;
+    let script_len = u64::from_le_bytes(
+        key[std::mem::size_of::<u16>()..SCRIPT_VERSION_CURSOR_PREFIX_LEN]
+            .try_into()
+            .expect("fixed-width script length field"),
+    );
+    let expected_key_len = (SCRIPT_VERSION_CURSOR_PREFIX_LEN as u64)
+        .checked_add(script_len)
+        .and_then(|len| len.checked_add(SCRIPT_VERSION_CURSOR_OUTPOINT_LEN as u64));
+    if script_len > MAX_SCRIPTS_SIZE as u64 || expected_key_len != Some(key.len() as u64) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "script-version cursor key has an invalid embedded script length",
+        ));
+    }
+    Ok(())
+}
+
+fn deserialize_script_version_cursor_key<'de, D>(deserializer: D) -> std::result::Result<Vec<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct CursorKeyVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for CursorKeyVisitor {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a bounded script-version cursor key")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut key = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_SCRIPT_VERSION_CURSOR_KEY_LEN));
+            while let Some(byte) = seq.next_element::<u8>()? {
+                if key.len() == MAX_SCRIPT_VERSION_CURSOR_KEY_LEN {
+                    return Err(serde::de::Error::custom("invalid script-version cursor key length"));
+                }
+                key.push(byte);
+            }
+            // Preserve the legacy empty-key sentinel in the JSON API.
+            if !key.is_empty() {
+                validate_script_version_cursor_key(&key).map_err(serde::de::Error::custom)?;
+            }
+            Ok(key)
+        }
+    }
+
+    deserializer.deserialize_seq(CursorKeyVisitor)
+}
 
 /// Cursor for paginating UTXOs by script version
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1563,12 +1622,18 @@ const MAX_SCRIPT_VERSION_CURSOR_KEY_LEN: usize =
 pub struct RpcScriptVersionCursor {
     pub transaction_id: RpcTransactionId,
     pub index: u32,
+    #[serde(deserialize_with = "deserialize_script_version_cursor_key")]
     pub cursor_key: Vec<u8>,
 }
 
 impl RpcScriptVersionCursor {
     pub fn new(transaction_id: RpcTransactionId, index: u32, cursor_key: Vec<u8>) -> Self {
         Self { transaction_id, index, cursor_key }
+    }
+
+    /// Validate a nonempty canonical cursor before using it in the index.
+    pub fn validate_key(&self) -> std::io::Result<()> {
+        validate_script_version_cursor_key(&self.cursor_key)
     }
 }
 
@@ -1589,37 +1654,11 @@ impl Deserializer for RpcScriptVersionCursor {
         let _version = load!(u16, reader)?;
         let transaction_id = load!(RpcTransactionId, reader)?;
         let index = load!(u32, reader)?;
-        let key_len = load!(u32, reader)?;
-        if key_len < MIN_SCRIPT_VERSION_CURSOR_KEY_LEN as u32
-            || key_len > MAX_SCRIPT_VERSION_CURSOR_KEY_LEN as u32
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "script-version cursor key length {key_len} is outside {MIN_SCRIPT_VERSION_CURSOR_KEY_LEN}..={MAX_SCRIPT_VERSION_CURSOR_KEY_LEN}"
-                ),
-            ));
-        }
-
-        // Bound the allocation before reading attacker-controlled bytes. The
-        // embedded script length must also agree with the canonical UTXO index
-        // key layout, otherwise downstream key decoding could panic on slices.
-        let mut cursor_key = vec![0u8; key_len as usize];
+        let key_len = load!(u32, reader)? as usize;
+        validate_script_version_cursor_key_len(key_len)?;
+        let mut cursor_key = vec![0u8; key_len];
         std::io::Read::read_exact(reader, &mut cursor_key)?;
-        let script_len = u64::from_le_bytes(
-            cursor_key[std::mem::size_of::<u16>()..SCRIPT_VERSION_CURSOR_PREFIX_LEN]
-                .try_into()
-                .expect("fixed-width script length field"),
-        );
-        let expected_key_len = (SCRIPT_VERSION_CURSOR_PREFIX_LEN as u64)
-            .checked_add(script_len)
-            .and_then(|len| len.checked_add(SCRIPT_VERSION_CURSOR_OUTPOINT_LEN as u64));
-        if script_len > MAX_SCRIPTS_SIZE as u64 || expected_key_len != Some(key_len as u64) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "script-version cursor key has an invalid embedded script length",
-            ));
-        }
+        validate_script_version_cursor_key(&cursor_key)?;
 
         Ok(Self { transaction_id, index, cursor_key })
     }
@@ -4457,7 +4496,6 @@ impl Deserializer for UnsubscribeResponse {
     }
 }
 
-
 #[cfg(test)]
 mod rpc_script_version_cursor_tests {
     use super::*;
@@ -4532,6 +4570,32 @@ mod rpc_script_version_cursor_tests {
         let bytes = cursor_wire_bytes(MIN_SCRIPT_VERSION_CURSOR_KEY_LEN as u32, &[]);
         let error = decode(&bytes).expect_err("truncated cursor key must be rejected");
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn canonical_cursor_json_round_trips() {
+        for script in [Vec::new(), vec![0u8; MAX_SCRIPTS_SIZE]] {
+            let key = canonical_index_key(&script);
+            let cursor = decode(&cursor_wire_bytes(key.len() as u32, &key)).unwrap();
+            let json = serde_json::to_value(&cursor).unwrap();
+            let restored: RpcScriptVersionCursor = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.cursor_key, key);
+            assert!(restored.validate_key().is_ok());
+        }
+    }
+
+    #[test]
+    fn json_preserves_empty_cursor_sentinel_and_rejects_invalid_keys() {
+        let key = canonical_index_key(&[]);
+        let cursor = decode(&cursor_wire_bytes(key.len() as u32, &key)).unwrap();
+        let mut json = serde_json::to_value(cursor).unwrap();
+        json["cursorKey"] = serde_json::json!([]);
+        let empty: RpcScriptVersionCursor = serde_json::from_value(json.clone()).unwrap();
+        assert!(empty.cursor_key.is_empty());
+        for key in [vec![0u8; 1], vec![0u8; MAX_SCRIPT_VERSION_CURSOR_KEY_LEN + 1]] {
+            json["cursorKey"] = serde_json::to_value(key).unwrap();
+            assert!(serde_json::from_value::<RpcScriptVersionCursor>(json.clone()).is_err());
+        }
     }
 
     #[test]
