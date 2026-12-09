@@ -99,12 +99,9 @@ impl TestNode {
             .arg("--utxoindex")
             .arg("--disable-upnp")
             .arg("--nodnsseed")
-            .arg("--loglevel")
-            .arg("info")
-            .arg("--listen")
-            .arg(format!("127.0.0.1:{p2p_port}"))
-            .arg("--rpclisten")
-            .arg(format!("127.0.0.1:{rpc_port}"))
+            .arg("--loglevel=info")
+            .arg(format!("--listen=127.0.0.1:{p2p_port}"))
+            .arg(format!("--rpclisten=127.0.0.1:{rpc_port}"))
             .arg("--appdir")
             .arg(&data_dir)
             .env("KASPA_DISABLE_STEALTH_POLICY", "1")
@@ -112,7 +109,7 @@ impl TestNode {
             .stderr(Stdio::from(stderr_file));
 
         if let Some(seed) = seed_port {
-            command.arg("--connect").arg(format!("127.0.0.1:{seed}"));
+            command.arg(format!("--connect=127.0.0.1:{seed}"));
         }
 
         let mut process = command.spawn()?;
