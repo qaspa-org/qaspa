@@ -21,7 +21,7 @@ index cursor with the node's sink, `/ready`, and the payout balance on the node 
 | 7 | Indexer and declared coverage | `start-indexer`, `wait-indexed` (cursor = node sink), `check` (`history_from_genesis`) |
 | 8 | API/socket readiness | `start-api`, `check` (`/ready` = ready, expected Genesis), `start-socket` |
 | 9 | Explorer shows the current checkpoint | Partial. clean-install: Explorer serves and its build targets the checked API. Browser verification of exact amounts: live and integrated (Playwright, source build), not on the bundle |
-| 10 | Wallet directly against its source | clean-install `wallet-cli-direct`: the bundled `kaspa-cli` connects over wRPC with indexer/API/Socket/Explorer stopped; block count, pruning point and Genesis equal the node. PQ wallet commands: not in a Services-only bundle (manifest limitation) |
+| 10 | Wallet directly against its source | clean-install `wallet-cli-direct`: the bundled `kaspa-cli` connects over wRPC with indexer/API/Socket/Explorer stopped; block count, pruning point and Genesis equal the node. when the manifest says `wallet_pq` (a commit that contains the Wallet module, e.g. master after #37) the `pq` commands must also be present |
 | 11 | Every manual action recorded | Only runbook blocks run; host prerequisites are RUNBOOK §0 (CI installs them with setup-python/node and apt) |
 
 Acceptance "a second operator repeats it": **NOT RUN** (no human execution).
@@ -31,8 +31,8 @@ Acceptance "a second operator repeats it": **NOT RUN** (no human execution).
 Proved by integrated on binaries built from the same commit (wallet CLI from the Wallet PR head in sibling mode,
 from this commit in combined mode), not by the installed bundle: real PoW reward (1–3), refused premature spend (4),
 wallet payment with change (5–7), node/SQL/REST/socket/Explorer checkpoints (8), wallet backup, clean restore,
-discovery and spend of a recovered output (9–12), "counted once" checkpoints (13). On the bundle: NOT RUN, because
-a Services-only bundle has no `kaspa-cli pq`.
+discovery and spend of a recovered output (9–12), "counted once" checkpoints (13). On the installed bundle: NOT RUN (the clean-install
+job checks only that the bundled CLI reaches the node and, with `wallet_pq`, carries the `pq` commands).
 
 ## G9.7 recovery rehearsal
 

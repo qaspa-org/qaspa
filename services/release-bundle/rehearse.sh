@@ -138,9 +138,14 @@ echo "== harness: abrupt node termination (SIGKILL), restart on the same appdir"
 t0=$(now)
 (. "$ops"; kill -KILL "$(cat "$RUN/kaspad.pid")"; rm -f "$RUN/kaspad.pid")
 step start-node
+# new blocks after the outage: the running indexer and API must follow them without a restart
+MINE_SECONDS=10
+step mine
 step wait-indexed
 step check
 node_recovery_seconds=$(since "$t0")
+(. "$ops"; for s in indexer api socket explorer; do kill -0 "$(cat "$RUN/$s.pid")"; done) \
+    || { echo "a service exited during the node outage" >&2; exit 1; }
 (. "$ops"; load_services_env
  cd "$B/services/indexer" && INDEXER_LIVE_RPC=$NODE_RPC "$PY_INDEXER" - "$API_URL" "$MINER_PAYOUT_ADDRESS" <<'PY'
 import json, sys, urllib.request
@@ -167,10 +172,12 @@ t0=$(now)
 read -r _ node_blocks _ node_pruning <"$ev/node-dag.txt"
 genesis=$(. "$ops"; load_services_env; echo "$EXPECTED_GENESIS_HASH")
 wallet_home=$(mktemp -d)
-python3 - "$QASPA_HOME/bundle/built-cli/kaspa-cli" "$wallet_home" "$genesis" "$node_blocks" "$node_pruning" \
+wallet_pq=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("wallet_pq", False))' \
+    "$QASPA_HOME/bundle/release-manifest.json")
+python3 - "$QASPA_HOME/bundle/built-cli/kaspa-cli" "$wallet_home" "$genesis" "$node_blocks" "$node_pruning" "$wallet_pq" \
     >"$ev/wallet-cli.txt" <<'PY'
 import os, pty, re, select, sys, time
-cli, home, genesis, blocks, pruning = sys.argv[1:]
+cli, home, genesis, blocks, pruning, wallet_pq = sys.argv[1:]
 ansi = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\r")
 pid, fd = pty.fork()
 if pid == 0:
@@ -208,13 +215,15 @@ send("network devnet", r"Setting network id")
 send("connect ws://127.0.0.1:17610", r"Connected to")
 dag = send("rpc get-block-dag-info", r"sink: .*?^\}")
 block = send(f"rpc get-block {genesis} false", r"GetBlockResponse.*?^\}")
+if wallet_pq == "True":  # the manifest says this CLI carries the PQ wallet: its commands must be present
+    send("help", r"^\s*pq\b")
 os.write(fd, b"exit\r")
 print(out)
 m = re.search(r"block_count: (\d+)", dag)
 assert m and m.group(1) == blocks, ("block_count", m and m.group(1), blocks)
 assert pruning in dag, ("pruning point", pruning)
 assert genesis in block, "the node did not return the Genesis block to the wallet CLI"
-print(f"WALLET_CLI=OK block_count {blocks} pruning point {pruning} genesis {genesis} (indexer/API/Explorer stopped)")
+print(f"WALLET_CLI=OK pq={wallet_pq} block_count {blocks} pruning point {pruning} genesis {genesis} (indexer/API/Explorer stopped)")
 PY
 grep '^WALLET_CLI=OK' "$ev/wallet-cli.txt" | sed 's/^/   /'
 rm -rf "$wallet_home"

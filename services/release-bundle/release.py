@@ -80,8 +80,6 @@ LIMITATIONS = (
     "Explorer bakes VITE_API_BASE=http://127.0.0.1:8080 and VITE_SOCKET_URL=http://127.0.0.1:8081 at build time;"
     " other endpoints need a rebuild from the recorded source",
     "Explorer server dependencies are installed with npm ci --omit=dev from the bundled package-lock.json",
-    "The bundled kaspa-cli is built from this commit; a Services-only commit has no `pq` wallet module, so PQ"
-    " payments then need the Wallet branch CLI",
     "Unsupported: other OS/architectures, non-default Cargo features, UTXO preallocation, public RPC exposure,"
     " multi-host deployment, automatic node failover, pruned-history sources for a full-history index",
     "DB schema compatibility is local storage compatibility, separate from consensus/relay compatibility",
@@ -230,7 +228,12 @@ def generate(repo, bundle):
     (bundle / "genesis.json").write_text(json.dumps(genesis, indent=2, sort_keys=True) + "\n")
     data_dir = re.search(r'if args\.pq_devnet \{ "([^"]+)"', (repo / "kaspad/src/daemon.rs").read_text())
     require(data_dir, "pq profile data directory not found in kaspad/src/daemon.rs")
-    (bundle / "artifact-scope.txt").write_text("\n".join(LIMITATIONS) + "\n")
+    # The PQ wallet commands exist only when the commit contains the Wallet module (master after #37).
+    wallet_pq = (repo / "cli/src/modules/pq.rs").is_file()
+    limitations = list(LIMITATIONS) + [
+        "kaspa-cli includes the PQ wallet (`pq` commands) from this commit" if wallet_pq else
+        "kaspa-cli of this commit has no `pq` wallet module (Services-only commit); PQ payments need a Wallet build"]
+    (bundle / "artifact-scope.txt").write_text("\n".join(limitations) + "\n")
     files = bundle_files(bundle)
     components = []
     for name, path, kind, command, _ in COMPONENTS:
@@ -259,7 +262,8 @@ def generate(repo, bundle):
         "platform": PLATFORM,
         "components": components,
         "config_inputs": [{"name": n, "components": c, "secret": s} for n, c, s in CONFIG_INPUTS],
-        "limitations": list(LIMITATIONS),
+        "wallet_pq": wallet_pq,
+        "limitations": limitations,
     }
     (bundle / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     files = bundle_files(bundle)
@@ -334,7 +338,7 @@ def verify(bundle, repo=None, expect_commit=None):
 
 # Manifest fields that identify what was built; an independent rebuild must reproduce them exactly.
 IDENTITY_FIELDS = ("schema", "release_class", "repository", "source", "build", "lockfiles", "protocol", "profile",
-                   "db_schema", "platform", "components", "config_inputs", "limitations")
+                   "db_schema", "platform", "components", "config_inputs", "wallet_pq", "limitations")
 
 
 def compare(bundle, other, explained=()):
