@@ -17,6 +17,15 @@ const MAX_JOBS: u64 = 300;
 pub struct Job {
     pub block: Block,
     pub pre_pow_hash: Hash,
+    /// Exact authorized address used when the node built this template.
+    pub payout_address: String,
+    pub authorization_epoch: u64,
+}
+
+impl Job {
+    pub fn matches_authorization(&self, current_address: &str, current_epoch: u64) -> bool {
+        !self.payout_address.is_empty() && self.payout_address == current_address && self.authorization_epoch == current_epoch
+    }
 }
 
 /// Mining state for a client connection
@@ -72,16 +81,12 @@ impl MiningState {
         idx
     }
 
-    /// Get a job by ID
-    /// Return job at slot (id % maxJobs) without verifying ID matches
-    ///          return job, exists
-    /// Does NOT verify that the stored job ID matches - it just returns whatever is at that slot
+    /// Return only the exact stored job, never a newer job that reused its slot.
     pub fn get_job(&self, id: u64) -> Option<Job> {
-        let jobs = self.jobs.lock();
         let slot = id % MAX_JOBS;
-
-        // Return job at slot, don't verify ID matches
-        jobs.get(&slot).cloned()
+        let jobs = self.jobs.lock();
+        let ids = self.job_ids.lock();
+        (ids.get(&slot) == Some(&id)).then(|| jobs.get(&slot).cloned()).flatten()
     }
 
     /// Get job ID at a specific slot (for debugging/stale job workaround)
@@ -173,4 +178,48 @@ impl Default for MiningState {
 pub fn GetMiningState(ctx: &crate::stratum_context::StratumContext) -> Arc<MiningState> {
     // State is now stored directly as Arc<MiningState>, so we can just clone it
     Arc::clone(&ctx.state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_cannot_be_reused_after_payout_reauthorization() {
+        let job = Job {
+            block: Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]),
+            pre_pow_hash: Hash::default(),
+            payout_address: "authorized-A".into(),
+            authorization_epoch: 1,
+        };
+        let state = MiningState::new();
+        let id = state.add_job(job);
+        let stored = state.get_job(id).unwrap();
+        assert!(stored.matches_authorization("authorized-A", 1));
+        assert!(!stored.matches_authorization("authorized-B", 2));
+        assert!(!stored.matches_authorization("authorized-A", 3), "A -> B -> A must not revive old work");
+        assert!(!stored.matches_authorization("", 1));
+    }
+
+    #[test]
+    fn stale_ids_cannot_alias_jobs_after_ring_wraparound() {
+        let state = MiningState::new();
+        let job = Job {
+            block: Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]),
+            pre_pow_hash: Hash::default(),
+            payout_address: "test:payout".into(),
+            authorization_epoch: 0,
+        };
+        let first_id = state.add_job(job.clone());
+        assert!(state.get_job(first_id).is_some());
+        for _ in 1..MAX_JOBS {
+            state.add_job(job.clone());
+        }
+        assert!(state.get_job(first_id).is_some(), "old job exists until its slot is reused");
+        let replacement_id = state.add_job(job);
+        assert_eq!(replacement_id, first_id + MAX_JOBS);
+        assert!(state.get_job(first_id).is_none(), "stale ID must not alias new work");
+        assert!(state.get_job(replacement_id).is_some());
+        assert!(state.get_job(0).is_none());
+    }
 }

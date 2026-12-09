@@ -27,6 +27,27 @@ on:
       - 'testing/integration/examples/pq_pay.rs'
       - '.github/workflows/services-live-chain.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - 'consensus/src/processes/coinbase.rs'
+      - 'consensus/src/processes/difficulty.rs'
+      - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
+      - 'consensus/src/consensus/**'
+      - 'consensus/src/pipeline/virtual_processor/**'
+      - 'protocol/flows/**'
+      - 'consensus/core/**'
+      - 'build-info/**'
+      - 'mining/**'
+      - 'kaspad/**'
+      - 'rpc/**'
+      - 'bridge/**'
+      - 'Cargo.*'
+      - 'testing/integration/**'
+      - 'testing/fixtures/**'
+      - 'wallet/core/src/**'
+      - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
+      - 'cli/src/modules/pq.rs'
+      - '.github/workflows/mining-network.yml'
+      - '.github/workflows/wallet-stage-b.yml'
 
 permissions:
   contents: read
@@ -43,7 +64,7 @@ jobs:
     name: Real PostgreSQL, PQ node, REST, Socket.IO and browser
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 360
     services:
       postgres:
         image: postgres:15-alpine
@@ -175,7 +196,7 @@ jobs:
             active="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .status != "completed")] | first | .id // empty')"
             if [ -n "$active" ]; then
               echo "Watching exact Wallet run $active (head $wallet_head), no restart"
-              if ! timeout 30m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60; then
+              if ! timeout 180m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60; then
                 echo "Wallet run did not finish successfully within the bounded watch; verify available artifacts"
               fi
               current_heads
@@ -226,7 +247,6 @@ jobs:
           name: services-live-chain-${{ github.event.pull_request.head.sha || github.sha }}
           path: services-evidence/
           if-no-files-found: error
-
   integrated:
     # G7.5 + G8: the integrated Stage B scenario (services/e2e-tests/live-chain/integrated.sh). It consumes no H3/H4
     # artifact: node and miner are built from this exact checkout, and so is the PQ wallet CLI when the checkout
@@ -367,3 +387,4 @@ jobs:
             integrated-evidence/
             integrated-log/
           if-no-files-found: error
+

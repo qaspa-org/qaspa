@@ -352,6 +352,93 @@ mod tests {
     }
 
     #[test]
+    fn pq_sampled_daa_stall_and_recovery() {
+        use super::SampledDifficultyManager;
+        use crate::{
+            model::stores::{
+                block_window_cache::BlockWindowHeap,
+                ghostdag::{DbGhostdagStore, GhostdagData},
+                headers::{DbHeadersStore, HeaderStore},
+            },
+            processes::ghostdag::ordering::SortableBlock,
+        };
+        use kaspa_consensus_core::{config::params::pq_devnet_params, header::Header};
+        use kaspa_database::{
+            create_temp_db,
+            prelude::{CachePolicy, ConnBuilder},
+        };
+        use kaspa_hashes::Hash;
+        use std::{cmp::Reverse, sync::Arc};
+
+        // Use the selected profile's actual sampling/window parameters. Synthetic
+        // timestamps isolate DAA arithmetic without changing the profile or mining
+        // thousands of blocks. This is not a real-hashrate or network timing test.
+        let params = pq_devnet_params();
+        let minimum = params.min_difficulty_window_size;
+        let interval = params.target_time_per_block() * params.difficulty_sample_rate();
+        assert_eq!(minimum, 150);
+        assert_eq!(interval, 4_000);
+        assert_eq!(params.difficulty_window_size, 661);
+
+        let (_db_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let headers = Arc::new(DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty));
+        let ghostdag = Arc::new(DbGhostdagStore::new(db, 0, CachePolicy::Empty, CachePolicy::Empty));
+        let manager = SampledDifficultyManager::new(
+            headers.clone(),
+            ghostdag,
+            params.genesis.hash,
+            params.genesis.bits,
+            params.max_difficulty_target,
+            params.difficulty_window_size,
+            minimum,
+            params.difficulty_sample_rate(),
+            params.target_time_per_block(),
+        );
+
+        let mut next_id = 0u64;
+        let mut make_window = |count: usize, bits: u32, spacing: u64, stall: u64| {
+            let mut window = BlockWindowHeap::with_capacity(count);
+            let mut parent = params.genesis.hash;
+            for i in 0..count {
+                next_id += 1;
+                let hash: Hash = next_id.into();
+                let mut header = Header::from_precomputed_hash(hash, vec![parent]);
+                header.timestamp = 1_000_000 + i as u64 * spacing + if i >= count / 2 { stall } else { 0 };
+                header.bits = bits;
+                headers.insert(hash, Arc::new(header), 0).unwrap();
+                window.push(Reverse(SortableBlock::new(hash, BlueWorkType::from_u64(next_id))));
+                parent = hash;
+            }
+            (window, GhostdagData { selected_parent: parent, ..Default::default() })
+        };
+
+        // Independently fixed compact-target mantissas: all use exponent 0x20.
+        // Input 0x080000; fourfold slower sampling -> 0x200000; a fourfold
+        // faster recovery at that easier target -> the original 0x080000.
+        // A sufficiently long stall exceeds the profile maximum 2^255 - 1,
+        // whose canonical compact representation is 0x207fffff.
+        let base = 0x2008_0000;
+        let (window, context) = make_window(0, base, interval, 0);
+        assert_eq!(manager.calculate_difficulty_bits(&window, &context), params.genesis.bits);
+        let (window, context) = make_window(minimum - 1, base, 4 * interval, 0);
+        assert_eq!(manager.calculate_difficulty_bits(&window, &context), base);
+
+        let cases = [
+            ("nominal", minimum, base, interval, 0, base),
+            ("low-hashrate", minimum, base, 4 * interval, 0, 0x2020_0000),
+            ("stall", minimum, base, interval, (minimum - 1) as u64 * interval * 31, 0x207f_ffff),
+            ("recovery", params.difficulty_window_size, 0x2020_0000, interval / 4, 0, base),
+        ];
+        for (label, count, bits, spacing, stall, expected_bits) in cases {
+            let (window, context) = make_window(count, bits, spacing, stall);
+            let actual = manager.calculate_difficulty_bits(&window, &context);
+            assert_eq!(actual, expected_bits, "{label}");
+            let observed_duration = (count - 1) as u64 * spacing + stall;
+            eprintln!("DAA component {label}: samples={count}, duration_ms={observed_duration}, bits={actual:#010x}");
+        }
+    }
+
+    #[test]
     fn test_base_level_work() {
         // Expect that at level 0, the level work is always 0
         assert_eq!(BlueWorkType::from(0), level_work(0, 255));

@@ -796,7 +796,7 @@ fn test_mining_state_job_management() {
     // Create a dummy job using Block::from_precomputed_hash (test helper)
     let hash1 = Hash::from_bytes([1; 32]);
     let block1 = Block::from_precomputed_hash(hash1, vec![]);
-    let job1 = Job { block: block1, pre_pow_hash: Hash::default() };
+    let job1 = Job { block: block1, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
 
     // Add job
     let job_id = state.add_job(job1);
@@ -810,7 +810,7 @@ fn test_mining_state_job_management() {
     // Test adding another job
     let hash2 = Hash::from_bytes([2; 32]);
     let block2 = Block::from_precomputed_hash(hash2, vec![]);
-    let job2 = Job { block: block2, pre_pow_hash: Hash::default() };
+    let job2 = Job { block: block2, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
     let job_id_2 = state.add_job(job2);
     assert_eq!(job_id_2, 2, "Second job should have ID 2");
     let retrieved2 = state.get_job(2);
@@ -1095,7 +1095,11 @@ mod integration {
             "--utxoindex".into(),
         ];
 
-        let node_args = kaspad_args::Args::parse(argv).unwrap();
+        let mut node_args = kaspad_args::Args::parse(argv).unwrap();
+        node_args.listen = Some("127.0.0.1:0".parse().unwrap());
+        node_args.disable_upnp = true;
+        node_args.disable_dns_seeding = true;
+        node_args.outbound_target = 0;
         let inprocess_node = crate::inprocess_node::InProcessNode::start_from_args(node_args).unwrap();
 
         // Wait a bit for the node to start
@@ -1108,7 +1112,7 @@ mod integration {
         // Create bridge config
         let bridge_config = StratumBridgeConfig {
             instance_id: "test-instance".to_string(),
-            stratum_port: ":0".to_string(), // Use port 0 for testing
+            stratum_port: "127.0.0.1:0".to_string(), // Local ephemeral port
             kaspad_address: rpc_address.clone(),
             prom_port: String::new(),
             print_stats: false,
@@ -1454,7 +1458,7 @@ mod comprehensive_tests {
         let state = MiningState::new();
         let block = create_test_block(1000, 0x1e7fffff, 0);
         let pre_pow_hash = Hash::default();
-        let job = Job { block, pre_pow_hash };
+        let job = Job { block, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         // Add first job
         let job_id1 = state.add_job(job.clone());
@@ -1483,7 +1487,7 @@ mod comprehensive_tests {
         let state = MiningState::new();
         let block = create_test_block(1000, 0x1e7fffff, 0);
         let pre_pow_hash = Hash::default();
-        let job = Job { block, pre_pow_hash };
+        let job = Job { block, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         // Add jobs up to MAX_JOBS
         for i in 1..=300 {
@@ -1491,18 +1495,14 @@ mod comprehensive_tests {
             assert_eq!(job_id, i as u64, "Job ID should match counter");
         }
 
-        // Add one more job - should wrap around to slot 0
+        // Job 301 reuses slot 1 (301 % 300), replacing job 1.
         let job_id_301 = state.add_job(job.clone());
         assert_eq!(job_id_301, 301, "Job ID should be 301");
         assert_eq!(state.current_job_counter(), 301, "Counter should be 301");
 
-        // Job 1 should be overwritten (slot 0 now has job 301)
-        // But get_job(1) will still return what's at slot 1 (which is job 2)
-        let slot_0_job = state.get_job(301);
-        assert!(slot_0_job.is_some(), "Job 301 should be at slot 0");
-
-        // Job 1 is now at slot 1%300 = slot 1, but slot 1 has job 2
-        // This demonstrates the circular buffer behavior
+        assert!(state.get_job(301).is_some(), "Current job must be retrievable");
+        assert!(state.get_job(1).is_none(), "Overwritten job ID must be stale, not alias job 301");
+        assert!(state.get_job(2).is_some(), "Unrelated slots remain valid");
     }
 
     #[test]
@@ -1516,8 +1516,8 @@ mod comprehensive_tests {
         let pre_pow_hash = Hash::default();
 
         // Add two jobs
-        let job_id1 = state.add_job(Job { block: block1, pre_pow_hash });
-        let job_id2 = state.add_job(Job { block: block2, pre_pow_hash });
+        let job_id1 = state.add_job(Job { block: block1, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 });
+        let job_id2 = state.add_job(Job { block: block2, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 });
 
         assert_eq!(job_id1, 1);
         assert_eq!(job_id2, 2);
@@ -1932,7 +1932,7 @@ mod comprehensive_tests {
         // 7. Add a job
         let block = create_test_block(1000, 0x1e7fffff, 0);
         let pre_pow_hash = Hash::default();
-        let job = Job { block, pre_pow_hash };
+        let job = Job { block, pre_pow_hash, payout_address: "test-payout".into(), authorization_epoch: 0 };
         let job_id = state.add_job(job);
 
         assert!(job_id > 0, "Job should be added");
@@ -2870,15 +2870,15 @@ mod comprehensive_tests {
         // Create multiple jobs
         let hash1 = Hash::from_bytes([1; 32]);
         let block1 = Block::from_precomputed_hash(hash1, vec![]);
-        let job1 = Job { block: block1, pre_pow_hash: Hash::default() };
+        let job1 = Job { block: block1, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         let hash2 = Hash::from_bytes([2; 32]);
         let block2 = Block::from_precomputed_hash(hash2, vec![]);
-        let job2 = Job { block: block2, pre_pow_hash: Hash::default() };
+        let job2 = Job { block: block2, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         let hash3 = Hash::from_bytes([3; 32]);
         let block3 = Block::from_precomputed_hash(hash3, vec![]);
-        let job3 = Job { block: block3, pre_pow_hash: Hash::default() };
+        let job3 = Job { block: block3, pre_pow_hash: Hash::default(), payout_address: "test-payout".into(), authorization_epoch: 0 };
 
         // Add jobs and verify IDs are sequential
         let id1 = state.add_job(job1);
