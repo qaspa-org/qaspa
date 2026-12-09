@@ -162,11 +162,11 @@ test("selected-chain state of a transaction: removed is Not accepted, reaccepted
   expect(tx.is_accepted).toBe(state === "accepted");
   await page.goto(`/transactions/${txid}`);
   if (state === "accepted") {
-    await expect(page.getByText("Not accepted")).toHaveCount(0);
+    await expect(page.getByText("Not accepted", { exact: true })).toHaveCount(0);
     await expect(page.getByText("Accepted", { exact: true })).toBeVisible();
     await expect(page.getByText(tx.accepting_block_hash).first()).toBeVisible();
   } else {
-    await expect(page.getByText("Not accepted")).toBeVisible();
+    await expect(page.getByText("Not accepted", { exact: true })).toBeVisible();
     await expect(page.getByText("Transaction is not accepted.")).toBeVisible();
   }
 });

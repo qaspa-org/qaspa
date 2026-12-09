@@ -262,7 +262,7 @@ PY
 }
 checkpoint() { # stage expect compare [lagging]
     wait_for "$INDEX_DEADLINE" "indexer at node A's sink ($1)" indexed
-    wait_for "$READY_DEADLINE" "API ready ($1)" ready
+    wait_for "$READY_DEADLINE" "API ready ($1)" ready || { curl -sS "http://127.0.0.1:$API_PORT/ready"; return 1; }
     mkdir -p "$evidence/junit"
     local rc=0
     (cd "$services/indexer" && SQL_URI="$db_url" LIVE_STAGE="$1" LIVE_EXPECT="$2" LIVE_COMPARE="$3" LIVE_LAGGING="${4:-}" \
@@ -276,7 +276,10 @@ checkpoint() { # stage expect compare [lagging]
 }
 browser_state() { # stage txid accepted|removed: the explorer's transaction page at a closed checkpoint
     export LIVE_TX_STATE="$2=$3"
-    browser_tests "state-$1" --grep "selected-chain state"
+    if ! browser_tests "state-$1" --grep "selected-chain state"; then
+        tests_executed=$((tests_executed + 1)); tests_failed=$((tests_failed + 1))
+        return 1
+    fi
     unset LIVE_TX_STATE
     "$PYTHON" - "$work/browser-state-$1.json" <<'PY'
 import json, sys
@@ -485,7 +488,10 @@ restart_api_and_socket() {
     echo "   API restarted and ready in $(($(date +%s) - t0))s"
     t0=$(date +%s)
     local before; before=$(connects)
-    docker restart "$socket_container" >/dev/null
+    docker rm -f "$socket_container" >/dev/null
+    socket_container=""
+    ready >/dev/null || fail "the API must stay ready while the socket server is down"
+    start_socket_server "$A_RPC"
     wait_for "$READY_DEADLINE" "socket server after restart" curl -fsS "http://127.0.0.1:$SOCKET_PORT/docs"
     wait_for 60 "socket recorder reconnected" socket_connected $((before + 1))
     echo "   socket server restarted, recorder reconnected in $(($(date +%s) - t0))s"
@@ -615,7 +621,7 @@ plan = {p["name"]: p for p in map(json.loads, open(sys.argv[1]))}
 for name in ("p1", "p3"):  # the last recipient (bob's "final" address) received exactly one payment
     print(json.dumps({k: str(plan[name][k]) for k in ("txid", "to", "amount", "fee")}))
 PY
-    browser_qualification "$A_RPC"
+    browser_qualification "$A_RPC" || { tests_failed=$((tests_failed + 1)); return 1; }
     tests_executed=$((tests_executed + 7)); tests_passed=$((tests_passed + 7))
 }
 
