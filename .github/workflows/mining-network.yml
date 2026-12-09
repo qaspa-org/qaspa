@@ -24,6 +24,8 @@ on:
       - '.github/workflows/services-live-chain.yml'
       - 'AGENTS.md'
       - 'README.md'
+      - 'docs/product/execution/**'
+      - 'docs/product/REMAINING_WORK_LEDGER.md'
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'
@@ -44,6 +46,8 @@ on:
       - '.github/workflows/cancel-stale-workflow-runs.yml'
       - 'AGENTS.md'
       - 'README.md'
+      - 'docs/product/execution/**'
+      - 'docs/product/REMAINING_WORK_LEDGER.md'
   workflow_dispatch:
 
 concurrency:

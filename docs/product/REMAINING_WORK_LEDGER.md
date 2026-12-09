@@ -1,6 +1,6 @@
 # Qaspa — Remaining Work & Acceptance Ledger
 
-**Snapshot:** 9 December 2026. **Master source baseline:** `bc8f0e04983adb68fb9f4f6d0d1bff3ff7835f75`. **Current PR heads:** Mining #34 `f0695e30d5f79e85a5f0a2adee62506e06abf39f` (normal master merge `73ef4825`; IBD integrity implementation, production-path regression and 10k import benchmark included); Services #35 `a5ce161aa0ae472a3185c00aea639c3f520ab0a8`; Wallet #37 `f589e665b731eb27fe8542a3e49644c273f1e7a1`.
+**Snapshot:** 9 December 2026. **Master source baseline:** `bc8f0e04983adb68fb9f4f6d0d1bff3ff7835f75`. **Current PR heads:** Mining #34 `9cb41fa2e77725a635799d1fd487c34ae08dc316` (Rust code-bearing source `f0695e30`; normal master merge `73ef4825`; IBD integrity implementation, production-path regression and 10k import benchmark included); Services #35 `a5ce161aa0ae472a3185c00aea639c3f520ab0a8`; Wallet #37 `f589e665b731eb27fe8542a3e49644c273f1e7a1`.
 
 **Purpose:** one current, agent-facing view of the *remaining* implementation and qualification work for Stage B / Public Testnet and Mainnet. This ledger maps existing P0–P3 packages, G0–G9 gates and D01–D19 decisions. It creates no new protocol, package, decision, owner or CI gate.
 

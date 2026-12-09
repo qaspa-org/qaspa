@@ -1265,8 +1265,8 @@ format or consensus reward rules.
 
 ### Source and implementation
 
-- Current exact PR head at this checkpoint: `f0695e30d5f79e85a5f0a2adee62506e06abf39f`.
-- The Rust implementation and tests are in the ancestry through `88bc548aa9197aa845e5e045d66276fa10b440ba`; the latest commit at this checkpoint also adjusts the workflow so the 10,000-entry benchmark runs only once.
+- Current exact PR head at this checkpoint: `9cb41fa2e77725a635799d1fd487c34ae08dc316`; the Rust code-bearing source is `f0695e30d5f79e85a5f0a2adee62506e06abf39f` and later commits only refresh workflow/docs.
+- The Rust implementation and tests are in the ancestry through `88bc548aa9197aa845e5e045d66276fa10b440ba`; workflow updates ensure the 10,000-entry benchmark runs once and that root agent instructions/README and execution-plan updates retrigger the Mining Baseline.
 - Core implementation: `55640163e9c9b11f730c312a837f149bc0a4afed`; persisted-store rehash and test helper: `8e9e7efdd81140c12f20fb57fd346e12c966ed72`; production-path regression: `2775fdbad327c2eedf8b7d399bba82dc1fcc8aa7`; 10,000-entry comparison benchmark: `29a04386b90d6aa2e6f9ab72321701ce4202fb8f`.
 - Parent intake: ordinary two-parent merge `73ef482527002aa5010febcc70c1179ef4c1f67f` (Mining `8e9e7efd` + current master `bc8f0e04`).
 
@@ -1287,7 +1287,7 @@ The import path now:
 - `pruning_point_utxo_import_tests::measures_duplicate_preflight_overhead_against_streaming_store_write` — 10,000 unique outpoints, previous `write_many + MuHash` baseline versus checked append, equal final MuHash, measured microseconds without a flaky timing threshold
 - `pruning_utxo_multiset_tests::persisted_store_multiset_matches_the_exact_imported_outpoint_set` — positive exact-set control and negative truncated-store assertion
 
-These tests and benchmark are **implemented but not yet claimed PASS** at this receipt snapshot. Exact-head workflows are triggered for `f0695e30`; check PR #34's live checks for their current states. Queued/in-progress is not PASS. The benchmark output is retained in the Mining Baseline artifact.
+These tests and benchmark are **implemented but not yet claimed PASS** at this receipt snapshot. Exact-head workflows were triggered for `9cb41fa2`: Mining Baseline `48193831632`, PQ Core `48193831710`, Tests `48193831590`, ML-DSA `48193831600` and Package Trial `48193831640`. Check PR #34's live checks for their current states; queued/in-progress is not PASS. Queued/in-progress is not PASS. The benchmark output is retained in the Mining Baseline artifact.
 
 ### Scope and limits
 
