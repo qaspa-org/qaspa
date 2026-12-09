@@ -10,7 +10,13 @@ use kaspa_utils::triggers::Listener;
 use kaspa_wrpc_server::address::WrpcNetAddress;
 use kaspad_lib::{args::Args, daemon::create_core_with_runtime};
 use parking_lot::{Mutex, RwLock};
-use std::{collections::HashSet, net::TcpListener, ops::Deref, sync::{Arc, LazyLock}, time::Duration};
+use std::{
+    collections::HashSet,
+    net::TcpListener,
+    ops::Deref,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tempfile::TempDir;
 
 use kaspa_grpc_client::ClientPool;
