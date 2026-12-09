@@ -34,7 +34,9 @@ use std::{
 use tempfile::TempDir;
 use tokio::time::sleep;
 
-const PAYMENT_AMOUNT: u64 = 1_000_000_000;
+// Raw ML-DSA payment and change outputs need enough value to satisfy the
+// existing standard storage-mass policy without changing node limits.
+const PAYMENT_AMOUNT: u64 = 10_000_000_000;
 const FEE: u64 = 100_000;
 const FUNDING_AMOUNT: u64 = 2 * PAYMENT_AMOUNT;
 const RPC_START_TIMEOUT_ATTEMPTS: usize = 120;
@@ -471,7 +473,11 @@ async fn spendable_funding(node: &TestNode, address: &Address, minimum: u64) -> 
     Err("insufficient mature funding UTXOs".into())
 }
 
-async fn fund_mldsa_wallet(network: &TestNetwork, miner: &SchnorrWallet, recipient: &MLDSAWallet) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
+async fn fund_mldsa_wallet(
+    network: &TestNetwork,
+    miner: &SchnorrWallet,
+    recipient: &MLDSAWallet,
+) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
     // A raw legacy ML-DSA public key exceeds the 150-byte simnet coinbase
     // payload limit. Mine to a valid Schnorr payout and fund ML-DSA via a
     // normal signed transaction. The strict PQ-only profile is separate.
