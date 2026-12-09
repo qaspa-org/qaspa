@@ -735,16 +735,22 @@ impl Wallet {
 
     // ~~~ ordinary send (P1-05)
 
-    /// Revalidate previously accepted operations for this exact intent immediately before creating a new one.
-    /// An unreadable chain is not evidence that the old payment is still accepted: fail closed instead of allowing
-    /// a duplicate while its selected-chain status is unknown.
-    async fn pq_revalidate_accepted_for_intent(
+    /// Revalidates the Accepted operations of this exact intent against the current selected chain, read by
+    /// `read_chain` from each one's chain record, immediately before a new operation could be created. An unreadable
+    /// chain is not evidence that the old payment is still accepted: an error, never a silent pass. No inventory
+    /// snapshot or writer is held while the chain is read.
+    async fn pq_revalidate_accepted_for_intent<R, Fut>(
         &self,
         secret: &Secret,
         destination: &str,
         amount: Option<u64>,
         sweep: bool,
-    ) -> Result<()> {
+        read_chain: &mut R,
+    ) -> Result<()>
+    where
+        R: FnMut(TransactionId, OperationChain) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<ChainAcceptance>>>,
+    {
         let candidates = {
             let inventory = self.pq_inventory(secret).await?;
             let mut candidates = Vec::new();
@@ -752,24 +758,66 @@ impl Wallet {
                 let operation = inventory.operation(&id)?;
                 let txid =
                     operation.txid().ok_or_else(|| Error::custom(format!("accepted payment {id} has no signed transaction")))?;
-                let chain = inventory.operation_chain(&id).ok_or_else(|| {
+                let chain = inventory.operation_chain(&id).cloned().ok_or_else(|| {
                     Error::custom(format!("accepted payment {id} has no selected-chain anchor; refusing a duplicate send"))
                 })?;
-                candidates.push((id, txid, chain.accepting_block, chain.anchor));
+                candidates.push((id, txid, chain));
             }
             candidates
         };
-        if candidates.is_empty() {
-            return Ok(());
-        }
-        bounded(self.pq_verify_node(), now_ms() + WATCH_STEP_MS, "node identity check").await?;
-        for (id, txid, accepting, anchor) in candidates {
-            let acceptance = self.pq_chain_acceptance(txid, accepting, anchor).await?.ok_or_else(|| {
+        for (id, txid, chain) in candidates {
+            let acceptance = read_chain(txid, chain).await?.ok_or_else(|| {
                 Error::custom(format!("cannot verify selected-chain status for accepted payment {id}; refusing a duplicate send"))
             })?;
             self.pq_update(secret, |inv| inv.reconcile(&id, &NodeEvidence { chain: Some(acceptance), ..Default::default() })).await?;
         }
         Ok(())
+    }
+
+    /// The gate in front of every new payment ([`Self::pq_send`], [`Self::pq_send_all`]); it never relies on an earlier
+    /// status or resume command. Accepted operations of the same intent are revalidated on the current selected chain
+    /// first (one a reorg no longer accepts is unresolved again), then an unresolved operation of the same intent
+    /// refuses the new one. `separate` is the caller's explicit confirmation of a second, independent payment: it is
+    /// never blocked by an earlier operation, not even one whose chain status cannot be read. Without it, anything
+    /// that cannot be resolved fails closed.
+    async fn pq_check_new_intent<R, Fut>(
+        &self,
+        secret: &Secret,
+        destination: &str,
+        amount: Option<u64>,
+        sweep: bool,
+        separate: bool,
+        mut read_chain: R,
+    ) -> Result<()>
+    where
+        R: FnMut(TransactionId, OperationChain) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<ChainAcceptance>>>,
+    {
+        let revalidated = self.pq_revalidate_accepted_for_intent(secret, destination, amount, sweep, &mut read_chain).await;
+        if separate {
+            return Ok(());
+        }
+        revalidated?;
+        let inventory = self.pq_inventory(secret).await?;
+        match inventory.matching_unresolved(destination, amount.unwrap_or(0), sweep) {
+            Some(pending) if sweep => Err(Error::custom(format!(
+                "unresolved send-all {} to {destination} exists; resume it or confirm a separate one",
+                pending.id
+            ))),
+            Some(pending) => Err(Error::custom(format!(
+                "unresolved payment {} ({:?}) already pays {} sompi to {destination}: resume it, or confirm a separate payment (both may be accepted)",
+                pending.id,
+                pending.state,
+                amount.unwrap_or(0)
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The selected chain's answer for one operation's chain record, from a node whose identity is checked first.
+    async fn pq_read_operation_chain(&self, txid: TransactionId, chain: OperationChain) -> Result<Option<ChainAcceptance>> {
+        bounded(self.pq_verify_node(), now_ms() + WATCH_STEP_MS, "node identity check").await?;
+        self.pq_chain_acceptance_for(txid, &chain).await
     }
 
     /// Starts a new payment of `amount` to `destination` and returns it. The wallet issues the operation id (in this
@@ -790,16 +838,8 @@ impl Wallet {
             return Err(Error::custom(format!("{destination} is not a compact PQ destination on pq-devnet-1")));
         }
         let to = destination.to_string();
-        self.pq_revalidate_accepted_for_intent(secret, &to, Some(amount), false).await?;
-        if !separate {
-            let inventory = self.pq_inventory(secret).await?;
-            if let Some(pending) = inventory.matching_unresolved(&to, amount, false) {
-                return Err(Error::custom(format!(
-                    "unresolved payment {} ({:?}) already pays {amount} sompi to {to}: resume it, or confirm a separate payment (both may be accepted)",
-                    pending.id, pending.state
-                )));
-            }
-        }
+        self.pq_check_new_intent(secret, &to, Some(amount), false, separate, |txid, chain| self.pq_read_operation_chain(txid, chain))
+            .await?;
         // nothing is reserved for a payment the spendable funds (or the selected outputs) cannot cover
         let only: Option<AHashSet<(TransactionId, u32)>> = from.map(|f| f.iter().copied().collect());
         let balance = self.pq_balance(secret).await?;
@@ -856,16 +896,7 @@ impl Wallet {
             return Err(Error::custom(format!("{destination} is not a compact PQ destination on pq-devnet-1")));
         }
         let to = destination.to_string();
-        self.pq_revalidate_accepted_for_intent(secret, &to, None, true).await?;
-        if !separate {
-            let inventory = self.pq_inventory(secret).await?;
-            if let Some(pending) = inventory.matching_unresolved(&to, 0, true) {
-                return Err(Error::custom(format!(
-                    "unresolved send-all {} to {to} exists; resume it or confirm a separate one",
-                    pending.id
-                )));
-            }
-        }
+        self.pq_check_new_intent(secret, &to, None, true, separate, |txid, chain| self.pq_read_operation_chain(txid, chain)).await?;
         let balance = self.pq_balance(secret).await?;
         let spendable: Vec<&PqUtxo> = balance.utxos.iter().filter(|u| u.mature && !u.reserved).collect();
         if spendable.is_empty() {
@@ -1675,5 +1706,239 @@ mod tests {
         let stale = UtxoView::from_iter([(op(1), 10), (op(2), 20), (op(3), 7)]);
         assert_eq!(utxo_view_differences(&stale, &fresh), 3);
         assert_eq!(utxo_view_differences(&fresh, &fresh), 0);
+    }
+
+    // ~~~ the gate in front of pq_send and pq_send_all (W0.8)
+
+    /// A wallet on disk (its own durable writer) with no node: the selected chain's answers are scripted.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn wallet_on_disk(dir: &std::path::Path) -> (Wallet, Secret) {
+        use crate::storage::interface::{CreateArgs, Interface};
+        use crate::storage::local::interface::LocalStore;
+        let secret = Secret::from("gate");
+        let store = LocalStore::at_folder(dir.to_str().unwrap());
+        let args = CreateArgs::new(Some("gate".into()), Some("gate".into()), EncryptionKind::XChaCha20Poly1305, None, false);
+        store.create(&secret, args).await.unwrap();
+        let wallet = Wallet::try_with_rpc(None, Arc::new(store), Some(params().net)).unwrap();
+        wallet
+            .pq_update(&secret, |inv| {
+                let batch = inv.generate_batch(&chain_id()?, &[(KeyRole::Change, 4)])?;
+                let digest = *inv.batch(batch)?.digest();
+                inv.record_coverage(batch, &digest, [1; 32], 1)?;
+                inv.acknowledge_custody(batch, &[1; 32], "kept offline", 2)
+            })
+            .await
+            .unwrap();
+        (wallet, secret)
+    }
+
+    fn signed_tx(n: u8) -> Transaction {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+        let input = TransactionInput::new(TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([n; 32]), 0), vec![n; 8], 0, 1);
+        Transaction::new(
+            0,
+            vec![input],
+            vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(1, vec![n; 32]))],
+            0,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        )
+    }
+
+    /// An ordinary payment (or a send-all) that was submitted at anchor [n; 32] and accepted by block [n + 100; 32].
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn accepted_payment(wallet: &Wallet, secret: &Secret, id: &str, to: &str, amount: u64, sweep: bool, n: u8) -> TransactionId {
+        let tx = signed_tx(n);
+        let txid = tx.id();
+        let input = ReservedInput { transaction_id: [n; 32], index: 0, amount, commitment: [0; 32] };
+        wallet
+            .pq_update(secret, |inv| {
+                let chain = chain_id()?;
+                match sweep {
+                    true => inv.begin_sweep(id, &chain, to, amount, 50)?,
+                    false => {
+                        inv.begin_operation(id, &chain, to, amount, 50)?;
+                    }
+                }
+                inv.attach_signed(id, vec![input], None, 10, tx)?;
+                inv.mark_submitting(id, false)?;
+                inv.anchor_operation(id, [n; 32])?;
+                inv.reconcile(id, &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([n + 100; 32])), ..Default::default() })
+            })
+            .await
+            .unwrap();
+        assert_eq!(wallet.pq_operation(secret, id).await.unwrap().state, OperationState::Accepted);
+        txid
+    }
+
+    /// A scripted selected chain: records every read and gives `answer` for it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn scripted_chain(
+        answer: impl Fn() -> Result<Option<ChainAcceptance>> + Clone,
+        reads: Arc<std::sync::Mutex<Vec<(TransactionId, OperationChain)>>>,
+    ) -> impl FnMut(TransactionId, OperationChain) -> futures::future::Ready<Result<Option<ChainAcceptance>>> {
+        move |txid, chain| {
+            reads.lock().unwrap().push((txid, chain));
+            futures::future::ready(answer())
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn operation_count(wallet: &Wallet, secret: &Secret) -> usize {
+        wallet.pq_inventory(secret).await.unwrap().operations().len()
+    }
+
+    /// An accepted payment whose accepting block a conflicting reorg removed (the input stays spent by the conflicting
+    /// transaction): calling the send path directly, with no status or resume first, re-reads the chain, reopens the
+    /// old operation and refuses a duplicate, for pq_send and pq_send_all alike. Only an explicit separate payment
+    /// proceeds.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_send_gate_reopens_a_payment_a_conflicting_reorg_removed_and_refuses_a_duplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret) = wallet_on_disk(dir.path()).await;
+            let send = accepted_payment(&wallet, &secret, "send", "qaspa-dev1x", 100, false, 1).await;
+            let sweep = accepted_payment(&wallet, &secret, "sweep", "qaspa-dev1y", 500, true, 2).await;
+            let before = operation_count(&wallet, &secret).await;
+            let reads = Arc::new(std::sync::Mutex::new(vec![]));
+            let reorged = || Ok(Some(ChainAcceptance::NotAccepted));
+
+            let err = wallet
+                .pq_check_new_intent(&secret, "qaspa-dev1x", Some(100), false, false, scripted_chain(reorged, reads.clone()))
+                .await
+                .expect_err("a duplicate send is refused");
+            assert!(err.to_string().contains("unresolved payment send"), "{err}");
+            let err = wallet
+                .pq_check_new_intent(&secret, "qaspa-dev1y", None, true, false, scripted_chain(reorged, reads.clone()))
+                .await
+                .expect_err("a duplicate send-all is refused");
+            assert!(err.to_string().contains("unresolved send-all sweep"), "{err}");
+
+            // each read started from the operation's own record: its accepting block and its anchor
+            let reads = reads.lock().unwrap().clone();
+            assert_eq!(reads.len(), 2);
+            assert_eq!((reads[0].0, reads[0].1.accepting_block, reads[0].1.anchor), (send, Some([101; 32]), Some([1; 32])));
+            assert_eq!((reads[1].0, reads[1].1.accepting_block, reads[1].1.anchor), (sweep, Some([102; 32]), Some([2; 32])));
+            let inventory = wallet.pq_inventory(&secret).await.unwrap();
+            for id in ["send", "sweep"] {
+                let op = inventory.operation(id).unwrap();
+                assert_eq!(op.state, OperationState::Submitted, "{id} is unresolved again");
+                assert!(op.holds_inputs(), "{id} keeps its input reservations");
+                assert_eq!(inventory.operation_chain(id).unwrap().accepting_block, None);
+            }
+            assert_eq!(inventory.operations().len(), before, "no operation was created");
+
+            // the caller's explicit confirmation of a second, independent payment passes the gate
+            let none = Arc::new(std::sync::Mutex::new(vec![]));
+            wallet
+                .pq_check_new_intent(&secret, "qaspa-dev1x", Some(100), false, true, scripted_chain(reorged, none.clone()))
+                .await
+                .unwrap();
+            wallet.pq_check_new_intent(&secret, "qaspa-dev1y", None, true, true, scripted_chain(reorged, none)).await.unwrap();
+        });
+    }
+
+    /// The positive control: a payment the selected chain still accepts (exact proof from its accepting block) is
+    /// resolved; it does not block a new payment of the same intent, and a different intent never reads it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_send_gate_treats_a_still_accepted_payment_as_resolved_and_ignores_unrelated_intents() {
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret) = wallet_on_disk(dir.path()).await;
+            accepted_payment(&wallet, &secret, "send", "qaspa-dev1x", 100, false, 1).await;
+            accepted_payment(&wallet, &secret, "sweep", "qaspa-dev1y", 500, true, 2).await;
+            let reads = Arc::new(std::sync::Mutex::new(vec![]));
+            let still = |block: u8| move || Ok(Some(ChainAcceptance::AcceptedBy([block; 32])));
+            wallet
+                .pq_check_new_intent(&secret, "qaspa-dev1x", Some(100), false, false, scripted_chain(still(101), reads.clone()))
+                .await
+                .unwrap();
+            wallet
+                .pq_check_new_intent(&secret, "qaspa-dev1y", None, true, false, scripted_chain(still(102), reads.clone()))
+                .await
+                .unwrap();
+            assert_eq!(reads.lock().unwrap().len(), 2);
+            let inventory = wallet.pq_inventory(&secret).await.unwrap();
+            assert_eq!(inventory.operation("send").unwrap().state, OperationState::Accepted);
+            assert_eq!(inventory.operation_chain("send").unwrap().accepting_block, Some([101; 32]));
+            assert_eq!(inventory.operation("sweep").unwrap().state, OperationState::Accepted);
+
+            // unrelated intents (another amount, another destination, a send-all elsewhere) are not read and pass,
+            // even while the chain cannot be read at all
+            let unreadable = || Err(Error::custom("chain unavailable"));
+            let none = Arc::new(std::sync::Mutex::new(vec![]));
+            for (to, amount, sweep) in
+                [("qaspa-dev1x", Some(99), false), ("qaspa-dev1z", Some(100), false), ("qaspa-dev1z", None, true)]
+            {
+                wallet.pq_check_new_intent(&secret, to, amount, sweep, false, scripted_chain(unreadable, none.clone())).await.unwrap();
+            }
+            assert!(none.lock().unwrap().is_empty());
+        });
+    }
+
+    /// An unreadable or unproven selected chain fails closed: the old operation is not resolved by assumption, nothing
+    /// is created, and it keeps its state. An explicit separate payment still proceeds (W0.8 item 8), including for an
+    /// accepted operation with no chain record at all (accepted by UTXO evidence when no chain answer was available).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_send_gate_fails_closed_on_an_unreadable_chain_unless_a_separate_payment_is_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret) = wallet_on_disk(dir.path()).await;
+            accepted_payment(&wallet, &secret, "send", "qaspa-dev1x", 100, false, 1).await;
+            accepted_payment(&wallet, &secret, "sweep", "qaspa-dev1y", 500, true, 2).await;
+            let before = operation_count(&wallet, &secret).await;
+            let reads = Arc::new(std::sync::Mutex::new(vec![]));
+            let unreadable = || Err(Error::custom("the selected chain changed while it was read"));
+            let unproven = || Ok(None);
+            for (to, amount, sweep) in [("qaspa-dev1x", Some(100), false), ("qaspa-dev1y", None, true)] {
+                let err = wallet
+                    .pq_check_new_intent(&secret, to, amount, sweep, false, scripted_chain(unreadable, reads.clone()))
+                    .await
+                    .expect_err("an unreadable chain fails closed");
+                assert!(err.to_string().contains("changed while it was read"), "{err}");
+                let err = wallet
+                    .pq_check_new_intent(&secret, to, amount, sweep, false, scripted_chain(unproven, reads.clone()))
+                    .await
+                    .expect_err("no answer fails closed");
+                assert!(err.to_string().contains("cannot verify selected-chain status"), "{err}");
+                // a deliberate second payment is not blocked by the unknown status of the first
+                wallet.pq_check_new_intent(&secret, to, amount, sweep, true, scripted_chain(unreadable, reads.clone())).await.unwrap();
+            }
+            let inventory = wallet.pq_inventory(&secret).await.unwrap();
+            assert_eq!(inventory.operations().len(), before, "no operation was created");
+            assert_eq!(inventory.operation("send").unwrap().state, OperationState::Accepted, "an unknown answer changes nothing");
+            assert_eq!(inventory.operation("sweep").unwrap().state, OperationState::Accepted);
+
+            // accepted by UTXO evidence alone, with no chain record: default path refuses, separate proceeds
+            wallet
+                .pq_update(&secret, |inv| {
+                    let chain = chain_id()?;
+                    inv.begin_operation("utxo", &chain, "qaspa-dev1w", 5, 50)?;
+                    let input = ReservedInput { transaction_id: [3; 32], index: 0, amount: 5, commitment: [0; 32] };
+                    inv.attach_signed("utxo", vec![input], None, 1, signed_tx(3))?;
+                    inv.mark_submitting("utxo", false)?;
+                    inv.reconcile("utxo", &NodeEvidence { own_output_present: true, ..Default::default() })
+                })
+                .await
+                .unwrap();
+            let utxo = wallet.pq_inventory(&secret).await.unwrap();
+            assert_eq!(utxo.operation("utxo").unwrap().state, OperationState::Accepted);
+            assert!(utxo.operation_chain("utxo").is_none());
+            let never = Arc::new(std::sync::Mutex::new(vec![]));
+            let err = wallet
+                .pq_check_new_intent(&secret, "qaspa-dev1w", Some(5), false, false, scripted_chain(unproven, never.clone()))
+                .await
+                .expect_err("no chain record: refused by default");
+            assert!(err.to_string().contains("no selected-chain anchor"), "{err}");
+            wallet
+                .pq_check_new_intent(&secret, "qaspa-dev1w", Some(5), false, true, scripted_chain(unproven, never.clone()))
+                .await
+                .unwrap();
+            assert!(never.lock().unwrap().is_empty());
+        });
     }
 }

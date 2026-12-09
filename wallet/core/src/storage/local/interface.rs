@@ -626,6 +626,14 @@ impl LocalStore {
         })
     }
 
+    /// A store whose wallet files live in `folder`.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn at_folder(folder: &str) -> Self {
+        let store = Self::try_new(false).unwrap();
+        *store.location.lock().unwrap() = Some(Arc::new(Location::new(folder)));
+        store
+    }
+
     pub fn inner(&self) -> Result<Arc<LocalStoreInner>> {
         self.inner.lock().unwrap().as_ref().cloned().ok_or(Error::WalletNotOpen)
     }
