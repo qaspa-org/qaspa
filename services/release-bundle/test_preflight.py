@@ -217,3 +217,54 @@ class PostgresTest(PreflightFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class BridgeYamlTest(PreflightFixture):
+    def check_bridge(self, source):
+        path = self.tmp / "bridge.yaml"
+        path.write_text(source)
+        return self.errors(bridge=path)
+
+    def test_single_instance_plain_and_quoted_public_stratum_binds_are_rejected(self):
+        for source in (
+            "stratum_port: 0.0.0.0:5555\n",
+            "stratum_port: '0.0.0.0:5555'\n",
+            'stratum_port: "0.0.0.0:5555"\n',
+        ):
+            errors = self.check_bridge(source)
+            self.assertTrue(any(e.startswith("7:") and "stratum_port" in e for e in errors), errors)
+
+    def test_omitted_single_instance_port_applies_the_public_bridge_default(self):
+        errors = self.check_bridge("kaspad_address: 127.0.0.1:16110\n")
+        self.assertTrue(any(e.startswith("7:") and "stratum_port" in e for e in errors), errors)
+
+    def test_multi_instance_flow_mapping_and_prometheus_binds_are_checked(self):
+        errors = self.check_bridge(
+            "instances: [{stratum_port: '127.0.0.1:5555', min_share_diff: 1, prom_port: ':2118'}]\n"
+        )
+        self.assertTrue(any(e.startswith("7:") and "prom_port" in e for e in errors), errors)
+        errors = self.check_bridge(
+            "instances: [{stratum_port: '0.0.0.0:5555', min_share_diff: 1}]\n"
+        )
+        self.assertTrue(any(e.startswith("7:") and "stratum_port" in e for e in errors), errors)
+
+    def test_dashboard_and_health_check_effective_binds_are_checked(self):
+        for source, label in (
+            ("web_dashboard_port: '127.0.0.1:3030'\nstratum_port: '127.0.0.1:5555'\n", "web_dashboard_port"),
+            ("health_check_port: '0.0.0.0:8081'\nstratum_port: '127.0.0.1:5555'\n", "health_check_port"),
+        ):
+            errors = self.check_bridge(source)
+            self.assertTrue(any(e.startswith("7:") and label in e for e in errors), errors)
+
+    def test_malformed_yaml_is_rejected_without_network_checks(self):
+        errors = self.check_bridge("instances: [\n")
+        self.assertTrue(any(e.startswith("7:") and "malformed YAML" in e for e in errors), errors)
+
+    def test_private_single_and_multi_instance_binds_are_accepted(self):
+        for source in (
+            "stratum_port: '127.0.0.1:5555'\nweb_dashboard_port: '127.0.0.1:3030'\n",
+            "instances: [{stratum_port: '10.0.0.5:5555', min_share_diff: 1, prom_port: '127.0.0.1:2118'}]\n",
+            "health_check_port: '127.0.0.1:8081'\nstratum_port: '127.0.0.1:5555'\n",
+        ):
+            self.assertEqual(self.check_bridge(source), [])

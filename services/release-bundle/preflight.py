@@ -20,6 +20,8 @@ import socket
 import sys
 from urllib.parse import urlsplit
 
+import yaml
+
 import release
 
 INDEXER = Path(__file__).resolve().parents[1] / "indexer"
@@ -87,6 +89,66 @@ def is_internal(host, hostnames_ok):
     return (ip.is_loopback or ip.is_private) and not ip.is_unspecified
 
 
+def bridge_config_errors(path):
+    """Validate the effective bind addresses accepted by BridgeConfig::from_yaml."""
+    errors = []
+    try:
+        config = yaml.safe_load(Path(path).read_text())
+    except (OSError, yaml.YAMLError):
+        return ["7: bridge config is unreadable or malformed YAML"]
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        return ["7: bridge config must be a YAML mapping"]
+
+    def check_bind(label, value, normalized_port=False):
+        if value is None:
+            return
+        if not isinstance(value, (str, int)) or isinstance(value, bool):
+            errors.append(f"7: bridge {label} must be a port or host:port string")
+            return
+        value = str(value).strip()
+        if not value:
+            return
+        address = value
+        # BridgeConfig::normalize_port + bind_addr_from_port: bare ports and ':port' bind on 0.0.0.0.
+        if normalized_port and (value.startswith(":") or value.isdigit()):
+            port = value[1:] if value.startswith(":") else value
+            if not port.isdigit():
+                errors.append(f"7: bridge {label} has an invalid port {value!r}")
+                return
+            address = f"0.0.0.0:{port}"
+        host = host_of(address)
+        if ":" not in address or not host:
+            errors.append(f"7: bridge {label} {value!r} is not a valid host:port bind address")
+        elif not is_internal(host, False):
+            errors.append(f"7: bridge {label} {value!r} binds beyond loopback/private interfaces")
+
+    # health_check_port is passed directly to TcpListener::bind (not normalized).
+    check_bind("health_check_port", config.get("health_check_port"), normalized_port=False)
+    check_bind("web_dashboard_port", config.get("web_dashboard_port"), normalized_port=True)
+
+    instances = config.get("instances")
+    if instances is None:
+        # Single-instance mode uses InstanceConfig::default() when stratum_port is omitted or empty.
+        check_bind("stratum_port", config.get("stratum_port") or ":5555", normalized_port=True)
+        check_bind("prom_port", config.get("prom_port"), normalized_port=True)
+    else:
+        if not isinstance(instances, list) or not instances:
+            errors.append("7: bridge instances must be a non-empty YAML sequence")
+        else:
+            for index, instance in enumerate(instances):
+                if not isinstance(instance, dict):
+                    errors.append(f"7: bridge instances[{index}] must be a YAML mapping")
+                    continue
+                if "stratum_port" not in instance:
+                    errors.append(f"7: bridge instances[{index}] is missing stratum_port")
+                    continue
+                check_bind(f"instances[{index}].stratum_port", instance.get("stratum_port"), normalized_port=True)
+                check_bind(f"instances[{index}].prom_port", instance.get("prom_port"), normalized_port=True)
+    return errors
+
+
 def static_checks(manifest, env, node, bundle, bridge_config, allowed):
     errors, profile = [], manifest["profile"]
     # 1. explicit network/profile selection
@@ -126,11 +188,7 @@ def static_checks(manifest, env, node, bundle, bridge_config, allowed):
         if address and not is_internal(host_of(address), True):
             errors.append(f"7: node RPC client address {address} is a public address")
     if bridge_config:
-        text = Path(bridge_config).read_text()
-        for key, value in re.findall(r'^\s*-?\s*(stratum_port|web_dashboard_port|prom_port|kaspad_address):\s*"([^"]*)"',
-                                     text, re.M):
-            if value and not is_internal(host_of(value), False):
-                errors.append(f"7: bridge {key} {value!r} binds beyond loopback/private interfaces")
+        errors.extend(bridge_config_errors(bridge_config))
     # 8. secrets only through the environment or a private env file; none embedded in kaspad flags
     if any(re.search(r"://[^/@\s]*:[^/@\s]*@", a) for a in sum(node.values(), [])):
         errors.append("8: credentials must not appear on the kaspad command line")
