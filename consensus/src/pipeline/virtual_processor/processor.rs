@@ -195,7 +195,9 @@ mod pruning_utxo_multiset_tests {
         drop(processor);
         drop(consensus);
         let (notification_sender, _) = async_channel::unbounded();
-        let reopened = TestConsensus::with_db(db, &config, notification_sender);
+        let mut reopen_config = config.clone();
+        reopen_config.process_genesis = false;
+        let reopened = TestConsensus::with_db(db, &reopen_config, notification_sender);
         let processor = reopened.virtual_processor().clone();
         assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
         assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_some());
