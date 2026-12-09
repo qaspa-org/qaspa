@@ -34,6 +34,7 @@ func TestOutputCursorRejectsMalformedValues(t *testing.T) {
 
 	for _, raw := range []string{
 		"not-a-score:tx:0",
+		"9223372036854775808:tx:0",
 		"42::0",
 		"42:tx:-1",
 		"42:tx:2147483648",
