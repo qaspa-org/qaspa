@@ -240,6 +240,11 @@ impl TestNode {
     }
 
     async fn submit_transaction(&self, transaction: &Transaction) -> Result<Hash, Box<dyn Error>> {
+        // Native relay batches announcements for 500 ms after block/transaction
+        // broadcasts and flushes them only on a subsequent event. This isolated
+        // fixture stops mining while asserting peer mempool receipt, so respect
+        // that cadence before submission, as the PQ payment scenarios do.
+        sleep(Duration::from_millis(600)).await;
         Ok(self.client.submit_transaction(transaction.into(), false).await?)
     }
 
