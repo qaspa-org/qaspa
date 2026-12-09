@@ -3,11 +3,13 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/info/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/info/domain"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // Repository implements InfoRepository using sqlc.
@@ -71,7 +73,11 @@ func (r *Repository) GetCoinSupply(ctx context.Context) (*domain.CoinSupply, err
 	if err != nil {
 		return nil, err
 	}
-	supply.CirculatingSompi = uint64(circulating)
+	sompi, err := types.SompiFromInt64(circulating)
+	if err != nil {
+		return nil, fmt.Errorf("circulating sompi: %w", err)
+	}
+	supply.CirculatingSompi = uint64(sompi)
 
 	return supply, nil
 }

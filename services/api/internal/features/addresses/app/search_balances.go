@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"strings"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/domain"
 )
@@ -38,18 +37,11 @@ func (uc *SearchBalancesUseCase) Execute(ctx context.Context, input SearchBalanc
 	// Validate and normalize addresses
 	normalizedAddresses := make([]string, len(input.Addresses))
 	for i, addr := range input.Addresses {
-		// Reject stealth addresses
-		if strings.HasPrefix(addr, "qs:") || strings.HasPrefix(addr, "qstest:") {
-			return nil, domain.ErrStealthAddress
+		address, err := canonicalAddress(addr)
+		if err != nil {
+			return nil, err
 		}
-
-		// Validate address format
-		if !addressRegex.MatchString(addr) {
-			return nil, domain.ErrInvalidAddress
-		}
-
-		// Normalize address prefix
-		normalizedAddresses[i] = normalizeAddress(addr)
+		normalizedAddresses[i] = address
 	}
 
 	return uc.repo.GetBalances(ctx, normalizedAddresses)

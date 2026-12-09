@@ -13,7 +13,7 @@ var ErrInvalidCursor = errors.New("invalid cursor format")
 // StealthRepository defines the interface for stealth data access.
 type StealthRepository interface {
 	GetBlockViewTags(ctx context.Context, blockHash string) (*domain.ViewTagsResult, error)
-	ScanByViewTag(ctx context.Context, viewTag uint8, fromDAAScore uint64, limit int) (*ScanResult, error)
+	ScanByViewTag(ctx context.Context, viewTag uint8, fromDAAScore uint64, cursor string, limit int) (*ScanResult, error)
 	ListOutputs(ctx context.Context, limit int, cursor string, unspentOnly bool, anchorHint string) (*ListResult, error)
 	GetStats(ctx context.Context) (*StatsResult, error)
 }
@@ -23,6 +23,7 @@ type ScanResult struct {
 	Outputs      []domain.StealthOutput
 	LastDAAScore uint64
 	HasMore      bool
+	NextCursor   string
 }
 
 // ListResult represents result of listing stealth outputs.

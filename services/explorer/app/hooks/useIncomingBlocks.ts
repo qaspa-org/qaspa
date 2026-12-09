@@ -1,12 +1,11 @@
+import { parseSompi } from "../utils/sompi";
 import { useSocketRoom } from "./useSocketRoom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-// WebSocket sends outputs as [address, amount] tuples
-export type BlockOutputTuple = [string, string];
-
+// The socket server sends each output as an object; amounts are sompi decimal strings (services/socket/sockets/blocks.py)
 export interface BlockOutput {
   address: string | null;
-  amount: number | string;
+  amount: string;
   isStealth?: boolean;
 }
 
@@ -19,18 +18,15 @@ export interface Block {
   txCount: number;
   isChainBlock?: boolean;
   stealthOutputCount?: number;
-  stealthAmount?: number;
-  totalAmount?: number;
+  stealthAmount?: string;
+  totalAmount?: string;
   txs: {
     txId: string;
-    outputs: BlockOutputTuple[];
+    outputs: BlockOutput[];
   }[];
 }
 
-// Helper to get amount from output tuple
-export const getOutputAmount = (output: BlockOutputTuple): number => {
-  return Number(output[1]) || 0;
-};
+export const getOutputAmount = (output: BlockOutput): bigint => parseSompi(output.amount);
 
 export const useIncomingBlocks = () => {
   const [blocks, setBlocks] = useState<Block[]>([]);

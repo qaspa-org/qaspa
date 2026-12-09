@@ -1,27 +1,30 @@
-import { Accepted, NotAccepted } from "../Accepted";
-import Coinbase from "../Coinbase";
+import { Accepted } from "../Accepted";
 import ErrorMessage from "../ErrorMessage";
-import LoadingMessage from "../LoadingMessage";
 import IconMessageBox from "../IconMessageBox";
 import KasLink from "../KasLink";
+import LoadingMessage from "../LoadingMessage";
 import PageSelector from "../PageSelector";
 import PageTable from "../PageTable";
 import Spinner from "../Spinner";
 import Tooltip, { TooltipDisplayMode } from "../Tooltip";
 import AccountBalanceWallet from "../assets/account_balance_wallet.svg";
-import ArrowRight from "../assets/arrow-right.svg";
 import Info from "../assets/info.svg";
 import Kaspa from "../assets/kaspa.svg";
 import { MarketDataContext } from "../context/MarketDataProvider";
+import { parsePQAddress, isPQAddressCandidate } from "../crypto/pqAddress";
 import { useAddressBalance } from "../hooks/useAddressBalance";
 import { useAddressNames } from "../hooks/useAddressNames";
 import { useAddressTxCount } from "../hooks/useAddressTxCount";
 import { useAddressUtxos } from "../hooks/useAddressUtxos";
+import { useIndexState } from "../hooks/useIndexState";
 import { useTransactions } from "../hooks/useTransactions";
 import FooterHelper from "../layout/FooterHelper";
-import { isValidKaspaAddressSyntax } from "../utils/kaspa";
 import { isStealthAddress } from "../utils/address";
+import { INDEX_STATE_TEXT } from "../utils/indexState";
+import { isValidKaspaAddressSyntax } from "../utils/kaspa";
+import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 import type { Route } from "./+types/addressdetails";
+import type { AxiosError } from "axios";
 import dayjs from "dayjs";
 import localeData from "dayjs/plugin/localeData";
 import localizedFormat from "dayjs/plugin/localizedFormat";
@@ -41,7 +44,8 @@ export async function loader({ params }: Route.LoaderArgs) {
   if (!isValidKaspaAddressSyntax(address))
     throw new Response(`Kaspa address ${address} doesn't follow the kaspa address schema.`, { status: 400 });
 
-  return { address };
+  // pq-devnet-1 addresses are case-insensitive; compare and query the canonical (lowercase) form
+  return { address: isPQAddressCandidate(address) ? (parsePQAddress(address)?.address ?? address) : address };
 }
 
 export function meta({ params }: Route.LoaderArgs) {
@@ -55,16 +59,24 @@ export function meta({ params }: Route.LoaderArgs) {
   ];
 }
 
-export default function Addressdetails({ loaderData }: Route.ComponentProps) {
+export default function Addressdetails(props: Route.ComponentProps) {
+  // Two components, not an early return before hooks: the route stays mounted when the address param changes, so a
+  // return here would change the hook count between renders (React error #310)
+  const address = props.loaderData.address;
+  return isStealthAddress(address) ? <StealthAddressInfo address={address} /> : <RegularAddressDetails {...props} />;
+}
+
+function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
   const location = useLocation();
   const address = loaderData.address;
 
-  // Check if this is a stealth address
-  if (isStealthAddress(address)) {
-    return <StealthAddressInfo address={address} />;
-  }
-
-  const { data, isLoading: isLoadingAddressBalance } = useAddressBalance(address);
+  const {
+    data,
+    isLoading: isLoadingAddressBalance,
+    isError: balanceFailed,
+    error: balanceError,
+  } = useAddressBalance(address);
+  const { state: indexStatus } = useIndexState();
   const { data: utxoData, isLoading: isLoadingUtxoData } = useAddressUtxos(address);
   const { data: txCount, isLoading: isLoadingTxCount } = useAddressTxCount(address);
   const { data: addressNames } = useAddressNames();
@@ -72,12 +84,9 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
   const [beforeAfter, setBeforeAfter] = useState<number[]>([0, 0]);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
-  const [expand, setExpand] = useState<string[]>([]);
-
   useEffect(() => {
     setBeforeAfter([0, 0]); // Reset beforeAfter state
     setCurrentPage(1); // Reset currentPage state
-    setExpand([]); // Reset expand state when address changes
   }, [address]);
 
   // fetch transactions with resolve_previous_outpoints set to "light"
@@ -120,7 +129,11 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
     return params.get("tab") === tab;
   };
 
-  const balance = numeral((data?.balance || 0) / 1_0000_0000).format("0,0.00[000000]");
+  // A balance is shown only from an actual response: an error is never displayed as zero, and a zero is labelled
+  // verified only when the index is ready for the expected chain.
+  const unsupportedAddress = balanceFailed && (balanceError as AxiosError | null)?.response?.status === 400;
+  const balanceSompi = parseSompi(data?.balance ?? "0");
+  const balance = formatSompi(balanceSompi, { group: true, minDecimals: 2 });
   const LoadingSpinner = () => <Spinner className="h-5 w-5" />;
 
   return (
@@ -133,17 +146,29 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
 
         <span className="mt-4 mb-0">Balance</span>
 
-        {!isLoadingAddressBalance ? (
-          <span className="flex flex-row items-center text-[32px]">
-            {balance.split(".")[0]}.<span className="self-end pb-[0.4rem] text-2xl">{balance.split(".")[1] ?? "00"}</span>
+        {balanceFailed ? (
+          <span className="text-red-600 dark:text-red-400" data-testid="balance-state">
+            {unsupportedAddress
+              ? "Unsupported or malformed address for this network."
+              : "Balance unavailable: the indexer could not be reached."}
+          </span>
+        ) : !isLoadingAddressBalance ? (
+          <span className="flex flex-row items-center text-[32px]" data-testid="balance">
+            {balance.split(".")[0]}.
+            <span className="self-end pb-[0.4rem] text-2xl">{balance.split(".")[1] ?? "00"}</span>
             <Kaspa className="fill-primary ml-1 h-8 w-8" />
           </span>
         ) : (
           <LoadingSpinner />
         )}
-        {!isLoadingAddressBalance ? (
+        {!balanceFailed && !isLoadingAddressBalance && indexStatus !== "ready" && (
+          <span className="ml-1 text-amber-600 dark:text-amber-400" data-testid="balance-state">
+            Not verified: {INDEX_STATE_TEXT[indexStatus]}
+          </span>
+        )}
+        {balanceFailed ? null : !isLoadingAddressBalance ? (
           <span className="ml-1 text-gray-500 dark:text-gray-400">
-            {numeral(((data?.balance || 0) / 1_0000_0000) * (marketData?.price || 0)).format("$0,0.00")}
+            {numeral(sompiToApproxKas(balanceSompi) * (marketData?.price || 0)).format("$0,0.00")}
           </span>
         ) : (
           <LoadingSpinner />
@@ -169,7 +194,9 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
           <FieldName name="Transactions" infoText="Total number of transactions involving this address." />
           <FieldValue value={!isLoadingTxCount && txCount ? numeral(txCount.total).format("0,") : <LoadingSpinner />} />
           <FieldName name="UTXOs" infoText="Unspent, available outputs available at this address." />
-          <FieldValue value={!isLoadingUtxoData && utxoData ? numeral(utxoData.length).format("0,") : <LoadingSpinner />} />
+          <FieldValue
+            value={!isLoadingUtxoData && utxoData ? numeral(utxoData.length).format("0,") : <LoadingSpinner />}
+          />
         </div>
       </div>
 
@@ -201,91 +228,35 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
               <>
                 <PageTable
                   alignTop
-                  headers={["Timestamp", "ID", "From", "", "To", "Amount", "Status"]}
+                  headers={["Timestamp", "ID", "Received", "Spent", "Amount", "Status"]}
                   className="w-full md:text-sm lg:text-base"
-                  additionalClassNames={{
-                    2: "md:w-40 lg:w-50",
-                    4: "md:w-40 lg:w-50",
-                    3: "hidden md:table-cell",
-                  }}
+                  additionalClassNames={{ 2: "hidden md:table-cell", 3: "hidden md:table-cell" }}
                   rows={(transactions || []).map((transaction) => [
                     <Tooltip
-                      message={dayjs(transaction.block_time).format("MMM D, YYYY h:mm A")}
+                      message={dayjs(transaction.blockTime).format("MMM D, YYYY h:mm A")}
                       display={TooltipDisplayMode.Hover}
                     >
-                      {dayjs(transaction.block_time).fromNow()}
+                      {dayjs(transaction.blockTime).fromNow()}
                     </Tooltip>,
-                    <KasLink shorten linkType="transaction" link to={transaction.transaction_id} mono />,
-                    (transaction.inputs || []).length > 0 ? (
-                      <ul className="leading-tight">
-                        {(transaction.inputs || [])
-                          .slice(0, !expand.includes(transaction.transaction_id) ? 5 : undefined)
-                          .map(
-                            (input, inputIndex) =>
-                              input.previous_outpoint_address && (
-                                <li key={`${input.previous_outpoint_hash}-${input.previous_outpoint_index}-${inputIndex}`}>
-                                  <KasLink
-                                    link={input.previous_outpoint_address !== loaderData.address}
-                                    linkType="address"
-                                    to={input.previous_outpoint_address}
-                                    shorten
-                                    resolveName
-                                    mono
-                                  />
-                                </li>
-                              ),
-                          )}
-                        {(transaction.inputs || []).length > 5 && !expand.includes(transaction.transaction_id) && (
-                          <span
-                            className="text-link cursor-pointer hover:underline"
-                            onClick={() => setExpand((expand) => expand.concat(transaction.transaction_id))}
-                          >
-                            Show more (+{(transaction.inputs?.length ?? 0) - 5})
-                          </span>
-                        )}
-                      </ul>
-                    ) : (
-                      <Coinbase />
-                    ),
-                    <ArrowRight className="inline h-4 w-4" />,
-                    <ul className="leading-tight">
-                      {(transaction.outputs || []).map((output, outputIndex) => (
-                        <li key={`${output.script_public_key_address ?? "unknown"}-${outputIndex}`}>
-                          {output.script_public_key_address ? (
-                            <KasLink
-                              linkType="address"
-                              to={output.script_public_key_address}
-                              link={loaderData.address !== output.script_public_key_address}
-                              shorten
-                              resolveName
-                              mono
-                            />
-                          ) : (
-                            <span className="text-gray-400 dark:text-gray-500 italic">Unknown</span>
-                          )}
-                        </li>
-                      ))}
-                    </ul>,
-                    <>
-                      {numeral(
-                        ((transaction.inputs || []).reduce(
-                          (acc, input) =>
-                            acc -
-                            (loaderData.address === (input.previous_outpoint_address || "")
-                              ? input.previous_outpoint_amount || 0
-                              : 0),
-                          0,
-                        ) +
-                          (transaction.outputs || []).reduce(
-                            (acc, output) =>
-                              acc + (loaderData.address === output.script_public_key_address ? output.amount : 0),
-                            0,
-                          )) /
-                          1_0000_0000,
-                      ).format("+0,0.00[000000]")}
+                    <KasLink shorten linkType="transaction" link to={transaction.transactionId} mono />,
+                    <span className="text-nowrap">
+                      {formatSompi(parseSompi(transaction.received), { group: true, minDecimals: 2 })}
+                    </span>,
+                    <span className="text-nowrap">
+                      {formatSompi(parseSompi(transaction.spent), { group: true, minDecimals: 2 })}
+                    </span>,
+                    <span data-testid="tx-amount">
+                      {formatSompi(parseSompi(transaction.received) - parseSompi(transaction.spent), {
+                        group: true,
+                        minDecimals: 2,
+                        signed: true,
+                      })}
                       <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
-                    </>,
-                    <span className="text-sm">{transaction.is_accepted ? <Accepted /> : <NotAccepted />}</span>,
+                    </span>,
+                    // the address history holds only selected-chain-accepted transactions
+                    <span className="text-sm">
+                      <Accepted />
+                    </span>,
                   ])}
                 />
                 <div className="ms-auto me-5 flex flex-row justify-center items-center">
@@ -317,7 +288,7 @@ export default function Addressdetails({ loaderData }: Route.ComponentProps) {
                     utxo.utxoEntry.blockDaaScore,
                     <KasLink linkType="transaction" to={utxo.outpoint.transactionId} link />,
                     utxo.outpoint.index,
-                    numeral((utxo.utxoEntry.amount || 0) / 1_0000_0000).format("0,0.00[000000]") + " KAS",
+                    formatSompi(parseSompi(utxo.utxoEntry.amount ?? "0"), { group: true, minDecimals: 2 }) + " KAS",
                   ])}
                   headers={["Block DAA Score", "Transaction ID", "Index", "Amount"]}
                 />
@@ -380,8 +351,8 @@ function StealthAddressInfo({ address }: { address: string }) {
         <div className="p-6 bg-purple-50 dark:bg-purple-900/30 rounded-lg border border-purple-200 dark:border-purple-800">
           <h2 className="text-xl font-semibold text-purple-800 dark:text-purple-300 mb-4">Privacy Notice</h2>
           <p className="text-purple-700 dark:text-purple-400 mb-4">
-            This is a <strong>stealth address</strong>. By design, stealth addresses provide
-            receiver privacy and cannot be publicly tracked.
+            This is a <strong>stealth address</strong>. By design, stealth addresses provide receiver privacy and cannot
+            be publicly tracked.
           </p>
           <ul className="list-disc list-inside text-purple-700 dark:text-purple-400 space-y-2 mb-4">
             <li>Balance and transaction history are not publicly visible</li>
@@ -389,27 +360,24 @@ function StealthAddressInfo({ address }: { address: string }) {
             <li>This is a privacy feature, not a limitation</li>
           </ul>
           <p className="text-purple-600 dark:text-purple-400 text-sm">
-            To view your transactions, use a wallet that supports stealth address scanning
-            with your private scan key.
+            To view your transactions, use a wallet that supports stealth address scanning with your private scan key.
           </p>
         </div>
 
         <div className="mt-6 p-4 bg-gray-50 dark:bg-slate-700 rounded-lg">
           <h3 className="font-semibold text-gray-700 dark:text-gray-300 mb-3">About Stealth Addresses</h3>
           <p className="text-gray-600 dark:text-gray-400 text-sm">
-            Stealth addresses use cryptographic techniques to generate unique one-time
-            addresses for each transaction. The sender can send funds using only the
-            stealth address, while the recipient scans the blockchain using their
-            private scan key to find payments intended for them.
+            Stealth addresses use cryptographic techniques to generate unique one-time addresses for each transaction.
+            The sender can send funds using only the stealth address, while the recipient scans the blockchain using
+            their private scan key to find payments intended for them.
           </p>
         </div>
       </div>
 
       <FooterHelper icon={AccountBalanceWallet}>
         <span>
-          Stealth addresses provide enhanced privacy by making it impossible to link
-          incoming payments to a public address. They are a key component of Qaspa&apos;s
-          privacy features.
+          Stealth addresses provide enhanced privacy by making it impossible to link incoming payments to a public
+          address. They are a key component of Qaspa&apos;s privacy features.
         </span>
       </FooterHelper>
     </>
@@ -418,9 +386,5 @@ function StealthAddressInfo({ address }: { address: string }) {
 
 // Error boundary for React Router
 export function ErrorBoundary() {
-  return (
-    <ErrorMessage>
-      An error occurred while loading this address. Please try again later.
-    </ErrorMessage>
-  );
+  return <ErrorMessage>An error occurred while loading this address. Please try again later.</ErrorMessage>;
 }

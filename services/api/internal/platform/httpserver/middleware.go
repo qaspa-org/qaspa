@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -28,7 +27,7 @@ func RequestLogger(logger *zap.Logger) func(http.Handler) http.Handler {
 				zap.String("path", r.URL.Path),
 				zap.Int("status", wrapped.statusCode),
 				zap.Duration("duration", time.Since(start)),
-				zap.String("remote_ip", getIP(r)),
+				zap.String("peer_ip", peerIP(r)),
 			)
 		})
 	}
@@ -164,7 +163,7 @@ func (rl *RateLimiter) cleanup() {
 
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := getIP(r)
+		ip := peerIP(r)
 		limiter := rl.getVisitor(ip)
 
 		// Add rate limit headers
@@ -182,32 +181,10 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// TrustProxy controls whether to trust X-Forwarded-For and X-Real-IP headers.
-// WARNING: Only set to true if the application is behind a trusted reverse proxy.
-// If false (default), only RemoteAddr is used for rate limiting to prevent spoofing.
-var TrustProxy = false
-
-func getIP(r *http.Request) string {
-	// Only trust proxy headers if explicitly configured
-	// This prevents rate limit bypass via header spoofing
-	if TrustProxy {
-		// Check X-Forwarded-For first (for reverse proxy)
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			ips := strings.Split(xff, ",")
-			if len(ips) > 0 {
-				if ip := strings.TrimSpace(ips[0]); ip != "" {
-					return ip
-				}
-			}
-		}
-
-		// Check X-Real-IP
-		if xri := r.Header.Get("X-Real-IP"); xri != "" {
-			return xri
-		}
-	}
-
-	// Use RemoteAddr (secure default)
+// peerIP returns the per-peer identity used by both the rate limiter and the request log: the host part of
+// the socket peer address. The API serves its listener directly and no deployment configures a trusted proxy,
+// so X-Forwarded-For, X-Real-IP and Forwarded are caller-supplied text and never feed this identity.
+func peerIP(r *http.Request) string {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		// RemoteAddr may not contain a port (e.g., Unix sockets)
