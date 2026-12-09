@@ -5,6 +5,54 @@
 **Stage:** transparent B; existing P2-01–P2-09 work, with no additional work packages.
 **Initial profile:** native Linux x86_64, controlled local development network, separate data directories. This does not qualify other platforms or authorize a public network launch.
 
+## Active N continuation — 9 December 2026
+
+The owner requested completion of the remaining Mining plan. The follow-up branch
+`mvp/mining-recovery-e2e` starts from master `f701e1e0`; it does not reopen the merged
+#34 or take over Artem's Wallet #58 / Services #55. Implementation and review are in
+progress. **The new tests below are not qualified until their exact-source runs pass.**
+
+| Existing acceptance | Follow-up evidence | Completion rule |
+|---|---|---|
+| P2-01, identity before working P2P flows | `pq_identity_tests::pq_p2p_identity_rejects_mismatches_before_ready_and_reconnects` | Same-protocol peers advertising a different Chain ID, genesis or inherited network receive the exact network-mismatch rejection before Ready; the real persisted peer reconnects afterward. |
+| P2-04, ordinary supported input shapes | Existing `pq_payment_tests::pq_payment_three_node_relay_and_reopen`, extended with 3/4/5-input payments and the 7-input resource rejection | Real mature rewards, ordinary signer/mempool/P2P/PoW, exact bytes/masses/fees and accepted outpoints. The 7-input negative deliberately checks resource rejection before signature validation; it is not a supported signed payment. |
+| P2-08, unchanged-profile resource calibration | `pq_recovery_tests::pq_recovery_prefix_calibration` | 10,000 normal templates, real PoW and normal validation on separate archive/pruned stores. Record elapsed time and resources; this alone never qualifies pruning. |
+| P2-08, full-depth recovery | `pq_recovery_tests::pq_full_depth_pruning_archive_ibd_reopen_and_spend` | Advance beyond the actual first non-genesis pruning sample; compare full archive history with pruned capability, synchronize a clean peer through P2P, reopen the same directory, resume history and spend the recovered reward normally. |
+
+The controlled PQ profile already has its own Chain ID/genesis, immutable directory
+binding and a P2P network name containing the full identity. The follow-up tests that
+existing contract; it adds no parallel identity protocol. This development profile is
+loopback-only and does not provide the separately approved Public Testnet manifest or
+bootstrap configuration.
+
+The full-depth fixture preserves the profile's **1,080,000-block pruning depth** and
+**432,000-block finality interval**, producing **1,512,200 valid blocks**. Historical
+timestamps follow the unchanged target interval; PoW and validation remain enabled.
+After recovery a current-time block enables ordinary live transaction relay. Limits are
+declared before execution: 15 minutes for the 10k prefix, three hours for the full
+prefix and four hours for the complete full-depth scenario. A timeout is failure;
+reducing consensus depths or substituting the short-depth test cannot close this row.
+
+The existing Mining workflow runs identity, payment and calibration checks. Its separate
+full-depth job consumes the **same run's hashed executed integration binary** and checks
+the exact source identity. Recovery/profile/pruning/IBD source changes select that job
+automatically; `workflow_dispatch` with `full_depth=true` explicitly selects it for a
+release candidate. Both ignored recovery tests are invoked with
+`--ignored --exact --nocapture --test-threads=1`, and CI requires one executed passing
+test plus the applicable marker. A skipped full-depth job supplies no recovery PASS.
+
+Estimated continuation: **800–1,050 changed lines**, principally tests, CI and this
+existing evidence card; complexity **7/10**, expected reliability **8/10**, estimate
+confidence **7/10**. These are planning judgments, not executed qualification results.
+No new service, signer, storage owner or release package is introduced.
+
+The remaining external inputs stay explicit: named ASIC/firmware and an authorized
+device session for P2-06/G5; owner-selected public parameters and real bootstrap
+locations for the Public Testnet profile; final W/S recovery joins and publication
+authorization for H6. The owner assignment in `QASPA_MVP.md` §7 does not select those
+public values or authorize deployment. Missing inputs do not prevent the software
+continuation above, and software evidence does not stand in for them.
+
 ## Current implementation and integration checkpoint — 9 December 2026
 
 **Post-merge checkpoint — 9 December 2026.** Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash.

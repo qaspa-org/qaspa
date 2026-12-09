@@ -4060,6 +4060,7 @@ dependencies = [
  "kaspa-mldsa",
  "kaspa-muhash",
  "kaspa-notify",
+ "kaspa-p2p-lib",
  "kaspa-pow",
  "kaspa-rpc-core",
  "kaspa-rpc-service",
@@ -4086,6 +4087,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-stream",
  "workflow-core",
  "workflow-perf-monitor",
 ]
