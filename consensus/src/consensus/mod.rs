@@ -27,7 +27,7 @@ use crate::{
             selected_chain::SelectedChainStore,
             statuses::StatusesStoreReader,
             tips::{TipsStore, TipsStoreReader},
-            utxo_set::{UtxoSetStore, UtxoSetStoreReader},
+            utxo_set::UtxoSetStoreReader,
             virtual_state::VirtualState,
         },
     },
@@ -294,7 +294,7 @@ mod pruning_point_utxo_import_tests {
                 )
                 .unwrap();
         }
-        let baseline_multiset = baseline.virtual_processor.install(|| {
+        let mut baseline_multiset = baseline.virtual_processor.install(|| {
             entries
                 .par_iter()
                 .map(|(outpoint, entry)| MuHash::from_utxo(outpoint, entry))
