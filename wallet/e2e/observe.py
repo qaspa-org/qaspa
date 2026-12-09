@@ -9,20 +9,73 @@ usage: observe.py <host:port> utxos <address>...      -> JSON {"txid:index": [am
        observe.py <host:port> selected --current <txid>... -> selected-chain acceptance using node genesis
        observe.py <host:port> dag                      -> JSON {"virtual_daa": n, "blocks": n, "tips": [...]}
 
-The gRPC client is the generic one under services/indexer/kaspad (a test tool here; the wallet does not use it).
+The gRPC messages are generated from the exact daemon schema in this checkout.
 """
 import asyncio
 import json
-import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "services", "indexer"))
-from kaspad.KaspadClient import KaspadClient  # noqa: E402
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import grpc
+from google.protobuf import json_format
+from grpc_tools import protoc
+
+
+def load_schema():
+    # Generate from this checkout's daemon contract, not the older Services copy.
+    proto = Path(__file__).resolve().parents[2] / "rpc" / "grpc" / "core" / "proto"
+    with TemporaryDirectory(prefix="qaspa-wallet-observer-") as generated:
+        if protoc.main(["grpc_tools.protoc", f"-I{proto}",
+                        f"--python_out={generated}", f"--grpc_python_out={generated}",
+                        str(proto / "rpc.proto"), str(proto / "messages.proto")]) != 0:
+            raise SystemExit("could not generate wallet observer RPC schema")
+        sys.path.insert(0, generated)
+        try:
+            import messages_pb2
+            import messages_pb2_grpc
+            return messages_pb2, messages_pb2_grpc
+        finally:
+            sys.path.remove(generated)
+
+
+messages, services = load_schema()
+
+
+async def request(target, command, params):
+    request_message = messages.KaspadRequest(id=1)
+    payload = getattr(request_message, command)
+    json_format.ParseDict(params or {}, payload)
+    payload.SetInParent()
+    async with grpc.aio.insecure_channel(
+        target, compression=grpc.Compression.Gzip,
+        options=[("grpc.max_receive_message_length", 1024 * 1024 * 1024)],
+    ) as channel:
+        call = services.RPCStub(channel).MessageStream(timeout=60)
+        try:
+            await call.write(request_message)
+            response = await call.read()
+            expected = command.removesuffix("Request") + "Response"
+            if response is grpc.aio.EOF or response.WhichOneof("payload") != expected:
+                raise RuntimeError(f"missing or unexpected RPC response for {command}")
+            return json_format.MessageToDict(response)
+        finally:
+            call.cancel()
 
 
 def rpc(target, command, params=None):
-    host, port = target.rsplit(":", 1)
-    return asyncio.run(KaspadClient(host, port).request(command, params or {}, timeout=60))
+    return asyncio.run(request(target, command, params))
+
+
+def current_genesis(target):
+    info = rpc(target, "getServerInfoRequest")["getServerInfoResponse"]
+    if info.get("error"):
+        raise SystemExit(info["error"])
+    genesis = info.get("genesisHash")
+    if not genesis:
+        raise SystemExit("node did not report its genesis hash")
+    return genesis
 
 
 def main():
@@ -51,15 +104,12 @@ def main():
         print(json.dumps({"found": not r.get("error") and bool(header), "parentless": not header.get("parents")}))
     elif what == "selected":
         if args and args[0] == "--current":
-            info = rpc(target, "getServerInfoRequest")["getServerInfoResponse"]
-            genesis = info.get("genesisHash")
-            if not genesis:
-                raise SystemExit("node did not report its genesis hash")
+            genesis = current_genesis(target)
             txids = args[1:]
         else:
             genesis, *txids = args
-        r = rpc(target, "getVirtualSelectedParentChainFromBlockRequest",
-                {"startHash": genesis, "includeAcceptedTransactionIds": True})["getVirtualSelectedParentChainFromBlockResponse"]
+        r = rpc(target, "getVirtualChainFromBlockRequest",
+                {"startHash": genesis, "includeAcceptedTransactionIds": True})["getVirtualChainFromBlockResponse"]
         if r.get("error"):
             raise SystemExit(r["error"])
         added = r.get("addedChainBlockHashes", [])
@@ -70,7 +120,7 @@ def main():
         print(json.dumps({"sink": added[-1], "accepted": sorted(set(txids) & accepted)}))
     elif what == "dag":
         r = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
-        # this proto copy has no `sink`: block count and tips identify the DAG view
+        # Keep the existing block-count/tip DAG observation contract.
         print(json.dumps({"virtual_daa": int(r.get("virtualDaaScore", 0)), "blocks": int(r.get("blockCount", 0)),
                           "tips": sorted(r.get("tipHashes", []))}))
     else:
