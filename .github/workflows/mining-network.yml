@@ -27,6 +27,17 @@ on:
       - 'README.md'
       - 'docs/product/execution/**'
       - 'docs/product/REMAINING_WORK_LEDGER.md'
+      - 'services/indexer/**'
+      - 'services/api/**'
+      - 'services/docker-compose.yml'
+      - 'services/socket/**'
+      - 'services/explorer/**'
+      - 'services/e2e-tests/live-chain/**'
+      - 'services/e2e-tests/explorer/**'
+      - 'wallet/core/src/**'
+      - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
+      - 'cli/src/modules/pq.rs'
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'
