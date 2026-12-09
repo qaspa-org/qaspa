@@ -75,10 +75,15 @@ bound (`READY_MAX_DAA_LAG`, 600 DAA by default).
 The indexer uses only a synced node. A node is synced while its newest block is less than about 10 minutes old.
 Keep the paced miner running. After a longer pause, or on a fresh chain that has only Genesis, `$P start` waits
 for the indexer ("No usable kaspad ... lagging" in `logs indexer`) until mining resumes, then fails with a hint.
+If the indexer process exits during start (database, schema or node identity), `$P start` fails at once and prints
+the process state and the indexer log of that start.
 
 - **Crash of a service:** run `$P start`. It starts only the services that are missing; the indexer resumes from
   its stored cursor.
-- **Host restart:** the C/N launcher starts the nodes. Then run `$P start`. Stale pid files are ignored.
+- **Host restart:** the C/N launcher starts the nodes. Then run `$P start`. Stale pid files are ignored: a service
+  counts as running only if its pid, the host's boot ID and the process start time all match what `start` recorded
+  (`run/<name>.id`). `stop` never signals any other process; a live pid without a matching record is refused
+  (`unverified` in `status`) and left for the operator to check.
   PostgreSQL must come up on its own (system service).
 - **Node replacement or restart:** follow RUNBOOK.md §9. `$P start` reruns the identity preflight.
 - **Backup of the service database:** RUNBOOK.md §6 `backup` (the indexer may keep running).
@@ -112,13 +117,17 @@ The node binaries in the new bundle are the C/N launcher's to roll out. Wallets 
 
 ## 4. Reset
 
+`configure`, `start`, `stop` and `reset` of one instance hold one lifecycle lock (`$QASPA_HOME/pilot.lock`, `flock`).
+A second such command on the same instance is refused while one runs, and changes nothing.
+
 **Services reset (this launcher):** run `$P reset <instance>`.
 - It refuses unless the argument and a typed confirmation both equal `PILOT_INSTANCE`, and while any service runs.
 - It first copies logs, pid files, `services.env`/`pilot.env`, the node DAG states, `vars` and the schema version into
   `$QASPA_HOME/reset-<instance>-<time>/`.
 - It then writes a `pg_dump` into `backups/` and checks that the dump is readable.
-- Only then does it drop and recreate the `public` schema of that instance's service database. That removes every
-  index row and the cursor. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
+- Only then, after checking again that every service is stopped, does it drop and recreate the `public` schema of
+  that instance's service database, in one transaction: if that fails, nothing is dropped. That removes every
+  index row and the cursor. The lifecycle lock is held from before the confirmation to the end. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
 - Run `$P start` afterwards. It migrates and re-indexes from Genesis.
 
 Use it for a corrupt or abandoned index. It is not needed after an ordinary stop or crash.

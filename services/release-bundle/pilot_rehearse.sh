@@ -5,8 +5,8 @@
 #   mining (cadence recorded) -> maturity -> owner(node 1) -> Artem(node 2) payment and back, with the bundled
 #   kaspa-cli pq -> `pilot.sh stop`/`start` keeps cursor, rows and balances -> simulated host restart (SIGKILL of
 #   everything, PostgreSQL restarted) keeps them too -> wallet restore from backup -> another real payment ->
-#   `pilot.sh reset` on a copy of the instance: refusals, pg_dump first, wallet backups untouched, re-index from
-#   Genesis to the same state.
+#   `pilot.sh reset` on a copy of the instance: refusals (also of a start while a reset waits), a forced DDL failure
+#   rolled back, pg_dump first, wallet backups untouched, re-index from Genesis to the same state.
 #
 # usage: pilot_rehearse.sh
 # env:   QASPA_HOME, QASPA_BUNDLE_TAR, QASPA_EXPECT_COMMIT, QASPA_EXPECT_SEAL, QASPA_DATABASE_URL (role may CREATEDB),
@@ -226,6 +226,43 @@ refused 'confirmation did not match' pilot-ci-copy <<<pilot-ci
 refused 'usage: pilot.sh reset pilot-ci-copy' pilot-ci <<<pilot-ci
 fingerprint "$copy_url" | diff "$ev/fingerprint-final.txt" -
 echo "   refused resets changed nothing"
+echo "== a reset waiting for its confirmation holds the lifecycle lock: a concurrent start of the copy is refused"
+mkfifo "$WS/confirm"
+QASPA_HOME=$COPY bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" reset pilot-ci-copy \
+    <"$WS/confirm" >"$ev/reset-held.txt" 2>&1 &
+held=$!
+exec 8>"$WS/confirm"
+(. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+ wait_until 60 "the reset prompt" grep -q 'Type the instance name' "$ev/reset-held.txt")
+if out=$(QASPA_HOME=$COPY bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" start 2>&1); then
+    echo "$out"; echo "start ran during a reset" >&2; exit 1
+fi
+grep -qF 'another pilot.sh configure/start/stop/reset of pilot-ci-copy is running; nothing changed' <<<"$out" \
+    || { echo "$out"; exit 1; }
+echo pilot-ci >&8
+exec 8>&-
+if wait "$held"; then echo "the held reset was not refused" >&2; exit 1; fi
+grep -qF 'confirmation did not match' "$ev/reset-held.txt"
+(env_of "$COPY"; for s in indexer api socket explorer; do [ "$(service_state "$s")" = stopped ]; done)
+fingerprint "$copy_url" | diff "$ev/fingerprint-final.txt" -
+echo "   REFUSED: start during a reset; the reset then refused its wrong confirmation; nothing changed"
+echo "== a failing reset DDL rolls back (CREATE SCHEMA refused by an event trigger on the disposable copy)"
+psql "$copy_url" -v ON_ERROR_STOP=1 -q <<'SQL'
+CREATE SCHEMA rehearsal_hooks;
+CREATE FUNCTION rehearsal_hooks.refuse_create_schema() RETURNS event_trigger LANGUAGE plpgsql
+    AS $$ BEGIN RAISE EXCEPTION 'rehearsal: CREATE SCHEMA refused'; END $$;
+CREATE EVENT TRIGGER rehearsal_refuse_create_schema ON ddl_command_start WHEN TAG IN ('CREATE SCHEMA')
+    EXECUTE FUNCTION rehearsal_hooks.refuse_create_schema();
+SQL
+refused 'the reset DDL failed and was rolled back' pilot-ci-copy <<<pilot-ci-copy
+test "$(psql "$copy_url" -tAc "SELECT to_regclass('public.vars') IS NOT NULL")" = t
+fingerprint "$copy_url" | diff "$ev/fingerprint-final.txt" -
+psql "$copy_url" -v ON_ERROR_STOP=1 -q -c 'DROP EVENT TRIGGER rehearsal_refuse_create_schema' \
+    -c 'DROP SCHEMA rehearsal_hooks CASCADE'
+# the failed attempt's dump and diagnostics (with services.env: not evidence), kept apart from the real reset's
+mkdir -p "$COPY/failed-reset"
+mv "$COPY"/backups/qaspa-pilot-ci-copy-pre-reset-*.dump "$COPY"/reset-pilot-ci-copy-* "$COPY/failed-reset/"
+echo "   ROLLED BACK: the schema, cursor and rows of the copy are intact after the failed DROP+CREATE"
 QASPA_HOME=$COPY bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" reset pilot-ci-copy <<<pilot-ci-copy \
     2>&1 | tee "$ev/reset.txt" | sed 's/^/   /'
 grep -q '^RESET=DONE pilot-ci-copy' "$ev/reset.txt"

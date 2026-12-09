@@ -32,7 +32,23 @@ PREFLIGHT_NODE=(--pq-devnet --appdir="$PILOT_NODE1_APPDIR" --rpclisten="$PILOT_N
 mkdir -p "$RUN" "$LOGS" "$BACKUPS"
 
 die() { echo "pilot: $*" >&2; exit 1; }
-running() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+# a service runs only when its pid file names the very process start_service started (ops.sh service_state)
+running() { [ "$(service_state "$1")" = running ]; }
+# lifecycle_lock: configure, start, stop and reset of this instance are serialized (one lock per QASPA_HOME); a second
+# command is refused, never queued. The lock is held on fd 9 until this command exits; services never inherit it.
+lifecycle_lock() {
+    command -v flock >/dev/null || die "flock (util-linux) is required"
+    exec 9>>"$QASPA_HOME/pilot.lock"
+    flock -n 9 || die "another pilot.sh configure/start/stop/reset of $PILOT_INSTANCE is running; nothing changed"
+}
+# require_stopped: every service of this instance is verifiably stopped (an unverified pid file also refuses)
+require_stopped() {
+    local s state
+    for s in "${SERVICES[@]}" indexer-restored; do
+        state=$(service_state "$s")
+        [ "$state" = stopped ] || die "$s is $state; run \`pilot.sh stop\` first (reset refuses while services run)"
+    done
+}
 stamp() { date -u +%Y%m%dT%H%M%SZ; }
 indexer_py() { (cd "$B/services/indexer" && INDEXER_LIVE_RPC=$NODE_RPC "$PY_INDEXER" "$@"); }
 preflight() {
@@ -48,6 +64,7 @@ configured() { diff <(grep -E '^(KASPAD_HOST_[0-9]+|KASPAD_RPC_ADDRESS)=' "$QASP
 
 cmd_configure() {
     local tmp
+    lifecycle_lock
     umask 077
     tmp=$(mktemp "$QASPA_HOME/.services.env.XXXXXX")
     { grep -vE '^(KASPAD_HOST_[0-9]+|KASPAD_RPC_ADDRESS)=' "$QASPA_HOME/services.env"; node_lines; } >"$tmp"
@@ -62,15 +79,18 @@ cmd_configure() {
     preflight --static-only
 }
 
-# caught_up SECONDS: the indexer stored a cursor on node 1's chain within the /ready lag bound of node 1's virtual
+# caught_up SECONDS PID: the indexer stored a cursor on node 1's chain within the /ready lag bound of node 1's virtual;
+# fails at once when the indexer process PID exits
 caught_up() {
-    indexer_py - "$1" "${READY_MAX_DAA_LAG:-600}" <<'PY'
-import sys, time
+    indexer_py - "$1" "${READY_MAX_DAA_LAG:-600}" "$2" <<'PY'
+import os, sys, time
 from helper import KeyValueStore
 from tests.live_check import rpc
-timeout, bound = int(sys.argv[1]), int(sys.argv[2])
+timeout, bound, pid = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 deadline, last = time.monotonic() + timeout, None
 while time.monotonic() < deadline:
+    if not os.path.exists(f"/proc/{pid}"):
+        sys.exit(f"indexer process {pid} exited while catching up (last lag {last})")
     try:
         cursor = KeyValueStore.get("vspc_last_start_hash")
         if cursor:
@@ -88,8 +108,37 @@ sys.exit(f"indexer not caught up within {timeout}s (last lag {last})")
 PY
 }
 
+# indexer_failed LOG-OFFSET REASON: the process state, why it is not ready, the log of this start; then exit
+indexer_failed() {
+    local log
+    log=$(tail -c +$(($1 + 1)) "$LOGS/indexer.log" 2>/dev/null || true)
+    {
+        echo "pilot: indexer $2; process: $(service_state indexer) (pid $(cat "$RUN/indexer.pid" 2>/dev/null || echo -))"
+        grep -E 'No usable kaspad|No verified synced indexed node yet|Refusing kaspad' <<<"$log" | tail -2 || true
+        echo "-- last lines of $LOGS/indexer.log since this start:"
+        tail -n 40 <<<"$log"
+    } >&2
+    if grep -q 'No verified synced indexed node yet (lagging)' <<<"$log" && running indexer; then
+        die "the indexer found no synced node; is the miner running? (the indexer keeps waiting; \`pilot.sh stop\` ends it)"
+    fi
+    running indexer && die "indexer $2 (it still runs; \`pilot.sh stop\` ends it)"
+    die "indexer $2: the process exited; see the log above (database, schema or node identity)"
+}
+
+# indexer_ready LOG-OFFSET SECONDS: the identity check passed ("Indexer loop ready."), or fail at once on process exit
+indexer_ready() {
+    local i
+    for i in $(seq "$2"); do
+        grep -q 'Indexer loop ready\.' < <(tail -c +$(($1 + 1)) "$LOGS/indexer.log") && return 0
+        running indexer || indexer_failed "$1" "exited during startup"
+        sleep 1
+    done
+    indexer_failed "$1" "passed no identity check within ${2}s"
+}
+
 cmd_start() {
     local offset
+    lifecycle_lock
     load_services_env
     configured || die "services.env does not use the pilot node endpoints: run \`pilot.sh configure\`"
     echo "== PostgreSQL"
@@ -110,13 +159,9 @@ cmd_start() {
         # The indexer uses only a synced node: its newest block (sink) must be recent (< ~10 min). On a pilot whose
         # miner has been stopped longer than that it waits ("lagging") until mining resumes.
         # "Indexer loop ready." follows the identity check: Genesis on a fresh index, the stored chain on resume.
-        wait_until "${PILOT_INDEXER_START_SECONDS:-300}" "indexer identity check on a synced node" bash -c \
-            "tail -c +$((offset + 1)) '$LOGS/indexer.log' | grep -q 'Indexer loop ready\.'" || {
-            tail -c +$((offset + 1)) "$LOGS/indexer.log" | grep 'No usable kaspad' | tail -1 >&2
-            die "the indexer found no synced node; is the miner running? (the indexer keeps waiting; \`pilot.sh stop\` ends it)"
-        }
+        indexer_ready "$offset" "${PILOT_INDEXER_START_SECONDS:-300}"
     fi
-    caught_up "${PILOT_CATCHUP_SECONDS:-1800}"
+    caught_up "${PILOT_CATCHUP_SECONDS:-1800}" "$(cat "$RUN/indexer.pid")" || indexer_failed "${offset:-0}" "not caught up"
     echo "== API and readiness"
     running api && echo "api already running (pid $(cat "$RUN/api.pid"))" || start_service api "$QASPA_HOME" "$B/services/bin/api"
     wait_until 60 "API /ping" curl -fsS "$API_URL/ping"
@@ -136,6 +181,7 @@ cmd_start() {
 }
 
 cmd_stop() {
+    lifecycle_lock
     stop_service explorer 15 kill   # stateless; see RUNBOOK.md 4.5
     local s
     for s in socket api indexer; do stop_service "$s" 120; done
@@ -143,15 +189,16 @@ cmd_stop() {
 }
 
 cmd_status() {
-    local s pid rc=0
+    local s pid state rc=0
     echo "instance $PILOT_INSTANCE (QASPA_HOME $QASPA_HOME)"
     printf '  %-16s %-8s %-8s %s\n' process pid state rss_mib
     for s in "${SERVICES[@]}" $(cd "$RUN" && ls -- *.pid 2>/dev/null | sed 's/\.pid$//' | grep -vxE 'indexer|api|socket|explorer'); do
         pid=$(cat "$RUN/$s.pid" 2>/dev/null || echo -)
-        if running "$s"; then
+        state=$(service_state "$s")
+        if [ "$state" = running ]; then
             printf '  %-16s %-8s %-8s %s\n' "$s" "$pid" running "$(ps -o rss= -p "$pid" | awk '{printf "%.0f", $1 / 1024}')"
         else
-            printf '  %-16s %-8s %-8s\n' "$s" "$pid" stopped
+            printf '  %-16s %-8s %-8s\n' "$s" "$pid" "$state"
             case " ${SERVICES[*]} " in *" $s "*) rc=1 ;; esac
         fi
     done
@@ -230,9 +277,9 @@ cmd_logs() {
 cmd_reset() {
     local name=${1:-} typed s keep server client dump
     [ "$name" = "$PILOT_INSTANCE" ] || die "usage: pilot.sh reset $PILOT_INSTANCE (the instance in $PILOT_ENV)"
-    for s in "${SERVICES[@]}" indexer-restored; do
-        running "$s" && die "$s is running; run \`pilot.sh stop\` first (reset refuses while services run)"
-    done
+    # held through the confirmation, the dump and the DDL: no start/configure/stop of this instance can interleave
+    lifecycle_lock
+    require_stopped
     cat <<EOF
 Reset of the SERVICES side of instance $PILOT_INSTANCE:
   - first a pg_dump of its service database into $BACKUPS, logs and diagnostics into $QASPA_HOME/reset-*;
@@ -264,7 +311,10 @@ EOF
     pg_dump --format=custom --file="$dump" "$DATABASE_URL"
     pg_restore --list "$dump" >/dev/null || die "the pre-reset dump is unreadable; nothing changed"
     echo "pre-reset dump $dump ($(stat -c %s "$dump") bytes); diagnostics in $keep"
-    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c 'DROP SCHEMA public CASCADE' -c 'CREATE SCHEMA public'
+    require_stopped   # again, immediately before the destructive SQL
+    # one transaction: a failure after DROP rolls back to the intact schema
+    psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -q -c 'DROP SCHEMA public CASCADE' -c 'CREATE SCHEMA public' \
+        || die "the reset DDL failed and was rolled back; the service database is unchanged (dump $dump)"
     printf 'reset of %s services at %s; pre-reset dump %s\n' "$PILOT_INSTANCE" "$(stamp)" "$dump" >"$keep/RESET.txt"
     echo "RESET=DONE $PILOT_INSTANCE: service database emptied; run \`pilot.sh start\` to re-index from Genesis"
 }
