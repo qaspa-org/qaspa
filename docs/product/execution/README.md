@@ -2,7 +2,7 @@
 
 **Updated:** 9 December 2026. Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash.
 
-[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, initial head `09ef27e3`) owns residual W3–W5/G4 tests and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `839c45ad`) owns service-side G7/G8/G9, including integrated three-node E2E, recovery, release bundle and runbook. Both are Draft; base master. Neither owns independent public identity, full-depth node pruning, physical ASIC, public economics or release authorization. No second wallet/backend, signer, ledger or duplicate service PR.
+[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, observed head `09ef27e3`) is assigned to **Artem (`artemrootman`), W**, for residual W3–W5/G4 qualification and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `839c45ad`) is assigned to **Artem (`artemrootman`), S**, for the remaining original P3-01–P3-05 acceptance together with the already assigned service-side G7/G8/G9 recovery, integrated E2E, release bundle and runbook. Both are Draft and target master; at this snapshot both contain master `f294ded8` with zero commits behind. This is one Services continuation, not a reason to create a third Services PR. Wallet implementation stays in #58. Independent public identity, full-depth node pruning, physical ASIC, public economics and release authorization retain their C/N/owner boundaries.
 
 Start from [STATUS.md](../STATUS.md) and [Remaining Work & Acceptance Ledger](../REMAINING_WORK_LEDGER.md). Wallet: [WALLET_GOAL.md](WALLET_GOAL.md), [WALLET.md](WALLET.md). Services: [SERVICES_GOAL.md](SERVICES_GOAL.md), [SERVICES_RELEASE.md](SERVICES_RELEASE.md), and [NETWORK_RECOVERY_RELEASE_GOAL.md](NETWORK_RECOVERY_RELEASE_GOAL.md). Mining: [MINING_NETWORK.md](MINING_NETWORK.md) and append-only [MINING_NETWORK_RECEIPT.md](MINING_NETWORK_RECEIPT.md). The old intake and first-assignment topology below are historical planning/provenance; they do not authorize recreating the merged PRs. All remaining N-owned public identity, ASIC and full-depth IBD/pruning work remains with N/C.
 
@@ -10,9 +10,9 @@ Read the repository [agent instructions](../../../AGENTS.md), [product scope](..
 
 For the append-only upstream synchronization journal, current baseline, PR/merge commits and exact qualification receipts, see [UPSTREAM_SYNC_HISTORY.md](UPSTREAM_SYNC_HISTORY.md). The full target-side history for Sync #29 (223 PR commits plus its merge commit) is frozen in [UPSTREAM_SYNC_PR29_COMMITS.tsv](UPSTREAM_SYNC_PR29_COMMITS.tsv). The 55-row [source-to-target provenance crosswalk](UPSTREAM_SYNC_SOURCE_TARGET_CROSSWALK.tsv) now records 29 direct source-provenance mappings plus 3 patch-level source/target matches (32/34 implement rows). Two aggregate upstream merge rows still lack a one-to-one target SHA; their constituent-level mapping remains explicitly unresolved rather than guessed. Twenty retain rows correctly have no new implementation commit, and one retain row has explicit test/compatibility evidence. These references are provenance, not by themselves proof that every source hunk was fully ported. The detailed per-commit inventory remains pinned in PR #18 until that Draft is merged.
 
-**Branch-local architecture coordination (7 December 2026):** [RQ-01–14 decision criticality and C/W/N/S handoffs](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md), with original [Kaspa technical study](../research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) and [further comparisons](../research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). These documents are research, not extra work packages or automatic CI/merge blockers. **C:** keep the single source of payment bytes and strict monetary classes. **W:** complete W1/H2 without adding speculative derived-key infrastructure. **N:** retain independent accepted-state/reorg fixtures, no hash-queue port yet. **S:** index canonical accepted money and history completeness, not an accumulator implementation. Refresh exact live parent SHA before combining stacked branches.
+**Branch-local architecture coordination (7 December 2026):** [RQ-01–14 decision criticality and C/W/N/S handoffs](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md), with original [Kaspa technical study](../research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) and [further comparisons](../research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). These documents are research, not extra work packages or automatic CI/merge blockers. **C:** keep the single source of payment bytes and strict monetary classes. **W:** complete W1/H2 without adding speculative derived-key infrastructure. **N:** retain independent accepted-state/reorg fixtures, no hash-queue port yet. **S:** index canonical accepted money and history completeness, not an accumulator implementation. Refresh exact master and follow-up SHAs before the next integration; the original stacked branches are merged.
 
-## 1. Selected source and what is still open
+## 1. Historical source intake and current scope boundary
 
 | Input | Exact snapshot | Use |
 |---|---|---|
@@ -28,20 +28,22 @@ The initial implementation/controlled qualification platform is **native Linux x
 
 The original intake lacked the final compact B output and wallet. Those candidate implementations and shared corpus are now in master; public protocol freeze and combined recovery/release qualification remain open. Use current status rather than the historical intake for execution.
 
-## 2. Assignments and first useful results
+## 2. Current assignments and next results
 
-| Assignment | Accountable owner | Existing packages | First result | Detailed brief |
+| Assignment | Accountable owner | Existing packages | Current next result / retained scope | Detailed brief |
 |---|---|---|---|---|
 | Common contract and foundation | Owner / C | P0-01–P0-14; P1-01–P1-03; necessary bounded node adapters | Settled contract sections and vectors; real shared output/verifier/signer/resource primitives | [Core](CORE_FOUNDATION.md) |
-| Wallet and recovery | W, person to be assigned | P1-04–P1-07; wallet part of P1-08 | Early H2: durable covered inventory and configured payout destination | [Wallet](WALLET.md) |
+| Wallet and recovery | Artem (`artemrootman`), W / #58 | P1-04–P1-07; wallet part of P1-08 | Residual W3/W4 recovery matrix and exact-source W5/H4; preserve merged H2/storage | [Wallet](WALLET.md) |
 | Mining and network | Owner / N | P2-01–P2-09; node/reward part of P1-08 | H3 real reward and maturity evidence after C and H2 inputs | [Mining/network](MINING_NETWORK.md) |
-| Service pipeline | S, person to be assigned | P3-01–P3-05; service contribution to shared qualification | Consistent DB/API/browser component slice, then real H4/H5 evidence | [Services/release](SERVICES_RELEASE.md) |
+| Service pipeline | Artem (`artemrootman`), S / #55 | P3-01–P3-05; assigned P3-06/P3-07 contribution | Original Services residual acceptance plus G7/G8/G9; one service continuation | [Services/release](SERVICES_RELEASE.md) |
 | Common release assembly | Owner / integration; C remains accountable for P0-15 | P0-15, P3-06–P3-08; shared H4–H6 | Measured release freeze, reproducible candidate and completed B gates | Services/release brief plus existing qualification plan |
 | Later invoices | Deferred until B is released | P3-09 and P4-01–P4-08 | H7 against actual released B artifacts | Existing Phase 4; no implementation assignment now |
 
-The mapping covers the existing 40 B and 9 later-A packages. Shared results, tests and LOC are counted once. P1-08 is one C/W/N join with one integration owner, not three implementations. P0-15 is not complete because the earlier deterministic contract is ready. W/S ownership is not an automatic assignment or invitation to a named contributor.
+The mapping covers the existing 40 B and 9 later-A packages. Shared results, tests and LOC are counted once. P1-08 is one C/W/N join with one integration owner, not three implementations. P0-15 is not complete because the earlier deterministic contract is ready. The owner explicitly assigned the current W/S follow-ups to Artem on 9 December 2026; reviewer requests remain separate and are not assigned automatically.
 
-## 3. Start now or wait for an input
+## 3. Historical start order and retained prerequisite rules
+
+The first-delivery rows below describe the original intake. Preserve their dependency boundaries, but use §2 and §5 for the current #58/#55 work; completed storage, H2 and original service implementation are not new assignments.
 
 | Work | Start now | Exact input needed before dependent code | Later qualification dependency |
 |---|---|---|---|
@@ -91,26 +93,20 @@ The output builder goes to N before the full wallet UI. H2 does not wait for fun
 
 ## 5. Branches, review and merge boundaries
 
-| PR / branch | Initial base | Scope and completion boundary |
+| Active PR / branch | Base | Owner and completion boundary |
 |---|---|---|
-| Existing #29 / sync/rusty-kaspa-integration | master | Selected synchronization and its own review/checks; MVP work adds no requirement to it |
-| MVP foundation / mvp/core | sync/rusty-kaspa-integration | This prepared plan/intake, followed by the bounded core scope; no promise to finish the entire MVP in this PR |
-| Wallet contribution / mvp/wallet-storage | mvp/core | First bounded storage/H2 slice; subsequent payment/recovery slices use the same W ownership |
-| Services contribution / mvp/services | mvp/core | First bounded existing-pipeline slice; live P3-05 closes only with real shared evidence |
-| Optional N contribution / mvp/mining-network | mvp/core | Remaining N implementation when a separate reviewable change exists; no empty branch/PR is required |
+| [Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) / `mvp/wallet-recovery` | `master` | Artem, W: residual Wallet recovery and exact H4 evidence. |
+| [Services #55](https://github.com/qaspa-org/qaspa/pull/55) / `mvp/services-recovery` | `master` | Artem, S: remaining original Services acceptance and assigned G7/G8/G9. |
+| [Documentation #59](https://github.com/qaspa-org/qaspa/pull/59) / `docs/stage-b-post-merge-recovery` | `master` | Integration: current routing and evidence boundaries; preserve active combined-run head checks. |
 
-The foundation is [PR #33](https://github.com/qaspa-org/qaspa/pull/33). Child names describe the intended bases when an implementation assignment starts. Create no empty PRs, automated reviewer assignments or new issues just to mirror every package.
+The original #29 → #33 → #34/#37/#35 stack is merged. Its branches and receipts are provenance. Do not recreate them, re-merge squashed source branches, or create duplicate work merely because Git reports historical commits ahead of master.
 
-1. Read root and applicable nested agent instructions, then create each contribution from the recorded foundation revision in a separate worktree/checkout. A shared worktree requires explicit nonoverlapping ownership.
-2. Keep wallet and services as sibling contributions. Neither imports the other's unreviewed implementation as a shortcut to a missing public interface.
-3. The integration owner absorbs relevant #29 updates into mvp/core and checks their impact. Consumers update from that agreed foundation; they do not assemble independent mixtures of #29, #20 and upstream cherry-picks.
-4. Do not merge MVP work back into #29. In this independently mergeable-core arrangement, do not merge full W/S child branches back into mvp/core either. A genuinely shared primitive belongs in a small reviewed core change with explicit consumers.
-5. After #29 merges, retarget/rebuild mvp/core on current master and verify the diff contains only its own intended changes. Record the old parent and foundation tips before adapting a squash/rebase history; moving the PR base alone may leave previously integrated commits in the displayed diff.
-6. Merge core only after its own bounded implementation, real checks, repository requirements and supported-target behavior are satisfied. Final wallet/service completion is not an artificial core gate; a real build/runtime dependency still must be resolved.
-7. After core merges, retarget remaining child PRs to current master, inspect their own diffs and rerun impacted checks. The integration owner coordinates the new base; never overwrite another contributor's changed head or uncommitted work.
-8. Assemble H4/H5 and final B evidence on the actual combined candidate. A separate integration PR is needed only for real code/test corrections. Independently green branches do not qualify their combination.
-
-If #29 merges before a child starts, use the equivalent updated foundation over master; do not recreate an obsolete stack. Parent CI success is evidence for that parent SHA only. The foundation remains Draft during implementation; this planning commit is not a ready-to-merge production core.
+1. Re-read actual master and active branch heads before each write. At the 9 December handoff all three active branches contain `f294ded8`; no master synchronization commit is needed merely for freshness.
+2. Keep Wallet and Services follow-ups as siblings. Exchange canonical H3/H4/H5 artifacts and contracts; do not merge one unqualified sibling into the other or create circular base dependencies.
+3. If master advances, inspect the delta and use an ordinary merge into a behind follow-up, preserving collaborator history. Never overwrite a concurrently changed head, rebase a shared branch, force push or import the old feature twice. Coordinate shared-file changes with integration.
+4. Keep #55/#58 Draft until their owned acceptance and applicable required checks are satisfied. Review submission and implementation ownership are distinct; no automatic reviewer assignment or protection bypass.
+5. During master H5, the workflow verifies the live master head before and after the join. Update #59 on its own branch, then merge only at a safe terminal boundary; afterward synchronize any actually behind follow-ups and qualify the affected combined candidate. A docs-only commit is not a reason to falsely transfer an earlier PASS to a new SHA.
+6. Retain exact source/check/artifact provenance. Independently passing producers do not qualify their combination; final integration uses the existing combined gate.
 
 ## 6. Single owners of shared changes
 
@@ -136,4 +132,4 @@ Record **Defined**, **Implemented** and **Qualified** separately. Accepting an e
 
 For a filtered test invocation, verify that the intended tests actually ran; zero matching tests, disabled assertions or successful cleanup do not establish acceptance. Existing regression tests retain their actual input profile and guarantee. In particular, simulation, classical payout or skipped proof-of-work cannot stand in for the normal B funding/relay result; see the core and mining cards for source-checked entry points and their limits.
 
-The next core result is H0/H1 plus real primitives; the next W result is H2; the next S result is an authoritative component path ready to consume the shared ledger. All final protocol values, measured limits and full MVP runtime claims remain subject to the existing [qualification plan](../QUALIFICATION_PLAN.md).
+The next W result is qualified residual recovery in #58; the next S result is completed original Services acceptance and G7/G8/G9 in #55. Integration owns the exact combined receipt; C/N retain public protocol, identity, hardware and full-depth network gates. All final protocol values, measured limits and full MVP runtime claims remain subject to the existing [qualification plan](../QUALIFICATION_PLAN.md).

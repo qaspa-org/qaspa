@@ -1,11 +1,11 @@
 # Goal: Stage B End-to-End Integration, System Integrity and Recovery Qualification
 
-**Accountable implementation owner:** the existing Wallet/Services contributor (W + S), with one named lead for each active slice.  
+**Accountable implementation owner:** Artem (`artemrootman`), with Wallet changes in #58 (W) and Services changes in #55 (S).
 **Repository:** `qaspa-org/qaspa`.  
 **Product stage:** Stage B — transparent PQ payments.  
 **Existing package scope:** P2-08 service-side consumption and qualification; P3-02, P3-03, P3-05, P3-06 and P3-07. Merged #37/#35 are the baseline; residual Wallet qualification is #58, service recovery/release is #55.  
 **Release gates:** G7 network recovery, G8 services consistency and G9 release/operations preparation.  
-**Planning envelope:** **3,400–5,250 new handwritten LOC**, including production code, tests, workflows, scripts and operator documentation. Target approximately 2,050–3,150 LOC of tests and qualification code; the remaining 1,350–2,100 LOC is production code, narrowly scoped scripts/configuration and operational material. This is an estimate, not a LOC quota.  
+**Planning envelope:** **3,400–5,250 new handwritten LOC**, including production code, tests, workflows, scripts and operator documentation. Target approximately 2,050–3,150 LOC of tests and qualification code; the remaining 1,350–2,100 LOC is production code, narrowly scoped scripts/configuration and operational material. This is the original whole-goal estimate, including work now implemented; it is not a fresh remaining-work allowance or a LOC quota. Re-estimate demonstrated residual gaps using the Remaining Work Ledger.
 **Complexity:** 8/10 overall. **Target reliability after qualification:** 9/10. **Estimate confidence:** 5/10.
 
 This is a continuation of the accepted MVP, not a new product phase, protocol, infrastructure platform or release authorization.
@@ -60,9 +60,9 @@ The existing package IDs and G-gates remain authoritative. This Goal does not ad
 
 Mining #34 `97a38771` / H3 [48224576042](https://github.com/qaspa-org/qaspa/actions/runs/48224576042); Wallet #37 `bf43457d` / H4 and supplement [48307677962](https://github.com/qaspa-org/qaspa/actions/runs/48307677962); Services #35 `d41d5f26` / H5 [48313247332](https://github.com/qaspa-org/qaspa/actions/runs/48313247332). The actual H5 job 148335904577 logged H5_JOIN=PASS in sibling mode against those H3/H4 runs; Chromium 7 passed, zero skipped/failed/flaky. Wallet H4 artifact 16290807481 has GitHub-reported SHA-256 7052ba6d4695d785e35dbf30f7975e1587c772a6321ceb587dbc3adb2e8e08c9. This is recorded producer-source evidence, not a new independent download/hash verification or a combined master receipt.
 
-[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, initial head `09ef27e3`) owns residual W3–W5/G4 tests and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `839c45ad`) owns service-side G7/G8/G9, including integrated three-node E2E, recovery, release bundle and runbook. Both are Draft; base master. Neither owns independent public identity, full-depth node pruning, physical ASIC, public economics or release authorization. No second wallet/backend, signer, ledger or duplicate service PR.
+[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, observed head `09ef27e3`) is assigned to **Artem (`artemrootman`), W**, for residual W3–W5/G4 qualification and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `839c45ad`) is assigned to **Artem (`artemrootman`), S**, for the remaining original P3-01–P3-05 acceptance together with the already assigned service-side G7/G8/G9 recovery, integrated E2E, release bundle and runbook. Both are Draft and target master; at this snapshot both contain master `f294ded8` with zero commits behind. This is one Services continuation, not a reason to create a third Services PR. Wallet implementation stays in #58. Independent public identity, full-depth node pruning, physical ASIC, public economics and release authorization retain their C/N/owner boundaries.
 
-Combined master runs [H3 48314187874](https://github.com/qaspa-org/qaspa/actions/runs/48314187874), [H4 48314188004](https://github.com/qaspa-org/qaspa/actions/runs/48314188004), [H5 48314188071](https://github.com/qaspa-org/qaspa/actions/runs/48314188071) and Tests 48314187882 were in progress at this snapshot. Do not promote sibling evidence or a pending run into combined PASS. Package Trial failed on the final #37 and #35 heads (48307677967, 48313247521); retain those failures until explicitly reconciled.
+**Current qualification:** see [STATUS.md](../STATUS.md#qualification-at-this-snapshot) for the dated exact-head run/job results, including failed tests hidden by a green workflow. Preserve the final producer receipts above as historical source evidence; they do not qualify #55, #58 or a new combined master. The failed final #37/#35 Package Trial lanes remain recorded there.
 
 | PR | Final producer source / merge | Evidence / remaining boundary |
 |---|---|---|
@@ -74,11 +74,11 @@ Use historical Stage 0 checklists below as regression requirements only. Do not 
 
 ## 4. Responsibility and source ownership
 
-The teammate owns the Wallet and Services implementation already assigned to them and the service-side/release portions in this Goal. The project owner retains C, N and overall integration/release authorization.
+Artem (`artemrootman`) owns the residual Wallet acceptance in #58 and the original Services residuals plus service-side/release portions of this Goal in #55. The project owner retains C, N and overall integration/release authorization.
 
 | Surface | Owner | Contributor's permitted work |
 |---|---|---|
-| Wallet storage, key inventory, backup, payment operation state and CLI | W | Close #37 findings and qualify H2/H4. Do not redefine key material, signer, witness or consensus bytes. |
+| Wallet storage, key inventory, backup, payment operation state and CLI | W | Preserve merged #37 invariants; close residual W3–W5/G4 cases in #58 and qualify current-source H4. Do not redefine key material, signer, witness or consensus bytes. |
 | Indexer, SQL schema/checkpoint, API, Socket.IO and Explorer | S | Own the existing P3 service path, accepted-state projections, readiness, history coverage, recovery and UI state. |
 | Node consensus, P2P handshake, Genesis, Chain ID construction, mining bridge, reward construction, DAA/maturity rules | N with C review | Consume the existing contract and producer artifacts; report a concrete defect to N/C. Do not independently change these files. |
 | Shared PQ payment spec/corpus, signer, validation policy, monetary classes, resource constants | C | Consume the canonical source and corpus; report consumer mismatch to C. No service- or wallet-local protocol fork. |
@@ -96,7 +96,7 @@ Primary S areas:
 - services/e2e-tests/live-chain/
 - existing service tests, migrations, Compose and release files where required
 
-Primary W areas for the already-open #37 closeout:
+Primary W areas for Wallet recovery follow-up #58:
 
 - wallet/core/src/storage/
 - wallet/core/src/wallet/
@@ -130,7 +130,7 @@ Do not start by implementing G9 in isolation. Finish the existing money/review f
 
 | Order | Work package | Main owner | Expected result | Approx. LOC |
 |---|---|---|---|---:|
-| 0 | Close Wallet #37 and Services #35 review findings; current H3/H4/H5 provenance | W + S, N produces H3 | Existing PRs correct and current producer receipts verified | 500–800 |
+| 0 | Preserve merged #37/#35 regressions; close current #58/#55 findings and bind H3/H4/H5 provenance | W + S, N produces H3 | Residual cases qualified and current producer receipts verified | 500–800 original Stage 0 envelope; re-estimate only residual gaps |
 | 1 | G7 / P2-08 service-side recovery: accepted state, cursor, backfill, failover, pruning boundary, DB recovery | S, N supplies node behavior | Restart/reorg/IBD/source failure never creates a false complete or false monetary view | 1,100–1,650 |
 | 2 | G8 / P3-05 integrated exact-head service qualification | S + integration; W/N supply current H4/H3 | Same checkpoint agrees across node, SQL, REST, Socket and browser | 500–800 |
 | 3 | G9 / P3-06 reproducible bundle and configuration preflight | S + integration | Exact build inputs, artifacts, hashes and supported configuration | 600–950 |

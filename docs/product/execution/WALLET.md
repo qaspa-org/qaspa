@@ -1,6 +1,6 @@
 # Wallet execution: durable ownership, ordinary payments and recovery
 
-**Owner:** W, assigned to a person when implementation starts. C owns the payment/crypto contract; C/N and the integration owner assemble the money path.
+**Owner:** Artem (`artemrootman`), W, for active recovery follow-up #58. C owns the payment/crypto contract; C/N and the integration owner assemble the money path.
 **State (9 December 2026):** #37 merged at `8956a469`; final Wallet source `bf43457d` qualified in H4 run 48307677962, including the supplement. [Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) is the only active Wallet recovery follow-up. Scope and exact evidence: [STATUS.md](../STATUS.md) and [WALLET_GOAL.md](WALLET_GOAL.md).
 **Historical intake:** sync `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`, product `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`; provenance only. Active recovery branch is derived from current master.
 **Active branch:** `mvp/wallet-recovery` (#58), base master. Original `mvp/wallet-storage` is merged; do not reopen or re-merge it.

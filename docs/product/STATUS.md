@@ -1,6 +1,6 @@
 # Qaspa — current project status
 
-**Snapshot:** 9 December 2026. Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash. This is a dated snapshot, not a live dashboard. See [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md).
+**Snapshot:** 9 December 2026, checked at 16:42 EET (14:42 UTC). Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash. This is a dated snapshot, not a live dashboard. See [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md).
 
 **Authority order:** [Product MVP](QASPA_MVP.md) and [Decision Register](DECISION_REGISTER.md) define accepted scope and decisions; [Launch Readiness Checklist](LAUNCH_READINESS_CHECKLIST.md) rolls up testnet/mainnet evidence; [Research Library](research/README.md) contains non-normative research. A research recommendation never overrides the accepted plan by itself.
 
@@ -19,6 +19,19 @@
 
 ## 2. Current implementation and follow-up snapshot
 
+**Owner-directed handoff:** Artem (`artemrootman`) continues Wallet in #58 and Services in #55. The merged PRs remain the accepted implementation baseline; remaining qualification is listed separately.
+
+| PR | State | Branch / base | Current purpose |
+|---|---|---|---|
+| [#34 Mining](https://github.com/qaspa-org/qaspa/pull/34) | Merged | Original branch retained as history | Mining delivery in master; remaining N-owned gates stay with N/C. |
+| [#37 Wallet](https://github.com/qaspa-org/qaspa/pull/37) | Merged | Original branch retained as history | Wallet delivery in master; follow-up is #58. |
+| [#35 Services](https://github.com/qaspa-org/qaspa/pull/35) | Merged | Original branch retained as history | Services delivery in master; follow-up is #55. |
+| [#58 Wallet Recovery](https://github.com/qaspa-org/qaspa/pull/58) | Draft | `mvp/wallet-recovery` → `master` | W3–W5 / P1-04–P1-08 / G4 residual acceptance. |
+| [#55 Services Recovery](https://github.com/qaspa-org/qaspa/pull/55) | Draft | `mvp/services-recovery` → `master` | Remaining original Services acceptance plus G7/G8/G9. |
+| [#59 Documentation](https://github.com/qaspa-org/qaspa/pull/59) | Open | `docs/stage-b-post-merge-recovery` → `master` | This routing/status reconciliation; integration owns merge timing. |
+
+All three open branches contain the checked master source. Their compare results are respectively #58 **1 ahead / 0 behind**, #55 **163 ahead / 0 behind**, and #59 **0 behind**. The #55 commit count includes preserved ancestry; its actual standalone diff is 33 Services/workflow paths, not a second import of #35.
+
 | PR | Final producer source / merge | Evidence / remaining boundary |
 |---|---|---|
 | #34 Mining | `97a38771` / `d0412f4e` | H3 PASS; physical ASIC, full-depth node IBD/pruning/archive and public launch remain separate. |
@@ -27,9 +40,27 @@
 
 Mining #34 `97a38771` / H3 [48224576042](https://github.com/qaspa-org/qaspa/actions/runs/48224576042); Wallet #37 `bf43457d` / H4 and supplement [48307677962](https://github.com/qaspa-org/qaspa/actions/runs/48307677962); Services #35 `d41d5f26` / H5 [48313247332](https://github.com/qaspa-org/qaspa/actions/runs/48313247332). The actual H5 job 148335904577 logged H5_JOIN=PASS in sibling mode against those H3/H4 runs; Chromium 7 passed, zero skipped/failed/flaky. Wallet H4 artifact 16290807481 has GitHub-reported SHA-256 7052ba6d4695d785e35dbf30f7975e1587c772a6321ceb587dbc3adb2e8e08c9. This is recorded producer-source evidence, not a new independent download/hash verification or a combined master receipt.
 
-[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, initial head `09ef27e3`) owns residual W3–W5/G4 tests and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `839c45ad`) owns service-side G7/G8/G9, including integrated three-node E2E, recovery, release bundle and runbook. Both are Draft; base master. Neither owns independent public identity, full-depth node pruning, physical ASIC, public economics or release authorization. No second wallet/backend, signer, ledger or duplicate service PR.
+[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, observed head `09ef27e3`) is assigned to **Artem (`artemrootman`), W**, for residual W3–W5/G4 qualification and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `839c45ad`) is assigned to **Artem (`artemrootman`), S**, for the remaining original P3-01–P3-05 acceptance together with the already assigned service-side G7/G8/G9 recovery, integrated E2E, release bundle and runbook. Both are Draft and target master; at this snapshot both contain master `f294ded8` with zero commits behind. This is one Services continuation, not a reason to create a third Services PR. Wallet implementation stays in #58. Independent public identity, full-depth node pruning, physical ASIC, public economics and release authorization retain their C/N/owner boundaries.
 
-Combined master runs [H3 48314187874](https://github.com/qaspa-org/qaspa/actions/runs/48314187874), [H4 48314188004](https://github.com/qaspa-org/qaspa/actions/runs/48314188004), [H5 48314188071](https://github.com/qaspa-org/qaspa/actions/runs/48314188071) and Tests 48314187882 were in progress at this snapshot. Do not promote sibling evidence or a pending run into combined PASS. Package Trial failed on the final #37 and #35 heads (48307677967, 48313247521); retain those failures until explicitly reconciled.
+### Qualification at this snapshot
+
+| Source / check | Observed result | Claim allowed |
+|---|---|---|
+| Master `f294ded8`, [H3 48314187874](https://github.com/qaspa-org/qaspa/actions/runs/48314187874) | Workflow completed / success | H3 workflow success; this handoff did not independently re-audit its artifact. |
+| Same master, [H4 48314188004](https://github.com/qaspa-org/qaspa/actions/runs/48314188004), [H5 48314188071](https://github.com/qaspa-org/qaspa/actions/runs/48314188071), [Tests 48314187882](https://github.com/qaspa-org/qaspa/actions/runs/48314187882) | In progress | Combined qualification remains pending. |
+| Wallet #58 `09ef27e3`, [Stage B 48323562595](https://github.com/qaspa-org/qaspa/actions/runs/48323562595) | In progress; new CLI assertions unqualified | Implemented is not yet Qualified. |
+| Services #55 `839c45ad`, [preflight job 148367927045](https://github.com/qaspa-org/qaspa/actions/runs/48322322369/job/148367927045) | Actions reports success, but the actual log says **46 tests, 1 failure** | Not PASS. Fix the negative fixture and preserve test exit status through both `unittest`/`pytest` pipelines in `services-python.yml`. |
+| Same #55, [live-chain job 148368146400](https://github.com/qaspa-org/qaspa/actions/runs/48322322247/job/148368146400) | Failed at the wrong-Genesis diagnostic assertion; H5 step skipped | The indexer refused the stored/configured Genesis mismatch; the harness expected an older message. Correct that specific oracle and retain DB/cursor and endpoint-identity checks. |
+| Same #55, [integrated job 148368146945](https://github.com/qaspa-org/qaspa/actions/runs/48322322247/job/148368146945) | In progress | No final G8 receipt yet. |
+| Same #55, [release bundle 48322322418](https://github.com/qaspa-org/qaspa/actions/runs/48322322418) | Real Linux Build A and Build B succeeded; comparison and clean install queued | Builds exist; reproducibility comparison, installation and G9 acceptance remain unqualified. |
+
+Services #55 has six unresolved review threads at this snapshot: five earlier findings have source corrections awaiting runtime receipts; the current preflight fixture finding still requires a fix. Its Python job also loses failing test exit status through `tee`. Resolve findings against actual tests on the corrected SHA, not merely the workflow badge. The existing [bundle coverage map](https://github.com/qaspa-org/qaspa/blob/839c45ad7ccaf2ea5191c4642b1b97083d14d6fa/services/release-bundle/EVIDENCE.md) records remaining installed-bundle browser/demo, live source replacement/lagging/pruned-history, explicit browser reload and independent operator evidence; source-build or simulated cases do not substitute for them.
+
+Wallet #58 must qualify node-accepted/lost-acknowledgement recovery separately from the existing held-before-node fault, map the remaining W3/W4 matrix to existing tests, then produce final native/CLI/H3→H4 receipts. Watch/reconnect, v2 migration and direct-send conflicting-reorg regressions already exist; preserve them instead of assigning their implementation again. See [Wallet Goal](execution/WALLET_GOAL.md) and [Services Goal](execution/SERVICES_GOAL.md) for the current dispatch.
+
+Package Trial failed on the final #37 and #35 sources ([48307677967](https://github.com/qaspa-org/qaspa/actions/runs/48307677967), [48313247521](https://github.com/qaspa-org/qaspa/actions/runs/48313247521)); those failures are retained until explicitly reconciled.
+
+**Documentation integration:** #59 remains open while master H5 checks the live master head before and after its join. Merging any commit during that gate would invalidate that exact-source run. The follow-up PR descriptions and comments link directly to the corrected documentation branch until it reaches master. Recheck the terminal H5 result and all branch heads before merging #59; then bring the documentation into #55/#58 through an ordinary master merge if needed, with no rebase, force push or replay of merged feature branches.
 
 **Do not infer:** a merged feature or passing subsystem receipt is not Public Testnet/Mainnet readiness. G0–G9 and owner decisions still govern. Other open PRs retain their own scopes; do not wholesale import them.
 
