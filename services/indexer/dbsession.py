@@ -34,10 +34,11 @@ def create_all(drop=False):
 REQUIRED_SCHEMA_VERSION = 4  # migration 004 adds selected-chain acceptance to stealth_outputs
 
 
-def require_schema(min_version=REQUIRED_SCHEMA_VERSION):
+def require_schema(min_version=REQUIRED_SCHEMA_VERSION, max_version=REQUIRED_SCHEMA_VERSION):
     """
     The schema is owned by the API goose migrations (`api migrate`). Creating tables from these models instead would
     produce a schema the API cannot read and the migrations cannot later apply to, so refuse to start without it.
+    A newer schema was migrated by a newer release: this writer does not know its layout, so refuse it too (G9.1).
     """
     from sqlalchemy import text
     from sqlalchemy.exc import ProgrammingError
@@ -48,6 +49,9 @@ def require_schema(min_version=REQUIRED_SCHEMA_VERSION):
             version = None
     if version is None or version < min_version:
         raise RuntimeError(f"database schema version {version} < {min_version}: run `api migrate` first")
+    if version > max_version:
+        raise RuntimeError(f"database schema version {version} is newer than this indexer supports ({max_version}): "
+                           "run the release that migrated it")
     return version
 
 

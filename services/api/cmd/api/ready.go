@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -15,6 +16,13 @@ import (
 // requiredSchemaVersion is the migration the indexer writes against (services/indexer/dbsession.py).
 const requiredSchemaVersion = 3
 
+// knownSchemaVersion is the newest migration this binary ships (db/migrations). A newer schema was written by a newer
+// release: a binary that speaks the same protocol does not prove it can read it, so it is never served as ready.
+const knownSchemaVersion = 4
+
+// coverageViews are the indexer's per-view coverage keys (coverage_<view>, services/indexer/helper/KeyValueStore.py).
+var coverageViews = []string{"acceptance", "backfill", "address_mapping"}
+
 // indexState is what the database says about the indexed view.
 type indexState struct {
 	SchemaVersion    int64
@@ -25,6 +33,10 @@ type indexState struct {
 	HistoryFromGenes bool
 	NetworkName      string
 	IncompleteReason string
+	// Capabilities is the indexer's history_capabilities JSON as stored ("" when the index has not reported it).
+	Capabilities string
+	// Views maps each coverage view the index reported to its gap ("" when the view is covered).
+	Views map[string]string
 }
 
 // readiness is the /ready body. Ready means the indexed view can be served as current for the expected chain; a
@@ -51,9 +63,12 @@ func evaluateReadiness(dbErr error, st indexState, expectedGenesis string, nodeD
 	}
 	r.Checks["database"] = "ok"
 
-	if st.SchemaVersion < requiredSchemaVersion {
+	switch {
+	case st.SchemaVersion < requiredSchemaVersion:
 		fail("schema", "outdated")
-	} else {
+	case st.SchemaVersion > knownSchemaVersion:
+		fail("schema", "newer_than_supported")
+	default:
 		r.Checks["schema"] = "ok"
 	}
 
@@ -105,6 +120,32 @@ func evaluateReadiness(dbErr error, st indexState, expectedGenesis string, nodeD
 		r.Checks["freshness"] = "ok"
 	}
 
+	// What the index claims per view (G7.4). It never makes an index ready; a malformed or incomplete claim makes it
+	// not ready even when index_incomplete_reason is empty.
+	if st.Capabilities != "" {
+		var caps map[string]any
+		if err := json.Unmarshal([]byte(st.Capabilities), &caps); err != nil || caps == nil {
+			fail("capabilities", "malformed")
+		} else {
+			r.Coverage["history_capabilities"] = caps
+			if caps["accepted_transactions"] == "incomplete" || caps["address_history"] == "incomplete" {
+				fail("capabilities", "incomplete")
+			} else {
+				r.Checks["capabilities"] = "ok"
+			}
+		}
+	}
+	if len(st.Views) > 0 {
+		views := map[string]string{}
+		for v, gap := range st.Views {
+			if gap == "" {
+				gap = "complete"
+			}
+			views[v] = gap
+		}
+		r.Coverage["views"] = views
+	}
+
 	r.Coverage["history_start_hash"] = st.HistoryStart
 	r.Coverage["history_from_genesis"] = st.HistoryFromGenes
 	r.Coverage["network_name"] = st.NetworkName
@@ -135,11 +176,12 @@ func loadIndexState(ctx context.Context, pool *pgxpool.Pool) (indexState, error)
 		}
 		return st, err
 	}
-	if st.SchemaVersion < requiredSchemaVersion {
-		return st, nil // vars may not exist yet
+	if st.SchemaVersion < requiredSchemaVersion || st.SchemaVersion > knownSchemaVersion {
+		return st, nil // vars may not exist yet, or have a layout this binary does not know
 	}
 	rows, err := pool.Query(ctx, `SELECT key, value FROM vars
-		WHERE key IN ('vspc_last_start_hash', 'history_start_hash', 'history_from_genesis', 'network_name', 'index_incomplete_reason')`)
+		WHERE key IN ('vspc_last_start_hash', 'history_start_hash', 'history_from_genesis', 'network_name',
+		'index_incomplete_reason', 'history_capabilities') OR key LIKE 'coverage\_%'`)
 	if err != nil {
 		return st, err
 	}
@@ -160,6 +202,17 @@ func loadIndexState(ctx context.Context, pool *pgxpool.Pool) (indexState, error)
 			st.NetworkName = v
 		case "index_incomplete_reason":
 			st.IncompleteReason = v
+		case "history_capabilities":
+			st.Capabilities = v
+		default:
+			for _, view := range coverageViews {
+				if k == "coverage_"+view {
+					if st.Views == nil {
+						st.Views = map[string]string{}
+					}
+					st.Views[view] = v
+				}
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {

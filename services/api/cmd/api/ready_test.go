@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +22,9 @@ func goodState() indexState {
 	return indexState{SchemaVersion: 3, Cursor: "c", CursorStored: true, CursorDAAScore: 1000,
 		HistoryStart: genesis, HistoryFromGenes: true, NetworkName: "test-network"}
 }
+
+const completeCaps = `{"accepted_transactions":"complete","address_history":"complete","current_funds":"indexed",` +
+	`"full_history_to_checkpoint":true,"history_from_genesis":true,"history_start_hash":"` + genesis + `"}`
 
 func TestEvaluateReadiness(t *testing.T) {
 	cases := []struct {
@@ -44,6 +51,13 @@ func TestEvaluateReadiness(t *testing.T) {
 		{"API node unverified", nil, nil, genesis, nil, "node_chain", "unverified"},
 		{"missing index network", nil, func(s *indexState) { s.NetworkName = "" }, genesis, u64(1100), "chain", "unknown"},
 		{"incomplete index", nil, func(s *indexState) { s.IncompleteReason = "missing_accepted_transactions" }, genesis, u64(1100), "index_progress", "incomplete_history"},
+		{"schema newer than this binary", nil, func(s *indexState) { s.SchemaVersion = knownSchemaVersion + 1 }, genesis, u64(1100), "schema", "newer_than_supported"},
+		{"schema at the newest known", nil, func(s *indexState) { s.SchemaVersion = knownSchemaVersion }, genesis, u64(1100), "", ""},
+		{"complete capabilities", nil, func(s *indexState) { s.Capabilities = completeCaps }, genesis, u64(1100), "", ""},
+		{"malformed capabilities", nil, func(s *indexState) { s.Capabilities = "{" }, genesis, u64(1100), "capabilities", "malformed"},
+		{"incomplete capabilities without a reason", nil, func(s *indexState) {
+			s.Capabilities = strings.Replace(completeCaps, `"address_history":"complete"`, `"address_history":"incomplete"`, 1)
+		}, genesis, u64(1100), "capabilities", "incomplete"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,11 +105,82 @@ func TestLoadIndexState_Integration(t *testing.T) {
 	}
 	want := indexState{SchemaVersion: st.SchemaVersion, Cursor: "cc", CursorStored: true, CursorDAAScore: 42,
 		HistoryStart: genesis, HistoryFromGenes: true, NetworkName: "test-network"}
-	if st != want {
+	if !reflect.DeepEqual(st, want) {
 		t.Fatalf("got %+v want %+v", st, want)
 	}
 	if r, code := evaluateReadiness(nil, st, genesis, u64(50), 600); code != http.StatusOK {
 		t.Fatalf("want ready: %+v", r)
+	}
+
+	// The indexer's per-view coverage and history_capabilities (as KeyValueStore.set_coverage writes them) are shown.
+	for k, v := range map[string]string{"coverage_acceptance": "", "coverage_backfill": "", "coverage_address_mapping": "",
+		"history_capabilities": completeCaps, "coverage_unrelated": "x"} {
+		if _, err := db.Pool.Exec(ctx, `INSERT INTO vars(key, value) VALUES ($1, $2)`, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err = loadIndexState(ctx, db.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, code := evaluateReadiness(nil, st, genesis, u64(50), 600)
+	views := map[string]string{"acceptance": "complete", "backfill": "complete", "address_mapping": "complete"}
+	caps, _ := r.Coverage["history_capabilities"].(map[string]any)
+	if code != http.StatusOK || r.Checks["capabilities"] != "ok" || !reflect.DeepEqual(r.Coverage["views"], views) ||
+		caps["current_funds"] != "indexed" || caps["full_history_to_checkpoint"] != true {
+		t.Fatalf("complete coverage must be reported and ready: %d %+v", code, r)
+	}
+
+	// A mapping gap: fail closed and name the incomplete view.
+	partial := strings.Replace(completeCaps, `"address_history":"complete"`, `"address_history":"incomplete"`, 1)
+	for k, v := range map[string]string{"coverage_address_mapping": "address_mapping_backlog",
+		"index_incomplete_reason": "address_mapping_backlog", "history_capabilities": partial} {
+		if _, err := db.Pool.Exec(ctx, `INSERT INTO vars(key, value) VALUES ($1, $2)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err = loadIndexState(ctx, db.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, code = evaluateReadiness(nil, st, genesis, u64(50), 600)
+	views["address_mapping"] = "address_mapping_backlog"
+	if code != http.StatusServiceUnavailable || r.Checks["capabilities"] != "incomplete" ||
+		r.Checks["index_progress"] != "incomplete_history" || !reflect.DeepEqual(r.Coverage["views"], views) {
+		t.Fatalf("a view gap must be reported and not ready: %d %+v", code, r)
+	}
+
+	// A database migrated by a newer release: refuse it, without reading its vars.
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES ($1, true)`,
+		knownSchemaVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	st, err = loadIndexState(ctx, db.Pool)
+	if err != nil || st.SchemaVersion != knownSchemaVersion+1 || st.Cursor != "" {
+		t.Fatalf("newer schema: %+v %v", st, err)
+	}
+	if r, code := evaluateReadiness(nil, st, genesis, u64(50), 600); code != http.StatusServiceUnavailable ||
+		r.Checks["schema"] != "newer_than_supported" {
+		t.Fatalf("a newer schema must not be ready: %d %+v", code, r)
+	}
+}
+
+// knownSchemaVersion must name the newest migration this binary ships.
+func TestKnownSchemaVersionIsTheNewestMigration(t *testing.T) {
+	entries, err := os.ReadDir("../../db/migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := 0
+	for _, e := range entries {
+		if n, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0]); err == nil && n > newest {
+			newest = n
+		}
+	}
+	if newest != knownSchemaVersion || requiredSchemaVersion > knownSchemaVersion {
+		t.Fatalf("newest migration %d, knownSchemaVersion %d, requiredSchemaVersion %d", newest, knownSchemaVersion,
+			requiredSchemaVersion)
 	}
 }
 
