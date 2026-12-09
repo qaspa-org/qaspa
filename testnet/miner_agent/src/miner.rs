@@ -376,7 +376,10 @@ mod tests {
         let identity = rpc.get_server_info().await.unwrap();
         assert_eq!(identity.network_id, network, "a matching legacy network name alone must not authorize PQ mining");
         assert!(identity.pq_chain_id.is_none());
-        let startup_error = Miner::new(config).await.err().expect("startup must reject a wrong PQ identity");
+        let startup_error = match Miner::new(config).await {
+            Ok(_) => panic!("startup must reject a wrong PQ identity"),
+            Err(error) => error,
+        };
         assert!(startup_error.is::<IdentityMismatch>(), "unexpected startup error: {startup_error:#}");
         let reconnect_error = timeout(Duration::from_secs(20), running)
             .await
