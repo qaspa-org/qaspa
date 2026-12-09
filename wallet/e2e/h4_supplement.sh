@@ -13,6 +13,8 @@
 #
 # Needs: KASPAD_BIN, MINER_BIN, CLI_LINUX_BIN, OBSERVER_PYTHON, Docker with linux/amd64.
 set -euo pipefail
+# every Python check below must run: assertions are never optimized away
+unset PYTHONOPTIMIZE
 : "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}"
 out="$(cd "${1:?usage: h4_supplement.sh <h4 output dir> <h4 work dir>}" && pwd)"
 h4work="$(cd "${2:?usage}" && pwd)"
@@ -113,9 +115,12 @@ import hashlib, json, sys
 from pathlib import Path
 public, private, transcript, target = (Path(p) for p in sys.argv[1:5])
 commit, op, tx, full_hash, witness, to, amount = sys.argv[5:12]
-assert public.read_bytes() == private.read_bytes(), "the supplement ran on another H4 than the published receipt"
+def check(ok, why):
+    if not ok:
+        sys.exit(f"binding check failed: {why}")
+check(public.read_bytes() == private.read_bytes(), "the supplement ran on another H4 than the published receipt")
 h4 = json.loads(public.read_text())
-assert h4["label"] == "H4" and h4["spend_recovered"]["to"] == to
+check(h4["label"] == "H4" and h4["spend_recovered"]["to"] == to, "H4 label and recipient")
 target.write_text(json.dumps({
     "label": "H4-SUPPLEMENT",
     "h4_receipt_sha256": hashlib.sha256(public.read_bytes()).hexdigest(),

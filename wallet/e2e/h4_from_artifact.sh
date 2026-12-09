@@ -18,6 +18,8 @@
 #
 # Needs: CLI_LINUX_BIN, OBSERVER_PYTHON, MINER_BIN, Docker with linux/amd64, gh (for --run).
 set -euo pipefail
+# every Python check below must run: assertions are never optimized away
+unset PYTHONOPTIMIZE
 : "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}" "${MINER_BIN:?}"
 here="$(cd "$(dirname "$0")" && pwd)"
 fail() { echo "FAIL: $*"; exit 1; }
@@ -85,7 +87,8 @@ import json,sys
 from pathlib import Path
 p = Path(sys.argv[1])
 data = json.loads(p.read_text())
-assert data["source"]["mining_commit"] == sys.argv[3]
+if data["source"]["mining_commit"] != sys.argv[3]:
+    sys.exit("binding check failed: the converted H3 source is not the qualified Mining commit")
 data["source"]["mining_run_id"] = int(sys.argv[2])
 p.write_text(json.dumps(data, indent=2) + "\n")
 PY
@@ -115,10 +118,12 @@ import hashlib, sys
 root = Path(sys.argv[1])
 files = [root / name for name in ("h4-receipt.json", "h3-receipt.original.json", "kaspad")]
 files += sorted(p for p in (root / "appdir").rglob("*") if p.is_file())
-assert len(files) > 3
+if len(files) <= 3:
+    sys.exit("binding check failed: the closed appdir is empty")
 with (root / "h4-artifact.sha256").open("w") as out:
     for path in files:
-        assert not path.is_symlink()
+        if path.is_symlink():
+            sys.exit(f"binding check failed: {path} is a symlink")
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         out.write(f"{digest}  {path.relative_to(root)}\n")
@@ -137,10 +142,13 @@ from pathlib import Path
 root = Path(sys.argv[1])
 supplement = json.loads((root / "h4-supplement-receipt.json").read_text())
 h4 = json.loads((root / "h4-receipt.json").read_text())
-assert supplement["label"] == "H4-SUPPLEMENT"
-assert supplement["h4_receipt_sha256"] == hashlib.sha256((root / "h4-receipt.json").read_bytes()).hexdigest()
-assert supplement["source"] == h4["h3_receipt"]["source"]
-assert supplement["wallet_commit"] == h4["wallet_commit"]
+def check(ok, why):
+    if not ok:
+        sys.exit(f"binding check failed: {why}")
+check(supplement["label"] == "H4-SUPPLEMENT", "label")
+check(supplement["h4_receipt_sha256"] == hashlib.sha256((root / "h4-receipt.json").read_bytes()).hexdigest(), "H4 receipt digest")
+check(supplement["source"] == h4["h3_receipt"]["source"], "H3 source")
+check(supplement["wallet_commit"] == h4["wallet_commit"], "wallet commit")
 with (root / "h4-artifact.sha256").open("a") as out:
     digest = hashlib.sha256((root / "h4-supplement-receipt.json").read_bytes()).hexdigest()
     out.write(f"{digest}  h4-supplement-receipt.json\n")

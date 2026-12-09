@@ -19,6 +19,8 @@
 #
 # Needs: CLI_LINUX_BIN (linux/amd64 kaspa-cli), OBSERVER_PYTHON, Docker with linux/amd64.
 set -euo pipefail
+# every Python check below must run: assertions are never optimized away
+unset PYTHONOPTIMIZE
 : "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}"
 receipt=$(cd "$(dirname "${1:?usage: h4.sh <h3-receipt.json>}")" && pwd)/$(basename "$1")
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -86,16 +88,19 @@ if [ "$LABEL" = H4 ]; then
 import hashlib, json, re, sys
 from pathlib import Path
 h3, h2 = (json.loads(Path(p).read_text()) for p in sys.argv[1:3])
+def check(ok, why):
+    if not ok:
+        sys.exit(f"binding check failed: {why}")
 source = h3["source"]
-assert type(source["mining_run_id"]) is int and source["mining_run_id"] > 0
-assert re.fullmatch(r"[0-9a-f]{40}", source["mining_commit"])
-assert re.fullmatch(r"[0-9a-f]{64}", source["h3_receipt_sha256"])
+check(type(source["mining_run_id"]) is int and source["mining_run_id"] > 0, "mining_run_id")
+check(re.fullmatch(r"[0-9a-f]{40}", source["mining_commit"]), "mining_commit")
+check(re.fullmatch(r"[0-9a-f]{64}", source["h3_receipt_sha256"]), "h3_receipt_sha256")
 original = Path(sys.argv[1]).with_name("h3-receipt.original.json")
-assert original.exists(), "h4_from_artifact.sh keeps Mining's original receipt next to the H4 input"
-assert hashlib.sha256(original.read_bytes()).hexdigest() == source["h3_receipt_sha256"], "the H3 receipt changed"
-assert source["h2"]["batch_digest"] == h2["batch"]["digest"]
-assert source["h2"]["backup_sha256"] == h2["backup"]["sha256"]
-assert hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest() == h2["backup"]["sha256"]
+check(original.exists(), "h4_from_artifact.sh keeps Mining's original receipt next to the H4 input")
+check(hashlib.sha256(original.read_bytes()).hexdigest() == source["h3_receipt_sha256"], "the H3 receipt changed")
+check(source["h2"]["batch_digest"] == h2["batch"]["digest"], "H2 batch digest")
+check(source["h2"]["backup_sha256"] == h2["backup"]["sha256"], "H2 backup digest in the receipt")
+check(hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest() == h2["backup"]["sha256"], "H2 backup bytes")
 PY
 fi
 CHAIN=3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d
