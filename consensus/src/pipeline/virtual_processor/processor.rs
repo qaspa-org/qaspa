@@ -184,7 +184,7 @@ mod pruning_utxo_multiset_tests {
         let failed = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
         assert!(matches!(failed, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
         assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_some());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
 
         // The worker's normal virtual-processing entry point must not observe the
         // partial store while the stable flag is false.
@@ -196,7 +196,7 @@ mod pruning_utxo_multiset_tests {
             (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
         };
         assert_eq!(state_after_failure, state_before);
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_some());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
 
         // Reconstruct the consensus services over the same durable database. The incomplete
         // pruning set and unstable flag must survive the restart; a fresh virtual processor
@@ -216,7 +216,7 @@ mod pruning_utxo_multiset_tests {
         let reopened = TestConsensus::with_db(reopened_db.clone(), &reopen_config, notification_sender);
         let processor = reopened.virtual_processor().clone();
         assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_some());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
         let reopened_state = {
             let virtual_stores = processor.virtual_stores.read();
             let state = virtual_stores.state.get().unwrap();
@@ -237,7 +237,7 @@ mod pruning_utxo_multiset_tests {
         }
 
         assert!(processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_none());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_none());
         assert!(processor.resolve_virtual());
         drop(processor);
         drop(reopened);
