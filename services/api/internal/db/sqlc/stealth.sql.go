@@ -91,6 +91,92 @@ func (q *Queries) GetBlockViewTags(ctx context.Context, blockHash string) ([]*Ge
 	return items, nil
 }
 
+const scanByViewTagWithCursor = `-- name: ScanByViewTagWithCursor :many
+SELECT
+    transaction_id,
+    output_index,
+    view_tag,
+    ephemeral_pubkey,
+    destination_pubkey,
+    amount,
+    block_hash,
+    block_daa_score,
+    block_time,
+    anchor_hint,
+    is_coinbase,
+    is_spent
+FROM stealth_outputs
+WHERE is_accepted = TRUE AND view_tag = $1 AND block_daa_score >= $2
+  AND (block_daa_score > $3 OR (block_daa_score = $3 AND (transaction_id > $4 OR (transaction_id = $4 AND output_index > $5))))
+ORDER BY block_daa_score ASC, transaction_id, output_index
+LIMIT $6
+`
+
+type ScanByViewTagWithCursorParams struct {
+	ViewTag                int16  `json:"view_tag"`
+	BlockDaaScore          int64  `json:"block_daa_score"`
+	CursorBlockDaaScore    int64  `json:"cursor_block_daa_score"`
+	CursorTransactionID   string `json:"cursor_transaction_id"`
+	CursorOutputIndex      int32  `json:"cursor_output_index"`
+	Limit                  int32  `json:"limit"`
+}
+
+type ScanByViewTagWithCursorRow struct {
+	TransactionID     string      `json:"transaction_id"`
+	OutputIndex       int32       `json:"output_index"`
+	ViewTag           int16       `json:"view_tag"`
+	EphemeralPubkey   string      `json:"ephemeral_pubkey"`
+	DestinationPubkey string      `json:"destination_pubkey"`
+	Amount            uint64      `json:"amount"`
+	BlockHash         string      `json:"block_hash"`
+	BlockDaaScore     int64       `json:"block_daa_score"`
+	BlockTime         int64       `json:"block_time"`
+	AnchorHint        pgtype.Text `json:"anchor_hint"`
+	IsCoinbase        bool        `json:"is_coinbase"`
+	IsSpent           bool        `json:"is_spent"`
+}
+
+// Continue a view-tag scan after an exact output.
+func (q *Queries) ScanByViewTagWithCursor(ctx context.Context, arg ScanByViewTagWithCursorParams) ([]*ScanByViewTagWithCursorRow, error) {
+	rows, err := q.db.Query(ctx, scanByViewTagWithCursor,
+		arg.ViewTag,
+		arg.BlockDaaScore,
+		arg.CursorBlockDaaScore,
+		arg.CursorTransactionID,
+		arg.CursorOutputIndex,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []*ScanByViewTagWithCursorRow{}
+	for rows.Next() {
+		var i ScanByViewTagWithCursorRow
+		if err := rows.Scan(
+			&i.TransactionID,
+			&i.OutputIndex,
+			&i.ViewTag,
+			&i.EphemeralPubkey,
+			&i.DestinationPubkey,
+			&i.Amount,
+			&i.BlockHash,
+			&i.BlockDaaScore,
+			&i.BlockTime,
+			&i.AnchorHint,
+			&i.IsCoinbase,
+			&i.IsSpent,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getStealthStats = `-- name: GetStealthStats :one
 SELECT
     COUNT(*)::bigint AS total_outputs,
