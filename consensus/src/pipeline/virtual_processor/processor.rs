@@ -111,166 +111,6 @@ fn verify_persisted_pruning_utxo_multiset(expected: Hash, actual: Hash) -> Pruni
     if expected == actual { Ok(()) } else { Err(PruningImportError::PersistedMultisetHashMismatch(expected, actual)) }
 }
 
-#[cfg(test)]
-mod pruning_utxo_multiset_tests {
-    use super::*;
-    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
-    use kaspa_consensus_core::config::params::pq_devnet_params;
-    use kaspa_database::{
-        prelude::ConnBuilder,
-        utils::{DbLifetime, get_kaspa_tempdir},
-    };
-
-    #[test]
-    fn import_rejects_a_persisted_store_that_differs_from_the_authenticated_multiset() {
-        let config = ConfigBuilder::new(pq_devnet_params())
-            .skip_proof_of_work()
-            .edit_consensus_params(|params| {
-                params.finality_depth = 2;
-                params.mergeset_size_limit = 2;
-                params.ghostdag_k = 2;
-                params.merge_depth = 3;
-                params.pruning_depth = 100;
-            })
-            .build();
-        let consensus = TestConsensus::new(&config);
-        let outpoint = TransactionOutpoint::new(1.into(), 0);
-        {
-            let mut pruning_meta = consensus.pruning_meta_stores.write();
-            pruning_meta.utxo_set.write_from_iterator_without_cache([(outpoint, Arc::new(UtxoEntry::default()))]).unwrap();
-        }
-
-        let result = consensus.virtual_processor().import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
-
-        assert!(matches!(result, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
-    }
-
-    #[test]
-    fn failed_import_keeps_virtual_processing_gated_until_a_successful_retry() {
-        let config = ConfigBuilder::new(pq_devnet_params())
-            .skip_proof_of_work()
-            .edit_consensus_params(|params| {
-                params.finality_depth = 2;
-                params.mergeset_size_limit = 2;
-                params.ghostdag_k = 2;
-                params.merge_depth = 3;
-                params.pruning_depth = 100;
-            })
-            .build();
-        // Keep the database path across an actual RocksDB close/reopen below.
-        let db_tempdir = get_kaspa_tempdir();
-        let db_path = db_tempdir.path().to_owned();
-        let db = ConnBuilder::default().with_files_limit(10).with_db_path(db_path.clone()).build().unwrap();
-        let db_lifetime = DbLifetime::without_destroy(Arc::downgrade(&db));
-        let (notification_sender, _) = async_channel::unbounded();
-        let consensus = TestConsensus::with_db(db.clone(), &config, notification_sender);
-        let processor = consensus.virtual_processor().clone();
-        let unexpected = TransactionOutpoint::new(7.into(), 0);
-
-        {
-            let mut pruning_meta = processor.pruning_meta_stores.write();
-            let mut batch = WriteBatch::default();
-            pruning_meta.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
-            processor.db.write(batch).unwrap();
-            pruning_meta.utxo_set.write_from_iterator_without_cache([(unexpected, Arc::new(UtxoEntry::default()))]).unwrap();
-        }
-
-        let state_before = {
-            let virtual_stores = processor.virtual_stores.read();
-            let state = virtual_stores.state.get().unwrap();
-            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
-        };
-
-        let failed = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
-        assert!(matches!(failed, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
-        assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
-
-        // The worker's normal virtual-processing entry point must not observe the
-        // partial store while the stable flag is false.
-        assert!(!processor.resolve_virtual());
-
-        let state_after_failure = {
-            let virtual_stores = processor.virtual_stores.read();
-            let state = virtual_stores.state.get().unwrap();
-            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
-        };
-        assert_eq!(state_after_failure, state_before);
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
-
-        // Reconstruct the consensus services over the same durable database. The incomplete
-        // pruning set and unstable flag must survive the restart; a fresh virtual processor
-        // must still refuse to process the partially imported UTXO store.
-        drop(processor);
-        drop(consensus);
-        drop(db);
-        drop(db_lifetime);
-
-        // Reopen the same on-disk RocksDB rather than merely reusing the old DB handle.
-        let reopened_db =
-            ConnBuilder::default().with_files_limit(10).with_db_path(db_path.clone()).with_create_if_missing(false).build().unwrap();
-        let reopened_db_lifetime = DbLifetime::without_destroy(Arc::downgrade(&reopened_db));
-        let (notification_sender, _) = async_channel::unbounded();
-        let mut reopen_config = config.clone();
-        reopen_config.process_genesis = false;
-        let reopened = TestConsensus::with_db(reopened_db.clone(), &reopen_config, notification_sender);
-        let processor = reopened.virtual_processor().clone();
-        assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
-        let reopened_state = {
-            let virtual_stores = processor.virtual_stores.read();
-            let state = virtual_stores.state.get().unwrap();
-            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
-        };
-        assert_eq!(reopened_state, state_before);
-        assert!(!processor.resolve_virtual());
-
-        // Model the normal IBD retry: clear the incomplete pruning set, import the
-        // authenticated genesis set, and publish stable only after import succeeds.
-        processor.pruning_meta_stores.write().utxo_set.clear().unwrap();
-        processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new()).unwrap();
-        {
-            let mut pruning_meta = processor.pruning_meta_stores.write();
-            let mut batch = WriteBatch::default();
-            pruning_meta.set_pruning_utxoset_stable_flag(&mut batch, true).unwrap();
-            processor.db.write(batch).unwrap();
-        }
-
-        assert!(processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_none());
-        assert!(processor.resolve_virtual());
-        drop(processor);
-        drop(reopened);
-        drop(reopened_db);
-        drop(reopened_db_lifetime);
-    }
-
-    #[test]
-    fn persisted_store_multiset_matches_the_exact_imported_outpoint_set() {
-        let entries = vec![
-            (TransactionOutpoint::new(1.into(), 0), Arc::new(UtxoEntry::default())),
-            (TransactionOutpoint::new(2.into(), 1), Arc::new(UtxoEntry::default())),
-        ];
-
-        let mut imported = MuHash::new();
-        combine_pruning_utxo_entries(&mut imported, &entries);
-        let expected_hash = imported.finalize();
-
-        let mut persisted = MuHash::new();
-        combine_pruning_utxo_entries(&mut persisted, &entries);
-        let persisted_hash = persisted.finalize();
-
-        assert!(verify_persisted_pruning_utxo_multiset(expected_hash, persisted_hash).is_ok());
-
-        let mut incomplete_store = MuHash::new();
-        combine_pruning_utxo_entries(&mut incomplete_store, &entries[..1]);
-        assert!(matches!(
-            verify_persisted_pruning_utxo_multiset(expected_hash, incomplete_store.finalize()),
-            Err(PruningImportError::PersistedMultisetHashMismatch(_, _))
-        ));
-    }
-}
-
 pub struct VirtualStateProcessor {
     // Channels
     receiver: CrossbeamReceiver<VirtualStateProcessingMessage>,
@@ -1474,4 +1314,164 @@ impl VirtualStateProcessor {
 enum MergesetIncreaseResult {
     Accepted { increase_size: u64 },
     Rejected { new_candidate: Hash },
+}
+
+#[cfg(test)]
+mod pruning_utxo_multiset_tests {
+    use super::*;
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
+    use kaspa_consensus_core::config::params::pq_devnet_params;
+    use kaspa_database::{
+        prelude::ConnBuilder,
+        utils::{DbLifetime, get_kaspa_tempdir},
+    };
+
+    #[test]
+    fn import_rejects_a_persisted_store_that_differs_from_the_authenticated_multiset() {
+        let config = ConfigBuilder::new(pq_devnet_params())
+            .skip_proof_of_work()
+            .edit_consensus_params(|params| {
+                params.finality_depth = 2;
+                params.mergeset_size_limit = 2;
+                params.ghostdag_k = 2;
+                params.merge_depth = 3;
+                params.pruning_depth = 100;
+            })
+            .build();
+        let consensus = TestConsensus::new(&config);
+        let outpoint = TransactionOutpoint::new(1.into(), 0);
+        {
+            let mut pruning_meta = consensus.pruning_meta_stores.write();
+            pruning_meta.utxo_set.write_from_iterator_without_cache([(outpoint, Arc::new(UtxoEntry::default()))]).unwrap();
+        }
+
+        let result = consensus.virtual_processor().import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
+
+        assert!(matches!(result, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
+    }
+
+    #[test]
+    fn failed_import_keeps_virtual_processing_gated_until_a_successful_retry() {
+        let config = ConfigBuilder::new(pq_devnet_params())
+            .skip_proof_of_work()
+            .edit_consensus_params(|params| {
+                params.finality_depth = 2;
+                params.mergeset_size_limit = 2;
+                params.ghostdag_k = 2;
+                params.merge_depth = 3;
+                params.pruning_depth = 100;
+            })
+            .build();
+        // Keep the database path across an actual RocksDB close/reopen below.
+        let db_tempdir = get_kaspa_tempdir();
+        let db_path = db_tempdir.path().to_owned();
+        let db = ConnBuilder::default().with_files_limit(10).with_db_path(db_path.clone()).build().unwrap();
+        let db_lifetime = DbLifetime::without_destroy(Arc::downgrade(&db));
+        let (notification_sender, _) = async_channel::unbounded();
+        let consensus = TestConsensus::with_db(db.clone(), &config, notification_sender);
+        let processor = consensus.virtual_processor().clone();
+        let unexpected = TransactionOutpoint::new(7.into(), 0);
+
+        {
+            let mut pruning_meta = processor.pruning_meta_stores.write();
+            let mut batch = WriteBatch::default();
+            pruning_meta.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
+            processor.db.write(batch).unwrap();
+            pruning_meta.utxo_set.write_from_iterator_without_cache([(unexpected, Arc::new(UtxoEntry::default()))]).unwrap();
+        }
+
+        let state_before = {
+            let virtual_stores = processor.virtual_stores.read();
+            let state = virtual_stores.state.get().unwrap();
+            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
+        };
+
+        let failed = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
+        assert!(matches!(failed, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
+        assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
+
+        // The worker's normal virtual-processing entry point must not observe the
+        // partial store while the stable flag is false.
+        assert!(!processor.resolve_virtual());
+
+        let state_after_failure = {
+            let virtual_stores = processor.virtual_stores.read();
+            let state = virtual_stores.state.get().unwrap();
+            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
+        };
+        assert_eq!(state_after_failure, state_before);
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
+
+        // Reconstruct the consensus services over the same durable database. The incomplete
+        // pruning set and unstable flag must survive the restart; a fresh virtual processor
+        // must still refuse to process the partially imported UTXO store.
+        drop(processor);
+        drop(consensus);
+        drop(db);
+        drop(db_lifetime);
+
+        // Reopen the same on-disk RocksDB rather than merely reusing the old DB handle.
+        let reopened_db =
+            ConnBuilder::default().with_files_limit(10).with_db_path(db_path.clone()).with_create_if_missing(false).build().unwrap();
+        let reopened_db_lifetime = DbLifetime::without_destroy(Arc::downgrade(&reopened_db));
+        let (notification_sender, _) = async_channel::unbounded();
+        let mut reopen_config = config.clone();
+        reopen_config.process_genesis = false;
+        let reopened = TestConsensus::with_db(reopened_db.clone(), &reopen_config, notification_sender);
+        let processor = reopened.virtual_processor().clone();
+        assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
+        let reopened_state = {
+            let virtual_stores = processor.virtual_stores.read();
+            let state = virtual_stores.state.get().unwrap();
+            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
+        };
+        assert_eq!(reopened_state, state_before);
+        assert!(!processor.resolve_virtual());
+
+        // Model the normal IBD retry: clear the incomplete pruning set, import the
+        // authenticated genesis set, and publish stable only after import succeeds.
+        processor.pruning_meta_stores.write().utxo_set.clear().unwrap();
+        processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new()).unwrap();
+        {
+            let mut pruning_meta = processor.pruning_meta_stores.write();
+            let mut batch = WriteBatch::default();
+            pruning_meta.set_pruning_utxoset_stable_flag(&mut batch, true).unwrap();
+            processor.db.write(batch).unwrap();
+        }
+
+        assert!(processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_none());
+        assert!(processor.resolve_virtual());
+        drop(processor);
+        drop(reopened);
+        drop(reopened_db);
+        drop(reopened_db_lifetime);
+    }
+
+    #[test]
+    fn persisted_store_multiset_matches_the_exact_imported_outpoint_set() {
+        let entries = vec![
+            (TransactionOutpoint::new(1.into(), 0), Arc::new(UtxoEntry::default())),
+            (TransactionOutpoint::new(2.into(), 1), Arc::new(UtxoEntry::default())),
+        ];
+
+        let mut imported = MuHash::new();
+        combine_pruning_utxo_entries(&mut imported, &entries);
+        let expected_hash = imported.finalize();
+
+        let mut persisted = MuHash::new();
+        combine_pruning_utxo_entries(&mut persisted, &entries);
+        let persisted_hash = persisted.finalize();
+
+        assert!(verify_persisted_pruning_utxo_multiset(expected_hash, persisted_hash).is_ok());
+
+        let mut incomplete_store = MuHash::new();
+        combine_pruning_utxo_entries(&mut incomplete_store, &entries[..1]);
+        assert!(matches!(
+            verify_persisted_pruning_utxo_multiset(expected_hash, incomplete_store.finalize()),
+            Err(PruningImportError::PersistedMultisetHashMismatch(_, _))
+        ));
+    }
 }
