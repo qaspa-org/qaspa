@@ -1,6 +1,6 @@
 # B services and release contribution
 
-**Status:** Ready for bounded assignments. Core #33 now provides an implementation-candidate H1 payment contract and public vectors for consumer development; live H3/H4 funding/restore and full service qualification remain pending. Candidate bytes are not a public-release freeze.
+**Status (9 December 2026):** Services #35 is merged at `3504f693`, final source `d41d5f26` H5 PASS in sibling mode. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) is the active recovery/release follow-up on master. Combined qualification and public launch remain separate.
 
 **Executable agent goal:** [SERVICES_GOAL.md](SERVICES_GOAL.md). Start there, then follow this detailed assignment and the existing Phase 3/accounting evidence contracts.
 
@@ -10,7 +10,7 @@
 
 **Initial profile:** native Linux x86_64, a controlled local/development network and the existing service deployment. Additional platforms and public launch are not implied.
 
-### Current stacked intake — 7 December 2026 (snapshot, refresh before dispatch)
+### Historical stacked intake — 7 December 2026 (not the active dispatch instructions)
 
 The historical `f9e14aa` intake above remains provenance, **not** the active implementation base. Keep the agreed Sync → Core → (Mining, Services) stack; after Sync updates reach Core, only Core's authorized integrator merges them into that parent. Services uses the resulting Core revision and never independently cherry-picks selected Sync or sibling Mining commits. Verify each live head before creating the first service commit and record the actual consumed revision. At this snapshot, all three PRs are Draft; no pending branch is a released build.
 
@@ -22,7 +22,7 @@ The historical `f9e14aa` intake above remains provenance, **not** the active imp
 
 **Reuse from sibling #34 — inspect and adapt, do not fork the implementation.** Specifically, read `testing/integration/src/common/daemon.rs` and the named local three-node/restart case in `testing/integration/src/daemon_integration_tests.rs` for bounded isolated daemon lifecycle and real peer/UTXO checks; read `bridge/tests/profile_binding.rs` for wrong-chain, changed-endpoint and stale-job assertions; and use `docs/product/execution/MINING_NETWORK_RECEIPT.md` to identify the precise tested identity/profile/acceptance meaning and outstanding qualification gates. These are examples of **test setup and producer semantics**, not permission to copy Rust harness code into Python/Go, reimplement reward calculation, import Mining's branch into Services, or count simulated rewards as H3. Reuse existing S service/test helpers first, and add only the minimum missing service fixture/assertion. The real service join consumes the agreed public H3/H4 ledger with accepted tx/outpoint/amount/checkpoint from the qualified combined candidate; do not invent one from a Mining test log.
 
-Create the first Services Draft PR from an exact current `mvp/core` commit with `base=mvp/core` (sibling of #34). The first independent P3-02 PostgreSQL checkpoint/replay fix does not depend on merging #34 or finishing H3/H4. For the later live integration, combine accepted Core/Mining/Wallet artifacts in an isolated integration checkout at recorded SHAs, then run the same node → SQL → API/socket → browser fixture; do not silently merge #34 into S or copy reward logic. The integration owner handles retargeting after parent merges/squashes.
+The original stacked Services intake is completed by #35. Work on #55 from master; do not recreate a first Services PR or re-import Wallet/Mining. Reuse the shared exact evidence and existing services test helpers.
 
 **H1 consumer contract now available for development:** the Core candidate includes canonical address/script vectors and public identity/amount/transaction fields. Native Serde RPC still exposes `u64` as JSON numbers; **S must preserve exact monetary and DAA integers across Go, SQL and browser** (for example, explicit decimal-string DTOs at a reviewed service API boundary), not assume JavaScript `number` safely covers the protocol range. Do not change node wire encoding independently. `GetServerInfoResponse` identity advertising does not turn an untrusted RPC view into a trustworthy one. Use the recorded Core corpus digest and actual consumer test results; future Core changes trigger only affected contract checks. This is an implementation input, **not** S accepting H1 as final cryptographic/security qualification.
 
@@ -53,7 +53,7 @@ Follow [repository instructions](../../../AGENTS.md), including when delegating:
 
 ## 2. Branch and integration contract
 
-The proposed services branch is `mvp/services`, reviewed against `mvp/core`; the foundation is based on `sync/rusty-kaspa-integration`. The Core #33 and Mining #34 Draft PRs already exist; this card does not create the Services PR. Wallet, Mining and Services are sibling branches. Do not stack Services on Mining or Wallet, or merge contribution branches into the foundation to make its PR depend on them.
+The active services branch is `mvp/services-recovery` (#55), reviewed against master. Original #35 is merged. Wallet #58 is a separate sibling follow-up; no branch stacking or duplicate subsystem implementation.
 
 Pin the actual foundation commit, selected service intake and contract/corpus revision in the contribution receipt. After the parent PRs merge, reconcile the contribution with actual `master`, retarget its PR and rerun affected checks. The integration owner controls this order and shared-file arbitration; a clean textual merge does not prove compatible money semantics.
 

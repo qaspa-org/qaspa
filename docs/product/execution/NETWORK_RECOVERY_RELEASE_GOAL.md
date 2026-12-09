@@ -3,7 +3,7 @@
 **Accountable implementation owner:** the existing Wallet/Services contributor (W + S), with one named lead for each active slice.  
 **Repository:** `qaspa-org/qaspa`.  
 **Product stage:** Stage B — transparent PQ payments.  
-**Existing package scope:** P2-08 service-side consumption and qualification; P3-02, P3-03, P3-05, P3-06 and P3-07. Existing P1-04–P1-08 and P3-01–P3-05 work in PRs #37 and #35 must first be completed to their actual acceptance boundaries.  
+**Existing package scope:** P2-08 service-side consumption and qualification; P3-02, P3-03, P3-05, P3-06 and P3-07. Merged #37/#35 are the baseline; residual Wallet qualification is #58, service recovery/release is #55.  
 **Release gates:** G7 network recovery, G8 services consistency and G9 release/operations preparation.  
 **Planning envelope:** **3,400–5,250 new handwritten LOC**, including production code, tests, workflows, scripts and operator documentation. Target approximately 2,050–3,150 LOC of tests and qualification code; the remaining 1,350–2,100 LOC is production code, narrowly scoped scripts/configuration and operational material. This is an estimate, not a LOC quota.  
 **Complexity:** 8/10 overall. **Target reliability after qualification:** 9/10. **Estimate confidence:** 5/10.
@@ -28,7 +28,7 @@ The resulting system must be able to:
 8. Build a release bundle from an exact source revision, record artifact hashes and configuration provenance, install it on a clean Linux x86_64 environment and execute the documented recovery procedure.
 9. Retain honest unsupported states whenever the selected node/source cannot provide the history or proof required by a claim.
 
-**DONE means:** all applicable steps in this Goal are implemented and qualified on exact recorded source revisions; the current #35/#37 review findings are resolved; current H3/H4/H5 receipts have verified producer provenance; G7 service-side recovery scenarios and G8 cross-component comparisons pass; G9 bundle/installation/operator-recovery rehearsal is reproducible; independent review has no unresolved critical/high issue in this contributor's scope; and every excluded or unavailable capability is explicitly recorded rather than silently promoted to PASS.
+**DONE means:** all applicable steps in this Goal are implemented and qualified on exact recorded source revisions; the merged #35/#37 invariants remain intact and current #55/#58 review findings are resolved; current H3/H4/H5 receipts have verified producer provenance; G7 service-side recovery scenarios and G8 cross-component comparisons pass; G9 bundle/installation/operator-recovery rehearsal is reproducible; independent review has no unresolved critical/high issue in this contributor's scope; and every excluded or unavailable capability is explicitly recorded rather than silently promoted to PASS.
 
 A green build, a healthy process, a matching tip, isolated subsystem PASS, an old H3/H4/H5 receipt, an API response, a screenshot, an uploaded archive or a successful restore command alone does not satisfy this Goal. The final acceptance is a combined, exact-head end-to-end result across the real component path and the required failure/recovery cases.
 
@@ -54,45 +54,23 @@ Read and follow these documents; this Goal refines their existing packages and d
 
 The existing package IDs and G-gates remain authoritative. This Goal does not add a P2-10, P3-10, new D-item, new protocol field or new release gate.
 
-## 3. Live source snapshot and known review work
+## 3. Current source snapshot and follow-up ownership
 
-The following is the live GitHub state checked while preparing this Goal on 9 December 2026. It is a starting checkpoint, not a permanent pin: re-read the PR heads, base refs, review threads and workflow runs before each implementation/integration step.
+**Post-merge checkpoint — 9 December 2026.** Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash.
 
-| PR | Observed head | Observed base | State at check | Consequence |
-|---|---|---|---|---|
-| [#34 Mining](https://github.com/qaspa-org/qaspa/pull/34) | 8fb8d6eaf84d0905c2a13ad69150ed9bd86000f1 | master, base SHA 8b8133efa56d998b0e3ad20af5dc639f5e4b9865 | Open, non-draft, mergeable; exact-head Baseline/H3, Tests, PQ Core and ML-DSA runs completed successfully; Package Trial run 48171042239 failed | Mining/N owns node, P2P, Genesis, mining and reward production. Exact-head Baseline run 48171042107 retained artifact 16227100746 (SHA-256 digest e6e54f9480ead23df3882ad55e37636bd433a6acd0693856cb02c909da57acd7); independently verify its internal manifest/receipt before consuming it as H3. Package Trial failure remains N-owned. |
-| [#35 Services](https://github.com/qaspa-org/qaspa/pull/35) | a5ce161aa0ae472a3185c00aea639c3f520ab0a8 | master, base SHA ae341d771216d7c165e356e673a3cf06b1b9cdfa | Open Draft, mergeable; review disposition CHANGES_REQUESTED | Finish the existing S findings and current H5 join before declaring P3-05 complete. |
-| [#37 Wallet](https://github.com/qaspa-org/qaspa/pull/37) | 29102b3d9a84ad9c5ec074d5c9a62ea21a443c59 | master, base SHA ae341d771216d7c165e356e673a3cf06b1b9cdfa | Open, non-draft, mergeable; review disposition CHANGES_REQUESTED | Several earlier fixes are present; four material inline threads remain open for watch cleanup regressions, v2 accepted-operation migration, direct pre-send reorg regression and a missing workflow path filter. Exact-head H4 is not yet qualified. |
+Mining #34 `97a38771` / H3 [48224576042](https://github.com/qaspa-org/qaspa/actions/runs/48224576042); Wallet #37 `bf43457d` / H4 and supplement [48307677962](https://github.com/qaspa-org/qaspa/actions/runs/48307677962); Services #35 `d41d5f26` / H5 [48313247332](https://github.com/qaspa-org/qaspa/actions/runs/48313247332). The actual H5 job 148335904577 logged H5_JOIN=PASS in sibling mode against those H3/H4 runs; Chromium 7 passed, zero skipped/failed/flaky. Wallet H4 artifact 16290807481 has GitHub-reported SHA-256 7052ba6d4695d785e35dbf30f7975e1587c772a6321ceb587dbc3adb2e8e08c9. This is recorded producer-source evidence, not a new independent download/hash verification or a combined master receipt.
 
-### 3.1 Parent drift to reconcile
+[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, initial head `09ef27e3`) owns residual W3–W5/G4 tests and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `839c45ad`) owns service-side G7/G8/G9, including integrated three-node E2E, recovery, release bundle and runbook. Both are Draft; base master. Neither owns independent public identity, full-depth node pruning, physical ASIC, public economics or release authorization. No second wallet/backend, signer, ledger or duplicate service PR.
 
-At the first review snapshot, master was 27 commits ahead of the common #35/#37 base ae341d77. The Goal publication and subsequent documentation corrections have since advanced master further. Treat the count as historical; re-read the live comparison before refreshing either branch. The delta includes shared workflow changes in:
+Combined master runs [H3 48314187874](https://github.com/qaspa-org/qaspa/actions/runs/48314187874), [H4 48314188004](https://github.com/qaspa-org/qaspa/actions/runs/48314188004), [H5 48314188071](https://github.com/qaspa-org/qaspa/actions/runs/48314188071) and Tests 48314187882 were in progress at this snapshot. Do not promote sibling evidence or a pending run into combined PASS. Package Trial failed on the final #37 and #35 heads (48307677967, 48313247521); retain those failures until explicitly reconciled.
 
-- .github/workflows/ci.yaml
-- .github/workflows/mldsa-tests.yml
-- .github/workflows/upstream-sync-package-trial.yml
+| PR | Final producer source / merge | Evidence / remaining boundary |
+|---|---|---|
+| #34 Mining | `97a38771` / `d0412f4e` | H3 PASS; physical ASIC, full-depth node IBD/pruning/archive and public launch remain separate. |
+| #37 Wallet | `bf43457d` / `8956a469` | Wallet Stage B/H4 and supplement PASS; residual qualification in #58. |
+| #35 Services | `d41d5f26` / `3504f693` | H5_JOIN=PASS, sibling mode; G7/G8/G9 follow-up in #55. |
 
-It also includes the current product/status/ledger/research and upstream-sync provenance documents. Mining #34's base was only one commit behind master at the same comparison point, with the remaining delta in the ML-DSA workflow.
-
-Before final integration:
-
-1. Re-read the current master SHA and each live PR head.
-2. Reconcile #35 and #37 with current master using a normal merge/rebase or the repository's chosen non-force integration procedure.
-3. Preserve the branch-owned source and all shared workflow fixes; do not overwrite a newer workflow policy with an older copy.
-4. Inspect the resulting PR diff by path and ownership. A clean textual merge is not proof of semantic compatibility.
-5. Run checks on the resulting exact HEAD; never transfer a PASS from the pre-refresh SHA.
-6. Do not merge Mining into Services or Wallet. They are sibling producer contributions.
-
-Never force-push over another contributor's changed head or uncommitted work. Do not edit the shared root CI/workflow files concurrently with another owner; coordinate one writer and batch the necessary changes.
-
-### 3.2 H3/H4/H5 provenance currently known
-
-- Mining's earlier qualified H3 at a73bdaa2 is historical. On current Mining HEAD 8fb8d6e, Baseline run 48171042107 completed successfully and retained artifact 16227100746 (GitHub artifact digest sha256:e6e54f9480ead23df3882ad55e37636bd433a6acd0693856cb02c909da57acd7). Before H4 consumes it, verify the downloaded archive, all manifest entries, node-data membership, embedded H3 receipt, exact source/tree/profile and reward/maturity fields. A successful workflow plus an artifact listing is not by itself independent artifact verification.
-- Wallet's earlier H4/H4 supplement evidence on edc3abde was recorded against Mining a73bdaa2. It cannot prove H4 against a newer Mining producer. Wallet has since advanced to 29102b3d. At the latest check, Wallet Stage B run 48181012880 was still in progress for that exact head and was expected to consume current Mining H3 from 8fb8d6e. Do not claim current H4 until that run completes and the actual H4 plus supplement receipts/artifacts are verified.
-- Services H5 run 48049293770 is a genuine scoped H5 rehearsal, but it consumed Wallet H4 from ef9447d9 and Mining d7079f7. It is useful historical/scoped evidence only; it does not qualify the current Wallet/Mining pair.
-- A producer receipt is bound to the exact source, run, artifact and configuration it names. Never relabel an older artifact as current after a branch advances.
-
-The contributor continues independent work while an exact producer input is unavailable. Only the dependent live-money assertion waits; component, database, failure-path, release and documentation work continues.
+Use historical Stage 0 checklists below as regression requirements only. Do not reopen merged #35/#37 or repeat their completed implementation. For remaining G7/G8/G9 work use #55 and for Wallet recovery use #58. Review current head, base, exact-run results and receipts before every integration step. A same-checkout combined result is required before claiming integrated qualification.
 
 ## 4. Responsibility and source ownership
 
@@ -163,11 +141,11 @@ A slice can be reviewed and accepted independently when its contract and evidenc
 
 ---
 
-## 6. Stage 0 — Close current Wallet #37
+## 6. Stage 0 — Historical Wallet #37 review and retained regressions
 
 **Estimate for the combined Stage 0 closeout:** 200–300 production LOC plus 300–500 test/qualification LOC across #37 and #35. This is one shared estimate, not a separate allowance per PR.
 
-The following findings are already present in #37 review threads. Fix them in the existing Wallet branch; do not repost duplicate review comments.
+These findings are preserved from pre-merge #37 review. Keep the regressions; fix only demonstrated residual issues in #58, not the closed PR. Historical run/head references in this section are not current status.
 
 ### W0.1 — Preserve the selected-chain NotAccepted correction
 
@@ -302,11 +280,11 @@ Acceptance: exact-current Wallet native tests, H4 and supplement are PASS with v
 
 ---
 
-## 7. Stage 0 — Close current Services #35
+## 7. Stage 0 — Historical Services #35 review and retained regressions
 
 **Estimate accounting:** included in the combined Stage 0 estimate above; do not add a second 500–800 LOC allowance for #35.
 
-Three original review threads on legacy identity binding, API-node identity and pruned/incomplete history have already been resolved with focused regression evidence. Do not reopen them without a new regression. The latest follow-up review added two new findings; both are already posted in #35 and must be fixed there.
+Three original review threads on legacy identity binding, API-node identity and pruned/incomplete history have already been resolved with focused regression evidence. Do not reopen them without a new regression. The following pre-merge findings remain regression requirements; any demonstrated residual issue belongs in #55. Do not reopen #35.
 
 ### S0.1 — Selected-chain StealthOutput state
 
@@ -940,17 +918,11 @@ After each material fix, run the smallest focused regression and the affected in
 
 ## 14. Branch, PR and merge rules
 
-1. Finish #37 on its Wallet-owned branch and #35 on its Services-owned branch. Keep their source ownership separate.
-2. Reconcile both against the live master parent and inspect their own diffs. Do not merge Wallet into Services or Services into Wallet.
-3. Do not create an empty PR or a new issue merely to mirror a package.
-4. Push incremental commits immediately to the appropriate owned branch; never overwrite a changed head.
-5. Keep a Draft PR while material implementation, review or qualification remains.
-6. The existing #35/#37 review findings are fixed in their current PRs. Do not create duplicate review comments for findings already recorded.
-7. After those PRs are integrated, create the follow-on service/recovery contribution from the current master (or the then-current approved parent if the integration owner explicitly selects one). Re-read live refs before choosing the branch.
-8. Keep the follow-on diff limited to service-side G7, H5/G8 and G9 implementation. Do not include Mining/consensus changes.
-9. One coherent follow-on PR is preferred where the diff remains reviewable. Split only at a real independently reviewable boundary; do not create one PR per checklist item.
-10. Merge only after required checks, review and exact-head acceptance are satisfied. A queued runner or deployment is not a reason to stop independent work, but it is not PASS either.
-11. The project owner/integrator retains parent-branch retargeting, shared-file arbitration and final combined candidate evidence.
+1. Keep merged #34/#35/#37 intact; active work is #58 (Wallet) and #55 (Services), separately based on master. Do not re-merge old feature branches or stack follow-ups on each other.
+2. Push incremental bounded commits, preserve shared workflow triggers and producer provenance, never overwrite a concurrently changed head.
+3. Keep Draft until owned implementation and qualification are complete; no duplicate PR per checklist item, no automatic reviewer assignment.
+4. Verify exact-head required checks, review, and the real combined-candidate H3/H4/H5 and G7–G9 outcomes. Queued/in-progress/skipped is not PASS. Independent work continues while checks run.
+5. Integration retains root/shared workflow arbitration, final evidence and public-release decisions; N/C retain node/consensus/identity and physical-mining gates.
 
 ## 15. LOC, complexity and reliability estimates
 

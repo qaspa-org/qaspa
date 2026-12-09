@@ -1,18 +1,10 @@
 # MVP B — Execution Start and Parallel Assignments
 
-**Prepared:** 9 December 2026. **Current delivery:** the Draft foundation PR and executable task briefs remain the shared planning baseline; Mining PR #34 is the active N implementation/qualification branch. This directory refines existing packages and creates no extra product scope or mandatory PR per package.
+**Updated:** 9 December 2026. Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash.
 
-**Accepted topology:** synchronization PR #29 → merged Core foundation → independent Wallet, Mining/Network and Services contributions. The project owner retains C, cross-lane integration, consensus/economics/release decisions; N implementation proceeds through the existing Mining PR #34, while W and S remain separately assignable. This directory refines the existing 49 packages; it creates no additional product scope or mandatory PR per package.
+[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, initial head `09ef27e3`) owns residual W3–W5/G4 tests and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `839c45ad`) owns service-side G7/G8/G9, including integrated three-node E2E, recovery, release bundle and runbook. Both are Draft; base master. Neither owns independent public identity, full-depth node pruning, physical ASIC, public economics or release authorization. No second wallet/backend, signer, ledger or duplicate service PR.
 
-For a delegated end-to-end Wallet owner, start with [WALLET_GOAL.md](WALLET_GOAL.md), then the [Wallet implementation card](WALLET.md). The goal does not transfer Core's crypto/signer ownership or public release authorization.
-
-For a delegated end-to-end Services owner, start with [SERVICES_GOAL.md](SERVICES_GOAL.md), then the [Services/release implementation card](SERVICES_RELEASE.md). The goal does not assign public release authorization or merge of its parents.
-
-For the follow-on Wallet/Services contributor responsible for integrating the complete Stage B candidate and proving system integrity end-to-end (including G7 recovery, G8 services consistency and G9 release/operations rehearsal), start with [Stage B End-to-End Integration & System Integrity Goal](NETWORK_RECOVERY_RELEASE_GOAL.md). It extends existing P2-08/P3 packages and does not transfer C/N or public-release ownership.
-
-For a delegated Mining/Network implementer, use the existing [Mining execution card](MINING_NETWORK.md) as the scope and acceptance source, then the append-only [Mining execution receipt](MINING_NETWORK_RECEIPT.md) for exact SHA/CI/artifact evidence. Work in [PR #34](https://github.com/qaspa-org/qaspa/pull/34) on `mvp/mining-network`; do not create a second PR or change Core, Wallet or Services ownership. The project owner retains consensus, D07 economics and public-release decisions.
-
-For Mining, H0/H1 and H2 are consumed; H3/H4 have qualified on an earlier exact combined candidate, while the current PR head is requalifying its updated source and IBD recovery hardening. Consult the live checkpoint and append-only evidence in [MINING_NETWORK.md](MINING_NETWORK.md) and [MINING_NETWORK_RECEIPT.md](MINING_NETWORK_RECEIPT.md). Physical ASIC G5, full selected-profile pruning/history recovery, public D07 economics, Services H5 and public H6 remain separate gates; no older artifact is promoted to a newer SHA.
+Start from [STATUS.md](../STATUS.md) and [Remaining Work & Acceptance Ledger](../REMAINING_WORK_LEDGER.md). Wallet: [WALLET_GOAL.md](WALLET_GOAL.md), [WALLET.md](WALLET.md). Services: [SERVICES_GOAL.md](SERVICES_GOAL.md), [SERVICES_RELEASE.md](SERVICES_RELEASE.md), and [NETWORK_RECOVERY_RELEASE_GOAL.md](NETWORK_RECOVERY_RELEASE_GOAL.md). Mining: [MINING_NETWORK.md](MINING_NETWORK.md) and append-only [MINING_NETWORK_RECEIPT.md](MINING_NETWORK_RECEIPT.md). The old intake and first-assignment topology below are historical planning/provenance; they do not authorize recreating the merged PRs. All remaining N-owned public identity, ASIC and full-depth IBD/pruning work remains with N/C.
 
 Read the repository [agent instructions](../../../AGENTS.md), [product scope](../QASPA_MVP.md), [team rules](../TEAM_EXECUTION.md) and the relevant phase before starting. Keep publication and discussion in qaspa-org/qaspa. Do not publish in upstream repositories or create upstream cross-references revealing this fork; record upstream provenance as plain SHAs and paths. Pass this boundary to every helper.
 
@@ -34,7 +26,7 @@ These refs are the recorded intake, not a permanent instruction to stay on an ol
 
 The initial implementation/controlled qualification platform is **native Linux x86_64**, with separate local/development network data directories. This bounds the first storage and integration work; it does not declare public release parameters, hardware support or additional platforms qualified. No paid infrastructure or public network launch is part of this preparation.
 
-The current baseline has existing ML-DSA primitives, a direct public-key output path and inherited wallet/services. It does **not** supply the final compact B output, ordinary PQ wallet or shared frozen corpus. The source recheck in [CORE_FOUNDATION](CORE_FOUNDATION.md) identifies concrete seams. H0's source selection is recorded; the detailed intake, H1 values, production primitives and H2–H6 evidence remain open.
+The original intake lacked the final compact B output and wallet. Those candidate implementations and shared corpus are now in master; public protocol freeze and combined recovery/release qualification remain open. Use current status rather than the historical intake for execution.
 
 ## 2. Assignments and first useful results
 

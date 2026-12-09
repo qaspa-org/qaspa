@@ -1,6 +1,6 @@
 # Qaspa — current project status
 
-**Snapshot:** 8 December 2026. **Master baseline:** `03fc47ca88bbd2ef4ec009439f08ec9fcdd5b167`. Sync #29 and Core #33 are merged. Current open Stage B candidates: Mining #34 `e2498d261001541726ddedc554d5359d11387b90`; Services #35 `a5ce161aa0ae472a3185c00aea639c3f520ab0a8`; Wallet #37 `96db600bf6b736381de713a25bb51016b4f5ead3`. All three branches are 20 commits behind master; comparison from their common base shows the intervening master delta is documentation-only (11 paths), but those docs must be reconciled before merge. This is a dated snapshot, not a live dashboard. Queued/in-progress/failed/cancelled/skipped are not PASS. See [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md) for residual LOC and release acceptance.
+**Snapshot:** 9 December 2026. Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash. This is a dated snapshot, not a live dashboard. See [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md).
 
 **Authority order:** [Product MVP](QASPA_MVP.md) and [Decision Register](DECISION_REGISTER.md) define accepted scope and decisions; [Launch Readiness Checklist](LAUNCH_READINESS_CHECKLIST.md) rolls up testnet/mainnet evidence; [Research Library](research/README.md) contains non-normative research. A research recommendation never overrides the accepted plan by itself.
 
@@ -17,28 +17,21 @@
 | Wallet keys | Covered, independently backed random-key batches are the current implementation direction. | Deterministic/HD derivation is research only. Current 1,024-key inventory limit must be addressed or explicitly bounded before a public lifetime promise. |
 | Stage A / optional work | Invoice privacy, sponsorship, ZK and broader scripting remain deferred or future research. | No new opcode, general activation framework or second wallet authority is approved. |
 
-## 2. Active implementation PR snapshot
+## 2. Current implementation and follow-up snapshot
 
-**Merged into master**
+| PR | Final producer source / merge | Evidence / remaining boundary |
+|---|---|---|
+| #34 Mining | `97a38771` / `d0412f4e` | H3 PASS; physical ASIC, full-depth node IBD/pruning/archive and public launch remain separate. |
+| #37 Wallet | `bf43457d` / `8956a469` | Wallet Stage B/H4 and supplement PASS; residual qualification in #58. |
+| #35 Services | `d41d5f26` / `3504f693` | H5_JOIN=PASS, sibling mode; G7/G8/G9 follow-up in #55. |
 
-| PR | Result |
-|---|---|
-| [#29 Sync](https://github.com/qaspa-org/qaspa/pull/29) | Merged 8 Dec. Upstream Sync is part of master; do not treat it as an open PR. |
-| [#33 Core](https://github.com/qaspa-org/qaspa/pull/33) | Merged 8 Dec. PQ Payment v1 candidate spec, implementation and reference corpus are in master; final public freeze/review/qualification remain separate. |
+Mining #34 `97a38771` / H3 [48224576042](https://github.com/qaspa-org/qaspa/actions/runs/48224576042); Wallet #37 `bf43457d` / H4 and supplement [48307677962](https://github.com/qaspa-org/qaspa/actions/runs/48307677962); Services #35 `d41d5f26` / H5 [48313247332](https://github.com/qaspa-org/qaspa/actions/runs/48313247332). The actual H5 job 148335904577 logged H5_JOIN=PASS in sibling mode against those H3/H4 runs; Chromium 7 passed, zero skipped/failed/flaky. Wallet H4 artifact 16290807481 has GitHub-reported SHA-256 7052ba6d4695d785e35dbf30f7975e1587c772a6321ceb587dbc3adb2e8e08c9. This is recorded producer-source evidence, not a new independent download/hash verification or a combined master receipt.
 
-**Open Stage B candidates — exact-head snapshot**
+[Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, initial head `09ef27e3`) owns residual W3–W5/G4 tests and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `839c45ad`) owns service-side G7/G8/G9, including integrated three-node E2E, recovery, release bundle and runbook. Both are Draft; base master. Neither owns independent public identity, full-depth node pruning, physical ASIC, public economics or release authorization. No second wallet/backend, signer, ledger or duplicate service PR.
 
-| PR | Exact head | State / exact checks | Remaining work |
-|---|---|---|---|
-| [#34 Mining](https://github.com/qaspa-org/qaspa/pull/34) | `e2498d261001541726ddedc554d5359d11387b90` | Open, non-draft, mergeable; 41 COMMENTED reviews, no independent APPROVED. Tests `48082097869`, PQ Core `48082097859`, ML-DSA E2E `48082097874` and Mining Network Baseline/H3 `48082097853` PASS. Upstream Sync Package Trial `48082097773` is not a full PASS: its macOS TLS job was cancelled (other listed jobs succeeded). | Preserve genuine H3 artifact `16180889982`. Finish/reconcile the cancelled package-trial lane without treating cancellation as success; close remaining reward/IBD/pruning qualification and physical ASIC G5 before claiming miner-facing public readiness. |
-| [#35 Services](https://github.com/qaspa-org/qaspa/pull/35) | `a5ce161aa0ae472a3185c00aea639c3f520ab0a8` | Open Draft, mergeable; review disposition CHANGES_REQUESTED. Tests `48049293787`, PQ Core `48049294222`, ML-DSA E2E `48049293843`, API `48049293753`, Explorer `48049293878`, Python `48049294015`, Sync Package Trial `48049293827` and scoped H5 `48049293770` PASS. | H5 used older producer heads (Wallet `ef9447d9`, Mining `d7079f7`); it is not same-current-producer or same-master qualification. Fix forwarded-client-IP/rate-limit trust and the combined workflow's same-checkout/fail-closed behavior; retain H5 only as scoped evidence until the final combined candidate is qualified. |
-| [#37 Wallet](https://github.com/qaspa-org/qaspa/pull/37) | `96db600bf6b736381de713a25bb51016b4f5ead3` | Open, non-draft, mergeable; review disposition CHANGES_REQUESTED (2). PQ Core `48121743617` and Sync Package Trial `48121743579` PASS. General Tests `48121743678` and Wallet Stage B/H4 `48121743815` are in progress; current H4 is not yet PASS. | The selected-chain conflicting-reorg proof and two-branch regression are now present. Remaining review findings include the exclusive-temp ownership cleanup in backup publication and independent identity/genesis/sync verification on the separate watch RPC. Bounded shutdown of the temporary RPC client's background services also needs verification; the leak concern is not yet reproduced. Do not reuse H4 from an older SHA. |
+Combined master runs [H3 48314187874](https://github.com/qaspa-org/qaspa/actions/runs/48314187874), [H4 48314188004](https://github.com/qaspa-org/qaspa/actions/runs/48314188004), [H5 48314188071](https://github.com/qaspa-org/qaspa/actions/runs/48314188071) and Tests 48314187882 were in progress at this snapshot. Do not promote sibling evidence or a pending run into combined PASS. Package Trial failed on the final #37 and #35 heads (48307677967, 48313247521); retain those failures until explicitly reconciled.
 
-**Branch ancestry:** the 20 commits between the current PR base and master change 11 documentation paths only; no production runtime source path changed in that delta. Reconcile the documentation overlap before merge, then re-check the exact PR heads and affected workflows.
-
-**Other open drafts:** [#18 upstream synchronization plan](https://github.com/qaspa-org/qaspa/pull/18), [#23 upstream spin/hash-package trial](https://github.com/qaspa-org/qaspa/pull/23), [#20 API/secret hardening](https://github.com/qaspa-org/qaspa/pull/20), and [#19 deferred Stage A receive proposal](https://github.com/qaspa-org/qaspa/pull/19). They are separate scopes; do not merge them wholesale or treat them as Stage B E2E completion.
-
-**Do not infer:** a merged Sync/Core base, passing subsystem workflow, H3/H4/H5 receipt or mergeable GitHub state is not Public Testnet-ready or Mainnet-ready. The independent Qaspa chain identity/Genesis, current-head review, complete wallet money path, full network recovery and release gates still govern.
+**Do not infer:** a merged feature or passing subsystem receipt is not Public Testnet/Mainnet readiness. G0–G9 and owner decisions still govern. Other open PRs retain their own scopes; do not wholesale import them.
 
 ## 3. Research status
 
@@ -46,12 +39,12 @@
 |---|---|---|
 | RQ-01 UTXO commitment | Engineering comparison and native experimental evidence are complete enough for a decision package. | Owner decision on state-security claim/commitment; independent qualified crypto review; production implementation only after selection. |
 | RQ-02/03/08/09/14 protocol and PQ claims | Source audits and candidate protocol work exist. | Final public bytes, allowed money classes, RNG/security review and exact G0 qualification. |
-| RQ-06/13/15 wallet recovery and inventory | Covered random-key inventory and recovery implementation are in #37; current inventory is capped at 1,024. | Exact-current Wallet/H4 qualification, backup publication safety, watch-RPC identity verification, and an explicit public wallet lifetime/backup promise. |
+| RQ-06/13/15 wallet recovery and inventory | Covered random-key inventory and recovery merged in #37; current inventory is capped at 1,024. | Residual #58 qualification and explicit public wallet lifetime/backup promise. |
 | RQ-07/D18 resource economics | Benchmarks and source analysis exist. | Measured release profile, 10-BPS workload, fees/mass and reward consolidation budget. |
 | RQ-10 history completeness | Pruned IBD and services evidence exists. | Explicit supported archive/pruned history guarantees and fail-closed recovery behavior. |
-| RQ-16/17 Wallet acceptance/intent | The selected-chain acceptance anchor and conflicting-spend two-branch regression are now present in #37. | Exact-current-head native/E2E qualification and final review; preserve exact signed transaction vs confirmed intent. |
+| RQ-16/17 Wallet acceptance/intent | Selected-chain acceptance and conflicting-reorg tests are in merged #37; final source H4 PASS. | Preserve exact signed transaction vs confirmed intent; finish residual recovery cases in #58. |
 | RQ-18 mining launch distribution and pools | Source collection v10 checked 8 Dec: adds direct FAW, propagation-delay FAW, EFAW/eclipse interaction and pool-retaliation research to the miner fairness/churn, electricity-shock, Stratum/JDP, reward-sharing, FWAP and kHeavyHash rental evidence. Current-master blue/red/non-DAA reward and 1,000-DAA maturity audit remains source-level only. No launch/pool/payout design selected. | Build synchronized raw ASIC/rental/pool time series; model Qaspa-specific DAA/GHOSTDAG attack and reorg economics; replace the Poisson baseline with native blue/red/mergeset/maturity reward-variance simulation before D07/D17/D18/G9. |
-| RQ-19 public network bootstrap and routing resilience | Source collection v6 checked 8 Dec; master `03fc47ca` and active #34 (`e2498d26`), #35 (`a5ce161a`) and #37 (`96db600b`) retain the audited inherited identity/bootstrap gap. Current source still inherits Kaspa genesis/seeds/network identity; the P2P VersionMessage has no separate immutable Qaspa Chain ID/genesis field. | Critical existing P0-03/G1 work: implement fresh Qaspa identity/Genesis, bind P2P/RPC/address/signing/data paths/bridge/services, use Qaspa-specific seeds, and qualify cross-network rejection before gossip/IBD/relay; then collect multi-operator Testnet bootstrap/ASN/propagation evidence. RQ-19 does not select a seed operator or new trust infrastructure. |
+| RQ-19 public network bootstrap and routing resilience | Source collection v6 checked 8 Dec, before #34/#35/#37 merges; public independent identity/bootstrap qualification remains open. Current source still inherits Kaspa genesis/seeds/network identity; the P2P VersionMessage has no separate immutable Qaspa Chain ID/genesis field. | Critical existing P0-03/G1 work: implement fresh Qaspa identity/Genesis, bind P2P/RPC/address/signing/data paths/bridge/services, use Qaspa-specific seeds, and qualify cross-network rejection before gossip/IBD/relay; then collect multi-operator Testnet bootstrap/ASN/propagation evidence. RQ-19 does not select a seed operator or new trust infrastructure. |
 
 ## 4. What agents should read before changing anything
 
