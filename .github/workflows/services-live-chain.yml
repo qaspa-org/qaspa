@@ -188,7 +188,7 @@ jobs:
           current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
           current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
           if [ "$current_services" != "$services_head" ] || [ "$current_wallet" != "$wallet_head" ] || [ "$current_mining" != "$mining_head" ]; then
-            printf 'H5_JOIN=NOT_RUN (Services or producer head changed before H5)\\n' | tee services-evidence/h5-status.txt
+            printf 'H5_JOIN=NOT_RUN (Services or producer head changed before H5)\n' | tee services-evidence/h5-status.txt
             exit 0
           fi
           LIVE_H4_ARTIFACT="$artifact" services/e2e-tests/live-chain/run.sh 2>&1 | tee services-evidence/h5.log
