@@ -9,10 +9,7 @@ use kaspa_consensus_core::{
     hashing::sighash::SigHashReusedValuesUnsync,
     hashing::sighash_type::SIG_HASH_ALL,
     header::Header,
-    tx::{
-        MutableTransaction, ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput,
-        UtxoEntry,
-    },
+    tx::{MutableTransaction, ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
 };
 use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
@@ -81,11 +78,7 @@ struct TestNode {
 }
 
 impl TestNode {
-    async fn spawn(
-        id: usize,
-        seed_port: Option<u16>,
-        root: &Path,
-    ) -> Result<Self, Box<dyn Error>> {
+    async fn spawn(id: usize, seed_port: Option<u16>, root: &Path) -> Result<Self, Box<dyn Error>> {
         let rpc_port = free_port();
         let mut p2p_port = free_port();
         while p2p_port == rpc_port {
@@ -102,7 +95,7 @@ impl TestNode {
         command
             .arg("--simnet")
             .arg("--enable-unsynced-mining")
-            .arg("--unsafe-rpc")
+            .arg("--unsaferpc")
             .arg("--utxoindex")
             .arg("--disable-upnp")
             .arg("--nodnsseed")
@@ -150,10 +143,7 @@ impl TestNode {
         let log = read_log(&log_path);
         let _ = process.kill();
         let _ = process.wait();
-        Err(format!(
-            "kaspad node {id} did not become ready on gRPC port {rpc_port}; last error: {last_error}\n{log}"
-        )
-        .into())
+        Err(format!("kaspad node {id} did not become ready on gRPC port {rpc_port}; last error: {last_error}\n{log}").into())
     }
 
     async fn peer_count(&self) -> Result<usize, Box<dyn Error>> {
@@ -221,9 +211,7 @@ impl TestNode {
             .get_utxos_by_address(address)
             .await?
             .into_iter()
-            .filter(|utxo| {
-                !utxo.is_coinbase || utxo.block_daa_score.saturating_add(COINBASE_MATURITY) <= virtual_daa_score
-            })
+            .filter(|utxo| !utxo.is_coinbase || utxo.block_daa_score.saturating_add(COINBASE_MATURITY) <= virtual_daa_score)
             .collect())
     }
 
@@ -241,12 +229,7 @@ impl TestNode {
         Ok(false)
     }
 
-    async fn wait_for_output(
-        &self,
-        address: &Address,
-        transaction_id: Hash,
-        amount: u64,
-    ) -> Result<Option<UtxoInfo>, Box<dyn Error>> {
+    async fn wait_for_output(&self, address: &Address, transaction_id: Hash, amount: u64) -> Result<Option<UtxoInfo>, Box<dyn Error>> {
         for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
             if let Some(output) = self
                 .get_utxos_by_address(address)
@@ -347,12 +330,7 @@ fn create_signed_transaction(
     let inputs = utxos
         .iter()
         .map(|utxo| {
-            TransactionInput::new(
-                TransactionOutpoint { transaction_id: utxo.transaction_id, index: utxo.index },
-                vec![],
-                0,
-                1,
-            )
+            TransactionInput::new(TransactionOutpoint { transaction_id: utxo.transaction_id, index: utxo.index }, vec![], 0, 1)
         })
         .collect::<Vec<_>>();
 
@@ -446,10 +424,7 @@ impl SchnorrWallet {
     }
 }
 
-async fn fund_wallet(
-    network: &TestNetwork,
-    address: &Address,
-) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
+async fn fund_wallet(network: &TestNetwork, address: &Address) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
     network.nodes[0].mine_blocks(address, COINBASE_MATURITY + 10).await?;
     assert!(network.wait_for_peers_at_daa().await?, "peer nodes did not synchronize the funding chain");
     let utxos = network.nodes[0].get_spendable_utxos(address).await?;
@@ -474,10 +449,7 @@ async fn test_mldsa_transaction_creation_and_mining() -> Result<(), Box<dyn Erro
     let transaction_id = network.nodes[0].submit_transaction(&transaction).await?;
     assert_eq!(transaction_id, transaction.id(), "RPC returned a different transaction ID");
 
-    assert!(
-        network.nodes[1].wait_for_mempool(transaction_id).await?,
-        "exact ML-DSA transaction did not reach the peer mempool"
-    );
+    assert!(network.nodes[1].wait_for_mempool(transaction_id).await?, "exact ML-DSA transaction did not reach the peer mempool");
 
     let mined = network.nodes[0].mine_blocks(&wallet.address, 1).await?;
     assert_eq!(mined.len(), 1);
@@ -577,11 +549,7 @@ async fn test_mldsa_transaction_propagation() -> Result<(), Box<dyn Error>> {
     assert_eq!(transaction_id, transaction.id());
 
     for (index, peer) in network.nodes.iter().enumerate().skip(1) {
-        assert!(
-            peer.wait_for_mempool(transaction_id).await?,
-            "exact ML-DSA transaction did not reach peer node {}",
-            index + 1
-        );
+        assert!(peer.wait_for_mempool(transaction_id).await?, "exact ML-DSA transaction did not reach peer node {}", index + 1);
     }
     network.mark_completed();
     Ok(())
