@@ -5,6 +5,8 @@ usage: observe.py <host:port> utxos <address>...      -> JSON {"txid:index": [am
        observe.py <host:port> mempool <txid>           -> JSON {"found": bool, "signature_scripts": [...]}
        observe.py <host:port> synced                   -> JSON {"synced": bool}
        observe.py <host:port> genesis <hash>           -> JSON {"found": bool, "parentless": bool}
+       observe.py <host:port> selected <genesis> <txid>... -> selected-chain acceptance from genesis
+       observe.py <host:port> selected --current <txid>... -> selected-chain acceptance using node genesis
        observe.py <host:port> dag                      -> JSON {"virtual_daa": n, "blocks": n, "tips": [...]}
 
 The gRPC client is the generic one under services/indexer/kaspad (a test tool here; the wallet does not use it).
@@ -48,7 +50,14 @@ def main():
         header = r.get("block", {}).get("header", {})
         print(json.dumps({"found": not r.get("error") and bool(header), "parentless": not header.get("parents")}))
     elif what == "selected":
-        genesis, *txids = args
+        if args and args[0] == "--current":
+            info = rpc(target, "getServerInfoRequest")["getServerInfoResponse"]
+            genesis = info.get("genesisHash")
+            if not genesis:
+                raise SystemExit("node did not report its genesis hash")
+            txids = args[1:]
+        else:
+            genesis, *txids = args
         r = rpc(target, "getVirtualSelectedParentChainFromBlockRequest",
                 {"startHash": genesis, "includeAcceptedTransactionIds": True})["getVirtualSelectedParentChainFromBlockResponse"]
         if r.get("error"):
