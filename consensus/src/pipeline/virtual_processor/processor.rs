@@ -183,11 +183,7 @@ mod pruning_utxo_multiset_tests {
         let state_after_failure = {
             let virtual_stores = processor.virtual_stores.read();
             let state = virtual_stores.state.get().unwrap();
-            (
-                state.ghostdag_data.selected_parent,
-                state.daa_score,
-                state.multiset.clone().finalize(),
-            )
+            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
         };
         assert_eq!(state_after_failure, state_before);
         assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).unwrap().is_some());
