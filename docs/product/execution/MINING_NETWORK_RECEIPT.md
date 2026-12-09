@@ -1265,7 +1265,7 @@ format or consensus reward rules.
 
 ### Source and implementation
 
-- Current exact PR head at this checkpoint: `885e9fd71104a3b3cad651e3c06cae3db9020adc`; this includes the Rust IBD result-type correction and no-cache chunk writes, plus the existing production-path regression/benchmark. The latest change also propagates virtual-store clear errors.
+- Current exact PR head at this checkpoint: `0cdc9651fda1e5dc37100627e6b4d68ff9184dca`; this includes the Rust IBD result-type correction and no-cache chunk writes, plus the existing production-path regression/benchmark. The latest change also propagates virtual-store clear errors.
 - The implementation history includes `55640163e9c9b11f730c312a837f149bc0a4afed` (duplicate rejection), `8e9e7efdd81140c12f20fb57fd346e12c966ed72` (persisted-store rehash), `2775fdbad327c2eedf8b7d399bba82dc1fcc8aa7` (real RocksDB production-path regression), `29a04386b90d6aa2e6f9ab72321701ce4202fb8f` (10k benchmark), and `7c6668569668836a0b13f55623c46b9d6f1cb6c3` (IBD closure result type).
 - Core implementation: `55640163e9c9b11f730c312a837f149bc0a4afed`; persisted-store rehash and test helper: `8e9e7efdd81140c12f20fb57fd346e12c966ed72`; production-path regression: `2775fdbad327c2eedf8b7d399bba82dc1fcc8aa7`; 10,000-entry comparison benchmark: `29a04386b90d6aa2e6f9ab72321701ce4202fb8f`.
 - Parent intake: ordinary two-parent merge `73ef482527002aa5010febcc70c1179ef4c1f67f` (Mining `8e9e7efd` + current master `bc8f0e04`).
@@ -1286,6 +1286,7 @@ The import path now:
 - `pruning_point_utxo_import_tests::production_append_rejects_duplicates_before_store_or_multiset_mutation` — real temporary RocksDB-backed `TestConsensus`, cross-chunk and same-chunk rejection, unchanged MuHash on failure, and unique control after rejected write
 - `pruning_point_utxo_import_tests::measures_duplicate_preflight_overhead_against_streaming_store_write` — 10,000 unique outpoints, previous no-cache streaming write + MuHash baseline versus checked no-cache append, equal final MuHash, measured microseconds without a flaky timing threshold
 - `pruning_utxo_multiset_tests::persisted_store_multiset_matches_the_exact_imported_outpoint_set` — positive exact-set control and negative truncated-store assertion
+- `pruning_utxo_multiset_tests::import_rejects_a_persisted_store_that_differs_from_the_authenticated_multiset` — real `TestConsensus` import path, writes an extra persisted outpoint and verifies the authenticated empty-genesis multiset is rejected by the production persisted-store rehash
 
 These tests and benchmark are **implemented but not yet claimed PASS** at this receipt snapshot. Exact-head workflows were triggered for `9cb41fa2`: Mining Baseline `48193831632`, PQ Core `48193831710`, Tests `48193831590`, ML-DSA `48193831600` and Package Trial `48193831640`. Check PR #34's live checks for their current states; queued/in-progress is not PASS. Queued/in-progress is not PASS. The benchmark output is retained in the Mining Baseline artifact.
 
