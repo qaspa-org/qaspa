@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5/middleware"
 	"go.uber.org/zap"
 	"golang.org/x/time/rate"
 )
@@ -17,30 +18,24 @@ func RequestLogger(logger *zap.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 
-			// Wrap response writer to capture status code
-			wrapped := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
-
+			// Preserve optional HTTP interfaces required by WebSocket and streaming handlers.
+			wrapped := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(wrapped, r)
+
+			status := wrapped.Status()
+			if status == 0 {
+				status = http.StatusOK
+			}
 
 			logger.Info("HTTP request",
 				zap.String("method", r.Method),
 				zap.String("path", r.URL.Path),
-				zap.Int("status", wrapped.statusCode),
+				zap.Int("status", status),
 				zap.Duration("duration", time.Since(start)),
 				zap.String("peer_ip", peerIP(r)),
 			)
 		})
 	}
-}
-
-type responseWriter struct {
-	http.ResponseWriter
-	statusCode int
-}
-
-func (rw *responseWriter) WriteHeader(code int) {
-	rw.statusCode = code
-	rw.ResponseWriter.WriteHeader(code)
 }
 
 // SecurityHeaders adds security headers to responses
@@ -58,12 +53,14 @@ func SecurityHeaders(next http.Handler) http.Handler {
 
 // RateLimiter implements per-IP rate limiting
 type RateLimiter struct {
-	visitors map[string]*visitor
-	mu       sync.RWMutex
-	r        rate.Limit
-	b        int
-	stopCh   chan struct{}
-	maxSize  int
+	visitors        map[string]*visitor
+	mu              sync.RWMutex
+	r               rate.Limit
+	b               int
+	stopCh          chan struct{}
+	stopOnce        sync.Once
+	maxSize         int
+	overflowLimiter *rate.Limiter
 }
 
 type visitor struct {
@@ -75,11 +72,12 @@ const defaultMaxVisitors = 10000
 
 func NewRateLimiter(rps int, burst int) *RateLimiter {
 	rl := &RateLimiter{
-		visitors: make(map[string]*visitor),
-		r:        rate.Limit(rps),
-		b:        burst,
-		stopCh:   make(chan struct{}),
-		maxSize:  defaultMaxVisitors,
+		visitors:        make(map[string]*visitor),
+		r:               rate.Limit(rps),
+		b:               burst,
+		stopCh:          make(chan struct{}),
+		maxSize:         defaultMaxVisitors,
+		overflowLimiter: rate.NewLimiter(rate.Limit(rps), burst),
 	}
 
 	// Start cleanup goroutine
@@ -90,7 +88,7 @@ func NewRateLimiter(rps int, burst int) *RateLimiter {
 
 // Stop stops the cleanup goroutine
 func (rl *RateLimiter) Stop() {
-	close(rl.stopCh)
+	rl.stopOnce.Do(func() { close(rl.stopCh) })
 }
 
 func (rl *RateLimiter) getVisitor(ip string) *rate.Limiter {
@@ -99,14 +97,10 @@ func (rl *RateLimiter) getVisitor(ip string) *rate.Limiter {
 
 	v, exists := rl.visitors[ip]
 	if !exists {
-		// Check if we've reached max size to prevent unbounded growth
+		// Unknown peers share a bounded overflow limiter until entries expire.
+		// Preserve the existing budget of every tracked active peer.
 		if len(rl.visitors) >= rl.maxSize {
-			// Evict batch of oldest entries (10% of max) to prevent frequent eviction
-			evictCount := rl.maxSize / 10
-			if evictCount < 1 {
-				evictCount = 1
-			}
-			rl.evictOldest(evictCount)
+			return rl.overflowLimiter
 		}
 		limiter := rate.NewLimiter(rl.r, rl.b)
 		rl.visitors[ip] = &visitor{limiter, time.Now()}
@@ -116,29 +110,6 @@ func (rl *RateLimiter) getVisitor(ip string) *rate.Limiter {
 	// Update lastSeen directly in the map to avoid updating a copy
 	rl.visitors[ip].lastSeen = time.Now()
 	return v.limiter
-}
-
-// evictOldest removes the n oldest visitors. Caller must hold the write lock.
-func (rl *RateLimiter) evictOldest(n int) {
-	type ipTime struct {
-		ip   string
-		time time.Time
-	}
-	candidates := make([]ipTime, 0, len(rl.visitors))
-	for ip, vis := range rl.visitors {
-		candidates = append(candidates, ipTime{ip, vis.lastSeen})
-	}
-	// Simple selection: find n oldest
-	for i := 0; i < n && i < len(candidates); i++ {
-		minIdx := i
-		for j := i + 1; j < len(candidates); j++ {
-			if candidates[j].time.Before(candidates[minIdx].time) {
-				minIdx = j
-			}
-		}
-		candidates[i], candidates[minIdx] = candidates[minIdx], candidates[i]
-		delete(rl.visitors, candidates[i].ip)
-	}
 }
 
 func (rl *RateLimiter) cleanup() {
