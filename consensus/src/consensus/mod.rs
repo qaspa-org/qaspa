@@ -285,7 +285,14 @@ mod pruning_point_utxo_import_tests {
         let baseline_started = Instant::now();
         {
             let mut pruning_meta = baseline.pruning_meta_stores.write();
-            pruning_meta.utxo_set.write_many(&entries).unwrap();
+            pruning_meta
+                .utxo_set
+                .write_from_iterator_without_cache(
+                    entries
+                        .iter()
+                        .map(|(outpoint, entry)| (*outpoint, Arc::new(entry.clone()))),
+                )
+                .unwrap();
         }
         let baseline_multiset = baseline.virtual_processor.install(|| {
             entries
@@ -1355,7 +1362,11 @@ impl ConsensusApi for Consensus {
 
         pruning_meta_write
             .utxo_set
-            .write_many(utxoset_chunk)
+            .write_from_iterator_without_cache(
+                utxoset_chunk
+                    .iter()
+                    .map(|(outpoint, entry)| (*outpoint, Arc::new(entry.clone()))),
+            )
             .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
         // Parallelize processing using the context of an existing thread pool.

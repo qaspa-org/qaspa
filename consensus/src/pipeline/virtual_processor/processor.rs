@@ -1212,7 +1212,10 @@ impl VirtualStateProcessor {
             let mut virtual_write = self.virtual_stores.write();
             let mut persisted_multiset = MuHash::new();
 
-            virtual_write.utxo_set.clear().unwrap();
+            virtual_write
+                .utxo_set
+                .clear()
+                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
             for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
                 let entries: Vec<_> = chunk
                     .collect::<Result<_, _>>()
