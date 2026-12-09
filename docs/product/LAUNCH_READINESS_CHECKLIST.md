@@ -8,7 +8,7 @@
 
 | Stage | Meaning | What it does not mean |
 |---|---|---|
-| Internal/devnet | Disposable network for implementation, test-only parameter overrides and integrated E2E. | Not a public launch, not production economics, not proof of Mainnet readiness. |
+| Internal/devnet | Controlled development network with explicit test-only rules; disposable rehearsals and persistent shared pilots have distinct lifecycle contracts. | Not a public launch, not production economics, not proof of Mainnet readiness. |
 | Public Testnet | Public candidate chain for independent operators, miners, wallets, pools (if selected), services, sync and adversarial testing. | Not a public monetary launch; testnet parameters and keys must remain separate from Mainnet. |
 | Mainnet | Irreversible public genesis and monetary history under the final approved protocol, economic and operational policy. | Not a resettable test network. |
 
@@ -31,6 +31,10 @@ A check is complete only with repository, exact SHA, workflow/command, environme
 - **RESEARCH ONLY** — collect sources and unknowns; do not turn it into a new MVP feature or package.
 
 One checklist item may require more than one type. A research report is not implementation evidence, and a code path existing is not qualification.
+### Immediate closed pilot — 9 December 2026
+
+The owner selected a shared single-server environment for the owner and Artem before the public milestone; see the [canonical pilot scope](QASPA_MVP.md#closed-shared-pilot--owner-clarification-9-december-2026). Use real PoW, mature rewards and PQ payments on the existing controlled profile. Persistent stop/restart preserves chain/service/wallet state; explicit reset is separate. Record single-host functional recovery evidence and actual mining cadence. Public-only items below remain open for Public Testnet and do not prevent running the pilot. Passing this intermediate milestone neither marks the full integration Goal DONE nor qualifies public topology, independent operators, physical ASICs or release security claims.
+
 ## 2. Before a Public Testnet
 
 The public testnet should use the near-final B transaction/consensus candidate, but with a clearly separate testnet genesis, supply, keys and operational profile. These checks are the existing MVP/G0–G8 scope organized as a testnet milestone, not new gate IDs. The current residual implementation estimate is **900–2,500 LOC** (confidence 5/10); see [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md) for per-package LOC, complexity, owners, current evidence and exact E2E closure. This is not a launch-readiness claim.
