@@ -1308,7 +1308,7 @@ This entry supersedes the open-PR and historical qualification status in earlier
 - Merge method: **Squash**. Merge commit: `d0412f4e5eeb95e58ac1fc62fc28de1c3386834b`.
 - GitHub reports `merged=true`; comparing `master` with the merge commit reports `identical` (0 ahead / 0 behind).
 - Parent chain: Sync #29 and Core #33 were already merged into `master`; PR #40 merged `master` into the Mining child branch; PR #34 then merged the Mining feature into `master`. These are distinct directions and are not interchangeable.
-- After the squash, comparing the old source branch to current master reports divergence (257 commits on the old branch are not ancestors of master; current master is 5 commits ahead of the old branch, including four documentation commits after the squash). The merge base remains the pre-merge master snapshot. This is expected because squash creates a new target commit; it does not mean the PR's file changes are absent. **Do not merge `mvp/mining-network` into `master` again.** Verify the merge commit/tree instead. Retire the source branch only as a separate cleanup after checking for dependents.
+- After the squash, comparing the old source branch to current master reports divergence because the source branch retains its original commits and the target has a new squash commit plus later documentation-only updates. The merge commit remains an ancestor of current master. This is expected because squash creates a new target commit; it does not mean the PR's file changes are absent. **Do not merge `mvp/mining-network` into `master` again.** Verify the merge commit/tree instead. Retire the source branch only as a separate cleanup after checking for dependents.
 
 ### Exact Mining qualification — source `97a38771`
 
