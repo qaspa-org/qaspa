@@ -384,7 +384,7 @@ fn create_signed_transaction(
             SIG_HASH_ALL,
             &reused_values,
         );
-        let mut signature = sign_message(sighash.as_bytes())?;
+        let mut signature = sign_message(&sighash.as_bytes())?;
         signature.push(SIG_HASH_ALL.to_u8());
         mutable.tx.inputs[index].signature_script = ScriptBuilder::new().add_data(&signature).unwrap().drain();
     }
