@@ -3,7 +3,7 @@ use crate::log_colors::LogColors;
 use hex;
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -13,6 +13,35 @@ use tokio::sync::mpsc;
 #[derive(Debug, thiserror::Error)]
 #[error("disconnecting")]
 pub struct ErrorDisconnected;
+
+/// Release the write lock on cancellation, and close sockets that may contain
+/// a partially written JSON frame instead of reusing them.
+struct PendingWrite<'a> {
+    busy: &'a AtomicBool,
+    ctx: &'a StratumContext,
+    slot: &'a Mutex<Option<tokio::io::WriteHalf<TcpStream>>>,
+    half: Option<tokio::io::WriteHalf<TcpStream>>,
+    completed: bool,
+}
+
+impl Drop for PendingWrite<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            // write_all is not cancellation-safe: it may already have emitted
+            // some bytes. Disconnect rather than append another JSON frame.
+            self.ctx.disconnect();
+        }
+        if let Some(half) = self.half.take() {
+            // Serialize restoration with disconnect's removal of the socket.
+            let mut slot = self.slot.lock();
+            if !self.ctx.disconnecting.load(Ordering::Acquire) {
+                *slot = Some(half);
+            }
+        }
+        // A disconnected socket half has been dropped before releasing the lock.
+        self.busy.store(false, Ordering::Release);
+    }
+}
 
 /// Context summary for logging
 #[derive(Debug, Clone)]
@@ -29,6 +58,7 @@ pub struct StratumContext {
     pub remote_addr: String,
     pub remote_port: u16,
     pub wallet_addr: Arc<Mutex<String>>,
+    authorization_epoch: Arc<AtomicU64>,
     pub worker_name: Arc<Mutex<String>>,
     pub canxium_addr: Arc<Mutex<String>>,
     pub remote_app: Arc<Mutex<String>>,
@@ -55,6 +85,7 @@ impl StratumContext {
             remote_addr,
             remote_port,
             wallet_addr: Arc::new(Mutex::new(String::new())),
+            authorization_epoch: Arc::new(AtomicU64::new(0)),
             worker_name: Arc::new(Mutex::new(String::new())),
             canxium_addr: Arc::new(Mutex::new(String::new())),
             remote_app: Arc::new(Mutex::new(String::new())),
@@ -67,6 +98,25 @@ impl StratumContext {
             write_half: Arc::new(Mutex::new(Some(write_half))),
             on_disconnect,
         })
+    }
+
+    /// Invalidate previously issued work on every successful authorization,
+    /// including A -> B -> A where the receiver string returns to its old value.
+    pub fn set_authorized_address(&self, address: String) {
+        let mut current = self.wallet_addr.lock();
+        *current = address;
+        self.authorization_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Read the payout and its generation under the same existing mutex.
+    pub fn authorization_snapshot(&self) -> (String, u64) {
+        let current = self.wallet_addr.lock();
+        (current.clone(), self.authorization_epoch.load(Ordering::Acquire))
+    }
+
+    /// Read while holding wallet_addr when an atomic payout/job decision is needed.
+    pub fn authorization_epoch(&self) -> u64 {
+        self.authorization_epoch.load(Ordering::Acquire)
     }
 
     /// Check if client is connected
@@ -493,33 +543,25 @@ impl StratumContext {
             return Err(ErrorDisconnected);
         }
 
-        for attempt in 0..3 {
+        for _ in 0..3 {
             if self.write_lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-                // Extract write half (drop guard before await)
-                let write_half_opt = {
-                    let mut write_guard = self.write_half.lock();
-                    write_guard.take()
+                let mut pending = PendingWrite {
+                    busy: &self.write_lock,
+                    ctx: self,
+                    slot: &self.write_half,
+                    half: self.write_half.lock().take(),
+                    completed: false,
                 };
 
-                let result = if let Some(mut write_half) = write_half_opt {
+                let result = if let Some(half) = pending.half.as_mut() {
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-
-                    // Try to write directly (no need to wait for writable)
-                    let write_result = tokio::time::timeout_at(deadline, write_half.write_all(data)).await;
-
-                    // Put write half back regardless of result
-                    {
-                        let mut write_guard = self.write_half.lock();
-                        *write_guard = Some(write_half);
-                    }
-
-                    write_result
+                    tokio::time::timeout_at(deadline, half.write_all(data)).await
                 } else {
-                    self.write_lock.store(false, Ordering::Release);
                     return Err(ErrorDisconnected);
                 };
-
-                self.write_lock.store(false, Ordering::Release);
+                pending.completed = matches!(&result, Ok(Ok(())));
+                // Cancellation or a partial/failed write closes the stream.
+                drop(pending);
 
                 match result {
                     Ok(Ok(_)) => return Ok(()),
@@ -529,14 +571,10 @@ impl StratumContext {
                         return Err(ErrorDisconnected);
                     }
                     Err(_) => {
-                        // Timeout on write - try again if we have attempts left
-                        if attempt < 2 {
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                            continue;
-                        } else {
-                            self.check_disconnect();
-                            return Err(ErrorDisconnected);
-                        }
+                        // write_all may have sent part of a JSON frame already.
+                        // Retrying from byte zero would corrupt the stream.
+                        self.check_disconnect();
+                        return Err(ErrorDisconnected);
                     }
                 }
             } else {
@@ -625,6 +663,11 @@ impl StratumContext {
                 let mut read_guard = self.read_half.lock();
                 read_guard.take()
             };
+
+            // The existing listener owns on_disconnect cleanup and removes
+            // this client from ClientHandler. The atomic swap above guarantees
+            // that this event is emitted once, even for concurrent teardown.
+            let _ = self.on_disconnect.send(Arc::new(self.clone()));
         }
     }
 
@@ -650,6 +693,7 @@ impl Clone for StratumContext {
             remote_addr: self.remote_addr.clone(),
             remote_port: self.remote_port,
             wallet_addr: self.wallet_addr.clone(),
+            authorization_epoch: self.authorization_epoch.clone(),
             worker_name: self.worker_name.clone(),
             canxium_addr: self.canxium_addr.clone(),
             remote_app: self.remote_app.clone(),
@@ -666,3 +710,81 @@ impl Clone for StratumContext {
 }
 
 use serde_json::Value;
+
+#[cfg(test)]
+mod cancelled_write_tests {
+    use super::*;
+    use crate::mining_state::MiningState;
+
+    #[tokio::test]
+    async fn disconnect_emits_one_listener_cleanup_event() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 42, stream, Arc::new(MiningState::new()), tx);
+        ctx.set_id(7);
+
+        ctx.disconnect();
+        let event = rx.try_recv().expect("disconnect must notify the existing listener");
+        assert!(!event.connected());
+        assert_eq!(event.id(), Some(7));
+        ctx.disconnect();
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)), "disconnect must emit once");
+    }
+
+    #[tokio::test]
+    async fn completed_write_cannot_restore_socket_after_disconnect() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 1, stream, Arc::new(MiningState::new()), tx);
+
+        ctx.write_lock.store(true, Ordering::Release);
+        let pending = PendingWrite {
+            busy: &ctx.write_lock,
+            ctx: &ctx,
+            slot: &ctx.write_half,
+            half: ctx.write_half.lock().take(),
+            completed: true,
+        };
+        assert!(pending.half.is_some());
+        ctx.disconnect();
+        drop(pending);
+
+        assert!(!ctx.connected());
+        assert!(ctx.write_half.lock().is_none(), "disconnect must not restore a completed write half");
+        assert!(!ctx.write_lock.load(Ordering::Acquire));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_a_blocked_write_disconnects_without_leaking_lock() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 1, stream, Arc::new(MiningState::new()), tx);
+
+        let writer = Arc::clone(&ctx);
+        let task = tokio::spawn(async move {
+            // The peer deliberately does not read. This write must suspend.
+            let payload = vec![b'x'; 16 * 1024 * 1024];
+            writer.write_data(&payload).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !ctx.write_lock.load(Ordering::Acquire) || ctx.write_half.lock().is_some() {
+                assert!(!task.is_finished(), "large blocked TCP write completed unexpectedly");
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("blocked write did not acquire its socket half");
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!ctx.write_lock.load(Ordering::Acquire), "cancelled write leaked its lock");
+        assert!(!ctx.connected(), "partial frame must never be reused after cancellation");
+        assert!(ctx.write_half.lock().is_none(), "cancelled socket must be closed");
+    }
+}

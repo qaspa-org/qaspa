@@ -1,0 +1,31 @@
+{
+  "schema": "qaspa.mining.h2-payout.v1",
+  "network": "pq-devnet-1",
+  "payout_address": "qaspa-dev11q0xvsxw40s362frhwshp6pwm4arc3smy2m36pz8kvdcxjjmgplmsyltqp9n",
+  "batch": {
+    "id": 0,
+    "digest": "4b44b3d34ef7e21d19c697edb99c2cc9bbb86ef42e0b886fd4f3f9dc2e367819",
+    "keys": {
+      "receive": 4,
+      "change": 4,
+      "payout": 1
+    }
+  },
+  "backup": {
+    "sha256": "bd1aa0530ef515b32c23ec9995269acd813d7c52dad466d58b279dfb9ecc8195",
+    "bytes": 849,
+    "source_path": "wallet/e2e/h2/wallet_h2_payout.backup",
+    "source_git_blob_sha": "afdda7cb35acacdd62f870a1918d46c8b127eb53"
+  },
+  "wallet_handoff": {
+    "repository": "qaspa-org/qaspa",
+    "branch": "mvp/wallet-storage",
+    "branch_head": "4586d46ab9f7f31ae0882298245cc0b6af52815c",
+    "source_commit": "a36359f5e17b585c8a5cfbb37f97b3c6b83c6436",
+    "fixture_path": "wallet/e2e/h2/wallet_h2_payout.json",
+    "fixture_git_blob_sha": "9ed73b067a4fcb86d6ca832667de9334132ab94b",
+    "transcript_path": "wallet/e2e/h2/wallet_h2_payout.transcript.jsonl",
+    "transcript_git_blob_sha": "6ef32bca837688d87a15903a56698df5ee518c24"
+  },
+  "custody_evidence": "Wallet handoff transcript records isolated backup verify and batch custody acknowledgement; the encrypted backup and password are not included."
+}
