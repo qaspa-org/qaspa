@@ -110,26 +110,14 @@ func (r *Repository) ScanByViewTag(ctx context.Context, viewTag uint8, fromDAASc
 func (r *Repository) ListOutputs(ctx context.Context, limit int, cursor string, unspentOnly bool, anchorHint string) (*app.ListResult, error) {
 	var cursorDAAScore uint64
 	var cursorTxID string
+	var cursorOutputIndex int32
 	hasCursor := false
 
-	// Parse cursor (format: "daa_score:tx_id" base64 encoded)
 	if cursor != "" {
-		decoded, err := base64.StdEncoding.DecodeString(cursor)
+		var err error
+		cursorDAAScore, cursorTxID, cursorOutputIndex, err = decodeOutputCursor(cursor)
 		if err != nil {
-			return nil, fmt.Errorf("%w: base64 decode failed", app.ErrInvalidCursor)
-		}
-		parts := strings.SplitN(string(decoded), ":", 2)
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("%w: expected format daa_score:tx_id", app.ErrInvalidCursor)
-		}
-		parsedScore, err := strconv.ParseUint(parts[0], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("%w: invalid daa_score", app.ErrInvalidCursor)
-		}
-		cursorDAAScore = parsedScore
-		cursorTxID = parts[1]
-		if cursorTxID == "" {
-			return nil, fmt.Errorf("%w: empty transaction_id", app.ErrInvalidCursor)
+			return nil, err
 		}
 		hasCursor = true
 	}
@@ -144,6 +132,7 @@ func (r *Repository) ListOutputs(ctx context.Context, limit int, cursor string, 
 			AnchorHint:    pgtype.Text{String: anchorHint, Valid: true},
 			BlockDaaScore: int64(cursorDAAScore),
 			TransactionID: cursorTxID,
+			OutputIndex:   cursorOutputIndex,
 			Limit:         queryLimit,
 		})
 		if err != nil {
@@ -165,6 +154,7 @@ func (r *Repository) ListOutputs(ctx context.Context, limit int, cursor string, 
 		rows, err := r.q.ListStealthOutputsUnspentWithCursor(ctx, sqlcdb.ListStealthOutputsUnspentWithCursorParams{
 			BlockDaaScore: int64(cursorDAAScore),
 			TransactionID: cursorTxID,
+			OutputIndex:   cursorOutputIndex,
 			Limit:         queryLimit,
 		})
 		if err != nil {
@@ -184,6 +174,7 @@ func (r *Repository) ListOutputs(ctx context.Context, limit int, cursor string, 
 			AnchorHint:    pgtype.Text{String: anchorHint, Valid: true},
 			BlockDaaScore: int64(cursorDAAScore),
 			TransactionID: cursorTxID,
+			OutputIndex:   cursorOutputIndex,
 			Limit:         queryLimit,
 		})
 		if err != nil {
@@ -205,6 +196,7 @@ func (r *Repository) ListOutputs(ctx context.Context, limit int, cursor string, 
 		rows, err := r.q.ListStealthOutputsAllWithCursor(ctx, sqlcdb.ListStealthOutputsAllWithCursorParams{
 			BlockDaaScore: int64(cursorDAAScore),
 			TransactionID: cursorTxID,
+			OutputIndex:   cursorOutputIndex,
 			Limit:         queryLimit,
 		})
 		if err != nil {
@@ -226,8 +218,7 @@ func (r *Repository) ListOutputs(ctx context.Context, limit int, cursor string, 
 	}
 	if len(outputs) > 0 && limit > 0 && len(outputs) == limit {
 		lastOutput := outputs[len(outputs)-1]
-		cursorData := fmt.Sprintf("%d:%s", lastOutput.BlockDAAScore, lastOutput.TransactionID)
-		nextCursor = base64.StdEncoding.EncodeToString([]byte(cursorData))
+		nextCursor = encodeOutputCursor(lastOutput)
 	}
 
 	return &app.ListResult{
@@ -464,4 +455,40 @@ func mapUnspentByAnchorWithCursorRows(rows []*sqlcdb.ListStealthOutputsUnspentBy
 		}
 	}
 	return outputs
+}
+
+
+// encodeOutputCursor produces a stable keyset cursor for the full output ordering.
+func encodeOutputCursor(output domain.StealthOutput) string {
+	cursorData := fmt.Sprintf("%d:%s:%d", output.BlockDAAScore, output.TransactionID, output.OutputIndex)
+	return base64.StdEncoding.EncodeToString([]byte(cursorData))
+}
+
+// decodeOutputCursor accepts the legacy two-field cursor and the current output-index cursor.
+// Legacy cursors retain their previous "after this transaction" behavior.
+func decodeOutputCursor(cursor string) (uint64, string, int32, error) {
+	decoded, err := base64.StdEncoding.DecodeString(cursor)
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("%w: base64 decode failed", app.ErrInvalidCursor)
+	}
+	parts := strings.Split(string(decoded), ":")
+	if len(parts) != 2 && len(parts) != 3 {
+		return 0, "", 0, fmt.Errorf("%w: expected format daa_score:tx_id[:output_index]", app.ErrInvalidCursor)
+	}
+	score, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("%w: invalid daa_score", app.ErrInvalidCursor)
+	}
+	if parts[1] == "" {
+		return 0, "", 0, fmt.Errorf("%w: empty transaction_id", app.ErrInvalidCursor)
+	}
+	outputIndex := int32(1<<31 - 1)
+	if len(parts) == 3 {
+		parsedIndex, err := strconv.ParseInt(parts[2], 10, 32)
+		if err != nil || parsedIndex < 0 {
+			return 0, "", 0, fmt.Errorf("%w: invalid output_index", app.ErrInvalidCursor)
+		}
+		outputIndex = int32(parsedIndex)
+	}
+	return score, parts[1], outputIndex, nil
 }
