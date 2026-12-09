@@ -14,7 +14,9 @@ import release
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = sorted(set(release.LOCKFILES) | set(release.PROTOCOL.values()) | set(release.PROFILE_SOURCES)
                  | {"crypto/muhash/src/lib.rs", "services/indexer/dbsession.py", "services/api/cmd/api/ready.go",
-                    "services/indexer/main.py", "services/socket/main.py"}
+                    "services/indexer/main.py", "services/socket/main.py", "services/explorer/package.json"}
+                 | {p.relative_to(ROOT).as_posix() for p in (ROOT / "services/release-bundle").iterdir()
+                    if p.is_file() and p.suffix in (".py", ".md", ".example")}
                  | {p.relative_to(ROOT).as_posix() for p in (ROOT / release.MIGRATIONS).glob("*.sql")})
 TOOLCHAIN = """rustc 1.93.0 (254b59607 2026-01-19)
 binary: rustc
@@ -194,6 +196,31 @@ class VerifyTest(Fixture):
         self.edit_manifest(lambda m: m["build"]["features"].append("devnet-prealloc"))
         self.rejects("unsupported feature(s) ['devnet-prealloc']")
 
+    def test_source_tree_identity(self):
+        tree = next(c for c in self.manifest["components"] if c["name"] == "indexer")
+        self.assertEqual(release.tree_hex(self.bundle / "services/indexer"), tree["git_tree"])
+        self.assertIn("services/release-bundle/release.py",
+                      next(c for c in self.manifest["components"] if c["name"] == "release-bundle")["files"])
+        # A consistently resealed edit still breaks the recorded git tree id, without a checkout.
+        self.put("services/indexer/main.py", b"print('patched')\n")
+        self.reseal()
+        self.rejects("indexer source does not match its git tree")
+
+    def test_source_mode_change(self):
+        path = self.bundle / "services/socket/main.py"
+        path.chmod(path.stat().st_mode | 0o100)
+        self.rejects("socket source does not match its git tree")
+
+    def test_extra_source_file(self):
+        self.put("services/socket/extra.py", b"")
+        self.reseal()
+        self.rejects("source component socket file set differs")
+
+    def test_explorer_runtime_lockfile(self):
+        self.put("services/explorer/package-lock.json", b"{}")
+        self.reseal()
+        self.rejects("explorer runtime input differs: services/explorer/package-lock.json")
+
     def test_symlinked_artifact(self):
         (self.bundle / "built-cli/kaspad").unlink()
         (self.bundle / "built-cli/kaspad").symlink_to("kaspa-cli")
@@ -205,6 +232,35 @@ class VerifyTest(Fixture):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("RELEASE_BUNDLE=REJECTED missing artifact", result.stderr)
+
+
+class CompareTest(Fixture):
+    def other(self):
+        other = self.tmp / "other"
+        other.mkdir()
+        for name in (release.MANIFEST, release.SEAL, "toolchain.txt"):
+            shutil.copy2(self.bundle / name, other / name)
+        return other
+
+    def test_identical_rebuild(self):
+        self.assertIn("identical", release.compare(self.bundle, self.other())[-1])
+
+    def test_differing_binary_needs_an_explanation(self):
+        other = self.other()
+        sums = (other / release.SEAL).read_text().replace(release.sha256(self.bundle / "services/bin/api"), "c" * 64)
+        (other / release.SEAL).write_text(sums)
+        with self.assertRaisesRegex(release.Rejected, r"unexplained rebuild differences: \['services/bin/api'\]"):
+            release.compare(self.bundle, other)
+        report = release.compare(self.bundle, other, ["services/bin/api=Go build id"])
+        self.assertIn("DIFFERENT services/bin/api: Go build id", report)
+
+    def test_identity_difference_is_rejected(self):
+        other = self.other()
+        manifest = json.loads((other / release.MANIFEST).read_text())
+        manifest["profile"]["digest"] = "d" * 64
+        (other / release.MANIFEST).write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(release.Rejected, r"rebuild identity differs: \['profile'\]"):
+            release.compare(self.bundle, other)
 
 
 if __name__ == "__main__":

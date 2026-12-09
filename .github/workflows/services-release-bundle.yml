@@ -1,0 +1,271 @@
+name: Services release bundle (G9.2 build, G9.5 clean install)
+
+# G9.2: release.py build from a clean checkout on Linux x86_64, verified with and without the checkout, negative
+# verifier cases against the real bundle, and an independent second build on another runner compared field by field.
+# G9.5/G9.8: a job without any checkout installs the downloaded bundle by running RUNBOOK.md literally
+# (services/release-bundle/rehearse.sh) and records measurements. Every binary input is the build of this commit.
+on:
+  pull_request:
+    paths-ignore: ['docs/**']
+  push:
+    branches: ['mvp/**', master]
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: services-release-bundle-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+
+jobs:
+  build:
+    name: Build A (release.py build, verify, negative cases)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      commit: ${{ steps.seal.outputs.commit }}
+      seal: ${{ steps.seal.outputs.seal }}
+      payout: ${{ steps.seal.outputs.payout }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/api/go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: release.py build (existing locked build commands)
+        run: |
+          set -euo pipefail
+          python3 -B services/release-bundle/release.py build --repo . --bundle "$RUNNER_TEMP/bundle" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          grep -E '^RELEASE_BUNDLE=GENERATED [0-9a-f]{40} ' "$RUNNER_TEMP/build.log"
+          test -z "$(git status --porcelain)"
+      - name: Verify without and with the checkout
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          python3 -B services/release-bundle/release.py verify --bundle "$RUNNER_TEMP/bundle" --expect-commit "$sha" | tee verify.log
+          grep -F "RELEASE_BUNDLE=VERIFIED $sha" verify.log | grep -F 'source NOT recomputed'
+          python3 -B services/release-bundle/release.py verify --bundle "$RUNNER_TEMP/bundle" --repo . --expect-commit "$sha" | tee verify-repo.log
+          grep -F "RELEASE_BUNDLE=VERIFIED $sha" verify-repo.log | grep -F 'source recomputed'
+      - name: Verifier rejects altered copies of the real bundle
+        run: |
+          set -euo pipefail
+          rejects() { # name expected-message: verify the altered copy, require that exact rejection
+            local out
+            if out="$(python3 -B services/release-bundle/release.py verify --bundle "$RUNNER_TEMP/neg-$1" 2>&1)"; then
+              echo "::error::altered bundle ($1) was accepted"; exit 1
+            fi
+            printf '%s: %s\n' "$1" "$out"
+            grep -qF "RELEASE_BUNDLE=REJECTED $2" <<<"$out"
+          }
+          copy() { cp -a "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/neg-$1"; }
+          copy flipped-byte
+          python3 - "$RUNNER_TEMP/neg-flipped-byte/built-cli/kaspad" <<'PY'
+          import sys
+          with open(sys.argv[1], "r+b") as f:
+              f.seek(4096); b = f.read(1); f.seek(4096); f.write(bytes([b[0] ^ 1]))
+          PY
+          rejects flipped-byte 'SHA-256 mismatch: built-cli/kaspad'
+          copy extra-file
+          cp "$RUNNER_TEMP/bundle/built-cli/kaspa-cli" "$RUNNER_TEMP/neg-extra-file/built-cli/kaspa-cli-extra"
+          rejects extra-file "unlisted artifact(s): ['built-cli/kaspa-cli-extra']"
+          copy missing-file
+          rm "$RUNNER_TEMP/neg-missing-file/services/bin/api"
+          rejects missing-file "missing artifact(s): ['services/bin/api']"
+          copy resealed-source
+          echo '# patched' >> "$RUNNER_TEMP/neg-resealed-source/services/indexer/main.py"
+          (cd services/release-bundle && python3 -B -c 'import sys, release
+          b = sys.argv[1]; files = release.bundle_files(b)
+          release.write_sums(f"{b}/{release.SEAL}", b, [f for f in files if f != release.SEAL])' "$RUNNER_TEMP/neg-resealed-source")
+          rejects resealed-source 'indexer source does not match its git tree'
+          echo "NEGATIVE_CASES=4/4 rejected"
+      - name: Seal, package and record the trust anchor
+        id: seal
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          seal="$(sha256sum < "$RUNNER_TEMP/bundle/artifact-inputs.sha256" | cut -d' ' -f1)"
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/meta-a"
+          tar -C "$RUNNER_TEMP/bundle" --sort=name --owner=0 --group=0 --numeric-owner -cf "$RUNNER_TEMP/out/qaspa-release-bundle.tar" .
+          cp "$RUNNER_TEMP/bundle/release-manifest.json" "$RUNNER_TEMP/bundle/artifact-inputs.sha256" "$RUNNER_TEMP/bundle/toolchain.txt" "$RUNNER_TEMP/meta-a/"
+          payout="$(python3 -c 'import json; print(json.load(open("testing/fixtures/pq_payment_v1.json"))["keys"][0]["address"])')"
+          tarsum="$(sha256sum "$RUNNER_TEMP/out/qaspa-release-bundle.tar" | cut -d' ' -f1)"
+          {
+            echo "commit=$sha"
+            echo "seal=$seal"
+            echo "payout=$payout"
+          } >> "$GITHUB_OUTPUT"
+          echo "BUNDLE commit $sha seal(artifact-inputs.sha256) $seal tar $tarsum $(du -b "$RUNNER_TEMP/out/qaspa-release-bundle.tar" | cut -f1) bytes"
+          {
+            echo "### Release bundle (build A)"
+            echo "- source commit: \`$sha\`"
+            echo "- trust anchor, SHA-256 of artifact-inputs.sha256: \`$seal\`"
+            echo "- tar SHA-256 (packaging only; not reproducible): \`$tarsum\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qaspa-release-bundle-${{ steps.seal.outputs.commit }}
+          path: ${{ runner.temp }}/out/qaspa-release-bundle.tar
+          if-no-files-found: error
+          compression-level: 6
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-meta-a-${{ steps.seal.outputs.commit }}
+          path: ${{ runner.temp }}/meta-a/
+          if-no-files-found: error
+
+  build-b:
+    name: Build B (independent runner, no cache)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/api/go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: release.py build and verify
+        run: |
+          set -euo pipefail
+          python3 -B services/release-bundle/release.py build --repo . --bundle "$RUNNER_TEMP/bundle"
+          python3 -B services/release-bundle/release.py verify --bundle "$RUNNER_TEMP/bundle" --repo . --expect-commit "$(git rev-parse HEAD)"
+          mkdir -p "$RUNNER_TEMP/meta-b"
+          cp "$RUNNER_TEMP/bundle/release-manifest.json" "$RUNNER_TEMP/bundle/artifact-inputs.sha256" "$RUNNER_TEMP/bundle/toolchain.txt" "$RUNNER_TEMP/meta-b/"
+          echo "runner $(uname -n) $(nproc) cpus"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-meta-b-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/meta-b/
+          if-no-files-found: error
+
+  compare:
+    name: Compare build A with build B
+    needs: [build, build-b]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: services/release-bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-meta-a-${{ needs.build.outputs.commit }}
+          path: ${{ runner.temp }}/a
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-meta-b-${{ needs.build.outputs.commit }}
+          path: ${{ runner.temp }}/b
+      - name: Identity fields equal; every differing file explained
+        run: |
+          set -euo pipefail
+          python3 -B services/release-bundle/release.py compare --bundle "$RUNNER_TEMP/a" --other "$RUNNER_TEMP/b" | tee compare.log
+          grep -E '^REBUILD_COMPARE ' compare.log >> "$GITHUB_STEP_SUMMARY"
+
+  clean-install:
+    name: Clean install from the bundle only (RUNBOOK.md, measurements)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qaspa
+          POSTGRES_PASSWORD: rehearsal-only-disposable
+          POSTGRES_DB: qaspa
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U qaspa -d qaspa"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      # No checkout: the only inputs are the downloaded bundle, the out-of-band commit and seal, and host software.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.10
+            3.11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Host packages (RUNBOOK.md section 0)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libpq-dev postgresql-client gcc curl util-linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: qaspa-release-bundle-${{ needs.build.outputs.commit }}
+          path: ${{ runner.temp }}/download
+      - name: Rehearse RUNBOOK.md literally
+        env:
+          QASPA_HOME: ${{ runner.temp }}/qaspa
+          QASPA_BUNDLE_TAR: ${{ runner.temp }}/download/qaspa-release-bundle.tar
+          QASPA_EXPECT_COMMIT: ${{ needs.build.outputs.commit }}
+          QASPA_EXPECT_SEAL: ${{ needs.build.outputs.seal }}
+          QASPA_DATABASE_URL: postgresql://qaspa:rehearsal-only-disposable@127.0.0.1:5432/qaspa
+          QASPA_RESTORE_DATABASE_URL: postgresql://qaspa:rehearsal-only-disposable@127.0.0.1:5432/qaspa_restored
+          MINER_PAYOUT_ADDRESS: ${{ needs.build.outputs.payout }}
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence
+        run: |
+          set -euo pipefail
+          test ! -e .git && test -z "$(ls -A)"
+          echo "workspace empty; cargo/go on PATH are runner-image tools and are never invoked"
+          harness="$RUNNER_TEMP/harness"
+          mkdir -p "$harness"
+          tar -xOf "$QASPA_BUNDLE_TAR" ./services/release-bundle/rehearse.sh >"$harness/rehearse.sh"
+          tar -xOf "$QASPA_BUNDLE_TAR" ./services/release-bundle/RUNBOOK.md >"$harness/RUNBOOK.md"
+          bash "$harness/rehearse.sh" "$harness/RUNBOOK.md" 2>&1 | tee "$RUNNER_TEMP/rehearsal.log"
+          grep -Fx '== REHEARSAL PASS' "$RUNNER_TEMP/rehearsal.log"
+          {
+            echo "### Clean-install rehearsal: PASS (commit \`$QASPA_EXPECT_COMMIT\`)"
+            echo '```'
+            cat "$EVIDENCE_DIR/steps.tsv"
+            cat "$EVIDENCE_DIR/measurements.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-clean-install-${{ needs.build.outputs.commit }}
+          path: |
+            ${{ runner.temp }}/evidence/
+            ${{ runner.temp }}/rehearsal.log
+          if-no-files-found: error
