@@ -296,7 +296,11 @@ mod pruning_point_utxo_import_tests {
 
         assert_eq!(baseline_multiset.finalize(), checked_multiset.finalize());
         eprintln!(
-            "PRUNING_UTXO_IMPORT_BENCH entries={} baseline_stream_write_us={} duplicate_checked_import_us={} added_us={}",
+            concat!(
+                "PRUNING_UTXO_IMPORT_BENCH entries={} ",
+                "baseline_stream_write_and_muhash_us={} ",
+                "duplicate_checked_import_us={} added_us={}"
+            ),
             entries.len(),
             baseline_elapsed.as_micros(),
             checked_elapsed.as_micros(),
