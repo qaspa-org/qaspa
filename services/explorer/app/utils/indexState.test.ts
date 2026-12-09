@@ -3,6 +3,7 @@ import {
   createIndexRefresher,
   createRefreshCoalescer,
   indexState,
+  QUERY_DEFAULTS,
   type ReadyResponse,
 } from "./indexState";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
@@ -109,6 +110,52 @@ describe("socket hints refetch REST", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(balanceFetches).toBe(3);
     unsubscribe.forEach((u) => u());
+    client.clear();
+  });
+});
+
+describe("the Dashboard's indexed supply under the production query defaults", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("is refetched from REST on a block hint and a reconnect, and never on a timer", async () => {
+    vi.useFakeTimers();
+    // root.tsx's defaults (staleTime: Infinity, no refetch interval); only retries are off for the test
+    const client = new QueryClient({ defaultOptions: { queries: { ...QUERY_DEFAULTS.queries, retry: false } } });
+    const rest = { circulatingSompi: "500000000000" }; // what GET /info/coinsupply answers now
+    let fetches = 0;
+    // the Dashboard's query (Dashboard.tsx): same key, same REST answer, enabled while the supply is verified
+    const supply = new QueryObserver(client, {
+      queryKey: ["coinSupply"],
+      queryFn: async () => {
+        fetches++;
+        return { ...rest };
+      },
+      enabled: true,
+    });
+    const unsubscribe = supply.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(supply.getCurrentResult().data).toEqual({ circulatingSompi: "500000000000" });
+
+    const refresher = createIndexRefresher(client, 1500);
+    // A reward is accepted: REST moves on. Without a hint nothing refetches it, however long the page stays open.
+    rest.circulatingSompi = "550000000000";
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(fetches).toBe(1);
+    // The block hint refetches the supply with the other indexed views; the event payload is not used.
+    (refresher.onBlockEvent as (event: unknown) => void)({ block_hash: "b2", circulatingSompi: "999" });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fetches).toBe(2);
+    expect(supply.getCurrentResult().data).toEqual({ circulatingSompi: "550000000000" });
+
+    // A missed hint is recovered by the reconnect.
+    rest.circulatingSompi = "600000000000";
+    refresher.onConnect();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fetches).toBe(3);
+    expect(supply.getCurrentResult().data).toEqual({ circulatingSompi: "600000000000" });
+
+    refresher.cancel();
+    unsubscribe();
     client.clear();
   });
 });

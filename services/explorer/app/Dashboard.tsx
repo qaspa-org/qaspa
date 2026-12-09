@@ -126,7 +126,7 @@ const Dashboard = () => {
           title="Indexed supply"
           value={
             supplyVerified && supply ? (
-              <Amount sompi={parseSompi(supply.circulatingSompi)} />
+              <Amount sompi={parseSompi(supply.circulatingSompi)} testId="indexed-supply" />
             ) : (
               <Unavailable why="Shown only when the index is complete and current." />
             )

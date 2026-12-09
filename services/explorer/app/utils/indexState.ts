@@ -94,8 +94,18 @@ const INDEXED_KEYS = new Set([
   "blocks",
   "topAddresses",
   "addressDistribution",
+  "coinSupply",
   "ready",
 ]);
+
+// The Explorer's QueryClient defaults (root.tsx): an indexed answer is never refetched on a timer, only on a socket
+// hint, a (re)connect, window focus or a reload, so every indexed query must be in INDEXED_KEYS.
+export const QUERY_DEFAULTS = {
+  queries: {
+    refetchOnWindowFocus: "always",
+    staleTime: Infinity,
+  },
+} as const;
 
 export const isIndexedQuery = (queryKey: QueryKey) => INDEXED_KEYS.has(String(queryKey[0]));
 

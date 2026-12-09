@@ -8,6 +8,7 @@ import Info from "./assets/info.svg";
 import Footer from "./footer/Footer";
 import Header from "./header/Header";
 import MainBox from "./layout/MainBox";
+import { QUERY_DEFAULTS } from "./utils/indexState";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { useState } from "react";
 import { isRouteErrorResponse, Links, Meta, Outlet, Scripts, ScrollRestoration } from "react-router";
@@ -64,14 +65,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: "always",
-      staleTime: Infinity,
-    },
-  },
-});
+const queryClient = new QueryClient({ defaultOptions: QUERY_DEFAULTS });
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   const description = (
