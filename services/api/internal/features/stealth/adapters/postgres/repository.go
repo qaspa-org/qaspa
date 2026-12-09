@@ -212,12 +212,7 @@ func (r *Repository) ListOutputs(ctx context.Context, limit int, cursor string, 
 		outputs = mapAllRows(rows)
 	}
 
-	var nextCursor string
-	hasMore := limit > 0 && len(outputs) > limit
-	if hasMore {
-		outputs = outputs[:limit]
-		nextCursor = encodeOutputCursor(outputs[len(outputs)-1])
-	}
+	outputs, nextCursor := paginateOutputs(outputs, limit)
 
 	return &app.ListResult{
 		Outputs:    outputs,
@@ -489,4 +484,14 @@ func decodeOutputCursor(cursor string) (uint64, string, int32, error) {
 		outputIndex = int32(parsedIndex)
 	}
 	return score, parts[1], outputIndex, nil
+}
+
+
+// paginateOutputs returns a next cursor only when the limit+1 query proves another page exists.
+func paginateOutputs(outputs []domain.StealthOutput, limit int) ([]domain.StealthOutput, string) {
+	if limit <= 0 || len(outputs) <= limit {
+		return outputs, ""
+	}
+	page := outputs[:limit]
+	return page, encodeOutputCursor(page[len(page)-1])
 }
