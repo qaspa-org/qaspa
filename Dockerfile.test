@@ -33,6 +33,7 @@ COPY --from=planner /app/.cargo .cargo
 
 RUN cargo chef cook --locked --release --recipe-path recipe.json --package kaspad
 RUN cargo chef cook --locked --release --recipe-path recipe.json --package kaspa-txscript --tests
+RUN cargo chef cook --locked --release --recipe-path recipe.json --package kaspa-testing-integration --tests
 
 # Source-only changes now invalidate the application build, not the dependency cook.
 COPY . .
@@ -47,4 +48,4 @@ RUN echo "Running txscript E2E comprehensive tests..." && \
     cargo test --locked -p kaspa-txscript --release --test e2e_comprehensive -- --ignored --nocapture --test-threads=1
 
 RUN echo "Running ML-DSA transaction E2E tests..." && \
-    cargo test --locked -p kaspa-txscript --release --test mldsa_transactions_e2e -- --ignored --nocapture --test-threads=1
+    cargo test --locked -p kaspa-testing-integration --release --lib mldsa_transactions_e2e -- --ignored --nocapture --test-threads=1
