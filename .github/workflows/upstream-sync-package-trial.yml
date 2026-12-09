@@ -2,7 +2,7 @@ name: Upstream Sync Package Trial
 
 on:
   push:
-    branches: [master]
+    branches: [master, ci/pilot-macos-intel-7878379f]
     paths:
       - '.github/workflows/upstream-sync-package-trial.yml'
   pull_request:
@@ -199,9 +199,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 7878379faf0223d690e11da71123225c3d2993a5
       - name: Install Protoc
         uses: arduino/setup-protoc@v3
         with:
