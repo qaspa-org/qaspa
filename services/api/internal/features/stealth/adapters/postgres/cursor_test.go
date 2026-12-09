@@ -67,3 +67,17 @@ func TestPaginateOutputsOnlyReturnsCursorWhenMoreRowsExist(t *testing.T) {
 	require.Equal(t, "tx-a", txID)
 	require.Equal(t, int32(1), outputIndex)
 }
+
+func TestScanCursorRequiresOutputIndexAndRoundTripsSameScoreBoundary(t *testing.T) {
+	want := domain.StealthOutput{BlockDAAScore: 42, TransactionID: "abcd1234", OutputIndex: 7}
+	cursor := encodeOutputCursor(want)
+	score, txID, outputIndex, err := decodeScanCursor(cursor)
+	require.NoError(t, err)
+	require.Equal(t, want.BlockDAAScore, score)
+	require.Equal(t, want.TransactionID, txID)
+	require.Equal(t, int32(want.OutputIndex), outputIndex)
+
+	legacy := base64.StdEncoding.EncodeToString([]byte("42:abcd1234"))
+	_, _, _, err = decodeScanCursor(legacy)
+	require.Error(t, err, "a DAA-only legacy cursor cannot safely split outputs sharing one score")
+}
