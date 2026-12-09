@@ -7,7 +7,8 @@
 # Optional H4_OUTPUT_DIR: new directory for public receipt and stopped node for H5.
 # RUN_H4_SUPPLEMENT=1 also verifies lost-acknowledgement recovery on private copies of that checkpoint.
 #
-# With --run, the run must be a SUCCESSFUL "Mining Network Baseline" run whose head is the current head of PR #34; a
+# With --run, the run must be a SUCCESSFUL "Mining Network Baseline" run whose head is the required Mining commit: the
+# current head of PR #34 (sibling mode), or H4_MINING_COMMIT when set (combined mode on master: this same checkout); a
 # failed or cancelled run's always() upload is diagnostic, not H3. The artifact's checksums and Mining's offline
 # converter check run first; the original receipt and database are never modified (the node runs on a copy).
 #
@@ -25,14 +26,18 @@ here="$(cd "$(dirname "$0")" && pwd)"
 fail() { echo "FAIL: $*"; exit 1; }
 label=H4-REPLAY
 run=""
+# The required Mining commit, re-read at every check: PR #34's live head, or the fixed same-checkout commit.
+required_mining_head() {
+    if [ -n "${H4_MINING_COMMIT:-}" ]; then echo "$H4_MINING_COMMIT"; else gh pr view 34 -R qaspa-org/qaspa --json headRefOid -q .headRefOid; fi
+}
 if [ "${1:-}" = "--run" ]; then
     run=${2:?run id}
     meta=$(gh run view "$run" -R qaspa-org/qaspa --json name,status,conclusion,headSha -q '"\(.name)|\(.status)|\(.conclusion)|\(.headSha)"')
     IFS='|' read -r name status conclusion sha <<<"$meta"
-    head=$(gh pr view 34 -R qaspa-org/qaspa --json headRefOid -q .headRefOid)
+    head=$(required_mining_head)
     [ "$name" = "Mining Network Baseline" ] && [ "$status" = completed ] && [ "$conclusion" = success ] \
         || fail "run $run is '$name' $status/$conclusion: only a successful Mining Network Baseline run qualifies H3"
-    [ "$sha" = "$head" ] || fail "run $run is for $sha, but PR #34's head is $head"
+    [ "$sha" = "$head" ] || fail "run $run is for $sha, but the required Mining commit is $head"
     art="$(mktemp -d)"
     gh run download "$run" -R qaspa-org/qaspa -n "mining-network-$sha" -D "$art"
     [ "$(cat "$art/source.txt")" = "$sha" ] || fail "artifact source differs from successful run"
@@ -98,7 +103,7 @@ OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../.
 H4_LABEL="$label" H4_EXPECTED_MINING_HEAD="${sha:-}" H4_RECEIPT_OUT="$work/h4-receipt.json" H4_WORK_DIR_OUT="$h4_work_pointer" \
     H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" "$here/h4.sh" "$work/h4-input.json"
 if [ "$label" = H4 ]; then
-    current_head="$(gh pr view 34 -R qaspa-org/qaspa --json headRefOid -q .headRefOid)"
+    current_head="$(required_mining_head)"
     [ "$current_head" = "$sha" ] || fail "Mining HEAD changed while H4 was running: $sha -> $current_head"
 fi
 # the same disposable chain stays available for Services (H5): the node's database after H4 is kept, never reset

@@ -99,7 +99,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          # Sibling mode (PRs, branches): H3 from the exact current head of Mining PR #34.
+          # Combined mode (push to master): H3 only from Mining's run on this same checkout; PR heads are never
+          # consulted, and a missing same-checkout H3 fails the gate instead of leaving it green.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/master ]; then
+            mode=combined
+            export H4_MINING_COMMIT="$GITHUB_SHA"
+          else
+            mode=sibling
+          fi
+          required_mining_head() {
+            if [ "$mode" = combined ]; then echo "$GITHUB_SHA"; else gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid; fi
+          }
+          mining_head="$(required_mining_head)"
           find_h3_run() {
             gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$mining_head" -f status=success -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Mining Network Baseline" and .conclusion == "success")] | first | .id // empty'
           }
@@ -111,7 +123,7 @@ jobs:
           if [ -n "$active" ]; then
             echo "Waiting for the already-running exact-head Mining qualification $active ($mining_head)"
             timeout 45m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60 || true
-            current_mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+            current_mining_head="$(required_mining_head)"
             [ "$current_mining_head" = "$mining_head" ] || { echo "Mining HEAD changed during H3 wait: $mining_head -> $current_mining_head"; exit 1; }
             run="$(find_h3_run)"
             if [ -z "$run" ]; then
@@ -122,7 +134,7 @@ jobs:
           if [ -z "$run" ]; then
             wallet/e2e/h4_standin.sh 2>&1 | tee wallet-evidence/h4-rehearsal.log
             grep -F '== STAND-IN PASS' wallet-evidence/h4-rehearsal.log
-            printf 'H4=NOT_RUN (no successful or active exact-head Mining Baseline for %s)\n' "$mining_head" | tee wallet-evidence/h4-status.txt
+            printf 'H4=NOT_RUN (%s mode: no successful or active exact-head Mining Baseline for %s)\n' "$mode" "$mining_head" | tee wallet-evidence/h4-status.txt
             exit 1
           else
             # The script rechecks actual run provenance and retains only public receipt and closed node data.
@@ -132,9 +144,9 @@ jobs:
             test -s wallet-evidence/h4/h4-artifact.sha256
             test -s wallet-evidence/h4/h4-supplement-receipt.json
             grep -Eq '^[0-9a-f]{64}  h4-supplement-receipt\.json$' wallet-evidence/h4/h4-artifact.sha256
-            latest_mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+            latest_mining_head="$(required_mining_head)"
             [ "$latest_mining_head" = "$mining_head" ] || { echo "Mining HEAD changed before H4 handoff: $mining_head -> $latest_mining_head"; exit 1; }
-            printf 'H4=PASS (Mining run %s; source %s)\n' "$run" "$mining_head" | tee wallet-evidence/h4-status.txt
+            printf 'H4=PASS (%s mode; Mining run %s; source %s)\n' "$mode" "$run" "$mining_head" | tee wallet-evidence/h4-status.txt
           fi
       - name: Preserve qualification output
         if: always()
