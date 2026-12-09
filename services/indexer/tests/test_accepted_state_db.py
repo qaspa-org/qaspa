@@ -26,7 +26,8 @@ from sqlalchemy import select  # noqa: E402
 
 import BlocksProcessor as bp_module  # noqa: E402
 from BlocksProcessor import BlocksProcessor  # noqa: E402
-from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_response, CURSOR_KEY, INCOMPLETE_KEY  # noqa: E402
+from VirtualChainProcessor import (VirtualChainProcessor, apply_virtual_chain_response, durable_cursor,  # noqa: E402
+                                   CURSOR_KEY, INCOMPLETE_KEY)
 from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
 from models import AddressTx, StealthOutput, Transaction, TxInput, TxOutput, Utxo  # noqa: E402
@@ -129,9 +130,18 @@ def store_blocks(*named_blocks):
     asyncio.run(run())
 
 
+def bind_identity(start=h("genesis")):
+    """Binds the index like main.py does; set directly because observed rows may already exist."""
+    if KeyValueStore.get("history_start_hash") is None:
+        for key, value in (("network_name", "test"), ("history_start_hash", start), ("history_from_genesis", "true")):
+            KeyValueStore.set(key, value)
+
+
 def apply(response):
+    """Applies a response as if the node returned it for the current durable cursor."""
+    bind_identity()
     with session_maker() as s:
-        cursor = apply_virtual_chain_response(s, response)
+        cursor = apply_virtual_chain_response(s, response, durable_cursor(s))
         s.commit()
     return cursor
 
@@ -282,8 +292,9 @@ def test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_
     response = accepted(("B2", ["cb1"]), ("B3", ["pay"]))
 
     # interrupted run: effects and cursor were written in the session but the commit never happened
+    bind_identity()
     with session_maker() as s:
-        apply_virtual_chain_response(s, response)
+        apply_virtual_chain_response(s, response, h("genesis"))
         s.rollback()
     assert state() == {"utxos": {}, "spent": {}, "accepted": {}, "balances": {}, "cursor": None}
 
@@ -298,6 +309,7 @@ def test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_
 
 def test_in_memory_cursor_moves_only_after_commit(monkeypatch):
     store_blocks(*BLOCKS)
+    bind_identity(h("B1"))
     vcp = VirtualChainProcessor(FakeClient(BLOCKS, accepted(("B2", ["cb1"]), ("B3", ["pay"]))), h("B1"))
 
     def failing_commit(self):
@@ -475,3 +487,23 @@ def test_pruned_start_missing_accepted_transaction_keeps_history_unverified():
         assert KeyValueStore.get(INCOMPLETE_KEY) == "missing_accepted_transactions"
         assert KeyValueStore.get("history_start_hash") == start
         assert KeyValueStore.get("history_from_genesis") == "false"
+
+
+def test_delta_from_a_stale_or_future_start_is_rejected():
+    """A response is a delta relative to its start: it applies only while that start is the durable cursor."""
+    store_blocks(*BLOCKS)
+    bind_identity()
+    first, second = accepted(("B2", ["cb1"]), ("B3", ["pay"])), accepted(("B4", ["spend"]))
+
+    def apply_from(response, start):
+        with session_maker() as s:
+            result = apply_virtual_chain_response(s, response, h(start))
+            s.commit()
+        return result
+
+    assert apply_from(second, "B3") is None  # completed before its predecessor: no spend without pay accepted
+    assert state()["accepted"] == {} and state()["cursor"] is None
+    assert apply_from(first, "genesis") == h("B3")
+    assert apply_from(first, "genesis") is None  # duplicate
+    assert apply_from(second, "B3") == h("B4")
+    assert state()["cursor"] == h("B4")

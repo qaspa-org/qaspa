@@ -1,7 +1,7 @@
 # encoding: utf-8
 import logging
 
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, text
 
 from config import config
 from dbsession import session_maker
@@ -34,19 +34,21 @@ class VirtualChainProcessor(object):
             return
 
         with session_maker() as s:
-            last_known_chain_block = apply_virtual_chain_response(s, self.virtual_chain_response)
+            applied = apply_virtual_chain_response(s, self.virtual_chain_response, self.start_point)
             s.commit()
 
-        if last_known_chain_block:
-            self.start_point = last_known_chain_block
+        if applied:
+            self.start_point = applied
 
         # Clear the current response
         self.virtual_chain_response = None
 
     async def yield_to_database(self):
         """
-        Add known blocks to database
+        Fetch the selected-chain delta from the durable cursor and apply it. The cursor is re-read every time, so a
+        lost commit acknowledgement or another updater cannot leave this process requesting from a stale point.
         """
+        self.start_point = durable_cursor()
         try:
             resp = await self.client.request("getVirtualSelectedParentChainFromBlockRequest",
                                              {"startHash": self.start_point,
@@ -67,18 +69,39 @@ COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
 CURSOR_KEY = "vspc_last_start_hash"
 INCOMPLETE_KEY = "index_incomplete_reason"
 MAX_ACCEPTED_BLOCKS_PER_BATCH = 5000
+# transaction-scoped PostgreSQL advisory lock: one acceptance updater per database
+ACCEPTANCE_LOCK_ID = 0x7161737061_01
 
 
-def apply_virtual_chain_response(s, response):
+def durable_cursor(s=None):
+    """The applied acceptance cursor: the last applied chain block, or the bound history start before the first."""
+    if s is None:
+        with session_maker() as s:
+            return durable_cursor(s)
+    identity = KeyValueStore.chain_identity(session=s)
+    return identity[1] if identity else None
+
+
+def apply_virtual_chain_response(s, response, start_hash):
     """
-    Applies a getVirtualSelectedParentChainFromBlock response inside the caller's transaction and returns the last
-    applied chain block (also stored as the cursor), or None when no added chain block could be applied; then nothing
-    is written.
+    Applies a getVirtualSelectedParentChainFromBlock response requested from ``start_hash`` inside the caller's
+    transaction and returns the last applied chain block (also stored as the cursor), or None when no added chain
+    block could be applied; then no monetary effect or cursor is written.
+
+    The response is a delta relative to its start, so it is applied only while ``start_hash`` is still the durable
+    cursor. The check runs under a transaction-scoped advisory lock held until commit/rollback: a duplicate, stale or
+    out-of-order response (or a second updater) is rejected and the caller refetches from the durable cursor.
 
     Only accepted transactions spend or create outputs. A chain block is applied only when it and every transaction
     it accepts are already stored; the first block that is not stops the prefix so it is retried later. Repeating a
     response does not apply an effect twice.
     """
+    s.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": ACCEPTANCE_LOCK_ID})
+    durable = durable_cursor(s)
+    if durable is None or start_hash != durable:
+        _logger.warning("Ignoring a selected-chain delta from %s; the durable cursor is %s", start_hash, durable)
+        return None
+
     # Do not mistake a failed/pruned RPC or incomplete acceptance data for an empty successful response.
     if response.get("error"):
         KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable", session=s)

@@ -61,8 +61,10 @@ def _chain_identity(s):
     return network, cursor or start
 
 
-def chain_identity():
+def chain_identity(session=None):
     """Read the existing index identity, failing closed for unbound or partial legacy data."""
+    if session is not None:
+        return _chain_identity(session)
     with session_maker() as s:
         return _chain_identity(s)
 
