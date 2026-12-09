@@ -7,6 +7,50 @@ use crate::{
 use kaspa_hashes::{Hash, ZERO_HASH};
 use kaspa_muhash::EMPTY_MUHASH;
 
+/// Disposable qualification instance; selected before genesis construction.
+pub const PQ_DEVNET_CHAIN_ID: [u8; 32] = [
+    57, 98, 214, 91, 41, 2, 170, 135, 27, 11, 175, 238, 96, 165, 121, 178, 233, 188, 27, 44, 23, 54, 217, 62, 203, 70, 253, 114, 207,
+    73, 79, 157,
+];
+
+// Canonical coinbase metadata: score/subsidy zero, version 1, 32-byte zero
+// destination. Genesis has no outputs, so this does not preallocate funds.
+const PQ_DEVNET_PAYLOAD: [u8; 100] = {
+    let mut payload = [0; 100];
+    payload[16] = 1;
+    payload[18] = 32;
+    let label = *b"Qaspa/PQDevnet/1\0";
+    let mut i = 0;
+    while i < 17 {
+        payload[51 + i] = label[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32 {
+        payload[68 + i] = PQ_DEVNET_CHAIN_ID[i];
+        i += 1;
+    }
+    payload
+};
+
+/// Reproducible independent genesis, with no identity/hash circularity.
+pub fn pq_devnet_genesis() -> GenesisBlock {
+    let mut genesis = GenesisBlock {
+        hash: ZERO_HASH,
+        version: 0,
+        hash_merkle_root: ZERO_HASH,
+        utxo_commitment: EMPTY_MUHASH,
+        timestamp: 1796515200000,
+        bits: 0x207fffff,
+        nonce: 0,
+        daa_score: 0,
+        coinbase_payload: &PQ_DEVNET_PAYLOAD,
+    };
+    genesis.hash_merkle_root = crate::merkle::calc_hash_merkle_root(genesis.build_genesis_transactions().iter());
+    genesis.hash = Header::from(&genesis).hash;
+    genesis
+}
+
 /// The constants uniquely representing the genesis block
 #[derive(Clone, Debug)]
 pub struct GenesisBlock {
@@ -259,5 +303,46 @@ mod tests {
             // Special hex print to ease changing the genesis hash according to the print if needed
             panic!("Got hash {:#04x?} while expecting {:#04x?}", got.as_bytes(), expected.as_bytes());
         }
+    }
+}
+
+#[cfg(test)]
+mod pq_profile_tests {
+    use super::*;
+    use crate::config::params::{DEVNET_PARAMS, pq_devnet_params};
+    use kaspa_addresses::Prefix;
+
+    #[test]
+    fn pq_genesis_is_reproducible_independent_and_unfunded() {
+        let genesis = pq_devnet_genesis();
+        // Independently encoded coinbase/header goldens: testing/fixtures/pq_genesis_reference.py.
+        assert_eq!(genesis.hash.to_string(), "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8");
+        assert_eq!(genesis.hash_merkle_root.to_string(), "c2d6bda9f3051c4cfa51f0b83f59aa1782e6f7413a0b010ccbd399fbbf7cfa7e");
+        assert_eq!(genesis.hash, pq_devnet_genesis().hash);
+        assert_ne!(genesis.hash, DEVNET_GENESIS.hash);
+        assert_eq!(&genesis.coinbase_payload[68..], &PQ_DEVNET_CHAIN_ID);
+        let txs = genesis.build_genesis_transactions();
+        assert_eq!(txs.len(), 1);
+        assert!(txs[0].outputs.is_empty());
+        assert!(txs[0].inputs.is_empty());
+        assert_eq!(genesis.hash_merkle_root, crate::merkle::calc_hash_merkle_root(txs.iter()));
+        assert_eq!(genesis.hash, Header::from(&genesis).hash);
+    }
+
+    #[test]
+    fn pq_profile_identity_and_rules_are_distinct_and_explicit() {
+        let params = pq_devnet_params();
+        assert!(!params.skip_proof_of_work);
+        assert_eq!(params.coinbase_maturity(), 10);
+        assert_eq!(params.prefix(), Prefix::PqDevnet);
+        assert!(!params.mldsa_master_enabled(0));
+        assert!(params.dns_seeders.is_empty());
+        assert_ne!(params.network_name(), DEVNET_PARAMS.network_name());
+        let mut other = params.clone();
+        other.pq_chain_id = Some([1; 32]);
+        assert_ne!(params.network_name(), other.network_name());
+        other = params.clone();
+        other.genesis.hash = Hash::from_bytes([1; 32]);
+        assert_ne!(params.network_name(), other.network_name());
     }
 }

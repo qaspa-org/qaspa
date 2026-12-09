@@ -43,14 +43,11 @@ use zeroize::Zeroize;
 ///
 /// ML-DSA supports three security levels:
 /// - **Level 2**: Recommended (1312-byte pubkey, 2420-byte signature)
-/// - Level 3: Higher security (1952-byte pubkey, 3309-byte signature)
-/// - Level 5: Maximum security (2592-byte pubkey, 4627-byte signature)
+/// - Level 3: Higher security (1952-byte pubkey, 3293-byte signature)
+/// - Level 5: Maximum security (2592-byte pubkey, 4595-byte signature)
 ///
-/// ML-DSA-44 is NIST Category 2 when the approved RBG provides at least 192-bit
-/// security strength. FIPS 204 requires at least 128 bits and recommends 192 bits;
-/// NIST IR 8547 reduces the category to 1 when the RBG is below 192 bits. The
-/// parameter-set name alone does not establish the deployment's security category.
-#[derive(Debug)]
+/// Level 2 provides 128-bit post-quantum security and is suitable for most applications.
+#[derive(Debug, Clone)]
 pub struct MlDsaKeypair {
     /// The underlying crypto keypair
     keypair: CryptoMlDsaKeypair,
@@ -228,9 +225,9 @@ fn derive_master_seed_from_bip39(root_seed: &[u8], account_index: u32) -> Result
     info[..BIP39_TO_MASTER_INFO_PREFIX.len()].copy_from_slice(BIP39_TO_MASTER_INFO_PREFIX);
     info[BIP39_TO_MASTER_INFO_PREFIX.len()..].copy_from_slice(&account_index.to_be_bytes());
 
-    let mut okm = Zeroizing::new([0u8; MASTER_SEED_LEN]);
+    let mut okm = [0u8; MASTER_SEED_LEN];
     Hkdf::<Sha3_512>::new(Some(BIP39_TO_MASTER_SALT), root_seed)
-        .expand(&info, &mut *okm)
+        .expand(&info, &mut okm)
         .map_err(|_| Error::custom("failed to derive MLDSA master seed"))?;
 
     let master_seed = MasterSeed::from_slice(&okm).map_err(|err| Error::custom(format!("invalid MLDSA master seed: {err}")));
@@ -423,7 +420,7 @@ mod tests {
             *byte = i as u8;
         }
         let (_, _, master_seed) = MlDsaKeypair::from_bip39_root_seed(&root_seed, 0, MlDsaLevel::Level2).unwrap();
-        let mut seed_copy = MasterSeed::from_slice(master_seed.as_bytes()).unwrap();
+        let mut seed_copy = master_seed.clone();
         seed_copy.zeroize();
         assert_eq!(seed_copy.as_bytes(), &[0u8; MASTER_SEED_LEN]);
     }

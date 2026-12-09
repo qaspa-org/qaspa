@@ -9,7 +9,8 @@ use crate::{
         config::Config,
         model::tx::{MempoolTransaction, TransactionPostValidation, TransactionPreValidation, TxRemovalReason},
         populate_entries_and_try_validate::{
-            populate_mempool_transactions_in_parallel, validate_mempool_transaction, validate_mempool_transactions_in_parallel,
+            PopulateError, populate_mempool_transactions_in_parallel, validate_mempool_transaction,
+            validate_mempool_transactions_in_parallel,
         },
         tx::{Orphan, Priority, RbfPolicy},
     },
@@ -62,11 +63,18 @@ impl MiningManager {
         relay_non_std_transactions: bool,
         max_block_mass: u64,
         ram_scale: f64,
+        pq_only: bool,
         cache_lifetime: Option<u64>,
         counters: Arc<MiningCounters>,
     ) -> Self {
-        let config =
+        let mut config =
             Config::build_default(target_time_per_block, relay_non_std_transactions, max_block_mass).apply_ram_scale(ram_scale);
+        config.pq_only = pq_only;
+        if pq_only {
+            config.stealth_only_inputs = false;
+            config.stealth_only_outputs = false;
+            config.accept_non_standard = false;
+        }
         Self::with_config(config, cache_lifetime, counters)
     }
 
@@ -234,12 +242,16 @@ impl MiningManager {
         };
         // calculate next_block_template_feerate_xxx
         {
-            let script_public_key = kaspa_txscript::pay_to_address_script(&kaspa_addresses::Address::new(
-                prefix,
-                kaspa_addresses::Version::PubKey,
-                &[0u8; 32],
-            ))
-            .expect("dummy address script");
+            let script_public_key = if prefix == kaspa_addresses::Prefix::PqDevnet {
+                kaspa_txscript::pay_to_pq_commitment(&[0; 32])
+            } else {
+                kaspa_txscript::pay_to_address_script(&kaspa_addresses::Address::new(
+                    prefix,
+                    kaspa_addresses::Version::PubKey,
+                    &[0; 32],
+                ))
+                .expect("dummy address script")
+            };
             let miner_data: MinerData = MinerData::new(script_public_key, vec![]);
 
             let BlockTemplate { block: kaspa_consensus_core::block::MutableBlock { transactions, .. }, calculated_fees, .. } =
@@ -678,7 +690,13 @@ impl MiningManager {
                     None
                 } else if mempool.has_transaction(&transaction_id, TransactionQuery::TransactionsOnly) {
                     x.clear_entries();
-                    mempool.populate_mempool_entries(&mut x);
+                    match mempool.populate_mempool_entries(&mut x) {
+                        Ok(()) => {}
+                        Err(PopulateError::ImpossibleOutpoint) => {
+                            // Impossible for txs admitted to the pool: they were fully populated before insertion.
+                            // Fall through to the default missing-outpoints path.
+                        }
+                    }
                     match x.is_fully_populated() {
                         false => Some(x),
                         true => {

@@ -1,0 +1,150 @@
+{
+  "seed": 20261207,
+  "python": "3.13.5",
+  "cases": [
+    {
+      "n": 10000,
+      "depth_per_branch": 1000,
+      "pairs_per_block": 1,
+      "distinct_blocks": 2000,
+      "forward_blocks": 4000,
+      "reverse_blocks": 4000,
+      "checkpoint_checks": 10,
+      "base_event_payload_bytes": 490104,
+      "base_record_payload_bytes": 950000,
+      "inverse_journal_payload_bytes": 1579150,
+      "common_full_diff_payload_bytes": 380000,
+      "root_parent_payload_bytes": 128000,
+      "mean_journal_bytes_per_block": 789.575,
+      "max_journal_bytes_per_block": 804,
+      "total_logged_operations": 27423,
+      "max_live_events": 11718,
+      "branch_results": [
+        {
+          "branch": 0,
+          "tip_events": 11718,
+          "operations": 13718,
+          "tip_extra_bytes": 574286,
+          "tip_root": "da043ef1adef030f5c973ee89ca16247374ada76430afa75d9ac2b0270c2eb01"
+        },
+        {
+          "branch": 1,
+          "tip_events": 11705,
+          "operations": 13705,
+          "tip_extra_bytes": 573649,
+          "tip_root": "fd7e24212f3ad207fd351acc553b747a4af1428d45fa51c989465141512ca232"
+        }
+      ],
+      "elapsed_s": 0.47,
+      "result": "PASS"
+    },
+    {
+      "n": 10000,
+      "depth_per_branch": 100,
+      "pairs_per_block": 32,
+      "distinct_blocks": 200,
+      "forward_blocks": 400,
+      "reverse_blocks": 400,
+      "checkpoint_checks": 8,
+      "base_event_payload_bytes": 490104,
+      "base_record_payload_bytes": 950000,
+      "inverse_journal_payload_bytes": 4165100,
+      "common_full_diff_payload_bytes": 1216000,
+      "root_parent_payload_bytes": 12800,
+      "mean_journal_bytes_per_block": 20825.5,
+      "max_journal_bytes_per_block": 22504,
+      "total_logged_operations": 82886,
+      "max_live_events": 13055,
+      "branch_results": [
+        {
+          "branch": 0,
+          "tip_events": 13031,
+          "operations": 41431,
+          "tip_extra_bytes": 638623,
+          "tip_root": "7dc8562c4bef9db78eb74a1996f1c61624823e0a73c92042d5f89ee580be3041"
+        },
+        {
+          "branch": 1,
+          "tip_events": 13055,
+          "operations": 41455,
+          "tip_extra_bytes": 639799,
+          "tip_root": "be878c5914558e40b40783f5727614fa9bc229f0e34f7da35cb8a2af08040026"
+        }
+      ],
+      "elapsed_s": 0.519,
+      "result": "PASS"
+    },
+    {
+      "n": 100000,
+      "depth_per_branch": 128,
+      "pairs_per_block": 32,
+      "distinct_blocks": 256,
+      "forward_blocks": 512,
+      "reverse_blocks": 512,
+      "checkpoint_checks": 10,
+      "base_event_payload_bytes": 4900104,
+      "base_record_payload_bytes": 9500000,
+      "inverse_journal_payload_bytes": 5712174,
+      "common_full_diff_payload_bytes": 1556480,
+      "root_parent_payload_bytes": 16384,
+      "mean_journal_bytes_per_block": 22313.18,
+      "max_journal_bytes_per_block": 22504,
+      "total_logged_operations": 113711,
+      "max_live_events": 107705,
+      "branch_results": [
+        {
+          "branch": 0,
+          "tip_events": 107705,
+          "operations": 56857,
+          "tip_extra_bytes": 5277649,
+          "tip_root": "1bcfc599bdf47ece96edd1f9cb6fbf4bf295ba05abdebc0783a0615f624f942c"
+        },
+        {
+          "branch": 1,
+          "tip_events": 107702,
+          "operations": 56854,
+          "tip_extra_bytes": 5277502,
+          "tip_root": "5272ca3b3ba7e3fdb0934b84087cf2e46a11921102388a36eb900744f9efae39"
+        }
+      ],
+      "elapsed_s": 4.31,
+      "result": "PASS"
+    },
+    {
+      "n": 10000,
+      "depth_per_branch": 256,
+      "pairs_per_block": 32,
+      "distinct_blocks": 512,
+      "forward_blocks": 1024,
+      "reverse_blocks": 1024,
+      "checkpoint_checks": 10,
+      "base_event_payload_bytes": 490104,
+      "base_record_payload_bytes": 950000,
+      "inverse_journal_payload_bytes": 10219398,
+      "common_full_diff_payload_bytes": 3112960,
+      "root_parent_payload_bytes": 32768,
+      "mean_journal_bytes_per_block": 19959.762,
+      "max_journal_bytes_per_block": 22504,
+      "total_logged_operations": 203323,
+      "max_live_events": 13382,
+      "branch_results": [
+        {
+          "branch": 0,
+          "tip_events": 13369,
+          "operations": 101673,
+          "tip_extra_bytes": 655185,
+          "tip_root": "abf50b55299e27cd04afab2f99cf00c631f739102276e88860dfc45fc302ded9"
+        },
+        {
+          "branch": 1,
+          "tip_events": 13346,
+          "operations": 101650,
+          "tip_extra_bytes": 654058,
+          "tip_root": "3c80d6e6dba6bb8c081f291da5177dc1ea48cd518a7102cc8294fcb1e94f1cb0"
+        }
+      ],
+      "elapsed_s": 0.989,
+      "result": "PASS"
+    }
+  ]
+}

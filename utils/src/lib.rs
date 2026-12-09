@@ -220,14 +220,11 @@ pub mod serde_bytes_fixed;
 /// assert_eq!(test_struct, from_json);
 /// ```
 pub mod serde_bytes_fixed_ref;
+pub mod serde_bytes_fixed_ref_optional;
 pub mod sim;
 pub mod sync;
 pub mod triggers;
 pub mod vec;
 
-pub mod git;
-
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fd_budget;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod sysinfo;

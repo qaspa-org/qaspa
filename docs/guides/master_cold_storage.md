@@ -1,5 +1,3 @@
-> **Mainnet PQ warning (2026-12-04):** This air-gapped delegation workflow signs authorizations for legacy secp256k1/Schnorr stealth branches. The delegation signature is ML-DSA, but the actual UTXO spend remains Schnorr and is therefore not quantum-resistant. Do not use this workflow for Qaspa PQ mainnet funds. See [Genesis v1 PQ invoice protocol](../plans/PQ_STEALTH_RECEIVE_V1.md) for the proposed direct ML-DSA spend path.
-
 # Cold storage для MLDSA master: оффлайн делегирование стелс-веток
 
 ## 1. Концепция

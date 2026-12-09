@@ -124,7 +124,9 @@ jobs:
     name: ML-DSA E2E Tests (Docker)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: integration-tests
+    # This job builds and executes its own Docker test image; it consumes no integration-job artifacts.
+    # Gate it on unit tests, then run it alongside integration tests.
+    needs: unit-tests
 
     steps:
       - name: Checkout code
@@ -149,6 +151,8 @@ jobs:
           push: false
           load: false
           outputs: type=cacheonly
+          # Reuse compilation, but execute the real E2E suites on every run.
+          no-cache-filters: verify
           cache-from: type=local,src=/tmp/.buildx-cache
           cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
 

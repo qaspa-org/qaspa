@@ -1,70 +1,52 @@
 # Privacy & Quantum Resistance Strategy
 
-> **Status (2026-12-04):** The earlier ECC/Schnorr “Master & Commander” and ECDH stealth descriptions are historical, not a valid post-quantum mainnet design.
+> **Historical strategy document — not the normative Genesis v1 specification.** Some sections below describe classical ECC/Schnorr delegation and stealth spending, and the older "Privacy by Default" framing. These must not be treated as post-quantum-safe Genesis v1 behavior. The current product scope is defined in [Qaspa Genesis v1 MVP](product/QASPA_MVP.md); the one-time PQ receiver-invoice proposal is tracked in [PR #19](https://github.com/qaspa-org/qaspa/pull/19). On 5 December 2026 the owner accepted **Stage B first: transparent PQ payments**, followed by **Stage A: optional receiver unlinkability with transparent amounts on the same chain**. The shared PQ contract is required in B; invoice privacy is a later qualification gate. Remaining cryptographic details require review, and A cannot erase B-era public history. Do not enable or market legacy classical stealth as PQ-safe.
 
-## Canonical Genesis v1 proposal
+## Overview
 
-The current proposal for owner review is **post-quantum one-time receive invoices with receiver unlinkability and transparent amounts**.
+For the current implementation sequence, use the [execution map and phase plans](product/README.md) and [B-to-A compatibility contract](product/UPGRADE_COMPATIBILITY.md). The first A release must reuse B's shared payment/reward format, signing and relay rules; this historical document does not authorize a different consensus or recovery model.
 
-Normative design proposal:
-- [PQ one-time receive invoice protocol — Genesis v1](plans/PQ_STEALTH_RECEIVE_V1.md)
+Our goal is to build a high-performance DAG (based on Kaspa) that offers **Quantum Resistance** and **Privacy by Default**, without sacrificing the high TPS and low latency characteristics of the protocol.
 
-The preferred compact implementation uses:
-- a fresh ML-DSA-44 keypair per invoice;
-- a 32-byte BLAKE2b-256 hash of the canonical ML-DSA public key;
-- a new address type, tentatively `PubKeyMLDSAHash` (proposed address version byte 3);
-- existing ScriptPublicKey version 0 and a 37-byte script:
-  `OP_DUP OP_BLAKE2B OP_DATA32 <key_hash> OP_EQUALVERIFY OP_CHECKSIGMLDSA_QASPA_V1` (candidate context-bound opcode);
-- ML-DSA-only spending, with no Schnorr/ECDSA fallback for these outputs;
-- transparent amounts.
+### MLDSA master plan reference
+- Detailed plan for Phase 2 (master key, anchor, delegation): `docs/plans/phase2/Phase2_MLDSA_master_key.md`.
+- Wallet flag `enable_mldsa_master` (see `wallet/core/src/settings.rs`) controls auto-derivation/storage of the MLDSA master; default is `true`, can be disabled in test/dev.
+- **Статус Iteration 8:** активация мастер-рута управляется консенсусным флагом `mldsa_master_activation` (dev/sim/test/mainnet включены); RPC `GetServerInfo` сообщает `mldsa_master_enabled` и `mldsa_master_activation_daa` (для `always` это `0`), кошелёк отражает сетевой статус и предупреждает о расхождениях.
 
-The current script engine contains the hash/stack primitives and a legacy ML-DSA-44 verifier, but that verifier uses an empty FIPS 204 context and generic sighash. Genesis requires a new context-aware, chain-bound ML-DSA opcode (candidate name `OP_CHECKSIGMLDSA_QASPA_V1`). The resulting 37-byte template could fit the 150-byte coinbase miner-script limit, but it is not yet implemented or proven by E2E.
+## The "Smart" Architecture: Hybrid Approach
 
-## What the privacy claim means
+Instead of using heavy Post-Quantum (PQ) signatures for every transaction (which would kill throughput), we adopt a tiered key management and privacy approach.
 
-Fresh one-time key hashes hide the recipient's persistent identity from chain-only observers, provided invoices are privately delivered and never reused. The payer knows the invoice. Amounts, sender inputs, graph, timing, block inclusion and network metadata remain public. When the output is spent, the public key is revealed and the spend is linked to that UTXO.
+### 1. Quantum Resistance: The "Master & Commander" Model
+**Problem:** Pure Post-Quantum signatures (like MLDSA/Dilithium) are large (~2.5KB - 5KB). Using them for every transaction reduces TPS by 10-20x and bloats the chain.
+**Solution:** **Hierarchical Deterministic PQ + Ephemeral Keys.**
 
-Do not describe v1 as full anonymity, confidential transactions, untraceable payments or network privacy.
+*   **Master Key (Root of Trust):** Users generate a cold MLDSA (Dilithium) keypair. This is their long-term identity/vault.
+*   **Ephemeral Keys (Daily Driver):** The Master Key is used *only* to authorize/delegate permissions to lightweight, standard ECC keys (Schnorr/Ed25519).
+    *   Or, even better: **One-Time Keys (Stealth Addresses)** are derived mathematically. The Master Key is never exposed to the network for daily spending.
+*   **Forward Secrecy:** Since keys are one-time (or short-lived), even if a Quantum Computer breaks the current ephemeral key, past transactions remain secure, and the Master Key remains hidden (hashed).
 
-## ML-DSA master/delegation correction
+### 2. Receiver Privacy: Stealth Addresses
+**Goal:** Hide *who* is receiving money.
+**Mechanism:**
+*   Sender uses the Recipient's Public Master Key to generate a unique, random one-time address (`P_temp`) for the transaction.
+*   To the outside world, `P_temp` looks like random noise. Only the Recipient can mathematically derive the private key for `P_temp` and spend the funds.
+*   **Benefit:** Complete unlinkability of addresses. A user has one public ID, but millions of unlinked addresses on-chain.
 
-A cold ML-DSA master that delegates spending to Schnorr/Ed25519 keys does not make those delegated spends post-quantum. A future quantum attacker can break the ECC spending key. Every spend of funds marketed as PQ-protected must be authorized by ML-DSA under consensus.
+### 3. Mobile Performance: View Tags
+**Problem:** With Stealth Addresses, a wallet doesn't know which transactions belong to it. It must try to decrypt *every* transaction in a block, which drains mobile battery.
+**Solution:** **View Tags (1 byte).**
+*   Sender calculates a shared secret `S` and adds `Tag = Hash(S)[0]` to the transaction.
+*   Recipient's phone calculates the expected Tag. If it doesn't match the transaction's Tag, it skips it immediately.
+*   **Result:** Reduces CPU load by ~256x, making mobile syncing fast again.
 
-## Legacy stealth
+## Roadmap to "Monero-Level" Privacy (Future)
+To achieve full anonymity (hiding Sender and Amounts), we plan to implement:
 
-Existing `crypto/stealth` and wallet stealth account use secp256k1 ECDH, view tags, public-key tweaks and Schnorr spending. Keep them separate for legacy/testnet compatibility if needed. Do not enable them as PQ-safe on Qaspa mainnet.
-
-## Why no ML-KEM in Genesis v1
-
-The chosen UX is an interactive one-time invoice. The recipient gives the payer the exact invoice; the wallet recognizes the output by its key hash. There is no encrypted discovery note to deliver, so ML-KEM adds complexity without improving this threat model.
-
-ML-KEM is relevant to a future non-interactive reusable payment code. That needs a separate design and key-anonymity analysis.
-
-## Future privacy roadmap
-
-- Batch/pre-generated invoices and reusable payment convenience can be added at wallet/application/pool level while reusing the same v1 output.
-- A fully non-interactive KEM-based static payment code may introduce new on-chain payload/semantics; assume a consensus upgrade/hard fork unless compatibility is proven.
-- Confidential amounts and sender anonymity require commitments/proofs and consensus changes. Assume a hard fork and migration plan.
-- Network-layer privacy is a separate node/network concern.
-
-No future privacy upgrade should be promised as a wallet-only update until compatibility with the exact old consensus rules has been demonstrated.
-
-
-## Mempool/fee qualification caveat
-
-The proposed 37-byte output is not yet spendable through current standard relay policy: its ML-DSA signature script is about 3,739 bytes, while the current mempool standard signature-script cap is 2,500 bytes. The protocol proposal therefore includes a required 4,000-byte standard scriptSig cap, new output classification, PQ-aware dust/unsigned-fee estimation and multi-input transient-mass tests. Until those changes are implemented, do not claim the compact output is wallet-usable or relayable.
-
-
-## Independent chain identity is a separate Genesis blocker
-
-The current source still uses Kaspa `MAINNET_PARAMS`, the Kaspa mainnet `GENESIS`, Kaspa DNS seeders and maps the `qaspa` address prefix alias to the same `Prefix::Mainnet` enum as `kaspa`. A different HRP alone does not create an independent network or protect against transaction replay. Genesis launch planning must include a unique Qaspa network identity, genesis, P2P/RPC configuration, address prefix and transaction-signature chain domain. See the detailed decision in [PQ one-time receive invoice protocol](plans/PQ_STEALTH_RECEIVE_V1.md).
-
-
-## Genesis lineage and strict-PQ compatibility
-
-The current source's Genesis constant is inherited from Kaspa mainnet. If Qaspa imports an existing chain snapshot, the inherited UTXO state may contain classical Schnorr/ECDSA outputs; a strict PQ-only policy then needs a reviewed transition rule. A new independent Genesis avoids inheriting those outputs but requires a fresh supply/emission plan. This is a separate owner decision, not solved by changing the address HRP.
-
-
-## Wallet transaction-signing gap
-
-The inspected wallet has ML-DSA key generation and master/delegation message signing, but its normal transaction signer still uses secp256k1 keys and `sign_with_multiple_v2`. A dedicated ML-DSA UTXO transaction signer and wallet dispatch/storage integration are required before direct ML-DSA or key-hash invoice outputs can be spent through the normal wallet.
+1.  **Sender Anonymity:** **Curve Trees** (Next-gen replacement for Ring Signatures).
+    *   Allows proving membership in the set of all UTXOs without revealing which one is being spent.
+    *   Unlike Ring Signatures, scales with log(N) and supports efficient pruning.
+2.  **Amount Privacy:** **Confidential Transactions (Bulletproofs++ / BP++)**.
+    *   Hides transaction amounts using Pedersen Commitments and Range Proofs.
+3.  **Performance Optimization:** **Batch Verification**.
+    *   Verifying proofs in parallel (batches of 100-1000) to keep DAG sync speed high.

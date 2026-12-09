@@ -71,6 +71,7 @@ message KaspadRequest {
     RegisterMldsaAnchorRequestMessage registerMldsaAnchorRequest = 1118;
     ListMldsaDelegationsRequestMessage listMldsaDelegationsRequest = 1120;
     GetVirtualChainFromBlockV2RequestMessage getVirtualChainFromBlockV2Request = 1122;
+    GetBlockRewardInfoRequestMessage getBlockRewardInfoRequest = 1124;
   }
 }
 
@@ -142,6 +143,7 @@ message KaspadResponse {
     RegisterMldsaAnchorResponseMessage registerMldsaAnchorResponse = 1119;
     ListMldsaDelegationsResponseMessage listMldsaDelegationsResponse = 1121;
     GetVirtualChainFromBlockV2ResponseMessage getVirtualChainFromBlockV2Response = 1123;
+    GetBlockRewardInfoResponseMessage getBlockRewardInfoResponse = 1125;
   }
 }
 

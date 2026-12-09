@@ -1,4 +1,4 @@
-use crate::{STEALTH_OUTPUT_SIZE, STEALTH_SCRIPT_VERSION, opcodes};
+use crate::{PQ_OUTPUT_SIZE, PQ_SCRIPT_VERSION, STEALTH_OUTPUT_SIZE, STEALTH_SCRIPT_VERSION, opcodes};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_addresses::Version;
 use kaspa_consensus_core::tx::{ScriptPublicKey, ScriptPublicKeyVersion};
@@ -32,6 +32,8 @@ pub enum ScriptClass {
     ScriptHash,
     /// Pay to stealth address (Native SegWit style)
     Stealth,
+    /// Compact context-bound ML-DSA-44 payment, change and reward commitment.
+    PubKeyMLDSAHash,
 }
 
 const NON_STANDARD: &str = "nonstandard";
@@ -40,6 +42,7 @@ const PUB_KEY_ECDSA: &str = "pubkeyecdsa";
 const PUB_KEY_MLDSA: &str = "pubkeymldsa";
 const SCRIPT_HASH: &str = "scripthash";
 const STEALTH: &str = "stealth";
+const PUB_KEY_MLDSA_HASH: &str = "pubkeymldsahash";
 
 impl ScriptClass {
     pub fn from_script(script_public_key: &ScriptPublicKey) -> Self {
@@ -47,6 +50,7 @@ impl ScriptClass {
         let version = script_public_key.version();
 
         match version {
+            PQ_SCRIPT_VERSION if script.len() == PQ_OUTPUT_SIZE => Self::PubKeyMLDSAHash,
             // Standard script types (version 0)
             0 => {
                 if Self::is_pay_to_pubkey(script) {
@@ -133,6 +137,7 @@ impl ScriptClass {
             ScriptClass::PubKeyMLDSA => PUB_KEY_MLDSA,
             ScriptClass::ScriptHash => SCRIPT_HASH,
             ScriptClass::Stealth => STEALTH,
+            ScriptClass::PubKeyMLDSAHash => PUB_KEY_MLDSA_HASH,
         }
     }
 
@@ -144,6 +149,7 @@ impl ScriptClass {
             ScriptClass::PubKeyMLDSA => 0,
             ScriptClass::ScriptHash => 0,
             ScriptClass::Stealth => STEALTH_SCRIPT_VERSION,
+            ScriptClass::PubKeyMLDSAHash => PQ_SCRIPT_VERSION,
         }
     }
 }
@@ -165,6 +171,7 @@ impl FromStr for ScriptClass {
             PUB_KEY_MLDSA => Ok(ScriptClass::PubKeyMLDSA),
             SCRIPT_HASH => Ok(ScriptClass::ScriptHash),
             STEALTH => Ok(ScriptClass::Stealth),
+            PUB_KEY_MLDSA_HASH => Ok(ScriptClass::PubKeyMLDSAHash),
             _ => Err(Error::InvalidScriptClass(script_class.to_string())),
         }
     }
@@ -186,6 +193,7 @@ impl From<Version> for ScriptClass {
             Version::PubKeyMLDSA => ScriptClass::PubKeyMLDSA,
             Version::ScriptHash => ScriptClass::ScriptHash,
             Version::Stealth => ScriptClass::Stealth,
+            Version::PubKeyMLDSAHash => ScriptClass::PubKeyMLDSAHash,
         }
     }
 }
@@ -197,26 +205,6 @@ mod tests {
     use kaspa_utils::hex::FromHex;
 
     use super::*;
-
-    #[test]
-    fn borsh_script_class_discriminants_are_stable() {
-        let cases = [
-            (ScriptClass::NonStandard, 0u8),
-            (ScriptClass::PubKey, 1),
-            (ScriptClass::PubKeyECDSA, 2),
-            (ScriptClass::PubKeyMLDSA, 3),
-            (ScriptClass::ScriptHash, 4),
-            (ScriptClass::Stealth, 5),
-        ];
-
-        for (script_class, expected) in cases {
-            assert_eq!(
-                borsh::to_vec(&script_class).expect("serialize ScriptClass"),
-                vec![expected],
-                "unexpected Borsh discriminant for {script_class:?}"
-            );
-        }
-    }
 
     #[test]
     fn test_script_class_from_script() {

@@ -1,8 +1,6 @@
 # Qaspa Faucet
 
 > Restored development snapshot in the Qaspa monorepo. Production/mainnet readiness is not established; see [service status](../README.md). Historical feature claims below require fresh validation.
->
-> **Post-quantum qualification:** The inspected faucet transaction builder still uses secp256k1 keypairs and legacy transaction signing; its secondary-key address derivation contains a placeholder. It cannot currently spend PQ-protected faucet UTXOs or qualify as a Qaspa PQ invoice payout service. Example configuration and API snippets using `kaspatest`/KAS are legacy development examples, not proof of an independent Qaspa network identity. Keep this service disabled for PQ mainnet until it supports the approved network ID, parses the canonical PQ invoice/address format, signs faucet inputs with the Genesis ML-DSA spend path, and passes multi-node testnet E2E.
 
 A development faucet API for the Qaspa Network, built with Rust using Domain-Driven Design principles.
 
@@ -350,7 +348,7 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/):
 
 ## License
 
-This project is licensed under the MIT License - see the repository [LICENSE](../../LICENSE) file for details.
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
 ## Support
 

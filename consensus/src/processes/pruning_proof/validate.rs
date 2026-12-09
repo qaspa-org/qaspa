@@ -270,6 +270,9 @@ impl ProofContext {
                 return Err(PruningImportError::PruningProofSelectedTipNotParentOfPruningPoint(selected_tip, level));
             }
 
+            let level_tip = proof[level_idx].last().expect("checked earlier").hash;
+            validate_selected_tip_is_last_header(level_tip, selected_tip, level)?;
+
             let tip_blue_score = ghostdag_stores[level_idx].get_blue_score(selected_tip).expect("tip expected");
             let level_root = proof[level_idx].first().expect("checked earlier").hash;
             if level_root != ppm.genesis_hash && tip_blue_score < 2 * ppm.pruning_proof_m {
@@ -435,5 +438,31 @@ impl PruningProofManager {
             defender_relay_blue_work,
             challenger_relay_blue_work,
         ))
+    }
+}
+
+fn validate_selected_tip_is_last_header(level_tip: Hash, selected_tip: Hash, level: BlockLevel) -> Result<(), PruningImportError> {
+    if level_tip == selected_tip {
+        Ok(())
+    } else {
+        Err(PruningImportError::PruningProofSelectedTipNotLast(level_tip, selected_tip, level))
+    }
+}
+
+#[cfg(test)]
+mod selected_tip_tests {
+    use super::*;
+
+    #[test]
+    fn selected_tip_must_be_the_last_header_at_its_level() {
+        let selected_tip = Hash::from_bytes([1; 32]);
+        let last_header = Hash::from_bytes([2; 32]);
+
+        assert!(validate_selected_tip_is_last_header(selected_tip, selected_tip, 0).is_ok());
+        assert!(matches!(
+            validate_selected_tip_is_last_header(last_header, selected_tip, 0),
+            Err(PruningImportError::PruningProofSelectedTipNotLast(actual, selected, 0))
+                if actual == last_header && selected == selected_tip
+        ));
     }
 }

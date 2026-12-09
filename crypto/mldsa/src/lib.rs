@@ -1,27 +1,27 @@
 //! # kaspa-mldsa
 //!
-//! ML-DSA (CRYSTALS-Dilithium) post-quantum digital signatures for QUBIC blockchain.
+//! ML-DSA (CRYSTALS-Dilithium) post-quantum digital signatures for Qaspa.
 //!
 //! This crate provides a clean, type-safe API for ML-DSA signatures based on the
 //! NIST FIPS 204 final standard. It wraps the `ml-dsa` RustCrypto implementation
 //! with additional safety and usability features.
 //!
-//! ## Security Levels
+//! ## Parameter sets and assurance
 //!
-//! ML-DSA supports three FIPS 204 parameter sets:
-//! - **Level 2 / ML-DSA-44**: NIST security Category 2, smallest signatures (~2.4 KB)
-//! - **Level 3 / ML-DSA-65**: NIST security Category 3, medium signatures (~3.3 KB)
-//! - **Level 5 / ML-DSA-87**: NIST security Category 5, largest signatures (~4.6 KB)
+//! ML-DSA-44, ML-DSA-65, and ML-DSA-87 target NIST security categories 2, 3,
+//! and 5, respectively. Parameter categories do not by themselves establish
+//! entropy-source, implementation, or deployment assurance.
 //!
-//! These categories assume the required approved random bit generator strength.
-//! In particular, NIST IR 8547 notes ML-DSA-44 is reduced to Category 1 when the
-//! approved RBG provides less than 192-bit security strength; FIPS 204 requires
-//! at least 128 bits and recommends 192 bits for ML-DSA-44. A parameter-set name
-//! alone does not establish the security strength of the complete deployment.
+//! [`PaymentKey`] implements the ordinary-payment contract with ML-DSA-44,
+//! a fixed nonempty context, seed-backed keys, and fallible hedged signing.
+//! Payment key generation and signing currently support Linux x86_64 and use
+//! the operating system's randomness source; entropy qualification remains a
+//! separate release requirement.
 //!
-//! The current Qaspa consensus opcode supports only Level 2 / ML-DSA-44.
+//! The multi-parameter APIs below remain available for inherited signing
+//! profiles, which use their own key formats and message contracts.
 //!
-//! ## Example
+//! ## Legacy API example
 //!
 //! ```rust
 //! use kaspa_mldsa::{MlDsaLevel, generate_keypair, sign, verify};
@@ -41,6 +41,7 @@ mod error;
 mod keypair;
 mod master;
 mod params;
+mod payment;
 mod sign;
 mod verify;
 
@@ -48,6 +49,9 @@ pub use error::{MlDsaError, Result};
 pub use keypair::{MlDsaKeypair, PrivateKey, PublicKey, SecretKey, generate_keypair, try_generate_keypair};
 pub use master::{MASTER_SEED_LEN, MasterSeed, derive_keypair_from_master_seed, derive_keypair_from_seed};
 pub use params::{MASTER_SIGN_DOMAIN_DELEGATION, MlDsaLevel};
+pub use payment::{
+    PAYMENT_CONTEXT, PAYMENT_SEED_LEN, PAYMENT_SEED_VERSION, PAYMENT_SUITE, PaymentKey, payment_commitment, verify_payment,
+};
 pub use sign::{Signature, sign, try_sign};
 pub use verify::verify;
 

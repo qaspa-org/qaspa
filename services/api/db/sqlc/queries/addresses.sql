@@ -23,35 +23,41 @@ WHERE address = $1;
 
 -- name: GetAddressUTXOs :many
 -- UTXO адреса с пагинацией
+-- script bytes and version are the actual output script (tx_outputs keeps the version)
 SELECT
-    transaction_id,
-    output_index,
-    amount,
-    script_type,
-    is_coinbase,
-    block_daa_score
-FROM utxos
-WHERE address = $1
-ORDER BY amount DESC
+    u.transaction_id,
+    u.output_index,
+    u.amount,
+    u.script_type,
+    u.script_public_key,
+    o.script_version,
+    u.is_coinbase,
+    u.block_daa_score
+FROM utxos u
+JOIN tx_outputs o ON o.transaction_id = u.transaction_id AND o.output_index = u.output_index
+WHERE u.address = $1
+ORDER BY u.amount DESC, u.transaction_id, u.output_index
 LIMIT $2 OFFSET $3;
 
 -- name: CountAddressTransactions :one
--- Количество записей транзакций для адреса
-SELECT COUNT(*)::int AS count
+-- Number of transactions for the address (one row per transaction in GetAddressTransactions)
+SELECT COUNT(DISTINCT transaction_id)::int AS count
 FROM address_tx
 WHERE address = $1;
 
 -- name: GetAddressTransactions :many
--- Транзакции адреса с пагинацией
+-- One row per transaction: what the address received and spent in it. address_tx holds up to two rows per
+-- transaction (spent and received), so pages and totals count transactions, with a stable tiebreak.
 SELECT
     transaction_id,
-    block_daa_score,
-    block_time,
-    is_input,
-    amount
+    MAX(block_daa_score)::bigint AS block_daa_score,
+    MAX(block_time)::bigint AS block_time,
+    COALESCE(SUM(amount) FILTER (WHERE NOT is_input), 0)::bigint AS received,
+    COALESCE(SUM(amount) FILTER (WHERE is_input), 0)::bigint AS spent
 FROM address_tx
 WHERE address = $1
-ORDER BY block_daa_score DESC
+GROUP BY transaction_id
+ORDER BY block_daa_score DESC, transaction_id
 LIMIT $2 OFFSET $3;
 
 -- name: GetAddressTransactionCount :one

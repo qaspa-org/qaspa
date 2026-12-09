@@ -379,6 +379,12 @@ impl VirtualStateProcessor {
             .calc_contextual_masses(&mutable_tx.as_verifiable())
             .ok_or(TxRuleError::MassIncomputable)?;
 
+        // PQ payments must preserve the submitted storage-mass commitment.
+        // Legacy profiles retain their existing mass-population behavior.
+        if self.transaction_validator.requires_committed_pq_mass() && mutable_tx.tx.mass() != contextual_mass.storage_mass {
+            return Err(TxRuleError::WrongMass(contextual_mass.storage_mass, mutable_tx.tx.mass()));
+        }
+
         // Set the inner mass field
         mutable_tx.tx.set_mass(contextual_mass.storage_mass);
 

@@ -129,7 +129,8 @@ CREATE TYPE script_type AS ENUM (
     'pubkey_mldsa',
     'script_hash',
     'stealth',
-    'non_standard'
+    'non_standard',
+    'pubkey_mldsa_hash'  -- added by migration 003
 );
 
 CREATE TABLE tx_outputs (
@@ -192,6 +193,9 @@ CREATE TABLE stealth_outputs (
 
     -- Is coinbase?
     is_coinbase          BOOLEAN NOT NULL DEFAULT FALSE,
+
+    -- Selected-chain membership
+    is_accepted          BOOLEAN NOT NULL DEFAULT FALSE,
 
     -- Spending info
     is_spent             BOOLEAN NOT NULL DEFAULT FALSE,

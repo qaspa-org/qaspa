@@ -3,7 +3,7 @@ use crate::{
     jsonrpc_event::{JsonRpcEvent, JsonRpcResponse},
     kaspaapi::NODE_STATUS,
     log_colors::LogColors,
-    mining_state::GetMiningState,
+    mining_state::{GetMiningState, Job},
     prom::*,
     stratum_context::StratumContext,
 };
@@ -11,6 +11,7 @@ use crate::{
 #[cfg(feature = "rkstratum_cpu_miner")]
 use crate::rkstratum_cpu_miner::InternalMinerMetrics;
 use kaspa_consensus_core::block::Block;
+use kaspa_hashes::Hash;
 // kaspa_pow used inline for PoW validation
 use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
@@ -157,13 +158,70 @@ impl WorkStats {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A job may be used only by the authorization generation that requested it.
+fn job_matches_authorization(ctx: &StratumContext, job: &Job) -> bool {
+    let (address, epoch) = ctx.authorization_snapshot();
+    job.matches_authorization(&address, epoch)
+}
+
+// The production adapter preserves the explicit SubmitBlockReport reason in
+// this prefix. Transport errors do not contain a completed node report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeRejection {
+    Invalid,
+    TemporarilyUnavailable,
+}
+
+fn classify_node_rejection(error: &str) -> Option<NodeRejection> {
+    // Never sent (reconnect or identity check failed first): the node has no
+    // such block, so a retry must submit again instead of reconciling.
+    if error.starts_with(crate::kaspaapi::BLOCK_NOT_SENT) {
+        return Some(NodeRejection::TemporarilyUnavailable);
+    }
+    let report = error.split_once("Block rejected by node:")?.1.trim();
+    if report.starts_with("Reject(IsInIBD)") || report.starts_with("Reject(RouteIsFull)") {
+        Some(NodeRejection::TemporarilyUnavailable)
+    } else {
+        // Every explicit rejection is terminal unless the node reports a known
+        // temporary refusal. Never store a future reject reason as Unconfirmed.
+        Some(NodeRejection::Invalid)
+    }
+}
+
+/// Only ambiguous transport/local-duplicate outcomes may be reconciled.
+/// Fail closed for every explicit node rejection, including a future reason
+/// not yet represented in NodeRejection.
+fn submit_error_may_have_been_accepted(error: &str) -> bool {
+    classify_node_rejection(error).is_none()
+}
+
+/// Pool shares use the same inclusive target boundary as consensus PoW.
+/// Zero/uninitialized pool difficulty is never a valid acceptance target.
+fn meets_pool_share_target(pow: &BigUint, target: &BigUint) -> bool {
+    !target.is_zero() && pow <= target
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DuplicateSubmitOutcome {
     InFlight,
+    Unconfirmed { actual_hash: Hash, was_duplicate: bool, nonce: u64, blue_score: u64 },
     Accepted,
     Stale,
-    LowDiff,
     Bad,
+}
+
+fn worker_stats_key(ctx: &StratumContext) -> String {
+    let wallet = ctx.wallet_addr.lock().clone();
+    let worker = ctx.effective_worker_name();
+    format!("{wallet}|{worker}")
+}
+
+fn duplicate_submission_key(wallet: &str, worker: &str, submitted_hash: &Hash) -> String {
+    format!("{wallet}|{worker}|{submitted_hash}")
+}
+
+fn submitted_block_hash(block: &Block, nonce: u64) -> Hash {
+    kaspa_consensus_core::hashing::header::hash_override_nonce_time(&block.header, nonce, block.header.timestamp)
 }
 
 struct DuplicateSubmitEntry {
@@ -175,7 +233,8 @@ struct DuplicateSubmitGuard {
     ttl: Duration,
     max_entries: usize,
     entries: HashMap<String, DuplicateSubmitEntry>,
-    order: VecDeque<String>,
+    // Timestamp generations move refreshed outcomes to the tail without O(n) retain.
+    order: VecDeque<(String, Instant)>,
 }
 
 impl DuplicateSubmitGuard {
@@ -184,27 +243,69 @@ impl DuplicateSubmitGuard {
     }
 
     fn prune(&mut self, now: Instant) {
-        while let Some(front) = self.order.front() {
-            let remove = match self.entries.get(front) {
-                Some(e) => now.duration_since(e.ts) > self.ttl,
-                None => true,
+        while let Some((front_key, front_ts)) = self.order.front() {
+            let remove_front = match self.entries.get(front_key) {
+                Some(entry) if entry.ts == *front_ts => now.duration_since(entry.ts) > self.ttl,
+                Some(_) | None => true,
             };
-            if remove {
-                if let Some(key) = self.order.pop_front() {
-                    self.entries.remove(&key);
-                }
-            } else {
+            if !remove_front {
                 break;
             }
-        }
-
-        while self.entries.len() > self.max_entries {
-            if let Some(key) = self.order.pop_front() {
+            let Some((key, timestamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp && now.duration_since(entry.ts) > self.ttl) {
                 self.entries.remove(&key);
-            } else {
-                break;
             }
         }
+        while self.entries.len() > self.max_entries {
+            let Some((key, timestamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self.entries.get(&key).is_some_and(|entry| entry.ts == timestamp) {
+                self.entries.remove(&key);
+            }
+        }
+    }
+
+    /// Bound lazy timestamp generations. A refreshed key can sit behind an older
+    /// live FIFO entry, so its stale generations cannot be pruned from the front
+    /// until that older entry expires. Compact only after the queue exceeds 2x
+    /// the live-entry limit; ordinary share submissions remain O(1).
+    fn compact_order_if_needed(&mut self) {
+        if self.order.len() <= self.max_entries.saturating_mul(2) {
+            return;
+        }
+        self.order.retain(|(key, timestamp)| self.entries.get(key).is_some_and(|entry| entry.ts == *timestamp));
+    }
+
+    fn reserve(&mut self, key: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
+        self.prune(now);
+        self.compact_order_if_needed();
+        if let Some(entry) = self.entries.get(&key) {
+            return Some(entry.outcome);
+        }
+        self.entries.insert(key.clone(), DuplicateSubmitEntry { ts: now, outcome: DuplicateSubmitOutcome::InFlight });
+        self.order.push_back((key, now));
+        self.prune(now);
+        self.compact_order_if_needed();
+        None
+    }
+
+    /// Work accepted through ASIC job fallback belongs to the actual validated
+    /// header, not to the incorrectly supplied job ID. Move the in-flight claim
+    /// before either block submission or ordinary share accounting.
+    fn move_reservation(&mut self, requested: &str, actual: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
+        if requested == actual.as_str() {
+            return None;
+        }
+        self.forget(requested);
+        self.reserve_or_claim(actual, now)
+    }
+
+    /// Claim an uncertain submission atomically, even through a fallback job.
+    fn reserve_or_claim(&mut self, key: String, now: Instant) -> Option<DuplicateSubmitOutcome> {
+        if let Some(outcome) = self.claim_unconfirmed(&key, now) { Some(outcome) } else { self.reserve(key, now) }
     }
 
     fn get(&mut self, key: &str, now: Instant) -> Option<DuplicateSubmitOutcome> {
@@ -212,13 +313,14 @@ impl DuplicateSubmitGuard {
         self.entries.get(key).map(|e| e.outcome)
     }
 
-    fn insert_inflight(&mut self, key: String, now: Instant) {
-        self.prune(now);
-        if self.entries.contains_key(&key) {
-            return;
+    /// Atomically reserve reconciliation so concurrent retries cannot both credit
+    /// one accepted block. The original outcome is returned to the claimant.
+    fn claim_unconfirmed(&mut self, key: &str, now: Instant) -> Option<DuplicateSubmitOutcome> {
+        let outcome = self.get(key, now)?;
+        if matches!(outcome, DuplicateSubmitOutcome::Unconfirmed { .. }) {
+            self.set_outcome(key, now, DuplicateSubmitOutcome::InFlight);
         }
-        self.entries.insert(key.clone(), DuplicateSubmitEntry { ts: now, outcome: DuplicateSubmitOutcome::InFlight });
-        self.order.push_back(key);
+        Some(outcome)
     }
 
     fn set_outcome(&mut self, key: &str, now: Instant, outcome: DuplicateSubmitOutcome) {
@@ -226,7 +328,15 @@ impl DuplicateSubmitGuard {
         if let Some(e) = self.entries.get_mut(key) {
             e.ts = now;
             e.outcome = outcome;
+            self.order.push_back((key.to_owned(), now));
         }
+        self.compact_order_if_needed();
+    }
+
+    /// A node-confirmed temporary refusal has no monetary effect; allow retry.
+    fn forget(&mut self, key: &str) {
+        self.entries.remove(key);
+        self.compact_order_if_needed();
     }
 }
 
@@ -254,40 +364,175 @@ impl ShareHandler {
         format!("[{}]", self.instance_id)
     }
 
-    pub fn get_create_stats(&self, ctx: &StratumContext) -> WorkStats {
-        let mut stats_map = self.stats.lock();
+    fn worker_prom_context(&self, ctx: &StratumContext, miner: &str) -> crate::prom::WorkerContext {
+        crate::prom::WorkerContext::from_stratum(&self.instance_id, ctx, miner)
+    }
 
-        let worker_id = {
-            let worker_name = ctx.worker_name.lock();
-            if !worker_name.is_empty() { worker_name.clone() } else { ctx.remote_addr().to_string() }
+    fn workstats_session_start_unix(stats: &WorkStats) -> f64 {
+        let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+        now_unix - stats.start_time.elapsed().as_secs_f64()
+    }
+
+    fn sync_worker_prom_session(&self, ctx: &StratumContext, stats: &WorkStats) {
+        if ctx.wallet_addr.lock().is_empty() {
+            return;
+        }
+        let worker = self.worker_prom_context(ctx, "");
+        ensure_worker_session_metrics(&worker, Self::workstats_session_start_unix(stats));
+    }
+
+    /// Return in-memory stats for a worker when already registered (authorize/submit lifecycle).
+    fn get_stats_if_exists(&self, ctx: &StratumContext) -> Option<WorkStats> {
+        self.stats.lock().get(&worker_stats_key(ctx)).cloned()
+    }
+
+    fn current_stratum_diff(ctx: &StratumContext) -> f64 {
+        GetMiningState(ctx).stratum_diff().map(|d| d.diff_value).unwrap_or(0.0)
+    }
+
+    pub fn get_create_stats(&self, ctx: &StratumContext) -> WorkStats {
+        let worker_id = ctx.effective_worker_name();
+        let stats_key = worker_stats_key(ctx);
+
+        let stats = {
+            let mut stats_map = self.stats.lock();
+
+            if let Some(stats) = stats_map.get(&stats_key) {
+                stats.clone()
+            } else {
+                let stats = WorkStats::new(worker_id.clone());
+                // Seed per-worker displayed diff from current mining state so recreated
+                // entries do not start at 0.0 and get stuck in terminal/UI.
+                let seeded_diff = GetMiningState(ctx).stratum_diff().map(|d| d.diff_value).unwrap_or(0.0);
+                if seeded_diff > 0.0 {
+                    *stats.min_diff.lock() = seeded_diff;
+                }
+                stats_map.insert(stats_key, stats.clone());
+                stats
+            }
         };
 
-        if let Some(stats) = stats_map.get(&worker_id) {
-            return stats.clone();
-        }
-
-        let stats = WorkStats::new(worker_id.clone());
-        // Seed per-worker displayed diff from current mining state so recreated
-        // entries do not start at 0.0 and get stuck in terminal/UI.
-        let seeded_diff = GetMiningState(ctx).stratum_diff().map(|d| d.diff_value).unwrap_or(0.0);
-        if seeded_diff > 0.0 {
-            *stats.min_diff.lock() = seeded_diff;
-        }
-        stats_map.insert(worker_id.clone(), stats.clone());
-        drop(stats_map);
-
-        // Initialize worker counters
-        let wallet_addr = ctx.wallet_addr.lock().clone();
-        let worker_name = stats.worker_name.lock().clone();
-        init_worker_counters(&crate::prom::WorkerContext {
-            instance_id: self.instance_id.clone(),
-            worker_name: worker_name.clone(),
-            miner: String::new(),
-            wallet: wallet_addr.clone(),
-            ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-        });
-
+        self.sync_worker_prom_session(ctx, &stats);
         stats
+    }
+
+    fn record_accepted_share(&self, ctx: &StratumContext, stats: &WorkStats) {
+        *stats.shares_found.lock() += 1;
+        *stats.var_diff_shares_found.lock() += 1;
+        let hash_value = GetMiningState(ctx).stratum_diff().map(|diff| diff.hash_value).unwrap_or(0.0);
+        *stats.shares_diff.lock() += hash_value;
+        *stats.last_share.lock() = Instant::now();
+        *self.overall.shares_found.lock() += 1;
+        record_share_found(&self.worker_prom_context(ctx, ""), hash_value);
+    }
+
+    fn record_block_accepted(
+        &self,
+        ctx: &StratumContext,
+        stats: WorkStats,
+        kaspa_api: Arc<dyn KaspaApiTrait + Send + Sync>,
+        block_hash: String,
+        nonce: u64,
+        blue_score: u64,
+    ) {
+        let overall = self.overall.clone();
+        let instance_id = self.instance_id.clone();
+        let prom_worker = self.worker_prom_context(ctx, "");
+        record_block_accepted_by_node(&prom_worker);
+
+        tokio::spawn(async move {
+            for _ in 0..BLOCK_CONFIRM_MAX_ATTEMPTS {
+                match kaspa_api.get_current_block_color(&block_hash).await {
+                    Ok(true) => {
+                        *stats.blocks_found.lock() += 1;
+                        *overall.blocks_found.lock() += 1;
+                        record_block_found(&prom_worker, nonce, blue_score, block_hash.clone());
+                        info!(
+                            "[{}] {} {}",
+                            instance_id,
+                            LogColors::block("[BLOCK]"),
+                            LogColors::block(&format!("Block confirmed BLUE in DAG! Hash: {}", block_hash))
+                        );
+                        return;
+                    }
+                    Ok(false) | Err(_) => tokio::time::sleep(BLOCK_CONFIRM_RETRY_DELAY).await,
+                }
+            }
+
+            record_block_not_confirmed_blue(&prom_worker);
+            info!(
+                "[{}] {} {}",
+                instance_id,
+                LogColors::block("[BLOCK]"),
+                LogColors::label(&format!(
+                    "Block not confirmed blue after {} attempts (not counted as Blocks). Hash: {}",
+                    BLOCK_CONFIRM_MAX_ATTEMPTS, block_hash
+                ))
+            );
+        });
+    }
+
+    /// A returned Unconfirmed outcome is owned by this caller: both initial
+    /// and fallback reservations claim it under the guard before reaching here.
+    async fn reply_duplicate_submission(
+        &self,
+        ctx: &StratumContext,
+        event: &JsonRpcEvent,
+        kaspa_api: &Arc<dyn KaspaApiTrait + Send + Sync>,
+        submit_key: &str,
+        outcome: DuplicateSubmitOutcome,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        match outcome {
+            DuplicateSubmitOutcome::Accepted => {
+                ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None }).await?;
+            }
+            DuplicateSubmitOutcome::InFlight => {
+                // The first attempt is still processing. No second block submission.
+                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32000, "submission still in progress", None)).await?;
+            }
+            DuplicateSubmitOutcome::Unconfirmed { actual_hash, was_duplicate, nonce, blue_score } => {
+                // The ASIC compatibility path may have selected an earlier job.
+                // Reconcile the actual submitted block, never the requested job's hash.
+                let block_hash = actual_hash.to_string();
+                if matches!(kaspa_api.block_observed(&block_hash).await, Ok(true)) {
+                    if was_duplicate {
+                        // A local duplicate guard means another request already
+                        // attempted this exact block; observing it must not credit
+                        // a second share to this worker.
+                        self.duplicate_submit_guard.lock().set_outcome(submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
+                        let stats = self.get_create_stats(ctx);
+                        *stats.stale_shares.lock() += 1;
+                        *self.overall.stale_shares.lock() += 1;
+                        record_stale_share(&self.worker_prom_context(ctx, ""));
+                        ctx.reply_stale_share(event.id.clone()).await?;
+                    } else {
+                        info!("[BLOCK] reconciled previously unconfirmed block {block_hash}");
+                        self.duplicate_submit_guard.lock().set_outcome(submit_key, Instant::now(), DuplicateSubmitOutcome::Accepted);
+                        let stats = self.get_create_stats(ctx);
+                        self.record_accepted_share(ctx, &stats);
+                        self.record_block_accepted(ctx, stats, Arc::clone(kaspa_api), block_hash, nonce, blue_score);
+                        ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
+                            .await?;
+                    }
+                } else {
+                    // Release the reconciliation claim so a later retry can
+                    // observe the node once it recovers.
+                    self.duplicate_submit_guard.lock().set_outcome(
+                        submit_key,
+                        Instant::now(),
+                        DuplicateSubmitOutcome::Unconfirmed { actual_hash, was_duplicate, nonce, blue_score },
+                    );
+                    ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission still unconfirmed", None)).await?;
+                }
+            }
+            DuplicateSubmitOutcome::Stale => {
+                ctx.reply_stale_share(event.id.clone()).await?;
+            }
+            DuplicateSubmitOutcome::Bad => {
+                ctx.reply_bad_share(event.id.clone()).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn handle_submit(
@@ -383,7 +628,7 @@ impl ShareHandler {
 
         // Fail immediately if job doesn't exist
         //          if !exists { return nil, fmt.Errorf("job does not exist. stale?") }
-        // GetJob returns job at slot (id % maxJobs) without verifying ID matches
+        // get_job verifies the stored ID as well as the ring slot.
         let job = state.get_job(job_id);
         let current_counter = state.current_job_counter();
         let prefix = self.log_prefix();
@@ -408,6 +653,13 @@ impl ShareHandler {
                 return Err("job does not exist. stale?".into());
             }
         };
+
+        // Jobs are bound to the payout used to create their node template.
+        // A reauthorization cannot retroactively change an old job's receiver.
+        if !job_matches_authorization(&ctx, &job) {
+            ctx.reply_stale_share(event.id.clone()).await?;
+            return Ok(());
+        }
 
         // Choose nonce param index based on miner param layout.
         // - 3 params: nonce is params[2]
@@ -454,45 +706,20 @@ impl ShareHandler {
         debug!("[SUBMIT] Parsed nonce value (u64): {}", nonce_val);
         debug!("[SUBMIT] Nonce hex: {:016x}", nonce_val);
 
-        let worker_id = {
-            let worker_name = ctx.worker_name.lock();
-            if !worker_name.is_empty() { worker_name.clone() } else { format!("{}:{}", ctx.remote_addr(), ctx.remote_port()) }
-        };
-        let submit_key = format!("{}|{}|{}", worker_id, job_id, final_nonce_str);
+        let worker_id = ctx.effective_worker_name();
+        // Pre-PoW hash omits timestamp and nonce; full submitted-header hash does not.
+        let submitted_hash = submitted_block_hash(&job.block, nonce_val);
+        let wallet_addr = ctx.wallet_addr.lock().clone();
+        let mut submit_key = duplicate_submission_key(&wallet_addr, &worker_id, &submitted_hash);
 
         let duplicate_outcome = {
             let now = Instant::now();
             let mut guard = self.duplicate_submit_guard.lock();
-            if let Some(outcome) = guard.get(&submit_key, now) {
-                Some(outcome)
-            } else {
-                guard.insert_inflight(submit_key.clone(), now);
-                None
-            }
+            guard.reserve_or_claim(submit_key.clone(), now)
         };
 
         if let Some(outcome) = duplicate_outcome {
-            match outcome {
-                DuplicateSubmitOutcome::Accepted | DuplicateSubmitOutcome::InFlight => {
-                    ctx.reply(JsonRpcResponse { id: event.id.clone(), result: Some(serde_json::Value::Bool(true)), error: None })
-                        .await?;
-                    return Ok(());
-                }
-                DuplicateSubmitOutcome::Stale => {
-                    ctx.reply_stale_share(event.id.clone()).await?;
-                    return Ok(());
-                }
-                DuplicateSubmitOutcome::LowDiff => {
-                    if let Some(id) = &event.id {
-                        let _ = ctx.reply_low_diff_share(id).await;
-                    }
-                    return Ok(());
-                }
-                DuplicateSubmitOutcome::Bad => {
-                    ctx.reply_bad_share(event.id.clone()).await?;
-                    return Ok(());
-                }
-            }
+            return self.reply_duplicate_submission(&ctx, &event, &kaspa_api, &submit_key, outcome).await;
         }
 
         // PoW validation with job ID workaround
@@ -508,6 +735,12 @@ impl ShareHandler {
         debug!("[SUBMIT] Starting PoW validation for job_id: {} (max_jobs: {})", current_job_id, max_jobs);
 
         loop {
+            // The ASIC fallback may select an older job: check that job's payout as well.
+            if !job_matches_authorization(&ctx, &current_job) {
+                self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
+                ctx.reply_stale_share(event.id.clone()).await?;
+                return Ok(());
+            }
             // DIAGNOSTIC: Run full diagnostic on first share
             static DIAGNOSTIC_RUN: std::sync::Once = std::sync::Once::new();
             let header = &current_job.block.header;
@@ -569,10 +802,10 @@ impl ShareHandler {
             use crate::hasher::calculate_target;
             let network_target = calculate_target(header_clone.bits as u64);
 
-            // Check if pow_value meets network target (lower hash is better)
+            // The BigUint target is diagnostic only: unlike consensus it does
+            // not reject compact values with a signed/negative mantissa.
             let meets_network_target = pow_value <= network_target;
-            // IMPORTANT: Use kaspa_pow's own compact-target handling as the source of truth.
-            // This avoids any potential mismatch in our BigUint conversion/comparison path.
+            // Only the canonical Uint256 compact-target decoder decides acceptance.
             pow_passed = check_passed;
 
             let pow_value_bytes = pow_value.to_bytes_be();
@@ -623,7 +856,7 @@ impl ShareHandler {
                     "{} {} {}",
                     LogColors::validation("[VALIDATION]"),
                     LogColors::block("*** NETWORK TARGET PASSED ***"),
-                    format!("pow_value={:x} <= network_target={:x}", pow_value, network_target)
+                    format!("canonical compact target passed, bits=0x{:08x}", header_clone.bits)
                 );
             } else if !network_target.is_zero() {
                 let ratio = if !pow_value.is_zero() {
@@ -643,14 +876,11 @@ impl ShareHandler {
                 warn!("{} {}", LogColors::validation("[VALIDATION]"), LogColors::error("Network target is ZERO - cannot validate!"));
             }
 
-            // Check network target (block)
-            // Use meets_network_target (not pow_passed) for network target validation
-            // Go code compares: powValue.Cmp(&powState.Target) <= 0 where Target is network target from header.bits
-            // We calculate network_target directly from current job's header.bits (not from stored state)
-            // This ensures we use the correct target for each job, as different jobs may have different header.bits
-            if meets_network_target {
+            // A block must pass the exact same compact-target rules as consensus.
+            // Do not use the legacy diagnostic BigUint comparison to accept work.
+            if pow_passed {
                 let wallet_addr = ctx.wallet_addr.lock().clone();
-                let worker_name = ctx.worker_name.lock().clone();
+                let worker_name = ctx.effective_worker_name();
                 let prefix = self.log_prefix();
 
                 info!(
@@ -664,7 +894,7 @@ impl ShareHandler {
                     prefix,
                     LogColors::block("[BLOCK]"),
                     LogColors::label("ACCEPTANCE REASON:"),
-                    format!("pow_value ({:x}) <= network_target ({:x})", pow_value, network_target)
+                    format!("kaspa_pow::State::check_pow passed (bits=0x{:08x})", header_clone.bits)
                 );
                 debug!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::label("Pow Value:"), format!("{:x}", pow_value));
 
@@ -678,6 +908,9 @@ impl ShareHandler {
                 // The header comes directly from the Kaspa node via get_block_template_call()
                 // We preserve: version, bits, timestamp, all hash fields, parents, scores, etc.
                 header_clone.nonce = nonce_val;
+                // Keep the cached in-memory Block::hash consistent with the submitted nonce.
+                // The RPC raw-header conversion omits this cache and the node rehashes on ingress.
+                header_clone.finalize();
 
                 // Verify timestamp is still valid (not too old)
                 // Kaspa typically accepts blocks with timestamps within a reasonable window
@@ -734,7 +967,11 @@ impl ShareHandler {
                 // Use kaspa_consensus_core::hashing::header::hash() for block hash calculation
                 // In Kaspa, the block hash is the header hash (transactions are represented by hash_merkle_root in header)
                 use kaspa_consensus_core::hashing::header;
-                let block_hash = header::hash(&block.header).to_string();
+                let actual_hash = header::hash(&block.header);
+                debug_assert_eq!(block.hash(), actual_hash, "submitted block header cache must be finalized");
+                debug_assert_eq!(actual_hash, submitted_block_hash(&current_job.block, nonce_val));
+                let block_hash = actual_hash.to_string();
+                let actual_key = duplicate_submission_key(&wallet_addr, &worker_id, &actual_hash);
 
                 // Log prominent "Block Found" message with hash
                 info!("{} {} {}", prefix, LogColors::block("BLOCK FOUND!"), format!("Hash: {}", block_hash));
@@ -772,6 +1009,25 @@ impl ShareHandler {
                 debug!("{} {} {}", LogColors::block("[BLOCK]"), LogColors::label("Block Hash:"), block_hash);
                 debug!("{} {}", LogColors::block("[BLOCK]"), "Calling kaspa_api.submit_block()...");
 
+                // Reauthorization while PoW validation ran invalidates this payout.
+                if !job_matches_authorization(&ctx, &current_job) {
+                    self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
+                    ctx.reply_stale_share(event.id.clone()).await?;
+                    return Ok(());
+                }
+
+                // A previous-job fallback can find a real network block even when
+                // the requested job's header did not pass the pool target. Move the
+                // reservation to the actual submitted header before the RPC so a
+                // correct-job retry can reconcile a lost acknowledgement.
+                if actual_key != submit_key {
+                    let outcome = self.duplicate_submit_guard.lock().move_reservation(&submit_key, actual_key.clone(), Instant::now());
+                    if let Some(outcome) = outcome {
+                        return self.reply_duplicate_submission(&ctx, &event, &kaspa_api, &actual_key, outcome).await;
+                    }
+                    submit_key = actual_key;
+                }
+
                 // Submit block to node
                 let block_submit_result = kaspa_api.submit_block(block.clone()).await;
 
@@ -787,8 +1043,22 @@ impl ShareHandler {
                                 LogColors::label("REJECTION REASON:"),
                                 format!("{:?}", response.report)
                             );
-                            invalid_share = true;
-                            break;
+                            if classify_node_rejection(&format!("Block rejected by node: {:?}", response.report))
+                                == Some(NodeRejection::TemporarilyUnavailable)
+                            {
+                                self.duplicate_submit_guard.lock().forget(&submit_key);
+                                let response =
+                                    JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None);
+                                ctx.reply(response).await?;
+                                return Ok(());
+                            }
+                            let stats = self.get_create_stats(&ctx);
+                            *stats.invalid_shares.lock() += 1;
+                            *self.overall.invalid_shares.lock() += 1;
+                            record_invalid_share(&self.worker_prom_context(&ctx, ""));
+                            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Bad);
+                            ctx.reply_bad_share(event.id.clone()).await?;
+                            return Ok(());
                         }
 
                         let prefix = self.log_prefix();
@@ -815,59 +1085,7 @@ impl ShareHandler {
                         );
 
                         let stats = self.get_create_stats(&ctx);
-                        let overall = self.overall.clone();
-                        let instance_id = self.instance_id.clone();
-                        let prom_worker = crate::prom::WorkerContext {
-                            instance_id: self.instance_id.clone(),
-                            worker_name: worker_name.clone(),
-                            miner: String::new(),
-                            wallet: wallet_addr.clone(),
-                            ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-                        };
-
-                        record_block_accepted_by_node(&prom_worker);
-
-                        let kaspa_api = Arc::clone(&kaspa_api);
-                        let block_hash_for_confirm = block_hash.clone();
-
-                        tokio::spawn(async move {
-                            for _ in 0..BLOCK_CONFIRM_MAX_ATTEMPTS {
-                                match kaspa_api.get_current_block_color(&block_hash_for_confirm).await {
-                                    Ok(true) => {
-                                        *stats.blocks_found.lock() += 1;
-                                        *overall.blocks_found.lock() += 1;
-                                        record_block_found(&prom_worker, nonce_val, blue_score, block_hash_for_confirm.clone());
-                                        info!(
-                                            "[{}] {} {}",
-                                            instance_id,
-                                            LogColors::block("[BLOCK]"),
-                                            LogColors::block(&format!(
-                                                "Block confirmed BLUE in DAG! Hash: {}",
-                                                block_hash_for_confirm
-                                            ))
-                                        );
-                                        return;
-                                    }
-                                    Ok(false) => {
-                                        tokio::time::sleep(BLOCK_CONFIRM_RETRY_DELAY).await;
-                                    }
-                                    Err(_) => {
-                                        tokio::time::sleep(BLOCK_CONFIRM_RETRY_DELAY).await;
-                                    }
-                                }
-                            }
-
-                            record_block_not_confirmed_blue(&prom_worker);
-                            info!(
-                                "[{}] {} {}",
-                                instance_id,
-                                LogColors::block("[BLOCK]"),
-                                LogColors::label(&format!(
-                                    "Block not confirmed blue after {} attempts (not counted as Blocks). Hash: {}",
-                                    BLOCK_CONFIRM_MAX_ATTEMPTS, block_hash_for_confirm
-                                ))
-                            );
-                        });
+                        self.record_block_accepted(&ctx, stats, Arc::clone(&kaspa_api), block_hash.clone(), nonce_val, blue_score);
 
                         // Return allows HandleSubmit to record share (blocks are shares too!)
                         // After successful block submission, continue to record the share
@@ -885,73 +1103,78 @@ impl ShareHandler {
                         error!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::label("Blockhash:"), block_hash);
                         error!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::error("Error:"), error_str);
 
-                        if error_str.contains("ErrDuplicateBlock") {
-                            // Block rejected, stale
-                            warn!("{} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::error("block rejected, stale"));
-                            warn!(
-                                "{} {} {} {}",
-                                prefix,
-                                LogColors::block("[BLOCK]"),
-                                LogColors::label("REJECTION REASON:"),
-                                "Block was already submitted to the network (stale/duplicate)"
-                            );
-
-                            {
-                                let now = Instant::now();
-                                let mut guard = self.duplicate_submit_guard.lock();
-                                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Stale);
+                        // Reconcile only ambiguous transport errors and local duplicate
+                        // guard hits. An explicit SubmitBlockReport rejection is authoritative:
+                        // a positive lookup could merely find a block accepted by an earlier
+                        // attempt and must not turn this rejected submission into a new share.
+                        if submit_error_may_have_been_accepted(&error_str)
+                            && matches!(kaspa_api.block_observed(&block_hash).await, Ok(true))
+                        {
+                            if error_str.contains("ErrDuplicateBlock") {
+                                // This is a second attempt at an already-known block.
+                                // Do not count it as another valid share or reward.
+                                self.duplicate_submit_guard.lock().set_outcome(
+                                    &submit_key,
+                                    Instant::now(),
+                                    DuplicateSubmitOutcome::Stale,
+                                );
+                                let stats = self.get_create_stats(&ctx);
+                                *stats.stale_shares.lock() += 1;
+                                *self.overall.stale_shares.lock() += 1;
+                                record_stale_share(&self.worker_prom_context(&ctx, ""));
+                                ctx.reply_stale_share(event.id.clone()).await?;
+                                return Ok(());
                             }
-
+                            info!("{} [BLOCK] reconciled observed block {} after lost submit response", prefix, block_hash);
                             let stats = self.get_create_stats(&ctx);
-                            *stats.stale_shares.lock() += 1;
-                            *self.overall.stale_shares.lock() += 1;
+                            self.record_block_accepted(&ctx, stats, Arc::clone(&kaspa_api), block_hash.clone(), nonce_val, blue_score);
+                            invalid_share = false;
+                            break;
+                        }
 
-                            record_stale_share(&crate::prom::WorkerContext {
-                                instance_id: self.instance_id.clone(),
-                                worker_name: worker_name.clone(),
-                                miner: String::new(),
-                                wallet: wallet_addr.clone(),
-                                ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-                            });
-                            ctx.reply_stale_share(event.id.clone()).await?;
-                            return Ok(());
-                        } else {
-                            // Block rejected, unknown issue (probably bad pow)
-                            warn!(
-                                "{} {} {}",
-                                prefix,
-                                LogColors::block("[BLOCK]"),
-                                LogColors::error("block rejected, unknown issue (probably bad pow)")
-                            );
-                            error!(
-                                "{} {} {} {}",
-                                prefix,
-                                LogColors::block("[BLOCK]"),
-                                LogColors::label("REJECTION REASON:"),
-                                "Block failed node validation (probably bad pow)"
-                            );
-                            error!("{} {} {} {}", prefix, LogColors::block("[BLOCK]"), LogColors::error("Error:"), error_str);
-
+                        if let Some(rejection) = classify_node_rejection(&error_str) {
+                            if rejection == NodeRejection::TemporarilyUnavailable {
+                                // IsInIBD/RouteIsFull explicitly rejected the block.
+                                // The node adapter also releases its own submit guard
+                                // on that response, so a fresh submit is safe.
+                                self.duplicate_submit_guard.lock().forget(&submit_key);
+                                let response =
+                                    JsonRpcResponse::error(event.id.clone(), -32002, "node temporarily cannot accept block", None);
+                                ctx.reply(response).await?;
+                                return Ok(());
+                            }
+                            // BlockInvalid is an actual validation refusal, not a
+                            // timeout or a weak pool share.
                             let stats = self.get_create_stats(&ctx);
                             *stats.invalid_shares.lock() += 1;
                             *self.overall.invalid_shares.lock() += 1;
-
-                            record_invalid_share(&crate::prom::WorkerContext {
-                                instance_id: self.instance_id.clone(),
-                                worker_name: worker_name.clone(),
-                                miner: String::new(),
-                                wallet: wallet_addr.clone(),
-                                ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-                            });
-
-                            {
-                                let now = Instant::now();
-                                let mut guard = self.duplicate_submit_guard.lock();
-                                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::Bad);
-                            }
+                            record_invalid_share(&self.worker_prom_context(&ctx, ""));
+                            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Bad);
                             ctx.reply_bad_share(event.id.clone()).await?;
                             return Ok(());
                         }
+
+                        // ErrDuplicateBlock from the local submit guard means
+                        // this exact hash was attempted before. If the DAG query
+                        // above is unavailable, that is NOT proof of a stale or
+                        // rejected block; keep it available for reconciliation.
+                        warn!("{} [BLOCK] submission remains unconfirmed for {}: {}", prefix, block_hash, error_str);
+                        {
+                            let now = Instant::now();
+                            let mut guard = self.duplicate_submit_guard.lock();
+                            guard.set_outcome(
+                                &submit_key,
+                                now,
+                                DuplicateSubmitOutcome::Unconfirmed {
+                                    actual_hash,
+                                    was_duplicate: error_str.contains("ErrDuplicateBlock"),
+                                    nonce: nonce_val,
+                                    blue_score,
+                                },
+                            );
+                        }
+                        ctx.reply(JsonRpcResponse::error(event.id.clone(), -32001, "block submission unconfirmed", None)).await?;
+                        return Ok(());
                     }
                 }
             }
@@ -988,10 +1211,8 @@ impl ShareHandler {
                 );
             }
 
-            // Check pool difficulty (stratum target)
-            // If pow_value >= pool_target, share doesn't meet pool difficulty
-            // Higher hash value means worse share
-            if pow_value >= pool_target {
+            // Pool targets are inclusive, matching consensus, and zero is invalid.
+            if !meets_pool_share_target(&pow_value, &pool_target) {
                 // Share doesn't meet pool difficulty - might be wrong job ID (moved to debug to keep terminal clean)
                 let worker_name = ctx.worker_name.lock().clone();
                 debug!(
@@ -999,7 +1220,7 @@ impl ShareHandler {
                     LogColors::validation("INVALID SHARE (too high)"),
                     LogColors::label("worker:"),
                     format!(
-                        "{}, nonce: {:x}, pow_value: {:x}, pool_target: {:x}, pow_ge_pool_target: true",
+                        "{}, nonce: {:x}, pow_value: {:x}, pool_target: {:x}, pow_above_or_unset_pool_target: true",
                         worker_name, nonce_val, pow_value, pool_target
                     )
                 );
@@ -1031,14 +1252,14 @@ impl ShareHandler {
                     }
                 }
             } else {
-                // Valid share (pow_value < pool_target) - moved to debug to keep terminal clean
+                // Valid share (pow_value <= pool_target) - moved to debug to keep terminal clean
                 let worker_name = ctx.worker_name.lock().clone();
                 debug!(
                     "{} {} {}",
                     LogColors::validation("VALID SHARE"),
                     LogColors::label("worker:"),
                     format!(
-                        "{}, nonce: {:x}, pow_value: {:x}, pool_target: {:x}, pow_lt_pool_target: true",
+                        "{}, nonce: {:x}, pow_value: {:x}, pool_target: {:x}, pow_at_or_below_pool_target: true",
                         worker_name, nonce_val, pow_value, pool_target
                     )
                 );
@@ -1058,27 +1279,39 @@ impl ShareHandler {
             *stats.invalid_shares.lock() += 1;
             *self.overall.invalid_shares.lock() += 1;
 
-            let wallet_addr = ctx.wallet_addr.lock().clone();
-            let worker_name = ctx.worker_name.lock().clone();
-            record_weak_share(&crate::prom::WorkerContext {
-                instance_id: self.instance_id.clone(),
-                worker_name: worker_name.clone(),
-                miner: String::new(),
-                wallet: wallet_addr.clone(),
-                ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-            });
+            record_weak_share(&self.worker_prom_context(&ctx, ""));
+
+            // Release before sending the rejection: a miner may retry as soon
+            // as it receives the response, and VarDiff may already have changed.
+            // LowDiff is target-relative, so never cache it under header identity.
+            self.duplicate_submit_guard.lock().forget(&submit_key);
 
             if let Some(id) = &event.id {
                 let _ = ctx.reply_low_diff_share(id).await;
             }
-
-            {
-                let now = Instant::now();
-                let mut guard = self.duplicate_submit_guard.lock();
-                guard.set_outcome(&submit_key, now, DuplicateSubmitOutcome::LowDiff);
-            }
             return Ok(());
         }
+
+        if !job_matches_authorization(&ctx, &current_job) {
+            self.duplicate_submit_guard.lock().set_outcome(&submit_key, Instant::now(), DuplicateSubmitOutcome::Stale);
+            ctx.reply_stale_share(event.id.clone()).await?;
+            return Ok(());
+        }
+
+        // An ASIC can report the wrong job ID. Block reservations have already
+        // moved to the finalized submitted header before RPC; ordinary shares move
+        // here before accounting so a correct-job retry cannot credit them twice.
+        let submit_key = if !pow_passed {
+            let actual_hash = submitted_block_hash(&current_job.block, nonce_val);
+            let actual_key = duplicate_submission_key(&wallet_addr, &worker_id, &actual_hash);
+            let outcome = self.duplicate_submit_guard.lock().move_reservation(&submit_key, actual_key.clone(), Instant::now());
+            if let Some(outcome) = outcome {
+                return self.reply_duplicate_submission(&ctx, &event, &kaspa_api, &actual_key, outcome).await;
+            }
+            actual_key
+        } else {
+            submit_key
+        };
 
         // Record valid share
         //   stats.SharesFound.Add(1)
@@ -1088,29 +1321,7 @@ impl ShareHandler {
         //   sh.overall.SharesFound.Add(1)
         //   RecordShareFound(ctx, state.stratumDiff.hashValue)
         let stats = self.get_create_stats(&ctx);
-        *stats.shares_found.lock() += 1;
-        *stats.var_diff_shares_found.lock() += 1;
-
-        // Get hashValue from stratum_diff
-        let hash_value = state.stratum_diff().map(|d| d.hash_value).unwrap_or(0.0);
-
-        // Accumulate hashValue for hashrate calculation
-        *stats.shares_diff.lock() += hash_value;
-        *stats.last_share.lock() = Instant::now();
-        *self.overall.shares_found.lock() += 1;
-
-        let wallet_addr = ctx.wallet_addr.lock().clone();
-        let worker_name = ctx.worker_name.lock().clone();
-        record_share_found(
-            &crate::prom::WorkerContext {
-                instance_id: self.instance_id.clone(),
-                worker_name: worker_name.clone(),
-                miner: String::new(),
-                wallet: wallet_addr.clone(),
-                ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-            },
-            hash_value,
-        );
+        self.record_accepted_share(&ctx, &stats);
 
         {
             let now = Instant::now();
@@ -1139,7 +1350,10 @@ impl ShareHandler {
     }
 
     pub fn set_client_vardiff(&self, ctx: &StratumContext, min_diff: f64) -> f64 {
-        let stats = self.get_create_stats(ctx);
+        let Some(stats) = self.get_stats_if_exists(ctx) else {
+            // Job/difficulty paths must not resurrect pruned 0-share workers in the terminal table.
+            return Self::current_stratum_diff(ctx);
+        };
         let previous = *stats.min_diff.lock();
         *stats.min_diff.lock() = min_diff;
         *stats.var_diff_start_time.lock() = Some(Instant::now());
@@ -1149,12 +1363,16 @@ impl ShareHandler {
     }
 
     pub fn get_client_vardiff(&self, ctx: &StratumContext) -> f64 {
-        let stats = self.get_create_stats(ctx);
-        *stats.min_diff.lock()
+        if let Some(stats) = self.get_stats_if_exists(ctx) {
+            return *stats.min_diff.lock();
+        }
+        Self::current_stratum_diff(ctx)
     }
 
     pub fn start_client_vardiff(&self, ctx: &StratumContext) {
-        let stats = self.get_create_stats(ctx);
+        let Some(stats) = self.get_stats_if_exists(ctx) else {
+            return;
+        };
         if stats.var_diff_start_time.lock().is_none() {
             *stats.var_diff_start_time.lock() = Some(Instant::now());
             *stats.var_diff_shares_found.lock() = 0;
@@ -1658,6 +1876,11 @@ fn format_hashrate(ghs: f64) -> String {
 // Trait for kaspa API operations
 #[async_trait::async_trait]
 pub trait KaspaApiTrait: Send + Sync {
+    /// Whether this instance is bound to the explicitly configured PQ profile.
+    fn requires_pq_payout(&self) -> bool {
+        false
+    }
+
     async fn get_block_template(
         &self,
         wallet_addr: &str,
@@ -1677,10 +1900,468 @@ pub trait KaspaApiTrait: Send + Sync {
         addresses: &[String],
     ) -> Result<Vec<(String, u64)>, Box<dyn std::error::Error + Send + Sync>>;
 
+    /// Positive observation of an accepted selected tip or merged block,
+    /// distinct from its reward color. Older adapters can use merged context.
+    async fn block_observed(&self, block_hash: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        self.get_current_block_color(block_hash).await.map(|_| true)
+    }
+
     async fn get_current_block_color(&self, block_hash: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
 }
 
-pub struct WorkerContext<'a> {
-    pub worker_name: &'a str,
-    pub wallet_addr: &'a str,
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    use crate::mining_state::MiningState;
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    fn test_ctx() -> Arc<StratumContext> {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accept_handle = tokio::spawn(async move { listener.accept().await });
+            let _stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let (accepted_stream, _) = accept_handle.await.unwrap().unwrap();
+            let state = Arc::new(MiningState::new());
+            let (tx, _rx) = mpsc::unbounded_channel();
+            StratumContext::new("127.0.0.1".to_string(), 12345, accepted_stream, state, tx)
+        })
+    }
+
+    #[test]
+    fn reconciled_accepted_share_updates_worker_and_overall_accounting() {
+        let handler = ShareHandler::new("test-instance".to_string());
+        let ctx = test_ctx();
+        ctx.set_authorized_address("authorized-A".into());
+        *ctx.worker_name.lock() = "worker".to_string();
+        let mut diff = crate::hasher::KaspaDiff::new();
+        diff.set_diff_value(2.0);
+        let expected_hash_value = diff.hash_value;
+        GetMiningState(&ctx).set_stratum_diff(diff);
+        let stats = handler.get_create_stats(&ctx);
+        let previous_share = *stats.last_share.lock();
+
+        handler.record_accepted_share(&ctx, &stats);
+
+        assert_eq!(*stats.shares_found.lock(), 1);
+        assert_eq!(*stats.var_diff_shares_found.lock(), 1);
+        assert_eq!(*stats.shares_diff.lock(), expected_hash_value);
+        assert!(*stats.last_share.lock() >= previous_share);
+        assert_eq!(*handler.overall.shares_found.lock(), 1);
+    }
+
+    #[test]
+    fn payout_a_b_a_does_not_revive_an_older_job() {
+        let ctx = test_ctx();
+        ctx.set_authorized_address("authorized-A".into());
+        let (address, epoch) = ctx.authorization_snapshot();
+        let job = Job {
+            block: Block::from_precomputed_hash(Hash::from_bytes([9; 32]), vec![]),
+            pre_pow_hash: Hash::default(),
+            payout_address: address,
+            authorization_epoch: epoch,
+        };
+        assert!(job_matches_authorization(&ctx, &job));
+        ctx.set_authorized_address("authorized-B".into());
+        assert!(!job_matches_authorization(&ctx, &job));
+        ctx.set_authorized_address("authorized-A".into());
+        assert!(!job_matches_authorization(&ctx, &job), "returning to the same payout must not revive old work");
+    }
+
+    #[test]
+    fn set_client_vardiff_does_not_recreate_pruned_stats() {
+        let handler = ShareHandler::new("test-instance".to_string());
+        let ctx = test_ctx();
+        *ctx.worker_name.lock() = "ghost".to_string();
+        *ctx.wallet_addr.lock() = "kaspatest:ghost".to_string();
+
+        handler.get_create_stats(&ctx);
+        assert_eq!(handler.stats.lock().len(), 1);
+
+        handler.stats.lock().clear();
+        assert!(handler.stats.lock().is_empty());
+
+        let previous = handler.set_client_vardiff(&ctx, 512.0);
+        assert_eq!(previous, 0.0, "vardiff should fall back to mining-state diff when stats were pruned");
+        assert!(handler.stats.lock().is_empty(), "job/vardiff paths must not recreate pruned stats");
+
+        handler.get_create_stats(&ctx);
+        assert_eq!(handler.stats.lock().len(), 1, "authorize/submit lifecycle may recreate stats");
+    }
+
+    #[test]
+    fn duplicate_worker_names_keep_wallet_stats_and_share_dedup_separate() {
+        let handler = ShareHandler::new("test-instance".to_string());
+        let first = test_ctx();
+        *first.worker_name.lock() = "rig-01".to_string();
+        *first.wallet_addr.lock() = "kaspatest:wallet-a".to_string();
+        let second = test_ctx();
+        *second.worker_name.lock() = "rig-01".to_string();
+        *second.wallet_addr.lock() = "kaspatest:wallet-b".to_string();
+        let first_stats = handler.get_create_stats(&first);
+        let second_stats = handler.get_create_stats(&second);
+        assert_eq!(handler.stats.lock().len(), 2);
+        assert!(!Arc::ptr_eq(&first_stats.shares_found, &second_stats.shares_found));
+        let reconnect = test_ctx();
+        *reconnect.worker_name.lock() = "rig-01".to_string();
+        *reconnect.wallet_addr.lock() = "kaspatest:wallet-a".to_string();
+        let reconnect_stats = handler.get_create_stats(&reconnect);
+        assert!(Arc::ptr_eq(&first_stats.shares_found, &reconnect_stats.shares_found));
+        let hash = Hash::from_bytes([1; 32]);
+        let first_key = duplicate_submission_key("kaspatest:wallet-a", "rig-01", &hash);
+        let second_key = duplicate_submission_key("kaspatest:wallet-b", "rig-01", &hash);
+        let reconnect_key = duplicate_submission_key("kaspatest:wallet-a", "rig-01", &hash);
+        let other_hash_key = duplicate_submission_key("kaspatest:wallet-a", "rig-01", &Hash::from_bytes([2; 32]));
+        assert_ne!(first_key, second_key);
+        assert_eq!(first_key, reconnect_key);
+        assert_ne!(first_key, other_hash_key);
+
+        // The same worker name and submitted block hash on two wallets must
+        // reserve independently; a reconnect to wallet A remains a duplicate.
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 8);
+        let now = Instant::now();
+        assert_eq!(guard.reserve(first_key.clone(), now), None);
+        assert_eq!(guard.reserve(second_key, now), None);
+        assert_eq!(guard.reserve(reconnect_key, now), Some(DuplicateSubmitOutcome::InFlight));
+    }
+
+    #[test]
+    fn duplicate_guard_prunes_expired_entries_behind_refreshed_outcomes() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 3);
+        let start = Instant::now();
+        let first = "first-share".to_string();
+        let second = "second-share".to_string();
+        assert_eq!(guard.reserve(first.clone(), start), None);
+        assert_eq!(guard.reserve(second.clone(), start + Duration::from_secs(10)), None);
+        guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(191)), None);
+        assert_eq!(guard.reserve(second, start + Duration::from_secs(192)), None);
+        assert_eq!(guard.reserve(first, start + Duration::from_secs(192)), Some(DuplicateSubmitOutcome::Accepted));
+    }
+
+    #[test]
+    fn duplicate_guard_evicts_oldest_live_entry_after_outcome_refresh() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 2);
+        let start = Instant::now();
+        let first = "first-share".to_string();
+        assert_eq!(guard.reserve(first.clone(), start), None);
+        assert_eq!(guard.reserve("second-share".to_string(), start + Duration::from_secs(10)), None);
+        guard.set_outcome(&first, start + Duration::from_secs(100), DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.reserve("third-share".to_string(), start + Duration::from_secs(101)), None);
+        assert_eq!(guard.reserve(first, start + Duration::from_secs(102)), Some(DuplicateSubmitOutcome::Accepted));
+    }
+
+    #[test]
+    fn duplicate_guard_bounds_stale_generations_under_hot_refresh_and_forget() {
+        let start = Instant::now();
+        let mut refreshed = DuplicateSubmitGuard::new(Duration::from_secs(180), 2);
+        assert_eq!(refreshed.reserve("old-live".into(), start), None);
+        assert_eq!(refreshed.reserve("hot-retry".into(), start + Duration::from_secs(1)), None);
+        for second in 2..=100u64 {
+            refreshed.set_outcome(
+                "hot-retry",
+                start + Duration::from_secs(second),
+                DuplicateSubmitOutcome::Unconfirmed {
+                    actual_hash: Hash::from_bytes([9; 32]),
+                    was_duplicate: false,
+                    nonce: 17,
+                    blue_score: 0,
+                },
+            );
+        }
+        assert!(refreshed.order.len() <= refreshed.max_entries.saturating_mul(2));
+        assert_eq!(refreshed.get("old-live", start + Duration::from_secs(101)), Some(DuplicateSubmitOutcome::InFlight));
+        assert!(matches!(
+            refreshed.get("hot-retry", start + Duration::from_secs(101)),
+            Some(DuplicateSubmitOutcome::Unconfirmed { .. })
+        ));
+
+        let mut forgotten = DuplicateSubmitGuard::new(Duration::from_secs(180), 2);
+        assert_eq!(forgotten.reserve("old-live".into(), start), None);
+        for index in 0..100u64 {
+            let key = format!("temporary-{index}");
+            assert_eq!(forgotten.reserve(key.clone(), start + Duration::from_secs(index + 1)), None);
+            forgotten.forget(&key);
+        }
+        assert!(forgotten.order.len() <= forgotten.max_entries.saturating_mul(2));
+        assert_eq!(forgotten.get("old-live", start + Duration::from_secs(101)), Some(DuplicateSubmitOutcome::InFlight));
+    }
+
+    #[test]
+    fn concurrent_duplicate_submissions_reserve_only_one_acceptance_path() {
+        const SUBMITTERS: usize = 16;
+        let guard = Arc::new(Mutex::new(DuplicateSubmitGuard::new(Duration::from_secs(180), 32)));
+        let barrier = Arc::new(std::sync::Barrier::new(SUBMITTERS));
+        let handles: Vec<_> = (0..SUBMITTERS)
+            .map(|_| {
+                let guard = Arc::clone(&guard);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    guard.lock().reserve("same-wallet|same-worker|0011223344556677".to_string(), Instant::now())
+                })
+            })
+            .collect();
+        let outcomes: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.is_none()).count(), 1);
+        assert_eq!(outcomes.iter().filter(|outcome| **outcome == Some(DuplicateSubmitOutcome::InFlight)).count(), SUBMITTERS - 1);
+        let now = Instant::now();
+        guard.lock().set_outcome("same-wallet|same-worker|0011223344556677", now, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(
+            guard.lock().reserve("same-wallet|same-worker|0011223344556677".to_string(), now),
+            Some(DuplicateSubmitOutcome::Accepted)
+        );
+    }
+}
+
+#[cfg(test)]
+mod node_submit_outcome_tests {
+    use super::*;
+
+    #[test]
+    fn definitive_node_rejection_is_distinct_from_unknown_submit_outcome() {
+        assert_eq!(classify_node_rejection("Block rejected by node: Reject(BlockInvalid)"), Some(NodeRejection::Invalid));
+        assert_eq!(classify_node_rejection("Block rejected by node: Reject(IsInIBD)"), Some(NodeRejection::TemporarilyUnavailable));
+        assert_eq!(
+            classify_node_rejection("Block rejected by node: Reject(RouteIsFull)"),
+            Some(NodeRejection::TemporarilyUnavailable)
+        );
+        assert_eq!(classify_node_rejection("Failed to submit block: node operation timed out"), None);
+        assert_eq!(classify_node_rejection("ErrDuplicateBlock: block already submitted"), None);
+        // Local duplicate protection is not an authoritative node-rejection
+        // report; it must remain eligible for exact-hash reconciliation.
+        assert_eq!(classify_node_rejection("PQ node identity mismatch"), None);
+        assert_eq!(
+            classify_node_rejection("Failed to submit block: Block rejected by node: Reject(BlockInvalid)"),
+            Some(NodeRejection::Invalid)
+        );
+        let future_rejection = "Failed to submit block: Block rejected by node: Reject(FutureReason)";
+        assert_eq!(classify_node_rejection(future_rejection), Some(NodeRejection::Invalid));
+        assert!(!submit_error_may_have_been_accepted(future_rejection));
+
+        for explicit_rejection in [
+            "Block rejected by node: Reject(BlockInvalid)",
+            "Block rejected by node: Reject(IsInIBD)",
+            "Block rejected by node: Reject(RouteIsFull)",
+        ] {
+            assert!(
+                !submit_error_may_have_been_accepted(explicit_rejection),
+                "an explicit node rejection must not be reconciled as a lost acknowledgement"
+            );
+        }
+        assert!(submit_error_may_have_been_accepted("Failed to submit block: node operation timed out"));
+        assert!(submit_error_may_have_been_accepted("ErrDuplicateBlock: block already submitted"));
+        // A block the bridge never sent cannot have been accepted: it must be
+        // released for a fresh submission, not parked as Unconfirmed.
+        let not_sent = format!("{} node reconnect busy", crate::kaspaapi::BLOCK_NOT_SENT);
+        assert_eq!(classify_node_rejection(&not_sent), Some(NodeRejection::TemporarilyUnavailable));
+        assert!(!submit_error_may_have_been_accepted(&not_sent));
+        let identity = format!("{} PQ node identity mismatch", crate::kaspaapi::BLOCK_NOT_SENT);
+        assert_eq!(classify_node_rejection(&identity), Some(NodeRejection::TemporarilyUnavailable));
+
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 5);
+        let now = Instant::now();
+        assert_eq!(guard.reserve("retry-after-ibd".into(), now), None);
+        guard.forget("retry-after-ibd");
+        assert!(guard.get("retry-after-ibd", now).is_none());
+        assert_eq!(guard.reserve("retry-after-ibd".into(), now), None);
+        assert!(matches!(guard.get("retry-after-ibd", now), Some(DuplicateSubmitOutcome::InFlight)));
+    }
+}
+
+#[cfg(test)]
+mod share_target_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn pool_target_is_inclusive_and_zero_is_never_accepted() {
+        let target = BigUint::from(7u8);
+        assert!(meets_pool_share_target(&BigUint::from(6u8), &target));
+        assert!(meets_pool_share_target(&target, &target));
+        assert!(!meets_pool_share_target(&BigUint::from(8u8), &target));
+        assert!(!meets_pool_share_target(&BigUint::zero(), &BigUint::zero()));
+        assert!(!meets_pool_share_target(&target, &BigUint::zero()));
+    }
+}
+
+#[cfg(test)]
+mod canonical_pow_tests {
+    use super::*;
+
+    #[test]
+    fn changing_submitted_nonce_recomputes_the_cached_block_hash() {
+        let mut header = (*Block::from_precomputed_hash(Hash::from_bytes([6; 32]), vec![]).header).clone();
+        let previous_hash = header.hash;
+        header.nonce = 17;
+        header.finalize();
+
+        let block = Block::from_header(header);
+        assert_ne!(block.hash(), previous_hash);
+        assert_eq!(block.hash(), kaspa_consensus_core::hashing::header::hash(&block.header));
+    }
+
+    #[test]
+    fn signed_compact_mantissa_is_not_an_accepted_network_target() {
+        let mut header = (*Block::from_precomputed_hash(Hash::from_bytes([5; 32]), vec![]).header).clone();
+        header.bits = 0x1e800001; // Sign bit set; canonical decoder returns zero.
+        let (accepted, _) = kaspa_pow::State::new(&header).check_pow(0);
+        assert!(!accepted, "consensus rejects negative compact targets");
+        assert!(
+            !crate::hasher::calculate_target(header.bits as u64).is_zero(),
+            "the legacy BigUint diagnostic does not enforce the sign bit"
+        );
+    }
+}
+
+#[cfg(test)]
+mod duplicate_guard_tests {
+    use super::*;
+
+    #[test]
+    fn lost_acknowledgement_reuses_exact_original_header_and_nonce() {
+        let block = Block::from_precomputed_hash(Hash::from_bytes([7; 32]), vec![]);
+        let first = submitted_block_hash(&block, 17);
+        assert_eq!(first, submitted_block_hash(&block, 17));
+        assert_ne!(first, submitted_block_hash(&block, 18));
+
+        // The pre-PoW hash excludes timestamp; the submitted block identity must not.
+        let mut later_header = (*block.header).clone();
+        later_header.timestamp += 1;
+        let later = Block::from_header(later_header);
+        assert_ne!(first, submitted_block_hash(&later, 17));
+        assert_ne!(
+            duplicate_submission_key("wallet-a", "worker", &first),
+            duplicate_submission_key("wallet-a", "worker", &submitted_block_hash(&later, 17))
+        );
+    }
+
+    #[test]
+    fn distinct_templates_never_collide_on_worker_job_id_and_nonce() {
+        let a = duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([1; 32]));
+        let b = duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([2; 32]));
+        let other_wallet = duplicate_submission_key("wallet-b", "worker", &Hash::from_bytes([1; 32]));
+        assert_ne!(a, b);
+        assert_ne!(a, other_wallet);
+        assert_eq!(a, duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([1; 32])));
+    }
+
+    #[test]
+    fn fallback_pool_share_and_correct_job_share_one_reservation() {
+        let requested = duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([1; 32]));
+        let actual = duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([2; 32]));
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
+
+        // Wrong job ID first, then another wrong ID while the actual header is
+        // still in flight: only one request may own the validated header.
+        assert_eq!(guard.reserve(requested.clone(), now), None);
+        assert_eq!(guard.move_reservation(&requested, actual.clone(), now), None);
+        let second_requested = duplicate_submission_key("wallet-a", "worker", &Hash::from_bytes([3; 32]));
+        assert_eq!(guard.reserve(second_requested.clone(), later), None);
+        assert_eq!(guard.move_reservation(&second_requested, actual.clone(), later), Some(DuplicateSubmitOutcome::InFlight));
+        assert_eq!(guard.get(&second_requested, later), None);
+
+        // Once accepted, a correct-job retry and a repeated wrong-job retry
+        // both resolve to the same accepted header without another credit.
+        guard.set_outcome(&actual, later, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.reserve(actual.clone(), later), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.reserve(requested.clone(), later), None);
+        assert_eq!(guard.move_reservation(&requested, actual.clone(), later), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.get(&requested, later), None);
+        assert_eq!(guard.get(&actual, later), Some(DuplicateSubmitOutcome::Accepted));
+    }
+
+    #[test]
+    fn unconfirmed_fallback_retains_actual_submitted_hash() {
+        let requested = Block::from_precomputed_hash(Hash::from_bytes([1; 32]), vec![]);
+        let mut earlier_header = (*requested.header).clone();
+        earlier_header.timestamp += 1;
+        let earlier = Block::from_header(earlier_header);
+        let requested_hash = submitted_block_hash(&requested, 17);
+        let actual_hash = submitted_block_hash(&earlier, 17);
+        assert_ne!(requested_hash, actual_hash);
+        let requested_key = duplicate_submission_key("wallet-a", "worker", &requested_hash);
+        let actual_key = duplicate_submission_key("wallet-a", "worker", &actual_hash);
+        let now = Instant::now();
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
+        assert_eq!(guard.reserve(requested_key.clone(), now), None);
+        assert_eq!(guard.move_reservation(&requested_key, actual_key.clone(), now), None);
+        let outcome = DuplicateSubmitOutcome::Unconfirmed {
+            actual_hash,
+            was_duplicate: false,
+            nonce: 17,
+            blue_score: earlier.header.blue_score,
+        };
+        guard.set_outcome(&actual_key, now, outcome);
+        assert_eq!(guard.get(&requested_key, now), None);
+
+        // The original wrong job ID must reconcile the same actual block.
+        let retry = now + Duration::from_secs(1);
+        assert_eq!(guard.reserve_or_claim(requested_key.clone(), retry), None);
+        assert_eq!(guard.move_reservation(&requested_key, actual_key.clone(), retry), Some(outcome));
+        assert_eq!(guard.get(&requested_key, retry), None);
+        assert_eq!(guard.reserve_or_claim(actual_key.clone(), retry), Some(DuplicateSubmitOutcome::InFlight));
+        guard.set_outcome(&actual_key, retry, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.reserve_or_claim(actual_key.clone(), retry), Some(DuplicateSubmitOutcome::Accepted));
+        assert_eq!(guard.reserve_or_claim(requested_key.clone(), retry), None);
+        assert_eq!(guard.move_reservation(&requested_key, actual_key, retry), Some(DuplicateSubmitOutcome::Accepted));
+    }
+
+    #[test]
+    fn retry_stays_in_flight_until_result_is_recorded() {
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
+        let now = Instant::now();
+        let key = "worker|3|0001".to_string();
+        assert_eq!(guard.reserve(key.clone(), now), None);
+        assert!(matches!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight)));
+        let outcome = DuplicateSubmitOutcome::Unconfirmed {
+            actual_hash: Hash::from_bytes([3; 32]),
+            was_duplicate: true,
+            nonce: 17,
+            blue_score: 0,
+        };
+        guard.set_outcome(&key, now, outcome);
+        assert_eq!(guard.claim_unconfirmed(&key, now), Some(outcome));
+        assert_eq!(guard.get(&key, now), Some(DuplicateSubmitOutcome::InFlight));
+        assert_eq!(guard.claim_unconfirmed(&key, now), Some(DuplicateSubmitOutcome::InFlight));
+        guard.set_outcome(&key, now, outcome);
+        assert_eq!(guard.claim_unconfirmed(&key, now), Some(outcome));
+        guard.set_outcome(&key, now, DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.get(&key, now), Some(DuplicateSubmitOutcome::Accepted));
+        assert!(guard.get("worker|3|0002", now).is_none());
+    }
+
+    #[test]
+    fn low_diff_can_be_rechecked_after_vardiff_target_changes() {
+        let pow = BigUint::from(10u8);
+        let old_target = BigUint::from(9u8);
+        let new_target = BigUint::from(11u8);
+        assert!(!meets_pool_share_target(&pow, &old_target));
+        assert!(meets_pool_share_target(&pow, &new_target));
+
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(180), 10);
+        let key = "wallet-a|worker|same-header".to_string();
+        let now = Instant::now();
+        assert_eq!(guard.reserve(key.clone(), now), None);
+
+        // handle_submit forgets the target-relative LowDiff result. The same
+        // immutable block identity can therefore be checked against the new target.
+        guard.forget(&key);
+        assert_eq!(guard.reserve(key, now + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn refreshed_outcome_moves_to_fifo_tail_for_ttl_pruning() {
+        let start = Instant::now();
+        let mut guard = DuplicateSubmitGuard::new(Duration::from_secs(10), 10);
+        assert_eq!(guard.reserve("a".into(), start), None);
+        assert_eq!(guard.reserve("b".into(), start + Duration::from_secs(1)), None);
+        guard.set_outcome("a", start + Duration::from_secs(9), DuplicateSubmitOutcome::Accepted);
+        assert_eq!(guard.order.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), vec!["a", "b", "a"]);
+        assert_eq!(guard.get("b", start + Duration::from_secs(12)), None);
+        assert_eq!(guard.get("a", start + Duration::from_secs(12)), Some(DuplicateSubmitOutcome::Accepted));
+    }
 }

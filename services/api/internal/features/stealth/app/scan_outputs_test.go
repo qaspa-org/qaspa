@@ -26,8 +26,8 @@ func (m *mockStealthRepo) GetBlockViewTags(ctx context.Context, blockHash string
 	return args.Get(0).(*domain.ViewTagsResult), args.Error(1)
 }
 
-func (m *mockStealthRepo) ScanByViewTag(ctx context.Context, viewTag uint8, fromDAAScore uint64, limit int) (*app.ScanResult, error) {
-	args := m.Called(ctx, viewTag, fromDAAScore, limit)
+func (m *mockStealthRepo) ScanByViewTag(ctx context.Context, viewTag uint8, fromDAAScore uint64, cursor string, limit int) (*app.ScanResult, error) {
+	args := m.Called(ctx, viewTag, fromDAAScore, cursor, limit)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}
@@ -80,7 +80,7 @@ func TestScanOutputsUseCase_Success(t *testing.T) {
 		HasMore:      false,
 	}
 
-	repo.On("ScanByViewTag", mock.Anything, uint8(42), uint64(0), 1000).Return(expectedResult, nil)
+	repo.On("ScanByViewTag", mock.Anything, uint8(42), uint64(0), "", 1000).Return(expectedResult, nil)
 
 	// Act
 	result, err := uc.Execute(context.Background(), app.ScanOutputsInput{
@@ -115,7 +115,7 @@ func TestScanOutputsUseCase_WithFromDAAScore(t *testing.T) {
 		HasMore:      true,
 	}
 
-	repo.On("ScanByViewTag", mock.Anything, uint8(42), uint64(1000), 100).Return(expectedResult, nil)
+	repo.On("ScanByViewTag", mock.Anything, uint8(42), uint64(1000), "", 100).Return(expectedResult, nil)
 
 	// Act
 	result, err := uc.Execute(context.Background(), app.ScanOutputsInput{
@@ -142,7 +142,7 @@ func TestScanOutputsUseCase_LimitCapped(t *testing.T) {
 	}
 
 	// Limit should be capped at 10000
-	repo.On("ScanByViewTag", mock.Anything, uint8(1), uint64(0), 10000).Return(expectedResult, nil)
+	repo.On("ScanByViewTag", mock.Anything, uint8(1), uint64(0), "", 10000).Return(expectedResult, nil)
 
 	// Act
 	result, err := uc.Execute(context.Background(), app.ScanOutputsInput{
@@ -162,7 +162,7 @@ func TestScanOutputsUseCase_RepositoryError(t *testing.T) {
 	repo := new(mockStealthRepo)
 	uc := app.NewScanOutputsUseCase(repo)
 
-	repo.On("ScanByViewTag", mock.Anything, uint8(42), uint64(0), 1000).Return(nil, errors.New("database error"))
+	repo.On("ScanByViewTag", mock.Anything, uint8(42), uint64(0), "", 1000).Return(nil, errors.New("database error"))
 
 	// Act
 	_, err := uc.Execute(context.Background(), app.ScanOutputsInput{
@@ -184,7 +184,7 @@ func TestScanOutputsUseCase_EmptyResult(t *testing.T) {
 		HasMore: false,
 	}
 
-	repo.On("ScanByViewTag", mock.Anything, uint8(255), uint64(0), 1000).Return(expectedResult, nil)
+	repo.On("ScanByViewTag", mock.Anything, uint8(255), uint64(0), "", 1000).Return(expectedResult, nil)
 
 	// Act
 	result, err := uc.Execute(context.Background(), app.ScanOutputsInput{
@@ -195,4 +195,18 @@ func TestScanOutputsUseCase_EmptyResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, result.Outputs)
 	assert.False(t, result.HasMore)
+}
+
+func TestScanOutputsUseCase_ForwardsContinuationCursor(t *testing.T) {
+	repo := new(mockStealthRepo)
+	uc := app.NewScanOutputsUseCase(repo)
+	want := &app.ScanResult{Outputs: []domain.StealthOutput{}, NextCursor: "next", HasMore: true}
+	repo.On("ScanByViewTag", mock.Anything, uint8(42), uint64(1000), "cursor-1", 100).Return(want, nil)
+
+	result, err := uc.Execute(context.Background(), app.ScanOutputsInput{
+		ViewTag: 42, FromDAAScore: 1000, Cursor: "cursor-1", Limit: 100,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "next", result.NextCursor)
+	repo.AssertExpectations(t)
 }

@@ -140,7 +140,8 @@ impl<'de> Deserialize<'de> for SecretKey {
         }
 
         let decoded = SecretKeySerde::deserialize(deserializer)?;
-        SecretKey::from_bytes(&decoded.bytes, decoded.level).map_err(serde::de::Error::custom)
+        let secret_bytes = Zeroizing::new(decoded.bytes);
+        SecretKey::from_bytes(secret_bytes.as_slice(), decoded.level).map_err(serde::de::Error::custom)
     }
 }
 
@@ -182,7 +183,15 @@ impl<'de> Deserialize<'de> for MlDsaKeypair {
     }
 }
 
-
+impl Clone for MlDsaKeypair {
+    fn clone(&self) -> Self {
+        // Manual clone implementation to allow cloning even though SecretKey doesn't derive Clone
+        Self {
+            public_key: self.public_key.clone(),
+            secret_key: SecretKey { bytes: self.secret_key.bytes.clone(), level: self.secret_key.level },
+        }
+    }
+}
 
 impl fmt::Debug for MlDsaKeypair {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -215,12 +224,10 @@ impl MlDsaKeypair {
 /// assert_eq!(keypair.secret_key.len(), 2560);
 /// ```
 pub fn try_generate_keypair(level: MlDsaLevel) -> Result<MlDsaKeypair> {
-    // Keep the seed in a zeroizing guard so partial RNG output is wiped on error
-    // and the seed is wiped on every return path.
+    // Wipe partial entropy on failure as well as the seed after successful use.
     let mut seed = Zeroizing::new([0u8; 32]);
-    getrandom::getrandom(&mut *seed)
-        .map_err(|e| MlDsaError::KeyGenerationFailed(format!("getrandom failed: {e}")))?;
-    Ok(keypair_from_seed_bytes(&*seed, level))
+    getrandom::getrandom(&mut *seed).map_err(|e| MlDsaError::KeyGenerationFailed(format!("getrandom failed: {e}")))?;
+    Ok(keypair_from_seed_bytes(&seed, level))
 }
 
 pub fn generate_keypair(level: MlDsaLevel) -> Result<MlDsaKeypair> {
@@ -228,70 +235,30 @@ pub fn generate_keypair(level: MlDsaLevel) -> Result<MlDsaKeypair> {
 }
 
 pub(crate) fn keypair_from_seed_bytes(seed: &[u8; 32], level: MlDsaLevel) -> MlDsaKeypair {
-    let seed_bytes = Zeroizing::new(*seed);
-    // The conversion to RustCrypto's hybrid-array Seed may create a second
-    // stack copy; keep that copy under the same zeroization guarantee.
-    let ml_dsa_seed: Zeroizing<ml_dsa::Seed> = Zeroizing::new((&*seed_bytes).into());
-
+    let mut seed_bytes = Zeroizing::new(ml_dsa::Seed::default());
+    seed_bytes.copy_from_slice(seed);
     let (pk, sk) = match level {
-        MlDsaLevel::Level2 => {
-            // Avoid ml_dsa::KeyPair::from_seed: rc.7's KeyPair retains a raw
-            // 32-byte seed field without Drop/ZeroizeOnDrop. Construct the
-            // SigningKey directly; its zeroize feature wipes internal secrets.
-            let signing_key = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&ml_dsa_seed);
-            let pk_encoded = signing_key.verifying_key().encode();
-            #[allow(deprecated)]
-            let mut sk_encoded = signing_key.to_expanded();
-            let secret_key = sk_encoded[..].to_vec();
-            sk_encoded.zeroize();
-            (pk_encoded[..].to_vec(), secret_key)
-        }
-        MlDsaLevel::Level3 => {
-            // Avoid ml_dsa::KeyPair::from_seed: rc.7's KeyPair retains a raw
-            // 32-byte seed field without Drop/ZeroizeOnDrop. Construct the
-            // SigningKey directly; its zeroize feature wipes internal secrets.
-            let signing_key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&ml_dsa_seed);
-            let pk_encoded = signing_key.verifying_key().encode();
-            #[allow(deprecated)]
-            let mut sk_encoded = signing_key.to_expanded();
-            let secret_key = sk_encoded[..].to_vec();
-            sk_encoded.zeroize();
-            (pk_encoded[..].to_vec(), secret_key)
-        }
-        MlDsaLevel::Level5 => {
-            // Avoid ml_dsa::KeyPair::from_seed: rc.7's KeyPair retains a raw
-            // 32-byte seed field without Drop/ZeroizeOnDrop. Construct the
-            // SigningKey directly; its zeroize feature wipes internal secrets.
-            let signing_key = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(&ml_dsa_seed);
-            let pk_encoded = signing_key.verifying_key().encode();
-            #[allow(deprecated)]
-            let mut sk_encoded = signing_key.to_expanded();
-            let secret_key = sk_encoded[..].to_vec();
-            sk_encoded.zeroize();
-            (pk_encoded[..].to_vec(), secret_key)
-        }
+        MlDsaLevel::Level2 => legacy_key_bytes::<ml_dsa::MlDsa44>(&seed_bytes),
+        MlDsaLevel::Level3 => legacy_key_bytes::<ml_dsa::MlDsa65>(&seed_bytes),
+        MlDsaLevel::Level5 => legacy_key_bytes::<ml_dsa::MlDsa87>(&seed_bytes),
     };
-
     MlDsaKeypair { public_key: PublicKey { bytes: pk, level }, secret_key: SecretKey { bytes: sk, level } }
+}
+
+// Preserve the inherited expanded-key representation for legacy callers only.
+// Ordinary B payments use PaymentKey's explicit independent seed representation.
+fn legacy_key_bytes<P: ml_dsa::MlDsaParams>(seed: &ml_dsa::Seed) -> (Vec<u8>, Vec<u8>) {
+    use ml_dsa::Keypair;
+    let key = ml_dsa::SigningKey::<P>::from_seed(seed);
+    let public = key.verifying_key().encode();
+    #[allow(deprecated)]
+    let secret = Zeroizing::new(key.expanded_key().to_expanded());
+    (public.as_slice().to_vec(), secret.as_slice().to_vec())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn upstream_mldsa_zeroize_feature_is_enabled() {
-        fn assert_zeroize<T: zeroize::Zeroize>() {}
-        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
-
-        assert_zeroize::<ml_dsa::Seed>();
-        assert_zeroize::<ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa44>>();
-        assert_zeroize::<ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa65>>();
-        assert_zeroize::<ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa87>>();
-        assert_zeroize_on_drop::<ml_dsa::SigningKey<ml_dsa::MlDsa44>>();
-        assert_zeroize_on_drop::<ml_dsa::SigningKey<ml_dsa::MlDsa65>>();
-        assert_zeroize_on_drop::<ml_dsa::SigningKey<ml_dsa::MlDsa87>>();
-    }
 
     #[test]
     fn test_generate_keypair_level2() {

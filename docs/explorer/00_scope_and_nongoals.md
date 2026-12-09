@@ -144,19 +144,3 @@
 - [ ] Метрики производительности зафиксированы
 - [ ] Технические решения задокументированы
 
-
-
-## Genesis v1 PQ one-time invoice contract
-
-Follow [PQ one-time receive invoice specification](../plans/PQ_STEALTH_RECEIVE_V1.md). The proposed output uses a new address version `PubKeyMLDSAHash` (32-byte key hash) and the standard ScriptPublicKey version 0 with the exact 37-byte script:
-
-```
-OP_DUP OP_BLAKE2B OP_DATA32 <key_hash> OP_EQUALVERIFY OP_CHECKSIGMLDSA_QASPA_V1 (candidate context-bound opcode)
-```
-
-- Amount and transaction metadata remain public.
-- Display the key hash/output as opaque; do not show an owner, invoice label or reusable address history.
-- Do not reuse the legacy ECDH scanner or view-tag endpoint for this output.
-- Do not ask for private keys or scan secrets.
-- A lookup by invoice hash can reveal wallet interest to the API operator.
-- Keep legacy script version 16 parsing explicitly segregated and mark it classical/not PQ-safe.

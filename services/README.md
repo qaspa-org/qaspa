@@ -1,23 +1,81 @@
-# Qaspa services
+# Qaspa application and operator services
 
-These restored development snapshots share the Rust core in the repository root.
-They are not mainnet qualified. Historical README claims such as "production-ready"
-do not establish release readiness; the pool target formula and faucet placeholder
-key derivation are known blockers.
+This directory contains Qaspa's explorer, REST API, indexing, real-time delivery, mining-pool, faucet and service-test implementations. Together with the Rust node and local testnet tooling, they provide the application and operator foundation for a **fast, scalable blockDAG network with post-quantum security and optional privacy**.
 
-| Directory | Component | Start here |
+The sources were consolidated into the canonical monorepo in [merged PR #17](https://github.com/qaspa-org/qaspa/pull/17). Active integration work in [PR #20](https://github.com/qaspa-org/qaspa/pull/20) extends this foundation with API hardening, dependency readiness and automated live-network/browser verification.
+
+See the [project vision and implementation inventory](../README.md) for the cryptographic and consensus layers, and the [monorepo guide](../docs/monorepo.md) for component prerequisites and source provenance.
+
+## Components already in the repository
+
+| Directory | Implementation | Development entry point |
 | --- | --- | --- |
-| [`explorer/`](explorer/) | React Router explorer UI | `npm ci && npm run dev` |
-| [`api/`](api/) | Go REST API | `make build`; configuration in `.env.example` |
-| [`indexer/`](indexer/) | Python block and stealth indexer | `Dockerfile`, `requirements.txt`, `main.py` |
-| [`socket/`](socket/) | Python Socket.IO server | `Dockerfile`, `Pipfile`, `main.py` |
-| [`pool/`](pool/README.md) | Mining pool and payment processor | Local WASM SDK required; see component README |
-| [`faucet/`](faucet/README.md) | Rust faucet API and frontend | `config/`, component README; development only |
-| [`e2e-tests/explorer/`](e2e-tests/explorer/README.md) | Full-stack explorer tests | Dedicated testnet and Docker required |
-| [`scripts/`](scripts/) | Development and operator helpers | Inspect each script before running |
+| [`explorer/`](explorer/) | React Router interface for blocks, transactions, addresses and network data | `npm ci && npm run dev`; tests, typecheck and build scripts in `package.json` |
+| [`api/`](api/) | Go REST API with application/use-case and PostgreSQL repository layers | `make build`; configuration in [`.env.example`](api/.env.example) |
+| [`indexer/`](indexer/) | Python block/transaction and stealth indexing | `Dockerfile`, `requirements.txt`, `main.py` |
+| [`socket/`](socket/) | Python Socket.IO delivery for explorer updates | `Dockerfile`, `Pipfile`, `main.py` |
+| [`pool/`](pool/README.md) | Mining-pool, share/accounting and payment-processor source | Build the local WASM SDK first; see the component README |
+| [`faucet/`](faucet/README.md) | Rust faucet API and frontend for development networks | `config/` and the component README |
+| [`e2e-tests/explorer/`](e2e-tests/explorer/README.md) | API and indexed-data integration suites; browser tests are in [`explorer/tests/e2e/`](explorer/tests/e2e/) | Dedicated testnet and Docker prerequisites |
+| [`scripts/`](scripts/) | Development and operator helpers | Review the selected script and its environment |
 
-Run commands from the component directory unless stated otherwise. See the
-[monorepo guide](../docs/monorepo.md) for prerequisites, CI limits, and migration
-mapping. [`docker-compose.yml`](docker-compose.yml) is the shared development
-stack. Inspect its local credentials, ports, volumes, and network selection before
-starting it; it does not configure a production deployment.
+The service stack complements the [Rust core](../kaspad/), [Stratum bridge](../bridge/docs/README.md), [wallet implementation](../wallet/) and [testnet controller](../testnet/controller/). Keeping these sources in one repository makes cross-component contracts and changes reviewable together.
+
+## Integration progress
+
+**Status snapshot: 5 December 2026.**
+
+| Stage | Available work | Evidence and boundary |
+| --- | --- | --- |
+| Source consolidation | Service implementations, package manifests, Compose configuration, component workflows and preserved provenance | [PR #17](https://github.com/qaspa-org/qaspa/pull/17) is merged |
+| Component verification | Explorer tests/typecheck/build, API short tests/build, Python checks and manual pool/faucet workflows | [Workflow definitions](../.github/workflows/); current run results must be checked separately |
+| Live service qualification | API security/readiness improvements and a devnet → indexer → PostgreSQL → API → Socket.IO → browser workflow implemented in an open branch | [PR #20](https://github.com/qaspa-org/qaspa/pull/20), [current checks](https://github.com/qaspa-org/qaspa/pull/20/checks) |
+| PQ payment integration | Network identity, PQ receiving/spending and wallet-recovery contracts being reconciled with node and service behavior | [Sync plan: PR #18](https://github.com/qaspa-org/qaspa/pull/18), [PQ invoice proposal: PR #19](https://github.com/qaspa-org/qaspa/pull/19) |
+
+PR #20's live pipeline exercises the data path across actual services rather than relying only on individual component builds. Its successful execution is a separate verification result; the presence of the workflow is not a PASS. Wallet signing/recovery, PQ miner payouts and reorganization handling require their own acceptance scenarios.
+
+## Development setup
+
+The component command examples below start at the repository root and then enter the relevant service directory. There is no single package-manager installation for the entire monorepo.
+
+Explorer (Node.js 22):
+
+```sh
+cd services/explorer
+npm ci
+npm test
+npm run typecheck
+npm run build
+npm run dev
+```
+
+REST API (use the Go version declared in [`go.mod`](api/go.mod)):
+
+```sh
+cd services/api
+make test-unit
+make build
+```
+
+From the repository root, validate the shared development configuration before starting it:
+
+```sh
+docker compose -f services/docker-compose.yml config --quiet
+docker compose -f services/docker-compose.yml up --build
+```
+
+Configure local credentials, ports, persistent volumes and the intended development network before starting services. Detailed Python, pool, faucet and E2E commands are in the [monorepo guide](../docs/monorepo.md). For the additional live pipeline in PR #20, follow that PR's branch-specific instructions.
+
+## Release qualification
+
+These are implemented development components; production qualification is ongoing. Use controlled networks and test assets.
+
+The pool's target calculation, network identity and post-quantum payout path still need qualification. The faucet's placeholder key derivation and classical signing path are not a production PQ payout implementation. The pool's Flutter dashboard also references an external local dependency, so that frontend is not yet reproducible from this checkout alone.
+
+Optional privacy is the product direction. Existing stealth-related service code does not establish post-quantum privacy; the new one-time invoice design is tracked in [PR #19](https://github.com/qaspa-org/qaspa/pull/19). Its proposed receiver-unlinkability property retains transparent amounts and depends on private invoice delivery, avoiding reuse and careful wallet behavior; see the [security and privacy scope](../README.md#privacy-and-security-scope).
+
+## Open-source collaboration
+
+Useful contributions include reproducible full-stack fixtures, independent network-identity checks, wallet/service compatibility tests, observable recovery scenarios and measured resource requirements. These service-level deliverables support the [project's post-quantum research and collaboration priorities](../README.md#open-source-research-and-collaboration), including reusable migration tooling and controlled pilots.
+
+Component licenses and notices remain in place. See [source provenance](../docs/monorepo.md#source-preservation-and-provenance) and each component's license before reuse.

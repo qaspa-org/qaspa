@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Independent node observation for the wallet E2E: asks the node over gRPC, with no wallet code involved.
+
+usage: observe.py <host:port> utxos <address>...      -> JSON {"txid:index": [amount, daa, is_coinbase], ...}
+       observe.py <host:port> mempool <txid>           -> JSON {"found": bool, "signature_scripts": [...]}
+       observe.py <host:port> synced                   -> JSON {"synced": bool}
+       observe.py <host:port> genesis <hash>           -> JSON {"found": bool, "parentless": bool}
+       observe.py <host:port> selected <genesis> <txid>... -> selected-chain acceptance from genesis
+       observe.py <host:port> selected --current <txid>... -> selected-chain acceptance using node genesis
+       observe.py <host:port> dag                      -> JSON {"virtual_daa": n, "blocks": n, "tips": [...]}
+
+The gRPC messages are generated from the exact daemon schema in this checkout.
+"""
+import asyncio
+import json
+import sys
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import grpc
+from google.protobuf import json_format
+from grpc_tools import protoc
+
+
+def load_schema():
+    # Generate from this checkout's daemon contract, not the older Services copy.
+    proto = Path(__file__).resolve().parents[2] / "rpc" / "grpc" / "core" / "proto"
+    with TemporaryDirectory(prefix="qaspa-wallet-observer-") as generated:
+        if protoc.main(["grpc_tools.protoc", f"-I{proto}",
+                        f"--python_out={generated}", f"--grpc_python_out={generated}",
+                        str(proto / "rpc.proto"), str(proto / "messages.proto")]) != 0:
+            raise SystemExit("could not generate wallet observer RPC schema")
+        sys.path.insert(0, generated)
+        try:
+            import messages_pb2
+            import messages_pb2_grpc
+            return messages_pb2, messages_pb2_grpc
+        finally:
+            sys.path.remove(generated)
+
+
+messages, services = load_schema()
+
+
+async def request(target, command, params):
+    request_message = messages.KaspadRequest(id=1)
+    payload = getattr(request_message, command)
+    json_format.ParseDict(params or {}, payload)
+    payload.SetInParent()
+    async with grpc.aio.insecure_channel(
+        target, compression=grpc.Compression.Gzip,
+        options=[("grpc.max_receive_message_length", 1024 * 1024 * 1024)],
+    ) as channel:
+        call = services.RPCStub(channel).MessageStream(timeout=60)
+        try:
+            await call.write(request_message)
+            response = await call.read()
+            expected = command.removesuffix("Request") + "Response"
+            if response is grpc.aio.EOF or response.WhichOneof("payload") != expected:
+                raise RuntimeError(f"missing or unexpected RPC response for {command}")
+            return json_format.MessageToDict(response)
+        finally:
+            call.cancel()
+
+
+def rpc(target, command, params=None):
+    return asyncio.run(request(target, command, params))
+
+
+def current_genesis(target):
+    info = rpc(target, "getServerInfoRequest")["getServerInfoResponse"]
+    if info.get("error"):
+        raise SystemExit(info["error"])
+    genesis = info.get("genesisHash")
+    if not genesis:
+        raise SystemExit("node did not report its genesis hash")
+    return genesis
+
+
+def main():
+    target, what, *args = sys.argv[1:]
+    if what == "utxos":
+        r = rpc(target, "getUtxosByAddressesRequest", {"addresses": args})["getUtxosByAddressesResponse"]
+        if r.get("error"):
+            raise SystemExit(r["error"])
+        out = {}
+        for e in r.get("entries", []):
+            u = e["utxoEntry"]
+            out[f"{e['outpoint']['transactionId']}:{e['outpoint'].get('index', 0)}"] = [
+                int(u["amount"]), int(u.get("blockDaaScore", 0)), bool(u.get("isCoinbase", False))]
+        print(json.dumps(out, sort_keys=True))
+    elif what == "mempool":
+        r = rpc(target, "getMempoolEntryRequest", {"txId": args[0], "includeOrphanPool": True})["getMempoolEntryResponse"]
+        found = not r.get("error")
+        tx = r.get("entry", {}).get("transaction", {}) if found else {}
+        print(json.dumps({"found": found, "signature_scripts": [i.get("signatureScript", "") for i in tx.get("inputs", [])]}))
+    elif what == "synced":
+        r = rpc(target, "getInfoRequest")["getInfoResponse"]
+        print(json.dumps({"synced": bool(r.get("isSynced", False))}))
+    elif what == "genesis":
+        r = rpc(target, "getBlockRequest", {"hash": args[0], "includeTransactions": False})["getBlockResponse"]
+        header = r.get("block", {}).get("header", {})
+        print(json.dumps({"found": not r.get("error") and bool(header), "parentless": not header.get("parents")}))
+    elif what == "selected":
+        if args and args[0] == "--current":
+            genesis = current_genesis(target)
+            txids = args[1:]
+        else:
+            genesis, *txids = args
+        r = rpc(target, "getVirtualChainFromBlockRequest",
+                {"startHash": genesis, "includeAcceptedTransactionIds": True})["getVirtualChainFromBlockResponse"]
+        if r.get("error"):
+            raise SystemExit(r["error"])
+        added = r.get("addedChainBlockHashes", [])
+        acceptance = r.get("acceptedTransactionIds", [])
+        if not added or [item.get("acceptingBlockHash") for item in acceptance] != added:
+            raise SystemExit("missing retained selected-chain acceptance")
+        accepted = {txid for item in acceptance for txid in item.get("acceptedTransactionIds", [])}
+        print(json.dumps({"sink": added[-1], "accepted": sorted(set(txids) & accepted)}))
+    elif what == "dag":
+        r = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
+        # Keep the existing block-count/tip DAG observation contract.
+        print(json.dumps({"virtual_daa": int(r.get("virtualDaaScore", 0)), "blocks": int(r.get("blockCount", 0)),
+                          "tips": sorted(r.get("tipHashes", []))}))
+    else:
+        raise SystemExit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

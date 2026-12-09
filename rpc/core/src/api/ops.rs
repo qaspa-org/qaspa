@@ -152,6 +152,8 @@ pub enum RpcApiOps {
     ListMldsaDelegations = 154,
     /// Get Virtual Chain from Block V2
     GetVirtualChainFromBlockV2 = 155,
+    /// Get block reward information
+    GetBlockRewardInfo = 156,
 }
 
 impl RpcApiOps {

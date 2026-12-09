@@ -76,6 +76,7 @@ criterion.workspace = true
 rand = { workspace = true, features = ["small_rng"] }
 tokio = { workspace = true, features = ["rt", "macros", "process"] }
 kaspa-txscript-errors.workspace = true
+kaspa-wrpc-client.workspace = true
 
 [features]
 heap = ["dhat"]

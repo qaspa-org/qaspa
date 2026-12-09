@@ -12,6 +12,8 @@ pub struct Cache {
     pub user_hint: Option<Hint>,
     pub encryption_kind: EncryptionKind,
     pub prv_key_data: Encrypted,
+    /// [`PaymentKeyInventory`], encrypted in memory like `prv_key_data`
+    pub payment_keys: Encrypted,
     pub prv_key_data_info: Collection<PrvKeyDataId, PrvKeyDataInfo>,
     pub accounts: Collection<AccountId, AccountStorage>,
     pub metadata: Collection<AccountId, AccountMetadata>,
@@ -34,8 +36,19 @@ impl Cache {
         let user_hint = wallet.user_hint;
         let wallet_title = wallet.title;
         let address_book = payload.0.address_book.into_iter().collect();
+        let payment_keys = Decrypted::new(payload.0.payment_keys).encrypt(secret, encryption_kind)?;
 
-        Ok(Cache { wallet_title, user_hint, encryption_kind, prv_key_data, prv_key_data_info, accounts, metadata, address_book })
+        Ok(Cache {
+            wallet_title,
+            user_hint,
+            encryption_kind,
+            prv_key_data,
+            payment_keys,
+            prv_key_data_info,
+            accounts,
+            metadata,
+            address_book,
+        })
     }
 
     pub fn from_payload(
@@ -53,8 +66,19 @@ impl Cache {
         let accounts: Collection<AccountId, AccountStorage> = payload.accounts.try_into()?;
         let metadata: Collection<AccountId, AccountMetadata> = Collection::default();
         let address_book = payload.address_book.into_iter().collect();
+        let payment_keys = Decrypted::new(payload.payment_keys).encrypt(secret, encryption_kind)?;
 
-        Ok(Cache { wallet_title, user_hint, encryption_kind, prv_key_data, prv_key_data_info, accounts, metadata, address_book })
+        Ok(Cache {
+            wallet_title,
+            user_hint,
+            encryption_kind,
+            prv_key_data,
+            payment_keys,
+            prv_key_data_info,
+            accounts,
+            metadata,
+            address_book,
+        })
     }
 
     pub fn to_wallet(
@@ -67,7 +91,8 @@ impl Cache {
         let accounts: Vec<AccountStorage> = (&self.accounts).try_into()?;
         let metadata: Vec<AccountMetadata> = (&self.metadata).try_into()?;
         let address_book = self.address_book.clone();
-        let payload = Payload::new(prv_key_data, accounts, address_book);
+        let mut payload = Payload::new(prv_key_data, accounts, address_book);
+        payload.payment_keys = self.payment_keys.decrypt::<PaymentKeyInventory>(secret)?.unwrap();
         let payload = Decrypted::new(payload).encrypt(secret, self.encryption_kind)?;
 
         Ok(WalletStorage {

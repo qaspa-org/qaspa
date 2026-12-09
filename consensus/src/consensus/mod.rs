@@ -17,6 +17,7 @@ use crate::{
             DB,
             acceptance_data::AcceptanceDataStoreReader,
             block_transactions::BlockTransactionsStoreReader,
+            daa::DaaStoreReader,
             ghostdag::{GhostdagData, GhostdagStoreReader},
             headers::{CompactHeaderData, HeaderStoreReader},
             headers_selected_tip::HeadersSelectedTipStoreReader,
@@ -26,7 +27,7 @@ use crate::{
             selected_chain::SelectedChainStore,
             statuses::StatusesStoreReader,
             tips::{TipsStore, TipsStoreReader},
-            utxo_set::{UtxoSetStore, UtxoSetStoreReader},
+            utxo_set::UtxoSetStoreReader,
             virtual_state::VirtualState,
         },
     },
@@ -45,7 +46,7 @@ use crate::{
 };
 use kaspa_consensus_core::{
     BlockHashSet, BlueWorkType, ChainPath, HashMapCustomHasher,
-    acceptance_data::{AcceptanceData, MergesetBlockAcceptanceData},
+    acceptance_data::{AcceptanceData, MergedBlockContext, MergesetBlockAcceptanceData},
     api::{
         BlockValidationFutures, ConsensusApi, ConsensusStats,
         args::{TransactionValidationArgs, TransactionValidationBatchArgs},
@@ -156,6 +157,24 @@ impl Deref for Consensus {
     fn deref(&self) -> &Self::Target {
         &self.storage
     }
+}
+
+/// Validate a streamed pruning-point UTXO chunk before either persisting it or
+/// incorporating it into the authenticated MuHash. The caller supplies a lookup
+/// against the already imported prefix, keeping memory bounded to this chunk.
+fn validate_pruning_point_utxo_chunk<I, F>(outpoints: I, mut is_already_imported: F) -> PruningImportResult<()>
+where
+    I: IntoIterator<Item = TransactionOutpoint>,
+    F: FnMut(&TransactionOutpoint) -> Result<bool, String>,
+{
+    let outpoints = outpoints.into_iter();
+    let mut chunk_outpoints = HashSet::with_capacity(outpoints.size_hint().0);
+    for outpoint in outpoints {
+        if !chunk_outpoints.insert(outpoint) || is_already_imported(&outpoint).map_err(PruningImportError::UtxoSetImportError)? {
+            return Err(PruningImportError::DuplicateUtxoOutpoint(outpoint.to_string()));
+        }
+    }
+    Ok(())
 }
 
 impl Consensus {
@@ -693,61 +712,125 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_current_block_color(&self, hash: Hash) -> Option<bool> {
+        self.get_merged_block_context(hash).ok().flatten().map(|context| context.is_blue)
+    }
+
+    /// Find the merging chain block relative to one captured sink.
+    fn get_merged_block_context(&self, hash: Hash) -> ConsensusResult<Option<MergedBlockContext>> {
         let _guard = self.pruning_lock.blocking_read();
+        self.validate_block_exists(hash)?;
 
-        // Verify the block exists and can be assumed to have relations and reachability data
-        self.validate_block_exists(hash).ok()?;
-
-        // Verify that the block is in future(retention root), where Ghostdag data is complete
-        self.services.reachability_service.is_dag_ancestor_of(self.get_retention_period_root(), hash).then_some(())?;
-
+        if !self.services.reachability_service.is_dag_ancestor_of(self.get_retention_period_root(), hash) {
+            return Err(ConsensusError::General("the queried hash does not have retention root in its past"));
+        }
         let sink = self.get_sink();
+        if hash == sink || !self.services.reachability_service.is_dag_ancestor_of(hash, sink) {
+            return Ok(None);
+        }
 
-        // Optimization: verify that the block is in past(sink), otherwise the search will fail anyway
-        // (means the block was not merged yet by a virtual chain block)
-        self.services.reachability_service.is_dag_ancestor_of(hash, sink).then_some(())?;
-
+        let sink_blue_score = self.get_header(sink)?.blue_score;
         let mut heap: BinaryHeap<Reverse<SortableBlock>> = BinaryHeap::new();
         let mut visited = BlockHashSet::new();
-
-        let initial_children = self.get_block_children(hash).unwrap();
-
-        for child in initial_children {
+        for child in self.get_block_children(hash).ok_or(ConsensusError::MissingData(hash))? {
             if visited.insert(child) {
-                let blue_work = self.ghostdag_store.get_blue_work(child).unwrap();
+                let blue_work = self.get_header(child)?.blue_work;
                 heap.push(Reverse(SortableBlock::new(child, blue_work)));
             }
         }
 
-        while let Some(Reverse(SortableBlock { hash: decedent, .. })) = heap.pop() {
-            if self.services.reachability_service.is_chain_ancestor_of(decedent, sink) {
-                let decedent_data = self.get_ghostdag_data(decedent).unwrap();
-
-                if decedent_data.mergeset_blues.contains(&hash) {
-                    return Some(true);
-                } else if decedent_data.mergeset_reds.contains(&hash) {
-                    return Some(false);
-                }
-
-                // Note: because we are doing a topological BFS up (from `hash` towards virtual), the first chain block
-                // found must also be our merging block, so hash will be either in blues or in reds, rendering this line
-                // unreachable.
-                kaspa_core::warn!("DAG topology inconsistency: {decedent} is expected to be a merging block of {hash}");
-                // TODO: we should consider the option of returning Result<Option<bool>> from this method
-                return None;
+        while let Some(Reverse(SortableBlock { hash: descendant, .. })) = heap.pop() {
+            if self.services.reachability_service.is_chain_ancestor_of(descendant, sink) {
+                let data = self.get_ghostdag_data(descendant)?;
+                let is_blue = if data.mergeset_blues.contains(&hash) {
+                    true
+                } else if data.mergeset_reds.contains(&hash) {
+                    false
+                } else {
+                    kaspa_core::warn!("DAG topology inconsistency: {descendant} is expected to be a merging block of {hash}");
+                    return Ok(None);
+                };
+                return Ok(Some(MergedBlockContext {
+                    merging_chain_block_hash: descendant,
+                    is_blue,
+                    confirmation_count: sink_blue_score.saturating_sub(data.blue_score),
+                }));
             }
-
-            let children = self.get_block_children(decedent).unwrap();
-
-            for child in children {
+            for child in self.get_block_children(descendant).ok_or(ConsensusError::MissingData(descendant))? {
                 if visited.insert(child) {
-                    let blue_work = self.ghostdag_store.get_blue_work(child).unwrap();
+                    let blue_work = self.get_header(child)?.blue_work;
                     heap.push(Reverse(SortableBlock::new(child, blue_work)));
                 }
             }
         }
+        Ok(None)
+    }
 
-        None
+    fn get_merged_blue_reward(&self, hash: Hash, merging_block: Hash) -> ConsensusResult<u64> {
+        let _guard = self.pruning_lock.blocking_read();
+        let merger = self.get_ghostdag_data(merging_block)?;
+        if !merger.mergeset_blues.contains(&hash) {
+            return Err(ConsensusError::General("the block is not blue in the specified merging context"));
+        }
+
+        // Reuse the retained acceptance data and UTXO inquirer. Compute the actual
+        // fees in this accepting context, not output positions or payout-script equality.
+        // This follows CoinbaseManager::expected_coinbase_transaction without
+        // revalidating transactions or changing consensus issuance.
+        let accepted_reward =
+            |accepting: Hash, rewarded: Hash, acceptance: &AcceptanceData, include_subsidy: bool| -> ConsensusResult<u64> {
+                let data =
+                    acceptance.iter().find(|entry| entry.block_hash == rewarded).ok_or(ConsensusError::MissingData(rewarded))?;
+                let subsidy = if include_subsidy {
+                    let block = self.get_block(rewarded)?;
+                    let coinbase = block.transactions.first().ok_or(ConsensusError::MissingData(rewarded))?;
+                    self.services
+                        .coinbase_manager
+                        .deserialize_coinbase_payload(&coinbase.payload)
+                        .map_err(|err| ConsensusError::GeneralOwned(err.to_string()))?
+                        .subsidy
+                } else {
+                    0
+                };
+                if data.accepted_transactions.iter().all(|tx| tx.index_within_block == 0) {
+                    return Ok(subsidy);
+                }
+                let txs = self.virtual_processor.get_populated_transactions_by_block_acceptance_data(None, data.clone(), accepting)?;
+                txs.iter().filter(|tx| !tx.tx.is_coinbase()).try_fold(subsidy, |total, tx| {
+                    let input = tx.entries.iter().try_fold(0u64, |sum, entry| sum.checked_add(entry.as_ref()?.amount));
+                    let output = tx.tx.outputs.iter().try_fold(0u64, |sum, output| sum.checked_add(output.value));
+                    input
+                        .zip(output)
+                        .and_then(|(input, output)| input.checked_sub(output))
+                        .and_then(|fee| total.checked_add(fee))
+                        .ok_or(ConsensusError::General("incomplete or invalid retained reward accounting"))
+                })
+            };
+
+        let non_daa =
+            self.daa_excluded_store.get_mergeset_non_daa(merging_block).map_err(|_| ConsensusError::MissingData(merging_block))?;
+        // Non-DAA blues do not get their own output. A zero-reward blue also
+        // gets no output, so its reported reward is zero.
+        let mut reward = if non_daa.contains(&hash) {
+            0
+        } else {
+            let acceptance = self.get_block_acceptance_data(merging_block)?;
+            accepted_reward(merging_block, hash, &acceptance, true)?
+        };
+
+        // Only the selected parent in the captured merger gets its own red
+        // aggregate. Never read the current sink again after finding the merger.
+        if merger.selected_parent == hash {
+            let own = self.get_ghostdag_data(hash)?;
+            if !own.mergeset_reds.is_empty() {
+                let acceptance = self.get_block_acceptance_data(hash)?;
+                let non_daa = self.daa_excluded_store.get_mergeset_non_daa(hash).map_err(|_| ConsensusError::MissingData(hash))?;
+                for red in own.mergeset_reds {
+                    let amount = accepted_reward(hash, red, &acceptance, !non_daa.contains(&red))?;
+                    reward = reward.checked_add(amount).ok_or(ConsensusError::General("reward amount overflow"))?;
+                }
+            }
+        }
+        Ok(reward)
     }
 
     fn get_virtual_state_approx_id(&self) -> VirtualStateApproxId {
@@ -1067,9 +1150,23 @@ impl ConsensusApi for Consensus {
         self.services.pruning_proof_manager.import_pruning_points(&pruning_points)
     }
 
-    fn append_imported_pruning_point_utxos(&self, utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)], current_multiset: &mut MuHash) {
+    fn append_imported_pruning_point_utxos(
+        &self,
+        utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)],
+        current_multiset: &mut MuHash,
+    ) -> PruningImportResult<()> {
         let mut pruning_meta_write = self.pruning_meta_stores.write();
-        pruning_meta_write.utxo_set.write_many(utxoset_chunk).unwrap();
+
+        // Reject duplicates before writing or changing the authenticated multiset.
+        // The set is bounded by the incoming chunk; prior chunks are checked in the DB.
+        validate_pruning_point_utxo_chunk(utxoset_chunk.iter().map(|(outpoint, _)| *outpoint), |outpoint| {
+            pruning_meta_write.utxo_set.get(outpoint).optional().map(|existing| existing.is_some()).map_err(|error| error.to_string())
+        })?;
+
+        pruning_meta_write
+            .utxo_set
+            .write_from_iterator_without_cache(utxoset_chunk.iter().map(|(outpoint, entry)| (*outpoint, Arc::new(entry.clone()))))
+            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
         // Parallelize processing using the context of an existing thread pool.
         let inner_multiset = self.virtual_processor.install(|| {
@@ -1080,6 +1177,7 @@ impl ConsensusApi for Consensus {
         });
 
         current_multiset.combine(&inner_multiset);
+        Ok(())
     }
 
     fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_utxo_multiset: MuHash) -> PruningImportResult<()> {
@@ -1426,5 +1524,141 @@ impl ConsensusApi for Consensus {
             .chain((0..pruning_index).rev().map(|ind| self.past_pruning_points_store.get(ind).unwrap()))
             .take(n)
             .collect_vec()
+    }
+}
+
+#[cfg(test)]
+mod pruning_point_utxo_import_tests {
+    use super::*;
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
+    use kaspa_consensus_core::config::params::pq_devnet_params;
+
+    fn outpoint(tx_id: u64, index: u32) -> TransactionOutpoint {
+        TransactionOutpoint::new(tx_id.into(), index)
+    }
+
+    fn test_config() -> Config {
+        ConfigBuilder::new(pq_devnet_params())
+            .skip_proof_of_work()
+            .edit_consensus_params(|params| {
+                params.finality_depth = 2;
+                params.mergeset_size_limit = 2;
+                params.ghostdag_k = 2;
+                params.merge_depth = 3;
+                params.pruning_depth = 100;
+            })
+            .build()
+    }
+
+    #[test]
+    fn rejects_duplicate_outpoints_within_one_chunk() {
+        let duplicate = outpoint(1, 0);
+        let result = validate_pruning_point_utxo_chunk([duplicate, duplicate], |_| Ok(false));
+        assert!(matches!(result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+    }
+
+    #[test]
+    fn rejects_duplicate_outpoints_across_chunks() {
+        let first = outpoint(1, 0);
+        let second = outpoint(2, 0);
+        let mut imported_prefix = HashSet::new();
+
+        validate_pruning_point_utxo_chunk([first, second], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+        imported_prefix.insert(first);
+        imported_prefix.insert(second);
+
+        let result = validate_pruning_point_utxo_chunk([first], |candidate| Ok(imported_prefix.contains(candidate)));
+        assert!(matches!(result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+    }
+
+    #[test]
+    fn accepts_unique_outpoints_across_chunks() {
+        let first = outpoint(1, 0);
+        let second = outpoint(2, 1);
+        let third = outpoint(3, 0);
+        let mut imported_prefix = HashSet::new();
+
+        validate_pruning_point_utxo_chunk([first, second], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+        imported_prefix.insert(first);
+        imported_prefix.insert(second);
+
+        validate_pruning_point_utxo_chunk([third], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
+    }
+
+    #[test]
+    fn aborts_when_existing_outpoint_lookup_fails() {
+        let candidate = outpoint(1, 0);
+        let result = validate_pruning_point_utxo_chunk([candidate], |_| Err("database read failed".to_owned()));
+        assert!(matches!(result, Err(PruningImportError::UtxoSetImportError(_))));
+    }
+
+    #[test]
+    fn measures_duplicate_preflight_overhead_against_streaming_store_write() {
+        use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+        use std::time::Instant;
+
+        let config = test_config();
+        let entries: Vec<_> = (0..10_000u64).map(|id| (outpoint(id, 0), UtxoEntry::default())).collect();
+        let baseline = TestConsensus::new(&config);
+        let checked = TestConsensus::new(&config);
+
+        let baseline_started = Instant::now();
+        {
+            let mut pruning_meta = baseline.pruning_meta_stores.write();
+            pruning_meta
+                .utxo_set
+                .write_from_iterator_without_cache(entries.iter().map(|(outpoint, entry)| (*outpoint, Arc::new(entry.clone()))))
+                .unwrap();
+        }
+        let mut baseline_multiset = baseline.virtual_processor.install(|| {
+            entries.par_iter().map(|(outpoint, entry)| MuHash::from_utxo(outpoint, entry)).reduce(MuHash::new, |mut left, right| {
+                left.combine(&right);
+                left
+            })
+        });
+        let baseline_elapsed = baseline_started.elapsed();
+
+        let mut checked_multiset = MuHash::new();
+        let checked_started = Instant::now();
+        checked.append_imported_pruning_point_utxos(&entries, &mut checked_multiset).unwrap();
+        let checked_elapsed = checked_started.elapsed();
+
+        assert_eq!(baseline_multiset.finalize(), checked_multiset.finalize());
+        eprintln!(
+            concat!(
+                "PRUNING_UTXO_IMPORT_BENCH entries={} ",
+                "baseline_stream_write_and_muhash_us={} ",
+                "duplicate_checked_import_us={} added_us={}"
+            ),
+            entries.len(),
+            baseline_elapsed.as_micros(),
+            checked_elapsed.as_micros(),
+            checked_elapsed.saturating_sub(baseline_elapsed).as_micros()
+        );
+    }
+
+    #[test]
+    fn production_append_rejects_duplicates_before_store_or_multiset_mutation() {
+        let config = test_config();
+        let consensus = TestConsensus::new(&config);
+        let first = outpoint(1, 0);
+        let second = outpoint(2, 0);
+        let entry = UtxoEntry::default();
+        let mut multiset = MuHash::new();
+
+        consensus.append_imported_pruning_point_utxos(&[(first, entry.clone())], &mut multiset).unwrap();
+        let accepted_prefix_hash = multiset.clone().finalize();
+
+        let cross_chunk_duplicate = consensus.append_imported_pruning_point_utxos(&[(first, entry.clone())], &mut multiset);
+        assert!(matches!(cross_chunk_duplicate, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+        assert_eq!(multiset.clone().finalize(), accepted_prefix_hash);
+
+        let same_chunk_duplicate = [(second, entry.clone()), (second, entry.clone())];
+        let same_chunk_result = consensus.append_imported_pruning_point_utxos(&same_chunk_duplicate, &mut multiset);
+        assert!(matches!(same_chunk_result, Err(PruningImportError::DuplicateUtxoOutpoint(_))));
+        assert_eq!(multiset.clone().finalize(), accepted_prefix_hash);
+
+        // The rejected same-chunk write must not have inserted its first entry.
+        consensus.append_imported_pruning_point_utxos(&[(second, entry)], &mut multiset).unwrap();
     }
 }

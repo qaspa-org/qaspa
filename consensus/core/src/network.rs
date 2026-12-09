@@ -80,7 +80,7 @@ impl TryFrom<Prefix> for NetworkType {
             Prefix::Mainnet | Prefix::StealthMainnet => Ok(NetworkType::Mainnet),
             Prefix::Testnet | Prefix::StealthTestnet => Ok(NetworkType::Testnet),
             Prefix::Simnet => Ok(NetworkType::Simnet),
-            Prefix::Devnet => Ok(NetworkType::Devnet),
+            Prefix::Devnet | Prefix::PqDevnet => Ok(NetworkType::Devnet),
             #[allow(unreachable_patterns)]
             #[cfg(test)]
             _ => Err(NetworkTypeError::InvalidNetworkType(prefix.to_string())),

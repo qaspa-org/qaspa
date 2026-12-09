@@ -1,5 +1,3 @@
-> **Mainnet PQ warning (2026-12-04):** This is a historical wallet/master-delegation plan built on the legacy secp256k1 stealth path. ML-DSA signatures on delegation records do **not** make the delegated Schnorr spend keys post-quantum. Do not use this delegation path to authorize spending of funds marketed as PQ-protected on Qaspa mainnet. The current Genesis v1 proposal is [PQ one-time receive invoices](../PQ_STEALTH_RECEIVE_V1.md): direct ML-DSA spend authorization for each output. The master seed may remain useful for wallet root/recovery and a future domain-separated invoice-key derivation, but not as a wrapper that delegates actual spending to ECC keys.
-
 # Phase 2 — MLDSA Master Root (Master & Commander)
 
 > Цель: ввести «корневой» MLDSA-аккаунт, который живёт офлайн, выдаёт подписи делегирования одноразовым стелс-ключам и становится единственным источником истины при восстановлении владения активами.
