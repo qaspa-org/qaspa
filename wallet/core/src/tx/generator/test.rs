@@ -975,6 +975,13 @@ fn test_fee_randomization_fixed_offset() -> Result<()> {
 }
 
 #[test]
+fn test_fee_randomization_rejects_priority_fee_overflow() {
+    let settings = RandomFeeSettings { enabled: true, min_sompi: 1, max_sompi: 1 };
+    assert!(make_generator_with_randomization(settings, Fees::SenderPays(u64::MAX)).is_err());
+    assert!(make_generator_with_randomization(settings, Fees::ReceiverPays(u64::MAX)).is_err());
+}
+
+#[test]
 fn test_fee_randomization_within_range() -> Result<()> {
     let settings = RandomFeeSettings { enabled: true, min_sompi: 100, max_sompi: 300 };
     for _ in 0..5 {
