@@ -178,11 +178,7 @@ pub(crate) mod durable {
 
     /// Testable publication boundary. On exclusive-open failure the pre-existing temporary name is not ours,
     /// so it is deliberately left untouched.
-    pub(super) fn publish_new_at(
-        path: &Path,
-        temp: &Path,
-        write: impl FnOnce(&mut BufWriter<&File>) -> Result<()>,
-    ) -> Result<()> {
+    pub(super) fn publish_new_at(path: &Path, temp: &Path, write: impl FnOnce(&mut BufWriter<&File>) -> Result<()>) -> Result<()> {
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);

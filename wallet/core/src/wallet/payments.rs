@@ -82,11 +82,7 @@ const WATCH_CLEANUP_MS: u64 = 2_000;
 
 /// A cancelled connect/identity check must still stop the temporary RPC client's background services.
 /// Disconnect is bounded; a broken socket is aborted once before one bounded shutdown retry.
-async fn disconnect_after_watch_error<T, F, Fut, A>(
-    error: Error,
-    mut disconnect: F,
-    abort: A,
-) -> Result<T>
+async fn disconnect_after_watch_error<T, F, Fut, A>(error: Error, mut disconnect: F, abort: A) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<()>>,
@@ -104,15 +100,12 @@ where
                     abort_result.err().map(|e| format!(" (abort: {e})")).unwrap_or_default()
                 ))),
                 Err(retry_cleanup) => {
-                    let abort_status = abort_result
-                        .err()
-                        .map(|e| e.to_string())
-                        .unwrap_or_else(|| "requested".to_string());
+                    let abort_status = abort_result.err().map(|e| e.to_string()).unwrap_or_else(|| "requested".to_string());
                     Err(Error::custom(format!(
                         "{error}; failed to stop temporary watch client after forced transport abort \
                          (first cleanup: {first_cleanup}; abort: {abort_status}; retry: {retry_cleanup})"
                     )))
-                },
+                }
             }
         }
     }
@@ -648,7 +641,8 @@ impl Wallet {
             let mut candidates = Vec::new();
             for id in inventory.accepted_intent_ids(destination, amount, sweep) {
                 let operation = inventory.operation(&id)?;
-                let txid = operation.txid().ok_or_else(|| Error::custom(format!("accepted payment {id} has no signed transaction")))?;
+                let txid =
+                    operation.txid().ok_or_else(|| Error::custom(format!("accepted payment {id} has no signed transaction")))?;
                 let chain = inventory.operation_chain(&id).ok_or_else(|| {
                     Error::custom(format!("accepted payment {id} has no selected-chain anchor; refusing a duplicate send"))
                 })?;
@@ -661,14 +655,10 @@ impl Wallet {
         }
         self.pq_verify_node().await?;
         for (id, txid, accepting, anchor) in candidates {
-            let acceptance = self
-                .pq_chain_acceptance(txid, accepting, anchor)
-                .await?
-                .ok_or_else(|| Error::custom(format!("cannot verify selected-chain status for accepted payment {id}; refusing a duplicate send")))?;
-            self.pq_update(secret, |inv| {
-                inv.reconcile(&id, &NodeEvidence { chain: Some(acceptance), ..Default::default() })
-            })
-            .await?;
+            let acceptance = self.pq_chain_acceptance(txid, accepting, anchor).await?.ok_or_else(|| {
+                Error::custom(format!("cannot verify selected-chain status for accepted payment {id}; refusing a duplicate send"))
+            })?;
+            self.pq_update(secret, |inv| inv.reconcile(&id, &NodeEvidence { chain: Some(acceptance), ..Default::default() })).await?;
         }
         Ok(())
     }
@@ -1145,8 +1135,8 @@ mod tests {
 
     #[test]
     fn timed_out_watch_connect_is_cancelled_and_temporary_client_cleanup_is_awaited() {
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         struct DropFlag(Arc<AtomicBool>);
         impl Drop for DropFlag {
@@ -1194,32 +1184,27 @@ mod tests {
 
     #[test]
     fn stalled_watch_disconnect_aborts_transport_and_retries_with_a_bound() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let disconnect_calls = Arc::new(AtomicUsize::new(0));
         let abort_called = Arc::new(AtomicBool::new(false));
         let calls = disconnect_calls.clone();
         let aborted = abort_called.clone();
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let result = runtime.block_on(disconnect_after_watch_error::<(), _, _, _>(
-            Error::custom("watch identity check failed"),
-            move || {
-                let call = calls.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    if call == 0 {
-                        futures::future::pending::<Result<()>>().await
-                    } else {
-                        Ok(())
-                    }
-                }
-            },
-            move || {
-                aborted.store(true, Ordering::SeqCst);
-                Ok(())
-            },
-        ))
-        .expect_err("the original watch setup error must remain visible");
+        let result = runtime
+            .block_on(disconnect_after_watch_error::<(), _, _, _>(
+                Error::custom("watch identity check failed"),
+                move || {
+                    let call = calls.fetch_add(1, Ordering::SeqCst);
+                    async move { if call == 0 { futures::future::pending::<Result<()>>().await } else { Ok(()) } }
+                },
+                move || {
+                    aborted.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            ))
+            .expect_err("the original watch setup error must remain visible");
         assert_eq!(disconnect_calls.load(Ordering::SeqCst), 2, "cleanup retries once after abort");
         assert!(abort_called.load(Ordering::SeqCst), "a stalled disconnect forces the underlying transport closed");
         assert!(result.to_string().contains("watch identity check failed"));
@@ -1229,12 +1214,13 @@ mod tests {
     #[test]
     fn watch_disconnect_failure_is_preserved_with_the_connect_error() {
         let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let result = runtime.block_on(disconnect_after_watch_error::<(), _, _, _>(
-            Error::custom("connect timed out"),
-            || async { Err(Error::custom("broken transport")) },
-            || Ok(()),
-        ))
-        .expect_err("cleanup failure must not be hidden");
+        let result = runtime
+            .block_on(disconnect_after_watch_error::<(), _, _, _>(
+                Error::custom("connect timed out"),
+                || async { Err(Error::custom("broken transport")) },
+                || Ok(()),
+            ))
+            .expect_err("cleanup failure must not be hidden");
         assert!(result.to_string().contains("connect timed out"));
         assert!(result.to_string().contains("failed to stop temporary watch client"));
         assert!(result.to_string().contains("broken transport"));

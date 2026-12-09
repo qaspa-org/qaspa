@@ -1109,10 +1109,13 @@ mod tests {
         fn temp_paths(wallet: &Path) -> Vec<PathBuf> {
             let parent = wallet.parent().unwrap_or(Path::new("."));
             let prefix = format!("{}.", wallet.file_name().unwrap().to_string_lossy());
-            let mut paths = std::fs::read_dir(parent).unwrap()
+            let mut paths = std::fs::read_dir(parent)
+                .unwrap()
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))
                 .filter(|path| {
-                    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false; };
+                    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                        return false;
+                    };
                     name.starts_with(&prefix) && name.ends_with(".tmp")
                 })
                 .collect::<Vec<_>>();

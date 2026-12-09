@@ -793,11 +793,7 @@ mod tests {
         // Even stale positive UTXO evidence cannot override the selected chain's explicit negative.
         inv.reconcile(
             "a",
-            &NodeEvidence {
-                own_output_present: true,
-                spent_by_later_operation: true,
-                ..spent(Some(ChainAcceptance::NotAccepted))
-            },
+            &NodeEvidence { own_output_present: true, spent_by_later_operation: true, ..spent(Some(ChainAcceptance::NotAccepted)) },
         )
         .unwrap();
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
@@ -910,14 +906,7 @@ mod tests {
         inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
         signed(&mut inv, "a", vec![input(1)]).unwrap();
         inv.mark_submitting("a", false).unwrap();
-        inv.reconcile(
-            "a",
-            &NodeEvidence {
-                chain: Some(ChainAcceptance::AcceptedBy([2; 32])),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        inv.reconcile("a", &NodeEvidence { chain: Some(ChainAcceptance::AcceptedBy([2; 32])), ..Default::default() }).unwrap();
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
         let signed_bytes = borsh::to_vec(inv.operation("a").unwrap().transaction.as_ref().unwrap()).unwrap();
 
