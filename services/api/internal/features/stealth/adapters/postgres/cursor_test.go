@@ -29,8 +29,10 @@ func TestOutputCursorLegacyFormatPreservesOldBoundary(t *testing.T) {
 }
 
 func TestOutputCursorRejectsMalformedValues(t *testing.T) {
+	_, _, _, err := decodeOutputCursor("bad-base64!")
+	require.Error(t, err)
+
 	for _, raw := range []string{
-		"bad-base64!",
 		"not-a-score:tx:0",
 		"42::0",
 		"42:tx:-1",
