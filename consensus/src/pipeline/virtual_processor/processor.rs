@@ -174,7 +174,7 @@ mod pruning_utxo_multiset_tests {
         let failed = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
         assert!(matches!(failed, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
         assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).unwrap().is_some());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_some());
 
         // The worker's normal virtual-processing entry point must not observe the
         // partial store while the stable flag is false.
@@ -186,7 +186,7 @@ mod pruning_utxo_multiset_tests {
             (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
         };
         assert_eq!(state_after_failure, state_before);
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).unwrap().is_some());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_some());
 
         // Model the normal IBD retry: clear the incomplete pruning set, import the
         // authenticated genesis set, and publish stable only after import succeeds.
@@ -200,7 +200,7 @@ mod pruning_utxo_multiset_tests {
         }
 
         assert!(processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
-        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).unwrap().is_none());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).optional().unwrap().is_none());
         processor.resolve_virtual();
     }
 
