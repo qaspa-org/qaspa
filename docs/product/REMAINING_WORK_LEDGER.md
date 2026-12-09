@@ -1,6 +1,6 @@
 # Qaspa — Remaining Work & Acceptance Ledger
 
-**Snapshot:** 9 December 2026. **Master source baseline:** `d0412f4e5eeb95e58ac1fc62fc28de1c3386834b` (Mining #34 squash merge). **Current PR heads:** Mining #34 `97a38771` MERGED to master; Services #35 `77715f8119b5164c76d99866925d3441b0cffa79` OPEN; Wallet #37 `2893c852227e45c066331c4c97ec33f9e7c43239` OPEN. Exact H3→H4→H5 software qualification for this producer set is recorded in `docs/product/execution/MINING_NETWORK_RECEIPT.md` §44.
+**Snapshot:** 9 December 2026. **Master source baseline:** `fa4b959270e182bf99ee6fa188e714bddebdfccd` (latest docs checkpoint; descends from Mining #34 squash merge `d0412f4e5eeb95e58ac1fc62fc28de1c3386834b`). **Current PR heads:** Mining #34 `97a38771` MERGED to master; Services #35 `77715f8119b5164c76d99866925d3441b0cffa79` OPEN; Wallet #37 `2893c852227e45c066331c4c97ec33f9e7c43239` OPEN. Exact H3→H4→H5 software qualification for this producer set is recorded in `docs/product/execution/MINING_NETWORK_RECEIPT.md` §44.
 
 **Purpose:** one current, agent-facing view of the *remaining* implementation and qualification work for Stage B / Public Testnet and Mainnet. This ledger maps existing P0–P3 packages, G0–G9 gates and D01–D19 decisions. It creates no new protocol, package, decision, owner or CI gate.
 
@@ -124,9 +124,9 @@ RQ-18 and RQ-19 are evidence dossiers, not architecture approvals. Their finding
 
 ## 8. Mining #34 completion and current master topology — 9 December 2026
 
-- PR #34 is merged from `mvp/mining-network` into `master` by squash; merge commit `d0412f4e5eeb95e58ac1fc62fc28de1c3386834b`, final source `97a38771b7c398debd0b7f71505522093f624214`. GitHub reports `merged=true`; master and the merge commit compare identical.
+- PR #34 is merged from `mvp/mining-network` into `master` by squash; merge commit `d0412f4e5eeb95e58ac1fc62fc28de1c3386834b`, final source `97a38771b7c398debd0b7f71505522093f624214`. GitHub reports `merged=true`; at merge time master and the merge commit compared identical. Current master is four documentation commits ahead and contains the merge commit in its ancestry.
 - Sync #29 and Core #33 were already merged to master; PR #40 was the reverse-direction parent integration (`master` → Mining child); #34 was the final feature promotion (Mining child → `master`). Do not merge the old Mining branch into master again after squash. Its post-squash divergence is ancestry behavior, not missing code.
 - Exact software chain: Mining H3 run `48224576042` / artifact `16249431026`; Wallet H4 run `48280402572` / artifact `16272789686`; Services H5 join run `48268286593` / job `148247609072`. Exact heads and artifact digests are in Mining receipt §44.
 - H3/H4/H5 qualify the software money path for the exact producer set. They do not qualify physical ASIC P2-06, full-depth P2-08 recovery, owner-approved D07 economics or H6/public release.
 - Services #35 and Wallet #37 remain separate open PRs on `master`; their H5/H4 evidence does not imply those PRs are merged. Current heads at this snapshot: Services `77715f8119b5164c76d99866925d3441b0cffa79`; Wallet `2893c852227e45c066331c4c97ec33f9e7c43239`.
-- Push workflows on merge commit `d0412f4e` were still in progress at the last check: Mining Baseline `48302005814`, Tests `48302005765`, PQ Core `48302005754`, ML-DSA E2E `48302005573`. Recheck their terminal conclusions before claiming post-merge CI complete.
+- Original merge-commit Mining Baseline `48302005814` and Tests `48302005765` were cancelled by stale-run cleanup after documentation pushes; PQ Core `48302005754` and ML-DSA E2E `48302005573` remained in progress at the last check. Latest master docs head `fa4b959270e182bf99ee6fa188e714bddebdfccd` triggered replacement Tests `48305102477` and Mining Baseline `48305102116`, both in progress at the last check. Recheck terminal conclusions before claiming post-merge CI complete.
