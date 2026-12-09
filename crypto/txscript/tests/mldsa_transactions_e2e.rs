@@ -1,220 +1,258 @@
-//! End-to-End Test: Real ML-DSA Transactions on Network
+//! End-to-end ML-DSA and mixed Schnorr/ML-DSA transaction tests.
 //!
-//! This test:
-//! 1. Spawns multiple kaspad nodes
-//! 2. Generates ML-DSA keypairs
-//! 3. Creates and funds ML-DSA addresses
-//! 4. Creates real ML-DSA transactions
-//! 5. Submits to network
-//! 6. Verifies transactions are mined
-//! 7. Tests block propagation
-
-#![allow(dead_code)]
-//!
-//! Run with: cargo test --test mldsa_transactions_e2e --release -- --ignored --nocapture
+//! These tests launch real kaspad processes, use the supported gRPC RPC API,
+//! mine on an isolated simnet, and verify exact transaction outputs on peers.
+//! Run with: cargo test -p kaspa-txscript --release --test mldsa_transactions_e2e -- --ignored --nocapture
 
 use kaspa_addresses::{Address, Prefix, Version};
-use kaspa_consensus_core::hashing::sighash::SigHashReusedValuesUnsync;
-use kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
-use kaspa_consensus_core::tx::{
-    MutableTransaction, ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry,
+use kaspa_consensus_core::{
+    hashing::sighash::SigHashReusedValuesUnsync,
+    hashing::sighash_type::SIG_HASH_ALL,
+    header::Header,
+    tx::{
+        MutableTransaction, ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput,
+        UtxoEntry,
+    },
 };
+use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
 use kaspa_mldsa::{MlDsaKeypair, MlDsaLevel, generate_keypair, sign};
-use kaspa_txscript::pay_to_address_script;
-use kaspa_txscript::script_builder::ScriptBuilder;
-use serde_json::Value;
-use std::fs;
-use std::process::{Child, Command, Stdio};
-use std::thread;
-use std::time::Duration;
+use kaspa_rpc_core::api::rpc::RpcApi;
+use kaspa_txscript::{pay_to_address_script, script_builder::ScriptBuilder};
+use rand::thread_rng;
+use secp256k1::{Keypair, Message, SECP256K1};
+use std::{
+    error::Error,
+    fs::{self, File},
+    net::{SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+use tempfile::TempDir;
+use tokio::time::sleep;
 
-const TEST_DIR: &str = "/tmp/kaspa-mldsa-e2e-test";
+const COINBASE_MATURITY: u64 = 100;
+const RPC_START_TIMEOUT_ATTEMPTS: usize = 120;
+const CONDITION_TIMEOUT_ATTEMPTS: usize = 120;
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-// Cargo runs integration tests from the package directory, not the workspace root.
-// Resolve the sibling binary from the actual test executable so the E2E never silently skips it.
-fn kaspad_bin() -> std::path::PathBuf {
+fn kaspad_bin() -> PathBuf {
     std::env::current_exe()
         .expect("current test executable path")
         .parent()
-        .and_then(std::path::Path::parent)
+        .and_then(Path::parent)
         .expect("integration test executable must be under target/<profile>/deps")
         .join("kaspad")
 }
 
-/// Test node with kaspad process
+fn free_port() -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("allocate an ephemeral local port");
+    listener.local_addr().expect("read ephemeral local port").port()
+}
+
+fn read_log(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|error| format!("unable to read node log {}: {error}", path.display()))
+}
+
+#[derive(Clone, Debug)]
+struct UtxoInfo {
+    transaction_id: Hash,
+    index: u32,
+    amount: u64,
+    script_public_key: Vec<u8>,
+    block_daa_score: u64,
+    is_coinbase: bool,
+}
+
 struct TestNode {
     process: Child,
+    client: GrpcClient,
     rpc_port: u16,
     p2p_port: u16,
-    #[allow(dead_code)]
     id: usize,
+    log_path: PathBuf,
 }
 
 impl TestNode {
-    fn spawn(id: usize, seed_port: Option<u16>) -> Result<Self, Box<dyn std::error::Error>> {
-        let p2p_port = 17211 + ((id - 1) * 100) as u16;
-        let rpc_port = 17210 + ((id - 1) * 100) as u16;
-        let data_dir = format!("{}/node{}", TEST_DIR, id);
+    async fn spawn(
+        id: usize,
+        seed_port: Option<u16>,
+        root: &Path,
+    ) -> Result<Self, Box<dyn Error>> {
+        let rpc_port = free_port();
+        let mut p2p_port = free_port();
+        while p2p_port == rpc_port {
+            p2p_port = free_port();
+        }
 
+        let data_dir = root.join(format!("node-{id}"));
         fs::create_dir_all(&data_dir)?;
+        let log_path = data_dir.join("kaspad.log");
+        let log_file = File::create(&log_path)?;
+        let stderr_file = log_file.try_clone()?;
 
-        let mut cmd = Command::new(kaspad_bin());
-        cmd.arg("--devnet")
-            .arg("--listen")
-            .arg(format!("0.0.0.0:{}", p2p_port))
-            .arg("--rpclisten")
-            .arg(format!("127.0.0.1:{}", rpc_port))
-            .arg("--appdir")
-            .arg(&data_dir)
+        let mut command = Command::new(kaspad_bin());
+        command
+            .arg("--simnet")
+            .arg("--enable-unsynced-mining")
+            .arg("--unsafe-rpc")
+            .arg("--utxoindex")
+            .arg("--disable-upnp")
+            .arg("--nodnsseed")
             .arg("--loglevel")
             .arg("info")
-            .arg("--nodnsseed")
-            .arg("--enable-mining")
-            // Direct ML-DSA P2PK is a devnet test path; do not let the default
-            // stealth-only relay policy mask its consensus/script coverage.
+            .arg("--listen")
+            .arg(format!("127.0.0.1:{p2p_port}"))
+            .arg("--rpclisten")
+            .arg(format!("127.0.0.1:{rpc_port}"))
+            .arg("--appdir")
+            .arg(&data_dir)
             .env("KASPA_DISABLE_STEALTH_POLICY", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(stderr_file));
 
         if let Some(seed) = seed_port {
-            cmd.arg("--connect").arg(format!("127.0.0.1:{}", seed));
+            command.arg("--connect").arg(format!("127.0.0.1:{seed}"));
         }
 
-        let process = cmd.spawn()?;
+        let mut process = command.spawn()?;
+        let socket = SocketAddr::from(([127, 0, 0, 1], rpc_port));
+        let mut last_error = "gRPC listener did not open".to_string();
 
-        Ok(TestNode { process, rpc_port, p2p_port, id })
-    }
-
-    fn wait_ready(&self) -> bool {
-        for _ in 0..30 {
-            if self.check_rpc() {
-                return true;
+        for _ in 0..RPC_START_TIMEOUT_ATTEMPTS {
+            if let Some(status) = process.try_wait()? {
+                let log = read_log(&log_path);
+                return Err(format!("kaspad node {id} exited during startup with {status}\n{log}").into());
             }
-            thread::sleep(Duration::from_millis(500));
-        }
-        false
-    }
 
-    fn check_rpc(&self) -> bool {
-        let client = match reqwest::blocking::Client::builder().timeout(Duration::from_secs(2)).build() {
-            Ok(c) => c,
-            Err(_) => return false,
-        };
+            if TcpStream::connect_timeout(&socket, Duration::from_millis(100)).is_ok() {
+                match GrpcClient::connect(format!("grpc://127.0.0.1:{rpc_port}")).await {
+                    Ok(client) => match client.get_server_info().await {
+                        Ok(_) => {
+                            return Ok(Self { process, client, rpc_port, p2p_port, id, log_path });
+                        }
+                        Err(error) => last_error = format!("gRPC server-info request failed: {error}"),
+                    },
+                    Err(error) => last_error = format!("gRPC connection failed: {error}"),
+                }
+            }
 
-        let response = client
-            .post(format!("http://127.0.0.1:{}", self.rpc_port))
-            .header("Content-Type", "application/json")
-            .body(r#"{"jsonrpc":"2.0","method":"getInfo","params":[],"id":1}"#)
-            .send();
-
-        response.is_ok()
-    }
-
-    fn rpc_call(&self, method: &str, params: Value) -> Result<Value, Box<dyn std::error::Error>> {
-        let client = reqwest::blocking::Client::new();
-
-        let body = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-            "id": 1
-        });
-
-        let response = client
-            .post(format!("http://127.0.0.1:{}", self.rpc_port))
-            .header("Content-Type", "application/json")
-            .json(&body)
-            .send()?;
-
-        let json: Value = response.json()?;
-
-        if let Some(result) = json.get("result") {
-            Ok(result.clone())
-        } else if let Some(error) = json.get("error") {
-            Err(format!("RPC error: {}", error).into())
-        } else {
-            Err("Invalid RPC response".into())
-        }
-    }
-
-    #[allow(dead_code)]
-    fn get_block_count(&self) -> u64 {
-        match self.rpc_call("getBlockCount", serde_json::json!({})) {
-            Ok(result) => result["blockCount"].as_u64().unwrap_or(0),
-            Err(_) => 0,
-        }
-    }
-
-    fn get_peer_count(&self) -> usize {
-        match self.rpc_call("getPeerInfo", serde_json::json!({})) {
-            Ok(result) => result["peerInfo"].as_array().map(|a| a.len()).unwrap_or(0),
-            Err(_) => 0,
-        }
-    }
-
-    fn generate_blocks(&self, address: &str, count: u64) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let result = self.rpc_call(
-            "generateBlock",
-            serde_json::json!({
-                "address": address,
-                "numBlocks": count
-            }),
-        )?;
-
-        let blocks = result["blockHashes"]
-            .as_array()
-            .ok_or("No blockHashes in response")?
-            .iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect();
-
-        Ok(blocks)
-    }
-
-    fn get_utxos_by_address(&self, address: &str) -> Result<Vec<UtxoInfo>, Box<dyn std::error::Error>> {
-        let result = self.rpc_call(
-            "getUtxosByAddresses",
-            serde_json::json!({
-                "addresses": [address]
-            }),
-        )?;
-
-        let entries = result["entries"].as_array().ok_or("No entries in response")?;
-
-        let mut utxos = Vec::new();
-        for entry in entries {
-            let outpoint = &entry["outpoint"];
-            let utxo_entry = &entry["utxoEntry"];
-            utxos.push(UtxoInfo {
-                transaction_id: outpoint["transactionId"].as_str().unwrap_or("").to_string(),
-                index: outpoint["index"].as_u64().unwrap_or(0) as u32,
-                amount: utxo_entry["amount"].as_u64().unwrap_or(0),
-                script_public_key: utxo_entry["scriptPublicKey"]["scriptPublicKey"].as_str().unwrap_or("").to_string(),
-                block_daa_score: utxo_entry["blockDaaScore"].as_u64().unwrap_or(0),
-                is_coinbase: utxo_entry["isCoinbase"].as_bool().unwrap_or(false),
-            });
+            sleep(POLL_INTERVAL).await;
         }
 
-        Ok(utxos)
+        let log = read_log(&log_path);
+        let _ = process.kill();
+        let _ = process.wait();
+        Err(format!(
+            "kaspad node {id} did not become ready on gRPC port {rpc_port}; last error: {last_error}\n{log}"
+        )
+        .into())
     }
 
-    fn submit_transaction(&self, tx_hex: &str) -> Result<String, Box<dyn std::error::Error>> {
-        let result = self.rpc_call(
-            "submitTransaction",
-            serde_json::json!({
-                "transaction": tx_hex
-            }),
-        )?;
-
-        Ok(result["transactionId"].as_str().unwrap_or("").to_string())
+    async fn peer_count(&self) -> Result<usize, Box<dyn Error>> {
+        Ok(self.client.get_connected_peer_info().await?.peer_info.len())
     }
 
-    fn get_transaction(&self, tx_id: &str) -> Result<Option<Value>, Box<dyn std::error::Error>> {
-        match self.rpc_call("getTransaction", serde_json::json!({"transactionId": tx_id})) {
-            Ok(result) => Ok(Some(result)),
-            Err(_) => Ok(None),
+    async fn wait_for_daa_score(&self, expected: u64) -> Result<bool, Box<dyn Error>> {
+        for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
+            if self.client.get_block_dag_info().await?.virtual_daa_score >= expected {
+                return Ok(true);
+            }
+            sleep(POLL_INTERVAL).await;
         }
+        Ok(false)
+    }
+
+    async fn mine_blocks(&self, address: &Address, count: u64) -> Result<Vec<Hash>, Box<dyn Error>> {
+        let mut mined = Vec::with_capacity(count as usize);
+
+        for _ in 0..count {
+            let before = self.client.get_block_dag_info().await?.virtual_daa_score;
+            let template = self.client.get_block_template(address.clone(), vec![]).await?;
+            let header: Header = (&template.block.header).try_into()?;
+            let block_hash = header.hash;
+
+            self.client.submit_block(template.block, false).await?;
+
+            let mut accepted = false;
+            for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
+                let dag = self.client.get_block_dag_info().await?;
+                if dag.tip_hashes.contains(&block_hash) || dag.virtual_daa_score > before {
+                    accepted = true;
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+
+            if !accepted {
+                return Err(format!("node {} did not accept mined block {block_hash}", self.id).into());
+            }
+            mined.push(block_hash);
+        }
+
+        Ok(mined)
+    }
+
+    async fn get_utxos_by_address(&self, address: &Address) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
+        let entries = self.client.get_utxos_by_addresses(vec![address.clone()]).await?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| UtxoInfo {
+                transaction_id: entry.outpoint.transaction_id,
+                index: entry.outpoint.index,
+                amount: entry.utxo_entry.amount,
+                script_public_key: entry.utxo_entry.script_public_key.script().to_vec(),
+                block_daa_score: entry.utxo_entry.block_daa_score,
+                is_coinbase: entry.utxo_entry.is_coinbase,
+            })
+            .collect())
+    }
+
+    async fn get_spendable_utxos(&self, address: &Address) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
+        let virtual_daa_score = self.client.get_block_dag_info().await?.virtual_daa_score;
+        Ok(self
+            .get_utxos_by_address(address)
+            .await?
+            .into_iter()
+            .filter(|utxo| {
+                !utxo.is_coinbase || utxo.block_daa_score.saturating_add(COINBASE_MATURITY) <= virtual_daa_score
+            })
+            .collect())
+    }
+
+    async fn submit_transaction(&self, transaction: &Transaction) -> Result<Hash, Box<dyn Error>> {
+        Ok(self.client.submit_transaction(transaction.into(), false).await?)
+    }
+
+    async fn wait_for_mempool(&self, transaction_id: Hash) -> Result<bool, Box<dyn Error>> {
+        for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
+            if self.client.get_mempool_entry(transaction_id, false, false).await.is_ok() {
+                return Ok(true);
+            }
+            sleep(POLL_INTERVAL).await;
+        }
+        Ok(false)
+    }
+
+    async fn wait_for_output(
+        &self,
+        address: &Address,
+        transaction_id: Hash,
+        amount: u64,
+    ) -> Result<Option<UtxoInfo>, Box<dyn Error>> {
+        for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
+            if let Some(output) = self
+                .get_utxos_by_address(address)
+                .await?
+                .into_iter()
+                .find(|utxo| utxo.transaction_id == transaction_id && utxo.amount >= amount)
+            {
+                return Ok(Some(output));
+            }
+            sleep(POLL_INTERVAL).await;
+        }
+        Ok(None)
     }
 }
 
@@ -222,37 +260,129 @@ impl Drop for TestNode {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
+        let _ = &self.log_path;
+        let _ = self.rpc_port;
     }
 }
 
-#[derive(Debug, Clone)]
-struct UtxoInfo {
-    transaction_id: String,
-    index: u32,
-    amount: u64,
-    script_public_key: String,
-    block_daa_score: u64,
-    is_coinbase: bool,
+struct TestNetwork {
+    nodes: Vec<TestNode>,
+    _temp_dir: TempDir,
 }
 
-/// Test wallet with ML-DSA keypair
+impl TestNetwork {
+    fn new() -> Self {
+        let binary = kaspad_bin();
+        assert!(binary.is_file(), "kaspad binary is required for Docker E2E: {}", binary.display());
+        Self { nodes: Vec::new(), _temp_dir: TempDir::new().expect("create isolated test network directory") }
+    }
+
+    async fn add_node(&mut self, seed_port: Option<u16>) -> Result<(), Box<dyn Error>> {
+        let id = self.nodes.len() + 1;
+        let node = TestNode::spawn(id, seed_port, self._temp_dir.path()).await?;
+        self.nodes.push(node);
+        Ok(())
+    }
+
+    async fn wait_for_connectivity(&self) -> Result<bool, Box<dyn Error>> {
+        for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
+            let mut all_connected = true;
+            for node in &self.nodes {
+                if node.peer_count().await? == 0 {
+                    all_connected = false;
+                    break;
+                }
+            }
+            if all_connected {
+                return Ok(true);
+            }
+            sleep(POLL_INTERVAL).await;
+        }
+        Ok(false)
+    }
+
+    async fn wait_for_peers_at_daa(&self) -> Result<bool, Box<dyn Error>> {
+        let expected = self.nodes[0].client.get_block_dag_info().await?.virtual_daa_score;
+        for node in self.nodes.iter().skip(1) {
+            if !node.wait_for_daa_score(expected).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn create_signed_transaction(
+    utxos: Vec<UtxoInfo>,
+    sender: &Address,
+    recipient: &Address,
+    amount: u64,
+    fee: u64,
+    mut sign_message: impl FnMut(&[u8]) -> Result<Vec<u8>, Box<dyn Error>>,
+) -> Result<Transaction, Box<dyn Error>> {
+    let total_input: u64 = utxos.iter().map(|utxo| utxo.amount).sum();
+    if total_input < amount.saturating_add(fee) {
+        return Err(format!("insufficient funds: {total_input} < {}", amount.saturating_add(fee)).into());
+    }
+
+    let inputs = utxos
+        .iter()
+        .map(|utxo| {
+            TransactionInput::new(
+                TransactionOutpoint { transaction_id: utxo.transaction_id, index: utxo.index },
+                vec![],
+                0,
+                1,
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let mut outputs = vec![TransactionOutput::new(amount, pay_to_address_script(recipient)?)];
+    let change = total_input - amount - fee;
+    if change > 0 {
+        outputs.push(TransactionOutput::new(change, pay_to_address_script(sender)?));
+    }
+
+    let transaction = Transaction::new(0, inputs, outputs, 0, Default::default(), 0, vec![]);
+    let utxo_entries = utxos
+        .iter()
+        .map(|utxo| {
+            UtxoEntry::new(
+                utxo.amount,
+                ScriptPublicKey::new(0, utxo.script_public_key.clone().into()),
+                utxo.block_daa_score,
+                utxo.is_coinbase,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut mutable = MutableTransaction::with_entries(transaction, utxo_entries);
+
+    for index in 0..mutable.tx.inputs.len() {
+        let reused_values = SigHashReusedValuesUnsync::new();
+        let sighash = kaspa_consensus_core::hashing::sighash::calc_schnorr_signature_hash(
+            &mutable.as_verifiable(),
+            index,
+            SIG_HASH_ALL,
+            &reused_values,
+        );
+        let mut signature = sign_message(sighash.as_bytes())?;
+        signature.push(SIG_HASH_ALL.to_u8());
+        mutable.tx.inputs[index].signature_script = ScriptBuilder::new().add_data(&signature)?.drain();
+    }
+
+    Ok(mutable.tx)
+}
+
 struct MLDSAWallet {
     keypair: MlDsaKeypair,
     address: Address,
-    #[allow(dead_code)]
-    level: MlDsaLevel,
 }
 
 impl MLDSAWallet {
-    fn new(level: MlDsaLevel, prefix: Prefix) -> Self {
-        let keypair = generate_keypair(level).unwrap();
-        let address = Address::new(prefix, Version::PubKeyMLDSA, keypair.public_key.as_bytes());
-
-        MLDSAWallet { keypair, address, level }
-    }
-
-    fn address_string(&self) -> String {
-        self.address.to_string()
+    fn new() -> Self {
+        let keypair = generate_keypair(MlDsaLevel::Level2).expect("generate ML-DSA keypair");
+        let address = Address::new(Prefix::Simnet, Version::PubKeyMLDSA, keypair.public_key.as_bytes());
+        Self { keypair, address }
     }
 
     fn create_transaction(
@@ -261,372 +391,176 @@ impl MLDSAWallet {
         recipient: &Address,
         amount: u64,
         fee: u64,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        // Calculate total input
-        let total_input: u64 = utxos.iter().map(|u| u.amount).sum();
-        if total_input < amount + fee {
-            return Err("Insufficient funds".into());
-        }
-
-        // Create inputs
-        let mut inputs = Vec::new();
-        for utxo in &utxos {
-            let tx_id_bytes = hex::decode(&utxo.transaction_id)?;
-            let mut tx_id = [0u8; 32];
-            tx_id.copy_from_slice(&tx_id_bytes);
-
-            inputs.push(TransactionInput::new(
-                TransactionOutpoint { transaction_id: Hash::from_bytes(tx_id), index: utxo.index },
-                vec![],
-                0,
-                1,
-            ));
-        }
-
-        // Create outputs
-        let mut outputs = Vec::new();
-
-        // Recipient output
-        let recipient_script = pay_to_address_script(recipient).expect("valid recipient address");
-        outputs.push(TransactionOutput::new(amount, recipient_script));
-
-        // Change output (back to sender)
-        let change = total_input - amount - fee;
-        if change > 0 {
-            let change_script = pay_to_address_script(&self.address).expect("valid sender address");
-            outputs.push(TransactionOutput::new(change, change_script));
-        }
-
-        // Create transaction
-        let tx = Transaction::new(0, inputs, outputs, 0, Default::default(), 0, vec![]);
-
-        // Create UTXO entries for signing
-        let mut utxo_entries = Vec::new();
-        for utxo in &utxos {
-            let script_bytes = hex::decode(&utxo.script_public_key)?;
-            let script_pubkey = ScriptPublicKey::new(0, script_bytes.into());
-
-            utxo_entries.push(UtxoEntry::new(utxo.amount, script_pubkey, utxo.block_daa_score, utxo.is_coinbase));
-        }
-
-        // Sign transaction
-        let mut mutable_tx = MutableTransaction::with_entries(tx, utxo_entries.clone());
-
-        let input_count = mutable_tx.tx.inputs.len();
-        for i in 0..input_count {
-            // Calculate sighash
-            let reused_values = SigHashReusedValuesUnsync::new();
-            let sig_hash = kaspa_consensus_core::hashing::sighash::calc_schnorr_signature_hash(
-                &mutable_tx.as_verifiable(),
-                i,
-                SIG_HASH_ALL,
-                &reused_values,
-            );
-
-            // Sign with ML-DSA
-            let signature = sign(sig_hash.as_bytes().as_slice(), &self.keypair.secret_key).unwrap();
-
-            // Create signature script
-            let mut sig_with_hash_type = signature.as_bytes().to_vec();
-            sig_with_hash_type.push(SIG_HASH_ALL.to_u8());
-
-            let signature_script = ScriptBuilder::new().add_data(&sig_with_hash_type).unwrap().drain();
-
-            mutable_tx.tx.inputs[i].signature_script = signature_script;
-        }
-
-        // Serialize to hex
-        let tx_bytes = bincode::serialize(&mutable_tx.tx)?;
-        Ok(hex::encode(tx_bytes))
+    ) -> Result<Transaction, Box<dyn Error>> {
+        create_signed_transaction(utxos, &self.address, recipient, amount, fee, |message| {
+            Ok(sign(message, &self.keypair.secret_key).expect("sign ML-DSA transaction").as_bytes().to_vec())
+        })
     }
 }
 
-struct TestNetwork {
-    nodes: Vec<TestNode>,
+struct SchnorrWallet {
+    keypair: Keypair,
+    address: Address,
 }
 
-impl TestNetwork {
+impl SchnorrWallet {
     fn new() -> Self {
-        let _ = fs::remove_dir_all(TEST_DIR);
-        let _ = fs::create_dir_all(TEST_DIR);
-        TestNetwork { nodes: Vec::new() }
+        let (secret_key, _) = secp256k1::generate_keypair(&mut thread_rng());
+        let keypair = Keypair::from_secret_key(SECP256K1, &secret_key);
+        let public_key = keypair.x_only_public_key().0.serialize();
+        let address = Address::new(Prefix::Simnet, Version::PubKey, &public_key);
+        Self { keypair, address }
     }
 
-    fn add_node(&mut self, seed_port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
-        let id = self.nodes.len() + 1;
-        println!("  Starting node {}...", id);
-
-        let node = TestNode::spawn(id, seed_port)?;
-
-        print!("    Waiting for node {} to be ready", id);
-        if !node.wait_ready() {
-            println!(" ✗");
-            return Err("Node failed to start".into());
-        }
-        println!(" ✓");
-
-        self.nodes.push(node);
-        Ok(())
-    }
-
-    fn wait_for_connectivity(&self) -> bool {
-        println!("\n  Waiting for network connectivity...");
-        for _ in 0..30 {
-            let all_connected = self.nodes.iter().all(|n| n.get_peer_count() > 0);
-            if all_connected {
-                println!("  ✓ All nodes connected");
-                return true;
-            }
-            thread::sleep(Duration::from_millis(500));
-        }
-        false
+    fn create_transaction(
+        &self,
+        utxos: Vec<UtxoInfo>,
+        recipient: &Address,
+        amount: u64,
+        fee: u64,
+    ) -> Result<Transaction, Box<dyn Error>> {
+        create_signed_transaction(utxos, &self.address, recipient, amount, fee, |digest| {
+            let message = Message::from_digest_slice(digest)?;
+            let signature = SECP256K1.sign_schnorr_no_aux_rand(&message, &self.keypair);
+            Ok(signature.as_ref().to_vec())
+        })
     }
 }
 
-impl Drop for TestNetwork {
-    fn drop(&mut self) {
-        println!("\n  Shutting down network...");
-        thread::sleep(Duration::from_secs(1));
-        let _ = fs::remove_dir_all(TEST_DIR);
-    }
+async fn fund_wallet(
+    network: &TestNetwork,
+    address: &Address,
+) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
+    network.nodes[0].mine_blocks(address, COINBASE_MATURITY + 10).await?;
+    assert!(network.wait_for_peers_at_daa().await?, "peer nodes did not synchronize the funding chain");
+    let utxos = network.nodes[0].get_spendable_utxos(address).await?;
+    assert!(!utxos.is_empty(), "mined coinbase outputs did not mature");
+    Ok(utxos)
 }
 
-// ============================================================================
-// TESTS
-// ============================================================================
-
-#[test]
+#[tokio::test]
 #[ignore]
-fn test_mldsa_transaction_creation_and_mining() {
-    println!("\n🚀 E2E Test: ML-DSA Transaction Creation and Mining\n");
-
-    if !kaspad_bin().is_file() {
-        println!("  ⚠️  kaspad not found. Build with: cargo build --release -p kaspad");
-        println!("  Skipping test...");
-        return;
-    }
-
+async fn test_mldsa_transaction_creation_and_mining() -> Result<(), Box<dyn Error>> {
     let mut network = TestNetwork::new();
-
-    // Start 2 nodes
-    println!("📍 Phase 1: Starting network\n");
-    network.add_node(None).expect("Failed to start seed node");
+    network.add_node(None).await?;
     let seed_port = network.nodes[0].p2p_port;
-    network.add_node(Some(seed_port)).expect("Failed to start node 2");
+    network.add_node(Some(seed_port)).await?;
+    assert!(network.wait_for_connectivity().await?, "test nodes did not establish P2P connectivity");
 
-    assert!(network.wait_for_connectivity(), "test nodes did not establish P2P connectivity");
+    let wallet = MLDSAWallet::new();
+    let recipient = MLDSAWallet::new();
+    let utxos = fund_wallet(&network, &wallet.address).await?;
+    let amount = 1_000_000_000;
+    let transaction = wallet.create_transaction(utxos, &recipient.address, amount, 100_000)?;
+    let transaction_id = network.nodes[0].submit_transaction(&transaction).await?;
+    assert_eq!(transaction_id, transaction.id(), "RPC returned a different transaction ID");
 
-    // Create ML-DSA wallet
-    println!("\n📍 Phase 2: Creating ML-DSA wallet\n");
-    let wallet = MLDSAWallet::new(MlDsaLevel::Level2, Prefix::Devnet);
-    println!("  ✓ Created ML-DSA wallet");
-    println!("    Address: {}", wallet.address_string());
-    println!("    Public key size: {} bytes", wallet.keypair.public_key.len());
-
-    // Fund the wallet by mining to it
-    println!("\n📍 Phase 3: Funding ML-DSA address\n");
-    println!("  Mining 10 blocks to ML-DSA address...");
-
-    let blocks = network.nodes[0].generate_blocks(&wallet.address_string(), 10).expect("Failed to generate blocks");
-
-    println!("  ✓ Mined {} blocks", blocks.len());
-
-    // Wait for maturity (need 100 blocks for coinbase maturity in Kaspa)
-    println!("\n  Mining additional 100 blocks for coinbase maturity...");
-    network.nodes[0].generate_blocks(&wallet.address_string(), 100).expect("Failed to generate maturity blocks");
-
-    thread::sleep(Duration::from_secs(2));
-
-    // Check UTXOs
-    println!("\n📍 Phase 4: Checking UTXOs\n");
-    let utxos = network.nodes[0].get_utxos_by_address(&wallet.address_string()).expect("Failed to get UTXOs");
-
-    println!("  ✓ Found {} UTXOs", utxos.len());
-    let total_balance: u64 = utxos.iter().map(|u| u.amount).sum();
-    println!("    Total balance: {} sompi", total_balance);
-
-    assert!(!utxos.is_empty(), "Wallet should have UTXOs");
-    assert!(total_balance > 0, "Wallet should have balance");
-
-    // Create recipient wallet
-    println!("\n📍 Phase 5: Creating recipient wallet\n");
-    let recipient_wallet = MLDSAWallet::new(MlDsaLevel::Level2, Prefix::Devnet);
-    println!("  ✓ Created recipient wallet");
-    println!("    Address: {}", recipient_wallet.address_string());
-
-    // Create and submit ML-DSA transaction
-    println!("\n📍 Phase 6: Creating ML-DSA transaction\n");
-
-    let amount_to_send = 1_000_000_000u64; // 1 billion sompi
-    // Cover the actual transaction/locking-script cost; the old 1,000 sompi
-    // fixture could be below the configured minimum relay fee.
-    let fee = 100_000u64;
-
-    println!("  Creating transaction:");
-    println!("    From: {}", wallet.address_string());
-    println!("    To: {}", recipient_wallet.address_string());
-    println!("    Amount: {} sompi", amount_to_send);
-    println!("    Fee: {} sompi", fee);
-
-    let tx_hex =
-        wallet.create_transaction(utxos, &recipient_wallet.address, amount_to_send, fee).expect("Failed to create transaction");
-
-    println!("  ✓ Transaction created");
-    println!("    Size: {} bytes (hex: {} chars)", tx_hex.len() / 2, tx_hex.len());
-
-    // Submit transaction
-    println!("\n📍 Phase 7: Submitting transaction to network\n");
-
-    let tx_id = network.nodes[0].submit_transaction(&tx_hex).expect("Failed to submit transaction");
-
-    println!("  ✓ Transaction submitted");
-    println!("    TX ID: {}", tx_id);
-
-    // Require the transaction to reach the peer's mempool before mining.
-    println!("\n  Checking transaction propagation to node 2...");
-    let mut propagated = false;
-    for _ in 0..60 {
-        if network.nodes[1].get_transaction(&tx_id).expect("Failed to query peer transaction").is_some() {
-            propagated = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
-    assert!(propagated, "ML-DSA transaction was not propagated to node 2 mempool");
-
-    // Mine a block to include the transaction
-    println!("\n📍 Phase 8: Mining block with ML-DSA transaction\n");
-
-    let mining_addr = wallet.address_string(); // Use same address for mining reward
-    let new_blocks = network.nodes[0].generate_blocks(&mining_addr, 1).expect("Failed to mine block with transaction");
-
-    println!("  ✓ Mined block: {}", new_blocks[0]);
-
-    // Wait for block propagation
-    thread::sleep(Duration::from_secs(2));
-
-    // Verify recipient has received funds
-    println!("\n📍 Phase 9: Verifying recipient balance\n");
-
-    let mut recipient_balance = 0;
-    for _ in 0..60 {
-        let recipient_utxos =
-            network.nodes[0].get_utxos_by_address(&recipient_wallet.address_string()).expect("Failed to get recipient UTXOs");
-        recipient_balance = recipient_utxos.iter().map(|u| u.amount).sum();
-        if recipient_balance >= amount_to_send {
-            break;
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
-    println!("  Recipient balance on seed: {} sompi", recipient_balance);
-    assert!(recipient_balance >= amount_to_send, "Recipient should have received the funds on seed");
-
-    // Verify that the mined output also reaches the peer's indexed UTXO view.
-    let mut peer_recipient_balance = 0;
-    for _ in 0..60 {
-        let recipient_utxos =
-            network.nodes[1].get_utxos_by_address(&recipient_wallet.address_string()).expect("Failed to get peer recipient UTXOs");
-        peer_recipient_balance = recipient_utxos.iter().map(|u| u.amount).sum();
-        if peer_recipient_balance >= amount_to_send {
-            break;
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
-    println!("  Recipient balance on peer: {} sompi", peer_recipient_balance);
-    assert!(peer_recipient_balance >= amount_to_send, "Mined ML-DSA output did not propagate to peer");
-
-    println!("\n🎉 ML-DSA Transaction E2E Test PASSED!\n");
-    println!("Summary:");
-    println!("  ✓ Created ML-DSA wallets");
-    println!("  ✓ Funded ML-DSA address via mining");
-    println!("  ✓ Created ML-DSA signed transaction");
-    println!("  ✓ Submitted to network");
-    println!("  ✓ Transaction mined in block");
-    println!("  ✓ Recipient received funds");
-    println!("  ✓ Multi-node network functioning");
-}
-
-#[test]
-#[ignore]
-fn test_mixed_schnorr_mldsa_block() {
-    println!("\n🚀 E2E Test: Mixed Schnorr + ML-DSA Block\n");
-
-    if !kaspad_bin().is_file() {
-        println!("  ⚠️  kaspad not found. Skipping test...");
-        return;
-    }
-
-    println!("  Note: This test requires Schnorr wallet implementation");
-    println!("  Currently we only have ML-DSA wallet");
-    println!("  TODO: Implement Schnorr wallet for comparison");
-    println!("\n  ✓ Test framework ready for mixed transactions");
-}
-
-#[test]
-#[ignore]
-fn test_mldsa_transaction_propagation() {
-    println!("\n🚀 E2E Test: ML-DSA Transaction Propagation\n");
-
-    if !kaspad_bin().is_file() {
-        println!("  ⚠️  kaspad not found. Skipping test...");
-        return;
-    }
-
-    let mut network = TestNetwork::new();
-
-    // Start 3 nodes
-    println!("📍 Setting up 3-node network\n");
-    network.add_node(None).expect("Failed to start seed");
-    let seed_port = network.nodes[0].p2p_port;
-    network.add_node(Some(seed_port)).expect("Failed to start node 2");
-    network.add_node(Some(seed_port)).expect("Failed to start node 3");
-
-    assert!(network.wait_for_connectivity(), "test nodes did not establish P2P connectivity");
-
-    // Create and fund wallet
-    let wallet = MLDSAWallet::new(MlDsaLevel::Level2, Prefix::Devnet);
-    println!("\n  Funding wallet...");
-    network.nodes[0].generate_blocks(&wallet.address_string(), 110).expect("Failed to fund wallet");
-
-    thread::sleep(Duration::from_secs(2));
-
-    // Get UTXOs
-    let utxos = network.nodes[0].get_utxos_by_address(&wallet.address_string()).expect("Failed to get UTXOs");
-
-    assert!(!utxos.is_empty(), "Wallet should have UTXOs");
-
-    // Create recipient
-    let recipient = MLDSAWallet::new(MlDsaLevel::Level2, Prefix::Devnet);
-
-    // Create transaction
-    println!("\n📍 Creating and submitting transaction to node 1\n");
-    let tx_hex = wallet.create_transaction(utxos, &recipient.address, 1_000_000_000, 100_000).expect("Failed to create transaction");
-
-    let tx_id = network.nodes[0].submit_transaction(&tx_hex).expect("Failed to submit transaction");
-    println!("  ✓ Transaction submitted: {}", tx_id);
-
-    // Require the exact transaction to reach both peers; a delay or failed RPC is not evidence.
-    println!("\n  Waiting for propagation to nodes 2 and 3...");
-    let mut propagated = vec![false; network.nodes.len()];
-    for _ in 0..60 {
-        for (index, node) in network.nodes.iter().enumerate() {
-            if !propagated[index] {
-                propagated[index] = node
-                    .get_transaction(&tx_id)
-                    .expect("Failed to query transaction propagation")
-                    .is_some();
-            }
-        }
-        if propagated.iter().all(|seen| *seen) {
-            break;
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
     assert!(
-        propagated.iter().all(|seen| *seen),
-        "ML-DSA transaction {tx_id} did not reach every node: {propagated:?}"
+        network.nodes[1].wait_for_mempool(transaction_id).await?,
+        "exact ML-DSA transaction did not reach the peer mempool"
     );
-    println!("  ✓ Exact transaction observed on all three nodes");
 
-    println!("\n🎉 ML-DSA Transaction Propagation Test PASSED!\n");
+    let mined = network.nodes[0].mine_blocks(&wallet.address, 1).await?;
+    assert_eq!(mined.len(), 1);
+    assert!(
+        network.nodes[1].wait_for_daa_score(network.nodes[0].client.get_block_dag_info().await?.virtual_daa_score).await?,
+        "peer did not synchronize the mined transaction block"
+    );
+
+    let seed_output = network.nodes[0]
+        .wait_for_output(&recipient.address, transaction_id, amount)
+        .await?
+        .expect("seed node did not index the exact ML-DSA recipient output");
+    let peer_output = network.nodes[1]
+        .wait_for_output(&recipient.address, transaction_id, amount)
+        .await?
+        .expect("peer did not index the exact ML-DSA recipient output");
+    assert_eq!(seed_output.amount, amount);
+    assert_eq!(peer_output.amount, amount);
+    assert_eq!(seed_output.block_daa_score, peer_output.block_daa_score);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore]
+async fn test_mixed_schnorr_mldsa_block() -> Result<(), Box<dyn Error>> {
+    let mut network = TestNetwork::new();
+    network.add_node(None).await?;
+    let seed_port = network.nodes[0].p2p_port;
+    network.add_node(Some(seed_port)).await?;
+    assert!(network.wait_for_connectivity().await?, "test nodes did not establish P2P connectivity");
+
+    let mldsa_sender = MLDSAWallet::new();
+    let schnorr_sender = SchnorrWallet::new();
+    let mldsa_recipient = MLDSAWallet::new();
+    let schnorr_recipient = SchnorrWallet::new();
+
+    let mldsa_utxos = fund_wallet(&network, &mldsa_sender.address).await?;
+    let schnorr_utxos = fund_wallet(&network, &schnorr_sender.address).await?;
+    let amount = 1_000_000_000;
+
+    let mldsa_transaction = mldsa_sender.create_transaction(mldsa_utxos, &mldsa_recipient.address, amount, 100_000)?;
+    let schnorr_transaction = schnorr_sender.create_transaction(schnorr_utxos, &schnorr_recipient.address, amount, 100_000)?;
+    let mldsa_id = network.nodes[0].submit_transaction(&mldsa_transaction).await?;
+    let schnorr_id = network.nodes[0].submit_transaction(&schnorr_transaction).await?;
+    assert_eq!(mldsa_id, mldsa_transaction.id());
+    assert_eq!(schnorr_id, schnorr_transaction.id());
+
+    assert!(network.nodes[1].wait_for_mempool(mldsa_id).await?, "ML-DSA transaction did not reach the peer mempool");
+    assert!(network.nodes[1].wait_for_mempool(schnorr_id).await?, "Schnorr transaction did not reach the peer mempool");
+
+    let mined = network.nodes[0].mine_blocks(&mldsa_sender.address, 1).await?;
+    assert_eq!(mined.len(), 1);
+    let seed_daa = network.nodes[0].client.get_block_dag_info().await?.virtual_daa_score;
+    assert!(network.nodes[1].wait_for_daa_score(seed_daa).await?, "peer did not synchronize the mixed transaction block");
+
+    let mldsa_seed = network.nodes[0]
+        .wait_for_output(&mldsa_recipient.address, mldsa_id, amount)
+        .await?
+        .expect("ML-DSA output was not accepted in the mixed block");
+    let schnorr_seed = network.nodes[0]
+        .wait_for_output(&schnorr_recipient.address, schnorr_id, amount)
+        .await?
+        .expect("Schnorr output was not accepted in the mixed block");
+    let mldsa_peer = network.nodes[1]
+        .wait_for_output(&mldsa_recipient.address, mldsa_id, amount)
+        .await?
+        .expect("peer did not index the ML-DSA output");
+    let schnorr_peer = network.nodes[1]
+        .wait_for_output(&schnorr_recipient.address, schnorr_id, amount)
+        .await?
+        .expect("peer did not index the Schnorr output");
+
+    assert_eq!(mldsa_seed.block_daa_score, schnorr_seed.block_daa_score, "both transaction families must be in the same block");
+    assert_eq!(mldsa_seed.block_daa_score, mldsa_peer.block_daa_score);
+    assert_eq!(schnorr_seed.block_daa_score, schnorr_peer.block_daa_score);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore]
+async fn test_mldsa_transaction_propagation() -> Result<(), Box<dyn Error>> {
+    let mut network = TestNetwork::new();
+    network.add_node(None).await?;
+    let seed_port = network.nodes[0].p2p_port;
+    network.add_node(Some(seed_port)).await?;
+    network.add_node(Some(seed_port)).await?;
+    assert!(network.wait_for_connectivity().await?, "three-node network did not establish P2P connectivity");
+
+    let wallet = MLDSAWallet::new();
+    let recipient = MLDSAWallet::new();
+    let utxos = fund_wallet(&network, &wallet.address).await?;
+    let amount = 1_000_000_000;
+    let transaction = wallet.create_transaction(utxos, &recipient.address, amount, 100_000)?;
+    let transaction_id = network.nodes[0].submit_transaction(&transaction).await?;
+    assert_eq!(transaction_id, transaction.id());
+
+    for (index, peer) in network.nodes.iter().enumerate().skip(1) {
+        assert!(
+            peer.wait_for_mempool(transaction_id).await?,
+            "exact ML-DSA transaction did not reach peer node {}",
+            index + 1
+        );
+    }
+    Ok(())
 }
