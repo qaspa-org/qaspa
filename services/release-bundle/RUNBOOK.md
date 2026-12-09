@@ -252,12 +252,14 @@ manifest limitations).
 ### 4.5 Stop order
 
 Reverse of the start order. Stopping the node first would make the services report `not_ready`, which is correct
-but noisy.
+but noisy. The Explorer server (`react-router-serve` 7.11) closes its listener on SIGTERM but its process can stay
+alive (observed > 120 s in CI); it holds no state, so it alone is escalated to SIGKILL after 15 s.
 
 <!-- step: stop -->
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
-for s in explorer socket api indexer kaspad; do stop_service "$s" 120; done
+stop_service explorer 15 kill
+for s in socket api indexer kaspad; do stop_service "$s" 120; done
 ```
 
 ## 6. Back up PostgreSQL and configuration

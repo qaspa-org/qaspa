@@ -36,9 +36,10 @@ start_service() {
     echo "started $name pid $!"
 }
 
-# stop_service <name> [seconds]: SIGTERM, wait; refuses to report success while the process still runs
+# stop_service <name> [seconds] [kill]: SIGTERM, wait; refuses to report success while the process still runs.
+# `kill` escalates to SIGKILL after the wait; only for the stateless Explorer server (see RUNBOOK.md §4.5).
 stop_service() {
-    local name=$1 t=${2:-60} pid
+    local name=$1 t=${2:-60} escalate=${3:-} pid
     [ -f "$RUN/$name.pid" ] || { echo "$name: no pid file" >&2; return 0; }
     pid=$(cat "$RUN/$name.pid")
     kill -TERM "$pid" 2>/dev/null || true
@@ -46,6 +47,12 @@ stop_service() {
         kill -0 "$pid" 2>/dev/null || { rm -f "$RUN/$name.pid"; echo "stopped $name"; return 0; }
         sleep 1
     done
+    if [ "$escalate" = kill ]; then
+        kill -KILL "$pid" 2>/dev/null || true
+        rm -f "$RUN/$name.pid"
+        echo "stopped $name with SIGKILL after ${t}s (stateless)"
+        return 0
+    fi
     echo "$name (pid $pid) did not stop within ${t}s; inspect $LOGS/$name.log before kill -KILL $pid" >&2
     return 1
 }

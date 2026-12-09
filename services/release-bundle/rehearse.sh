@@ -172,7 +172,7 @@ step restore
 step resume-restored
 
 echo "== harness: services down, the bundled wallet CLI talks to the node directly"
-(. "$ops"; for s in explorer socket api indexer; do stop_service "$s" 120; done)
+(. "$ops"; stop_service explorer 15 kill; for s in socket api indexer; do stop_service "$s" 120; done)
 t0=$(now)
 (. "$ops"; node_dag) >"$ev/node-dag.txt"
 read -r _ node_blocks _ node_pruning <"$ev/node-dag.txt"
