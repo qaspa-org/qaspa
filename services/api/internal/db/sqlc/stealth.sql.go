@@ -137,7 +137,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE
-ORDER BY block_daa_score DESC, transaction_id
+ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $1
 `
 
@@ -209,14 +209,15 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE
-  AND (block_daa_score < $1 OR (block_daa_score = $1 AND transaction_id > $2))
-ORDER BY block_daa_score DESC, transaction_id
-LIMIT $3
+  AND (block_daa_score < $1 OR (block_daa_score = $1 AND (transaction_id > $2 OR (transaction_id = $2 AND output_index > $3))))
+ORDER BY block_daa_score DESC, transaction_id, output_index
+LIMIT $4
 `
 
 type ListStealthOutputsAllWithCursorParams struct {
 	BlockDaaScore int64  `json:"block_daa_score"`
 	TransactionID string `json:"transaction_id"`
+	OutputIndex   int32  `json:"output_index"`
 	Limit         int32  `json:"limit"`
 }
 
@@ -237,7 +238,7 @@ type ListStealthOutputsAllWithCursorRow struct {
 
 // Список всех stealth outputs с курсором
 func (q *Queries) ListStealthOutputsAllWithCursor(ctx context.Context, arg ListStealthOutputsAllWithCursorParams) ([]*ListStealthOutputsAllWithCursorRow, error) {
-	rows, err := q.db.Query(ctx, listStealthOutputsAllWithCursor, arg.BlockDaaScore, arg.TransactionID, arg.Limit)
+	rows, err := q.db.Query(ctx, listStealthOutputsAllWithCursor, arg.BlockDaaScore, arg.TransactionID, arg.OutputIndex, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +286,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND anchor_hint = $1
-ORDER BY block_daa_score DESC, transaction_id
+ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $2
 `
 
@@ -359,15 +360,16 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND anchor_hint = $1
-  AND (block_daa_score < $2 OR (block_daa_score = $2 AND transaction_id > $3))
-ORDER BY block_daa_score DESC, transaction_id
-LIMIT $4
+  AND (block_daa_score < $2 OR (block_daa_score = $2 AND (transaction_id > $3 OR (transaction_id = $3 AND output_index > $4))))
+ORDER BY block_daa_score DESC, transaction_id, output_index
+LIMIT $5
 `
 
 type ListStealthOutputsByAnchorWithCursorParams struct {
 	AnchorHint    pgtype.Text `json:"anchor_hint"`
 	BlockDaaScore int64       `json:"block_daa_score"`
 	TransactionID string      `json:"transaction_id"`
+	OutputIndex   int32       `json:"output_index"`
 	Limit         int32       `json:"limit"`
 }
 
@@ -392,6 +394,7 @@ func (q *Queries) ListStealthOutputsByAnchorWithCursor(ctx context.Context, arg 
 		arg.AnchorHint,
 		arg.BlockDaaScore,
 		arg.TransactionID,
+		arg.OutputIndex,
 		arg.Limit,
 	)
 	if err != nil {
@@ -441,7 +444,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE
-ORDER BY block_daa_score DESC, transaction_id
+ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $1
 `
 
@@ -510,7 +513,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE AND anchor_hint = $1
-ORDER BY block_daa_score DESC, transaction_id
+ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $2
 `
 
@@ -585,15 +588,16 @@ SELECT
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE
   AND anchor_hint = $1
-  AND (block_daa_score < $2 OR (block_daa_score = $2 AND transaction_id > $3))
-ORDER BY block_daa_score DESC, transaction_id
-LIMIT $4
+  AND (block_daa_score < $2 OR (block_daa_score = $2 AND (transaction_id > $3 OR (transaction_id = $3 AND output_index > $4))))
+ORDER BY block_daa_score DESC, transaction_id, output_index
+LIMIT $5
 `
 
 type ListStealthOutputsUnspentByAnchorWithCursorParams struct {
 	AnchorHint    pgtype.Text `json:"anchor_hint"`
 	BlockDaaScore int64       `json:"block_daa_score"`
 	TransactionID string      `json:"transaction_id"`
+	OutputIndex   int32       `json:"output_index"`
 	Limit         int32       `json:"limit"`
 }
 
@@ -618,6 +622,7 @@ func (q *Queries) ListStealthOutputsUnspentByAnchorWithCursor(ctx context.Contex
 		arg.AnchorHint,
 		arg.BlockDaaScore,
 		arg.TransactionID,
+		arg.OutputIndex,
 		arg.Limit,
 	)
 	if err != nil {
@@ -667,14 +672,15 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND is_spent = FALSE
-  AND (block_daa_score < $1 OR (block_daa_score = $1 AND transaction_id > $2))
-ORDER BY block_daa_score DESC, transaction_id
-LIMIT $3
+  AND (block_daa_score < $1 OR (block_daa_score = $1 AND (transaction_id > $2 OR (transaction_id = $2 AND output_index > $3))))
+ORDER BY block_daa_score DESC, transaction_id, output_index
+LIMIT $4
 `
 
 type ListStealthOutputsUnspentWithCursorParams struct {
 	BlockDaaScore int64  `json:"block_daa_score"`
 	TransactionID string `json:"transaction_id"`
+	OutputIndex   int32  `json:"output_index"`
 	Limit         int32  `json:"limit"`
 }
 
@@ -695,7 +701,7 @@ type ListStealthOutputsUnspentWithCursorRow struct {
 
 // Список непотраченных stealth outputs с курсором
 func (q *Queries) ListStealthOutputsUnspentWithCursor(ctx context.Context, arg ListStealthOutputsUnspentWithCursorParams) ([]*ListStealthOutputsUnspentWithCursorRow, error) {
-	rows, err := q.db.Query(ctx, listStealthOutputsUnspentWithCursor, arg.BlockDaaScore, arg.TransactionID, arg.Limit)
+	rows, err := q.db.Query(ctx, listStealthOutputsUnspentWithCursor, arg.BlockDaaScore, arg.TransactionID, arg.OutputIndex, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -743,7 +749,7 @@ SELECT
     is_spent
 FROM stealth_outputs
 WHERE is_accepted = TRUE AND view_tag = $1 AND block_daa_score >= $2
-ORDER BY block_daa_score ASC
+ORDER BY block_daa_score ASC, transaction_id, output_index
 LIMIT $3
 `
 
