@@ -45,6 +45,27 @@ WHERE is_accepted = TRUE AND view_tag = $1 AND block_daa_score >= $2
 ORDER BY block_daa_score ASC, transaction_id, output_index
 LIMIT $3;
 
+-- name: ScanByViewTagWithCursor :many
+-- Continue a view-tag scan after an exact output, including other outputs in the same DAA score.
+SELECT
+    transaction_id,
+    output_index,
+    view_tag,
+    ephemeral_pubkey,
+    destination_pubkey,
+    amount,
+    block_hash,
+    block_daa_score,
+    block_time,
+    anchor_hint,
+    is_coinbase,
+    is_spent
+FROM stealth_outputs
+WHERE is_accepted = TRUE AND view_tag = $1 AND block_daa_score >= $2
+  AND (block_daa_score > $3 OR (block_daa_score = $3 AND (transaction_id > $4 OR (transaction_id = $4 AND output_index > $5))))
+ORDER BY block_daa_score ASC, transaction_id, output_index
+LIMIT $6;
+
 -- name: GetStealthStats :one
 -- Агрегированная статистика stealth outputs
 SELECT
