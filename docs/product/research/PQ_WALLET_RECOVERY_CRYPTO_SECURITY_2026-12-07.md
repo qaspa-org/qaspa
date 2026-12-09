@@ -187,3 +187,15 @@ Primary source:
 - [Wallet payment reconciliation at inspected head](https://github.com/qaspa-org/qaspa/blob/edc3abde030008399ce777712b2f2384eea62f70/wallet/core/src/wallet/payments.rs)
 - [Stage B workflow at inspected head](https://github.com/qaspa-org/qaspa/blob/edc3abde030008399ce777712b2f2384eea62f70/.github/workflows/wallet-stage-b.yml)
 
+
+
+## 12. Live Stage B candidate qualification snapshot — 9 December 2026
+
+This is a live status addendum; the detailed threat-model and source review above remains the 7–8 December research snapshot.
+
+- Wallet #37 is open at exact HEAD `222b272343375a9e0338181f6712259cabe2d3d5`, with 15 unresolved inline review threads. These are review threads, not necessarily 15 distinct root causes.
+- Exact-head Wallet Stage B run `48195568793` is in progress in the job **Native wallet tests, real-node rehearsal and H3 join**; at the observation point it is building the exact wallet, node and software miner. The paired PQ core run `48195568829` is also in progress. The normal Tests workflow `48195568908` is queued. No H4 PASS is established for this head.
+- The earlier run `48188448510` remains historical: it failed before build/rehearsal/H4 because one test called runtime-backed sleep inside `futures::executor::block_on` (235 passed, one failed). This was a test-runtime mismatch to fix, not evidence of a production wallet-path defect.
+- The currently identified review surfaces remain: backup temporary-file ownership on failed exclusive create, watch-RPC chain/genesis identity, wallet Stage B workflow path coverage for storage files, and exact integrated-source binding for H3/H4 artifacts. The selected-chain stale-positive/NotAccepted race and public acceptance-evidence bypass must not be treated as closed merely because the old spent-input-only false-positive was fixed.
+
+These statuses are a dated observation, not release qualification. Keep exact-source H3/H4 receipts, independent review and all unresolved wallet threads separate from historical passes.
