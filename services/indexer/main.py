@@ -64,7 +64,12 @@ async def main():
         _logger.info(f'No verified synced indexed node yet ({client.status}). Waiting...')
         if identity is not None:
             KeyValueStore.set_coverage("acceptance", f"source_{client.status}")
-        await asyncio.sleep(60)
+        # wait for a verified endpoint, but stop on SIGTERM/SIGINT (the loop's own handlers are not installed yet)
+        for _ in range(60):
+            if shutdown_event.is_set():
+                _logger.info("Shutdown requested while no endpoint was usable; nothing was indexed.")
+                return
+            await asyncio.sleep(1)
         await client.initialize_all()
 
     expected_genesis = client.expected_genesis

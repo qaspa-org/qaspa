@@ -42,6 +42,10 @@ class KaspadMultiClient(object):
         identity = self.identity()
         states = await asyncio.gather(*[self._classify(k, identity) for k in self.kaspads])
         for k, state in zip(self.kaspads, states):
+            # A wrong-chain endpoint stays excluded; say so once per endpoint, naming it, until it changes
+            if state == "wrong_chain" and getattr(k, "state", None) != "wrong_chain":
+                _logger.error("Refusing kaspad %s:%s: not on the indexed chain (index network %s); it is not used",
+                              k.kaspad_host, k.kaspad_port, identity[0] if identity else "unbound")
             k.state = state
         # report the most specific reason: a wrong chain outranks lag, lag outranks an outage
         self.status = "" if "ok" in states else next(

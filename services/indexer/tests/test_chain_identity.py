@@ -106,6 +106,15 @@ def test_wrong_genesis_or_network_fails_closed(bad):
     assert used(client(FakeNode("bad", **bad), FakeNode("good"))) == "good"
 
 
+def test_a_wrong_chain_endpoint_is_named_once_while_it_stays_refused(caplog):
+    c = client(FakeNode("other", network="kaspa-othernet"), FakeNode("good"))
+    for _ in range(3):  # reconnect and failover passes classify it again
+        asyncio.run(c.initialize_all())
+    assert used(c) == "good"
+    refusals = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Refusing kaspad")]
+    assert refusals == ["Refusing kaspad other:1: not on the indexed chain (index network kaspa-devnet); it is not used"]
+
+
 def test_unknown_or_partial_identity_fails_closed():
     unusable(client(FakeNode("no-network", network="")), "unknown_identity")
     # the anchor is unknown and its DAA score is not stored: lag, pruning and a wrong chain cannot be told apart
