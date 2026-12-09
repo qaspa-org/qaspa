@@ -1,25 +1,9 @@
 import { api } from "../api/http";
 import { socket } from "../api/socket";
-import { createRefreshCoalescer, indexState, type ReadyResponse } from "../utils/indexState";
+import { createIndexRefresher, indexState, type ReadyResponse } from "../utils/indexState";
 import { useSocketRoom } from "./useSocketRoom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
-
-// Query keys holding indexed (PostgreSQL) state. Socket events are only hints to refetch these; they are never used as
-// balances or history themselves.
-const INDEXED_KEYS = new Set([
-  "addresses",
-  "utxos",
-  "txCount",
-  "transaction",
-  "transactions",
-  "transactionsCount",
-  "block",
-  "blocks",
-  "topAddresses",
-  "addressDistribution",
-  "ready",
-]);
 
 export const useIndexState = () => {
   const query = useQuery({
@@ -39,22 +23,15 @@ export const useIndexState = () => {
 /** Refetches indexed views after socket block events and after a reconnect (events missed while disconnected). */
 export const useIndexRefresh = () => {
   const queryClient = useQueryClient();
-  const coalescer = useMemo(
-    () =>
-      createRefreshCoalescer(() => {
-        void queryClient.invalidateQueries({ predicate: (q) => INDEXED_KEYS.has(String(q.queryKey[0])) });
-      }, 1500),
-    [queryClient],
-  );
+  const refresher = useMemo(() => createIndexRefresher(queryClient), [queryClient]);
 
-  useSocketRoom({ room: "blocks", eventName: "new-block", onMessage: () => coalescer.hint() });
+  useSocketRoom({ room: "blocks", eventName: "new-block", onMessage: refresher.onBlockEvent });
 
   useEffect(() => {
-    const onConnect = () => coalescer.hint();
-    socket.on("connect", onConnect);
+    socket.on("connect", refresher.onConnect);
     return () => {
-      socket.off("connect", onConnect);
-      coalescer.cancel();
+      socket.off("connect", refresher.onConnect);
+      refresher.cancel();
     };
-  }, [coalescer]);
+  }, [refresher]);
 };

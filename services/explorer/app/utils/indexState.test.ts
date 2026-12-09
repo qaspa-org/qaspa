@@ -1,4 +1,11 @@
-import { createRefreshCoalescer, indexState, type ReadyResponse } from "./indexState";
+import {
+  balanceLabel,
+  createIndexRefresher,
+  createRefreshCoalescer,
+  indexState,
+  type ReadyResponse,
+} from "./indexState";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const ready = (status: ReadyResponse["status"], checks: Record<string, string>): ReadyResponse => ({
@@ -43,5 +50,93 @@ describe("createRefreshCoalescer", () => {
     c.cancel();
     vi.advanceTimersByTime(5000);
     expect(run).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("socket hints refetch REST", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("ignores duplicate and out-of-order events and converges to REST after a missed hint", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const rest = { balance: "100" }; // what GET /addresses/:a/balance answers now
+    let balanceFetches = 0;
+    let marketFetches = 0;
+    const balance = new QueryObserver(client, {
+      queryKey: ["addresses", { address: "a" }],
+      queryFn: async () => {
+        balanceFetches++;
+        return { ...rest };
+      },
+    });
+    const market = new QueryObserver(client, {
+      queryKey: ["marketData"],
+      queryFn: async () => ++marketFetches,
+    });
+    const unsubscribe = [balance.subscribe(() => {}), market.subscribe(() => {})];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(balance.getCurrentResult().data).toEqual({ balance: "100" });
+    expect(balanceFetches).toBe(1);
+
+    const refresher = createIndexRefresher(client, 1500);
+    // The socket handler receives the event payload; it must never become the shown balance.
+    const onSocketEvent: (event: unknown) => void = refresher.onBlockEvent;
+    rest.balance = "130";
+    for (const event of [
+      { block_hash: "b2", blueScore: "2", balance: "999" },
+      { block_hash: "b2", blueScore: "2", balance: "999" }, // duplicate
+      { block_hash: "b1", blueScore: "1", balance: "1" }, // out of order
+    ]) {
+      onSocketEvent(event);
+    }
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(balanceFetches).toBe(2); // one refetch for the burst, no double count
+    expect(balance.getCurrentResult().data).toEqual({ balance: "130" });
+
+    // A missed hint: REST moved on and no event arrived. Nothing is guessed meanwhile ...
+    rest.balance = "160";
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(balance.getCurrentResult().data).toEqual({ balance: "130" });
+    // ... and the reconnect (or the next event) refetches, converging to REST.
+    refresher.onConnect();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(balanceFetches).toBe(3);
+    expect(balance.getCurrentResult().data).toEqual({ balance: "160" });
+    expect(marketFetches).toBe(1); // only indexed views are refetched
+
+    refresher.onBlockEvent();
+    refresher.cancel();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(balanceFetches).toBe(3);
+    unsubscribe.forEach((u) => u());
+    client.clear();
+  });
+});
+
+describe("balanceLabel", () => {
+  const withFunds = (current_funds: string): ReadyResponse => ({
+    status: "ready",
+    checks: {},
+    coverage: { history_capabilities: { current_funds } },
+  });
+
+  it("labels a zero as verified only when the index is ready and can derive current funds", () => {
+    expect(balanceLabel("ready", ready("ready", {}), 0n)?.kind).toBe("verified_zero");
+    expect(balanceLabel("ready", withFunds("indexed"), 0n)).toEqual({
+      kind: "verified_zero",
+      text: "Verified zero: the index is complete and current for this chain.",
+    });
+    expect(balanceLabel("ready", withFunds("indexed"), 5n)).toBeNull();
+    expect(balanceLabel("ready", withFunds("unavailable"), 0n)?.kind).toBe("not_verified");
+    expect(balanceLabel("incomplete_history", undefined, 0n)?.kind).toBe("not_verified");
+    expect(balanceLabel("unavailable", undefined, 0n)?.kind).toBe("not_verified");
+    expect(balanceLabel("loading", undefined, 0n)?.kind).toBe("not_verified");
+  });
+
+  it("labels a balance from a lagging index as stale", () => {
+    const label = balanceLabel("stale", ready("not_ready", { freshness: "stale" }), 0n);
+    expect(label?.kind).toBe("stale");
+    expect(label?.text).toMatch(/^Stale balance: /);
+    expect(balanceLabel("wrong_chain", undefined, 7n)?.text).toMatch(/^Not verified: /);
   });
 });

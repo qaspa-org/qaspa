@@ -1,3 +1,5 @@
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+
 /**
  * Index state for the UI, from GET /ready (services/api/cmd/api/ready.go). A shown balance is only "verified" when
  * the API says the index is ready for the expected chain; otherwise the UI says why it may be wrong or old.
@@ -13,6 +15,15 @@ export interface ReadyResponse {
     node_virtual_daa_score?: number;
     network_name?: string;
     incomplete_reason?: string;
+    /** The indexer's per-capability claim (G7.4), when the index reports it. */
+    history_capabilities?: {
+      accepted_transactions?: string;
+      address_history?: string;
+      current_funds?: string;
+      full_history_to_checkpoint?: boolean;
+    };
+    /** Per coverage view: "complete" or the reason it is not. */
+    views?: Record<string, string>;
   };
 }
 
@@ -68,4 +79,55 @@ export function createRefreshCoalescer(run: () => void, delayMs: number) {
       timer = null;
     },
   };
+}
+
+// Query keys holding indexed (PostgreSQL) state. Socket events are only hints to refetch these; they are never used as
+// balances or history themselves.
+const INDEXED_KEYS = new Set([
+  "addresses",
+  "utxos",
+  "txCount",
+  "transaction",
+  "transactions",
+  "transactionsCount",
+  "block",
+  "blocks",
+  "topAddresses",
+  "addressDistribution",
+  "ready",
+]);
+
+export const isIndexedQuery = (queryKey: QueryKey) => INDEXED_KEYS.has(String(queryKey[0]));
+
+/**
+ * Socket hints to REST refetches. A block event and a (re)connect only schedule one coalesced refetch of the indexed
+ * views; the event payload is ignored, so duplicate, out-of-order or missed events cannot change what is shown, which
+ * is always the REST answer.
+ */
+export function createIndexRefresher(queryClient: QueryClient, delayMs = 1500) {
+  const coalescer = createRefreshCoalescer(() => {
+    void queryClient.invalidateQueries({ predicate: (q) => isIndexedQuery(q.queryKey) });
+  }, delayMs);
+  return { onBlockEvent: () => coalescer.hint(), onConnect: () => coalescer.hint(), cancel: () => coalescer.cancel() };
+}
+
+export type BalanceLabel = { kind: "verified_zero" | "stale" | "not_verified"; text: string } | null;
+
+/**
+ * The label next to a displayed balance. A zero is "verified" only when the index is ready for the expected chain and
+ * can derive current funds; a balance from a lagging index is "stale"; any other not-ready state is "not verified".
+ * A ready, non-zero balance needs no label.
+ */
+export function balanceLabel(state: IndexState, ready: ReadyResponse | undefined, balance: bigint): BalanceLabel {
+  if (state === "ready") {
+    const funds = ready?.coverage?.history_capabilities?.current_funds;
+    if (funds !== undefined && funds !== "indexed") {
+      return { kind: "not_verified", text: `Not verified: ${INDEX_STATE_TEXT.incomplete_history}` };
+    }
+    return balance === 0n
+      ? { kind: "verified_zero", text: "Verified zero: the index is complete and current for this chain." }
+      : null;
+  }
+  if (state === "stale") return { kind: "stale", text: `Stale balance: ${INDEX_STATE_TEXT.stale}` };
+  return { kind: "not_verified", text: `Not verified: ${INDEX_STATE_TEXT[state]}` };
 }

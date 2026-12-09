@@ -1,3 +1,4 @@
+import { createBlockDeduper, mergeLiveBlock } from "../utils/liveBlocks";
 import { parseSompi } from "../utils/sompi";
 import { useSocketRoom } from "./useSocketRoom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -37,9 +38,12 @@ export const useIncomingBlocks = () => {
   const [blocksPerSecond, setBlocksPerSecond] = useState(0);
   const lastThrottleTime = useRef(0);
 
+  const seen = useRef(createBlockDeduper());
+
   const handleBlocks = useCallback((newBlock: Block) => {
+    if (!seen.current.accept(newBlock.block_hash)) return; // a duplicate event is counted and listed once
     setBlockCount((prevBlockCount) => prevBlockCount + 1);
-    setBlocks((prevBlocks) => [newBlock, ...prevBlocks.slice(0, 19)]);
+    setBlocks((prevBlocks) => mergeLiveBlock(prevBlocks, newBlock, 20));
 
     // Track new block for highlight animation
     setNewBlockHashes((prev) => new Set([...prev, newBlock.block_hash]));

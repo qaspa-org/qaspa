@@ -20,7 +20,7 @@ import { useIndexState } from "../hooks/useIndexState";
 import { useTransactions } from "../hooks/useTransactions";
 import FooterHelper from "../layout/FooterHelper";
 import { isStealthAddress } from "../utils/address";
-import { INDEX_STATE_TEXT } from "../utils/indexState";
+import { balanceLabel } from "../utils/indexState";
 import { isValidKaspaAddressSyntax } from "../utils/kaspa";
 import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 import type { Route } from "./+types/addressdetails";
@@ -76,7 +76,7 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
     isError: balanceFailed,
     error: balanceError,
   } = useAddressBalance(address);
-  const { state: indexStatus } = useIndexState();
+  const { state: indexStatus, ready } = useIndexState();
   const { data: utxoData, isLoading: isLoadingUtxoData } = useAddressUtxos(address);
   const { data: txCount, isLoading: isLoadingTxCount } = useAddressTxCount(address);
   const { data: addressNames } = useAddressNames();
@@ -134,6 +134,7 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
   const unsupportedAddress = balanceFailed && (balanceError as AxiosError | null)?.response?.status === 400;
   const balanceSompi = parseSompi(data?.balance ?? "0");
   const balance = formatSompi(balanceSompi, { group: true, minDecimals: 2 });
+  const label = balanceLabel(indexStatus, ready, balanceSompi);
   const LoadingSpinner = () => <Spinner className="h-5 w-5" />;
 
   return (
@@ -161,11 +162,22 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
         ) : (
           <LoadingSpinner />
         )}
-        {!balanceFailed && !isLoadingAddressBalance && indexStatus !== "ready" && (
-          <span className="ml-1 text-amber-600 dark:text-amber-400" data-testid="balance-state">
-            Not verified: {INDEX_STATE_TEXT[indexStatus]}
-          </span>
-        )}
+        {!balanceFailed &&
+          !isLoadingAddressBalance &&
+          label &&
+          (label.kind === "verified_zero" ? (
+            <span className="ml-1 text-green-700 dark:text-green-400" data-testid="balance-verified">
+              {label.text}
+            </span>
+          ) : (
+            <span
+              className="ml-1 text-amber-600 dark:text-amber-400"
+              data-testid="balance-state"
+              data-state={label.kind}
+            >
+              {label.text}
+            </span>
+          ))}
         {balanceFailed ? null : !isLoadingAddressBalance ? (
           <span className="ml-1 text-gray-500 dark:text-gray-400">
             {numeral(sompiToApproxKas(balanceSompi) * (marketData?.price || 0)).format("$0,0.00")}
