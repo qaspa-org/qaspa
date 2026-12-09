@@ -1,6 +1,6 @@
 # B services and release contribution
 
-**Status:** Ready for bounded assignments. Core #33 now provides an implementation-candidate H1 payment contract and public vectors for consumer development; live H3/H4 funding/restore and full service qualification remain pending. Candidate bytes are not a public-release freeze.
+**Status (9 December 2026):** Services #35 is merged at `3504f693`, final source `d41d5f26` H5 PASS in sibling mode. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) is the active recovery/release follow-up on master. Combined qualification and public launch remain separate.
 
 **Executable agent goal:** [SERVICES_GOAL.md](SERVICES_GOAL.md). Start there, then follow this detailed assignment and the existing Phase 3/accounting evidence contracts.
 
@@ -10,19 +10,19 @@
 
 **Initial profile:** native Linux x86_64, a controlled local/development network and the existing service deployment. Additional platforms and public launch are not implied.
 
-### Current stacked intake — 7 December 2026 (snapshot, refresh before dispatch)
+### Historical stacked intake — 7 December 2026 (not the active dispatch instructions)
 
-The historical `f9e14aa` intake above remains provenance, **not** the active implementation base. Keep the agreed Sync → Core → (Mining, Services) stack; after Sync updates reach Core, only Core's authorized integrator merges them into that parent. Services uses the resulting Core revision and never independently cherry-picks selected Sync or sibling Mining commits. Verify each live head before creating the first service commit and record the actual consumed revision. At this snapshot, all three PRs are Draft; no pending branch is a released build.
+The historical `f9e14aa` intake above remains provenance, **not** the active implementation base. The original arrangement was Sync → Core → (Mining, Services), with parent updates handled by Core's integrator. The table records the inputs then available, when those PRs were Draft. Those producers are now merged; current #55 consumes master and the exact selected contracts. The old table does not authorize recreating that stack.
 
 | Producer | Checked head and scope | What Services may consume now |
 |---|---|---|
 | [Sync #29](https://github.com/qaspa-org/qaspa/pull/29) | `84d7a2a1`: selected upstream RPC/dependency/node fixes and four latest focused RPC/coinbase/CI test files; the Core integration owner is bringing this exact parent SHA into Core | Do **not** cherry-pick or directly merge sync patches in S. The Core integration owner reconciles them, then S updates from the agreed Core revision. |
-| [Core #33](https://github.com/qaspa-org/qaspa/pull/33) | `392de506`: shared compact PQ payment implementation candidate, `docs/protocol/PQ_PAYMENT_V1.md` and `testing/fixtures/pq_payment_v1.json` (`pq-payment-v1-r1`) | **Use as the S branch base.** Consume actual candidate vectors and the native RPC/model behavior: `pq-devnet-1`, Bech32m `qaspa-dev1...`, compact script version 1 and raw 32-byte commitment. Verify against the exact checked source; do not copy the old `kaspa:`/`qaspa:` alias or invent an S-only codec. |
+| [Core #33](https://github.com/qaspa-org/qaspa/pull/33) | `392de506`: shared compact PQ payment implementation candidate, `docs/protocol/PQ_PAYMENT_V1.md` and `testing/fixtures/pq_payment_v1.json` (`pq-payment-v1-r1`) | **Historical S base, now merged.** Consume actual candidate vectors and the native RPC/model behavior: `pq-devnet-1`, Bech32m `qaspa-dev1...`, compact script version 1 and raw 32-byte commitment. Verify against the exact checked source; do not copy the old `kaspa:`/`qaspa:` alias or invent an S-only codec. |
 | [Mining/network #34](https://github.com/qaspa-org/qaspa/pull/34) | `9008de92`: sibling child of Core, profile/node/bridge binding and reward/network test work (check live head before intake) | **Not the S branch base.** Inspect its identity/profile behavior and public accepted-state/reward tests as a producer contract. H3 covered-wallet funding and final physical ASIC evidence are **not** established merely by its profile tests. Wait for the exact qualified reward/outpoint/DAA receipt only for live money E2E. |
 
 **Reuse from sibling #34 — inspect and adapt, do not fork the implementation.** Specifically, read `testing/integration/src/common/daemon.rs` and the named local three-node/restart case in `testing/integration/src/daemon_integration_tests.rs` for bounded isolated daemon lifecycle and real peer/UTXO checks; read `bridge/tests/profile_binding.rs` for wrong-chain, changed-endpoint and stale-job assertions; and use `docs/product/execution/MINING_NETWORK_RECEIPT.md` to identify the precise tested identity/profile/acceptance meaning and outstanding qualification gates. These are examples of **test setup and producer semantics**, not permission to copy Rust harness code into Python/Go, reimplement reward calculation, import Mining's branch into Services, or count simulated rewards as H3. Reuse existing S service/test helpers first, and add only the minimum missing service fixture/assertion. The real service join consumes the agreed public H3/H4 ledger with accepted tx/outpoint/amount/checkpoint from the qualified combined candidate; do not invent one from a Mining test log.
 
-Create the first Services Draft PR from an exact current `mvp/core` commit with `base=mvp/core` (sibling of #34). The first independent P3-02 PostgreSQL checkpoint/replay fix does not depend on merging #34 or finishing H3/H4. For the later live integration, combine accepted Core/Mining/Wallet artifacts in an isolated integration checkout at recorded SHAs, then run the same node → SQL → API/socket → browser fixture; do not silently merge #34 into S or copy reward logic. The integration owner handles retargeting after parent merges/squashes.
+The original stacked Services intake is completed by #35. Work on #55 from master; do not recreate a first Services PR or re-import Wallet/Mining. Reuse the shared exact evidence and existing services test helpers.
 
 **H1 consumer contract now available for development:** the Core candidate includes canonical address/script vectors and public identity/amount/transaction fields. Native Serde RPC still exposes `u64` as JSON numbers; **S must preserve exact monetary and DAA integers across Go, SQL and browser** (for example, explicit decimal-string DTOs at a reviewed service API boundary), not assume JavaScript `number` safely covers the protocol range. Do not change node wire encoding independently. `GetServerInfoResponse` identity advertising does not turn an untrusted RPC view into a trustworthy one. Use the recorded Core corpus digest and actual consumer test results; future Core changes trigger only affected contract checks. This is an implementation input, **not** S accepting H1 as final cryptographic/security qualification.
 
@@ -30,7 +30,7 @@ Create the first Services Draft PR from an exact current `mvp/core` commit with 
 
 Deliver the existing node → Python indexer → PostgreSQL → Go REST API / Python Socket.IO → React explorer path for transparent B. Exact values, accepted monetary effects, declared history coverage and recovery must agree at a recorded observation checkpoint. An observed block, a live process and a complete accounting view are different results.
 
-The service owner **S** owns P3-01–P3-05. A contributor may prepare P3-06/P3-07 packaging and rehearsal with the integration owner. The project owner/integrator owns the P3-08 release decision and assembled evidence. P3-09 is deferred A work; this assignment only preserves B's shared output/API compatibility.
+The service owner **S, Artem (`artemrootman`),** owns the remaining P3-01–P3-05 acceptance in #55 together with its assigned G7/G8/G9 recovery/release contribution. A contributor may prepare P3-06/P3-07 packaging and rehearsal with the integration owner. The project owner/integrator owns the P3-08 release decision and assembled evidence. P3-09 is deferred A work; this assignment only preserves B's shared output/API compatibility.
 
 These are bounded instructions for existing packages, not additional packages or a second backlog. One full service owner coordinates indexer, schema, API and browser semantics. A frontend-only contributor takes the narrower assignment in section 7.
 
@@ -53,9 +53,9 @@ Follow [repository instructions](../../../AGENTS.md), including when delegating:
 
 ## 2. Branch and integration contract
 
-The proposed services branch is `mvp/services`, reviewed against `mvp/core`; the foundation is based on `sync/rusty-kaspa-integration`. The Core #33 and Mining #34 Draft PRs already exist; this card does not create the Services PR. Wallet, Mining and Services are sibling branches. Do not stack Services on Mining or Wallet, or merge contribution branches into the foundation to make its PR depend on them.
+The active services branch is `mvp/services-recovery` (#55), reviewed against master. Original #35 is merged. Wallet #58 is a separate sibling follow-up; no branch stacking or duplicate subsystem implementation.
 
-Pin the actual foundation commit, selected service intake and contract/corpus revision in the contribution receipt. After the parent PRs merge, reconcile the contribution with actual `master`, retarget its PR and rerun affected checks. The integration owner controls this order and shared-file arbitration; a clean textual merge does not prove compatible money semantics.
+Pin the actual master, service head and contract/corpus revision in the contribution receipt. The parent PRs are already merged and #55 already targets master. When it falls behind, inspect the new master diff and integrate it with an ordinary merge, then run affected checks; do not repeat the old feature merges or rewrite shared branch history. The integration owner controls this order and shared-file arbitration; a clean textual merge does not prove compatible money semantics.
 
 A first services slice can qualify and merge after its parents without waiting for wallet completion: useful candidates are real database replay/checkpoint corrections, exact-value component handling and fixture consumers. Its completion claim must match the tested behavior. P3-05 live B qualification waits for H4/H5; it is not a required check for merging the foundation or an otherwise complete independent service correction.
 

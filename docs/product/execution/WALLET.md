@@ -1,9 +1,9 @@
 # Wallet execution: durable ownership, ordinary payments and recovery
 
-**Owner:** W, assigned to a person when implementation starts. C owns the payment/crypto contract; C/N and the integration owner assemble the money path.
-**State (7–8 December 2026):** implemented in Draft PR #37 (`mvp/wallet-storage`); H2 produced and consumed by Mining #34; **H4 PASS** on Mining's current exact-head H3 (Mining Network Baseline run 47949567970 at #34 head `4373de7a`) in Wallet Stage B CI run 47967625138 at Wallet `53878113`, with the H4 supplement and retained H4 handoff; earlier local H4 PASS on run 47915825074 (`af0289a5`). See the status table below; PR #37 holds the exact receipts, SHAs and test counts. H1 is not frozen by this document.
-**Historical source intake:** sync parent `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`; master/product intake `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`. These are provenance, not the active dispatch base. **Dispatch snapshot checked 7 December 2026 immediately before this clarification:** #29 `dfa15046`, Core #33 `2cf18cb3`, Mining #34 `7105226f`, Services #35 `3bc6b416`. Revalidate live PR heads and the actual `mvp/core` branch before creating or updating the wallet branch.
-**Branch when implementation starts:** `mvp/wallet-storage`, based on `mvp/core`; the foundation targets `sync/rusty-kaspa-integration`. Wallet is reviewed as a child, not merged back into either parent branch.
+**Owner:** Artem (`artemrootman`), W, for active recovery follow-up #58. C owns the payment/crypto contract; C/N and the integration owner assemble the money path.
+**State (9 December 2026):** #37 merged at `8956a469`; final Wallet source `bf43457d` qualified in H4 run 48307677962, including the supplement. [Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) is the only active Wallet recovery follow-up. Scope and exact evidence: [STATUS.md](../STATUS.md) and [WALLET_GOAL.md](WALLET_GOAL.md).
+**Historical intake:** sync `f9e14aa70fd548a9c395a0ebe8804e12ce4c8e4b`, product `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`; provenance only. Active recovery branch is derived from current master.
+**Active branch:** `mvp/wallet-recovery` (#58), base master. Original `mvp/wallet-storage` is merged; do not reopen or re-merge it.
 **Initial execution profile:** native Linux x86_64, controlled local/dev network and separate data directories. W selects and records the actual local filesystem/lock primitives within this profile; public launch and additional-platform support are outside this assignment.
 
 ## Goal and authority
@@ -25,7 +25,7 @@ Follow [repository instructions](../../../AGENTS.md): publish issues, plans and 
 | P1-07 | One supported CLI/API path using the same backend | Actual client confirmation, status, resume and recovery behavior |
 | P1-08 | Wallet contribution to integrated qualification | Mine → mature → pay → spend → restore → spend through real entry points |
 
-### Current status (Wallet PR #37)
+### Original implementation and qualification history (Wallet PR #37)
 
 Defined, Implemented and Qualified are separate. "Rehearsed" means run end to end through `kaspa-cli pq` on a disposable pq-devnet-1 node funded by this repository's own miner (`wallet/e2e/run.sh`); it is not H4.
 
@@ -40,10 +40,7 @@ Defined, Implemented and Qualified are separate. "Rehearsed" means run end to en
 
 **H4 acceptance (unchanged scope, exact check list in `wallet/e2e/h4.sh`):** the H3 receipt names pq-devnet-1 (chain ID, genesis; the node holds that parentless genesis), a coinbase reward outpoint and amount actually on the node at the H2 payout address, its DAA score and maturity predicate. The wallet restores the **H2 backup** into a clean profile and discovers that reward; a spend is refused before maturity when observable; after maturity a new covered batch is backed up **before** later allocations, the reward is spent through Core's `PqPaymentSigner` to a second wallet with change, the second wallet pays back to a receive address allocated after that backup, the profile is deleted and that earlier backup restored into a clean profile, the change and receipt are recovered from it, and the recovered funds are spent again; every amount and outpoint is confirmed independently over the node's gRPC.
 
-These are subdivisions of existing packages, not new backlog IDs or additional phases. Cut PRs at observable behavior; one slice need not mean one PR per substep.
-Review the first wallet PR against `mvp/core` while the parents remain open; do not merge it into `mvp/core` or the synchronization branch.
-After #29 and core merge, the integration owner coordinates rebasing/retargeting the wallet PR to current `master`. Verify that its diff contains only its own intended changes, including after a parent squash/rebase, and rerun affected checks.
-The bounded H2 slice can then merge on its own acceptance and repository review/checks without waiting for H3 funding or H4. The later funded P1-04 acceptance remains open; early H2 does not mark the full package qualified.
+These are subdivisions of existing packages, not new backlog IDs. The original Wallet feature is merged. The table above is historical and does not override the final producer receipt. In #58, preserve all existing regressions and close only demonstrably missing W3–W5 acceptance, including distinct node-accepted/lost-acknowledgement recovery and cancellation/restore behavior. Requalify current exact source; do not create a second wallet authority.
 
 ## Allowed paths and ownership
 
