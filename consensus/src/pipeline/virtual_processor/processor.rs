@@ -116,7 +116,10 @@ mod pruning_utxo_multiset_tests {
     use super::*;
     use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
     use kaspa_consensus_core::config::params::pq_devnet_params;
-    use kaspa_database::{prelude::ConnBuilder, utils::{DbLifetime, get_kaspa_tempdir}};
+    use kaspa_database::{
+        prelude::ConnBuilder,
+        utils::{DbLifetime, get_kaspa_tempdir},
+    };
 
     #[test]
     fn import_rejects_a_persisted_store_that_differs_from_the_authenticated_multiset() {
@@ -204,12 +207,8 @@ mod pruning_utxo_multiset_tests {
         drop(db_lifetime);
 
         // Reopen the same on-disk RocksDB rather than merely reusing the old DB handle.
-        let reopened_db = ConnBuilder::default()
-            .with_files_limit(10)
-            .with_db_path(db_path.clone())
-            .with_create_if_missing(false)
-            .build()
-            .unwrap();
+        let reopened_db =
+            ConnBuilder::default().with_files_limit(10).with_db_path(db_path.clone()).with_create_if_missing(false).build().unwrap();
         let reopened_db_lifetime = DbLifetime::without_destroy(Arc::downgrade(&reopened_db));
         let (notification_sender, _) = async_channel::unbounded();
         let mut reopen_config = config.clone();
@@ -1388,9 +1387,7 @@ impl VirtualStateProcessor {
                 .statuses_store
                 .set_batch(&mut batch, new_pruning_point, StatusUTXOValid)
                 .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-            self.db
-                .write(batch)
-                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            self.db.write(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
             drop(statuses_write);
         }
 
