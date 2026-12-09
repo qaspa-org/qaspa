@@ -84,7 +84,7 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
         </div>
         <div className="text-3xl">
           <Amount sompi={outputSum} testId="tx-total" />
-          <span className="ms-2 text-base text-gray-500 dark:text-gray-400">total output</span>
+          <span className="ms-2 text-base whitespace-nowrap text-gray-500 dark:text-gray-400">total output</span>
         </div>
 
         <Fields>
