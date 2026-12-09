@@ -128,8 +128,14 @@ class KaspadMultiClient(object):
         from_genesis = not block["header"].get("parents")
         if expected_genesis and from_genesis and start != expected_genesis:
             raise RuntimeError("Initial history belongs to another genesis")
-        # the backfill target is observed together with the identity, on the same endpoint
-        return network, start, from_genesis, int(dag.get("virtualDaaScore") or 0)
+        # The backfill target is observed together with the identity, on the same endpoint. It is the sink's DAA
+        # score: the acceptance cursor stops at the sink, whose score is below the virtual's, so a virtual-score target
+        # is never reached while no new block arrives. The sink is the tip with the most blue work (hash breaks ties).
+        tips = [await self._require_block(k, t) for t in dag.get("tipHashes") or []]
+        if not tips:
+            raise RuntimeError("Node reports no DAG tips")
+        sink = max(tips, key=lambda b: (int(b["header"].get("blueWork") or "0", 16), b["verboseData"]["hash"]))
+        return network, start, from_genesis, int(sink["header"].get("daaScore") or 0)
 
     async def _same_session(self, k):
         return bool(await k.ping()) and getattr(k, "p2p_id", None) == getattr(k, "session", None)

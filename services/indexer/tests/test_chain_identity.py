@@ -11,6 +11,7 @@ from kaspad.KaspadMultiClient import KaspadMultiClient, NoAvailableKaspadError
 from kaspad.KaspadThread import KaspadCommunicationError
 
 ANCHOR, GENESIS, PRUNING = "aa" * 32, "00" * 32, "pp" * 32
+TIP, SIDE_TIP = "ee" * 32, "ef" * 32  # the sink and another DAG tip
 IDENTITY = ("kaspa-devnet", ANCHOR, 50)  # the durable cursor block and its DAA score
 
 
@@ -35,11 +36,15 @@ class FakeNode:
             raise KaspadCommunicationError("down")
         if command == "getBlockDagInfoRequest":
             return {"getBlockDagInfoResponse": {"networkName": self.network, "pruningPointHash": PRUNING,
-                                                "virtualDaaScore": str(self.daa)}}
+                                                "virtualDaaScore": str(self.daa + 1), "tipHashes": [TIP, SIDE_TIP]}}
         if command == "getBlockRequest":
             h = params["hash"]
             if h == PRUNING:
                 return {"getBlockResponse": {"block": {"header": {"daaScore": str(self.pruning_daa), "parents": [{}]},
+                                                       "verboseData": {"hash": h}}}}
+            if h in (TIP, SIDE_TIP):  # the sink has more blue work than the other tip, and a lower DAA score
+                work, daa = ("ff", self.daa) if h == TIP else ("fe", self.daa + 5)
+                return {"getBlockResponse": {"block": {"header": {"blueWork": work, "daaScore": str(daa), "parents": [{}]},
                                                        "verboseData": {"hash": h}}}}
             if h in self.blocks:
                 return {"getBlockResponse": {"block": {"header": {"parents": [] if h == GENESIS and not self.genesis_parents else [{}]},
