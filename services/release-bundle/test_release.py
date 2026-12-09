@@ -177,6 +177,19 @@ class VerifyTest(Fixture):
         self.edit_manifest(lambda m: m["db_schema"].update(indexer_writer_min=m["db_schema"]["version"] + 1))
         self.rejects("incompatible PostgreSQL schema")
 
+    def test_schema_range_is_recorded(self):
+        schema = self.manifest["db_schema"]
+        self.assertLessEqual(schema["api_reader_min"], schema["version"])
+        self.assertEqual((schema["api_reader_max"], schema["indexer_writer_max"]), (schema["version"], schema["version"]))
+
+    def test_schema_newer_than_the_api_reader_supports(self):
+        # an API binary that knows only older migrations must not be bundled with a newer schema
+        self.edit_manifest(lambda m: m["db_schema"].update(api_reader_max=m["db_schema"]["version"] - 1))
+        self.rejects("for api_reader")
+        self.edit_manifest(lambda m: m["db_schema"].update(api_reader_max=m["db_schema"]["version"],
+                                                          indexer_writer_max=m["db_schema"]["version"] - 1))
+        self.rejects("for indexer_writer")
+
     def test_modified_lockfile(self):
         (self.repo / "services/api/go.sum").write_text("tampered\n")
         self.rejects("source input differs from bundle: services/api/go.sum", repo=self.repo)

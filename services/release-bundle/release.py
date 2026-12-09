@@ -162,11 +162,16 @@ def schema_from_source(root, migrations):
     """Expected goose version (newest migration) and the writer/reader minimums compiled into the services."""
     versions = [int(m[1]) for p in Path(migrations).glob("*.sql") if (m := re.match(r"(\d+)_", p.name))]
     require(versions, "no migrations")
-    writer = re.search(r"^REQUIRED_SCHEMA_VERSION = (\d+)", (root / "services/indexer/dbsession.py").read_text(), re.M)
-    reader = re.search(r"requiredSchemaVersion = (\d+)", (root / "services/api/cmd/api/ready.go").read_text())
-    require(writer and reader, "schema minimum not found in indexer/API source")
-    return {"version": max(versions), "migrations": len(versions), "indexer_writer_min": int(writer[1]),
-            "api_reader_min": int(reader[1]), "table": "goose_db_version"}
+    dbsession = (root / "services/indexer/dbsession.py").read_text()
+    ready = (root / "services/api/cmd/api/ready.go").read_text()
+    constants = {k: int(v) for k, v in re.findall(r"^([A-Z_]+) = (\d+)", dbsession, re.M)}
+    signature = re.search(r"def require_schema\(min_version=(\w+), max_version=(\w+)\)", dbsession)
+    reader = [re.search(rf"\b{name} = (\d+)", ready) for name in ("requiredSchemaVersion", "knownSchemaVersion")]
+    require(signature and all(n in constants for n in signature.groups()) and all(reader),
+            "schema range (indexer require_schema, API required/knownSchemaVersion) not found in source")
+    return {"version": max(versions), "migrations": len(versions),
+            "indexer_writer_min": constants[signature[1]], "indexer_writer_max": constants[signature[2]],
+            "api_reader_min": int(reader[0][1]), "api_reader_max": int(reader[1][1]), "table": "goose_db_version"}
 
 
 def profile_digest(genesis, inputs):
@@ -308,8 +313,10 @@ def verify(bundle, repo=None, expect_commit=None):
             and all(sha256(files[f]) == inputs[p] for f, p in bundled.items()), "bundled migrations differ from source")
     versions = [int(re.match(r"(\d+)_", Path(f).name)[1]) for f in bundled]
     require(versions and max(versions) == schema["version"], "bundled migrations disagree with schema version")
-    require(schema["version"] >= max(schema["indexer_writer_min"], schema["api_reader_min"]),
-            f"incompatible PostgreSQL schema {schema['version']} for indexer/API minimums")
+    for side in ("indexer_writer", "api_reader"):
+        require(schema[f"{side}_min"] <= schema["version"] <= schema[f"{side}_max"],
+                f"incompatible PostgreSQL schema {schema['version']} for {side} "
+                f"[{schema[f'{side}_min']}, {schema[f'{side}_max']}]")
     for path in EXPLORER_RUNTIME:
         require(path in files and inputs.get(path) == sha256(files[path]), f"explorer runtime input differs: {path}")
     listed = set()

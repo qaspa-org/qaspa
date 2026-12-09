@@ -27,8 +27,9 @@ not a version registry:
   the profile data directory comes from `Args::data_network_name` (`kaspad/src/args.rs`). The profile digest is SHA-256 over
   `genesis.json` and the digests of the genesis reference, `genesis.rs`, `params.rs`, `daemon.rs` and `args.rs`.
 - PostgreSQL schema: newest goose migration in `services/api/db/migrations` (bundled as
-  `services/migrations/`), with the indexer writer minimum (`dbsession.REQUIRED_SCHEMA_VERSION`) and API
-  reader minimum (`ready.go requiredSchemaVersion`). This is local storage compatibility, separate from
+  `services/migrations/`), with the supported ranges of the indexer writer (`dbsession.require_schema`
+  min/max) and the API reader (`ready.go` `requiredSchemaVersion`..`knownSchemaVersion`); `verify` rejects a bundle
+  whose schema lies outside either range. This is local storage compatibility, separate from
   consensus/relay compatibility.
 - Lockfiles, PQ spec/corpus: digests in `source-inputs.sha256`.
 - Indexer, Socket.IO and this directory run from source: each is bundled as `git archive` of its tree at the

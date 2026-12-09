@@ -58,3 +58,41 @@ job checks only that the bundled CLI reaches the node and, with `wallet_pq`, car
 ## G9.9
 
 The runbook covers all 15 items (index at the top of `RUNBOOK.md`). Execution by a non-author human: **NOT RUN**.
+
+## Recorded CI evidence
+
+Workflow `services-release-bundle.yml`, `workflow_dispatch` run 48335210210 at `e17cb46f` (the final head's run is
+listed in the PR report):
+
+- Build A: `release.py build` from a clean checkout, `verify` without (`source NOT recomputed`) and with `--repo`
+  (`source recomputed`); negative cases on the real bundle: flipped byte in `built-cli/kaspad`, extra
+  `built-cli/kaspa-cli-extra`, missing `services/bin/api`, resealed edit of `services/indexer/main.py` (git tree
+  mismatch): 4/4 rejected.
+- Clean install: `UNTRUSTED_HARNESS=REJECTED_BEFORE_EXECUTION`, then every RUNBOOK step and harness check `ok`,
+  `WALLET_CLI=OK pq=True` with indexer/API/Socket/Explorer stopped, the bundle verified unchanged after the run,
+  `== REHEARSAL PASS`.
+- Independent rebuild (build B, separate runner, no cache): **reproducibility NOT demonstrated** for two files.
+  Manifest identity fields are equal and every other file is byte-identical (kaspa-cli, miner-agent, api,
+  Explorer build, migrations, sources). `built-cli/kaspad` and `built-cli/stratum-bridge` (which links the kaspad
+  library) have equal sizes but differ in `.text`, `.rodata`, `.rela.dyn` and the build id (6494/7751 and
+  6889/8098 bytes in two run pairs; no differing strings): a code/data layout difference somewhere in the kaspad
+  dependency closure. The root cause is not identified, so the compare job stays failed rather than declaring it
+  explained.
+
+### Measurements (G9.8), clean-install run 48335210210
+
+Single GitHub-hosted runner, loopback only, one node, `--target-bps 1` for 60 s + 30 s + 10 s of mining (100
+blocks). Commands: `rehearse.sh` (process-tree RSS every 2 s, `docker stats` for PostgreSQL; durations are the
+timed runbook steps). Not a capacity, latency or TPS statement.
+
+| Measure | Value |
+|---|---|
+| Runner | 4 vCPU Intel Xeon 6975P-C, 15.3 GiB RAM, kernel 7.0.0-1018-aws |
+| RSS peak / steady median (MiB) | kaspad 92.6 / 89.1; indexer 75.6 / 75.4; API 21.4 / 20.9; Socket.IO 84.0 / 83.1; Explorer 113.2 / 97.6; PostgreSQL container 65.8 / 45.3 |
+| Disk | node appdir 747,806 B; PostgreSQL database 9,886,743 B (100 blocks) |
+| Backfill | 60 blocks from an empty migrated DB to the node sink in 1.3 s (46 blocks/s; too short to extrapolate) |
+| Catch-up | max DAA lag 8 while mining with everything running (30 samples); cursor = sink 0.3 s after mining stopped |
+| Readiness | `/ready` = ready 1.2 s after API start |
+| Abrupt node kill | SIGKILL -> restart -> new blocks indexed -> ready again: 11.9 s (includes 10 s of mining) |
+| Backup / restore | dump 104,752 B in 0.2 s; restore to a separate DB 0.5 s (incl. preflight); resume to sink 1.3 s |
+| Not measured | network bandwidth (loopback only); index growth over long history; recovery of other scenarios |
