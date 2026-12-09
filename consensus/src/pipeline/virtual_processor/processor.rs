@@ -121,6 +121,40 @@ fn verify_persisted_pruning_utxo_multiset(expected: Hash, actual: Hash) -> Pruni
 #[cfg(test)]
 mod pruning_utxo_multiset_tests {
     use super::*;
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
+    use kaspa_consensus_core::config::params::pq_devnet_params;
+
+    #[test]
+    fn import_rejects_a_persisted_store_that_differs_from_the_authenticated_multiset() {
+        let config = ConfigBuilder::new(pq_devnet_params())
+            .skip_proof_of_work()
+            .edit_consensus_params(|params| {
+                params.finality_depth = 2;
+                params.mergeset_size_limit = 2;
+                params.ghostdag_k = 2;
+                params.merge_depth = 3;
+                params.pruning_depth = 100;
+            })
+            .build();
+        let consensus = TestConsensus::new(&config);
+        let outpoint = TransactionOutpoint::new(1.into(), 0);
+        {
+            let mut pruning_meta = consensus.pruning_meta_stores.write();
+            pruning_meta
+                .utxo_set
+                .write_from_iterator_without_cache([(outpoint, Arc::new(UtxoEntry::default()))])
+                .unwrap();
+        }
+
+        let result = consensus
+            .virtual_processor()
+            .import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
+
+        assert!(matches!(
+            result,
+            Err(PruningImportError::PersistedMultisetHashMismatch(_, _))
+        ));
+    }
 
     #[test]
     fn persisted_store_multiset_matches_the_exact_imported_outpoint_set() {
