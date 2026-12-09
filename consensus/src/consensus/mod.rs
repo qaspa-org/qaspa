@@ -192,6 +192,19 @@ mod pruning_point_utxo_import_tests {
         TransactionOutpoint::new(tx_id.into(), index)
     }
 
+    fn test_config() -> Config {
+        ConfigBuilder::new(pq_devnet_params())
+            .skip_proof_of_work()
+            .edit_consensus_params(|params| {
+                params.finality_depth = 2;
+                params.mergeset_size_limit = 2;
+                params.ghostdag_k = 2;
+                params.merge_depth = 3;
+                params.pruning_depth = 100;
+            })
+            .build()
+    }
+
     #[test]
     fn rejects_duplicate_outpoints_within_one_chunk() {
         let duplicate = outpoint(1, 0);
@@ -262,9 +275,7 @@ mod pruning_point_utxo_import_tests {
         use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
         use std::time::Instant;
 
-        let config = ConfigBuilder::new(pq_devnet_params())
-            .skip_proof_of_work()
-            .build();
+        let config = test_config();
         let entries: Vec<_> = (0..10_000u64)
             .map(|id| (outpoint(id, 0), UtxoEntry::default()))
             .collect();
@@ -310,9 +321,7 @@ mod pruning_point_utxo_import_tests {
 
     #[test]
     fn production_append_rejects_duplicates_before_store_or_multiset_mutation() {
-        let config = ConfigBuilder::new(pq_devnet_params())
-            .skip_proof_of_work()
-            .build();
+        let config = test_config();
         let consensus = TestConsensus::new(&config);
         let first = outpoint(1, 0);
         let second = outpoint(2, 0);
