@@ -228,10 +228,7 @@ mod pruning_point_utxo_import_tests {
         let third = outpoint(3, 0);
         let mut imported_prefix = HashSet::new();
 
-        validate_pruning_point_utxo_chunk([first, second], |candidate| {
-            Ok(imported_prefix.contains(candidate))
-        })
-        .unwrap();
+        validate_pruning_point_utxo_chunk([first, second], |candidate| Ok(imported_prefix.contains(candidate))).unwrap();
         imported_prefix.insert(first);
         imported_prefix.insert(second);
 
