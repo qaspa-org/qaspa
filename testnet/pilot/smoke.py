@@ -7,7 +7,6 @@ This qualifies launch/reopen and software mining, not H4 payments or full prunin
 """
 import argparse
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
@@ -51,6 +50,13 @@ class Smoke:
         self.sequence, self.observer = 0, None
         self.receipt = dict(result="RUNNING", public_disposable_test_data=True, commands=[],
                             scope="three-node software mining, covered payouts, convergence and persisted reopen")
+        self.rpc_errors = []
+        self.rpc_runner = asyncio.Runner()
+        self.rpc_runner.get_loop().set_exception_handler(self.rpc_exception)
+
+    def rpc_exception(self, loop, context):
+        loop.default_exception_handler(context)
+        self.rpc_errors.append(str(context.get("exception") or context["message"]))
 
     def run(self, command, label, cwd=None):
         self.sequence += 1
@@ -102,30 +108,39 @@ class Smoke:
         self.receipt["wallets"] = wallets
         return [w["payout"] for w in wallets]
 
-    def rpc(self, endpoint, command, params=None):
-        async def bounded():
-            return await asyncio.wait_for(self.observer.request(endpoint, command, params), 5)
-        body = asyncio.run(bounded())[command.removesuffix("Request") + "Response"]
+    async def rpc(self, endpoint, command, params=None):
+        response = await asyncio.wait_for(self.observer.request(endpoint, command, params), 5)
+        body = response[command.removesuffix("Request") + "Response"]
         require(not body.get("error"), f"node RPC {command} failed: {body.get('error')}")
         return body
 
     def views(self, status):
-        def read(item):
+        async def read(item):
             name, node = item
             require(node["process"]["state"] == "running", f"{name} is not running")
-            identity = self.rpc(node["grpc"], "getServerInfoRequest")
+            identity = await self.rpc(node["grpc"], "getServerInfoRequest")
             require(identity.get("genesisHash") == self.expected["genesis_hash"]
                     and identity.get("pqChainId") == self.expected["chain_id"]
                     and identity.get("pqPaymentVersion") == 1, f"{name} returned the wrong immutable identity")
-            dag = self.rpc(node["grpc"], "getBlockDagInfoRequest")
-            entries = self.rpc(node["grpc"], "getUtxosByAddressesRequest", {"addresses": self.payouts}).get("entries", [])
+            dag = await self.rpc(node["grpc"], "getBlockDagInfoRequest")
+            entries = (await self.rpc(node["grpc"], "getUtxosByAddressesRequest", {"addresses": self.payouts})).get("entries", [])
             utxos = {f"{e['outpoint']['transactionId']}:{e['outpoint'].get('index', 0)}": dict(
                 address=e["address"], amount=int(e["utxoEntry"]["amount"]),
                 daa=int(e["utxoEntry"].get("blockDaaScore", 0)), coinbase=bool(e["utxoEntry"].get("isCoinbase"))) for e in entries}
             return name, dict(daa=int(dag.get("virtualDaaScore", 0)), blocks=int(dag.get("blockCount", 0)),
                               tips=sorted(dag.get("tipHashes", [])), utxos=utxos)
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            return dict(pool.map(read, status["nodes"].items()))
+        async def snapshot():
+            tasks = [asyncio.create_task(read(item)) for item in status["nodes"].items()]
+            try:
+                return dict(await asyncio.gather(*tasks))
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        views = self.rpc_runner.run(snapshot())
+        require(not self.rpc_errors, f"RPC event loop failed: {self.rpc_errors}")
+        return views
 
     def wait(self, check, label):
         deadline, error = time.monotonic() + self.args.timeout, "condition not satisfied"
@@ -217,6 +232,9 @@ class Smoke:
         self.progress(3)
 
     def finish(self):
+        self.rpc_runner.close()
+        if self.rpc_errors:
+            self.receipt.update(result="FAIL", rpc_errors=self.rpc_errors)
         try:
             if (self.home / "pilot-instance.json").exists():
                 self.pilot("stop")
