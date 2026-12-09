@@ -113,7 +113,7 @@ sed -e "s|^DATABASE_URL=.*|DATABASE_URL=$QASPA_DATABASE_URL|" -e "s|^SQL_URI=.*|
     "$B/services/release-bundle/services.env.example" >"$QASPA_HOME/services.env"
 chmod 600 "$QASPA_HOME/services.env"
 cp "$QASPA_HOME/services.env" "$BACKUPS/services.env.initial"
-python3.11 -B "$B/services/release-bundle/preflight.py" --bundle "$B" --env "$QASPA_HOME/services.env" \
+"$PY_INDEXER" -B "$B/services/release-bundle/preflight.py" --bundle "$B" --env "$QASPA_HOME/services.env" \
     --allow-dev-override unsynced-mining --static-only -- "${NODE_ARGS[@]}"
 ```
 
