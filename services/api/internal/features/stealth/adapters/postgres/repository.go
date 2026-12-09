@@ -73,20 +73,41 @@ func (r *Repository) GetBlockViewTags(ctx context.Context, blockHash string) (*d
 }
 
 // ScanByViewTag scans stealth outputs by view tag.
-func (r *Repository) ScanByViewTag(ctx context.Context, viewTag uint8, fromDAAScore uint64, limit int) (*app.ScanResult, error) {
-	// Request limit+1 to know if there's more
-	rows, err := r.q.ScanByViewTag(ctx, sqlcdb.ScanByViewTagParams{
-		ViewTag:       int16(viewTag),
-		BlockDaaScore: int64(fromDAAScore),
-		Limit:         int32(limit + 1),
-	})
-	if err != nil {
-		return nil, err
-	}
+func (r *Repository) ScanByViewTag(ctx context.Context, viewTag uint8, fromDAAScore uint64, cursor string, limit int) (*app.ScanResult, error) {
+	queryLimit := int32(limit + 1)
+	outputs := make([]domain.StealthOutput, 0, queryLimit)
 
-	outputs := make([]domain.StealthOutput, 0, len(rows))
-	for _, row := range rows {
-		outputs = append(outputs, mapScanRow(row))
+	if cursor == "" {
+		rows, err := r.q.ScanByViewTag(ctx, sqlcdb.ScanByViewTagParams{
+			ViewTag:       int16(viewTag),
+			BlockDaaScore: int64(fromDAAScore),
+			Limit:         queryLimit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			outputs = append(outputs, mapScanRow(row))
+		}
+	} else {
+		cursorDAAScore, cursorTxID, cursorOutputIndex, err := decodeScanCursor(cursor)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := r.q.ScanByViewTagWithCursor(ctx, sqlcdb.ScanByViewTagWithCursorParams{
+			ViewTag:              int16(viewTag),
+			BlockDaaScore:        int64(fromDAAScore),
+			CursorBlockDaaScore:  int64(cursorDAAScore),
+			CursorTransactionID: cursorTxID,
+			CursorOutputIndex:   cursorOutputIndex,
+			Limit:               queryLimit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			outputs = append(outputs, mapScanCursorRow(row))
+		}
 	}
 
 	hasMore := len(outputs) > limit
@@ -95,14 +116,20 @@ func (r *Repository) ScanByViewTag(ctx context.Context, viewTag uint8, fromDAASc
 	}
 
 	var lastDAAScore uint64
+	nextCursor := ""
 	if len(outputs) > 0 {
-		lastDAAScore = outputs[len(outputs)-1].BlockDAAScore
+		last := outputs[len(outputs)-1]
+		lastDAAScore = last.BlockDAAScore
+		if hasMore {
+			nextCursor = encodeOutputCursor(last)
+		}
 	}
 
 	return &app.ScanResult{
 		Outputs:      outputs,
 		LastDAAScore: lastDAAScore,
 		HasMore:      hasMore,
+		NextCursor:   nextCursor,
 	}, nil
 }
 
@@ -247,6 +274,26 @@ func (r *Repository) GetStats(ctx context.Context) (*app.StatsResult, error) {
 // Helper functions to map sqlc rows to domain types
 
 func mapScanRow(row *sqlcdb.ScanByViewTagRow) domain.StealthOutput {
+	o := domain.StealthOutput{
+		TransactionID:     row.TransactionID,
+		OutputIndex:       int(row.OutputIndex),
+		ViewTag:           uint8(row.ViewTag),
+		EphemeralPubkey:   row.EphemeralPubkey,
+		DestinationPubkey: row.DestinationPubkey,
+		Amount:            row.Amount,
+		BlockHash:         row.BlockHash,
+		BlockDAAScore:     uint64(row.BlockDaaScore),
+		BlockTime:         row.BlockTime,
+		IsCoinbase:        row.IsCoinbase,
+		IsSpent:           row.IsSpent,
+	}
+	if row.AnchorHint.Valid {
+		o.AnchorHint = &row.AnchorHint.String
+	}
+	return o
+}
+
+func mapScanCursorRow(row *sqlcdb.ScanByViewTagWithCursorRow) domain.StealthOutput {
 	o := domain.StealthOutput{
 		TransactionID:     row.TransactionID,
 		OutputIndex:       int(row.OutputIndex),
@@ -486,6 +533,18 @@ func decodeOutputCursor(cursor string) (uint64, string, int32, error) {
 	return score, parts[1], outputIndex, nil
 }
 
+
+// decodeScanCursor requires the full DAA/transaction/output key; a legacy list cursor cannot safely continue a scan.
+func decodeScanCursor(cursor string) (uint64, string, int32, error) {
+	decoded, err := base64.StdEncoding.DecodeString(cursor)
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("%w: base64 decode failed", app.ErrInvalidCursor)
+	}
+	if strings.Count(string(decoded), ":") != 2 {
+		return 0, "", 0, fmt.Errorf("%w: scan cursor must include output_index", app.ErrInvalidCursor)
+	}
+	return decodeOutputCursor(cursor)
+}
 
 // paginateOutputs returns a next cursor only when the limit+1 query proves another page exists.
 func paginateOutputs(outputs []domain.StealthOutput, limit int) ([]domain.StealthOutput, string) {
