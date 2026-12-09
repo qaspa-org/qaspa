@@ -1,0 +1,240 @@
+# Closed shared pilot: operator and participant guide
+
+The persistent closed PQ development network for the owner and Artem on one server
+([QASPA_MVP.md, "Closed shared pilot"](../../docs/product/QASPA_MVP.md)). It runs the existing `pq-devnet-1`
+contract with real nodes, real PoW, matured rewards and ordinary PQ payments. It is not Public Testnet and has no
+faucet: coins come from mining to your own covered address. They have no value.
+
+This file covers the Services/Wallet side. The node and miner lifecycle (three `kaspad` processes, the software
+miner, their data directories, H3 evidence) belongs to the C/N launcher supplied by the owner. `pilot_harness.sh` is
+only the CI test harness that stands in for that launcher. Its node arguments are the bundle's documented ones from
+`ops.sh`. It is not the supported node lifecycle.
+
+| File | Role |
+|---|---|
+| `pilot.env.example` | The one pilot configuration: instance name, node endpoints, log directory, harness pacing |
+| `pilot.sh` | Services launcher: `configure`, `start`, `stop`, `status`, `logs`, `reset` |
+| `pilot_harness.sh` | CI only: 3 nodes and 1 paced miner (to be replaced by the C/N launcher) |
+| `pilot_rehearse.sh`, `pilot_wallet.py` | CI rehearsal (job `pilot-rehearsal` in `services-release-bundle.yml`) |
+
+## 1. What stays where
+
+| State | Location | Owner | Kept by stop, crash, host restart, compatible bundle update | Touched by `pilot.sh reset` |
+|---|---|---|---|---|
+| Node databases | the C/N launcher's appdirs (`PILOT_NODE1_APPDIR`, ...) | owner (C/N) | yes | never |
+| Service database and index cursor | PostgreSQL (`services.env`) | services operator | yes | emptied, after a `pg_dump` |
+| Service logs | `PILOT_LOGS` (default `$QASPA_HOME/logs`) | services operator | yes, append-only | copied first, then kept |
+| PostgreSQL dumps, config copies | `$QASPA_HOME/backups` | services operator | yes | a new dump is added |
+| Wallet keys | each participant's own `$HOME/.kaspa` | that participant | yes | never |
+| Wallet backups | wherever each participant keeps them, never under `$QASPA_HOME` | that participant | yes | never |
+
+`pilot.sh` never starts, stops or writes to a node, a miner or a wallet.
+
+## 2. Operator: install and configure (once)
+
+Install the verified bundle with [RUNBOOK.md](RUNBOOK.md) §0–§3: `prerequisites`, `fetch`, `verify`, `install`,
+`configure`. Then add the pilot configuration:
+
+```bash
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+cp "$B/services/release-bundle/pilot.env.example" "$QASPA_HOME/pilot.env"
+$EDITOR "$QASPA_HOME/pilot.env"     # instance name; the node endpoints and node-1 appdir from the C/N launcher
+bash "$B/services/release-bundle/pilot.sh" configure
+```
+
+`configure` writes the three node gRPC endpoints into `services.env` (`KASPAD_HOST_1..3`, and `KASPAD_RPC_ADDRESS`
+= node 1). It keeps the previous copy in `backups/` and runs the static preflight.
+
+Inputs from the C/N launcher:
+- for each of the 3 nodes, the gRPC and wRPC Borsh endpoints (loopback);
+- node 1's `--appdir`;
+- the nodes run `--pq-devnet --utxoindex` on dedicated appdirs, with explicit local peers.
+
+`pilot.sh start` refuses any node that does not serve the bundle Genesis or that reports another network.
+
+Node gRPC/wRPC, PostgreSQL, the API, Socket.IO and the Explorer all stay on loopback. Participants reach them only
+through SSH port forwards (§5). There is no public RPC, public seed or reverse proxy.
+
+## 3. Operator: daily lifecycle
+
+```bash
+P="bash $QASPA_HOME/bundle/services/release-bundle/pilot.sh"
+$P start      # PostgreSQL -> nodes identity-checked (preflight) -> migrate -> indexer -> caught up -> API ->
+              # /ready -> Socket.IO -> Explorer; already running services are left alone
+$P status     # processes, the 3 nodes, /ready checks + coverage, cursor vs node-1 sink, socket.io handshake, Explorer
+$P logs       # the tail of every log; `$P logs indexer 500` for one
+$P stop       # Explorer, Socket.IO, API, indexer; the nodes keep running
+```
+
+`status` exits 0 only with `STATUS=OK`: every service runs, `/ready` is `ready`, Socket.IO answers a handshake and
+the Explorer serves.
+
+While the miner runs, the cursor trails node 1's sink by a few chain blocks. `/ready` stays `ready` within the lag
+bound (`READY_MAX_DAA_LAG`, 600 DAA by default).
+
+- **Crash of a service:** run `$P start`. It starts only the services that are missing; the indexer resumes from
+  its stored cursor.
+- **Host restart:** the C/N launcher starts the nodes. Then run `$P start`. Stale pid files are ignored.
+  PostgreSQL must come up on its own (system service).
+- **Node replacement or restart:** follow RUNBOOK.md §9. `$P start` reruns the identity preflight.
+- **Backup of the service database:** RUNBOOK.md §6 `backup` (the indexer may keep running).
+
+**Compatible bundle update.** "Compatible" means the same profile, Genesis and Chain ID, and the same or a newer
+`db_schema` that `api migrate` upgrades. Anything else is a new instance (§4).
+
+```bash
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+mkdir "$QASPA_HOME/bundle.next" && tar -xf "$NEW_BUNDLE_TAR" -C "$QASPA_HOME/bundle.next"
+test "$(sha256sum <"$QASPA_HOME/bundle.next/artifact-inputs.sha256" | cut -d' ' -f1)" = "$NEW_SEAL"
+(cd "$QASPA_HOME/bundle.next" && sha256sum --strict --quiet -c artifact-inputs.sha256)
+python3.11 -B "$QASPA_HOME/bundle.next/services/release-bundle/release.py" verify --bundle "$QASPA_HOME/bundle.next" \
+    --expect-commit "$NEW_COMMIT"
+python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-manifest.json"))["profile"] for d in sys.argv[1:])
+assert (a["genesis_hash"], a["chain_id"]) == (b["genesis_hash"], b["chain_id"]), "not compatible: new instance"' \
+    "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.next"
+bash "$B/services/release-bundle/pilot.sh" stop
+# RUNBOOK §6 `backup` here
+chmod -R a-w "$QASPA_HOME/bundle.next"
+mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.prev-$(date -u +%Y%m%dT%H%M%SZ)"
+mv "$QASPA_HOME/bundle.next" "$QASPA_HOME/bundle"
+"$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
+"$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
+rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"
+(cd "$QASPA_HOME/explorer" && npm ci --omit=dev --no-audit --no-fund)
+bash "$B/services/release-bundle/pilot.sh" start   # migrates, resumes from the stored cursor
+```
+
+The node binaries in the new bundle are the C/N launcher's to roll out. Wallets are not affected.
+
+## 4. Reset
+
+**Services reset (this launcher):** run `$P reset <instance>`.
+- It refuses unless the argument and a typed confirmation both equal `PILOT_INSTANCE`, and while any service runs.
+- It first copies logs, pid files, `services.env`/`pilot.env`, the node DAG states, `vars` and the schema version into
+  `$QASPA_HOME/reset-<instance>-<time>/`.
+- It then writes a `pg_dump` into `backups/` and checks that the dump is readable.
+- Only then does it drop and recreate the `public` schema of that instance's service database. That removes every
+  index row and the cursor. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
+- Run `$P start` afterwards. It migrates and re-indexes from Genesis.
+
+Use it for a corrupt or abandoned index. It is not needed after an ordinary stop or crash.
+
+**Chain reset:** a new Genesis, or wiping the node databases. This is the owner's coordinated step through the C/N
+launcher and covers every pilot node. It is never done by `pilot.sh`. The order is:
+1. Stop services (`$P stop`).
+2. The owner resets the nodes.
+3. `$P reset <instance>`.
+4. `$P start`.
+5. Each participant reconciles their wallet against the new chain before any payment. Check `pq status` for every
+   operation. Old pending or accepted operations refer to the old chain and must not be resumed. Old balances are
+   gone; mine again.
+
+A new Genesis or other identity input is a new instance: new `PILOT_INSTANCE`, new service database, preserved old
+diagnostics. Wallet keys and backups are never deleted by any of these steps.
+
+## 5. Participants: access over SSH
+
+The owner's wallet uses node 1 and Artem's uses node 2, each with their own Unix account on the server and their
+own wallet store. Forward only what you use. With the example ports (pilot.env), Artem would run:
+
+```bash
+ssh -N -L 17620:127.0.0.1:17620 \
+    -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 -L 3000:127.0.0.1:3000 artem@<server>
+```
+
+The first forward is the wallet to node 2's wRPC Borsh. The others are the API, Socket.IO and the Explorer, for
+http://127.0.0.1:3000/. The Explorer build calls `127.0.0.1:8080`/`8081`, so keep those local port numbers. The
+owner forwards `17610` (node 1) instead.
+
+The bundled `kaspa-cli` is a Linux x86_64 binary (`$B/built-cli/kaspa-cli`). Copy it to a Linux x86_64 machine and
+run it there against the forward. On other systems, run it on the server under your own account, connected to the
+same loopback port. Either way it talks directly to the node, and the indexer, API and Explorer may be down.
+
+## 6. Participants: wallet
+
+All amounts are integer sompi. The CLI asks for the wallet password. Never use a real wallet or seed. Start the CLI
+with `$B/built-cli/kaspa-cli`, then:
+
+```text
+$ network devnet
+$ connect ws://127.0.0.1:17620          # your forwarded node (owner: 17610)
+$ pq create artem                       # once; password twice
+$ pq keys generate 2 1 1                # batch 0: 2 receive, 1 change, 1 payout key
+$ pq backup export /home/artem/qaspa-backups/artem-b0.wallet
+$ pq backup verify 0 /home/artem/qaspa-backups/artem-b0.wallet
+$ pq backup custody 0 <sha256 printed by export> offline copy kept on <where>
+$ pq payout                             # your covered payout address (only after custody)
+```
+
+Keep the backup file outside `$QASPA_HOME`, and keep a copy off the server. Each new key batch (`pq keys generate`)
+needs its own export, verify and custody before its keys are used.
+
+**Get coins by mining to your own covered address.** Until the C/N launcher provides miner control, the operator
+switches the one pilot miner to your payout address. In the harness these commands are
+`pilot_harness.sh miner-stop; pilot_harness.sh miner-start <your payout>`. The pacing comes from `pilot.env`
+(`PILOT_MINER_THREADS`, `PILOT_MINER_TARGET_BPS`).
+
+Coinbase outputs mature after 10 DAA score on `pq-devnet-1`.
+
+Nodes relay transactions to each other only while the newest block (the sink) is less than about 10 minutes old.
+If no miner has run for longer than that, a payment submitted to node 2 or 3 reaches the miner's node only after
+mining resumes.
+
+Then:
+
+```text
+$ pq open artem
+$ pq balance                             # total= and spendable=; immature rewards are flagged
+$ pq watch 60                            # follow arrivals
+```
+
+A send above `spendable` is refused (`Insufficient funds`) and leaves no operation behind.
+
+**Pay the other participant.** The recipient creates an address with `pq receive <label>` and sends it to you.
+
+```text
+$ pq send <their address> <amount-sompi> 1000000     # the last argument is the fee limit; prints the operation id
+$ pq status <operation id>                           # submitted -> accepted, with txid, fee, change, inputs
+```
+
+Cross-check the txid in the Explorer, or with `curl http://127.0.0.1:8080/transactions/<txid>`. The only retry is
+`pq resume <operation id>`, which resubmits the same signed bytes and never re-signs.
+
+**Restore** into a clean profile, for example another `HOME` or another machine:
+
+```text
+$ network devnet
+$ connect ws://127.0.0.1:17620
+$ pq restore /home/artem/qaspa-backups/artem-b0.wallet
+$ pq balance                             # every output of the backed-up keys, as the node sees them
+$ pq keys generate 1 2 0                 # new change keys get their own batch, then export/verify/custody it
+```
+
+A restored wallet then pays normally. Spending recovered outputs is part of the rehearsal below.
+
+## 7. Evidence and limitations
+
+The CI job `pilot-rehearsal` runs on a GitHub-hosted Ubuntu 24.04 runner with PostgreSQL 16. It installs the
+verified bundle per RUNBOOK.md, starts 3 nodes and 1 paced miner with `pilot_harness.sh`, and runs `pilot.sh`
+through these steps:
+1. Mining at `pilot.env.example` pacing. The cadence goes to `pilot-measurements.json`.
+2. Maturity and a refused premature spend.
+3. Owner (node 1) -> Artem (node 2) and back, confirmed on the node, in SQL and in REST.
+4. `stop`/`start` with an identical cursor, rows and balances.
+5. A simulated host restart (SIGKILL of every node and service, PostgreSQL restarted), with the same check.
+6. The owner's restore from her offline backup and a payment spending recovered outputs.
+7. `reset` on a copy of the instance: the refusals; the dump and diagnostics written first; wallet backups and the
+   live database unchanged; re-index from Genesis to the identical cursor, rows and REST balances.
+8. History coverage from `/ready`.
+
+Not covered by that receipt:
+- the C/N node/miner launcher and H3 (the harness stands in);
+- the concrete server, SSH accounts and a run by the two participants;
+- a compatible bundle update with an actually different bundle;
+- the Explorer in a browser;
+- long-running operation;
+- deep-history pruning (slow pacing stretches maturity/pruning in wall time).
+
+A single-host pilot does not qualify independent operators or failure domains, public bootstrap or propagation,
+physical ASICs, Public Testnet or any public security claim. Private pilot keys and state never become public
+launch state.

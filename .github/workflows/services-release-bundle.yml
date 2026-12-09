@@ -448,3 +448,79 @@ jobs:
           crates = collections.Counter(n.split("::")[0].lstrip("_<") for n in demangle(changed))
           print("-- bytes-changed symbols by leading path segment:", crates.most_common(25))
           PY
+
+  pilot-rehearsal:
+    # Closed shared pilot (services/release-bundle/PILOT.md): no checkout; the verified bundle's pilot_rehearse.sh
+    # installs it per RUNBOOK.md, starts three nodes and a paced miner with the TEST HARNESS (pilot_harness.sh, to be
+    # replaced by the C/N launcher) and runs the services with pilot.sh through payments, restarts, wallet restore
+    # and an instance-scoped reset.
+    name: Closed pilot rehearsal (pilot.sh, 3 nodes, paced miner, restarts, reset)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qaspa
+          POSTGRES_PASSWORD: rehearsal-only-disposable
+          POSTGRES_DB: qaspa
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U qaspa -d qaspa"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.10
+            3.11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Host packages (RUNBOOK.md section 0)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libpq-dev postgresql-client gcc curl util-linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: qaspa-release-bundle-${{ needs.build.outputs.commit }}
+          path: ${{ runner.temp }}/download
+      - name: Pilot rehearsal from the verified bundle
+        env:
+          QASPA_HOME: ${{ runner.temp }}/qaspa
+          QASPA_BUNDLE_TAR: ${{ runner.temp }}/download/qaspa-release-bundle.tar
+          QASPA_EXPECT_COMMIT: ${{ needs.build.outputs.commit }}
+          QASPA_EXPECT_SEAL: ${{ needs.build.outputs.seal }}
+          QASPA_DATABASE_URL: postgresql://qaspa:rehearsal-only-disposable@127.0.0.1:5432/qaspa
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          EVIDENCE_DIR: ${{ runner.temp }}/pilot-evidence
+        run: |
+          set -euo pipefail
+          test ! -e .git && test -z "$(ls -A)"
+          # the harness is run only from a bundle whose seal matches the out-of-band value and that the verifier accepts
+          verified="$RUNNER_TEMP/verified-bundle"
+          mkdir -p "$verified"
+          tar -xf "$QASPA_BUNDLE_TAR" -C "$verified"
+          test "$(sha256sum < "$verified/artifact-inputs.sha256" | cut -d' ' -f1)" = "$QASPA_EXPECT_SEAL"
+          (cd "$verified" && sha256sum --strict --quiet -c artifact-inputs.sha256)
+          python3.11 -B "$verified/services/release-bundle/release.py" verify --bundle "$verified" \
+            --expect-commit "$QASPA_EXPECT_COMMIT"
+          bash "$verified/services/release-bundle/pilot_rehearse.sh" 2>&1 | tee "$RUNNER_TEMP/pilot-rehearsal.log"
+          grep -Fx '== PILOT REHEARSAL PASS' "$RUNNER_TEMP/pilot-rehearsal.log"
+          {
+            echo "### Closed pilot rehearsal: PASS (commit \`$QASPA_EXPECT_COMMIT\`)"
+            echo '```'
+            cat "$EVIDENCE_DIR/steps.tsv"
+            cat "$EVIDENCE_DIR/pilot-measurements.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-rehearsal-${{ needs.build.outputs.commit }}
+          path: |
+            ${{ runner.temp }}/pilot-evidence/
+            ${{ runner.temp }}/pilot-rehearsal.log
+          if-no-files-found: error
