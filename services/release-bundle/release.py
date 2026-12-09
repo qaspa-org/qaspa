@@ -38,7 +38,7 @@ LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-loc
 PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixtures/pq_payment_v1.json",
             "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
-                   "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs")
+                   "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
 METADATA = ("source.txt", "source-tree.txt", "toolchain.txt", "source-inputs.sha256", "genesis.json",
             "artifact-scope.txt", MANIFEST)
 # name, bundle path, kind, existing locked build command (from the Mining/Wallet/Services workflows), output
@@ -226,8 +226,10 @@ def generate(repo, bundle):
     inputs = read_sums(bundle / "source-inputs.sha256")
     genesis = genesis_from_source(repo)
     (bundle / "genesis.json").write_text(json.dumps(genesis, indent=2, sort_keys=True) + "\n")
-    data_dir = re.search(r'if args\.pq_devnet \{ "([^"]+)"', (repo / "kaspad/src/daemon.rs").read_text())
-    require(data_dir, "pq profile data directory not found in kaspad/src/daemon.rs")
+    # Args::data_network_name (kaspad/src/args.rs); older trees had it inline in daemon.rs
+    data_dir = next(filter(None, (re.search(r'(?:args|self)\.pq_devnet \{ "([^"]+)"', (repo / f).read_text())
+                                  for f in ("kaspad/src/args.rs", "kaspad/src/daemon.rs"))), None)
+    require(data_dir, "pq profile data directory not found in kaspad/src/args.rs or daemon.rs")
     # The PQ wallet commands exist only when the commit contains the Wallet module (master after #37).
     wallet_pq = (repo / "cli/src/modules/pq.rs").is_file()
     limitations = list(LIMITATIONS) + [

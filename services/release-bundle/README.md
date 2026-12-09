@@ -24,8 +24,8 @@ rejects the bundle. `release-manifest.json` (`qaspa.services.release-bundle.v1`)
 not a version registry:
 
 - Chain identity and Genesis: `testing/fixtures/pq_genesis_reference.py` (Core's genesis source);
-  the profile data directory comes from `kaspad/src/daemon.rs`. The profile digest is SHA-256 over
-  `genesis.json` and the digests of the genesis reference, `genesis.rs`, `params.rs` and `daemon.rs`.
+  the profile data directory comes from `Args::data_network_name` (`kaspad/src/args.rs`). The profile digest is SHA-256 over
+  `genesis.json` and the digests of the genesis reference, `genesis.rs`, `params.rs`, `daemon.rs` and `args.rs`.
 - PostgreSQL schema: newest goose migration in `services/api/db/migrations` (bundled as
   `services/migrations/`), with the indexer writer minimum (`dbsession.REQUIRED_SCHEMA_VERSION`) and API
   reader minimum (`ready.go requiredSchemaVersion`). This is local storage compatibility, separate from
