@@ -48,13 +48,9 @@ workflow-wasm.workspace = true
 bincode.workspace = true
 criterion.workspace = true
 hex.workspace = true
-kaspa-grpc-client.workspace = true
-kaspa-rpc-core.workspace = true
 reqwest.workspace = true
 smallvec.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "time"] }
 
 [[bench]]
 name = "bench"
