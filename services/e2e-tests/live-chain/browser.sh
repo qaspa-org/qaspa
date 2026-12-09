@@ -1,5 +1,5 @@
 # Socket server, explorer builds and the Playwright live-chain suite, shared by run.sh and integrated.sh.
-# Source after setting: services, work, pids (array), PYTHON, MINER_BIN, API_PORT, SOCKET_PORT, indexer_env (array).
+# Source after setting (and defining stop_pids): services, work, pids (array), PYTHON, MINER_BIN, API_PORT, SOCKET_PORT, indexer_env (array).
 
 # start_socket_server <node rpc port>: the existing socket image on loopback; sets socket_container
 start_socket_server() {
@@ -57,7 +57,7 @@ browser_qualification() {
     pids+=($browser_miner)
     local live_pattern='socket block hints refresh|missed real socket hints recover'
     browser_tests live --grep "$live_pattern"
-    kill -TERM "$browser_miner"; wait "$browser_miner" 2>/dev/null || true
+    stop_pids "$browser_miner"
 
     # The prior CI failure occurred because the exact money test raced the live miner and /ready correctly returned 503.
     # Stop funding, require the actual selected-chain cursor and a successful readiness response, then verify the UI.

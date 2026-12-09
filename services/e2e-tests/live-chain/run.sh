@@ -41,7 +41,19 @@ work=$(mktemp -d)
 pids=()
 h4_receipt=""
 node_bin="$KASPAD_BIN"
-cleanup() { for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$work"; }
+# stop_pids pid...: TERM, at most 15s to exit, then KILL; never waits unbounded on a process that ignores TERM
+stop_pids() {
+    local p alive
+    for p in "$@"; do kill -TERM "$p" 2>/dev/null || true; done
+    for _ in $(seq 30); do
+        alive=0
+        for p in "$@"; do kill -0 "$p" 2>/dev/null && alive=1; done
+        [ "$alive" = 0 ] && break
+        sleep 0.5
+    done
+    for p in "$@"; do kill -KILL "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
+}
+cleanup() { local status=$?; [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"; rm -rf "$work"; exit "$status"; }
 trap cleanup EXIT
 
 wait_for() { # timeout_seconds description command...
@@ -193,17 +205,37 @@ grep -q 'not on the expected chain' "$work/indexer-genesis.log" || { tail -20 "$
 grep -q 'Node has the expected genesis' "$work/indexer.log" || { echo "real genesis was not checked" >&2; exit 1; }
 echo "   refused"
 
+# The stored identity names another network than every endpoint. No network name is configured, so the stored data
+# cannot be refused at startup (unlike a stored genesis that differs from EXPECTED_GENESIS_HASH, above): each endpoint
+# is refused as wrong_chain, named once in the log, nothing is indexed and /ready stays 503 while it lasts.
 echo "== indexer: refuses the node once the stored identity names another network"
 grep -q 'not on the indexed chain' "$work/indexer.log" && { echo "the real node was refused" >&2; exit 1; }
 set_network() {
     (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c \
         "import sys; from helper import KeyValueStore; v = KeyValueStore.get('network_name'); KeyValueStore.set('network_name', sys.argv[1]); print(v)" "$1")
 }
+db_fingerprint() { # cursor and row counts: a refused source must not change them
+    (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c "
+from sqlalchemy import text
+from dbsession import engine
+with engine.connect() as c:
+    print([c.execute(text(q)).scalar() for q in ('select value from vars where key = \'vspc_last_start_hash\'',
+          'select count(*) from blocks', 'select count(*) from transactions', 'select count(*) from utxos')])")
+}
 network=$(set_network kaspa-othernet)
+before=$(db_fingerprint)
 (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >"$work/indexer-other.log" 2>&1 &
 other=$!
 pids+=($other)
-wait_for 60 "refusal" grep -q 'not on the indexed chain' "$work/indexer-other.log" || { tail -20 "$work/indexer-other.log"; exit 1; }
+wait_for 60 "refusal" grep -q "Refusing kaspad 127.0.0.1:$RPC_PORT: not on the indexed chain" "$work/indexer-other.log" \
+    || { tail -20 "$work/indexer-other.log"; exit 1; }
+[ "$(grep -c 'Refusing kaspad' "$work/indexer-other.log")" = 1 ] || { echo "refusal not logged exactly once" >&2; exit 1; }
+not_ready() { [ "$(curl -s -o "$work/other-ready.json" -w '%{http_code}' "http://127.0.0.1:$API_PORT/ready")" = 503 ]; }
+wait_for 30 "/ready 503 while every endpoint is refused" not_ready || { cat "$work/other-ready.json"; exit 1; }
+# SIGTERM while no endpoint is usable ends the process (no indexing loop was entered)
+kill -TERM "$other"
+wait_for 15 "refused indexer exits on SIGTERM" bash -c "! kill -0 $other" || { tail -20 "$work/indexer-other.log"; exit 1; }
+[ "$(db_fingerprint)" = "$before" ] || { echo "the refused node changed the index: $before" >&2; exit 1; }
 kill -KILL "$other" 2>/dev/null || true; wait "$other" 2>/dev/null || true
 set_network "$network" >/dev/null
 echo "   refused; network_name restored to $network"
@@ -235,7 +267,7 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
     sed 's/^/   /' "$money_json"
     sleep 15 # more blocks, so both payments are accepted on the selected chain, not only by the virtual
     kill "$miner"; wait "$miner" 2>/dev/null || true
-    kill -TERM "$live_indexer"; wait "$live_indexer" 2>/dev/null || true
+    stop_pids "$live_indexer"
     money_check() {
         (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
             LIVE_API_URL="http://127.0.0.1:$API_PORT" LIVE_MONEY="$money_json" "$PYTHON" -m pytest -q -rs -s tests/test_live_money.py)
@@ -257,7 +289,7 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
         pids+=($node_b)
         wait_for 60 "node B rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$b_rpc"
     }
-    stop_b() { kill "$node_b"; wait "$node_b" 2>/dev/null || true; }
+    stop_b() { stop_pids "$node_b"; }
     mine_on() { # rpc_port seconds
         "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps 1 \
             --stats-port 0 >>"$work/miner.log" 2>&1 &

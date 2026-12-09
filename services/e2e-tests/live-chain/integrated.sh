@@ -85,6 +85,18 @@ source "$live/browser.sh"
 
 sanitize() { sed -e "s/$PW/<redacted>/g" -e 's#://[^/@]*@#://<credentials>@#g'; }
 
+# stop_pids pid...: TERM, at most 15s to exit, then KILL; never waits unbounded on a process that ignores TERM
+stop_pids() {
+    local p alive
+    for p in "$@"; do kill -TERM "$p" 2>/dev/null || true; done
+    for _ in $(seq 30); do
+        alive=0
+        for p in "$@"; do kill -0 "$p" 2>/dev/null && alive=1; done
+        [ "$alive" = 0 ] && break
+        sleep 0.5
+    done
+    for p in "$@"; do kill -KILL "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
+}
 finish() {
     local status=$?
     set +e
@@ -94,13 +106,12 @@ finish() {
         echo "== FAIL in step: $current_step (exit $status); diagnostics:"
         for f in indexer nodeA nodeB nodeC; do [ -f "$work/$f.log" ] && { echo "-- $f.log"; tail -n 40 "$work/$f.log" | sanitize; }; done
     fi
-    for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null; done
+    [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"
     # react-router-serve runs in a child of the started process: stop whatever still listens on this run's ports
     for port in "${ports[@]}"; do lsof -ti "tcp:$port" -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null; done
     [ -n "$socket_container" ] && docker logs "$socket_container" >"$work/socket-server.log" 2>&1
     [ -n "$socket_container" ] && docker rm -f "$socket_container" >/dev/null 2>&1
     docker rm -f "$ctr" >/dev/null 2>&1
-    for p in ${pids[@]+"${pids[@]}"}; do wait "$p" 2>/dev/null; done
     mkdir -p "$evidence/logs"
     for f in "$work"/*.log "$work"/*.out "$work"/*.jsonl "$work"/browser-*.json; do
         [ -f "$f" ] && sanitize <"$f" >"$evidence/logs/$(basename "$f")"
@@ -163,7 +174,9 @@ start_node() { # name p2p_port [kaspad args]: same profile, its own appdir; data
 }
 stop_node() { # name: normal shutdown with persisted data
     local p; eval "p=\$pid_$1"
-    kill -INT "$p"; wait "$p" 2>/dev/null || true
+    kill -INT "$p"
+    wait_for 60 "node $1 shut down" bash -c "! kill -0 $p" || true
+    stop_pids "$p"
 }
 same_dag() { # names...: identical block count, virtual DAA score and tips
     local first="" s n
@@ -182,7 +195,7 @@ start_miner() { # node
     miner=$!
     pids+=($miner)
 }
-stop_miner() { kill "$miner" 2>/dev/null || true; wait "$miner" 2>/dev/null || true; }
+stop_miner() { stop_pids "$miner"; }
 mine_until() { # node deadline description command...: real PoW until the condition holds, then the miner stops
     local n=$1 t=$2 d=$3; shift 3
     start_miner "$n"
@@ -220,7 +233,7 @@ start_api() { # port db genesis node_rpc
     pids+=($!)
     wait_for 30 "api $1 up" curl -fsS "http://127.0.0.1:$1/ping"
 }
-stop_api() { local p; eval "p=\$api_$1"; kill "$p"; wait "$p" 2>/dev/null || true; }
+stop_api() { local p; eval "p=\$api_$1"; stop_pids "$p"; }
 ready() { curl -fsS "http://127.0.0.1:$API_PORT/ready"; }
 start_recorder() {
     node "$live/socket-recorder.mjs" "http://127.0.0.1:$SOCKET_PORT" "$work/socket.jsonl" >>"$work/socket-recorder.log" 2>&1 &
@@ -566,13 +579,13 @@ wrong_chain_refused() {
     local code; code=$(curl -s -o "$work/wrong-node-ready.json" -w '%{http_code}' "http://127.0.0.1:$WRONG_NODE_API_PORT/ready")
     [ "$code" = 503 ] || fail "an API on the restored copy reports ready against a wrong-chain node ($code)"
     stop_api "$WRONG_NODE_API_PORT"
-    kill "$wrong"; wait "$wrong" 2>/dev/null || true
+    stop_pids "$wrong"
     echo "   refused; restored copy unchanged $after; /ready 503 $(cat "$work/wrong-node-ready.json")"
 }
 
 resume_on_restored() {
     mine_blocks A 5   # the chain moves on while the copy is prepared
-    kill -TERM "$indexer"; wait "$indexer" 2>/dev/null || true
+    stop_pids "$indexer"
     use_db "$RESTORED_URL"
     local t0; t0=$(date +%s)
     start_indexer
