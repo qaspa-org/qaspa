@@ -166,6 +166,8 @@ jobs:
           python3 -B services/release-bundle/release.py verify --bundle "$RUNNER_TEMP/bundle" --repo . --expect-commit "$(git rev-parse HEAD)"
           mkdir -p "$RUNNER_TEMP/meta-b"
           cp "$RUNNER_TEMP/bundle/release-manifest.json" "$RUNNER_TEMP/bundle/artifact-inputs.sha256" "$RUNNER_TEMP/bundle/toolchain.txt" "$RUNNER_TEMP/meta-b/"
+          # the ELF outputs too, so a differing binary can be diagnosed section by section
+          cp -a "$RUNNER_TEMP/bundle/built-cli" "$RUNNER_TEMP/bundle/services" "$RUNNER_TEMP/meta-b/"
           echo "runner $(uname -n) $(nproc) cpus"
       - uses: actions/upload-artifact@v4
         with:
@@ -197,6 +199,40 @@ jobs:
           set -euo pipefail
           python3 -B services/release-bundle/release.py compare --bundle "$RUNNER_TEMP/a" --other "$RUNNER_TEMP/b" | tee compare.log
           grep -E '^REBUILD_COMPARE ' compare.log >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          name: qaspa-release-bundle-${{ needs.build.outputs.commit }}
+          path: ${{ runner.temp }}/a-bundle
+      - name: Diagnose differing binaries (sections, byte counts)
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/a-full" && tar -xf "$RUNNER_TEMP/a-bundle/qaspa-release-bundle.tar" -C "$RUNNER_TEMP/a-full"
+          for f in built-cli/kaspad built-cli/kaspa-cli built-cli/miner-agent built-cli/stratum-bridge services/bin/api; do
+            a="$RUNNER_TEMP/a-full/$f" b="$RUNNER_TEMP/b/$f"
+            if cmp -s "$a" "$b"; then echo "IDENTICAL $f"; continue; fi
+            echo "DIFFERENT $f: sizes $(stat -c %s "$a") $(stat -c %s "$b"), differing bytes $(cmp -l "$a" "$b" | wc -l)"
+            python3 - "$a" "$b" <<'PY'
+          import hashlib, struct, sys
+          def sections(path):
+              data = open(path, "rb").read()
+              shoff, = struct.unpack_from("<Q", data, 0x28)
+              shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+              heads = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+              names = heads[shstrndx]
+              def name(off):
+                  start = names[4] + off
+                  return data[start:data.index(b"\0", start)].decode()
+              return {name(h[0]): (h[5], hashlib.sha256(data[h[4]:h[4] + h[5]]).hexdigest() if h[1] != 8 else "nobits")
+                      for h in heads}
+          a, b = (sections(p) for p in sys.argv[1:])
+          for n in sorted(set(a) | set(b)):
+              if a.get(n) != b.get(n):
+                  print(f"   section {n}: A size {a.get(n, (None,))[0]} B size {b.get(n, (None,))[0]}")
+          PY
+            diff <(strings -n 12 "$a" | sort -u) <(strings -n 12 "$b" | sort -u) | head -20 || true
+          done
 
   clean-install:
     name: Clean install from the bundle only (RUNBOOK.md, measurements)

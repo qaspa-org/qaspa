@@ -12,6 +12,12 @@ Only the automated literal execution in CI exists.
 Responsibilities stay separate: the service operator backs up PostgreSQL and service configuration; each wallet
 owner backs up their own wallet. Service recovery never collects wallet backups, seeds or private keys.
 
+G9.9 items -> sections: 1 verify -> §1; 2 install -> §2; 3 configure -> §3; 4 start/stop order -> §4; 5 identity,
+readiness, cursor, coverage -> §4.3 `check`; 6 backup -> §6; 7 isolated restore -> §7; 8 resume/rebuild -> §8;
+9 node replacement -> §9; 10 wrong chain / incomplete history -> §10; 11 stale views -> §11; 12 incident
+preservation -> §12; 13 wallet restore -> §13; 14 post-recovery transaction -> §14; 15 unsupported cases and
+escalation -> §15.
+
 ## 0. Inputs and prerequisites
 
 Obtained out of band (for example from the build job summary of the qualifying CI run):
@@ -88,7 +94,9 @@ python3.10 -m venv "$QASPA_HOME/venv-socket"
 cp -R "$B/services/explorer" "$QASPA_HOME/explorer"
 chmod -R u+w "$QASPA_HOME/explorer"
 (cd "$QASPA_HOME/explorer" && npm ci --omit=dev --no-audit --no-fund)
-"$B/built-cli/kaspad" --version
+for bin in kaspad kaspa-cli miner-agent stratum-bridge; do
+    ! ldd "$B/built-cli/$bin" | grep 'not found'   # every shared library resolves on this host
+done
 ```
 
 ## 3. Configure node, RPC, PostgreSQL and services
@@ -185,7 +193,7 @@ start_service api "$QASPA_HOME" "$B/services/bin/api"
 wait_until 60 "API /ping" curl -fsS "$API_URL/ping"
 ```
 
-### 5. Check identity, readiness, cursor and coverage
+#### Check identity, readiness, cursor and coverage
 
 `/ready` is `ready` only for the expected chain, a Genesis-anchored history, a stored cursor and a node within the
 lag bound. The cursor must be the node's own selected-chain sink while no new blocks arrive.

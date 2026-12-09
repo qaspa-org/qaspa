@@ -1,4 +1,4 @@
-# Stage B release bundle (G9.1–G9.3, P3-06)
+# Stage B release bundle (G9.1–G9.5, G9.8, G9.9; P3-06/P3-07)
 
 Controlled `pq-devnet-1` development/demo candidate only. This prepares and checks a bundle; it does not
 authorize a public Testnet/Mainnet release.
@@ -8,7 +8,12 @@ authorize a public Testnet/Mainnet release.
 | `release.py build` | Runs the existing locked build commands from a clean checkout, stages outputs, then `generate` |
 | `release.py generate` | Describes already staged build outputs from their canonical sources |
 | `release.py verify` | Accepts only the exact sealed bundle; `--repo` recomputes every source-derived value |
+| `release.py compare` | Independent rebuild check: identity fields equal, every differing file explained |
 | `preflight.py` | G9.3 configuration preflight; fails before any wallet/DB mutation or readiness claim |
+| `RUNBOOK.md`, `ops.sh` | G9.4 install order and G9.9 operator runbook; `<!-- step -->` blocks are executable |
+| `services.env.example` | Service configuration without secrets (`configure` fills the database URL) |
+| `rehearse.sh` | G9.5/G9.8 clean-install rehearsal: runs the runbook steps literally and measures |
+| `EVIDENCE.md` | Coverage map of G9.5–G9.7 and the recorded CI evidence/measurements |
 
 ## Bundle layout (reuses the Mining H3 / Wallet H4 evidence format)
 
@@ -26,7 +31,18 @@ not a version registry:
   reader minimum (`ready.go requiredSchemaVersion`). This is local storage compatibility, separate from
   consensus/relay compatibility.
 - Lockfiles, PQ spec/corpus: digests in `source-inputs.sha256`.
-- Indexer and Socket.IO run from source: their identity is the git tree id at the bundle commit.
+- Indexer, Socket.IO and this directory run from source: each is bundled as `git archive` of its tree at the
+  bundle commit, and `verify` recomputes the git tree id from the bundled files (no checkout needed), so a
+  consistently resealed edit is still rejected.
+- Explorer: `services/explorer/build/` plus `package.json`/`package-lock.json` for `npm ci --omit=dev`; the
+  build bakes `VITE_API_BASE=http://127.0.0.1:8080` and `VITE_SOCKET_URL=http://127.0.0.1:8081`
+  (`build_env` of the explorer component).
+
+Contents (G9.4): `built-cli/{kaspad,kaspa-cli,miner-agent,stratum-bridge}`, `services/bin/api`,
+`services/migrations/`, `services/explorer/`, `services/{indexer,socket,release-bundle}/` (sources),
+the identity files above. Install order, configuration, backup/restore and unsupported modes are in
+`RUNBOOK.md`; the manifest `limitations` list is the authoritative known-limitations list. A wallet that talks to
+its node directly needs neither the indexer nor the Explorer (proved in the clean-install job with those stopped).
 
 ## Build (Linux x86_64, glibc)
 
@@ -46,8 +62,16 @@ make -C services/api build                                              # servic
 (cd services/explorer && npm ci && npm run build)                       # services-explorer.yml
 ```
 
-Default Cargo features only. Byte-for-byte reproducibility is **not** claimed: Go VCS stamps and npm build
-metadata may differ between rebuilds; compare a second build's manifest fields, not archive bytes.
+Default Cargo features only. Byte-for-byte reproducibility is **not** claimed in general; the CI workflow
+`services-release-bundle.yml` rebuilds on a second runner (no cache) and runs
+
+```bash
+python3 -B services/release-bundle/release.py compare --bundle A --other B [--explained 'GLOB=reason' ...]
+```
+
+which requires the identity fields of both manifests to be equal and lists every file whose SHA-256 differs; a
+difference without an explanation fails the job. The tar archive is packaging only (its bytes are not compared);
+the trust anchor is the SHA-256 of `artifact-inputs.sha256`, printed by the build job.
 
 ## Verify
 
