@@ -157,6 +157,85 @@ mod pruning_utxo_multiset_tests {
     }
 
     #[test]
+    fn failed_import_keeps_virtual_processing_gated_until_a_successful_retry() {
+        let config = ConfigBuilder::new(pq_devnet_params())
+            .skip_proof_of_work()
+            .edit_consensus_params(|params| {
+                params.finality_depth = 2;
+                params.mergeset_size_limit = 2;
+                params.ghostdag_k = 2;
+                params.merge_depth = 3;
+                params.pruning_depth = 100;
+            })
+            .build();
+        let consensus = TestConsensus::new(&config);
+        let processor = consensus.virtual_processor();
+        let unexpected = TransactionOutpoint::new(7.into(), 0);
+
+        {
+            let mut pruning_meta = processor.pruning_meta_stores.write();
+            let mut batch = WriteBatch::default();
+            pruning_meta.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
+            processor.db.write(batch).unwrap();
+            pruning_meta
+                .utxo_set
+                .write_from_iterator_without_cache([(unexpected, Arc::new(UtxoEntry::default()))])
+                .unwrap();
+        }
+
+        let state_before = {
+            let virtual_stores = processor.virtual_stores.read();
+            let state = virtual_stores.state.get().unwrap();
+            (
+                state.ghostdag_data.selected_parent,
+                state.daa_score,
+                state.multiset.clone().finalize(),
+            )
+        };
+
+        let failed = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
+        assert!(matches!(
+            failed,
+            Err(PruningImportError::PersistedMultisetHashMismatch(_, _))
+        ));
+        assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).unwrap().is_some());
+
+        // The worker's normal virtual-processing entry point must not observe the
+        // partial store while the stable flag is false.
+        processor.resolve_virtual();
+
+        let state_after_failure = {
+            let virtual_stores = processor.virtual_stores.read();
+            let state = virtual_stores.state.get().unwrap();
+            (
+                state.ghostdag_data.selected_parent,
+                state.daa_score,
+                state.multiset.clone().finalize(),
+            )
+        };
+        assert_eq!(state_after_failure, state_before);
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).unwrap().is_some());
+
+        // Model the normal IBD retry: clear the incomplete pruning set, import the
+        // authenticated genesis set, and publish stable only after import succeeds.
+        processor.pruning_meta_stores.write().utxo_set.clear().unwrap();
+        processor
+            .import_pruning_point_utxo_set(config.genesis.hash, MuHash::new())
+            .unwrap();
+        {
+            let mut pruning_meta = processor.pruning_meta_stores.write();
+            let mut batch = WriteBatch::default();
+            pruning_meta.set_pruning_utxoset_stable_flag(&mut batch, true).unwrap();
+            processor.db.write(batch).unwrap();
+        }
+
+        assert!(processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
+        assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).unwrap().is_none());
+        processor.resolve_virtual();
+    }
+
+    #[test]
     fn persisted_store_multiset_matches_the_exact_imported_outpoint_set() {
         let entries = vec![
             (
@@ -358,6 +437,14 @@ impl VirtualStateProcessor {
     }
 
     fn resolve_virtual(self: &Arc<Self>) {
+        // A failed pruning-point UTXO import may leave the virtual store partially rebuilt.
+        // The durable flag remains false until IBD has completed the full import, so do not
+        // process blocks against a virtual UTXO set that is not known to match its state.
+        if !self.pruning_meta_stores.read().pruning_utxoset_stable_flag() {
+            trace!("skipping virtual processing while the pruning-point UTXO set is unstable");
+            return;
+        }
+
         let pruning_point = self.pruning_point_store.read().pruning_point().unwrap();
         let virtual_read = self.virtual_stores.upgradable_read();
         let prev_state = virtual_read.state.get().unwrap();
@@ -1229,15 +1316,6 @@ impl VirtualStateProcessor {
         }
 
         {
-            // Set the pruning point utxoset position to the new point we just verified
-            let mut batch = WriteBatch::default();
-            let mut pruning_meta_write = self.pruning_meta_stores.write();
-            pruning_meta_write.set_utxoset_position(&mut batch, new_pruning_point).unwrap();
-            self.db.write(batch).unwrap();
-            drop(pruning_meta_write);
-        }
-
-        {
             // Copy the pruning-point UTXO set into virtual's UTXO set while
             // independently recomputing the multiset from the materialized store.
             // This uses the existing bounded copy chunks, so no second full UTXO
@@ -1309,6 +1387,18 @@ impl VirtualStateProcessor {
             &mut UtxoDiff::default(),
             &ChainPath::default(),
         )?;
+
+        // Publish the new position only after the imported store and virtual state
+        // have both been verified/committed. The stable flag is raised by the IBD
+        // caller only after this method succeeds.
+        let mut batch = WriteBatch::default();
+        let mut pruning_meta_write = self.pruning_meta_stores.write();
+        pruning_meta_write
+            .set_utxoset_position(&mut batch, new_pruning_point)
+            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+        self.db
+            .write(batch)
+            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
         Ok(())
     }
