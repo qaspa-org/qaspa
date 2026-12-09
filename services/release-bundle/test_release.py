@@ -1,0 +1,211 @@
+"""G9.2 verifier regressions on real files: a git checkout copied from this repository and a staged bundle.
+
+Run: python3 -B -m unittest discover -s services/release-bundle -p 'test_*.py' -v
+"""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import release
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCES = sorted(set(release.LOCKFILES) | set(release.PROTOCOL.values()) | set(release.PROFILE_SOURCES)
+                 | {"crypto/muhash/src/lib.rs", "services/indexer/dbsession.py", "services/api/cmd/api/ready.go",
+                    "services/indexer/main.py", "services/socket/main.py"}
+                 | {p.relative_to(ROOT).as_posix() for p in (ROOT / release.MIGRATIONS).glob("*.sql")})
+TOOLCHAIN = """rustc 1.93.0 (254b59607 2026-01-19)
+binary: rustc
+host: x86_64-unknown-linux-gnu
+release: 1.93.0
+cargo 1.93.0 (083ac5135 2025-12-15)
+go version go1.24.4 linux/amd64
+v22.12.0
+10.9.0
+Python 3.11.9
+"""
+
+
+def elf(machine=0x3E, payload=b""):
+    """Smallest header the verifier inspects: ELF64, little-endian, given e_machine."""
+    return b"\x7fELF\x02\x01\x01" + bytes(11) + machine.to_bytes(2, "little") + bytes(44) + payload
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                           "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="g9-release-"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo, self.bundle = self.tmp / "repo", self.tmp / "bundle"
+        for path in SOURCES:
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / path, self.repo / path)
+        git(self.repo, "init", "-q")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "fixture")
+        for name, path, kind, _, _ in release.COMPONENTS:
+            if kind == "elf":
+                self.put(path, elf(payload=name.encode()))
+        self.put("services/explorer/build/client/index.html", b"<html></html>")
+        self.put("services/explorer/build/server/index.js", b"export {};")
+        self.put("toolchain.txt", TOOLCHAIN.encode())
+        self.manifest = release.generate(self.repo, self.bundle)
+
+    def put(self, name, data):
+        (self.bundle / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.bundle / name).write_bytes(data)
+
+    def reseal(self):
+        """Recompute the closed SHA-256 set, as a careless or hostile packager would; semantic checks must still fail."""
+        files = release.bundle_files(self.bundle)
+        release.write_sums(self.bundle / release.SEAL, self.bundle, [f for f in files if f != release.SEAL])
+
+    def edit_manifest(self, change):
+        manifest = json.loads((self.bundle / release.MANIFEST).read_text())
+        change(manifest)
+        (self.bundle / release.MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True))
+        self.reseal()
+
+    def rejects(self, message, **kwargs):
+        with self.assertRaises(release.Rejected) as caught:
+            release.verify(self.bundle, **kwargs)
+        self.assertIn(message, str(caught.exception))
+
+
+class GenerateTest(Fixture):
+    def test_manifest_reads_canonical_sources(self):
+        m = self.manifest
+        genesis = json.loads(subprocess.check_output(["python3", "-B", ROOT / "testing/fixtures/pq_genesis_reference.py"]))
+        self.assertEqual((m["profile"]["chain_id"], m["profile"]["genesis_hash"], m["profile"]["name"]),
+                         (genesis["chain_id"], genesis["genesis_hash"], genesis["profile"]))
+        self.assertEqual(m["source"], {"commit": git(self.repo, "rev-parse", "HEAD"),
+                                       "tree": git(self.repo, "rev-parse", "HEAD^{tree}")})
+        self.assertEqual(m["profile"]["data_dir"], "qaspa-pq-devnet-1")
+        self.assertEqual(m["db_schema"]["version"], len(list((ROOT / release.MIGRATIONS).glob("*.sql"))))
+        self.assertEqual(m["lockfiles"]["Cargo.lock"], release.sha256(ROOT / "Cargo.lock"))
+        self.assertEqual(m["protocol"]["corpus"]["sha256"], release.sha256(ROOT / "testing/fixtures/pq_payment_v1.json"))
+        self.assertEqual(m["toolchain"]["rustc"], "1.93.0")
+        self.assertFalse(any(c["secret"] and "=" in c["name"] for c in m["config_inputs"]))
+        tree = {c["name"]: c for c in m["components"]}
+        self.assertEqual(tree["indexer"]["git_tree"], git(self.repo, "rev-parse", "HEAD:services/indexer"))
+        self.assertIn("services/explorer/build/server/index.js", tree["explorer"]["files"])
+
+    def test_dirty_checkout_is_refused(self):
+        (self.repo / "Cargo.lock").write_text("changed\n")
+        with self.assertRaisesRegex(release.Rejected, "not clean"):
+            release.generate(self.repo, self.bundle)
+
+    def test_missing_build_output_is_refused(self):
+        (self.bundle / "built-cli/kaspa-cli").unlink()
+        with self.assertRaisesRegex(release.Rejected, "missing build output for kaspa-cli"):
+            release.generate(self.repo, self.bundle)
+
+
+class VerifyTest(Fixture):
+    def test_exact_bundle_is_accepted(self):
+        self.assertEqual(release.verify(self.bundle)["source"]["commit"], self.manifest["source"]["commit"])
+        release.verify(self.bundle, repo=self.repo, expect_commit=self.manifest["source"]["commit"])
+        result = subprocess.run(["python3", "-B", Path(release.__file__), "verify", "--bundle", self.bundle,
+                                 "--repo", self.repo], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("RELEASE_BUNDLE=VERIFIED", result.stdout)
+
+    def test_modified_binary(self):
+        self.put("built-cli/kaspad", elf(payload=b"patched"))
+        self.rejects("SHA-256 mismatch: built-cli/kaspad")
+
+    def test_missing_artifact(self):
+        (self.bundle / "built-cli/stratum-bridge").unlink()
+        self.rejects("missing artifact(s): ['built-cli/stratum-bridge']")
+
+    def test_extra_unlisted_artifact(self):
+        self.put("built-cli/extra-tool", elf())
+        self.rejects("unlisted artifact(s): ['built-cli/extra-tool']")
+        self.reseal()  # listed but owned by no component: the closed set is still violated
+        self.rejects("not owned by any component")
+
+    def test_incorrect_sha256_entry(self):
+        seal = self.bundle / release.SEAL
+        lines = seal.read_text().splitlines()
+        lines[0] = "0" * 64 + lines[0][64:]
+        seal.write_text("\n".join(lines) + "\n")
+        self.rejects("SHA-256 mismatch")
+
+    def test_different_source_commit(self):
+        self.rejects("is not the expected", expect_commit="f" * 40)
+        (self.repo / "README.md").write_text("next\n")
+        git(self.repo, "add", "README.md")
+        git(self.repo, "commit", "-q", "-m", "next")
+        self.rejects("source checkout is not the bundle commit", repo=self.repo)
+        self.edit_manifest(lambda m: m["source"].update(commit="e" * 40))
+        self.rejects("source.txt disagrees")
+
+    def test_different_profile_digest(self):
+        self.edit_manifest(lambda m: m["profile"].update(digest="a" * 64))
+        self.rejects("profile digest mismatch")
+
+    def test_wrong_genesis_or_chain_id(self):
+        genesis = json.loads((self.bundle / "genesis.json").read_text())
+        genesis["chain_id"] = "11" * 32
+        (self.bundle / "genesis.json").write_text(json.dumps(genesis))
+        self.reseal()
+        self.rejects("Genesis/Chain ID disagrees with manifest")
+        # A consistent forgery (manifest and digest recomputed) is caught against the canonical source.
+        inputs = release.read_sums(self.bundle / "source-inputs.sha256")
+        self.edit_manifest(lambda m: m["profile"].update(chain_id=genesis["chain_id"],
+                                                         digest=release.profile_digest(genesis, inputs)))
+        release.verify(self.bundle)
+        self.rejects("Genesis/Chain ID differs from the canonical source", repo=self.repo)
+
+    def test_incompatible_postgresql_schema(self):
+        self.edit_manifest(lambda m: m["db_schema"].update(version=m["db_schema"]["indexer_writer_min"] - 1))
+        self.rejects("bundled migrations disagree")
+        (self.bundle / "services/migrations/004_stealth_accepted_state.sql").unlink()
+        self.edit_manifest(lambda m: next(c for c in m["components"] if c["name"] == "migrations")["files"].remove(
+            "services/migrations/004_stealth_accepted_state.sql"))
+        self.rejects("bundled migrations differ from source")
+
+    def test_writer_minimum_above_schema(self):
+        self.edit_manifest(lambda m: m["db_schema"].update(indexer_writer_min=m["db_schema"]["version"] + 1))
+        self.rejects("incompatible PostgreSQL schema")
+
+    def test_modified_lockfile(self):
+        (self.repo / "services/api/go.sum").write_text("tampered\n")
+        self.rejects("source input differs from bundle: services/api/go.sum", repo=self.repo)
+        self.edit_manifest(lambda m: m["lockfiles"].update({"Cargo.lock": "b" * 64}))
+        self.rejects("lockfile digest mismatch: Cargo.lock")
+
+    def test_unsupported_platform(self):
+        self.edit_manifest(lambda m: m["platform"].update(arch="aarch64"))
+        self.rejects("unsupported platform")
+
+    def test_binary_for_another_architecture(self):
+        self.put("built-cli/kaspad", elf(machine=0xB7))  # aarch64
+        self.reseal()
+        self.rejects("kaspad is not an x86_64 binary")
+
+    def test_unsupported_feature(self):
+        self.edit_manifest(lambda m: m["build"]["features"].append("devnet-prealloc"))
+        self.rejects("unsupported feature(s) ['devnet-prealloc']")
+
+    def test_symlinked_artifact(self):
+        (self.bundle / "built-cli/kaspad").unlink()
+        (self.bundle / "built-cli/kaspad").symlink_to("kaspa-cli")
+        self.rejects("not a regular file")
+
+    def test_cli_reports_rejection(self):
+        (self.bundle / "built-cli/miner-agent").unlink()
+        result = subprocess.run(["python3", "-B", Path(release.__file__), "verify", "--bundle", self.bundle],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("RELEASE_BUNDLE=REJECTED missing artifact", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
