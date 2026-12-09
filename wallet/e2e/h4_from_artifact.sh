@@ -130,5 +130,21 @@ if [ "${RUN_H4_SUPPLEMENT:-0}" = 1 ]; then
     [ -d "$h4_private_work/alice2" ] || fail "restored H4 profile missing"
     KASPAD_BIN="$work/kaspad" "$here/h4_supplement.sh" "$work" "$h4_private_work"
     (cd "$work" && shasum -a 256 -c h4-artifact.sha256 >/dev/null) || fail "supplement modified H5 handoff"
+    # The supplement's public receipt joins the handoff manifest only once it is bound to this H4 receipt and source.
+    python3 - "$work" <<'PY' || fail "supplement receipt is not bound to this H4"
+import hashlib, json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+supplement = json.loads((root / "h4-supplement-receipt.json").read_text())
+h4 = json.loads((root / "h4-receipt.json").read_text())
+assert supplement["label"] == "H4-SUPPLEMENT"
+assert supplement["h4_receipt_sha256"] == hashlib.sha256((root / "h4-receipt.json").read_bytes()).hexdigest()
+assert supplement["source"] == h4["h3_receipt"]["source"]
+assert supplement["wallet_commit"] == h4["wallet_commit"]
+with (root / "h4-artifact.sha256").open("a") as out:
+    digest = hashlib.sha256((root / "h4-supplement-receipt.json").read_bytes()).hexdigest()
+    out.write(f"{digest}  h4-supplement-receipt.json\n")
+PY
+    (cd "$work" && shasum -a 256 -c h4-artifact.sha256 >/dev/null) || fail "handoff manifest with the supplement receipt"
 fi
 echo "== $label chain retained for Services: $work (public receipt, exact node binary, closed appdir, checksums)"

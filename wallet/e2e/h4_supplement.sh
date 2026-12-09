@@ -105,4 +105,28 @@ observe utxos "$BOB" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.s
 assert u.get(sys.argv[1]+":0", [0])[0] == int(sys.argv[2]), u' "$TX" "$AMOUNT" || fail "bob's output on the node"
 echo "   resumed with the same txid, full hash and witnesses; accepted; bob holds $AMOUNT on the node"
 cat "$work"/*.out >"$work/transcript.jsonl"
-echo "== H4 SUPPLEMENT PASS (op $OP, tx $TX, transcript $work/transcript.jsonl)"
+# The public supplement receipt, bound to the exact H4 receipt and its H3 source. Like H4's own receipt it carries no
+# wallet profile or transcript, only the transcript's digest.
+"$OBSERVER_PYTHON" - "$out/h4-receipt.json" "$h4work/h4-receipt.json" "$work/transcript.jsonl" "$out/h4-supplement-receipt.json" \
+    "$(git -C "$here" rev-parse HEAD)" "$OP" "$TX" "$HASH" "$WIT" "$BOB" "$AMOUNT" <<'PY' || fail "supplement receipt"
+import hashlib, json, sys
+from pathlib import Path
+public, private, transcript, target = (Path(p) for p in sys.argv[1:5])
+commit, op, tx, full_hash, witness, to, amount = sys.argv[5:12]
+assert public.read_bytes() == private.read_bytes(), "the supplement ran on another H4 than the published receipt"
+h4 = json.loads(public.read_text())
+assert h4["label"] == "H4" and h4["spend_recovered"]["to"] == to
+target.write_text(json.dumps({
+    "label": "H4-SUPPLEMENT",
+    "h4_receipt_sha256": hashlib.sha256(public.read_bytes()).hexdigest(),
+    "source": h4["h3_receipt"]["source"],
+    "wallet_commit": commit,
+    "lost_acknowledgement": {
+        "operation": op, "txid": tx, "full_hash": full_hash, "witness_sha256": witness, "to": to, "amount": int(amount),
+        "submission_held_before_node": True, "second_payment_refused": True, "resumed_same_bytes": True,
+        "node_mempool_witnesses_match": True, "accepted": True,
+    },
+    "transcript_sha256": hashlib.sha256(transcript.read_bytes()).hexdigest(),
+}, indent=2) + "\n")
+PY
+echo "== H4 SUPPLEMENT PASS (op $OP, tx $TX, receipt $out/h4-supplement-receipt.json, transcript $work/transcript.jsonl)"

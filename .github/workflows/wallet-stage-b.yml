@@ -130,6 +130,8 @@ jobs:
             grep -F '== H4 SUPPLEMENT PASS' wallet-evidence/h4.log
             test -s wallet-evidence/h4/h4-receipt.json
             test -s wallet-evidence/h4/h4-artifact.sha256
+            test -s wallet-evidence/h4/h4-supplement-receipt.json
+            grep -Eq '^[0-9a-f]{64}  h4-supplement-receipt\.json$' wallet-evidence/h4/h4-artifact.sha256
             latest_mining_head="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
             [ "$latest_mining_head" = "$mining_head" ] || { echo "Mining HEAD changed before H4 handoff: $mining_head -> $latest_mining_head"; exit 1; }
             printf 'H4=PASS (Mining run %s; source %s)\n' "$run" "$mining_head" | tee wallet-evidence/h4-status.txt
@@ -155,6 +157,7 @@ jobs:
           name: wallet-h4-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             wallet-evidence/h4/h4-receipt.json
+            wallet-evidence/h4/h4-supplement-receipt.json
             wallet-evidence/h4/h3-receipt.original.json
             wallet-evidence/h4/h4-artifact.sha256
             wallet-evidence/h4/kaspad
