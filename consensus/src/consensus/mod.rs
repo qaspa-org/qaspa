@@ -258,6 +258,53 @@ mod pruning_point_utxo_import_tests {
     }
 
     #[test]
+    fn measures_duplicate_preflight_overhead_against_streaming_store_write() {
+        use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+        use std::time::Instant;
+
+        let config = ConfigBuilder::new(pq_devnet_params())
+            .skip_proof_of_work()
+            .build();
+        let entries: Vec<_> = (0..10_000u64)
+            .map(|id| (outpoint(id, 0), UtxoEntry::default()))
+            .collect();
+        let baseline = TestConsensus::new(&config);
+        let checked = TestConsensus::new(&config);
+
+        let baseline_started = Instant::now();
+        {
+            let mut pruning_meta = baseline.pruning_meta_stores.write();
+            pruning_meta.utxo_set.write_many(&entries).unwrap();
+        }
+        let baseline_multiset = baseline.virtual_processor.install(|| {
+            entries
+                .par_iter()
+                .map(|(outpoint, entry)| MuHash::from_utxo(outpoint, entry))
+                .reduce(MuHash::new, |mut left, right| {
+                    left.combine(&right);
+                    left
+                })
+        });
+        let baseline_elapsed = baseline_started.elapsed();
+
+        let mut checked_multiset = MuHash::new();
+        let checked_started = Instant::now();
+        checked
+            .append_imported_pruning_point_utxos(&entries, &mut checked_multiset)
+            .unwrap();
+        let checked_elapsed = checked_started.elapsed();
+
+        assert_eq!(baseline_multiset.finalize(), checked_multiset.finalize());
+        eprintln!(
+            "PRUNING_UTXO_IMPORT_BENCH entries={} baseline_stream_write_us={} duplicate_checked_import_us={} added_us={}",
+            entries.len(),
+            baseline_elapsed.as_micros(),
+            checked_elapsed.as_micros(),
+            checked_elapsed.saturating_sub(baseline_elapsed).as_micros()
+        );
+    }
+
+    #[test]
     fn production_append_rejects_duplicates_before_store_or_multiset_mutation() {
         let config = ConfigBuilder::new(pq_devnet_params())
             .skip_proof_of_work()
