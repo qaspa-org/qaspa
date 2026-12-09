@@ -21,7 +21,7 @@ Research reports are evidence, not normative protocol specifications. Do not tur
 - **Never tag, @mention, notify, or directly address the original Kaspa project or its maintainers in any Qaspa issue, pull request, review, review thread, or comment. This prohibition is strict by default.**
 - Do not use GitHub `@username` mentions for Kaspa maintainers/contributors, the original Kaspa organization, or upstream bots; do not link to or cross-reference original Kaspa issues, pull requests, discussions, commits, or repositories in Qaspa issue/PR conversations.
 - Do not create cross-repository references that notify upstream or expose Qaspa activity through an upstream timeline. Do not tag upstream merely to report an inherited bug, request review, ask a question, or provide provenance.
-- When upstream provenance is technically necessary, record only plain-text commit SHAs and repository-relative file paths in Qaspa-owned documentation/issues/PRs. No upstream URL, clickable reference, issue/PR number, or @mention.
+- In Qaspa issue/PR/review conversations, keep inherited-source provenance to plain-text commit SHAs and repository-relative file paths; do not add upstream URLs, clickable cross-repository references, issue/PR numbers, or @mentions. Existing legal/source-attribution links in README/NOTICE are non-notifying references and must be preserved; never turn them into tags or conversation cross-links.
 - Reading original Kaspa source, history, documentation, and public discussions remains allowed. Reading does not authorize tagging, contacting, or publishing there.
 - Only a later explicit owner instruction naming the exact upstream recipient and exact action may create a narrow exception. Until then, do not tag upstream under any circumstances.
 

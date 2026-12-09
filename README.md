@@ -342,7 +342,7 @@ The inherited [Simpa framework](simpa/) supports network simulation and validati
 
 ## Project communication boundary
 
-Do not tag, @mention, notify, or directly address the original Kaspa organization or its maintainers in Qaspa issues, pull requests, reviews, review threads, or comments. Do not add upstream issue/PR/discussion links or cross-references that notify upstream or expose Qaspa activity. Keep inherited-source provenance inside this repository as plain-text commit SHAs and repository-relative paths only. Reading upstream source and history is allowed; contacting or tagging upstream is not. An exception requires an explicit owner instruction for the exact recipient and action.
+Do not tag, @mention, notify, or directly address the original Kaspa organization or its maintainers in Qaspa issues, pull requests, reviews, review threads, or comments. Do not add upstream issue/PR/discussion links or cross-references that notify upstream or expose Qaspa activity. In Qaspa conversations, keep inherited-source provenance to plain-text commit SHAs and repository-relative paths. Existing README/NOTICE source-attribution and licensing links may remain; they are not tags or notifications. Reading upstream source and history is allowed; contacting or tagging upstream is not. An exception requires an explicit owner instruction for the exact recipient and action.
 
 ## Upstream and licensing
 

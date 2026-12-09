@@ -22,6 +22,8 @@ on:
       - '.github/workflows/cancel-stale-workflow-runs.yml'
       - '.github/workflows/wallet-stage-b.yml'
       - '.github/workflows/services-live-chain.yml'
+      - 'AGENTS.md'
+      - 'README.md'
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'
@@ -40,6 +42,8 @@ on:
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - 'AGENTS.md'
+      - 'README.md'
   workflow_dispatch:
 
 concurrency:

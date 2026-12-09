@@ -1265,30 +1265,32 @@ format or consensus reward rules.
 
 ### Source and implementation
 
-- PR #34 code-bearing source at this checkpoint: `c684eb805794394c4a4af91c68035153f49fa714`.
-- Implementation: `55640163e9c9b11f730c312a837f149bc0a4afed`.
-- Persisted-store rehash and focused regression: `8e9e7efdd81140c12f20fb57fd346e12c966ed72`.
+- Current exact PR head at this checkpoint: `f0695e30d5f79e85a5f0a2adee62506e06abf39f`.
+- The Rust implementation and tests are in the ancestry through `88bc548aa9197aa845e5e045d66276fa10b440ba`; the latest commit at this checkpoint also adjusts the workflow so the 10,000-entry benchmark runs only once.
+- Core implementation: `55640163e9c9b11f730c312a837f149bc0a4afed`; persisted-store rehash and test helper: `8e9e7efdd81140c12f20fb57fd346e12c966ed72`; production-path regression: `2775fdbad327c2eedf8b7d399bba82dc1fcc8aa7`; 10,000-entry comparison benchmark: `29a04386b90d6aa2e6f9ab72321701ce4202fb8f`.
 - Parent intake: ordinary two-parent merge `73ef482527002aa5010febcc70c1179ef4c1f67f` (Mining `8e9e7efd` + current master `bc8f0e04`).
 
 The import path now:
-1. Uses a temporary `HashSet<TransactionOutpoint>` bounded to the incoming chunk to reject duplicate outpoints within that chunk.
+1. Uses a temporary `HashSet<TransactionOutpoint>` sized from the incoming chunk to reject duplicates within that chunk.
 2. Checks each outpoint against the already imported pruning UTXO store to reject duplicates spanning earlier chunks. A DB read error is propagated as an import error; it is never treated as a missing key.
 3. Performs all duplicate checks before persisting the chunk and before combining its MuHash contribution.
 4. Propagates append errors through the IBD flow. The pruning UTXO stable flag is raised only after the entire import succeeds; rejected/failed imports remain unstable.
 5. During the existing 1,000-entry copy pass into virtual UTXO storage, recomputes MuHash from the actual persisted entries and compares it with the authenticated incoming multiset. This adds no second full UTXO-set copy in memory and no additional DB scan. Iterator/write failures and mismatches abort before virtual-state processing proceeds.
 
-### Added regressions
+### Added regressions and measurement
 
 - `pruning_point_utxo_import_tests::rejects_duplicate_outpoints_within_one_chunk`
 - `pruning_point_utxo_import_tests::rejects_duplicate_outpoints_across_chunks`
 - `pruning_point_utxo_import_tests::accepts_unique_outpoints_across_chunks`
 - `pruning_point_utxo_import_tests::aborts_when_existing_outpoint_lookup_fails`
-- `pruning_utxo_multiset_tests::persisted_store_multiset_matches_the_exact_imported_outpoint_set` (positive exact-set control and negative truncated-store assertion)
+- `pruning_point_utxo_import_tests::production_append_rejects_duplicates_before_store_or_multiset_mutation` — real temporary RocksDB-backed `TestConsensus`, cross-chunk and same-chunk rejection, unchanged MuHash on failure, and unique control after rejected write
+- `pruning_point_utxo_import_tests::measures_duplicate_preflight_overhead_against_streaming_store_write` — 10,000 unique outpoints, previous `write_many + MuHash` baseline versus checked append, equal final MuHash, measured microseconds without a flaky timing threshold
+- `pruning_utxo_multiset_tests::persisted_store_multiset_matches_the_exact_imported_outpoint_set` — positive exact-set control and negative truncated-store assertion
 
-These tests are **implemented but not yet claimed PASS** at this receipt snapshot. Exact-head CI on `c684eb80`: Mining Baseline run `48188601689` and ML-DSA `48188601640` were in progress; PQ `48188601765`, Tests `48188601641` and Package Trial `48188601660` were queued; stale-run cleanup `48188601787` succeeded. Queue/in-progress is not PASS.
+These tests and benchmark are **implemented but not yet claimed PASS** at this receipt snapshot. Exact-head workflows are triggered for `f0695e30`; check PR #34's live checks for their current states. Queued/in-progress is not PASS. The benchmark output is retained in the Mining Baseline artifact.
 
 ### Scope and limits
 
-This addresses issue [#54](https://github.com/qaspa-org/qaspa/issues/54) as a bounded inherited IBD data-integrity hardening. It does not demonstrate a commitment collision or theft. The per-outpoint persisted-store lookup adds read work during import; memory remains bounded to the current chunk plus the existing 1,000-entry copy buffer. Benchmarking and exact-head native qualification remain required before calling the change runtime-qualified.
+This addresses issue [#54](https://github.com/qaspa-org/qaspa/issues/54) as a bounded inherited IBD data-integrity hardening. It does not demonstrate a commitment collision or theft. The per-outpoint persisted-store lookup adds read work during import; the benchmark records the incremental cost. Memory remains bounded to the current chunk plus the existing 1,000-entry copy buffer.
 
-This does not close full selected-profile pruning/archive-history recovery, fresh-node IBD/cursor recovery, physical ASIC G5, D07, H4/H5 or H6.
+This does not close full selected-profile pruning/archive-history recovery, fresh-node IBD/cursor recovery, physical ASIC G5, D07, exact-current H4/H5 or H6.
