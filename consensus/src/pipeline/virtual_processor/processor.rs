@@ -1382,7 +1382,9 @@ impl VirtualStateProcessor {
             // Submit partial UTXO state for the pruning point.
             // Note we only have and need the multiset; acceptance data and utxo-diff are irrelevant.
             let mut batch = WriteBatch::default();
-            self.utxo_multisets_store.set_batch(&mut batch, new_pruning_point, imported_utxo_multiset.clone()).unwrap();
+            self.utxo_multisets_store
+                .set_batch(&mut batch, new_pruning_point, imported_utxo_multiset.clone())
+                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
             let statuses_write = self
                 .statuses_store
