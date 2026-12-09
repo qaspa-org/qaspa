@@ -46,3 +46,24 @@ func TestOutputCursorRejectsMalformedValues(t *testing.T) {
 		})
 	}
 }
+
+func TestPaginateOutputsOnlyReturnsCursorWhenMoreRowsExist(t *testing.T) {
+	outputs := []domain.StealthOutput{
+		{BlockDAAScore: 7, TransactionID: "tx-a", OutputIndex: 0},
+		{BlockDAAScore: 7, TransactionID: "tx-a", OutputIndex: 1},
+		{BlockDAAScore: 7, TransactionID: "tx-b", OutputIndex: 0},
+	}
+
+	fullPage, cursor := paginateOutputs(outputs[:2], 2)
+	require.Len(t, fullPage, 2)
+	require.Empty(t, cursor, "exactly limit rows means there is no next page")
+
+	page, cursor := paginateOutputs(outputs, 2)
+	require.Len(t, page, 2)
+	require.NotEmpty(t, cursor)
+	score, txID, outputIndex, err := decodeOutputCursor(cursor)
+	require.NoError(t, err)
+	require.Equal(t, uint64(7), score)
+	require.Equal(t, "tx-a", txID)
+	require.Equal(t, int32(1), outputIndex)
+}
