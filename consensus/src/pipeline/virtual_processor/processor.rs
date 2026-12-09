@@ -1279,7 +1279,10 @@ impl VirtualStateProcessor {
         mut imported_utxo_multiset: MuHash,
     ) -> PruningImportResult<()> {
         info!("Importing the UTXO set of the pruning point {}", new_pruning_point);
-        let new_pruning_point_header = self.headers_store.get_header(new_pruning_point).unwrap();
+        let new_pruning_point_header = self
+            .headers_store
+            .get_header(new_pruning_point)
+            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
         let imported_utxo_multiset_hash = imported_utxo_multiset.finalize();
         if imported_utxo_multiset_hash != new_pruning_point_header.utxo_commitment {
             return Err(PruningImportError::ImportedMultisetHashMismatch(
@@ -1318,7 +1321,10 @@ impl VirtualStateProcessor {
         let virtual_read = self.virtual_stores.upgradable_read();
 
         // Validate transactions of the pruning point itself
-        let new_pruning_point_transactions = self.block_transactions_store.get(new_pruning_point).unwrap();
+        let new_pruning_point_transactions = self
+            .block_transactions_store
+            .get(new_pruning_point)
+            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
         let validated_transactions = self.validate_transactions_in_parallel(
             &new_pruning_point_transactions,
             &virtual_read.utxo_set,
@@ -1336,8 +1342,13 @@ impl VirtualStateProcessor {
             let mut batch = WriteBatch::default();
             self.utxo_multisets_store.set_batch(&mut batch, new_pruning_point, imported_utxo_multiset.clone()).unwrap();
 
-            let statuses_write = self.statuses_store.set_batch(&mut batch, new_pruning_point, StatusUTXOValid).unwrap();
-            self.db.write(batch).unwrap();
+            let statuses_write = self
+                .statuses_store
+                .set_batch(&mut batch, new_pruning_point, StatusUTXOValid)
+                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            self.db
+                .write(batch)
+                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
             drop(statuses_write);
         }
 
