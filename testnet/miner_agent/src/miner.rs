@@ -1,6 +1,7 @@
-use kaspa_addresses::Address;
-use kaspa_consensus_core::header::Header;
+use kaspa_addresses::{Address, Prefix};
+use kaspa_consensus_core::{config::params::pq_devnet_params, header::Header};
 use kaspa_grpc_client::GrpcClient;
+use kaspa_hashes::Hash;
 use kaspa_pow::State as PowState;
 use kaspa_rpc_core::RpcExtraData;
 use kaspa_rpc_core::api::rpc::RpcApi;
@@ -9,10 +10,37 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 use tokio::time::sleep;
 use tracing::{debug, error, info, warn};
 
 use crate::config::Config;
+
+#[derive(Debug, thiserror::Error)]
+#[error("PQ mining RPC identity verification failed: {0}")]
+struct IdentityMismatch(kaspa_rpc_core::RpcError);
+
+/// Each transport is verified before it can supply work. `connect` deliberately
+/// disables transparent reconnect, which would otherwise bypass this check.
+async fn connect_verified(url: &str, payout: &Address) -> anyhow::Result<GrpcClient> {
+    let client = GrpcClient::connect(url.to_owned()).await?;
+    let server_info = match client.get_server_info().await {
+        Ok(info) => info,
+        Err(error) => {
+            let _ = client.disconnect().await;
+            return Err(error.into());
+        }
+    };
+    if payout.prefix == Prefix::PqDevnet {
+        let params = pq_devnet_params();
+        if let Err(error) = server_info.verify_pq_identity(Hash::from_bytes(params.pq_chain_id.unwrap()), params.genesis.hash) {
+            let _ = client.disconnect().await;
+            return Err(IdentityMismatch(error).into());
+        }
+    }
+    info!("Connected to {} (network: {:?}, synced: {})", server_info.server_version, server_info.network_id, server_info.is_synced);
+    Ok(client)
+}
 
 /// Mining statistics
 #[derive(Debug, Default)]
@@ -51,25 +79,24 @@ pub struct Miner {
     payout_address: Address,
     stats: Arc<MiningStats>,
     should_stop: Arc<AtomicBool>,
+    stop_notify: Notify,
 }
 
 impl Miner {
     pub async fn new(config: Config) -> anyhow::Result<Self> {
         info!("Connecting to node at {}", config.node_url);
-        let client = GrpcClient::connect(config.node_url.clone()).await?;
-
-        // Verify connection
-        let server_info = client.get_server_info().await?;
-        info!(
-            "Connected to {} (network: {:?}, synced: {})",
-            server_info.server_version, server_info.network_id, server_info.is_synced
-        );
-
-        // Parse payout address
         let payout_address: Address = config.payout_address.as_str().try_into()?;
+        let client = connect_verified(&config.node_url, &payout_address).await?;
         info!("Payout address: {}", payout_address);
 
-        Ok(Self { config, client, payout_address, stats: Arc::new(MiningStats::new()), should_stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Self {
+            config,
+            client,
+            payout_address,
+            stats: Arc::new(MiningStats::new()),
+            should_stop: Arc::new(AtomicBool::new(false)),
+            stop_notify: Notify::new(),
+        })
     }
 
     /// Run the mining loop
@@ -83,18 +110,41 @@ impl Miner {
         }
 
         let extra_data: RpcExtraData = self.config.extra_data.as_bytes().to_vec();
+        let pq = self.payout_address.prefix == Prefix::PqDevnet;
+        let mut client = Some(self.client.clone());
 
         loop {
             if self.should_stop.load(Ordering::Acquire) {
                 break;
             }
 
+            if client.is_none() {
+                self.wait_or_stop(Duration::from_secs(1)).await;
+                if self.should_stop.load(Ordering::Acquire) {
+                    break;
+                }
+                match connect_verified(&self.config.node_url, &self.payout_address).await {
+                    Ok(connected) => client = Some(connected),
+                    Err(error) if error.is::<IdentityMismatch>() => return Err(error),
+                    Err(error) => {
+                        warn!("Node unavailable; retrying a fresh verified connection: {error}");
+                        continue;
+                    }
+                }
+            }
+            let rpc = client.as_ref().unwrap();
+
             // Get block template
-            let template = match self.client.get_block_template(self.payout_address.clone(), extra_data.clone()).await {
+            let template = match rpc.get_block_template(self.payout_address.clone(), extra_data.clone()).await {
                 Ok(t) => t,
                 Err(e) => {
                     error!("Failed to get block template: {}", e);
-                    sleep(Duration::from_secs(1)).await;
+                    if pq {
+                        let _ = rpc.disconnect().await;
+                        client = None;
+                    } else {
+                        self.wait_or_stop(Duration::from_secs(1)).await;
+                    }
                     continue;
                 }
             };
@@ -118,7 +168,7 @@ impl Miner {
                     let mut block = template.block;
                     block.header.nonce = nonce;
 
-                    match self.client.submit_block(block, false).await {
+                    match rpc.submit_block(block, false).await {
                         Ok(response) => {
                             if response.report.is_success() {
                                 self.stats.blocks_found.fetch_add(1, Ordering::Release);
@@ -132,6 +182,12 @@ impl Miner {
                         }
                         Err(e) => {
                             error!("Failed to submit block: {}", e);
+                            if pq {
+                                let _ = rpc.disconnect().await;
+                                client = None;
+                                // Never replay an old template after reconnecting.
+                                continue;
+                            }
                         }
                     }
                 }
@@ -146,11 +202,23 @@ impl Miner {
                 // Clamp to safe range: 0.001..1000 BPS to prevent Duration overflow
                 let safe_bps = target_bps.clamp(0.001, 1000.0);
                 let delay = Duration::from_secs_f64(1.0 / safe_bps);
-                sleep(delay).await;
+                self.wait_or_stop(delay).await;
             }
         }
 
+        if pq && let Some(client) = client {
+            let _ = client.disconnect().await;
+        }
         Ok(())
+    }
+
+    async fn wait_or_stop(&self, delay: Duration) {
+        if !self.should_stop.load(Ordering::Acquire) {
+            tokio::select! {
+                _ = sleep(delay) => {}
+                _ = self.stop_notify.notified() => {}
+            }
+        }
     }
 
     /// Mine a single block, returns the nonce if found
@@ -188,6 +256,7 @@ impl Miner {
     /// Stop the miner
     pub fn stop(&self) {
         self.should_stop.store(true, Ordering::Release);
+        self.stop_notify.notify_one();
     }
 
     /// Get mining statistics
@@ -212,7 +281,7 @@ fn search_nonce_batch(pow_state: &PowState, nonces: Range<u64>, stats: &MiningSt
 }
 
 #[cfg(test)]
-mod tests {
+mod counter_tests {
     use super::*;
     use kaspa_consensus_core::config::genesis::pq_devnet_genesis;
 
@@ -236,5 +305,122 @@ mod tests {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
         assert!(pool.install(|| search_nonce_batch(&state, 0..128, &stats)).is_none());
         assert_eq!(stats.hashes_computed.load(Ordering::Relaxed), 128);
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::config::MiningMode;
+    use kaspa_addresses::Version;
+    use kaspa_consensus_core::config::params::DEVNET_PARAMS;
+    use kaspa_testing_integration::common::daemon::{ClientManager, Daemon};
+    use kaspad_lib::args::Args;
+    use tokio::time::timeout;
+
+    async fn wait_for_blocks(miner: &Miner, rpc: &GrpcClient, minimum: u64, previous_daa: u64) {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                if miner.stats.blocks_found.load(Ordering::Acquire) >= minimum
+                    && rpc.get_block_dag_info().await.unwrap().virtual_daa_score > previous_daa
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the solo miner did not submit accepted blocks");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pq_solo_miner_reconnects_and_refuses_wrong_identity() {
+        // Keep the daemon-owning future alive until panic so failed DB evidence
+        // is preserved by the shared harness on a timeout too.
+        let mut scenario = Box::pin(run_lifecycle());
+        let completed = timeout(Duration::from_secs(90), scenario.as_mut()).await;
+        assert!(completed.is_ok(), "PQ solo miner lifecycle exceeded its bounded budget");
+    }
+
+    async fn run_lifecycle() {
+        kaspa_alloc::init_allocator_with_default_settings();
+        assert!(!pq_devnet_params().skip_proof_of_work);
+        let args = Args {
+            pq_devnet: true,
+            enable_unsynced_mining: true,
+            disable_dns_seeding: true,
+            disable_upnp: true,
+            outbound_target: 0,
+            block_template_cache_lifetime: Some(0),
+            ram_scale: 0.25,
+            ..Default::default()
+        };
+        let mut node = Daemon::new_random_with_args(args, 32);
+        let rpc = node.start().await;
+        let network = rpc.get_server_info().await.unwrap().network_id;
+        let directory = node.args.read().appdir.clone().unwrap();
+        let config = Config {
+            mining_mode: MiningMode::Solo,
+            node_url: format!("grpc://127.0.0.1:{}", node.rpc_port),
+            stratum_url: String::new(),
+            stratum_worker: String::new(),
+            payout_address: Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string(),
+            threads: 1,
+            target_bps: Some(20.0),
+            extra_data: "pq-miner-reconnect-test".into(),
+            stats_host: std::net::Ipv4Addr::LOCALHOST.into(),
+            stats_port: 0,
+        };
+        let miner = Arc::new(Miner::new(config.clone()).await.unwrap());
+        let running = tokio::spawn({
+            let miner = miner.clone();
+            async move { miner.run().await }
+        });
+        wait_for_blocks(&miner, &rpc, 2, 0).await;
+        let checkpoint = rpc.get_block_dag_info().await.unwrap();
+        rpc.disconnect().await.unwrap();
+        node = node.reopen(32);
+        assert_eq!(node.args.read().appdir.as_deref(), Some(directory.as_str()));
+        let rpc = node.start().await;
+        rpc.get_block(checkpoint.sink, false).await.expect("the pre-restart accepted block must persist");
+        let before = miner.stats.blocks_found.load(Ordering::Acquire);
+        wait_for_blocks(&miner, &rpc, before + 2, checkpoint.virtual_daa_score).await;
+        eprintln!("PQ_SOLO_MINER_RECONNECT PASS: accepted real-PoW blocks before and after same-directory node restart");
+
+        // A long pacing interval must not delay an explicit miner stop.
+        let mut slow_config = config.clone();
+        slow_config.target_bps = Some(0.001);
+        let slow = Arc::new(Miner::new(slow_config).await.unwrap());
+        let slow_running = tokio::spawn({
+            let slow = slow.clone();
+            async move { slow.run().await }
+        });
+        wait_for_blocks(&slow, &rpc, 1, checkpoint.virtual_daa_score).await;
+        slow.stop();
+        timeout(Duration::from_secs(2), slow_running).await.expect("stop must interrupt pacing").unwrap().unwrap();
+
+        let mut replacement_args = node.args.read().clone();
+        replacement_args.pq_devnet = false;
+        replacement_args.devnet = true;
+        rpc.disconnect().await.unwrap();
+        node.shutdown();
+        drop(node);
+        let mut replacement = Daemon::with_manager(Arc::new(ClientManager::new(replacement_args)), 32);
+        let rpc = replacement.start().await;
+        let identity = rpc.get_server_info().await.unwrap();
+        assert_eq!(identity.network_id, network, "a matching legacy network name alone must not authorize PQ mining");
+        assert!(identity.pq_chain_id.is_none());
+        let startup_error = Miner::new(config).await.err().expect("startup must reject a wrong PQ identity");
+        assert!(startup_error.is::<IdentityMismatch>(), "unexpected startup error: {startup_error:#}");
+        let reconnect_error = timeout(Duration::from_secs(20), running)
+            .await
+            .expect("reconnect must reach the identity gate")
+            .unwrap()
+            .expect_err("wrong identity must stop the miner");
+        assert!(reconnect_error.is::<IdentityMismatch>(), "unexpected reconnect error: {reconnect_error:#}");
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, DEVNET_PARAMS.genesis.hash);
+        rpc.disconnect().await.unwrap();
+        replacement.shutdown();
+        eprintln!("PQ_SOLO_MINER_IDENTITY PASS: startup and reconnect reject the same-name legacy profile before mining");
     }
 }

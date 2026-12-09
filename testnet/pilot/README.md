@@ -184,6 +184,10 @@ Run the focused process tests with `python3 -m unittest discover -s testnet/pilo
 `smoke.py --binary-dir ABS --work-dir EMPTY --evidence-dir OUTPUT` uses disposable
 test wallets, real nodes/PoW, two then three miners, quiescent convergence and
 persistent restart. Its public CI test password is never an operator credential.
-The shared-pilot workflow records the exact source and binary hashes. This smoke
+The shared-pilot workflow also runs the native solo-miner recovery regression
+from Mining #62 on the same source: a running miner reconnects after a node
+restart, rechecks network identity and rejects a replacement with the wrong
+identity. This is distinct from `pilot restart`, which stops miners first.
+The workflow records the exact source and binary hashes. This smoke
 does not replace the existing H3 → H4 → H5 payment/recovery qualification, Services
 release checks, full-depth mining recovery or a measured run on the actual server.

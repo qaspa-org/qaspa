@@ -47,9 +47,24 @@ jobs:
         with:
           key: shared-pilot
       - name: Miner validation and loopback statistics
-        run: cargo test --release --locked -p miner-agent --bin miner-agent
+        run: cargo test --release --locked -p miner-agent --bin miner-agent -- --skip miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity
       - name: Build exact native node, miner and wallet
         run: cargo build --release --locked -p kaspad -p miner-agent -p kaspa-cli --bin kaspad --bin miner-agent --bin kaspa-cli
+      - name: Native verified solo recovery on the combined source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pilot-evidence
+          export TMPDIR="$RUNNER_TEMP/pilot-native-recovery"
+          mkdir -p "$TMPDIR"
+          git rev-parse HEAD > pilot-evidence/native-solo-source.txt
+          cargo test --release --locked -p miner-agent --bin miner-agent \
+            miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity \
+            -- --exact --nocapture --test-threads=1 \
+            2>&1 | tee pilot-evidence/native-solo-recovery.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' pilot-evidence/native-solo-recovery.log
+          grep -F 'PQ_SOLO_MINER_RECONNECT PASS:' pilot-evidence/native-solo-recovery.log
+          grep -F 'PQ_SOLO_MINER_IDENTITY PASS:' pilot-evidence/native-solo-recovery.log
       - name: Three-node persistent mining smoke
         shell: bash
         run: |
