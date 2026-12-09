@@ -127,13 +127,15 @@ where
 {
     let mut i: u64 = 0;
     loop {
-        i += 1;
-        tokio::time::sleep(Duration::from_millis(sleep_millis)).await;
+        // Check immediately; callers often arrive after the awaited event has
+        // already updated local wallet state. Keep the same maximum wait window.
         if success().await {
             break;
         } else if i >= max_iterations {
             panic!("{}", panic_message);
         }
+        i += 1;
+        tokio::time::sleep(Duration::from_millis(sleep_millis)).await;
     }
 }
 
@@ -350,9 +352,7 @@ pub async fn mine_block(pay_address: Address, submitting_client: &GrpcClient, li
     // Discard notifications from previous blocks so this helper waits only for the block it submits.
     listening_clients.iter().for_each(|x| {
         x.block_added_listener().unwrap().drain();
-        if let Some(listener) = x.virtual_daa_score_changed_listener() {
-            listener.drain();
-        }
+        x.virtual_daa_score_changed_listener().unwrap().drain();
     });
 
     // Mine a block

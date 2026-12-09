@@ -17,7 +17,7 @@ crate-type = ["rlib", "cdylib"]
 default = []
 
 [dependencies]
-async-std.workspace = true
+async-lock.workspace = true
 async-trait.workspace = true
 kaspa-cli.workspace = true
 kaspa-wallet-core.workspace = true

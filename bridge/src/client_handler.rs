@@ -17,7 +17,17 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
 static BIG_JOB_REGEX: once_cell::sync::Lazy<Regex> =
-    once_cell::sync::Lazy::new(|| Regex::new(r".*(BzMiner|IceRiverMiner).*").unwrap());
+    once_cell::sync::Lazy::new(|| Regex::new(r"(?i).*(BzMiner|IceRiverMiner).*").unwrap());
+
+fn is_iceriver_miner(remote_app: &str) -> bool {
+    let remote_app = remote_app.to_ascii_lowercase();
+    remote_app.contains("iceriver") || remote_app.contains("icemining") || remote_app.contains("icm")
+}
+
+fn is_bitmain_miner(remote_app: &str) -> bool {
+    let remote_app = remote_app.to_ascii_lowercase();
+    remote_app.contains("godminer") || remote_app.contains("bitmain") || remote_app.contains("antminer")
+}
 
 const BALANCE_DELAY: Duration = Duration::from_secs(60);
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -42,7 +52,8 @@ impl ClientHandler {
 
         Self {
             clients: Arc::new(Mutex::new(HashMap::new())),
-            client_counter: AtomicI32::new(0),
+            // 0 is reserved for "not assigned" in StratumContext::id().
+            client_counter: AtomicI32::new(1),
             min_share_diff,
             _extranonce_size: extranonce_size,
             _max_extranonce: max_extranonce,
@@ -73,10 +84,18 @@ impl ClientHandler {
         let ctx_clone = Arc::clone(&ctx);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            if !ctx_clone.worker_name.lock().is_empty() {
+            if !ctx_clone.wallet_addr.lock().is_empty() {
                 share_handler.get_create_stats(&ctx_clone);
             }
         });
+    }
+
+    /// Sync Prometheus session metrics for an authorized worker (hashrate/uptime labels).
+    pub fn sync_worker_prom_metrics(&self, ctx: &StratumContext) {
+        if ctx.wallet_addr.lock().is_empty() {
+            return;
+        }
+        self.share_handler.get_create_stats(ctx);
     }
 
     /// Assign extranonce to a client based on detected miner type
@@ -87,9 +106,7 @@ impl ClientHandler {
         // Detect miner type and determine required extranonce size
         // Bitmain (GodMiner) requires extranonce_size = 0 (no extranonce)
         // IceRiver, BzMiner, Goldshell require extranonce_size = 2
-        let remote_app_lower = remote_app.to_lowercase();
-        let is_bitmain =
-            remote_app_lower.contains("godminer") || remote_app_lower.contains("bitmain") || remote_app_lower.contains("antminer");
+        let is_bitmain = is_bitmain_miner(remote_app);
 
         let required_extranonce_size = if is_bitmain { 0 } else { 2 };
 
@@ -145,13 +162,7 @@ impl ClientHandler {
 
         let is_unauthed = wallet_addr.is_empty() && worker_name.is_empty();
         if !is_unauthed {
-            record_disconnect(&crate::prom::WorkerContext {
-                instance_id: self.instance_id.clone(),
-                worker_name: worker_name.clone(),
-                miner: remote_app,
-                wallet: wallet_addr.clone(),
-                ip: format!("{}:{}", ctx.remote_addr(), ctx.remote_port()),
-            });
+            record_disconnect(&WorkerContext::from_stratum(&self.instance_id, ctx, &remote_app));
         }
     }
 
@@ -201,11 +212,11 @@ impl ClientHandler {
             let state = GetMiningState(&client_clone);
 
             // Get client info
-            let (wallet_addr, remote_app, canxium_addr) = {
-                let wallet = client_clone.wallet_addr.lock().clone();
+            let (wallet_addr, remote_app, canxium_addr, authorization_epoch) = {
+                let (wallet, epoch) = client_clone.authorization_snapshot();
                 let app = client_clone.remote_app.lock().clone();
                 let canx = client_clone.canxium_addr.lock().clone();
-                (wallet, app, canx)
+                (wallet, app, canx, epoch)
             };
 
             debug!("send_immediate_job: fetching block template for client {} (wallet: {})", client_clone.remote_addr, wallet_addr);
@@ -283,11 +294,20 @@ impl ClientHandler {
                 }
             };
 
-            // Create Job struct with both block and pre_pow_hash
-            let job = Job { block: block.clone(), pre_pow_hash };
+            // Store the exact payout used for this template alongside the job
+            let job = Job { block: block.clone(), pre_pow_hash, payout_address: wallet_addr.clone(), authorization_epoch };
 
             // Add job
-            let job_id = state.add_job(job);
+            let job_id = {
+                // A slow template response from the previous authorization must
+                // never publish new work after the miner changes payout.
+                let current = client_clone.wallet_addr.lock();
+                if *current != job.payout_address || client_clone.authorization_epoch() != job.authorization_epoch {
+                    debug!("Discarding job for superseded payout on {}", client_clone.remote_addr);
+                    return;
+                }
+                state.add_job(job)
+            };
             let counter_after = state.current_job_counter();
             let stored_ids = state.get_stored_job_ids();
             debug!(
@@ -295,9 +315,9 @@ impl ClientHandler {
                 job_id, client_clone.remote_addr, counter_after, stored_ids
             );
 
-            // Initialize state if first time
+            // Initialize state if first time. Do not publish "initialized"
+            // until a difficulty message actually reaches this connection.
             if !state.is_initialized() {
-                state.set_initialized(true);
                 let use_big_job = BIG_JOB_REGEX.is_match(&remote_app);
                 state.set_use_big_job(use_big_job);
 
@@ -308,19 +328,7 @@ impl ClientHandler {
                 stratum_diff.set_diff_value_for_miner(min_diff, &remote_app_clone);
                 state.set_stratum_diff(stratum_diff);
 
-                // Update worker difficulty metric
-                let wallet_addr = client_clone.wallet_addr.lock().clone();
-                let worker_name = client_clone.worker_name.lock().clone();
-                update_worker_difficulty(
-                    &WorkerContext {
-                        instance_id: instance_id.clone(),
-                        worker_name: worker_name.clone(),
-                        miner: remote_app_clone.clone(),
-                        wallet: wallet_addr.clone(),
-                        ip: format!("{}:{}", client_clone.remote_addr(), client_clone.remote_port()),
-                    },
-                    min_diff,
-                );
+                update_worker_difficulty(&WorkerContext::from_stratum(&instance_id, &client_clone, &remote_app_clone), min_diff);
 
                 let target = state.stratum_diff().map(|d| d.target_value.clone()).unwrap_or_else(BigUint::zero);
                 let target_bytes = target.to_bytes_be();
@@ -340,23 +348,14 @@ impl ClientHandler {
 
             // Update metric to ensure displayed difficulty matches what we're sending
             // (This handles the case where state was already initialized but metric wasn't updated)
-            let wallet_addr = client_clone.wallet_addr.lock().clone();
-            let worker_name = client_clone.worker_name.lock().clone();
-            let remote_app = client_clone.remote_app.lock().clone();
-            update_worker_difficulty(
-                &WorkerContext {
-                    instance_id: instance_id.clone(),
-                    worker_name: worker_name.clone(),
-                    miner: remote_app.clone(),
-                    wallet: wallet_addr.clone(),
-                    ip: format!("{}:{}", client_clone.remote_addr(), client_clone.remote_port()),
-                },
-                current_diff,
-            );
+            update_worker_difficulty(&WorkerContext::from_stratum(&instance_id, &client_clone, &remote_app), current_diff);
 
             debug!("[DIFFICULTY] ===== SENDING DIFFICULTY TO {} =====", client_clone.remote_addr);
             debug!("[DIFFICULTY] Difficulty value: {} (from state: {})", current_diff, state.stratum_diff().is_some());
-            send_client_diff(&instance_id, &client_clone, &state, current_diff);
+            if !send_client_diff(&instance_id, &client_clone, &state, current_diff).await {
+                return;
+            }
+            state.set_initialized(true);
             share_handler.set_client_vardiff(&client_clone, min_diff);
             debug!("[DIFFICULTY] ===== DIFFICULTY SENT TO {} =====", client_clone.remote_addr);
 
@@ -364,11 +363,8 @@ impl ClientHandler {
             tokio::time::sleep(Duration::from_millis(100)).await;
 
             // Build job params - check if this is an IceRiver or Bitmain miner
-            let remote_app_lower = remote_app.to_lowercase();
-            let is_iceriver =
-                remote_app_lower.contains("iceriver") || remote_app_lower.contains("icemining") || remote_app_lower.contains("icm");
-            let is_bitmain =
-                remote_app_lower.contains("godminer") || remote_app_lower.contains("bitmain") || remote_app_lower.contains("antminer");
+            let is_iceriver = is_iceriver_miner(&remote_app);
+            let is_bitmain = is_bitmain_miner(&remote_app);
 
             debug!("[JOB] ===== BUILDING JOB FOR {} =====", client_clone.remote_addr);
             debug!("[JOB] Job ID: {}", job_id);
@@ -447,6 +443,13 @@ impl ClientHandler {
                 job_params.len()
             );
 
+            // An earlier template can finish formatting after reauthorization;
+            // never notify a miner about a job issued for a superseded payout.
+            if client_clone.authorization_snapshot() != (wallet_addr.clone(), authorization_epoch) {
+                debug!("Discarding obsolete job {} before notify", job_id);
+                return;
+            }
+
             // IceRiver expects minimal notification format (method + params only, no id or jsonrpc)
             // Send job ID in mining.notify
             let send_result = if is_iceriver {
@@ -473,15 +476,7 @@ impl ClientHandler {
                 }
                 debug!("[JOB] ===== JOB SEND FAILED FOR {} =====", client_clone.remote_addr);
             } else {
-                let wallet_addr_str = wallet_addr.clone();
-                let worker_name = client_clone.worker_name.lock().clone();
-                record_new_job(&crate::prom::WorkerContext {
-                    instance_id: instance_id.clone(),
-                    worker_name: worker_name.clone(),
-                    miner: String::new(),
-                    wallet: wallet_addr_str.clone(),
-                    ip: format!("{}:{}", client_clone.remote_addr(), client_clone.remote_port()),
-                });
+                record_new_job(&WorkerContext::from_stratum(&instance_id, &client_clone, ""));
                 debug!("[JOB] Successfully sent job ID {} to client {}", job_id, client_clone.remote_addr);
                 debug!("[JOB] ===== JOB SENT SUCCESSFULLY TO {} =====", client_clone.remote_addr);
             }
@@ -561,11 +556,11 @@ impl ClientHandler {
                 );
 
                 // Get block template
-                let (wallet_addr, remote_app, canxium_addr) = {
-                    let wallet = client_clone.wallet_addr.lock().clone();
+                let (wallet_addr, remote_app, canxium_addr, authorization_epoch) = {
+                    let (wallet, epoch) = client_clone.authorization_snapshot();
                     let app = client_clone.remote_app.lock().clone();
                     let canx = client_clone.canxium_addr.lock().clone();
-                    (wallet, app, canx)
+                    (wallet, app, canx, epoch)
                 };
 
                 let template_result = kaspa_api_clone.get_block_template(&wallet_addr, &remote_app, &canxium_addr).await;
@@ -616,11 +611,20 @@ impl ClientHandler {
                     }
                 };
 
-                // Create Job struct with both block and pre_pow_hash
-                let job = Job { block: block.clone(), pre_pow_hash };
+                // Store the exact payout used for this template alongside the job
+                let job = Job { block: block.clone(), pre_pow_hash, payout_address: wallet_addr.clone(), authorization_epoch };
 
                 // Add job
-                let job_id = state.add_job(job);
+                let job_id = {
+                    // A slow template response from the previous authorization must
+                    // never publish new work after the miner changes payout.
+                    let current = client_clone.wallet_addr.lock();
+                    if *current != job.payout_address || client_clone.authorization_epoch() != job.authorization_epoch {
+                        debug!("Discarding job for superseded payout on {}", client_clone.remote_addr);
+                        return;
+                    }
+                    state.add_job(job)
+                };
                 let counter_after = state.current_job_counter();
                 let stored_ids = state.get_stored_job_ids();
                 debug!(
@@ -628,9 +632,9 @@ impl ClientHandler {
                     job_id, client_clone.remote_addr, counter_after, stored_ids
                 );
 
-                // Initialize state if first time (per-client state initialization)
+                // Do not publish "initialized" before sending difficulty:
+                // a parallel immediate-job task could otherwise skip it.
                 if !state.is_initialized() {
-                    state.set_initialized(true);
                     let use_big_job = BIG_JOB_REGEX.is_match(&remote_app);
                     state.set_use_big_job(use_big_job);
 
@@ -642,19 +646,7 @@ impl ClientHandler {
                     stratum_diff.set_diff_value_for_miner(min_diff, &remote_app);
                     state.set_stratum_diff(stratum_diff);
 
-                    // Update worker difficulty metric
-                    let wallet_addr = client_clone.wallet_addr.lock().clone();
-                    let worker_name = client_clone.worker_name.lock().clone();
-                    update_worker_difficulty(
-                        &WorkerContext {
-                            instance_id: instance_id.clone(),
-                            worker_name: worker_name.clone(),
-                            miner: remote_app.clone(),
-                            wallet: wallet_addr.clone(),
-                            ip: format!("{}:{}", client_clone.remote_addr(), client_clone.remote_port()),
-                        },
-                        min_diff,
-                    );
+                    update_worker_difficulty(&WorkerContext::from_stratum(&instance_id, &client_clone, &remote_app), min_diff);
 
                     let target = state.stratum_diff().map(|d| d.target_value.clone()).unwrap_or_else(BigUint::zero);
                     let target_bytes = target.to_bytes_be();
@@ -665,7 +657,10 @@ impl ClientHandler {
                         target_bytes.len(),
                         target_bytes.len() * 8
                     );
-                    send_client_diff(&instance_id, &client_clone, &state, min_diff);
+                    if !send_client_diff(&instance_id, &client_clone, &state, min_diff).await {
+                        return;
+                    }
+                    state.set_initialized(true);
                     share_handler.set_client_vardiff(&client_clone, min_diff);
                 } else {
                     // Check for vardiff update
@@ -688,21 +683,11 @@ impl ClientHandler {
                             stratum_diff.set_diff_value_for_miner(var_diff, &remote_app);
                             state.set_stratum_diff(stratum_diff);
 
-                            // Update worker difficulty metric
-                            let wallet_addr = client_clone.wallet_addr.lock().clone();
-                            let worker_name = client_clone.worker_name.lock().clone();
-                            update_worker_difficulty(
-                                &WorkerContext {
-                                    instance_id: instance_id.clone(),
-                                    worker_name: worker_name.clone(),
-                                    miner: remote_app.clone(),
-                                    wallet: wallet_addr.clone(),
-                                    ip: format!("{}:{}", client_clone.remote_addr(), client_clone.remote_port()),
-                                },
-                                var_diff,
-                            );
+                            update_worker_difficulty(&WorkerContext::from_stratum(&instance_id, &client_clone, &remote_app), var_diff);
 
-                            send_client_diff(&instance_id, &client_clone, &state, var_diff);
+                            if !send_client_diff(&instance_id, &client_clone, &state, var_diff).await {
+                                return;
+                            }
                             share_handler.start_client_vardiff(&client_clone);
                         }
                     }
@@ -711,13 +696,8 @@ impl ClientHandler {
                 // Build job params
                 // Check if this is an IceRiver or Bitmain miner - they need single hex string format
                 let remote_app = client_clone.remote_app.lock().clone();
-                let remote_app_lower = remote_app.to_lowercase();
-                let is_iceriver = remote_app_lower.contains("iceriver")
-                    || remote_app_lower.contains("icemining")
-                    || remote_app_lower.contains("icm");
-                let is_bitmain = remote_app_lower.contains("godminer")
-                    || remote_app_lower.contains("bitmain")
-                    || remote_app_lower.contains("antminer");
+                let is_iceriver = is_iceriver_miner(&remote_app);
+                let is_bitmain = is_bitmain_miner(&remote_app);
 
                 debug!(
                     "[JOB] new_block_available: client {}, is_iceriver: {}, is_bitmain: {}, use_big_job: {}",
@@ -755,17 +735,9 @@ impl ClientHandler {
 
                 // IceRiver expects minimal notification format (method + params only, no id or jsonrpc)
                 // This matches StratumNotification format used by the stratum crate
-                let is_iceriver_client = {
-                    let remote_app = client_clone.remote_app.lock();
-                    remote_app.contains("IceRiver")
-                };
-                let is_bitmain_client = {
-                    let remote_app = client_clone.remote_app.lock();
-                    let remote_app_lower = remote_app.to_lowercase();
-                    remote_app_lower.contains("godminer")
-                        || remote_app_lower.contains("bitmain")
-                        || remote_app_lower.contains("antminer")
-                };
+                // Reuse the same case-insensitive detection as the job-parameter builder.
+                let is_iceriver_client = is_iceriver;
+                let is_bitmain_client = is_bitmain;
 
                 debug!(
                     "new_block_available: sending job ID {} to client {} (params count: {}, is_iceriver: {}, is_bitmain: {})",
@@ -775,6 +747,11 @@ impl ClientHandler {
                     is_iceriver_client,
                     is_bitmain_client
                 );
+
+                if client_clone.authorization_snapshot() != (wallet_addr.clone(), authorization_epoch) {
+                    debug!("Discarding obsolete job {} before notify", job_id);
+                    return;
+                }
 
                 // Send job ID in mining.notify
                 // })
@@ -802,15 +779,7 @@ impl ClientHandler {
                         error!("new_block_available: failed to send job {} to client {}: {}", job_id, client_clone.remote_addr, e);
                     }
                 } else {
-                    let wallet_addr_str = wallet_addr.clone();
-                    let worker_name = client_clone.worker_name.lock().clone();
-                    record_new_job(&crate::prom::WorkerContext {
-                        instance_id: instance_id.clone(),
-                        worker_name: worker_name.clone(),
-                        miner: String::new(),
-                        wallet: wallet_addr_str.clone(),
-                        ip: format!("{}:{}", client_clone.remote_addr(), client_clone.remote_port()),
-                    });
+                    record_new_job(&WorkerContext::from_stratum(&instance_id, &client_clone, ""));
                     debug!("new_block_available: successfully sent job ID {} to client {}", job_id, client_clone.remote_addr);
                 }
             });
@@ -843,36 +812,87 @@ impl ClientHandler {
     }
 }
 
-// Send difficulty update to client
-fn send_client_diff(instance_id: &str, client: &StratumContext, _state: &MiningState, diff: f64) {
+// Send difficulty before the associated job notification, never on a
+// racing detached task. This retains the existing Stratum wire shape.
+async fn send_client_diff(instance_id: &str, client: &StratumContext, _state: &MiningState, diff: f64) -> bool {
     debug!("[DIFFICULTY] Building difficulty message for {}", client.remote_addr);
 
-    let instance_id = instance_id.to_string();
-
-    // Send diffValue directly as a number
     let diff_value =
         serde_json::Value::Number(serde_json::Number::from_f64(diff).unwrap_or_else(|| serde_json::Number::from(diff as u64)));
+    let diff_event =
+        JsonRpcEvent { jsonrpc: "2.0".to_string(), method: "mining.set_difficulty".to_string(), id: None, params: vec![diff_value] };
 
-    let client_clone = client.clone();
-    tokio::spawn(async move {
-        debug!("[DIFFICULTY] Sending mining.set_difficulty to {}", client_clone.remote_addr);
+    if let Err(e) = client.send(diff_event).await {
+        let wallet_addr = client.wallet_addr.lock().clone();
+        record_worker_error(instance_id, &wallet_addr, crate::errors::ErrorShortCode::FailedSetDiff.as_str());
+        error!("[DIFFICULTY] ERROR: Failed sending difficulty: {}", e);
+        return false;
+    }
+    debug!("[DIFFICULTY] Successfully sent difficulty {} to {}", diff, client.remote_addr);
+    true
+}
 
-        // Always use standard JSON-RPC format
-        let diff_event = JsonRpcEvent {
-            jsonrpc: "2.0".to_string(),
-            method: "mining.set_difficulty".to_string(),
-            id: None, // Go doesn't send ID for set_difficulty
-            params: vec![diff_value],
-        };
+#[cfg(test)]
+mod difficulty_order_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::sync::mpsc;
 
-        let send_result = client_clone.send(diff_event).await;
-
-        if let Err(e) = send_result {
-            let wallet_addr = client_clone.wallet_addr.lock().clone();
-            record_worker_error(&instance_id, &wallet_addr, crate::errors::ErrorShortCode::FailedSetDiff.as_str());
-            error!("[DIFFICULTY] ERROR: Failed sending difficulty: {}", e);
-            return;
+    #[test]
+    fn miner_mode_detection_is_case_insensitive_across_job_paths() {
+        for app in ["IceRiver KS2L", "iceriver ks2l", "ICEMINING", "ICM"] {
+            assert!(is_iceriver_miner(app), "{app} must use the IceRiver wire format");
         }
-        debug!("[DIFFICULTY] Successfully sent difficulty {} to {}", diff, client_clone.remote_addr);
-    });
+        for app in ["GodMiner", "godminer", "BITMAIN", "AntMiner"] {
+            assert!(is_bitmain_miner(app), "{app} must use the Bitmain extranonce policy");
+        }
+        for app in ["BzMiner", "bzminer", "IceRiverMiner", "iceriverminer"] {
+            assert!(BIG_JOB_REGEX.is_match(app), "{app} must use the large-job compatibility path");
+        }
+        assert!(!is_iceriver_miner("Bitmain Antminer"));
+        assert!(!is_bitmain_miner("IceRiver KS2L"));
+    }
+
+    #[tokio::test]
+    async fn first_connected_client_is_removed_by_existing_disconnect_callback() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 1, stream, Arc::new(MiningState::new()), tx);
+        let shares = Arc::new(ShareHandler::new("test".into()));
+        let handler = ClientHandler::new(shares, 8192.0, 2, "test".into());
+
+        handler.on_connect(Arc::clone(&ctx));
+        assert_eq!(ctx.id(), Some(1), "first client must not use reserved ID 0");
+        assert_eq!(handler.clients.lock().len(), 1);
+
+        ctx.disconnect();
+        let event = rx.try_recv().expect("the listener must receive disconnect");
+        handler.on_disconnect(&event);
+        assert!(handler.clients.lock().is_empty(), "first client must be removed");
+    }
+
+    #[tokio::test]
+    async fn difficulty_arrives_before_subsequent_mining_notify() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let miner = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let state = Arc::new(MiningState::new());
+        let ctx = StratumContext::new("127.0.0.1".into(), addr.port(), stream, Arc::clone(&state), tx);
+
+        assert!(send_client_diff("test", &ctx, &state, 8192.0).await);
+        ctx.send_notification("mining.notify", vec![serde_json::Value::String("job".into())]).await.unwrap();
+
+        let mut reader = BufReader::new(miner);
+        let mut first = String::new();
+        let mut second = String::new();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut first)).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut second)).await.unwrap().unwrap();
+
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&first).unwrap()["method"], "mining.set_difficulty");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&second).unwrap()["method"], "mining.notify");
+    }
 }

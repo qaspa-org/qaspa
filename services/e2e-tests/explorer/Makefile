@@ -1,4 +1,4 @@
-.PHONY: up down test test-only logs logs-filler logs-api logs-socket clean install testnet-up testnet-down
+.PHONY: up down test test-only logs logs-filler logs-api clean install testnet-up testnet-down
 
 COMPOSE_FILE = docker-compose.e2e.yml
 TESTNET_DIR = ../../../testnet
@@ -9,27 +9,24 @@ install:
 
 # Start testnet only (if not already running)
 testnet-up:
-	@echo "Building the miner-agent image required by the testnet controller..."
-	cd $(TESTNET_DIR) && make build-miner
-	@echo "Starting devnet, waiting for healthy nodes/controller, and creating three verified miner agents..."
+	@echo "Starting testnet..."
 	cd $(TESTNET_DIR) && make up-dag
 
-# Stop testnet and remove dynamically-created miner containers
+# Stop testnet
 testnet-down:
-	@docker ps -aq --filter "label=qaspa.cluster=testnet_local" --filter "label=qaspa.role=miner" --filter "name=qaspa_miner_e2e_miner_" | xargs -r docker rm -f
 	cd $(TESTNET_DIR) && make down
 
 # Start E2E services (assumes testnet is already running)
 up:
 	@echo "Checking if testnet is running..."
 	@docker ps | grep -q qaspa_seed || (echo "Testnet not running. Start with: make testnet-up" && exit 1)
-	@echo "Starting E2E services (db-filler, rest-api, Socket.IO)..."
-	docker compose -f $(COMPOSE_FILE) up -d --build --wait --wait-timeout 60
-	@echo "No fixture seeding is performed; tests consume live indexed devnet data."
-	@echo "E2E services started. The pytest suite verifies indexed block availability before exercising endpoints."
+	@echo "Starting E2E services (db-filler, rest-api)..."
+	docker compose -f $(COMPOSE_FILE) up -d --build
+	@echo "Waiting for the index to be ready (/ready: database, schema, index progress, freshness)..."
+	python3 helpers/wait_ready.py http://localhost:8080 300
+	@echo "E2E environment ready!"
 	@echo "REST API: http://localhost:8080"
 	@echo "Testnet Controller: http://localhost:8081"
-	@echo "Explorer Socket.IO: http://localhost:8082/ws/socket.io"
 
 # Stop E2E services only
 down:
@@ -40,8 +37,9 @@ test: up
 	pytest -v --tb=short tests/ || ($(MAKE) down && exit 1)
 	$(MAKE) down
 
-# Run tests only (assumes environment is already up)
+# Run tests only (assumes environment is already up; fails unless the index is ready)
 test-only:
+	python3 helpers/wait_ready.py http://localhost:8080 60
 	pytest -v --tb=short tests/
 
 # Run specific test file
@@ -65,9 +63,6 @@ logs-filler:
 logs-api:
 	docker compose -f $(COMPOSE_FILE) logs -f rest-api
 
-logs-socket:
-	docker compose -f $(COMPOSE_FILE) logs -f socket-server
-
 # Stop E2E services
 clean:
 	docker compose -f $(COMPOSE_FILE) down -v --remove-orphans
@@ -90,6 +85,3 @@ health:
 	@curl -s http://localhost:8080/ping && echo "" || echo "REST API not responding"
 	@echo "Checking Testnet Controller..."
 	@curl -s http://localhost:8081/health || echo "Controller not responding"
-	@echo "Checking Explorer Socket.IO..."
-	@curl -fsS http://localhost:8082/ >/dev/null && echo "Socket.IO service responding" || echo "Socket.IO service not responding"
-

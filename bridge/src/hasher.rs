@@ -1,6 +1,6 @@
 use kaspa_hashes::{BlockHash, HasherBase};
 use num_bigint::BigUint;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::{CheckedDiv, ToPrimitive, Zero};
 
 /// Maximum target value (2^224 - 1)
 /// This is 28 bytes = 56 hex characters = 224 bits = 2^224 - 1

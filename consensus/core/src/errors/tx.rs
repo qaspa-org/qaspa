@@ -6,6 +6,15 @@ use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 pub enum TxRuleError {
+    #[error("transaction is outside the supported compact PQ payment shape")]
+    UnsupportedPqShape,
+
+    #[error("output #{0} is not a compact PQ payment on this profile")]
+    UnsupportedPqOutput(usize),
+
+    #[error("input #{0} does not spend a compact PQ payment on this profile")]
+    UnsupportedPqInput(usize),
+
     #[error("transaction has no inputs")]
     NoTxInputs,
 

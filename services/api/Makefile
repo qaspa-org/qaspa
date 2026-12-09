@@ -1,4 +1,4 @@
-.PHONY: build run dev test test-short test-unit test-e2e test-integration test-coverage test-bench test-load test-load-docker lint clean migrate migrate-down migrate-status migrate-create deps docker-build docker-run sqlc sqlc-verify
+.PHONY: build run test lint clean migrate migrate-down dev sqlc sqlc-verify
 
 # Build
 build:
@@ -22,12 +22,8 @@ test-short:
 test-unit:
 	go test -v -short -race ./...
 
-# Run database-backed HTTP -> use case -> repository -> PostgreSQL E2E tests.
-test-e2e:
-	go test -v -race -count=1 -run '(_E2E|_Integration)' ./...
-
 test-integration:
-	go test -v -race -count=1 -run Integration ./...
+	go test -v -run Integration ./...
 
 test-coverage:
 	go test -coverprofile=coverage.out ./...

@@ -87,10 +87,6 @@ class QaspaAPIClient:
         """GET /info/blockdag"""
         return await self._get("/info/blockdag")
 
-    async def get_network_info(self) -> dict[str, Any]:
-        """GET /info/network"""
-        return await self._get("/info/network")
-
     async def get_coin_supply(self) -> dict[str, Any]:
         """GET /info/coinsupply"""
         return await self._get("/info/coinsupply")

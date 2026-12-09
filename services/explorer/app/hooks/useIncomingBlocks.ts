@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BlockOutput } from "../utils/block";
+import { parseSompi } from "../utils/sompi";
 import { useSocketRoom } from "./useSocketRoom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-export { getOutputAmount } from "../utils/block";
-export type { BlockOutput } from "../utils/block";
+// The socket server sends each output as an object; amounts are sompi decimal strings (services/socket/sockets/blocks.py)
+export interface BlockOutput {
+  address: string | null;
+  amount: string;
+  isStealth?: boolean;
+}
 
 export interface Block {
   block_hash: string;
@@ -14,13 +18,15 @@ export interface Block {
   txCount: number;
   isChainBlock?: boolean;
   stealthOutputCount?: number;
-  stealthAmount?: number;
-  totalAmount?: number;
+  stealthAmount?: string;
+  totalAmount?: string;
   txs: {
     txId: string;
     outputs: BlockOutput[];
   }[];
 }
+
+export const getOutputAmount = (output: BlockOutput): bigint => parseSompi(output.amount);
 
 export const useIncomingBlocks = () => {
   const [blocks, setBlocks] = useState<Block[]>([]);

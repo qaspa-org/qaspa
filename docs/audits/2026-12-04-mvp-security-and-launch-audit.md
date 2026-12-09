@@ -1,5 +1,7 @@
 # Qaspa MVP: технический аудит и план запуска (2026-12-04)
 
+> **Historical audit — reconciled 9 December 2026.** This records the 4–5 December baseline, not the current launch status or a completed security review. Master has since integrated Sync #29, Core #33, Mining #34, Services #35 and Wallet #37. Current product status and accepted Stage B scope are in [STATUS](../product/STATUS.md), [MVP](../product/QASPA_MVP.md), and [remaining acceptance ledger](../product/REMAINING_WORK_LEDGER.md). Old branch code and test claims are not current-head qualification. This integration retains only source-reviewed compatible fixes; the remainder of the original paused implementation is tracked separately. The original source remains pinned at `9d8c141f53bb12b5a1e49841254f737c6f66386c`.
+
 > Статус документа: рабочий аудит исходников, не security certification и не заявление о готовности mainnet.
 > Первоначальная база аудита: `master` / `e671e73775ea1a82fd066b29a162589edf77770a` (до восстановления сервисов). Актуальная повторная проверка: `master` / `d32b0316c63b20b87f9bd3341f498c777317cc72` и сервисные workflow runs `47381314529`, `47381314582`, `47381314658`, `47381314879` (2026-12-04). Изменения/новые проверки PR #20 отмечены отдельно и не считаются прошедшими до завершения CI.
 > Цель: минимальный самостоятельный PoW mainnet с обязательной постквантовой защитой всех spendable funds, CLI-кошельком, без премайна и без многомесячного публичного тестнета. Нельзя сокращать проверки критичного денежного пути.

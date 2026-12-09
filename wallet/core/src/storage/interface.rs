@@ -296,6 +296,46 @@ pub trait Interface: Send + Sync + AnySync {
     fn as_account_store(&self) -> Result<Arc<dyn AccountStore>>;
     fn as_address_book_store(&self) -> Result<Arc<dyn AddressBookStore>>;
     fn as_transaction_record_store(&self) -> Result<Arc<dyn TransactionRecordStore>>;
+
+    // ~~~ typed PQ payment keys (P1-04); see [`crate::storage::payment_keys`]
+
+    /// The decrypted payment key inventory.
+    async fn payment_keys(&self, _wallet_secret: &Secret) -> Result<PaymentKeyInventory> {
+        Err(Error::NotImplemented)
+    }
+
+    /// Generates and durably commits an uncovered batch of independent keys for `chain`. Nothing is exposed.
+    async fn generate_payment_key_batch(
+        &self,
+        _wallet_secret: &Secret,
+        _chain: [u8; 32],
+        _roles: Vec<(KeyRole, usize)>,
+    ) -> Result<u32> {
+        Err(Error::NotImplemented)
+    }
+
+    /// Restores `artifact` (an export read back from where it is kept) in an isolated profile, checks that it holds
+    /// batch `batch` exactly and records it as that batch's backup. Returns the artifact's SHA-256.
+    async fn verify_payment_key_backup(&self, _wallet_secret: &Secret, _batch: u32, _artifact: &[u8]) -> Result<[u8; 32]> {
+        Err(Error::NotImplemented)
+    }
+
+    /// Records the user's statement that the verified artifact is kept outside this device; the batch is then covered.
+    async fn acknowledge_payment_key_custody(
+        &self,
+        _wallet_secret: &Secret,
+        _batch: u32,
+        _artifact_sha256: [u8; 32],
+        _statement: &str,
+    ) -> Result<()> {
+        Err(Error::NotImplemented)
+    }
+
+    /// Reserves a covered key of `role` for `operation` (or returns the one it holds) and durably commits the
+    /// reservation before returning its destination.
+    async fn reserve_payment_key(&self, _wallet_secret: &Secret, _role: KeyRole, _operation: &str) -> Result<Address> {
+        Err(Error::NotImplemented)
+    }
 }
 
 downcast_sync!(dyn Interface);

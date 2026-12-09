@@ -345,8 +345,8 @@ impl TryFrom<IGeneratorSettingsObject> for GeneratorSettings {
         let fee_rate = args.get_f64("feeRate").ok().and_then(|v| (v.is_finite() && !v.is_nan() && v >= 1e-8).then_some(v));
 
         let final_priority_fee = args.get::<IFees>("priorityFee")?.try_into()?;
-        let fee_randomization_min = args.try_get_value("feeRandomizationMinSompi")?.map(|_| args.get_u64("feeRandomizationMinSompi")).transpose()?;
-        let fee_randomization_max = args.try_get_value("feeRandomizationMaxSompi")?.map(|_| args.get_u64("feeRandomizationMaxSompi")).transpose()?;
+        let fee_randomization_min = js_value_to_optional_u64(args.get_value("feeRandomizationMinSompi")?, "feeRandomizationMinSompi")?;
+        let fee_randomization_max = js_value_to_optional_u64(args.get_value("feeRandomizationMaxSompi")?, "feeRandomizationMaxSompi")?;
         let fee_randomization = build_fee_randomization(fee_randomization_min, fee_randomization_max)?;
 
         let generator_source = if let Ok(Some(context)) = args.try_cast_into::<UtxoContext>("entries") {

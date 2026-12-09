@@ -12,6 +12,7 @@ use kaspa_consensus_core::{
 /// find Consensus parameters for given Address
 pub fn get_consensus_params_by_address(address: &Address) -> Params {
     match address.prefix {
+        Prefix::PqDevnet => kaspa_consensus_core::config::params::pq_devnet_params(),
         Prefix::Mainnet => MAINNET_PARAMS,
         Prefix::Testnet => TESTNET_PARAMS,
         Prefix::Simnet => SIMNET_PARAMS,

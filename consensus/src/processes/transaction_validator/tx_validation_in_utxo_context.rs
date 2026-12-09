@@ -38,6 +38,17 @@ impl TransactionValidator {
         flags: TxValidationFlags,
         mass_and_feerate_threshold: Option<(u64, f64)>,
     ) -> TxResult<u64> {
+        // Type eligibility is independent of signature-verdict reuse. It must
+        // also hold on selected-parent SkipScriptChecks paths.
+        if self.pq_chain_id.is_some() {
+            use kaspa_txscript::script_class::ScriptClass;
+            for index in 0..tx.inputs().len() {
+                let entry = tx.utxo(index).ok_or(TxRuleError::MissingTxOutpoints)?;
+                if ScriptClass::from_script(&entry.script_public_key) != ScriptClass::PubKeyMLDSAHash {
+                    return Err(TxRuleError::UnsupportedPqInput(index));
+                }
+            }
+        }
         self.check_transaction_coinbase_maturity(tx, pov_daa_score)?;
         let total_in = self.check_transaction_input_amounts(tx)?;
         let total_out = Self::check_transaction_output_values(tx, total_in)?;
@@ -155,22 +166,39 @@ impl TransactionValidator {
     }
 
     pub fn check_scripts(&self, tx: &(impl VerifiableTransaction + Sync)) -> TxResult<()> {
-        check_scripts(&self.sig_cache, tx)
+        check_scripts_with_pq_chain_id(&self.sig_cache, tx, self.pq_chain_id)
     }
 }
 
 pub fn check_scripts(sig_cache: &Cache<SigCacheKey, bool>, tx: &(impl VerifiableTransaction + Sync)) -> TxResult<()> {
+    check_scripts_with_pq_chain_id(sig_cache, tx, None)
+}
+
+fn check_scripts_with_pq_chain_id(
+    sig_cache: &Cache<SigCacheKey, bool>,
+    tx: &(impl VerifiableTransaction + Sync),
+    chain_id: Option<[u8; 32]>,
+) -> TxResult<()> {
     if tx.inputs().len() > CHECK_SCRIPTS_PARALLELISM_THRESHOLD {
-        check_scripts_par_iter(sig_cache, tx)
+        check_scripts_par_iter_with_pq_chain_id(sig_cache, tx, chain_id)
     } else {
-        check_scripts_sequential(sig_cache, tx)
+        check_scripts_sequential_with_pq_chain_id(sig_cache, tx, chain_id)
     }
 }
 
 pub fn check_scripts_sequential(sig_cache: &Cache<SigCacheKey, bool>, tx: &impl VerifiableTransaction) -> TxResult<()> {
+    check_scripts_sequential_with_pq_chain_id(sig_cache, tx, None)
+}
+
+fn check_scripts_sequential_with_pq_chain_id(
+    sig_cache: &Cache<SigCacheKey, bool>,
+    tx: &impl VerifiableTransaction,
+    chain_id: Option<[u8; 32]>,
+) -> TxResult<()> {
     let reused_values = SigHashReusedValuesUnsync::new();
     for (i, (input, entry)) in tx.populated_inputs().enumerate() {
         TxScriptEngine::from_transaction_input(tx, input, i, entry, &reused_values, sig_cache)
+            .with_pq_chain_id(chain_id)
             .execute()
             .map_err(|err| map_script_err(err, input))?;
     }
@@ -178,10 +206,19 @@ pub fn check_scripts_sequential(sig_cache: &Cache<SigCacheKey, bool>, tx: &impl 
 }
 
 pub fn check_scripts_par_iter(sig_cache: &Cache<SigCacheKey, bool>, tx: &(impl VerifiableTransaction + Sync)) -> TxResult<()> {
+    check_scripts_par_iter_with_pq_chain_id(sig_cache, tx, None)
+}
+
+fn check_scripts_par_iter_with_pq_chain_id(
+    sig_cache: &Cache<SigCacheKey, bool>,
+    tx: &(impl VerifiableTransaction + Sync),
+    chain_id: Option<[u8; 32]>,
+) -> TxResult<()> {
     let reused_values = SigHashReusedValuesSync::new();
     (0..tx.inputs().len()).into_par_iter().try_for_each(|idx| {
         let (input, utxo) = tx.populated_input(idx);
         TxScriptEngine::from_transaction_input(tx, input, idx, utxo, &reused_values, sig_cache)
+            .with_pq_chain_id(chain_id)
             .execute()
             .map_err(|err| map_script_err(err, input))
     })
@@ -223,6 +260,48 @@ mod tests {
         tx2.inputs.push(tx2.inputs.last().unwrap().clone());
         entries2.push(entries2.last().unwrap().clone());
         (tx2, entries2)
+    }
+
+    #[test]
+    fn pq_coinbase_maturity_at_entry_boundary_and_reacceptance() {
+        let params = kaspa_consensus_core::config::params::pq_devnet_params();
+        let maturity = params.coinbase_maturity();
+        assert_eq!(maturity, 10);
+        let tv = TransactionValidator::new_for_tests(
+            params.max_tx_inputs,
+            params.max_tx_outputs,
+            params.max_signature_script_len,
+            params.max_script_public_key_len,
+            params.coinbase_payload_script_public_key_max_len,
+            maturity,
+            params.ghostdag_k(),
+            Default::default(),
+        )
+        .with_pq_chain_id(params.pq_chain_id);
+        let prev_tx_id = TransactionId::from_str("746915c8dfc5e1550eacbe1d87625a105750cf1a65aaddd1baa60f8bcf7e953c").unwrap();
+        let outpoint = TransactionOutpoint::new(prev_tx_id, 0);
+        let script = ScriptPublicKey::new(1, vec![0x42; 32].into());
+        let tx = Transaction::new(
+            0,
+            vec![TransactionInput::new(outpoint, vec![], 0, 1)],
+            vec![TransactionOutput::new(900_000, script.clone())],
+            0,
+            SubnetworkId::from_bytes([0; 20]),
+            0,
+            vec![],
+        );
+
+        // Separate validation contexts for the same unspent outpoint.
+        // Reaccepting it at a later entry DAA must move its eligibility boundary.
+        for (entry_daa, pov_daa, immature) in [(2, 11, true), (2, 12, false), (2, 13, false), (3, 12, true), (3, 13, false)] {
+            let populated = PopulatedTransaction::new(&tx, vec![UtxoEntry::new(1_000_000, script.clone(), entry_daa, true)]);
+            let expected =
+                if immature { Err(TxRuleError::ImmatureCoinbaseSpend(0, outpoint, entry_daa, pov_daa, maturity)) } else { Ok(()) };
+            assert_eq!(tv.check_transaction_coinbase_maturity(&populated, pov_daa), expected);
+        }
+
+        let ordinary = PopulatedTransaction::new(&tx, vec![UtxoEntry::new(1_000_000, script, 3, false)]);
+        assert_eq!(tv.check_transaction_coinbase_maturity(&ordinary, 3), Ok(()));
     }
 
     #[test]

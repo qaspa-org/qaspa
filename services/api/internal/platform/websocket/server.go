@@ -149,13 +149,13 @@ func isValidRoom(room Room) bool {
 // BroadcastToRoom sends an event to all clients in a room
 // Implements Broadcaster interface
 func (s *Server) BroadcastToRoom(room Room, event string, data interface{}) {
-	_, err := json.Marshal(data)
+	jsonData, err := json.Marshal(data)
 	if err != nil {
 		s.logger.Error("Failed to marshal broadcast data", zap.Error(err))
 		return
 	}
 
-	s.io.BroadcastToRoom("/", string(room), event, data)
+	s.io.BroadcastToRoom("/", string(room), event, string(jsonData))
 
 	s.logger.Debug("Broadcast to room",
 		zap.String("room", string(room)),
@@ -165,13 +165,13 @@ func (s *Server) BroadcastToRoom(room Room, event string, data interface{}) {
 
 // BroadcastToAll sends an event to all connected clients
 func (s *Server) BroadcastToAll(event string, data interface{}) {
-	_, err := json.Marshal(data)
+	jsonData, err := json.Marshal(data)
 	if err != nil {
 		s.logger.Error("Failed to marshal broadcast data", zap.Error(err))
 		return
 	}
 
-	s.io.BroadcastToNamespace("/", event, data)
+	s.io.BroadcastToNamespace("/", event, string(jsonData))
 
 	s.logger.Debug("Broadcast to all",
 		zap.String("event", event),

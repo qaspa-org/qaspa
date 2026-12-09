@@ -264,6 +264,15 @@ impl UtxosChangedSubscription {
             .collect_vec()
     }
 
+    fn canonical_addresses(&self, context: &SubscriptionContext) -> Vec<Address> {
+        self.indexes
+            .iter()
+            .filter_map(|(&index, &count)| {
+                (count > 0).then_some(()).and_then(|_| context.address_tracker.canonical_address_at_index(index))
+            })
+            .collect_vec()
+    }
+
     pub fn register(&mut self, addresses: Vec<Address>, context: &SubscriptionContext) -> Result<Vec<Address>> {
         context.address_tracker.register(&mut self.indexes, addresses)
     }
@@ -305,7 +314,7 @@ impl Compounded for UtxosChangedSubscription {
                         assert!(self.all > 0);
                         self.all -= 1;
                         if self.all == 0 {
-                            let addresses = self.to_addresses(Prefix::Mainnet, context);
+                            let addresses = self.canonical_addresses(context);
                             if !addresses.is_empty() {
                                 return Some(Mutation::new(Command::Start, UtxosChangedScope::new(addresses).into()));
                             } else {
@@ -331,7 +340,7 @@ impl Subscription for UtxosChangedSubscription {
     }
 
     fn scope(&self, context: &SubscriptionContext) -> Scope {
-        let addresses = if self.all > 0 { vec![] } else { self.to_addresses(Prefix::Mainnet, context) };
+        let addresses = if self.all > 0 { vec![] } else { self.canonical_addresses(context) };
         Scope::UtxosChanged(UtxosChangedScope::new(addresses))
     }
 }
@@ -485,6 +494,25 @@ mod tests {
         assert!(result.is_err(), "{}: trying to remove all when counter is zero must panic", test.name);
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| state.compound(remove_reduced(), &test.context)));
         assert!(result.is_err(), "{}: trying to remove reduced when counter is zero must panic", test.name);
+    }
+
+    #[test]
+    fn test_pq_compounding_restores_selected_scope_after_wildcard() {
+        let context = SubscriptionContext::new();
+        let address = Address::new(Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash, &[8; 32]);
+        let mut subscription = UtxosChangedSubscription::new();
+        let selected = UtxosChangedScope::new(vec![address.clone()]);
+        let add_selected = Mutation::new(Command::Start, selected.clone().into());
+        let add_all = Mutation::new(Command::Start, UtxosChangedScope::default().into());
+        let stop_all = Mutation::new(Command::Stop, UtxosChangedScope::default().into());
+        assert_eq!(subscription.compound(add_selected.clone(), &context), Some(add_selected.clone()));
+        assert_eq!(subscription.scope(&context), selected.clone().into());
+        assert_eq!(subscription.compound(add_all.clone(), &context), Some(add_all));
+        assert_eq!(subscription.compound(stop_all, &context), Some(add_selected));
+        assert_eq!(subscription.scope(&context), selected.clone().into());
+        let stop_selected = Mutation::new(Command::Stop, selected.into());
+        assert_eq!(subscription.compound(stop_selected.clone(), &context), Some(stop_selected));
+        assert_eq!(context.address_tracker.get_address(&address).unwrap().1, 0);
     }
 
     #[test]

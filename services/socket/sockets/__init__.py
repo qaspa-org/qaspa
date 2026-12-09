@@ -16,7 +16,7 @@ VALID_ROOMS = ["blocks", "coinsupply", "blockdag", "bluescore", "mempool", "stea
 async def join_room(sid, room_name):
     if room_name in VALID_ROOMS:
         _logger.debug(f"{sid} joining {room_name}")
-        await sio.enter_room(sid, room_name)
+        sio.enter_room(sid, room_name)
 
         try:
             if room_name == "blockdag":
@@ -32,11 +32,3 @@ async def join_room(sid, room_name):
                 await emit_mempool()
         except Exception as e:
             _logger.exception(f"Error emitting initial data for room {room_name}: {e}")
-
-
-
-@sio.on("leave-room")
-async def leave_room(sid, room_name):
-    if room_name in VALID_ROOMS:
-        _logger.debug(f"{sid} leaving {room_name}")
-        await sio.leave_room(sid, room_name)

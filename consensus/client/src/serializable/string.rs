@@ -222,7 +222,10 @@ pub struct SerializableTransaction {
     pub subnetwork_id: SubnetworkId,
     pub lock_time: String,
     pub gas: String,
-    #[serde(default)]
+    // Qaspa's canonical JSON field is `mass`. Also accept the upstream Rusty Kaspa
+    // `storageMass` name on input so newer upstream-produced JSON still parses
+    // (adapted from upstream cfafeb4c, which aliases in the opposite direction).
+    #[serde(default, alias = "storageMass")]
     pub mass: String,
     #[serde(with = "hex::serde")]
     pub payload: Vec<u8>,

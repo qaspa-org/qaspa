@@ -139,6 +139,7 @@ impl<T: Copy + Ord> ForkedParam<T> {
 /// in order to easily support **future BPS acceleration hardforks** (by simply adding
 /// a forked instance of blockrate params to the main [`Params`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockrateParams {
     pub target_time_per_block: u64, // (milliseconds)
     pub ghostdag_k: KType,
@@ -177,6 +178,7 @@ impl BlockrateParams {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OverrideParams {
     /// Timestamp deviation tolerance (in seconds)
     pub timestamp_deviation_tolerance: Option<u64>,
@@ -263,6 +265,8 @@ pub struct Params {
     pub dns_seeders: &'static [&'static str],
     pub net: NetworkId,
     pub genesis: GenesisBlock,
+    /// Explicit compact-payment replay domain; None retains inherited profiles.
+    pub pq_chain_id: Option<[u8; 32]>,
 
     /// Timestamp deviation tolerance (in seconds)
     pub timestamp_deviation_tolerance: u64,
@@ -427,11 +431,14 @@ impl Params {
     }
 
     pub fn network_name(&self) -> String {
-        self.net.to_prefixed()
+        match self.pq_chain_id {
+            Some(id) => format!("qaspa-pq-v1-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash),
+            None => self.net.to_prefixed(),
+        }
     }
 
     pub fn prefix(&self) -> Prefix {
-        self.net.into()
+        if self.pq_chain_id.is_some() { Prefix::PqDevnet } else { self.net.into() }
     }
 
     pub fn default_p2p_port(&self) -> u16 {
@@ -447,6 +454,7 @@ impl Params {
             dns_seeders: self.dns_seeders,
             net: self.net,
             genesis: self.genesis.clone(),
+            pq_chain_id: self.pq_chain_id,
 
             timestamp_deviation_tolerance: overrides.timestamp_deviation_tolerance.unwrap_or(self.timestamp_deviation_tolerance),
 
@@ -528,8 +536,9 @@ impl From<NetworkId> for Params {
         match value.network_type {
             NetworkType::Mainnet => MAINNET_PARAMS,
             NetworkType::Testnet => match value.suffix {
-                Some(10) | None => TESTNET_PARAMS,
-                Some(suffix) => panic!("Unsupported Qaspa testnet suffix {suffix}; only testnet-10 parameters are configured"),
+                Some(10) => TESTNET_PARAMS,
+                // Default testnet params are defined for testnet-10; other suffixes are treated as testnet-10.
+                Some(_) | None => TESTNET_PARAMS,
             },
             NetworkType::Devnet => DEVNET_PARAMS,
             NetworkType::Simnet => SIMNET_PARAMS,
@@ -560,6 +569,7 @@ pub const MAINNET_PARAMS: Params = Params {
     ],
     net: NetworkId::new(NetworkType::Mainnet),
     genesis: GENESIS,
+    pq_chain_id: None,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -622,6 +632,7 @@ pub const TESTNET_PARAMS: Params = Params {
     ],
     net: NetworkId::with_suffix(NetworkType::Testnet, 10),
     genesis: TESTNET_GENESIS,
+    pq_chain_id: None,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -676,6 +687,7 @@ pub const SIMNET_PARAMS: Params = Params {
     dns_seeders: &[],
     net: NetworkId::new(NetworkType::Simnet),
     genesis: SIMNET_GENESIS,
+    pq_chain_id: None,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -721,6 +733,7 @@ pub const DEVNET_PARAMS: Params = Params {
     dns_seeders: &[],
     net: NetworkId::new(NetworkType::Devnet),
     genesis: DEVNET_GENESIS,
+    pq_chain_id: None,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -759,21 +772,60 @@ pub const DEVNET_PARAMS: Params = Params {
     mldsa_master_activation: ForkActivation::always(),
 };
 
+/// Local controlled qualification only. Production parameters are not selected.
+pub fn pq_devnet_params() -> Params {
+    let mut params = DEVNET_PARAMS;
+    params.genesis = super::genesis::pq_devnet_genesis();
+    params.pq_chain_id = Some(super::genesis::PQ_DEVNET_CHAIN_ID);
+    params.skip_proof_of_work = false;
+    params.blockrate.coinbase_maturity = 10;
+    params.mldsa_master_activation = ForkActivation::never();
+    params
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-
+    /// Override files reject unknown keys so a misspelled or obsolete field fails startup instead
+    /// of being silently ignored (upstream 439bbf54, WP-05.BASELINE).
     #[test]
-    fn testnet_without_suffix_defaults_only_to_testnet_10() {
-        assert_eq!(Params::from(NetworkId::new(NetworkType::Testnet)).net, TESTNET_PARAMS.net);
-        assert_eq!(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 10)).net, TESTNET_PARAMS.net);
+    fn override_params_reject_unknown_fields() {
+        let valid = serde_json::to_string(&OverrideParams::from(DEVNET_PARAMS)).unwrap();
+        serde_json::from_str::<OverrideParams>(&valid).expect("a full override file parses");
+        serde_json::from_str::<OverrideParams>(r#"{"max_block_mass": 1000}"#).expect("a partial override file parses");
+
+        let err = serde_json::from_str::<OverrideParams>(r#"{"max_blok_mass": 1000}"#).unwrap_err();
+        assert!(err.to_string().contains("unknown field `max_blok_mass`"), "{err}");
+
+        let mut blockrate = serde_json::to_value(OverrideParams::from(DEVNET_PARAMS)).unwrap();
+        blockrate["blockrate"]["ghostdag_kk"] = serde_json::json!(18);
+        let err = serde_json::from_value::<OverrideParams>(blockrate).unwrap_err();
+        assert!(err.to_string().contains("unknown field `ghostdag_kk`"), "{err}");
     }
 
+    use super::*;
+
     #[test]
-    #[should_panic(expected = "Unsupported Qaspa testnet suffix 12")]
-    fn unsupported_testnet_suffix_does_not_silently_use_testnet_10() {
-        let _ = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    fn pq_network_name_binds_chain_id_and_genesis() {
+        let params = pq_devnet_params();
+        let expected = format!(
+            "qaspa-pq-v1-{}-{}",
+            kaspa_hashes::Hash::from_bytes(super::super::genesis::PQ_DEVNET_CHAIN_ID),
+            params.genesis.hash
+        );
+
+        assert_eq!(params.network_name(), expected);
+        assert_eq!(params.prefix(), Prefix::PqDevnet);
+        assert_ne!(params.network_name(), DEVNET_PARAMS.network_name());
+
+        let mut other_chain = params.clone();
+        let mut chain_id = super::super::genesis::PQ_DEVNET_CHAIN_ID;
+        chain_id[0] ^= 1;
+        other_chain.pq_chain_id = Some(chain_id);
+        assert_ne!(params.network_name(), other_chain.network_name());
+
+        let mut other_genesis = params.clone();
+        other_genesis.genesis.hash = kaspa_hashes::Hash::from_bytes([0xA5; 32]);
+        assert_ne!(params.network_name(), other_genesis.network_name());
     }
 
     #[test]

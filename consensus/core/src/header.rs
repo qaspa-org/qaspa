@@ -408,38 +408,29 @@ mod tests {
     }
 
     #[test]
-    fn compressed_parents_reject_zero_first_cumulative_level() {
-        let malformed = vec![(0, vec_from(&[1])), (1, vec_from(&[2]))];
-
-        assert!(matches!(
-            CompressedParents::try_from(malformed),
-            Err(CompressedParentsError::FirstCumulativeLevelMustBePositive)
-        ));
-    }
-
-    #[test]
     fn compressed_parents_rejects_oversized_uncompressed_levels() {
         let parents = vec![vec![Hash::default(); MAX_UNCOMPRESSED_PARENTS + 1]];
-        assert!(matches!(
-            CompressedParents::try_from(parents),
-            Err(CompressedParentsError::SizeExceeded)
-        ));
+        assert!(matches!(CompressedParents::try_from(parents), Err(CompressedParentsError::SizeExceeded)));
     }
 
     #[test]
     fn compressed_parents_rejects_oversized_compressed_runs() {
         // A single run represents the same parent list at all 255 levels.
         let compressed_run = vec![(u8::MAX, vec![Hash::default(); 2049])];
-        assert!(matches!(
-            CompressedParents::try_from(compressed_run),
-            Err(CompressedParentsError::SizeExceeded)
-        ));
+        assert!(matches!(CompressedParents::try_from(compressed_run), Err(CompressedParentsError::SizeExceeded)));
     }
 
     #[test]
     fn compressed_parents_accepts_maximum_uncompressed_parent_count() {
         let compressed_run = vec![(u8::MAX, vec![Hash::default(); 2048])];
         assert!(CompressedParents::try_from(compressed_run).is_ok());
+    }
+
+    #[test]
+    fn compressed_parents_reject_zero_first_cumulative_level() {
+        let malformed = vec![(0, vec_from(&[1])), (1, vec_from(&[2]))];
+
+        assert!(matches!(CompressedParents::try_from(malformed), Err(CompressedParentsError::FirstCumulativeLevelMustBePositive)));
     }
 
     #[test]

@@ -77,29 +77,20 @@ export CXX_x86_64_unknown_linux_musl=$CXX
 export AR_x86_64_unknown_linux_musl=$AR
 export LD_x86_64_unknown_linux_musl=$LD
 
-# Build a pinned, supported OpenSSL LTS for the musl target.
-OPENSSL_VERSION="3.5.10"
-OPENSSL_SHA256="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
-OPENSSL_DIR="$HOME/openssl-musl-$OPENSSL_VERSION"
-OPENSSL_MARKER="$OPENSSL_DIR/.build-complete"
+# Build OpenSSL for musl target
+OPENSSL_VERSION="3.2.1"
+OPENSSL_DIR="$HOME/openssl-musl"
 
-if [ ! -f "$OPENSSL_MARKER" ]; then
-  echo "Building verified OpenSSL $OPENSSL_VERSION for musl..."
+if [ ! -d "$OPENSSL_DIR" ]; then
+  echo "Building OpenSSL $OPENSSL_VERSION for musl..."
 
   # Ensure curl is available
   sudo apt-get install -y curl
 
-  OPENSSL_TARBALL="/tmp/openssl-$OPENSSL_VERSION.tar.gz"
-  OPENSSL_SOURCE_DIR="/tmp/openssl-$OPENSSL_VERSION"
-  rm -rf "$OPENSSL_DIR" "$OPENSSL_SOURCE_DIR" "$OPENSSL_TARBALL"
-  curl -fsSL --retry 3 --retry-delay 2 \
-    -o "$OPENSSL_TARBALL" \
-    "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
-
-  # Verify the upstream-published release digest before extracting or building.
-  printf '%s  %s\n' "$OPENSSL_SHA256" "$OPENSSL_TARBALL" | sha256sum --check --strict -
-  tar xzf "$OPENSSL_TARBALL" -C /tmp
-  cd "$OPENSSL_SOURCE_DIR"
+  cd /tmp
+  curl -LO "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz"
+  tar xzf "openssl-${OPENSSL_VERSION}.tar.gz"
+  cd "openssl-${OPENSSL_VERSION}"
 
   # Configure OpenSSL for musl cross-compilation
   ./Configure linux-x86_64 \
@@ -111,13 +102,11 @@ if [ ! -f "$OPENSSL_MARKER" ]; then
     AR="$AR" \
     RANLIB="$HOME/x-tools/$CTNG_PRESET/bin/$CTNG_PRESET-ranlib"
 
-  make -j"$(nproc)"
+  make -j$(nproc)
   make install_sw
-  touch "$OPENSSL_MARKER"
 
-  echo "Verified OpenSSL $OPENSSL_VERSION built successfully at $OPENSSL_DIR"
-  rm -rf "$OPENSSL_SOURCE_DIR" "$OPENSSL_TARBALL"
-  cd "$GITHUB_WORKSPACE/musl-toolchain"
+  echo "OpenSSL built successfully at $OPENSSL_DIR"
+  cd $GITHUB_WORKSPACE/musl-toolchain
 fi
 
 # Determine OpenSSL lib directory (lib or lib64)

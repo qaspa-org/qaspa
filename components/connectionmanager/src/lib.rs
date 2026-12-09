@@ -71,7 +71,9 @@ impl ConnectionManager {
             default_port,
         });
         manager.clone().start_event_loop(rx);
-        manager.force_next_iteration.send(()).unwrap();
+        // Fire-and-forget wakeup: if the event loop is already gone the wakeup is moot, so ignore
+        // a send error rather than panicking (the receiver is dropped on shutdown).
+        let _ = manager.force_next_iteration.send(());
         manager
     }
 
@@ -106,7 +108,11 @@ impl ConnectionManager {
     pub async fn add_connection_request(&self, address: SocketAddr, is_permanent: bool) {
         // If the request already exists, it resets the attempts count and overrides the `is_permanent` setting.
         self.connection_requests.lock().await.insert(address, ConnectionRequest::new(is_permanent));
-        self.force_next_iteration.send(()).unwrap(); // We force the next iteration of the connection loop.
+        // Force the next iteration of the connection loop. This is a fire-and-forget wakeup, so if
+        // the event loop receiver was already dropped (e.g. during shutdown) the send is a no-op
+        // rather than a panic. add_connection_request is reachable from the AddPeer RPC handler,
+        // which can race with shutdown.
+        let _ = self.force_next_iteration.send(());
     }
 
     pub async fn stop(&self) {
@@ -334,5 +340,60 @@ impl ConnectionManager {
     /// Returns whether the given IP has some permanent request.
     pub async fn ip_has_permanent_connection(&self, ip: IpAddr) -> bool {
         self.connection_requests.lock().await.iter().any(|(address, request)| request.is_permanent && address.ip() == ip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::config::{Config, params::SIMNET_PARAMS};
+    use kaspa_core::task::tick::TickService;
+    use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+    use kaspa_p2p_lib::{Adaptor, ConnectionInitializer, Hub, Router};
+
+    struct NoConnections;
+
+    #[async_trait::async_trait]
+    impl ConnectionInitializer for NoConnections {
+        async fn initialize_connection(&self, _router: Arc<Router>) -> Result<(), ProtocolError> {
+            panic!("shutdown fixture must not open a peer connection")
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn add_peer_request_after_connection_loop_shutdown() {
+        let (_db_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut config = Config::new(SIMNET_PARAMS);
+        config.disable_upnp = true;
+        let (address_manager, extender) = AddressManager::new(Arc::new(config), db, Arc::new(TickService::default()));
+        assert!(extender.is_none());
+        let adaptor = Adaptor::client_only(Hub::new(), Arc::new(NoConnections), Default::default());
+        let manager = ConnectionManager::new(adaptor, 0, 0, &[], 0, address_manager);
+
+        let address = SocketAddr::from(([127, 0, 0, 1], 1));
+        // Start an AddPeer request before shutdown and hold it at the existing
+        // request mutex, without opening a network connection.
+        // The current-thread runtime and non-yielding lock acquisition ensure
+        // the loop cannot already be waiting on this mutex when we stop it.
+        let requests = manager.connection_requests.try_lock().unwrap();
+        let pending = manager.add_connection_request(address, true);
+        tokio::pin!(pending);
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(pending.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+
+        manager.stop().await;
+        // Observe actual receiver closure rather than assuming a sleep was long enough.
+        tokio::time::timeout(Duration::from_secs(5), manager.force_next_iteration.closed()).await.unwrap();
+        drop(requests);
+        pending.await;
+        assert!(manager.is_permanent(&address).await);
+
+        // A request initiated after shutdown must also remain a harmless wakeup.
+        let after_shutdown = SocketAddr::from(([127, 0, 0, 1], 2));
+        manager.add_connection_request(after_shutdown, true).await;
+        assert!(manager.is_permanent(&after_shutdown).await);
     }
 }

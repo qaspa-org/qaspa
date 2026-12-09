@@ -27,7 +27,6 @@ type NetworkDTO struct {
 	ServerVersion   string  `json:"serverVersion"`
 	IsUtxoIndexed   bool    `json:"isUtxoIndexed"`
 	IsSynced        bool    `json:"isSynced"`
-	NodeStatusKnown bool    `json:"nodeStatusKnown"`
 	VirtualDAAScore string  `json:"virtualDaaScore"`
 	TPS             float64 `json:"tps,omitempty"`
 	BPS             float64 `json:"bps,omitempty"`

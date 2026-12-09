@@ -2397,8 +2397,8 @@ try_from! ( args: IAccountsSendRequest, AccountsSendRequest, {
     let payment_secret = args.try_get_secret("paymentSecret")?;
     let fee_rate = args.get_f64("feeRate").ok();
     let priority_fee_sompi = args.get::<IFees>("priorityFeeSompi")?.try_into()?;
-    let fee_randomization_min = args.try_get_value("feeRandomizationMinSompi")?.map(|_| args.get_u64("feeRandomizationMinSompi")).transpose()?;
-    let fee_randomization_max = args.try_get_value("feeRandomizationMaxSompi")?.map(|_| args.get_u64("feeRandomizationMaxSompi")).transpose()?;
+    let fee_randomization_min = js_value_to_optional_u64(args.get_value("feeRandomizationMinSompi")?, "feeRandomizationMinSompi")?;
+    let fee_randomization_max = js_value_to_optional_u64(args.get_value("feeRandomizationMaxSompi")?, "feeRandomizationMaxSompi")?;
     let fee_randomization = build_fee_randomization_from_js(fee_randomization_min, fee_randomization_max)?;
     let payload = args.try_get_value("payload")?.map(|v| v.try_as_vec_u8()).transpose()?;
 
@@ -2710,9 +2710,9 @@ try_from! ( args: IAccountsTransferRequest, AccountsTransferRequest, {
     let priority_fee_sompi = args.try_get::<IFees>("priorityFeeSompi")?.map(Fees::try_from).transpose()?;
     let transfer_amount_sompi = args.get_u64("transferAmountSompi")?;
     let fee_randomization_min =
-        args.try_get_value("feeRandomizationMinSompi")?.map(|_| args.get_u64("feeRandomizationMinSompi")).transpose()?;
+        js_value_to_optional_u64(args.get_value("feeRandomizationMinSompi")?, "feeRandomizationMinSompi")?;
     let fee_randomization_max =
-        args.try_get_value("feeRandomizationMaxSompi")?.map(|_| args.get_u64("feeRandomizationMaxSompi")).transpose()?;
+        js_value_to_optional_u64(args.get_value("feeRandomizationMaxSompi")?, "feeRandomizationMaxSompi")?;
     let fee_randomization = build_fee_randomization_from_js(fee_randomization_min, fee_randomization_max)?;
 
     Ok(AccountsTransferRequest {
@@ -2776,9 +2776,9 @@ try_from! ( args: IAccountsEstimateRequest, AccountsEstimateRequest, {
     let fee_rate = args.get_f64("feeRate").ok();
     let priority_fee_sompi = args.get::<IFees>("priorityFeeSompi")?.try_into()?;
     let fee_randomization_min =
-        args.try_get_value("feeRandomizationMinSompi")?.map(|_| args.get_u64("feeRandomizationMinSompi")).transpose()?;
+        js_value_to_optional_u64(args.get_value("feeRandomizationMinSompi")?, "feeRandomizationMinSompi")?;
     let fee_randomization_max =
-        args.try_get_value("feeRandomizationMaxSompi")?.map(|_| args.get_u64("feeRandomizationMaxSompi")).transpose()?;
+        js_value_to_optional_u64(args.get_value("feeRandomizationMaxSompi")?, "feeRandomizationMaxSompi")?;
     let fee_randomization = build_fee_randomization_from_js(fee_randomization_min, fee_randomization_max)?;
     let payload = args.try_get_value("payload")?.map(|v| v.try_as_vec_u8()).transpose()?;
 

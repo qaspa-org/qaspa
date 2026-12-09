@@ -18,11 +18,9 @@ func RequestLogger(logger *zap.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 
-			// Use Chi's wrapper so logging preserves optional interfaces such as
-			// http.Hijacker and http.Flusher required by WebSocket/streaming handlers.
+			// Preserve the optional response-writer interfaces used by streaming and WebSockets.
 			wrapped := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(wrapped, r)
-
 			status := wrapped.Status()
 			if status == 0 {
 				status = http.StatusOK
@@ -33,7 +31,7 @@ func RequestLogger(logger *zap.Logger) func(http.Handler) http.Handler {
 				zap.String("path", r.URL.Path),
 				zap.Int("status", status),
 				zap.Duration("duration", time.Since(start)),
-				zap.String("remote_ip", getIP(r)),
+				zap.String("peer_ip", peerIP(r)),
 			)
 		})
 	}
@@ -54,12 +52,12 @@ func SecurityHeaders(next http.Handler) http.Handler {
 
 // RateLimiter implements per-IP rate limiting
 type RateLimiter struct {
-	visitors map[string]*visitor
-	mu       sync.RWMutex
-	r        rate.Limit
-	b        int
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	visitors        map[string]*visitor
+	mu              sync.RWMutex
+	r               rate.Limit
+	b               int
+	stopCh          chan struct{}
+	stopOnce        sync.Once
 	maxSize         int
 	overflowLimiter *rate.Limiter
 }
@@ -73,10 +71,10 @@ const defaultMaxVisitors = 10000
 
 func NewRateLimiter(rps int, burst int) *RateLimiter {
 	rl := &RateLimiter{
-		visitors: make(map[string]*visitor),
-		r:        rate.Limit(rps),
-		b:        burst,
-		stopCh:   make(chan struct{}),
+		visitors:        make(map[string]*visitor),
+		r:               rate.Limit(rps),
+		b:               burst,
+		stopCh:          make(chan struct{}),
 		maxSize:         defaultMaxVisitors,
 		overflowLimiter: rate.NewLimiter(rate.Limit(rps), burst),
 	}
@@ -98,9 +96,7 @@ func (rl *RateLimiter) getVisitor(ip string) *rate.Limiter {
 
 	v, exists := rl.visitors[ip]
 	if !exists {
-		// Never evict an active visitor's limiter: an attacker able to churn
-		// source IPs could otherwise evict a victim and reset its rate budget.
-		// Unknown IPs share a bounded overflow limiter until entries expire.
+		// Preserve existing visitor budgets; unknown peers share a bounded fallback.
 		if len(rl.visitors) >= rl.maxSize {
 			return rl.overflowLimiter
 		}
@@ -136,7 +132,7 @@ func (rl *RateLimiter) cleanup() {
 
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := getIP(r)
+		ip := peerIP(r)
 		limiter := rl.getVisitor(ip)
 
 		// Add rate limit headers
@@ -154,16 +150,13 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-func getIP(r *http.Request) string {
-	// ClientIPFromRemoteAddr / ClientIPFromXFF populate the normalized address
-	// in request context without mutating RemoteAddr.
-	if ip := middleware.GetClientIP(r.Context()); ip != "" {
-		return ip
-	}
-
-	// Defensive fallback for handlers invoked without the client-IP middleware.
+// peerIP returns the per-peer identity used by both the rate limiter and the request log: the host part of
+// the socket peer address. The API serves its listener directly and no deployment configures a trusted proxy,
+// so X-Forwarded-For, X-Real-IP and Forwarded are caller-supplied text and never feed this identity.
+func peerIP(r *http.Request) string {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
+		// RemoteAddr may not contain a port (e.g., Unix sockets)
 		return r.RemoteAddr
 	}
 	return ip

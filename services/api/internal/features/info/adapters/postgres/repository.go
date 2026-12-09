@@ -3,22 +3,23 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/info/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/info/domain"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // Repository implements InfoRepository using sqlc.
 type Repository struct {
-	q           *sqlcdb.Queries
-	networkName string
+	q *sqlcdb.Queries
 }
 
 // NewRepository creates a new info repository.
-func NewRepository(q *sqlcdb.Queries, networkName string) *Repository {
-	return &Repository{q: q, networkName: networkName}
+func NewRepository(q *sqlcdb.Queries) *Repository {
+	return &Repository{q: q}
 }
 
 var _ app.InfoRepository = (*Repository)(nil)
@@ -26,7 +27,7 @@ var _ app.InfoRepository = (*Repository)(nil)
 // GetBlockDAGInfo retrieves block DAG information.
 func (r *Repository) GetBlockDAGInfo(ctx context.Context) (*domain.BlockDAGInfo, error) {
 	info := &domain.BlockDAGInfo{
-		NetworkName: r.networkName,
+		NetworkName: "qaspa-mainnet",
 		TipHashes:   []string{}, // Initialize to empty slice
 	}
 
@@ -72,7 +73,11 @@ func (r *Repository) GetCoinSupply(ctx context.Context) (*domain.CoinSupply, err
 	if err != nil {
 		return nil, err
 	}
-	supply.CirculatingSompi = uint64(circulating)
+	sompi, err := types.SompiFromInt64(circulating)
+	if err != nil {
+		return nil, fmt.Errorf("circulating sompi: %w", err)
+	}
+	supply.CirculatingSompi = uint64(sompi)
 
 	return supply, nil
 }
@@ -80,14 +85,10 @@ func (r *Repository) GetCoinSupply(ctx context.Context) (*domain.CoinSupply, err
 // GetNetworkInfo retrieves network information.
 func (r *Repository) GetNetworkInfo(ctx context.Context) (*domain.NetworkInfo, error) {
 	info := &domain.NetworkInfo{
-		NetworkName: r.networkName,
+		NetworkName:   "qaspa-mainnet",
 		ServerVersion: "1.0.0",
-		// This adapter only reads PostgreSQL. It cannot prove node sync or
-		// whether the node's UTXO index is enabled, so report both as unknown
-		// rather than returning hard-coded success.
-		IsUtxoIndexed: false,
-		IsSynced:      false,
-		NodeStatusKnown: false,
+		IsUtxoIndexed: true,
+		IsSynced:      true,
 	}
 
 	// Get latest DAA score

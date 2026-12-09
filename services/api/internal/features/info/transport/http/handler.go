@@ -191,7 +191,6 @@ func (h *Handler) GetNetwork(w http.ResponseWriter, r *http.Request) {
 		ServerVersion:   info.ServerVersion,
 		IsUtxoIndexed:   info.IsUtxoIndexed,
 		IsSynced:        info.IsSynced,
-		NodeStatusKnown: info.NodeStatusKnown,
 		VirtualDAAScore: fmt.Sprintf("%d", info.VirtualDAAScore),
 	}
 

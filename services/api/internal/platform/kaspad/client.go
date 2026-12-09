@@ -8,7 +8,6 @@ import (
 
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/kaspad/protowire"
@@ -17,17 +16,16 @@ import (
 // Client provides access to kaspad RPC.
 // Uses synchronous request-response model: only one RPC call at a time.
 type Client struct {
-	conn          *grpc.ClientConn
-	stream        protowire.RPC_MessageStreamClient
-	streamCancel  context.CancelFunc
-	logger        *zap.Logger
+	conn   *grpc.ClientConn
+	stream protowire.RPC_MessageStreamClient
+	logger *zap.Logger
 
 	mu              sync.Mutex
 	connected       bool
-	responseTimeout time.Duration
+	connectionEpoch uint64
 
 	// Serialize RPC calls - one request at a time to ensure correct response routing
-	callSem  chan struct{}
+	callMu   sync.Mutex
 	respChan chan *protowire.KaspadMessage
 
 	// Context for graceful shutdown
@@ -51,68 +49,35 @@ func NewClient(address string, logger *zap.Logger) (*Client, error) {
 		conn:   conn,
 		logger: logger,
 		ctx:    ctx,
-		cancel:          cancel,
-		responseTimeout: 10 * time.Second,
-		callSem:         make(chan struct{}, 1),
+		cancel: cancel,
 		// respChan is created fresh for each request in send()
 	}
 
-	// Start the reconnect loop immediately. A grpc.NewClient connection is lazy,
-	// so constructing a ClientConn does not prove that the node is reachable.
+	if err := client.connect(); err != nil {
+		cancel()
+		conn.Close()
+		return nil, err
+	}
+
 	go client.receiveLoop()
 
 	return client, nil
 }
 
-func waitForReady(ctx context.Context, conn *grpc.ClientConn) error {
-	conn.Connect()
-	for {
-		state := conn.GetState()
-		if state == connectivity.Ready {
-			return nil
-		}
-		if state == connectivity.Shutdown {
-			return fmt.Errorf("gRPC connection shut down before becoming ready")
-		}
-		if !conn.WaitForStateChange(ctx, state) {
-			return fmt.Errorf("timed out waiting for gRPC transport readiness")
-		}
-	}
-}
-
 func (c *Client) connect() error {
-	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
-	defer cancel()
-	if err := waitForReady(ctx, c.conn); err != nil {
-		return fmt.Errorf("kaspad transport is not ready: %w", err)
-	}
-
 	rpcClient := protowire.NewRPCClient(c.conn)
-	// Give each stream its own cancellation boundary. A timed-out request must
-	// poison only its stream so a late response can never be routed to a later call.
-	streamCtx, streamCancel := context.WithCancel(c.ctx)
-	stream, err := rpcClient.MessageStream(streamCtx)
+	// Use client context so stream is cancelled when client is closed
+	stream, err := rpcClient.MessageStream(c.ctx)
 	if err != nil {
-		streamCancel()
 		return fmt.Errorf("failed to create message stream: %w", err)
 	}
 
 	c.mu.Lock()
-	if c.ctx.Err() != nil {
-		c.mu.Unlock()
-		streamCancel()
-		return fmt.Errorf("client is shutting down")
-	}
-	oldStreamCancel := c.streamCancel
 	c.stream = stream
-	c.streamCancel = streamCancel
-	c.respChan = nil
 	c.connected = true
+	c.connectionEpoch++
 	c.mu.Unlock()
 
-	if oldStreamCancel != nil {
-		oldStreamCancel()
-	}
 	return nil
 }
 
@@ -137,17 +102,12 @@ func (c *Client) receiveLoop() {
 		c.mu.Unlock()
 
 		if !connected || stream == nil {
-			// A ClientConn may be lazy or temporarily unavailable. Retry the
-			// transport handshake rather than reporting a stream as connected
-			// merely because NewStream returned a client-side handle.
+			// Use context-aware sleep to allow graceful shutdown
 			reconnectTimer.Reset(time.Second)
 			select {
 			case <-c.ctx.Done():
 				return
 			case <-reconnectTimer.C:
-			}
-			if err := c.connect(); err != nil {
-				c.logger.Warn("Kaspad transport is not ready; will retry", zap.Error(err))
 			}
 			continue
 		}
@@ -164,13 +124,7 @@ func (c *Client) receiveLoop() {
 			c.logger.Error("Failed to receive message", zap.Error(err))
 			c.mu.Lock()
 			c.connected = false
-			c.respChan = nil
-			streamCancel := c.streamCancel
-			c.streamCancel = nil
 			c.mu.Unlock()
-			if streamCancel != nil {
-				streamCancel()
-			}
 
 			reconnectTimer.Reset(time.Second)
 			select {
@@ -202,24 +156,10 @@ func (c *Client) receiveLoop() {
 	}
 }
 
-func (c *Client) send(ctx context.Context, msg *protowire.KaspadMessage) (*protowire.KaspadMessage, error) {
-	if ctx == nil {
-		return nil, fmt.Errorf("request context is nil")
-	}
-
-	// Serialize RPC calls without making callers wait for the mutex after their
-	// request context has already been cancelled.
-	select {
-	case c.callSem <- struct{}{}:
-		defer func() { <-c.callSem }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.ctx.Done():
-		return nil, fmt.Errorf("client shutting down")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+func (c *Client) send(msg *protowire.KaspadMessage) (*protowire.KaspadMessage, error) {
+	// Serialize RPC calls - only one request at a time
+	c.callMu.Lock()
+	defer c.callMu.Unlock()
 
 	// Create fresh channel for this request to prevent stale responses
 	respChan := make(chan *protowire.KaspadMessage, 1)
@@ -234,59 +174,19 @@ func (c *Client) send(ctx context.Context, msg *protowire.KaspadMessage) (*proto
 	c.mu.Unlock()
 
 	if err := stream.Send(msg); err != nil {
-		c.resetStreamAfterFailedCall(respChan)
 		return nil, fmt.Errorf("failed to send message: %w", err)
 	}
 
-	timeout := c.responseTimeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-
 	select {
 	case resp := <-respChan:
-		c.clearResponseChannel(respChan)
 		return resp, nil
-	case <-ctx.Done():
-		c.resetStreamAfterFailedCall(respChan)
-		return nil, ctx.Err()
 	case <-c.ctx.Done():
-		c.resetStreamAfterFailedCall(respChan)
 		return nil, fmt.Errorf("client shutting down")
-	case <-timer.C:
-		c.resetStreamAfterFailedCall(respChan)
+	case <-time.After(10 * time.Second):
 		return nil, fmt.Errorf("timeout waiting for response")
 	}
-}
-
-// clearResponseChannel detaches a completed request without disturbing a newer call.
-func (c *Client) clearResponseChannel(respChan chan *protowire.KaspadMessage) {
-	c.mu.Lock()
-	if c.respChan == respChan {
-		c.respChan = nil
-	}
-	c.mu.Unlock()
-}
-
-// resetStreamAfterFailedCall poisons the stream associated with a failed request.
-// The stream is cancelled so a late response cannot be mistaken for a later RPC.
-func (c *Client) resetStreamAfterFailedCall(respChan chan *protowire.KaspadMessage) {
-	c.mu.Lock()
-	if c.respChan != respChan {
-		c.mu.Unlock()
-		return
-	}
-	c.respChan = nil
-	c.connected = false
-	streamCancel := c.streamCancel
-	c.streamCancel = nil
-	c.mu.Unlock()
-
-	if streamCancel != nil {
-		streamCancel()
-	}
+	// After timeout, respChan goes out of scope and any late response
+	// will be sent to the old (orphaned) channel, preventing stale data
 }
 
 // MempoolEntry represents a transaction in the mempool.
@@ -311,7 +211,7 @@ func (c *Client) GetMempoolEntries(ctx context.Context) ([]MempoolEntry, error) 
 		},
 	}
 
-	resp, err := c.send(ctx, msg)
+	resp, err := c.send(msg)
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +280,7 @@ func (c *Client) GetNetworkHashRate(ctx context.Context, windowSize uint32) (uin
 		},
 	}
 
-	resp, err := c.send(ctx, msg)
+	resp, err := c.send(msg)
 	if err != nil {
 		return 0, err
 	}
@@ -397,6 +297,82 @@ func (c *Client) GetNetworkHashRate(ctx context.Context, windowSize uint32) (uin
 	return hashRateResp.NetworkHashesPerSecond, nil
 }
 
+func (c *Client) getBlockDagInfo() (*protowire.GetBlockDagInfoResponseMessage, error) {
+	resp, err := c.send(&protowire.KaspadMessage{
+		Payload: &protowire.KaspadMessage_GetBlockDagInfoRequest{
+			GetBlockDagInfoRequest: &protowire.GetBlockDagInfoRequestMessage{},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	info := resp.GetGetBlockDagInfoResponse()
+	if info == nil {
+		return nil, fmt.Errorf("unexpected response type")
+	}
+	if info.Error != nil {
+		return nil, fmt.Errorf("kaspad error: %s", info.Error.Message)
+	}
+	return info, nil
+}
+
+// GetVirtualDAAScore observes freshness only; it does not verify the node's identity.
+func (c *Client) GetVirtualDAAScore(ctx context.Context) (uint64, error) {
+	info, err := c.getBlockDagInfo()
+	if err != nil {
+		return 0, err
+	}
+	return info.VirtualDaaScore, nil
+}
+
+// ConnectionEpoch identifies a connected RPC stream; zero means disconnected.
+func (c *Client) ConnectionEpoch() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.connected || c.stream == nil {
+		return 0
+	}
+	return c.connectionEpoch
+}
+
+// GetVerifiedVirtualDAAScore uses the API's own RPC connection and the configured genesis.
+// Reject any reconnection between the identity and freshness observations.
+func (c *Client) GetVerifiedVirtualDAAScore(ctx context.Context, network, genesis string, epoch uint64) (uint64, error) {
+	if network == "" || genesis == "" || epoch == 0 || c.ConnectionEpoch() != epoch {
+		return 0, fmt.Errorf("node identity unavailable")
+	}
+	resp, err := c.send(&protowire.KaspadMessage{
+		Payload: &protowire.KaspadMessage_GetBlockRequest{
+			GetBlockRequest: &protowire.GetBlockRequestMessage{Hash: genesis, IncludeTransactions: false},
+		},
+	})
+	if err != nil {
+		return 0, err
+	}
+	info, err := c.getBlockDagInfo()
+	if err != nil {
+		return 0, err
+	}
+	if c.ConnectionEpoch() != epoch {
+		return 0, fmt.Errorf("node connection changed during verification")
+	}
+	return verifiedNodeDAA(info, resp.GetGetBlockResponse(), network, genesis)
+}
+
+func verifiedNodeDAA(info *protowire.GetBlockDagInfoResponseMessage, genesisResponse *protowire.GetBlockResponseMessage, network, genesis string) (uint64, error) {
+	if network == "" || genesis == "" || info == nil || info.Error != nil || info.NetworkName != network {
+		return 0, fmt.Errorf("node network identity mismatch")
+	}
+	if genesisResponse == nil || genesisResponse.Error != nil || genesisResponse.Block == nil {
+		return 0, fmt.Errorf("expected genesis unavailable")
+	}
+	block := genesisResponse.Block
+	if block.Header == nil || len(block.Header.Parents) != 0 || block.VerboseData == nil || block.VerboseData.Hash != genesis {
+		return 0, fmt.Errorf("node genesis identity mismatch")
+	}
+	return info.VirtualDaaScore, nil
+}
+
 // Close closes the connection to kaspad.
 func (c *Client) Close() error {
 	// Signal receiveLoop to stop
@@ -404,13 +380,7 @@ func (c *Client) Close() error {
 
 	c.mu.Lock()
 	c.connected = false
-	c.respChan = nil
-	streamCancel := c.streamCancel
-	c.streamCancel = nil
 	c.mu.Unlock()
-	if streamCancel != nil {
-		streamCancel()
-	}
 
 	return c.conn.Close()
 }

@@ -3608,18 +3608,11 @@ mod test {
                 Kip10Mock { spk: create_mock_spk(11), amount: 100 },
                 Kip10Mock { spk: create_mock_spk(12), amount: 100 },
             ];
-            let outputs = vec![
-                Kip10Mock { spk: create_mock_spk(20), amount: 100 },
-                Kip10Mock { spk: create_mock_spk(21), amount: 100 },
-            ];
+            let outputs =
+                vec![Kip10Mock { spk: create_mock_spk(20), amount: 100 }, Kip10Mock { spk: create_mock_spk(21), amount: 100 }];
 
             for opcode in [OpTxOutputAmount, OpTxOutputSpk] {
-                let redeem_script = ScriptBuilder::new()
-                    .add_i64(output_count as i64)
-                    .unwrap()
-                    .add_op(opcode)
-                    .unwrap()
-                    .drain();
+                let redeem_script = ScriptBuilder::new().add_i64(output_count as i64).unwrap().add_op(opcode).unwrap().drain();
                 let locking_script = pay_to_script_hash_script(&redeem_script);
                 let mut input_mocks = inputs.clone();
                 input_mocks[0].spk = locking_script;
@@ -3628,14 +3621,8 @@ mod test {
                 tx.tx.inputs[0].signature_script = ScriptBuilder::new().add_data(&redeem_script).unwrap().drain();
 
                 let tx = tx.as_verifiable();
-                let mut vm = TxScriptEngine::from_transaction_input(
-                    &tx,
-                    &tx.inputs()[0],
-                    0,
-                    tx.utxo(0).unwrap(),
-                    &reused_values,
-                    &sig_cache,
-                );
+                let mut vm =
+                    TxScriptEngine::from_transaction_input(&tx, &tx.inputs()[0], 0, tx.utxo(0).unwrap(), &reused_values, &sig_cache);
 
                 assert_eq!(vm.execute(), Err(TxScriptError::InvalidOutputIndex(2, 2)));
             }

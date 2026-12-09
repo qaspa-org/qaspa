@@ -9,7 +9,7 @@ include.workspace = true
 repository.workspace = true
 # wasm-pack requires this value to be a string
 # (it can not be derived from the workspace)
-license = "ISC"
+license = "Apache-2.0"
 
 [lib]
 crate-type = ["cdylib"]
@@ -75,7 +75,7 @@ folder = "setup"
 # This optimization configuration requires "-Ctarget-cpu=mvp" Rustflag (only enable W3C MVP feature set)
 # This flag is automatically used either via (release optimized) build script at root
 #   or via .cargo/config.toml when executing the build from /wasm
-wasm-opt = ["-O","--enable-bulk-memory","--enable-reference-types"]
+wasm-opt = ["-O","--enable-bulk-memory"]
 
 [lints]
 workspace = true

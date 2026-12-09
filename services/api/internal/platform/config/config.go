@@ -1,15 +1,12 @@
 package config
 
 import (
-	"fmt"
-	"net/netip"
 	"os"
 	"strconv"
 	"strings"
 )
 
 type Config struct {
-	NetworkName string
 	Database  DatabaseConfig
 	Server    ServerConfig
 	WebSocket WebSocketConfig
@@ -17,7 +14,19 @@ type Config struct {
 	RateLimit RateLimitConfig
 	Features  FeaturesConfig
 	Kaspad    KaspadConfig
+	Readiness ReadinessConfig
 	LogLevel  string
+}
+
+// ReadinessConfig is what /ready checks the indexed view against.
+type ReadinessConfig struct {
+	// ExpectedGenesisHash is the genesis of the chain this deployment serves; without it the chain cannot be
+	// verified and the service is not ready.
+	ExpectedGenesisHash string
+	// MaxDAALag is the largest accepted distance between the node's virtual DAA score and the indexed cursor.
+	MaxDAALag uint64
+	// AddressProfile "pq-devnet-1" accepts only that profile's Bech32m addresses (ADDRESS_PROFILE).
+	AddressProfile string
 }
 
 type KaspadConfig struct {
@@ -35,9 +44,8 @@ type DatabaseConfig struct {
 }
 
 type ServerConfig struct {
-	Host              string
-	Port              int
-	TrustedProxyCIDRs []string
+	Host string
+	Port int
 }
 
 type CORSConfig struct {
@@ -54,26 +62,15 @@ type FeaturesConfig struct {
 	EnableStealth bool
 }
 
-func (c *Config) Validate() error {
-	for i, cidr := range c.Server.TrustedProxyCIDRs {
-		if _, err := netip.ParsePrefix(cidr); err != nil {
-			return fmt.Errorf("invalid TRUSTED_PROXY_CIDRS entry %d (%q): %w", i+1, cidr, err)
-		}
-	}
-	return nil
-}
-
 func Load() *Config {
 	return &Config{
-		NetworkName: getEnv("NETWORK_NAME", "qaspa-mainnet"),
 		Database: DatabaseConfig{
 			// DATABASE_URL must be set in environment - no default credentials
 			URL: getEnv("DATABASE_URL", ""),
 		},
 		Server: ServerConfig{
-			Host:              getEnv("HOST", "0.0.0.0"),
-			Port:              getEnvInt("PORT", 8080),
-			TrustedProxyCIDRs: getEnvSlice("TRUSTED_PROXY_CIDRS", nil),
+			Host: getEnv("HOST", "0.0.0.0"),
+			Port: getEnvInt("PORT", 8080),
 		},
 		WebSocket: WebSocketConfig{
 			Enabled: getEnvBool("WEBSOCKET_ENABLED", true),
@@ -93,6 +90,11 @@ func Load() *Config {
 		Kaspad: KaspadConfig{
 			RPCAddress: getEnv("KASPAD_RPC_ADDRESS", "localhost:16110"),
 			Enabled:    getEnvBool("KASPAD_ENABLED", false),
+		},
+		Readiness: ReadinessConfig{
+			ExpectedGenesisHash: strings.ToLower(getEnv("EXPECTED_GENESIS_HASH", "")),
+			MaxDAALag:           uint64(getEnvInt("READY_MAX_DAA_LAG", 600)),
+			AddressProfile:      getEnv("ADDRESS_PROFILE", ""),
 		},
 		LogLevel: getEnv("LOG_LEVEL", "info"),
 	}

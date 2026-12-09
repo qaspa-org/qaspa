@@ -24,7 +24,7 @@ default = []
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-async-std.workspace = true
+async-lock.workspace = true
 async-trait.workspace = true
 borsh.workspace = true
 cfg-if.workspace = true
@@ -54,5 +54,10 @@ workflow-rpc.workspace = true
 workflow-serializer.workspace = true
 workflow-wasm.workspace = true
 rustls.workspace = true
+
+[dev-dependencies]
+# Exercise the selected, already-resolved URL stack and its serde feature.
+url = { version = "2.5.9", features = ["serde"] }
+
 [lints]
 workspace = true

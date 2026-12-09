@@ -2,6 +2,18 @@
 # Подключается к уже запущенному testnet
 
 services:
+  # schema migrations are owned by the API; the indexer refuses to start without them
+  migrate:
+    build:
+      context: ../../api
+      dockerfile: Dockerfile
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: "postgresql://qaspa:qaspa_dev@172.28.0.5:5432/qaspa_testnet"
+    networks:
+      - qaspa_testnet_net
+    restart: "no"
+
   # db-filler для индексации блоков
   db-filler:
     build:
@@ -16,6 +28,9 @@ services:
       ENABLE_UTXO_TABLE: "true"
       ENABLE_ADDRESS_TX: "true"
       LOG_LEVEL: "DEBUG"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     networks:
       - qaspa_testnet_net
     restart: unless-stopped
@@ -28,49 +43,24 @@ services:
     container_name: e2e_rest_api
     environment:
       DATABASE_URL: "postgresql://qaspa:qaspa_dev@172.28.0.5:5432/qaspa_testnet"
-      NETWORK_NAME: "qaspa-devnet"
       KASPAD_RPC_ADDRESS: "172.28.0.10:16210"
       KASPAD_ENABLED: "true"
       ENABLE_STEALTH: "true"
       LOG_LEVEL: "debug"
       RATE_LIMIT_RPS: "1000"
       RATE_LIMIT_BURST: "2000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "8080:8080"
     networks:
       - qaspa_testnet_net
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/ping"]
       interval: 5s
       timeout: 3s
       retries: 10
-    restart: unless-stopped
-
-  # The Explorer live block feed subscribes directly to Kaspad notifications.
-  socket-server:
-    build:
-      context: ../../socket
-      dockerfile: Dockerfile
-    container_name: e2e_socket_server
-    environment:
-      KASPAD_HOST_1: "172.28.0.10:16210"
-      DATABASE_URL: "postgresql://qaspa:qaspa_dev@172.28.0.5:5432/qaspa_testnet"
-      SQL_URI: "postgresql+asyncpg://qaspa:qaspa_dev@172.28.0.5:5432/qaspa_testnet"
-      HOST: "0.0.0.0"
-      PORT: "8081"
-      EMIT_STEALTH_STATS: "true"
-    ports:
-      - "127.0.0.1:8082:8081"
-    networks:
-      - qaspa_testnet_net
-    depends_on:
-      rest-api:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/health')"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
     restart: unless-stopped
 
 networks:

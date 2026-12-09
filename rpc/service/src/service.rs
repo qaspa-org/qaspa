@@ -70,10 +70,10 @@ use kaspa_rpc_core::{
     notify::connection::ChannelConnection,
 };
 use kaspa_stealth::{StealthAddress, try_create_stealth_output};
+use kaspa_system_info::SystemInfo;
 use kaspa_txscript::{
     STEALTH_SCRIPT_VERSION, extract_script_pub_key_address, extract_stealth_output, pay_to_address_script, pay_to_stealth,
 };
-use kaspa_utils::sysinfo::SystemInfo;
 use kaspa_utils::{channel::Channel, triggers::SingleTrigger};
 use kaspa_utils::{expiring_cache::ExpiringCache, hex::ToHex};
 use kaspa_utils_tower::counters::TowerConnectionCounters;
@@ -89,6 +89,15 @@ use std::{
 };
 use tokio::join;
 use workflow_rpc::server::WebSocketCounters as WrpcServerCounters;
+
+/// Preserve index failures: an unavailable authoritative view is not an empty balance.
+fn index_query_result<T, E: std::fmt::Display>(result: Result<T, E>) -> RpcResult<T> {
+    result.map_err(|error| RpcError::General(format!("Database error: {error}")))
+}
+
+fn ensure_v2_acceptance_data_available(transitional_ibd: bool) -> RpcResult<()> {
+    if transitional_ibd { Err(RpcError::ConsensusInTransitionalIbdState) } else { Ok(()) }
+}
 
 fn compute_mldsa_master_status(params: &Params, virtual_daa_score: u64) -> (bool, Option<u64>, bool) {
     match params.mldsa_master_activation {
@@ -354,11 +363,7 @@ impl RpcCoreService {
         let Some(utxoindex) = self.utxoindex.clone() else {
             return Err(RpcError::NoUtxoIndex);
         };
-        let utxos = utxoindex
-            .get_utxos_by_script_public_keys(script_public_keys)
-            .await
-            .map_err(|err| RpcError::General(format!("UTXO index query failed: {err}")))?;
-        Ok(utxos)
+        index_query_result(utxoindex.get_utxos_by_script_public_keys(script_public_keys).await)
     }
 
     async fn get_balance_by_script_public_key<'a>(
@@ -371,11 +376,7 @@ impl RpcCoreService {
         let Some(utxoindex) = self.utxoindex.clone() else {
             return Err(RpcError::NoUtxoIndex);
         };
-        let balances = utxoindex
-            .get_balance_by_script_public_keys(script_public_keys)
-            .await
-            .map_err(|err| RpcError::General(format!("UTXO balance query failed: {err}")))?;
-        Ok(balances)
+        index_query_result(utxoindex.get_balance_by_script_public_keys(script_public_keys).await)
     }
 
     fn extract_tx_query(&self, filter_transaction_pool: bool, include_orphan_pool: bool) -> RpcResult<TransactionQuery> {
@@ -563,12 +564,48 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetCurrentBlockColorRequest,
     ) -> RpcResult<GetCurrentBlockColorResponse> {
+        // unguarded is safe because there's only one consensus call
         let session = self.consensus_manager.consensus().unguarded_session();
 
-        match session.async_get_current_block_color(request.hash).await {
-            Some(blue) => Ok(GetCurrentBlockColorResponse { blue }),
-            None => Err(RpcError::MergerNotFound(request.hash)),
+        match session.async_get_merged_block_context(request.hash).await {
+            Ok(Some(info)) => Ok(GetCurrentBlockColorResponse { blue: info.is_blue }),
+            Ok(None) | Err(_) => Err(RpcError::MergerNotFound(request.hash)),
         }
+    }
+
+    async fn get_block_reward_info_call(
+        &self,
+        _connection: Option<&DynRpcConnection>,
+        request: GetBlockRewardInfoRequest,
+    ) -> RpcResult<GetBlockRewardInfoResponse> {
+        let session = self.consensus_manager.consensus().session().await;
+        let header: RpcHeader = session.async_get_header(request.hash).await?.as_ref().into();
+
+        let Some(merging_chain_block_info) = session.async_get_merged_block_context(request.hash).await? else {
+            return Ok(GetBlockRewardInfoResponse::new(header, RpcBlockColor::Unknown, None, None, None));
+        };
+
+        let merging_chain_block_hash = merging_chain_block_info.merging_chain_block_hash;
+        let confirmation_count = merging_chain_block_info.confirmation_count;
+        if !merging_chain_block_info.is_blue {
+            return Ok(GetBlockRewardInfoResponse::new(
+                header,
+                RpcBlockColor::Red,
+                Some(confirmation_count),
+                Some(merging_chain_block_hash),
+                None,
+            ));
+        }
+
+        let reward_amount = session.async_get_merged_blue_reward(request.hash, merging_chain_block_hash).await?;
+
+        Ok(GetBlockRewardInfoResponse::new(
+            header,
+            RpcBlockColor::Blue,
+            Some(confirmation_count),
+            Some(merging_chain_block_hash),
+            Some(reward_amount),
+        ))
     }
 
     async fn get_block_call(&self, _connection: Option<&DynRpcConnection>, request: GetBlockRequest) -> RpcResult<GetBlockResponse> {
@@ -892,10 +929,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let cursor_key = request.cursor.as_ref().and_then(|c| if c.cursor_key.is_empty() { None } else { Some(c.cursor_key.clone()) });
 
         let utxoindex = self.utxoindex.clone().ok_or(RpcError::NoUtxoIndex)?;
-        let mut raw_entries = utxoindex
-            .get_utxos_by_script_version(target_version, cursor_key, fetch_limit)
-            .await
-            .map_err(|e| RpcError::General(format!("Database error: {}", e)))?;
+        let mut raw_entries =
+            index_query_result(utxoindex.get_utxos_by_script_version(target_version, cursor_key, fetch_limit).await)?;
 
         let mut next_cursor_raw: Option<(RpcTransactionOutpoint, Vec<u8>)> = None;
         if raw_entries.len() == fetch_limit
@@ -1212,6 +1247,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Err(RpcError::UnavailableInSafeMode);
         }
         let peer_address = request.peer_address.normalize(self.config.net.default_p2p_port());
+        if self.config.pq_chain_id.is_some() && !peer_address.ip.is_loopback() {
+            return Err(RpcError::General("PQ development profile only permits explicit loopback peers".into()));
+        }
         if let Some(connection_manager) = self.flow_context.connection_manager() {
             connection_manager.add_connection_request(peer_address.into(), request.is_permanent).await;
         } else {
@@ -1444,17 +1482,20 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let is_synced = self.mining_rule_engine.is_sink_recent_and_connected(sink_daa_score_timestamp);
         let virtual_daa_score = session.get_virtual_daa_score();
         let params = &self.config.params;
+        let pq_profile = params.pq_chain_id.is_some();
         let provider = { self.delegation_provider.lock().unwrap_or_else(|e| e.into_inner()).clone() };
-        let has_mldsa_master = if let Some(provider) = provider {
+        let has_mldsa_master = if pq_profile {
+            false
+        } else if let Some(provider) = provider {
             // If provider errors, fall back to anchor memory set
             provider.has_masters().await.unwrap_or_else(|_| !self.mldsa_anchors.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
         } else {
             !self.mldsa_anchors.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
         };
         let (mut mldsa_master_enabled, mldsa_master_activation_daa, invalid_activation) =
-            compute_mldsa_master_status(params, virtual_daa_score);
+            if pq_profile { (false, None, false) } else { compute_mldsa_master_status(params, virtual_daa_score) };
 
-        let has_stealth_support = true;
+        let has_stealth_support = !pq_profile;
 
         if invalid_activation {
             static MLDSA_ACTIVATION_GUARD: OnceCell<()> = OnceCell::new();
@@ -1493,6 +1534,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             has_mldsa_master,
             mldsa_master_enabled,
             mldsa_master_activation_daa,
+            pq_chain_id: params.pq_chain_id.map(RpcHash::from_bytes),
+            genesis_hash: Some(params.genesis.hash),
+            pq_payment_version: params.pq_chain_id.map(|_| 1),
         })
     }
 
@@ -1584,6 +1628,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         request: GetVirtualChainFromBlockV2Request,
     ) -> RpcResult<GetVirtualChainFromBlockV2Response> {
         let session = self.consensus_manager.consensus().session().await;
+        // Accepted transaction bodies may be unavailable while IBD is transitional.
+        ensure_v2_acceptance_data_available(session.async_is_consensus_in_transitional_ibd_state().await)?;
         // sets to full by default
         let data_verbosity_level = request.data_verbosity_level.or(Some(RpcDataVerbosityLevel::Full));
         let verbosity: RpcAcceptanceDataVerbosity = data_verbosity_level.map(RpcAcceptanceDataVerbosity::from).unwrap_or_default();
@@ -1727,6 +1773,26 @@ impl AsyncService for RpcCoreService {
 mod tests {
     use super::*;
     use kaspa_consensus_core::config::params::{DEVNET_PARAMS, ForkActivation};
+
+    #[test]
+    fn index_query_failure_is_not_a_successful_empty_view() {
+        let utxos = index_query_result::<UtxoSetByScriptPublicKey, _>(Err("injected index read failure"));
+        assert!(matches!(utxos, Err(RpcError::General(message)) if message.contains("injected index read failure")));
+        let balances = index_query_result::<BalanceByScriptPublicKey, _>(Err("injected index read failure"));
+        assert!(matches!(balances, Err(RpcError::General(message)) if message.contains("injected index read failure")));
+
+        // An actual successful empty index result remains a legitimate empty view.
+        let utxos = index_query_result(Ok::<_, &str>(UtxoSetByScriptPublicKey::new())).unwrap();
+        let balances = index_query_result(Ok::<_, &str>(BalanceByScriptPublicKey::new())).unwrap();
+        assert!(utxos.is_empty());
+        assert!(balances.is_empty());
+    }
+
+    #[test]
+    fn virtual_chain_v2_rejects_transitional_ibd_without_changing_synced_behavior() {
+        assert!(ensure_v2_acceptance_data_available(false).is_ok());
+        assert!(matches!(ensure_v2_acceptance_data_available(true), Err(RpcError::ConsensusInTransitionalIbdState)));
+    }
 
     #[test]
     fn anchor_hint_cache_roundtrip() {

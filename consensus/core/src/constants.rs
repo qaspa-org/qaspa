@@ -40,3 +40,9 @@ pub const SEQUENCE_LOCK_TIME_DISABLED: u64 = 1 << 63;
 /// UNACCEPTED_DAA_SCORE is used to for UtxoEntries that were created by
 /// transactions in the mempool, or otherwise not-yet-accepted transactions.
 pub const UNACCEPTED_DAA_SCORE: u64 = u64::MAX;
+/// Fixed compact-payment representation; candidate admission shapes for pq-devnet-1.
+pub const PQ_PAYMENT_SCRIPT_VERSION: u16 = 1;
+pub const PQ_PAYMENT_COMMITMENT_SIZE: usize = 32;
+pub const PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE: usize = 3739;
+pub const PQ_PAYMENT_MAX_INPUTS: usize = 6;
+pub const PQ_PAYMENT_MAX_OUTPUTS: usize = 2;

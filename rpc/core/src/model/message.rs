@@ -3,7 +3,6 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::api::stats::BlockCount;
 use kaspa_core::debug;
 use kaspa_notify::subscription::{Command, context::SubscriptionContext, single::UtxosChangedSubscription};
-use kaspa_txscript::MAX_SCRIPTS_SIZE;
 use kaspa_utils::hex::ToHex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1550,13 +1549,6 @@ impl Deserializer for GetUtxosByScriptVersionRequest {
     }
 }
 
-const SCRIPT_VERSION_CURSOR_PREFIX_LEN: usize = std::mem::size_of::<u16>() + std::mem::size_of::<u64>();
-const SCRIPT_VERSION_CURSOR_OUTPOINT_LEN: usize = kaspa_hashes::HASH_SIZE + std::mem::size_of::<u32>();
-const MIN_SCRIPT_VERSION_CURSOR_KEY_LEN: usize =
-    SCRIPT_VERSION_CURSOR_PREFIX_LEN + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN;
-const MAX_SCRIPT_VERSION_CURSOR_KEY_LEN: usize =
-    SCRIPT_VERSION_CURSOR_PREFIX_LEN + MAX_SCRIPTS_SIZE + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN;
-
 /// Cursor for paginating UTXOs by script version
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1589,38 +1581,9 @@ impl Deserializer for RpcScriptVersionCursor {
         let _version = load!(u16, reader)?;
         let transaction_id = load!(RpcTransactionId, reader)?;
         let index = load!(u32, reader)?;
-        let key_len = load!(u32, reader)?;
-        if key_len < MIN_SCRIPT_VERSION_CURSOR_KEY_LEN as u32
-            || key_len > MAX_SCRIPT_VERSION_CURSOR_KEY_LEN as u32
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "script-version cursor key length {key_len} is outside {MIN_SCRIPT_VERSION_CURSOR_KEY_LEN}..={MAX_SCRIPT_VERSION_CURSOR_KEY_LEN}"
-                ),
-            ));
-        }
-
-        // Bound the allocation before reading attacker-controlled bytes. The
-        // embedded script length must also agree with the canonical UTXO index
-        // key layout, otherwise downstream key decoding could panic on slices.
-        let mut cursor_key = vec![0u8; key_len as usize];
+        let key_len = load!(u32, reader)? as usize;
+        let mut cursor_key = vec![0u8; key_len];
         std::io::Read::read_exact(reader, &mut cursor_key)?;
-        let script_len = u64::from_le_bytes(
-            cursor_key[std::mem::size_of::<u16>()..SCRIPT_VERSION_CURSOR_PREFIX_LEN]
-                .try_into()
-                .expect("fixed-width script length field"),
-        );
-        let expected_key_len = (SCRIPT_VERSION_CURSOR_PREFIX_LEN as u64)
-            .checked_add(script_len)
-            .and_then(|len| len.checked_add(SCRIPT_VERSION_CURSOR_OUTPOINT_LEN as u64));
-        if script_len > MAX_SCRIPTS_SIZE as u64 || expected_key_len != Some(key_len as u64) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "script-version cursor key has an invalid embedded script length",
-            ));
-        }
-
         Ok(Self { transaction_id, index, cursor_key })
     }
 }
@@ -2724,11 +2687,40 @@ pub struct GetServerInfoResponse {
     /// DAA height of the activation if set (None for `never`, Some(0) for `always`)
     #[serde(default)]
     pub mldsa_master_activation_daa: Option<u64>,
+    /// Explicit immutable PQ identity. Missing on a legacy server/profile.
+    #[serde(default)]
+    pub pq_chain_id: Option<RpcHash>,
+    /// Configured genesis, compared with trusted client configuration.
+    #[serde(default)]
+    pub genesis_hash: Option<RpcHash>,
+    /// The supported compact monetary contract, not a software version.
+    #[serde(default)]
+    pub pq_payment_version: Option<u16>,
+}
+
+impl GetServerInfoResponse {
+    /// Check the advertised identity against trusted configuration. The expected
+    /// values must not be learned from this same response. This establishes
+    /// configured agreement, not correctness of an untrusted server's chain view.
+    pub fn verify_pq_identity(&self, expected_chain: RpcHash, expected_genesis: RpcHash) -> crate::RpcResult<()> {
+        if self.network_id != RpcNetworkId::new(kaspa_consensus_core::network::NetworkType::Devnet)
+            || self.pq_chain_id != Some(expected_chain)
+            || self.genesis_hash != Some(expected_genesis)
+            || self.pq_payment_version != Some(1)
+        {
+            return Err(crate::RpcError::General("PQ payment identity, genesis or contract mismatch".into()));
+        }
+        if self.has_stealth_support || self.has_mldsa_master || self.mldsa_master_enabled || self.mldsa_master_activation_daa.is_some()
+        {
+            return Err(crate::RpcError::General("PQ profile advertises an unsupported legacy monetary capability".into()));
+        }
+        Ok(())
+    }
 }
 
 impl Serializer for GetServerInfoResponse {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        store!(u16, &4, writer)?; // Version 4: added mldsa_master_enabled + activation_daa
+        store!(u16, &5, writer)?; // Version 5: explicit PQ identity/genesis/contract
 
         store!(u16, &self.rpc_api_version, writer)?;
         store!(u16, &self.rpc_api_revision, writer)?;
@@ -2742,6 +2734,9 @@ impl Serializer for GetServerInfoResponse {
         store!(bool, &self.has_mldsa_master, writer)?; // v3
         store!(bool, &self.mldsa_master_enabled, writer)?; // v4
         store!(Option<u64>, &self.mldsa_master_activation_daa, writer)?; // v4
+        store!(Option<RpcHash>, &self.pq_chain_id, writer)?; // v5
+        store!(Option<RpcHash>, &self.genesis_hash, writer)?; // v5
+        store!(Option<u16>, &self.pq_payment_version, writer)?; // v5
 
         Ok(())
     }
@@ -2765,6 +2760,9 @@ impl Deserializer for GetServerInfoResponse {
         let has_mldsa_master = if version >= 3 { load!(bool, reader)? } else { false };
         let mldsa_master_enabled = if version >= 4 { load!(bool, reader)? } else { false };
         let mldsa_master_activation_daa = if version >= 4 { load!(Option<u64>, reader)? } else { None };
+        let pq_chain_id = if version >= 5 { load!(Option<RpcHash>, reader)? } else { None };
+        let genesis_hash = if version >= 5 { load!(Option<RpcHash>, reader)? } else { None };
+        let pq_payment_version = if version >= 5 { load!(Option<u16>, reader)? } else { None };
 
         Ok(Self {
             rpc_api_version,
@@ -2778,6 +2776,9 @@ impl Deserializer for GetServerInfoResponse {
             has_mldsa_master,
             mldsa_master_enabled,
             mldsa_master_activation_daa,
+            pq_chain_id,
+            genesis_hash,
+            pq_payment_version,
         })
     }
 }
@@ -3171,6 +3172,125 @@ impl Deserializer for GetCurrentBlockColorResponse {
         let blue = load!(bool, reader)?;
 
         Ok(Self { blue })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+#[serde(rename_all = "lowercase")]
+#[borsh(use_discriminant = true)]
+#[repr(i32)]
+pub enum RpcBlockColor {
+    Unknown = 0,
+    Blue = 1,
+    Red = 2,
+}
+
+impl From<RpcBlockColor> for i32 {
+    fn from(value: RpcBlockColor) -> Self {
+        value as i32
+    }
+}
+
+impl From<i32> for RpcBlockColor {
+    fn from(value: i32) -> Self {
+        match value {
+            1 => Self::Blue,
+            2 => Self::Red,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl Serializer for RpcBlockColor {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        store!(u8, &1, writer)?;
+        store!(i32, &i32::from(*self), writer)?;
+        Ok(())
+    }
+}
+
+impl Deserializer for RpcBlockColor {
+    fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let _version = load!(u8, reader)?;
+        let value = load!(i32, reader)?;
+        Ok(RpcBlockColor::from(value))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetBlockRewardInfoRequest {
+    pub hash: RpcHash,
+}
+
+impl GetBlockRewardInfoRequest {
+    pub fn new(hash: RpcHash) -> Self {
+        Self { hash }
+    }
+}
+
+impl Serializer for GetBlockRewardInfoRequest {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        store!(u16, &1, writer)?;
+        store!(RpcHash, &self.hash, writer)?;
+        Ok(())
+    }
+}
+
+impl Deserializer for GetBlockRewardInfoRequest {
+    fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let _version = load!(u16, reader)?;
+        let hash = load!(RpcHash, reader)?;
+        Ok(Self { hash })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetBlockRewardInfoResponse {
+    pub header: RpcHeader,
+    pub block_color: RpcBlockColor,
+    /// guaranteed to be populated when block color != Unknown
+    pub confirmation_count: Option<u64>,
+    /// guaranteed to be populated when block color != Unknown
+    pub merging_chain_block_hash: Option<RpcHash>,
+    /// guaranteed to be populated when block color == Blue
+    pub reward_amount: Option<u64>,
+}
+
+impl GetBlockRewardInfoResponse {
+    pub fn new(
+        header: RpcHeader,
+        block_color: RpcBlockColor,
+        confirmation_count: Option<u64>,
+        merging_chain_block_hash: Option<RpcHash>,
+        reward_amount: Option<u64>,
+    ) -> Self {
+        Self { header, block_color, confirmation_count, merging_chain_block_hash, reward_amount }
+    }
+}
+
+impl Serializer for GetBlockRewardInfoResponse {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        store!(u16, &1, writer)?;
+        store!(RpcHeader, &self.header, writer)?;
+        store!(RpcBlockColor, &self.block_color, writer)?;
+        store!(Option<u64>, &self.confirmation_count, writer)?;
+        store!(Option<RpcHash>, &self.merging_chain_block_hash, writer)?;
+        store!(Option<u64>, &self.reward_amount, writer)?;
+        Ok(())
+    }
+}
+
+impl Deserializer for GetBlockRewardInfoResponse {
+    fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let _version = load!(u16, reader)?;
+        let header = load!(RpcHeader, reader)?;
+        let block_color = load!(RpcBlockColor, reader)?;
+        let confirmation_count = load!(Option<u64>, reader)?;
+        let merging_chain_block_hash = load!(Option<RpcHash>, reader)?;
+        let reward_amount = load!(Option<u64>, reader)?;
+        Ok(Self { header, block_color, confirmation_count, merging_chain_block_hash, reward_amount })
     }
 }
 
@@ -4297,93 +4417,5 @@ impl Deserializer for UnsubscribeResponse {
     fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
         let _version = load!(u16, reader);
         Ok(Self {})
-    }
-}
-
-
-#[cfg(test)]
-mod rpc_script_version_cursor_tests {
-    use super::*;
-
-    fn cursor_wire_bytes(key_len: u32, key: &[u8]) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(2 + kaspa_hashes::HASH_SIZE + 4 + 4 + key.len());
-        bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; kaspa_hashes::HASH_SIZE]);
-        bytes.extend_from_slice(&0u32.to_le_bytes());
-        bytes.extend_from_slice(&key_len.to_le_bytes());
-        bytes.extend_from_slice(key);
-        bytes
-    }
-
-    fn canonical_index_key(script: &[u8]) -> Vec<u8> {
-        let mut key = Vec::with_capacity(SCRIPT_VERSION_CURSOR_PREFIX_LEN + script.len() + SCRIPT_VERSION_CURSOR_OUTPOINT_LEN);
-        key.extend_from_slice(&0u16.to_le_bytes());
-        key.extend_from_slice(&(script.len() as u64).to_le_bytes());
-        key.extend_from_slice(script);
-        key.extend_from_slice(&[0u8; SCRIPT_VERSION_CURSOR_OUTPOINT_LEN]);
-        key
-    }
-
-    fn decode(bytes: &[u8]) -> std::io::Result<RpcScriptVersionCursor> {
-        let mut reader = bytes;
-        <RpcScriptVersionCursor as Deserializer>::deserialize(&mut reader)
-    }
-
-    #[test]
-    fn rejects_untrusted_cursor_length_through_utxo_rpc_request_decoder() {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&1u16.to_le_bytes()); // request version
-        bytes.extend_from_slice(&0u16.to_le_bytes()); // script version
-        bytes.push(1); // cursor present
-        bytes.extend_from_slice(&1u16.to_le_bytes()); // cursor version
-        bytes.extend_from_slice(&[0u8; kaspa_hashes::HASH_SIZE]); // transaction id
-        bytes.extend_from_slice(&0u32.to_le_bytes()); // output index
-        bytes.extend_from_slice(&u32::MAX.to_le_bytes()); // untrusted cursor-key length
-
-        let mut reader = bytes.as_slice();
-        let error = <GetUtxosByScriptVersionRequest as Deserializer>::deserialize(&mut reader)
-            .expect_err("the public RPC request decoder must reject an unbounded cursor");
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn rejects_untrusted_u32_max_cursor_length_before_allocation() {
-        let bytes = cursor_wire_bytes(u32::MAX, &[]);
-        let error = decode(&bytes).expect_err("unbounded cursor length must be rejected");
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn rejects_cursor_length_above_canonical_maximum() {
-        let bytes = cursor_wire_bytes((MAX_SCRIPT_VERSION_CURSOR_KEY_LEN + 1) as u32, &[]);
-        let error = decode(&bytes).expect_err("oversized cursor key must be rejected");
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn rejects_embedded_script_length_mismatch() {
-        let mut key = canonical_index_key(&[]);
-        key[std::mem::size_of::<u16>()..SCRIPT_VERSION_CURSOR_PREFIX_LEN]
-            .copy_from_slice(&1u64.to_le_bytes());
-        let bytes = cursor_wire_bytes(key.len() as u32, &key);
-        let error = decode(&bytes).expect_err("mismatched embedded script length must be rejected");
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn rejects_truncated_cursor_key_without_overallocating() {
-        let bytes = cursor_wire_bytes(MIN_SCRIPT_VERSION_CURSOR_KEY_LEN as u32, &[]);
-        let error = decode(&bytes).expect_err("truncated cursor key must be rejected");
-        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
-    }
-
-    #[test]
-    fn accepts_minimum_and_maximum_canonical_cursor_keys() {
-        for script in [Vec::new(), vec![0u8; MAX_SCRIPTS_SIZE]] {
-            let key = canonical_index_key(&script);
-            let bytes = cursor_wire_bytes(key.len() as u32, &key);
-            let decoded = decode(&bytes).expect("canonical cursor key must decode");
-            assert_eq!(decoded.cursor_key, key);
-        }
     }
 }

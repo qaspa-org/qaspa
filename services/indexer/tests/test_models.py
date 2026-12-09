@@ -5,6 +5,15 @@ These tests verify model structure without requiring a database connection.
 import pytest
 
 
+class TestSchemaContract:
+    """The indexer must refuse to write against an API schema missing required columns."""
+
+    def test_requires_selected_chain_stealth_migration(self):
+        from dbsession import REQUIRED_SCHEMA_VERSION
+
+        assert REQUIRED_SCHEMA_VERSION == 4
+
+
 class TestModelConstants:
     """Tests for model constants."""
 
@@ -17,7 +26,7 @@ class TestModelConstants:
     def test_coinbase_subnetwork_value(self):
         """Verify COINBASE_SUBNETWORK constant."""
         from stealth_enricher import COINBASE_SUBNETWORK
-        assert COINBASE_SUBNETWORK == "0000000000000000000000000000000000000001"
+        assert COINBASE_SUBNETWORK == "0100000000000000000000000000000000000000"
 
 
 class TestStealthDataStructures:

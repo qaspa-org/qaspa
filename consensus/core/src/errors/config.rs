@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Error, Debug, Clone)]
 pub enum ConfigError {
+    #[error("PQ devnet is an isolated fixed profile: other networks, DAG overrides and preallocation are unsupported")]
+    InvalidPqProfile,
     #[error("Configuration: --addpeer and --connect cannot be used together")]
     MixedConnectAndAddPeers,
 

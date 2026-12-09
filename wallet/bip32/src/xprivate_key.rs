@@ -209,7 +209,6 @@ where
     }
 }
 
-
 #[cfg(test)]
 mod constant_time_eq_tests {
     use super::*;

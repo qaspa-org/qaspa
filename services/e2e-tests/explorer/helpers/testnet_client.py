@@ -37,41 +37,15 @@ class TestnetClient:
         response.raise_for_status()
         return response.json()
 
-    async def get_cluster(self) -> dict[str, Any]:
-        """GET /api/v1/cluster - read controller defaults."""
-        response = await self.client.get("/api/v1/cluster")
-        response.raise_for_status()
-        return response.json()
-
-    async def _resolve_node_id(self, node_name_or_id: str) -> str:
-        nodes = await self.get_nodes()
-        node = next(
-            (item for item in nodes if item.get("id") == node_name_or_id or item.get("name") == node_name_or_id),
-            None,
-        )
-        if node is None:
-            raise ValueError(f"Testnet node {node_name_or_id!r} was not found")
-        return str(node["id"])
-
     async def add_miner(
         self,
         threads: int = 1,
         node: str = "seed",
     ) -> dict[str, Any]:
-        """Create a miner using the controller's validated node ID and payout address."""
-        target_node = await self._resolve_node_id(node)
-        cluster = await self.get_cluster()
-        payout_address = cluster.get("default_address")
-        if not payout_address:
-            raise RuntimeError("Testnet controller did not provide a default payout address")
-
+        """POST /api/v1/miners - add a new miner."""
         response = await self.client.post(
             "/api/v1/miners",
-            json={
-                "target_node": target_node,
-                "payout_address": payout_address,
-                "threads": threads,
-            },
+            json={"threads": threads, "node": node},
         )
         response.raise_for_status()
         return response.json()
@@ -93,23 +67,16 @@ class TestnetClient:
         response.raise_for_status()
         return response.json()
 
-    async def get_dag_info(self, node_id: str) -> dict[str, Any]:
-        """GET /api/v1/nodes/{id}/dag - read authoritative node DAG counters."""
-        response = await self.client.get(f"/api/v1/nodes/{node_id}/dag")
-        response.raise_for_status()
-        return response.json()
-
     async def get_block(self, block_hash: str, node: str = "seed") -> dict[str, Any]:
         """Get block from kaspad node via controller."""
-        node_id = await self._resolve_node_id(node)
         response = await self.client.get(
-            f"/api/v1/nodes/{node_id}/dag/blocks/{block_hash}",
+            f"/api/v1/nodes/{node}/blocks/{block_hash}",
         )
         response.raise_for_status()
         return response.json()
 
     async def health(self) -> dict[str, Any]:
-        """GET /health - controller health check."""
-        response = await self.client.get("/health")
+        """GET /api/v1/health - controller health check."""
+        response = await self.client.get("/api/v1/health")
         response.raise_for_status()
         return response.json()

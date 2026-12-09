@@ -69,8 +69,8 @@ COMPOSE_FILE = compose/docker-compose.devnet.yml
 COMPOSE = docker compose -f $(COMPOSE_FILE)
 
 up:
-	$(COMPOSE) up -d --wait --wait-timeout 180
-	$(COMPOSE) --profile controller up -d --wait --wait-timeout 60
+	$(COMPOSE) up -d
+	$(COMPOSE) --profile controller up -d
 
 down:
 	$(COMPOSE) --profile controller down
@@ -201,37 +201,10 @@ add-miners:
 	@echo "Done! Added $(MINER_COUNT) miners"
 
 up-dag: up
-	@echo "Waiting for controller API and all three nodes to become ready..."
-	@for attempt in $$(seq 1 90); do \
-		if [ "$$(docker inspect -f '{{.State.Health.Status}}' qaspa_seed 2>/dev/null)" = "healthy" ] \
-			&& [ "$$(docker inspect -f '{{.State.Health.Status}}' qaspa_peer_1 2>/dev/null)" = "healthy" ] \
-			&& [ "$$(docker inspect -f '{{.State.Health.Status}}' qaspa_peer_2 2>/dev/null)" = "healthy" ] \
-			&& curl -fsS $(API_URL)/nodes >/tmp/qaspa-nodes.json 2>/dev/null \
-			&& jq -e 'any(.[]; .name == "seed") and any(.[]; .name == "peer-1") and any(.[]; .name == "peer-2")' /tmp/qaspa-nodes.json >/dev/null; then \
-			break; \
-		fi; \
-		if [ "$$attempt" -eq 90 ]; then echo "Controller/nodes did not become ready"; docker compose -f $(COMPOSE_FILE) logs --tail=100 controller seed peer-1 peer-2; exit 1; fi; \
-		sleep 2; \
-	done
-	@SEED_ID=$$(jq -er '.[] | select(.name == "seed") | .id' /tmp/qaspa-nodes.json) || exit 1; \
-	PAYOUT_ADDRESS=$$(curl -fsS $(API_URL)/cluster | jq -er '.default_address') || { echo "Controller did not provide a valid default payout address"; exit 1; }; \
-	RUN_SUFFIX=$$(printenv GITHUB_RUN_ID || date +%s); \
-	for i in $$(seq 1 3); do \
-		name="e2e-miner-$$i-$$RUN_SUFFIX"; \
-		payload=$$(jq -nc --arg name "$$name" --arg target_node "$$SEED_ID" --arg payout_address "$$PAYOUT_ADDRESS" '{name:$$name,target_node:$$target_node,payout_address:$$payout_address,threads:2}'); \
-		response=$$(curl -fsS -X POST $(API_URL)/miners -H "Content-Type: application/json" -d "$$payload") \
-			|| { echo "Failed to create $$name"; exit 1; }; \
-		miner_id=$$(printf '%s' "$$response" | jq -er '.id') \
-			|| { echo "Invalid miner creation response: $$response"; exit 1; }; \
-		ready=false; \
-		for attempt in $$(seq 1 30); do \
-			if [ "$$(docker inspect -f '{{.State.Running}}' "$$miner_id" 2>/dev/null)" = "true" ]; then ready=true; break; fi; \
-			sleep 2; \
-		done; \
-		if [ "$$ready" != "true" ]; then echo "Miner $$name did not enter running state"; docker logs "$$miner_id" --tail=100 || true; exit 1; fi; \
-		echo "$$name running ($$miner_id)"; \
-	done
-	@echo "Miners are running; pytest must verify fresh block production."
+	@echo "Waiting for cluster to be ready..."
+	@sleep 10
+	@$(MAKE) add-miners
+
 # ============== Pool ==============
 
 # Start nodes + pool together

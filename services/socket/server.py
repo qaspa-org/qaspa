@@ -48,12 +48,6 @@ class PingResponse(BaseModel):
     isSynced: bool = True
 
 
-@app.get("/health", include_in_schema=False)
-async def health():
-    """Liveness probe for the Socket.IO ASGI service."""
-    return {"status": "ok"}
-
-
 @app.get("/ping",
          include_in_schema=False,
          response_model=PingResponse)

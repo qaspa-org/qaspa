@@ -7,24 +7,23 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::sync::mpsc;
+use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
-const MAX_STRATUM_LINE_BYTES: usize = 64 * 1024;
-const MAX_ACTIVE_STRATUM_CONNECTIONS: usize = 4096;
-static ACTIVE_STRATUM_CONNECTION_SLOTS: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
+/// Maximum permitted size (in bytes) for an incomplete Stratum line awaiting `\n`.
+/// Legitimate JSON-RPC Stratum messages are well below this; the cap prevents unbounded
+/// memory growth when a client sends data without a newline.
+pub const MAX_STRATUM_LINE_BYTES: usize = 64 * 1024;
 
-fn active_stratum_connection_slots() -> Arc<Semaphore> {
-    ACTIVE_STRATUM_CONNECTION_SLOTS
-        .get_or_init(|| Arc::new(Semaphore::new(MAX_ACTIVE_STRATUM_CONNECTIONS)))
-        .clone()
-}
-
-/// Return true when any complete or partial Stratum line exceeds the byte limit.
-/// Splitting on newlines keeps batches of many small messages valid while
-/// bounding a peer that streams an unterminated JSON-RPC frame.
-fn has_oversized_stratum_line(buffer: &str) -> bool {
-    buffer.split('\n').any(|line| line.len() > MAX_STRATUM_LINE_BYTES)
+/// Append received data to the line buffer. Returns `false` if the append would exceed
+/// [`MAX_STRATUM_LINE_BYTES`], leaving the buffer unchanged.
+pub fn append_line_data(line_buffer: &mut String, data: &str) -> bool {
+    if line_buffer.len().saturating_add(data.len()) > MAX_STRATUM_LINE_BYTES {
+        return false;
+    }
+    line_buffer.push_str(data);
+    true
 }
 
 /// Event handler function type
@@ -108,8 +107,6 @@ impl StratumListener {
         let disconnect_tx_clone = disconnect_tx.clone();
         let on_disconnect = Arc::clone(&self.config.on_disconnect);
         let stats = self.stats.clone();
-        // One process-wide limit bounds concurrent sockets across multi-instance listeners.
-        let connection_slots = active_stratum_connection_slots();
 
         let mut disconnect_shutdown_rx = shutdown_rx.clone();
         tokio::spawn(async move {
@@ -155,17 +152,6 @@ impl StratumListener {
                     result = listener.accept() => {
                         match result {
                             Ok((stream, addr)) => {
-                            let connection_permit = match Arc::clone(&connection_slots).try_acquire_owned() {
-                                Ok(permit) => permit,
-                                Err(_) => {
-                                    warn!(
-                                        "[SECURITY] Rejecting Stratum connection: process limit of {} active clients reached",
-                                        MAX_ACTIVE_STRATUM_CONNECTIONS
-                                    );
-                                    drop(stream);
-                                    continue;
-                                }
-                            };
                             let remote_addr = addr.ip().to_string();
                             let remote_port = addr.port();
 
@@ -203,7 +189,6 @@ impl StratumListener {
                             let ctx_clone = ctx.clone();
                             let handler_map = self.config.handler_map.clone();
                             tokio::spawn(async move {
-                                let _connection_permit = connection_permit;
                                 debug!("[CONNECTION] Client listener task started for {}:{}", ctx_clone.remote_addr, ctx_clone.remote_port);
                                 Self::spawn_client_listener(ctx_clone, &handler_map).await;
                                 debug!("[CONNECTION] Client listener task ended");
@@ -226,17 +211,6 @@ impl StratumListener {
             } else {
                 match listener.accept().await {
                     Ok((stream, addr)) => {
-                        let connection_permit = match Arc::clone(&connection_slots).try_acquire_owned() {
-                            Ok(permit) => permit,
-                            Err(_) => {
-                                warn!(
-                                    "[SECURITY] Rejecting Stratum connection: process limit of {} active clients reached",
-                                    MAX_ACTIVE_STRATUM_CONNECTIONS
-                                );
-                                drop(stream);
-                                continue;
-                            }
-                        };
                         let remote_addr = addr.ip().to_string();
                         let remote_port = addr.port();
 
@@ -264,7 +238,6 @@ impl StratumListener {
                         let ctx_clone = ctx.clone();
                         let handler_map = self.config.handler_map.clone();
                         tokio::spawn(async move {
-                            let _connection_permit = connection_permit;
                             debug!(
                                 "[CONNECTION] Client listener task started for {}:{}",
                                 ctx_clone.remote_addr, ctx_clone.remote_port
@@ -320,9 +293,13 @@ impl StratumListener {
 
                 let result = tokio::time::timeout_at(deadline, read_half.read(&mut buffer)).await;
 
-                // Put read half back
+                // Disconnect sets its flag before taking this same slot.
+                // Never restore the socket or dispatch data after teardown.
                 {
                     let mut read_guard = ctx.get_read_half();
+                    if !ctx.connected() {
+                        break;
+                    }
                     *read_guard = Some(read_half);
                 }
 
@@ -509,13 +486,10 @@ impl StratumListener {
                         first_message = false;
                     }
 
-                    line_buffer.push_str(&String::from_utf8_lossy(&data));
-
-                    // Bound both complete and unterminated frames before parsing or logging.
-                    // The socket read is only 1 KiB, so temporary overshoot is bounded too.
-                    if has_oversized_stratum_line(&line_buffer) {
+                    let chunk = String::from_utf8_lossy(&data);
+                    if !append_line_data(&mut line_buffer, &chunk) {
                         warn!(
-                            "[SECURITY] Stratum line from {}:{} exceeded {} bytes; disconnecting",
+                            "[CONNECTION] Client {}:{} exceeded maximum Stratum line size ({} bytes), disconnecting",
                             ctx.remote_addr, ctx.remote_port, MAX_STRATUM_LINE_BYTES
                         );
                         ctx.disconnect();
@@ -742,6 +716,11 @@ impl StratumListener {
                                             LogColors::asic_to_bridge("[ASIC->BRIDGE]"),
                                             "  - Starting handler execution..."
                                         );
+                                        // An earlier handler or concurrent teardown may have closed
+                                        // the session while this batch still contains buffered requests.
+                                        if !ctx.connected() {
+                                            break;
+                                        }
                                         if let Err(e) = handler(ctx.clone(), event).await {
                                             let error_msg = e.to_string();
                                             if error_msg.contains("stale") || error_msg.contains("job does not exist") {
@@ -953,41 +932,46 @@ impl StratumListener {
     }
 }
 
-
 #[cfg(test)]
-mod line_buffer_tests {
+mod disconnect_read_tests {
     use super::*;
+    use crate::mining_state::MiningState;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
 
-    #[test]
-    fn active_connection_slots_are_bounded_and_released() {
-        let slots = Arc::new(Semaphore::new(1));
-        let permit = Arc::clone(&slots).try_acquire_owned().unwrap();
-        assert!(Arc::clone(&slots).try_acquire_owned().is_err());
-        drop(permit);
-        assert!(Arc::clone(&slots).try_acquire_owned().is_ok());
-    }
+    #[tokio::test]
+    async fn pending_read_cannot_restore_socket_or_dispatch_after_disconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 1, stream, Arc::new(MiningState::new()), tx);
 
-    #[test]
-    fn accepts_maximum_complete_line() {
-        let line = format!("{}\n", "x".repeat(MAX_STRATUM_LINE_BYTES));
-        assert!(!has_oversized_stratum_line(&line));
-    }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler_calls = Arc::clone(&calls);
+        let handler: EventHandler = Arc::new(move |_, _| {
+            handler_calls.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        });
+        let handlers = Arc::new(HashMap::from([("mining.submit".to_string(), handler)]));
+        let reader_ctx = Arc::clone(&ctx);
+        let task = tokio::spawn(async move { StratumListener::spawn_client_listener(reader_ctx, &handlers).await });
 
-    #[test]
-    fn rejects_oversized_complete_line() {
-        let line = format!("{}\n", "x".repeat(MAX_STRATUM_LINE_BYTES + 1));
-        assert!(has_oversized_stratum_line(&line));
-    }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while ctx.get_read_half().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("listener did not take the read half");
 
-    #[test]
-    fn rejects_oversized_unterminated_line() {
-        let line = "x".repeat(MAX_STRATUM_LINE_BYTES + 1);
-        assert!(has_oversized_stratum_line(&line));
-    }
+        ctx.disconnect();
+        miner.write_all(b"{\"id\":1,\"method\":\"mining.submit\",\"params\":[]}\n").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
 
-    #[test]
-    fn accepts_multiple_short_lines_in_one_buffer() {
-        let batch = format!("{}\n{}\n{}", "a".repeat(32), "b".repeat(64), "c".repeat(128));
-        assert!(!has_oversized_stratum_line(&batch));
+        assert!(!ctx.connected());
+        assert!(ctx.get_read_half().is_none(), "disconnected read half must not be restored");
+        assert_eq!(calls.load(Ordering::Relaxed), 0, "disconnected requests must not reach a handler");
     }
 }

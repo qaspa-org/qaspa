@@ -45,6 +45,23 @@ services:
       - qaspa-network
 
   # ============================================================
+  # Schema migrations (owned by the API; the indexer refuses to start without them)
+  # ============================================================
+  migrate:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - qaspa-network
+
+  # ============================================================
   # Database Indexer (fills PostgreSQL from qaspad)
   # ============================================================
   db-filler:
@@ -53,7 +70,7 @@ services:
       dockerfile: Dockerfile
     container_name: qaspa-db-filler
     environment:
-      KASPAD_HOST: qaspad:16110
+      KASPAD_HOST_1: qaspad:16110
       DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa
       ENABLE_STEALTH_INDEXING: "true"
       ENABLE_UTXO_TABLE: "true"
@@ -61,8 +78,8 @@ services:
       BATCH_SIZE: "100"
       LOG_LEVEL: info
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       qaspad:
         condition: service_started
     restart: unless-stopped
@@ -79,9 +96,6 @@ services:
     container_name: qaspa-rest-api
     environment:
       DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa
-      NETWORK_NAME: qaspa-testnet
-      KASPAD_RPC_ADDRESS: qaspad:16110
-      KASPAD_ENABLED: "true"
       PORT: "8080"
       LOG_LEVEL: debug
       CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
@@ -90,16 +104,13 @@ services:
     ports:
       - "8080:8080"
     depends_on:
-      postgres:
-        condition: service_healthy
-      qaspad:
-        condition: service_started
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/ping"]
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 30s
+      retries: 3
     restart: unless-stopped
     networks:
       - qaspa-network
@@ -113,7 +124,7 @@ services:
       dockerfile: Dockerfile
     container_name: qaspa-socket-server
     environment:
-      KASPAD_HOST: qaspad:16110
+      KASPAD_HOST_1: qaspad:16110
       HOST: "0.0.0.0"
       PORT: "8081"
       CORS_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"

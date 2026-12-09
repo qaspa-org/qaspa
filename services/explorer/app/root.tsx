@@ -1,6 +1,7 @@
 import type { Route } from "./+types/root";
 import ErrorMessage from "./ErrorMessage";
 import IconMessageBox from "./IconMessageBox";
+import { IndexStatus } from "./IndexStatus";
 import "./app.css";
 import ErrorIcon from "./assets/error.svg";
 import Info from "./assets/info.svg";
@@ -31,7 +32,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <head>
-        <title>Qaspa Explorer</title>
+        <title>Kaspa Explorer</title>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" rel="stylesheet" />
@@ -47,6 +48,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <QueryClientProvider client={queryClient}>
             <MarketDataProvider>
               <Header expanded={expanded} setExpanded={setExpanded} />
+              <IndexStatus />
               {!expanded && (
                 <>
                   <div className="flex w-full max-w-[1600px] grow flex-col items-center justify-start gap-y-2 py-2 sm:px-2">

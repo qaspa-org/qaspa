@@ -23,7 +23,7 @@ mod tests {
         constants::{MAX_TX_IN_SEQUENCE_NUM, SOMPI_PER_KASPA, TX_VERSION},
         errors::tx::TxRuleError,
         mass::{NonContextualMasses, transaction_estimated_serialized_size},
-        subnets::SUBNETWORK_ID_NATIVE,
+        subnets::{SUBNETWORK_ID_COINBASE, SUBNETWORK_ID_NATIVE},
         tx::{
             MutableTransaction, ScriptPublicKey, Transaction, TransactionId, TransactionInput, TransactionOutpoint, TransactionOutput,
             UtxoEntry, scriptvec,
@@ -42,14 +42,15 @@ mod tests {
     const TARGET_TIME_PER_BLOCK: u64 = 1_000;
     const MAX_BLOCK_MASS: u64 = 500_000;
 
+    fn disable_stealth_policy() {
+        unsafe {
+            std::env::set_var("KASPA_DISABLE_STEALTH_POLICY", "1");
+        }
+    }
+
     fn new_manager(counters: Arc<MiningCounters>) -> MiningManager {
-        // Keep these tests independent of process-global environment state.
-        // The production config reads KASPA_DISABLE_STEALTH_POLICY, but tests
-        // should opt into the legacy input/output policy on their own config.
-        let mut config = Config::build_default(TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS);
-        config.stealth_only_inputs = false;
-        config.stealth_only_outputs = false;
-        MiningManager::with_config(config, None, counters)
+        disable_stealth_policy();
+        MiningManager::new(TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS, None, counters)
     }
 
     // test_validate_and_insert_transaction verifies that valid transactions were successfully inserted into the mempool.
@@ -159,6 +160,86 @@ mod tests {
                 transaction_not_an_orphan.id()
             );
         }
+    }
+
+    #[test]
+    fn test_reject_coinbase_transaction() {
+        let consensus = ConsensusMock::new();
+        let transaction = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_COINBASE, 0, vec![]);
+        let transaction_id = transaction.id();
+
+        // Both standardness policies and all local/RPC admission modes must use the same rule.
+        for accept_non_standard in [false, true] {
+            let mining_manager = MiningManager::new(
+                TARGET_TIME_PER_BLOCK,
+                accept_non_standard,
+                MAX_BLOCK_MASS,
+                None,
+                Arc::new(MiningCounters::default()),
+            );
+            for (priority, orphan, rbf_policy) in all_priority_orphan_rbf_policy_combinations() {
+                let result = into_mempool_result(mining_manager.validate_and_insert_transaction(
+                    &consensus,
+                    transaction.clone(),
+                    priority,
+                    orphan,
+                    rbf_policy,
+                ));
+                assert_eq!(result, Err(RuleError::RejectCoinbase(transaction_id)));
+                assert!(mining_manager.get_transaction(&transaction_id, TransactionQuery::All).is_none());
+            }
+
+            // The P2P transaction relay uses this batch admission path.
+            let mut results = mining_manager.validate_and_insert_transaction_batch(
+                &consensus,
+                vec![transaction.clone()],
+                Priority::Low,
+                Orphan::Allowed,
+                RbfPolicy::Allowed,
+            );
+            assert_eq!(results.len(), 1);
+            assert_eq!(into_mempool_result(results.pop().unwrap()), Err(RuleError::RejectCoinbase(transaction_id)));
+            assert!(mining_manager.get_transaction(&transaction_id, TransactionQuery::All).is_none());
+            assert_eq!(mining_manager.transaction_count(TransactionQuery::All), 0);
+        }
+    }
+
+    /// A child referencing an output index its in-mempool parent does not have is rejected with
+    /// RejectImpossibleOutpoint instead of panicking on an out-of-bounds index (WP-05.BASELINE, upstream 778b21e2).
+    #[test]
+    fn test_reject_impossible_outpoint_of_mempool_parent() {
+        let consensus = Arc::new(ConsensusMock::new());
+        let mining_manager = new_manager(Arc::new(MiningCounters::default()));
+
+        let parent = create_transaction_with_utxo_entry(0, 0);
+        let parent_id = parent.id();
+        assert_eq!(parent.tx.outputs.len(), 1);
+        into_mempool_result(mining_manager.validate_and_insert_mutable_transaction(
+            consensus.as_ref(),
+            parent,
+            Priority::Low,
+            Orphan::Allowed,
+            RbfPolicy::Forbidden,
+        ))
+        .expect("parent is a valid transaction");
+
+        let (script_public_key, redeem_script) = op_true_script();
+        let signature_script = pay_to_script_hash_signature_script(redeem_script, vec![]).expect("the redeem script is canonical");
+        let input = TransactionInput::new(TransactionOutpoint::new(parent_id, 5), signature_script, MAX_TX_IN_SEQUENCE_NUM, 1);
+        let output = TransactionOutput::new(SOMPI_PER_KASPA / 2, script_public_key);
+        let child = Transaction::new(TX_VERSION, vec![input], vec![output], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+        let child_id = child.id();
+
+        let result = into_mempool_result(mining_manager.validate_and_insert_transaction(
+            consensus.as_ref(),
+            child,
+            Priority::Low,
+            Orphan::Allowed,
+            RbfPolicy::Forbidden,
+        ));
+        assert_eq!(result, Err(RuleError::RejectImpossibleOutpoint));
+        assert!(mining_manager.get_transaction(&child_id, TransactionQuery::All).is_none());
+        assert!(mining_manager.get_transaction(&parent_id, TransactionQuery::TransactionsOnly).is_some());
     }
 
     /// test_simulated_error_in_consensus verifies that a predefined result is actually
