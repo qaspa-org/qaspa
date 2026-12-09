@@ -2,6 +2,8 @@
 
 **Updated:** 9 December 2026. **Implementation-status baseline:** master `f294ded87468b69edb025a2bca72f7e541f284b6`, including merged Mining #34, Wallet #37 and Services #35. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
 
+**Combined qualification:** at that baseline, H3 passed; H4 failed at the final combined-mode provenance check against the closed Mining PR, and H5 failed because no qualified H4 receipt was available. The [critical synthesis §2](CRITICAL_RESEARCH_SYNTHESIS_2026-12-08.md) records the terminal results and logs. The sibling-delivery receipts remain valid for their pinned sources; the combined master path still needs implementation follow-up and new H4/H5 evidence.
+
 ## Read this first
 
 1. [Current project status](../STATUS.md) — exact active PR heads/checks and accepted-vs-open directions.
