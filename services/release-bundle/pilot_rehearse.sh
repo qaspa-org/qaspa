@@ -10,7 +10,8 @@
 #
 # usage: pilot_rehearse.sh
 # env:   QASPA_HOME, QASPA_BUNDLE_TAR, QASPA_EXPECT_COMMIT, QASPA_EXPECT_SEAL, QASPA_DATABASE_URL (role may CREATEDB),
-#        EVIDENCE_DIR; optional PG_CONTAINER (docker id of PostgreSQL, restarted in the host-restart phase),
+#        EVIDENCE_DIR, MINER_PAYOUT_ADDRESS (warm-up mining before the wallets exist); optional PG_CONTAINER
+#        (docker id of PostgreSQL, restarted in the host-restart phase),
 #        PILOT_MINE_SECONDS (first mining window, default 180).
 # Prints `== PILOT REHEARSAL PASS` only when every phase held.
 set -euo pipefail
@@ -66,7 +67,7 @@ mine_for() { # seconds: one paced mining window to the owner's payout; records t
     b1=$(blocks)
     printf '%s\t%s\t%s\n' "$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.1f", b - a }')" "$b0" "$b1" >>"$ev/cadence.tsv"
     echo "   mined $((b1 - b0)) blocks in $(tail -1 "$ev/cadence.tsv" | cut -f1) s"
-    wait_sink "${HOME_OF:-$QASPA_HOME}"
+    [ "$services_up" = 0 ] || wait_sink "${HOME_OF:-$QASPA_HOME}"
 }
 confirm_mined() { # name: mine until wallet, node, SQL and REST agree that the payment is accepted
     local i
@@ -132,17 +133,22 @@ H nodes-start
 H wait-synced 120
 phase nodes-started
 
-echo "== pilot.sh start on an empty database"
-P start
-phase services-started
-MAIN_URL=$(env_of "$QASPA_HOME"; load_services_env; echo "$DATABASE_URL")
-
-echo "== wallets: owner (node 1) and Artem (node 2), backups recorded"
+services_up=0
+payout=${MINER_PAYOUT_ADDRESS:?}   # warm-up only: a fresh chain has only an old Genesis, so no node is synced yet
+echo "== warm-up mining to the fixture address (nodes become synced)"
+mine_for 20
+echo "== wallets (node direct, no services needed): owner (node 1) and Artem (node 2), backups recorded"
 wallet keys
 payout=$(sed -n 's/^PAYOUT=//p' "$ev/wallet.txt")
 echo "== real PoW to the owner's covered payout ($(env_of "$QASPA_HOME"; echo "threads $PILOT_MINER_THREADS target-bps $PILOT_MINER_TARGET_BPS"))"
-mine_for "${PILOT_MINE_SECONDS:-180}"
+mine_for "${PILOT_MINE_SECONDS:-180}"   # also makes the nodes synced (recent sink): the indexer needs that
 phase mined
+
+echo "== pilot.sh start on an empty database"
+P start
+services_up=1
+phase services-started
+MAIN_URL=$(env_of "$QASPA_HOME"; load_services_env; echo "$DATABASE_URL")
 echo "== maturity, then owner -> Artem (p1) and Artem -> owner (p2) through different nodes"
 wallet refuse-and-pay
 confirm_mined p1

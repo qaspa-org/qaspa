@@ -72,6 +72,10 @@ the Explorer serves.
 While the miner runs, the cursor trails node 1's sink by a few chain blocks. `/ready` stays `ready` within the lag
 bound (`READY_MAX_DAA_LAG`, 600 DAA by default).
 
+The indexer uses only a synced node. A node is synced while its newest block is less than about 10 minutes old.
+Keep the paced miner running. After a longer pause, or on a fresh chain that has only Genesis, `$P start` waits
+for the indexer ("No usable kaspad ... lagging" in `logs indexer`) until mining resumes, then fails with a hint.
+
 - **Crash of a service:** run `$P start`. It starts only the services that are missing; the indexer resumes from
   its stored cursor.
 - **Host restart:** the C/N launcher starts the nodes. Then run `$P start`. Stale pid files are ignored.

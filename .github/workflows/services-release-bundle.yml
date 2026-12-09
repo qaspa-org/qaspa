@@ -494,6 +494,7 @@ jobs:
           QASPA_EXPECT_COMMIT: ${{ needs.build.outputs.commit }}
           QASPA_EXPECT_SEAL: ${{ needs.build.outputs.seal }}
           QASPA_DATABASE_URL: postgresql://qaspa:rehearsal-only-disposable@127.0.0.1:5432/qaspa
+          MINER_PAYOUT_ADDRESS: ${{ needs.build.outputs.payout }}
           PG_CONTAINER: ${{ job.services.postgres.id }}
           EVIDENCE_DIR: ${{ runner.temp }}/pilot-evidence
         run: |

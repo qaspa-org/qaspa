@@ -107,8 +107,13 @@ cmd_start() {
     else
         offset=$(stat -c %s "$LOGS/indexer.log" 2>/dev/null || echo 0)
         start_service indexer "$B/services/indexer" "$PY_INDEXER" main.py
-        wait_until 120 "indexer Genesis check" bash -c \
-            "tail -c +$((offset + 1)) '$LOGS/indexer.log' | grep -q 'Node has the expected genesis'"
+        # The indexer uses only a synced node: its newest block (sink) must be recent (< ~10 min). On a pilot whose
+        # miner has been stopped longer than that it waits ("lagging") until mining resumes.
+        wait_until "${PILOT_INDEXER_START_SECONDS:-300}" "indexer Genesis check on a synced node" bash -c \
+            "tail -c +$((offset + 1)) '$LOGS/indexer.log' | grep -q 'Node has the expected genesis'" || {
+            tail -c +$((offset + 1)) "$LOGS/indexer.log" | grep 'No usable kaspad' | tail -1 >&2
+            die "the indexer found no synced node; is the miner running? (the indexer keeps waiting; \`pilot.sh stop\` ends it)"
+        }
     fi
     caught_up "${PILOT_CATCHUP_SECONDS:-1800}"
     echo "== API and readiness"
