@@ -1,5 +1,6 @@
 # encoding: utf-8
 
+import json
 import logging
 import time
 from datetime import datetime, timedelta
@@ -12,7 +13,8 @@ from models.TxAddrMapping import TxAddrMapping
 
 LIMIT = 1000
 PRECONDITION_RETRIES = 2
-UNRESOLVED_KEY = "address_mapping_unresolved_inputs"
+UNRESOLVED_KEY = "address_mapping_unresolved_input_ids"
+UNRESOLVED_LIMIT = 10_000
 
 _logger = logging.getLogger(__name__)
 
@@ -89,22 +91,11 @@ class TxAddrMappingUpdater(object):
             count_inputs, _ = self.update_inputs(old_in, max_in, s)
             count_inputs += self.update_inputs_of_outputs(old_out, max_out, s)
 
-            # Address coverage: inputs passed by the counter whose previous output is not mapped yet. One writer
-            # stores raw rows in id order, one transaction per cluster, so every id up to a visible maximum is
-            # committed and an input counted here is resolved exactly once, by the pass that maps its output.
-            unresolved = KeyValueStore.get_in(s, UNRESOLVED_KEY)
-            unresolved = int(unresolved) if unresolved is not None else self._unresolved(s, 0, old_in, old_out)
-            unresolved += self._unresolved(s, old_in, max_in, max_out) - s.execute(text("""SELECT count(*)
-                FROM tx_outputs o JOIN tx_inputs i ON i.previous_outpoint_hash = o.transaction_id
-                    AND i.previous_outpoint_index = o.output_index
-                WHERE o.id > :minOut AND o.id <= :maxOut AND i.id <= :maxIn"""),
-                {"minOut": old_out, "maxOut": max_out, "maxIn": old_in}).scalar()
-            gap = "address_mapping_unresolved_inputs" if unresolved else \
-                "address_mapping_behind" if (max_in, max_out) != (latest_in, latest_out) else ""
+            gap = self._unresolved_gap(s, old_in, max_in, max_out) or \
+                ("address_mapping_behind" if (max_in, max_out) != (latest_in, latest_out) else "")
             if (KeyValueStore.get_in(s, "coverage_address_mapping") or "") != gap:
                 KeyValueStore.set_coverage("address_mapping", gap, session=s)
 
-            KeyValueStore.set(UNRESOLVED_KEY, str(unresolved), session=s)
             KeyValueStore.set("last_id_counter_inputs", max_in, session=s)
             KeyValueStore.set("last_id_counter_outputs", max_out, session=s)
             s.commit()
@@ -112,13 +103,35 @@ class TxAddrMappingUpdater(object):
         return count_inputs, count_outputs
 
     @staticmethod
-    def _unresolved(s, min_in, max_in, max_out):
-        """Inputs with ids in (min_in, max_in] whose previous output is not among outputs with ids <= max_out."""
-        return s.execute(text("""SELECT count(*) FROM tx_inputs i
+    def _unresolved_gap(s, old_in, max_in, max_out):
+        """
+        On a genesis-history index every predecessor of a selected-chain accepted spend is indexed, so an accepted
+        input whose previous output is not mapped yet is a real address-coverage gap. The ids of passed inputs whose
+        previous output is not among outputs with ids <= max_out are kept (one raw writer commits ids in order, so
+        that bound is exact) and rechecked each pass; only those of accepted transactions hold readiness, so an
+        unaccepted transaction spending an output that never existed cannot. A partial-history index declares its
+        range through history_from_genesis instead; its pre-history predecessors are not tracked.
+        """
+        if KeyValueStore.get_in(s, "history_from_genesis") != "true":
+            return ""
+        stored = KeyValueStore.get_in(s, UNRESOLVED_KEY)
+        try:
+            ids = json.loads(stored) if stored is not None else []
+            first_new = old_in
+        except ValueError:  # an earlier count-only value: rebuild from all passed inputs
+            ids, first_new = [], 0
+        ids = list(s.execute(text("""SELECT i.id FROM tx_inputs i
             LEFT JOIN tx_outputs o ON o.transaction_id = i.previous_outpoint_hash
-                AND o.output_index = i.previous_outpoint_index
-            WHERE i.id > :minIn AND i.id <= :maxIn AND (o.id IS NULL OR o.id > :maxOut)"""),
-            {"minIn": min_in, "maxIn": max_in, "maxOut": max_out}).scalar()
+                AND o.output_index = i.previous_outpoint_index AND o.id <= :maxOut
+            WHERE o.id IS NULL AND (i.id = ANY(:ids) OR (i.id > :minIn AND i.id <= :maxIn))"""),
+            {"ids": ids, "minIn": first_new, "maxIn": max_in, "maxOut": max_out}).scalars())
+        KeyValueStore.set(UNRESOLVED_KEY, json.dumps(sorted(ids)[:UNRESOLVED_LIMIT]), session=s)
+        if len(ids) > UNRESOLVED_LIMIT:
+            return "address_mapping_unresolved_overflow"
+        accepted = s.execute(text("""SELECT count(*) FROM tx_inputs i
+            JOIN transactions t ON t.transaction_id = i.transaction_id AND t.is_accepted
+            WHERE i.id = ANY(:ids)"""), {"ids": ids}).scalar()
+        return "address_mapping_unresolved_inputs" if accepted else ""
 
     @staticmethod
     def update_inputs_of_outputs(min_id: int, max_id: int, s):

@@ -61,6 +61,7 @@ PLAN = {"B1": block("B1", 1, [CB1]), "B2": block("B2", 2, [PAY], "B1"), "B3": bl
         "B2dup": block("B2dup", 2, [PAY], "B1")}
 NONSTANDARD = {"amount": "5", "scriptPublicKey": {"version": 0, "scriptPublicKey": "6a"}}  # no address
 PLAN["B6"] = block("B6", 6, [tx("nonstd", [NONSTANDARD, out(7, ADDR_ALICE)])], "B5")
+PLAN["B7"] = block("B7", 4, [tx("junk", [out(1, ADDR_CAROL)], inputs=[("nowhere", 0)])], "B3")
 PLAN.update({f"F{i}": block(f"F{i}", 10 + i, [], "B4") for i in range(12)})  # later traffic, accepts nothing
 CHAIN_PAY = [("B1", []), ("B2", ["cb1"]), ("B3", ["pay"])]
 CHAIN_SPEND = CHAIN_PAY + [("B4", ["spend"])]
@@ -387,12 +388,18 @@ def mapping_pass():
         return set(s.execute(select(TxAddrMapping.transaction_id, TxAddrMapping.address)).all())
 
 
+def unresolved_ids():
+    import json
+    return json.loads(KeyValueStore.get("address_mapping_unresolved_input_ids") or "[]")
+
+
 def test_missing_address_mapping_prerequisite(node, monkeypatch):
-    # The spender is stored and passed by the input counter before the output it spends exists.
+    # The spender is stored and passed by the input counter before the output it spends exists. It is not accepted
+    # (its predecessor is not stored, so acceptance cannot reach it): tracked, but readiness is not held.
     ingest(node, "B3", "B4")
     assert mapping_pass() == {(h("spend"), ADDR_BOB)}
     assert int(KeyValueStore.get("last_id_counter_inputs")) == 1
-    assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_inputs"  # not ready while unresolved
+    assert (unresolved_ids(), KeyValueStore.get(INCOMPLETE_KEY) or "") == ([1], "")
 
     # The pass storing that output can crash: nothing of it is kept, and the retry completes the mapping.
     ingest(node, "B1", "B2")
@@ -404,19 +411,47 @@ def test_missing_address_mapping_prerequisite(node, monkeypatch):
     recovered = mapping_pass()
     assert (h("spend"), ADDR_ALICE) in recovered
     assert recovered == expected(node).address_mapping()
-    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+    assert (unresolved_ids(), KeyValueStore.get(INCOMPLETE_KEY) or "") == ([], "")
 
-    # Outside history: the previous output of "late" is never stored, so only its own output is mapped.
+    # An accepted spend of an output that a genesis-history index never stored is a real coverage gap.
     ingest(node, "B5")
+    node.select(CHAIN_SPEND + [("B5", ["late"])])
+    accept(node)
     assert mapping_pass() - recovered == {(h("late"), ADDR_DAVE)}
-    assert KeyValueStore.get("address_mapping_unresolved_inputs") == "1"  # outside history: stays visible
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_inputs"
 
     observed, node.observed = node.observed, []
     reset_schema()
     KeyValueStore.initialize_chain_identity("test", GENESIS, True)
     ingest(node, "B1", "B2", "B3", "B4", "B5")
+    accept(node)
     assert mapping_pass() == recovered | {(h("late"), ADDR_DAVE)} == expected(node).address_mapping()
     assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_inputs"
+
+
+def test_unaccepted_junk_spend_does_not_hold_readiness(node):
+    """A block may carry a transaction spending an output that never existed; it is never accepted."""
+    ingest(node, "B1", "B2", "B3", "B7")
+    node.select(CHAIN_PAY + [("B7", [])])
+    accept(node)
+    mapping_pass()
+    junk_input = unresolved_ids()
+    assert len(junk_input) == 1
+    for _ in range(2):
+        assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+        mapping_pass()
+    assert unresolved_ids() == junk_input  # still tracked, still not blocking
+    check(node)
+
+
+def test_partial_history_does_not_track_pre_history_predecessors(node):
+    reset_schema()
+    KeyValueStore.initialize_chain_identity("test", GENESIS, False)
+    ingest(node, "B1", "B2", "B3", "B4", "B5")
+    node.select(CHAIN_SPEND + [("B5", ["late"])])
+    accept(node)
+    mapping_pass()
+    assert (unresolved_ids(), KeyValueStore.get(INCOMPLETE_KEY) or "") == ([], "")
 
 
 def test_output_without_address_does_not_stall_the_mapping(node):
