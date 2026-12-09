@@ -156,21 +156,24 @@ impl TestNode {
     }
 
     async fn wait_for_sink(&self, expected: Hash) -> Result<bool, Box<dyn Error>> {
-        for _ in 0..CONDITION_TIMEOUT_ATTEMPTS {
-            if self.client.get_block_dag_info().await?.sink == expected {
-                return Ok(true);
+        // The legacy simnet maturity window is 1,000 blocks. Keep the same
+        // 30-second deadline, without imposing a 250 ms delay on every block.
+        match tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if self.client.get_block_dag_info().await?.sink == expected {
+                    return Ok::<_, Box<dyn Error>>(true);
+                }
+                sleep(Duration::from_millis(25)).await;
             }
-            sleep(POLL_INTERVAL).await;
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Ok(false),
         }
-        Ok(false)
     }
 
-    async fn mine_blocks(
-        &self,
-        address: &Address,
-        count: u64,
-        expected_transactions: &[Hash],
-    ) -> Result<Vec<Hash>, Box<dyn Error>> {
+    async fn mine_blocks(&self, address: &Address, count: u64, expected_transactions: &[Hash]) -> Result<Vec<Hash>, Box<dyn Error>> {
         let mut mined = Vec::with_capacity(count as usize);
 
         for index in 0..count {
@@ -178,6 +181,9 @@ impl TestNode {
             let block = tokio::time::timeout(Duration::from_secs(30), async {
                 loop {
                     let candidate = self.client.get_block_template(address.clone(), vec![]).await?.block;
+                    if expected.is_empty() {
+                        break Ok::<_, Box<dyn Error>>(candidate);
+                    }
                     let ids = candidate
                         .transactions
                         .iter()
@@ -227,7 +233,9 @@ impl TestNode {
             .get_utxos_by_address(address)
             .await?
             .into_iter()
-            .filter(|utxo| !utxo.is_coinbase || utxo.block_daa_score.saturating_add(SIMNET_PARAMS.coinbase_maturity()) <= virtual_daa_score)
+            .filter(|utxo| {
+                !utxo.is_coinbase || utxo.block_daa_score.saturating_add(SIMNET_PARAMS.coinbase_maturity()) <= virtual_daa_score
+            })
             .collect())
     }
 
@@ -361,14 +369,7 @@ fn create_signed_transaction(
     let transaction = Transaction::new(0, inputs, outputs, 0, Default::default(), 0, vec![]);
     let utxo_entries = utxos
         .iter()
-        .map(|utxo| {
-            UtxoEntry::new(
-                utxo.amount,
-                utxo.script_public_key.clone(),
-                utxo.block_daa_score,
-                utxo.is_coinbase,
-            )
-        })
+        .map(|utxo| UtxoEntry::new(utxo.amount, utxo.script_public_key.clone(), utxo.block_daa_score, utxo.is_coinbase))
         .collect::<Vec<_>>();
     let mut mutable = MutableTransaction::with_entries(transaction, utxo_entries);
     let masses = MassCalculator::new_with_consensus_params(&SIMNET_PARAMS)
@@ -465,11 +466,7 @@ async fn spendable_funding(node: &TestNode, address: &Address, minimum: u64) -> 
     Err("insufficient mature funding UTXOs".into())
 }
 
-async fn fund_mldsa_wallet(
-    network: &TestNetwork,
-    miner: &SchnorrWallet,
-    recipient: &MLDSAWallet,
-) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
+async fn fund_mldsa_wallet(network: &TestNetwork, miner: &SchnorrWallet, recipient: &MLDSAWallet) -> Result<Vec<UtxoInfo>, Box<dyn Error>> {
     // A raw legacy ML-DSA public key exceeds the 150-byte simnet coinbase
     // payload limit. Mine to a valid Schnorr payout and fund ML-DSA via a
     // normal signed transaction. The strict PQ-only profile is separate.
