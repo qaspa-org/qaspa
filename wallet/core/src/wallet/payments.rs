@@ -115,6 +115,26 @@ where
     )))
 }
 
+/// Runs `step` in a task of its own and waits for it at most `ms`. A step still running then is not cut off part way:
+/// it finishes on its own.
+async fn detached<T: Send + 'static>(
+    step: impl std::future::Future<Output = Result<T>> + Send + 'static,
+    ms: u64,
+    what: &str,
+) -> Result<T> {
+    use futures::{FutureExt, select};
+    let (done, finished) = workflow_core::channel::oneshot::<Result<T>>();
+    workflow_core::task::spawn(async move {
+        let _ = done.send(step.await).await;
+    });
+    select! {
+        result = finished.recv().fuse() => result.map_err(|err| Error::custom(format!("{what} was lost: {err}")))?,
+        _ = workflow_core::task::sleep(std::time::Duration::from_millis(ms)).fuse() => {
+            Err(Error::custom(format!("{what} did not return within {ms} ms")))
+        }
+    }
+}
+
 /// The longest a temporary watch connection attempt may take, including the reconnect attempts the WebSocket client
 /// makes by itself after a dropped socket.
 const WATCH_CONNECT_MS: u64 = 3_000;
@@ -137,21 +157,28 @@ async fn stop_watch_client_once(watch: &Arc<KaspaRpcClient>) -> Result<()> {
 ///
 /// The WebSocket client reconnects a dropped socket by itself, whatever the connect strategy. `disconnect` stops
 /// further attempts, but one already past that check still finishes: it fails within `WATCH_CONNECT_MS` (its task
-/// ends), or it connects, and then it is stopped again. So after a lost transport (`transport_lost`, or not connected
-/// now) the client is watched for one connect window.
-async fn stop_watch_client(watch: &Arc<KaspaRpcClient>, transport_lost: bool) -> Result<()> {
-    let reconnecting = transport_lost || !watch.rpc_client().is_connected();
-    stop_watch_client_once(watch).await?;
-    if reconnecting {
+/// ends), or it connects, and then it is stopped again. So after a lost transport (`transport_lost`, a disconnect
+/// event, or not connected when the stop starts) or a first stop that failed, the client is watched for one connect
+/// window. Whether the transport was lost is read before the stop: the stop's own disconnect event and closed socket
+/// say nothing about a reconnect.
+async fn stop_watch_client(watch: &Arc<KaspaRpcClient>, transport: &WatchTransport, transport_lost: bool) -> Result<()> {
+    let reconnecting = transport_lost || transport.lost() || !watch.rpc_client().is_connected();
+    let first = stop_watch_client_once(watch).await;
+    if reconnecting || first.is_err() {
         let until = now_ms() + WATCH_CONNECT_MS;
         while now_ms() < until {
             if watch.rpc_client().is_connected() {
-                return stop_watch_client_once(watch).await;
+                let again = stop_watch_client_once(watch).await;
+                return match (first, again) {
+                    (Ok(()), again) => again,
+                    (Err(first), Ok(())) => Err(first),
+                    (Err(first), Err(again)) => Err(Error::custom(format!("{first}; after a reconnect: {again}"))),
+                };
             }
             workflow_core::task::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
-    Ok(())
+    first
 }
 
 /// The transport events of one temporary watch connection, registered before it connects. The WebSocket client
@@ -182,7 +209,7 @@ impl WatchTransport {
 
 /// A failed watch setup stops its client and keeps the setup error visible, with any cleanup failure appended.
 async fn stop_after_watch_error<T>(watch: &Arc<KaspaRpcClient>, transport: &WatchTransport, error: Error) -> Result<T> {
-    match stop_watch_client(watch, transport.lost()).await {
+    match stop_watch_client(watch, transport, false).await {
         Ok(()) => Err(error),
         Err(cleanup) => Err(Error::custom(format!("{error}; {cleanup}"))),
     }
@@ -209,7 +236,13 @@ async fn open_watch_client(
         connect_timeout: Some(std::time::Duration::from_millis(budget)),
         ..Default::default()
     };
-    if let Err(err) = bounded(async { Ok(watch.connect(Some(options)).await.map(|_| ())?) }, deadline, "watch connect").await {
+    // The connect runs in a task of its own and is never cut off part way (a connect dropped inside
+    // `KaspaRpcClient::start` would leave a later stop waiting for a service that never started). Its own connect
+    // timeout ends it within `budget`; one cleanup window more is allowed before the stop goes ahead regardless.
+    let client = watch.clone();
+    let connect =
+        async move { client.connect(Some(options)).await.map(|_| ()).map_err(|err| Error::custom(format!("watch connect: {err}"))) };
+    if let Err(err) = detached(connect, budget + WATCH_CLEANUP_MS, "watch connect").await {
         return stop_after_watch_error(&watch, &transport, err).await;
     }
     // This is a distinct transport: the wallet's earlier identity check does not establish this socket's peer.
@@ -507,7 +540,7 @@ impl Wallet {
             }
             // Every end of the subscription (deadline, lost transport, a start_notify that failed, an error) stops
             // the temporary client the same bounded way: transport, reconnect loop and both background services.
-            let disconnect = stop_watch_client(&watch, lost).await;
+            let disconnect = stop_watch_client(&watch, &transport, lost).await;
             let end = match (outcome, disconnect) {
                 (Err(err), Ok(())) => return Err(err),
                 (Err(err), Err(cleanup)) => {
@@ -778,8 +811,9 @@ impl Wallet {
     /// status or resume command. Accepted operations of the same intent are revalidated on the current selected chain
     /// first (one a reorg no longer accepts is unresolved again), then an unresolved operation of the same intent
     /// refuses the new one. `separate` is the caller's explicit confirmation of a second, independent payment: it is
-    /// never blocked by an earlier operation, not even one whose chain status cannot be read. Without it, anything
-    /// that cannot be resolved fails closed.
+    /// never blocked or delayed by an earlier operation, so nothing is read for it (not even an earlier operation whose
+    /// chain status cannot be read); `pq status` and `pq resume` still reconcile those. Without it, anything that
+    /// cannot be resolved fails closed.
     async fn pq_check_new_intent<R, Fut>(
         &self,
         secret: &Secret,
@@ -793,11 +827,10 @@ impl Wallet {
         R: FnMut(TransactionId, OperationChain) -> Fut,
         Fut: std::future::Future<Output = Result<Option<ChainAcceptance>>>,
     {
-        let revalidated = self.pq_revalidate_accepted_for_intent(secret, destination, amount, sweep, &mut read_chain).await;
         if separate {
             return Ok(());
         }
-        revalidated?;
+        self.pq_revalidate_accepted_for_intent(secret, destination, amount, sweep, &mut read_chain).await?;
         let inventory = self.pq_inventory(secret).await?;
         match inventory.matching_unresolved(destination, amount.unwrap_or(0), sweep) {
             Some(pending) if sweep => Err(Error::custom(format!(
@@ -1214,7 +1247,11 @@ impl Wallet {
     /// root. A transaction accepted before that root stays unproven: the operation stays unresolved.
     async fn pq_chain_acceptance_for(&self, txid: TransactionId, chain: &OperationChain) -> Result<Option<ChainAcceptance>> {
         let start = match chain.needs_chain_proof() {
-            true => Some(self.rpc_api().get_block_dag_info().await?.pruning_point_hash.as_bytes()),
+            true => {
+                let dag =
+                    bounded(async { Ok(self.rpc_api().get_block_dag_info().await?) }, now_ms() + WATCH_STEP_MS, "DAG info").await?;
+                Some(dag.pruning_point_hash.as_bytes())
+            }
             false => chain.anchor,
         };
         self.pq_chain_acceptance(txid, chain.accepting_block, start).await
@@ -1231,13 +1268,19 @@ impl Wallet {
         anchor: Option<[u8; 32]>,
     ) -> Result<Option<ChainAcceptance>> {
         const MAX_PAGES: usize = 64;
+        // the whole read, every page included, ends within this; a longer one is unreadable, never an answer
+        const CHAIN_READ_MS: u64 = 30_000;
         let Some(start) = accepting.or(anchor) else { return Ok(None) };
         let rpc = self.rpc_api();
         let mut from = kaspa_hashes::Hash::from_bytes(start);
+        let read_deadline = now_ms() + CHAIN_READ_MS;
         for page in 0..MAX_PAGES {
+            if now_ms() >= read_deadline {
+                return Err(Error::custom(format!("the selected chain could not be read within {CHAIN_READ_MS} ms")));
+            }
             let view = bounded(
                 async { Ok(rpc.get_virtual_chain_from_block(from, true, None).await?) },
-                now_ms() + WATCH_STEP_MS,
+                read_deadline.min(now_ms() + WATCH_STEP_MS),
                 "selected-chain acceptance query",
             )
             .await?;
@@ -1350,11 +1393,29 @@ mod tests {
             Identity(Box<kaspa_rpc_core::GetServerInfoResponse>),
             /// answer `getServerInfo` with this, then drop the socket a moment later (mid-stream)
             IdentityThenDrop(Box<kaspa_rpc_core::GetServerInfoResponse>),
+            /// a scripted node
+            Node(Arc<Node>),
+        }
+
+        /// Replies by method (`{}` for any other), text frames sent unsolicited, and an optional drop.
+        #[derive(Default)]
+        pub struct Node {
+            pub replies: Vec<(&'static str, serde_json::Value)>,
+            /// sent right after the WebSocket handshake
+            pub on_open: Mutex<Vec<String>>,
+            /// sent right after the reply to `subscribe`
+            pub on_subscribe: Mutex<Vec<String>>,
+            /// drop the socket this long after the reply to `subscribe`
+            pub drop_after_subscribe_ms: Option<u64>,
         }
 
         #[derive(Default)]
         pub struct Log {
             pub methods: Vec<String>,
+            /// every request's method and params
+            pub requests: Vec<(String, serde_json::Value)>,
+            /// unsolicited frames written: (connection number, frame)
+            pub sent: Vec<(usize, String)>,
             /// connections the client closed (or that ended), when
             pub closed: Vec<Instant>,
             pub accepted: usize,
@@ -1378,7 +1439,7 @@ mod tests {
                     let answer = answers[n.min(answers.len() - 1)].clone();
                     let log = shared.clone();
                     std::thread::spawn(move || {
-                        serve(stream, answer, &log);
+                        serve(stream, n, answer, &log);
                         log.lock().unwrap().closed.push(Instant::now());
                     });
                 }
@@ -1391,7 +1452,7 @@ mod tests {
             while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
         }
 
-        fn serve(mut stream: TcpStream, answer: Answer, log: &Mutex<Log>) {
+        fn serve(mut stream: TcpStream, connection: usize, answer: Answer, log: &Mutex<Log>) {
             let mut request = vec![];
             let mut byte = [0u8; 1];
             while !request.ends_with(b"\r\n\r\n") {
@@ -1418,20 +1479,48 @@ mod tests {
             if stream.write_all(response.as_bytes()).is_err() {
                 return;
             }
+            let send = |stream: &mut TcpStream, frames: &[String]| {
+                for frame in frames {
+                    log.lock().unwrap().sent.push((connection, frame.clone()));
+                    let _ = write_frame(stream, 0x1, frame.as_bytes());
+                }
+            };
+            if let Answer::Node(node) = &answer {
+                let frames = node.on_open.lock().unwrap().clone();
+                send(&mut stream, &frames);
+            }
             while let Some((opcode, payload)) = read_frame(&mut stream) {
                 match opcode {
                     0x1 => {
                         let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
                         let method = request["method"].to_string().trim_matches('"').to_string();
                         log.lock().unwrap().methods.push(method.clone());
+                        log.lock().unwrap().requests.push((method.clone(), request["params"].clone()));
                         let params = match (&answer, method.to_ascii_lowercase().contains("serverinfo")) {
                             (Answer::StallRpc, _) => continue,
+                            (Answer::Node(node), _) => node
+                                .replies
+                                .iter()
+                                .find(|(m, _)| *m == method)
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or(serde_json::json!({})),
                             (Answer::Identity(info) | Answer::IdentityThenDrop(info), true) => serde_json::to_value(&**info).unwrap(),
                             _ => serde_json::json!({}),
                         };
                         let reply = serde_json::json!({ "id": request["id"], "params": params }).to_string();
                         if write_frame(&mut stream, 0x1, reply.as_bytes()).is_err() {
                             return;
+                        }
+                        if let Answer::Node(node) = &answer
+                            && method == "subscribe"
+                        {
+                            let frames = node.on_subscribe.lock().unwrap().clone();
+                            send(&mut stream, &frames);
+                            if let Some(ms) = node.drop_after_subscribe_ms {
+                                std::thread::sleep(std::time::Duration::from_millis(ms));
+                                let _ = stream.shutdown(std::net::Shutdown::Both);
+                                return;
+                            }
                         }
                         if matches!(answer, Answer::IdentityThenDrop(_)) {
                             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1611,7 +1700,7 @@ mod tests {
             }
             assert!(!transport.lost());
             let started = std::time::Instant::now();
-            stop_watch_client(&watch, false).await.expect("normal stop");
+            stop_watch_client(&watch, &transport, false).await.expect("normal stop");
             let ended = tasks_end_within(2 * WATCH_CLEANUP_MS).await;
             println!("normal end: stop returned after {:?}, all client tasks ended {ended:?} later", started.elapsed() - ended);
             drop(watch);
@@ -1633,7 +1722,7 @@ mod tests {
             println!("broken transport: reconnected by itself = {}", watch.rpc_client().is_connected());
             assert!(transport.lost(), "a reconnected socket stays untrusted");
             let started = std::time::Instant::now();
-            stop_watch_client(&watch, true).await.expect("stop after a broken transport");
+            stop_watch_client(&watch, &transport, true).await.expect("stop after a broken transport");
             let ended = tasks_end_within(WATCH_STOP_BOUND_MS).await;
             println!("broken transport: stop returned after {:?}, all client tasks ended {ended:?} later", started.elapsed() - ended);
             drop(watch);
@@ -1713,13 +1802,18 @@ mod tests {
     /// A wallet on disk (its own durable writer) with no node: the selected chain's answers are scripted.
     #[cfg(not(target_arch = "wasm32"))]
     async fn wallet_on_disk(dir: &std::path::Path) -> (Wallet, Secret) {
+        wallet_with_rpc(dir, None).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn wallet_with_rpc(dir: &std::path::Path, rpc: Option<Rpc>) -> (Wallet, Secret) {
         use crate::storage::interface::{CreateArgs, Interface};
         use crate::storage::local::interface::LocalStore;
         let secret = Secret::from("gate");
         let store = LocalStore::at_folder(dir.to_str().unwrap());
         let args = CreateArgs::new(Some("gate".into()), Some("gate".into()), EncryptionKind::XChaCha20Poly1305, None, false);
         store.create(&secret, args).await.unwrap();
-        let wallet = Wallet::try_with_rpc(None, Arc::new(store), Some(params().net)).unwrap();
+        let wallet = Wallet::try_with_rpc(rpc, Arc::new(store), Some(params().net)).unwrap();
         wallet
             .pq_update(&secret, |inv| {
                 let batch = inv.generate_batch(&chain_id()?, &[(KeyRole::Change, 4)])?;
@@ -1939,6 +2033,182 @@ mod tests {
                 .await
                 .unwrap();
             assert!(never.lock().unwrap().is_empty());
+        });
+    }
+
+    // ~~~ the real send, chain-read and watch paths against a scripted node over the wallet's own wRPC client
+
+    /// The replies every scripted node gives: its identity, no UTXOs, and its DAG (retention root [0x77; 32]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn node_replies(extra: Vec<(&'static str, serde_json::Value)>) -> Vec<(&'static str, serde_json::Value)> {
+        let h = |b: u8| kaspa_hashes::Hash::from_bytes([b; 32]);
+        let dag = kaspa_rpc_core::GetBlockDagInfoResponse::new(
+            params().net,
+            1,
+            1,
+            vec![h(0x78)],
+            1.0,
+            0,
+            vec![h(0x78)],
+            h(0x77),
+            1000,
+            h(0x78),
+        );
+        let mut replies = extra;
+        replies.extend([
+            ("getServerInfo", serde_json::to_value(valid_pq_server_info()).unwrap()),
+            ("getUtxosByAddresses", serde_json::to_value(kaspa_rpc_core::GetUtxosByAddressesResponse::new(vec![])).unwrap()),
+            ("getBlockDagInfo", serde_json::to_value(dag).unwrap()),
+        ]);
+        replies
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn node(extra: Vec<(&'static str, serde_json::Value)>) -> peer::Answer {
+        peer::Answer::Node(Arc::new(peer::Node { replies: node_replies(extra), ..Default::default() }))
+    }
+
+    /// A wallet on disk whose RPC is a real wRPC client connected to `url`, marked connected for its processor.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn wallet_on_node(dir: &std::path::Path, url: &str) -> (Wallet, Secret, Arc<KaspaRpcClient>) {
+        use kaspa_wrpc_client::prelude::{ConnectOptions, ConnectStrategy};
+        let client = Arc::new(KaspaRpcClient::new_with_args(WrpcEncoding::SerdeJson, Some(url), None, None, None).unwrap());
+        let options = ConnectOptions {
+            block_async_connect: true,
+            strategy: ConnectStrategy::Fallback,
+            url: Some(url.to_string()),
+            ..Default::default()
+        };
+        client.connect(Some(options)).await.unwrap();
+        let rpc = Rpc::new(client.clone() as Arc<DynRpcApi>, client.ctl().clone());
+        let (wallet, secret) = wallet_with_rpc(dir, Some(rpc)).await;
+        wallet.utxo_processor().mock_set_connected(true);
+        (wallet, secret, client)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn chain_reads(peer: &peer::Peer) -> Vec<String> {
+        let log = peer.log.lock().unwrap();
+        log.requests
+            .iter()
+            .filter(|(m, _)| m == "getVirtualChainFromBlock")
+            .map(|(_, p)| p["startHash"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// pq_send and pq_send_all themselves (no status or resume first) read the node's selected chain for the earlier
+    /// accepted payment of the same intent, find its accepting block reorganized away, and refuse the duplicate before
+    /// they look at any funds.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pq_send_and_pq_send_all_refuse_a_duplicate_after_a_conflicting_reorg() {
+        let h = |b: u8| kaspa_hashes::Hash::from_bytes([b; 32]);
+        let reorged = kaspa_rpc_core::GetVirtualChainFromBlockResponse {
+            removed_chain_block_hashes: vec![h(101), h(102)],
+            added_chain_block_hashes: vec![],
+            accepted_transaction_ids: vec![],
+        };
+        let peer = peer::start(vec![node(vec![("getVirtualChainFromBlock", serde_json::to_value(reorged).unwrap())])]);
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+            let to = Address::new(Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash, &[0x11; 32]);
+            let all = Address::new(Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash, &[0x22; 32]);
+            accepted_payment(&wallet, &secret, "send", &to.to_string(), 100, false, 1).await;
+            accepted_payment(&wallet, &secret, "sweep", &all.to_string(), 500, true, 2).await;
+            let before = operation_count(&wallet, &secret).await;
+
+            let err = wallet.pq_send(&secret, &to, 100, 1000, false, None).await.expect_err("duplicate send");
+            assert!(err.to_string().contains("unresolved payment send"), "{err}");
+            let err = wallet.pq_send_all(&secret, &all, 1000, false).await.expect_err("duplicate send-all");
+            assert!(err.to_string().contains("unresolved send-all sweep"), "{err}");
+
+            assert_eq!(chain_reads(&peer), vec![h(101).to_string(), h(102).to_string()], "read from each accepting block");
+            let methods = peer.log.lock().unwrap().methods.clone();
+            assert!(!methods.iter().any(|m| m == "getUtxosByAddresses" || m == "submitTransaction"), "{methods:?}");
+            let inventory = wallet.pq_inventory(&secret).await.unwrap();
+            assert_eq!(inventory.operations().len(), before, "no operation was created");
+            assert_eq!(inventory.operation("send").unwrap().state, OperationState::Submitted);
+            assert_eq!(inventory.operation("sweep").unwrap().state, OperationState::Submitted);
+            client.disconnect().await.unwrap();
+        });
+    }
+
+    /// The node read behind the gate and pq_reconcile: a migrated record (no anchor, no accepting block) is read from
+    /// the node's retention root, an anchored one from its anchor.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_migrated_record_is_read_from_the_nodes_retention_root() {
+        let h = |b: u8| kaspa_hashes::Hash::from_bytes([b; 32]);
+        let txid = signed_tx(9).id();
+        let found = kaspa_rpc_core::GetVirtualChainFromBlockResponse {
+            removed_chain_block_hashes: vec![],
+            added_chain_block_hashes: vec![h(0x99)],
+            accepted_transaction_ids: vec![kaspa_rpc_core::RpcAcceptedTransactionIds {
+                accepting_block_hash: h(0x99),
+                accepted_transaction_ids: vec![txid],
+            }],
+        };
+        let peer = peer::start(vec![node(vec![("getVirtualChainFromBlock", serde_json::to_value(found).unwrap())])]);
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, _secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+            let migrated = OperationChain { id: "m".into(), anchor: None, accepting_block: None };
+            let answer = wallet.pq_read_operation_chain(txid, migrated).await.unwrap();
+            assert_eq!(answer, Some(ChainAcceptance::AcceptedBy([0x99; 32])));
+            assert_eq!(chain_reads(&peer), vec![h(0x77).to_string()], "from the retention root");
+
+            let anchored = OperationChain { id: "a".into(), anchor: Some([5; 32]), accepting_block: None };
+            let dag_reads = || peer.log.lock().unwrap().methods.iter().filter(|m| *m == "getBlockDagInfo").count();
+            let before = dag_reads();
+            assert_eq!(wallet.pq_read_operation_chain(txid, anchored).await.unwrap(), Some(ChainAcceptance::AcceptedBy([0x99; 32])));
+            assert_eq!(chain_reads(&peer)[1], h(5).to_string(), "from its anchor");
+            assert_eq!(dag_reads(), before, "an anchored record needs no retention root");
+            client.disconnect().await.unwrap();
+        });
+    }
+
+    /// The whole pq_watch over the wallet's own client: the first watch connection delivers one valid notification,
+    /// then drops mid-stream. The WebSocket client reconnects by itself and the peer it reaches sends another
+    /// notification at once: it is never applied. The watch resubscribes over a new, checked connection.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_notification_after_the_watch_transport_dropped_is_never_applied() {
+        let first_watch =
+            Arc::new(peer::Node { replies: node_replies(vec![]), drop_after_subscribe_ms: Some(300), ..Default::default() });
+        let reconnected = Arc::new(peer::Node { replies: node_replies(vec![]), ..Default::default() });
+        let plain = node(vec![]);
+        let peer =
+            peer::start(vec![plain.clone(), peer::Answer::Node(first_watch.clone()), peer::Answer::Node(reconnected.clone()), plain]);
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+            let owned = wallet.pq_inventory(&secret).await.unwrap().addresses().unwrap()[0].0.clone();
+            let notification = |n: u8| {
+                let entry = kaspa_rpc_core::RpcUtxosByAddressesEntry {
+                    address: Some(owned.clone()),
+                    outpoint: kaspa_rpc_core::RpcTransactionOutpoint { transaction_id: TransactionId::from_bytes([n; 32]), index: 0 },
+                    utxo_entry: kaspa_rpc_core::RpcUtxoEntry::new(5, kaspa_txscript::pay_to_address_script(&owned).unwrap(), 1, false),
+                };
+                let changed = kaspa_rpc_core::UtxosChangedNotification { added: Arc::new(vec![entry]), removed: Arc::new(vec![]) };
+                let params = serde_json::to_value(kaspa_rpc_core::Notification::UtxosChanged(changed)).unwrap();
+                serde_json::json!({ "method": "utxosChangedNotification", "params": params }).to_string()
+            };
+            first_watch.on_subscribe.lock().unwrap().push(notification(0xA1));
+            reconnected.on_open.lock().unwrap().push(notification(0xB2));
+
+            let report = wallet.pq_watch(&secret, 4, |_| {}).await.unwrap();
+            let sent = peer.log.lock().unwrap().sent.clone();
+            println!(
+                "watch report: {report:?}; unsolicited frames sent on connections {:?}",
+                sent.iter().map(|(c, _)| *c).collect::<Vec<_>>()
+            );
+            assert!(sent.iter().any(|(c, _)| *c == 2), "the reconnected peer sent its notification");
+            assert_eq!(report.notifications, 1, "only the notification of the checked connection");
+            assert_eq!(report.added, 1);
+            assert!(report.reconnects >= 1 && report.subscriptions >= 2, "{report:?}");
+            assert!(report.converged, "{report:?}");
+            client.disconnect().await.unwrap();
         });
     }
 }
