@@ -923,7 +923,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Err(RpcError::ConsensusInTransitionalIbdState);
         }
 
-        let limit = request.limit.unwrap_or(1000).min(10000) as usize;
+        // A zero limit would pop the lookahead row and return its cursor without progress.
+        // Normalize to one so every non-empty page advances under inclusive cursor semantics.
+        let limit = request.limit.unwrap_or(1000).clamp(1, 10000) as usize;
         let fetch_limit = limit.saturating_add(1);
         let target_version = request.script_version;
         let cursor_key = match request.cursor {
