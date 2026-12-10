@@ -3,8 +3,8 @@ import { INDEX_STATE_TEXT } from "./utils/indexState";
 
 /** Keeps indexed views refreshed from socket hints and shows why the index is not ready, if it is not. */
 export function IndexStatus() {
-  useIndexRefresh();
   const { state } = useIndexState();
+  useIndexRefresh(state);
   if (state === "ready" || state === "loading") return null;
   return (
     <div

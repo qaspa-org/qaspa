@@ -1,6 +1,6 @@
 import { api } from "../api/http";
 import { socket } from "../api/socket";
-import { createIndexRefresher, indexState, type ReadyResponse } from "../utils/indexState";
+import { createIndexRefresher, indexState, type IndexState, type ReadyResponse } from "../utils/indexState";
 import { useSocketRoom } from "./useSocketRoom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
@@ -20,10 +20,15 @@ export const useIndexState = () => {
   return { state: indexState(query.data, query.isError), ready: query.data };
 };
 
-/** Refetches indexed views after socket block events and after a reconnect (events missed while disconnected). */
-export const useIndexRefresh = () => {
+/**
+ * Refetches indexed views after socket block events, after a reconnect (events missed while disconnected) and when
+ * the index is ready again after an outage (`state`, from useIndexState).
+ */
+export const useIndexRefresh = (state: IndexState) => {
   const queryClient = useQueryClient();
   const refresher = useMemo(() => createIndexRefresher(queryClient), [queryClient]);
+
+  useEffect(() => refresher.onIndexState(state), [refresher, state]);
 
   useSocketRoom({ room: "blocks", eventName: "new-block", onMessage: refresher.onBlockEvent });
 

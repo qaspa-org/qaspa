@@ -160,6 +160,61 @@ describe("the Dashboard's indexed supply under the production query defaults", (
   });
 });
 
+describe("index recovery refetches REST", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("refetches indexed views once when the index is ready again after an outage, not on the first load", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, ...QUERY_DEFAULTS.queries } } });
+    const rest = { up: true, balance: "100" };
+    let fetches = 0;
+    const balance = new QueryObserver(client, {
+      queryKey: ["addresses", { address: "a" }],
+      queryFn: async () => {
+        fetches++;
+        if (!rest.up) throw new Error("API unavailable");
+        return { balance: rest.balance };
+      },
+    });
+    const unsubscribe = balance.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetches).toBe(1);
+
+    const refresher = createIndexRefresher(client, 1500);
+    refresher.onIndexState("loading");
+    refresher.onIndexState("ready"); // first answer: nothing to recover
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fetches).toBe(1);
+
+    // The API goes away while a block hint arrives: that refetch fails, the view keeps an error.
+    rest.up = false;
+    refresher.onIndexState("unavailable");
+    refresher.onBlockEvent();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fetches).toBe(2);
+    expect(balance.getCurrentResult().isError).toBe(true);
+
+    // The API is back and has moved on; no further block hint arrives (the node is still down, say).
+    rest.up = true;
+    rest.balance = "130";
+    refresher.onIndexState("not_ready");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fetches).toBe(2);
+    refresher.onIndexState("ready");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fetches).toBe(3);
+    expect(balance.getCurrentResult().data).toEqual({ balance: "130" });
+    expect(balance.getCurrentResult().isError).toBe(false);
+
+    refresher.onIndexState("ready"); // staying ready is not a recovery
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(fetches).toBe(3);
+    refresher.cancel();
+    unsubscribe();
+    client.clear();
+  });
+});
+
 describe("balanceLabel", () => {
   const withFunds = (current_funds?: string, capabilities: string | null = "ok"): ReadyResponse => ({
     status: "ready",

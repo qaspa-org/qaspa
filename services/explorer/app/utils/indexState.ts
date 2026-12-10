@@ -110,15 +110,25 @@ export const QUERY_DEFAULTS = {
 export const isIndexedQuery = (queryKey: QueryKey) => INDEXED_KEYS.has(String(queryKey[0]));
 
 /**
- * Socket hints to REST refetches. A block event and a (re)connect only schedule one coalesced refetch of the indexed
- * views; the event payload is ignored, so duplicate, out-of-order or missed events cannot change what is shown, which
- * is always the REST answer.
+ * Socket hints to REST refetches. A block event, a (re)connect and the index becoming ready again after an outage
+ * (API, database or node) only schedule one coalesced refetch of the indexed views; the event payload is ignored, so
+ * duplicate, out-of-order or missed events cannot change what is shown, which is always the REST answer.
  */
 export function createIndexRefresher(queryClient: QueryClient, delayMs = 1500) {
   const coalescer = createRefreshCoalescer(() => {
     void queryClient.invalidateQueries({ predicate: (q) => isIndexedQuery(q.queryKey) });
   }, delayMs);
-  return { onBlockEvent: () => coalescer.hint(), onConnect: () => coalescer.hint(), cancel: () => coalescer.cancel() };
+  let shown: IndexState = "loading";
+  return {
+    onBlockEvent: () => coalescer.hint(),
+    onConnect: () => coalescer.hint(),
+    // views that failed or went stale while the index was not ready are fetched again once it is
+    onIndexState: (state: IndexState) => {
+      if (state === "ready" && shown !== "ready" && shown !== "loading") coalescer.hint();
+      shown = state;
+    },
+    cancel: () => coalescer.cancel(),
+  };
 }
 
 export type BalanceLabel = { kind: "verified_zero" | "stale" | "not_verified"; text: string } | null;
