@@ -1166,3 +1166,29 @@ Advanced links provide optional Services/Explorer, private Admin, local Compose 
 ## Research completeness boundary
 
 This is a source- and architecture-level recommendation, not proof of a deployable public operator release. No Qaspa public manifest, signed release artifact, clean-host installer, or physical ASIC qualification is produced by this document. Those are implementation/owner qualification gates and must not be inferred from upstream Kaspa materials or the controlled pq-devnet.
+
+
+## Compose and Admin source audit — additional concrete launch hazards
+
+Inspected the full `testnet/compose/docker-compose.devnet.yml` and `testnet/controller/src/api/routes.rs`.
+
+- The Compose stack hardcodes a development PostgreSQL password (`qaspa_dev`) and includes a transaction-generator private key in its command line. It also contains development pool credentials/defaults and placeholder legacy payout addresses. This is an explicit dev/test fixture, not a template to copy into public operator infrastructure.
+- The devnet seed exposes gRPC and Wallet Borsh on all interfaces inside the Docker network; host port mappings are loopback-only today. A future public profile must preserve that boundary and must not map RPC/Borsh publicly.
+- The controller container runs as root and mounts `/var/run/docker.sock`. The mount's `:ro` flag does not make Docker API operations read-only; Docker socket API methods can still mutate the host. The Compose comments correctly describe near-root impact. Do not reuse this controller stack for public operators.
+- The controller routes include POST/DELETE node and miner lifecycle endpoints plus TxGen start/stop. CORS allows Any and there is no authentication middleware in the inspected router. Loopback binding limits network reachability but does not make it safe to publish behind a public reverse proxy.
+- The controller also requires PostgreSQL and Docker manager at startup, so it is materially heavier than a node-only operator needs.
+- Compose has useful named volumes, health checks and profiles for optional services, but the health checks for nodes are TCP port checks. A listening RPC port is not proof of expected network identity or sync.
+
+**Decision:** retain the current Compose file as a local development harness only. If a Compose quickstart is later desired, create a separate minimal local-demo file from scratch using existing image artifacts, no privileged controller, no wallet/txgen secrets, explicit localhost binds, separate persistent volumes, and identity-aware readiness checks. Do not modify the current devnet file into a public operator template.
+
+### Operator documentation must never copy development secrets
+
+The public operator release/docs must not include or reuse:
+- devnet private keys/passwords;
+- published test wallet backups;
+- development pool credentials;
+- default placeholder addresses;
+- fixed Docker database credentials;
+- controller Docker socket mounts.
+
+The node-only path should require no secrets at all. The ASIC path needs only the public payout address and Stratum endpoint settings. Wallet secret material remains in the wallet's own protected storage and backup flow.
