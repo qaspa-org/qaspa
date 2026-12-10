@@ -93,6 +93,9 @@ pub struct Args {
     pub disable_grpc: bool,
     pub ram_scale: f64,
     pub retention_period_days: Option<f64>,
+    /// Test-only per-node override; never accepted from CLI/config files.
+    #[serde(skip)]
+    pub disable_stealth_policy_for_tests: bool,
 
     pub override_params_file: Option<String>,
 
@@ -151,6 +154,7 @@ impl Default for Args {
             disable_grpc: false,
             ram_scale: 1.0,
             retention_period_days: None,
+            disable_stealth_policy_for_tests: false,
             override_params_file: None,
             rocksdb_preset: None,
             rocksdb_wal_dir: None,
