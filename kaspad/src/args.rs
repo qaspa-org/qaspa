@@ -94,6 +94,7 @@ pub struct Args {
     pub ram_scale: f64,
     pub retention_period_days: Option<f64>,
     /// Test-only per-node override; never accepted from CLI/config files.
+    #[doc(hidden)]
     #[serde(skip)]
     pub disable_stealth_policy_for_tests: bool,
 
