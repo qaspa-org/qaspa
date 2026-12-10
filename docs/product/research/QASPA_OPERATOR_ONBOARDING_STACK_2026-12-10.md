@@ -1051,3 +1051,47 @@ Prometheus Node Exporter is a single binary for host/kernel metrics; it is optio
 ### Final friction-reduction rule
 
 For an ASIC owner with a trusted remote bridge, onboarding should be a one-page setup card and endpoint details. They do not download the Qaspa node, bridge, wallet CLI, Docker or Admin. For a node operator, onboarding should be a verified node artifact plus one transparent install/preflight flow. For a combined solo operator, install node and bridge as separate systemd services. This is the simplest composition that keeps independent operation possible.
+
+
+## High-priority operational findings from one more source pass
+
+### 1. Bridge health-check endpoint is currently only a TCP/HTTP liveness response
+
+Inspected `bridge/src/health_check.rs`: when configured, it accepts a connection, reads up to 1,024 bytes and replies `HTTP/1.1 200 OK`. It does not check node RPC connectivity, expected PQ identity, sync, Stratum listener readiness or workers. The listener is spawned before the identity-aware API client is constructed and before the bridge waits for node sync.
+
+**Implication:** never use this endpoint as a Docker/systemd readiness check or advertise it as "mining ready". It is at most a process listener/liveness signal. For the first operator kit, use systemd process state + existing bridge logs/dashboard/API status, and show explicit stages. If an actionable readiness endpoint is later required, extend the existing health endpoint with a small typed readiness state and tests; do not add a second monitoring daemon.
+
+### 2. Bridge dashboard/Prometheus bind defaults can expose management surfaces
+
+Inspected `bridge/src/net_utils.rs`: a port-only or `:PORT` bind is normalized to `0.0.0.0:PORT`. The bridge config defaults include blank dashboard and health ports, but the example bridge config sets dashboard/Prometheus ports. Per-instance Prometheus and dashboard servers use the same bind-address helper. Therefore a casual `:3030` or `:2114` config can listen on all interfaces, not just localhost.
+
+**Implication:** public operator templates must use explicit loopback/private management addresses (or keep these ports disabled); never copy sample port-only values into a public host without firewall/bind review. Expose only the Stratum port to intended miners. Keep `RKSTRATUM_ALLOW_CONFIG_WRITE` disabled and do not expose `/api/config`; even when write is disabled, management endpoints are not automatically authenticated. Add a preflight lint that rejects wildcard dashboard/metrics binds for the default public template.
+
+### 3. Controller/Admin is not a public operator panel
+
+Inspected `testnet/controller/src/config.rs`, `src/main.rs`, `src/api/routes.rs`, and its Docker runtime image:
+- HTTP bind defaults to `127.0.0.1:8080`, which is a good local default.
+- CORS currently allows any Origin (the source comment says development).
+- API includes mutating node/miner create/start/stop/delete endpoints.
+- Controller connects to Docker and the runtime image includes docker-cli; deployment mounts the Docker socket.
+- It also connects to PostgreSQL and stores metrics.
+
+**Implication:** current Admin is a local development/shared-pilot controller, not an external public node-operator control plane. Do not deploy it on the public interface or mount the Docker socket into a publicly reachable service. For the first operator experience, no Admin is needed: use node status + bridge dashboard. If Admin is used by the team, bind loopback and reach it via SSH tunnel; keep it private and treat Docker socket access as host-root-equivalent. No need to add a new auth system just to expose this existing dev panel—keep it local.
+
+### 4. Qaspa bridge setup examples need a PQ-specific warning
+
+The generic bridge README contains a legacy example using a `kaspa:` payout string and a separate miner-compatibility table. The dedicated Qaspa controlled-PQ guide correctly supplies `expected_pq_identity`, full 70-character `qaspa-dev1...` payout and explicit private node RPC. The generic Kaspa address example must not be copied into Qaspa public operator instructions.
+
+**Implication:** the public Qaspa ASIC card must be generated only from the Qaspa PQ profile and approved manifest. Include a firmware field-length test for the complete payout; do not assume upstream miner support equals Qaspa PQ compatibility.
+
+### Revised security defaults (source-driven)
+
+- Node gRPC and Wallet Borsh: loopback/private only.
+- Bridge Stratum: bind only to the interface intended for miners; firewall source ranges where practical.
+- Bridge dashboard and Prometheus: disabled by default or explicitly loopback/private; no port-only wildcard binding in the public template.
+- Bridge config write: disabled; dashboard not exposed publicly.
+- Bridge health-check: liveness only, not readiness.
+- Admin/controller: local-only, private SSH tunnel, no public Docker socket control plane.
+- Services/Explorer: separate optional host/role; no requirement for a simple node operator or remote ASIC owner.
+
+These are configuration/documentation requirements grounded in the current code, not a proposal for a new security subsystem.
