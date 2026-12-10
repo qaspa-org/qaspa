@@ -11,7 +11,7 @@ class HttpServicesReadyRepository implements ServicesReadyRepository {
   final String baseUrl;
 
   HttpServicesReadyRepository({http.Client? client, required this.baseUrl})
-      : _client = client ?? http.Client();
+    : _client = client ?? http.Client();
 
   @override
   Future<ServicesReady> getReady() async {
@@ -32,7 +32,10 @@ class HttpServicesReadyRepository implements ServicesReadyRepository {
     } on FormatException {
       throw const NetworkException('GET /ready: invalid JSON', statusCode: 0);
     } on TypeError {
-      throw const NetworkException('GET /ready: unexpected JSON', statusCode: 0);
+      throw const NetworkException(
+        'GET /ready: unexpected JSON',
+        statusCode: 0,
+      );
     }
   }
 }

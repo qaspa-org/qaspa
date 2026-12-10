@@ -17,13 +17,13 @@ class ServicesReady {
   });
 
   factory ServicesReady.fromJson(Map<String, dynamic> json) => ServicesReady(
-        status: json['status'] as String? ?? 'unknown',
-        checks: {
-          for (final e in (json['checks'] as Map? ?? const {}).entries)
-            '${e.key}': '${e.value}',
-        },
-        coverage: Map<String, dynamic>.from(json['coverage'] as Map? ?? const {}),
-      );
+    status: json['status'] as String? ?? 'unknown',
+    checks: {
+      for (final e in (json['checks'] as Map? ?? const {}).entries)
+        '${e.key}': '${e.value}',
+    },
+    coverage: Map<String, dynamic>.from(json['coverage'] as Map? ?? const {}),
+  );
 
   bool get isReady => status == 'ready';
   String? get networkName => coverage['network_name'] as String?;
@@ -46,8 +46,11 @@ class ServicesReady {
     if (isReady) return 'Index ready for the expected chain.';
     final c = checks;
     if (c['database'] == 'unavailable') return 'Indexer database unavailable.';
-    if (c['chain'] == 'wrong_chain') return 'Index belongs to a different chain.';
-    if (c['chain'] == 'unverified' || c['index_progress'] == 'incomplete_history') {
+    if (c['chain'] == 'wrong_chain') {
+      return 'Index belongs to a different chain.';
+    }
+    if (c['chain'] == 'unverified' ||
+        c['index_progress'] == 'incomplete_history') {
       return 'Index history is incomplete (starts after genesis).';
     }
     if ((c['chain'] != null && c['chain'] != 'ok') ||

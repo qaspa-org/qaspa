@@ -7,7 +7,7 @@ import 'package:get_it/get_it.dart';
 import '../module/dashboard_module.dart';
 import '../stores/dashboard_store.dart';
 import '../widgets/cluster_stats_grid.dart';
-import '../widgets/services_status_card.dart';
+import 'package:dashboard_presentation/src/widgets/services_status_card.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});

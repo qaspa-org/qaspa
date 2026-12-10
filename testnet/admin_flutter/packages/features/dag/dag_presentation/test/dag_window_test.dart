@@ -3,13 +3,13 @@ import 'package:dag_presentation/dag_presentation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 DagBlock _block(int daa, {List<String> parents = const []}) => DagBlock(
-      hash: BlockHash('b$daa'),
-      daaScore: DaaScore(daa),
-      blueScore: BlueScore(daa),
-      blueWork: BlueWork.empty,
-      parentHashes: [for (final p in parents) BlockHash(p)],
-      timestamp: DateTime.utc(2026),
-    );
+  hash: BlockHash('b$daa'),
+  daaScore: DaaScore(daa),
+  blueScore: BlueScore(daa),
+  blueWork: BlueWork.empty,
+  parentHashes: [for (final p in parents) BlockHash(p)],
+  timestamp: DateTime.utc(2026),
+);
 
 void main() {
   test('a linear chain is trimmed to the newest blocks', () {
@@ -31,12 +31,15 @@ void main() {
     expect(blocksOutsideWindow(blocks, 3), isEmpty);
   });
 
-  test('ties on DAA score are broken by hash, so the window is deterministic', () {
-    final blocks = {
-      'a': _block(5).copyWith(hash: const BlockHash('a')),
-      'b': _block(5).copyWith(hash: const BlockHash('b')),
-      'c': _block(4).copyWith(hash: const BlockHash('c')),
-    };
-    expect(blocksOutsideWindow(blocks, 1), unorderedEquals(['b', 'c']));
-  });
+  test(
+    'ties on DAA score are broken by hash, so the window is deterministic',
+    () {
+      final blocks = {
+        'a': _block(5).copyWith(hash: const BlockHash('a')),
+        'b': _block(5).copyWith(hash: const BlockHash('b')),
+        'c': _block(4).copyWith(hash: const BlockHash('c')),
+      };
+      expect(blocksOutsideWindow(blocks, 1), unorderedEquals(['b', 'c']));
+    },
+  );
 }

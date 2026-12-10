@@ -70,10 +70,18 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
         : AdminColors.textSecondaryLight;
     final ready = _ready;
     final badge = switch ((ready, _error)) {
-      (_, String _) => const StatusBadge(label: 'unreachable', status: StatusType.error),
-      (ServicesReady r, _) when r.isReady =>
-        const StatusBadge(label: 'ready', status: StatusType.success),
-      (ServicesReady r, _) => StatusBadge(label: r.status, status: StatusType.warning),
+      (_, String _) => const StatusBadge(
+        label: 'unreachable',
+        status: StatusType.error,
+      ),
+      (final ServicesReady r, _) when r.isReady => const StatusBadge(
+        label: 'ready',
+        status: StatusType.success,
+      ),
+      (final ServicesReady r, _) => StatusBadge(
+        label: r.status,
+        status: StatusType.warning,
+      ),
       _ => const StatusBadge(label: 'checking', status: StatusType.info),
     };
 
@@ -90,12 +98,14 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
                 Text('Services API', style: theme.textTheme.titleMedium),
                 const SizedBox(width: AdminSpacing.sm),
                 badge,
-                const Spacer(),
-                Flexible(
+                Expanded(
                   child: Text(
                     '${widget.repository.baseUrl}/ready',
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(color: secondary),
+                    textAlign: TextAlign.end,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: secondary,
+                    ),
                   ),
                 ),
                 IconButton(
@@ -106,9 +116,19 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
               ],
             ),
             const SizedBox(height: AdminSpacing.sm),
-            if (_error != null)
-              Text(_error!, style: theme.textTheme.bodySmall?.copyWith(color: AdminColors.error))
-            else if (ready != null) ...[
+            if (_error != null) ...[
+              Text(
+                'Not reachable: API not running, tunnel not open, or CORS origin not allowed.',
+                style: theme.textTheme.bodyMedium,
+              ),
+              const SizedBox(height: AdminSpacing.xs),
+              Text(
+                _error!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: AdminColors.error,
+                ),
+              ),
+            ] else if (ready != null) ...[
               Text(ready.summary, style: theme.textTheme.bodyMedium),
               const SizedBox(height: AdminSpacing.md),
               Wrap(
@@ -118,21 +138,31 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
                   for (final check in ready.checks.entries)
                     StatusBadge(
                       label: '${check.key}: ${check.value}',
-                      status: check.value == 'ok' ? StatusType.success : StatusType.warning,
+                      status: check.value == 'ok'
+                          ? StatusType.success
+                          : StatusType.warning,
                       showDot: false,
                     ),
                 ],
               ),
               const SizedBox(height: AdminSpacing.md),
               _row('Network', ready.networkName ?? '-', secondary),
-              _row('Index cursor DAA', '${ready.cursorDaaScore ?? '-'}', secondary),
-              _row('Node virtual DAA', '${ready.nodeVirtualDaaScore ?? '-'}', secondary),
-              _row('Index lag (DAA)', '${ready.daaLag ?? '-'}', secondary),
               _row(
-                'History from genesis',
-                switch (ready.historyFromGenesis) { true => 'yes', false => 'no', null => '-' },
+                'Index cursor DAA',
+                '${ready.cursorDaaScore ?? '-'}',
                 secondary,
               ),
+              _row(
+                'Node virtual DAA',
+                '${ready.nodeVirtualDaaScore ?? '-'}',
+                secondary,
+              ),
+              _row('Index lag (DAA)', '${ready.daaLag ?? '-'}', secondary),
+              _row('History from genesis', switch (ready.historyFromGenesis) {
+                true => 'yes',
+                false => 'no',
+                null => '-',
+              }, secondary),
               if (ready.incompleteReason != null)
                 _row('Incomplete reason', ready.incompleteReason!, secondary),
             ],
@@ -143,15 +173,15 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
   }
 
   Widget _row(String label, String value, Color labelColor) => Padding(
-        padding: const EdgeInsets.only(bottom: AdminSpacing.xs),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 180,
-              child: Text(label, style: TextStyle(color: labelColor)),
-            ),
-            Expanded(child: SelectableText(value)),
-          ],
+    padding: const EdgeInsets.only(bottom: AdminSpacing.xs),
+    child: Row(
+      children: [
+        SizedBox(
+          width: 180,
+          child: Text(label, style: TextStyle(color: labelColor)),
         ),
-      );
+        Expanded(child: SelectableText(value)),
+      ],
+    ),
+  );
 }

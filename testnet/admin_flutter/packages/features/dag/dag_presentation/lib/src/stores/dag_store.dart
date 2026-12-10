@@ -6,7 +6,7 @@ import 'package:injectable/injectable.dart';
 import 'package:mobx/mobx.dart';
 import 'package:nodes_domain/nodes_domain.dart';
 
-import '../layout/dag_window.dart';
+import 'package:dag_presentation/src/layout/dag_window.dart';
 
 part 'dag_store.g.dart';
 

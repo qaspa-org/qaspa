@@ -69,23 +69,26 @@ void main() {
     await expectLater(repo.getReady(), throwsA(isA<NetworkException>()));
   });
 
-  test('watch-only API client refuses POST and DELETE before sending', () async {
-    var sent = 0;
-    final client = AdminApiClient(
-      baseUrl: 'http://127.0.0.1:8081',
-      client: MockClient((_) async {
-        sent++;
-        return http.Response('{}', 200);
-      }),
-    )..watchOnly = true;
-    await expectLater(
-      client.post('/api/v1/nodes/n1/stop'),
-      throwsA(isA<OperationException>()),
-    );
-    await expectLater(
-      client.delete('/api/v1/miners/m1'),
-      throwsA(isA<OperationException>()),
-    );
-    expect(sent, 0);
-  });
+  test(
+    'watch-only API client refuses POST and DELETE before sending',
+    () async {
+      var sent = 0;
+      final client = AdminApiClient(
+        baseUrl: 'http://127.0.0.1:8081',
+        client: MockClient((_) async {
+          sent++;
+          return http.Response('{}', 200);
+        }),
+      )..watchOnly = true;
+      await expectLater(
+        client.post('/api/v1/nodes/n1/stop'),
+        throwsA(isA<OperationException>()),
+      );
+      await expectLater(
+        client.delete('/api/v1/miners/m1'),
+        throwsA(isA<OperationException>()),
+      );
+      expect(sent, 0);
+    },
+  );
 }

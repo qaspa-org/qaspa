@@ -14,8 +14,12 @@ The app talks to two backends, both over plain HTTP/WebSocket on loopback:
 
 The admin only observes. By default the UI shows no add/start/stop/restart/remove actions and the API client
 refuses `POST`/`DELETE` without sending them. The controller is watch-only too: unless `ALLOW_MUTATIONS=true`, it
-answers every request other than `GET`/`HEAD`/`OPTIONS` with 403. It binds `127.0.0.1:8080` by default
-(`HTTP_BIND`) and sends no CORS headers unless `CORS_ALLOWED_ORIGINS` lists origins (never `*`).
+answers every request other than `GET`/`HEAD`/`OPTIONS` with 403. It sends no CORS headers unless
+`CORS_ALLOWED_ORIGINS` lists origins (never `*`).
+
+Ports: the controller binary binds `127.0.0.1:8080` by default (`HTTP_BIND`), which is also the services API's
+port. The app expects the controller on `8081`, so run it there (`make run-controller`, or
+`HTTP_BIND=127.0.0.1:8081`) whenever the services API is on `8080`.
 
 For a throwaway local devnet only, both sides can opt in to cluster changes:
 `--dart-define=ADMIN_ALLOW_MUTATIONS=true` for the app and `ALLOW_MUTATIONS=true` for the controller (the
@@ -23,7 +27,7 @@ For a throwaway local devnet only, both sides can opt in to cluster changes:
 
 ## Run locally
 
-Requires Flutter >= 3.32 (Dart >= 3.8).
+Requires Flutter >= 3.35 (the lockfile pins vector_math 2.2.0).
 
 ```bash
 cd testnet/admin_flutter
@@ -52,7 +56,8 @@ flutter run -d macos --dart-define=SERVICES_API_URL=http://127.0.0.1:8080
 The Services card then shows the API status, every `/ready` check, the network and the index cursor DAA vs the
 node's virtual DAA. The controller-backed parts (cluster, nodes, miners, logs, DAG) show "unavailable" there.
 
-- Use the desktop build against the pilot. The pilot API only allows the Explorer origin
-  (`CORS_ALLOWED_ORIGINS=http://127.0.0.1:3000`), so a web build on another origin cannot read `/ready`.
+- The pilot API only allows the Explorer origin (`CORS_ALLOWED_ORIGINS=http://127.0.0.1:3000`). A web build
+  works if it uses exactly that origin and the Explorer's port 3000 is not forwarded at the same time:
+  `flutter run -d chrome --web-hostname 127.0.0.1 --web-port 3000`. On any other origin, use the desktop build.
 - If you also forward the Explorer's ports (`-L 8081:... -L 3000:...`), local `8081` is the pilot's Socket.IO, not a
   controller; the cluster pages just fail to load. Nothing is sent to it but `GET`s and WebSocket opens.
