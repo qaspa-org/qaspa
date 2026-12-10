@@ -200,6 +200,7 @@ backup_hashes >"$ev/wallet-backups.sha256"
 sed 's/^/   /' "$ev/wallet-backups.sha256"
 P stop
 copy_url=${MAIN_URL%/*}/qaspa_pilot_copy
+(. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"; pg_tools_match "$MAIN_URL")
 psql "$MAIN_URL" -v ON_ERROR_STOP=1 -qc 'CREATE DATABASE qaspa_pilot_copy'
 pg_dump --format=custom "$MAIN_URL" | pg_restore --exit-on-error --no-owner --dbname="$copy_url"
 mkdir -p "$COPY/run" "$COPY/logs" "$COPY/backups"

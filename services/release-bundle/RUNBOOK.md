@@ -35,8 +35,9 @@ Obtained out of band (for example from the build job summary of the qualifying C
 
 Host software (not in the bundle): Ubuntu 24.04 x86_64 (glibc), `curl`, `tar`, `sha256sum`, `setsid`, Python 3.11
 (indexer, preflight) and 3.10 (Socket.IO, its `Pipfile` pin) with `venv`, `gcc` and `libpq-dev` (Socket.IO builds
-`psycopg2`), Node.js 22 with npm, PostgreSQL 15 or newer and its client tools (`psql`, `pg_dump`, `pg_restore` of a
-major version >= the server's), network access to PyPI and the npm registry for the locked installs.
+`psycopg2`), Node.js 22 with npm, PostgreSQL 15 or newer and its client tools (`psql`, `pg_dump`, `pg_restore`) of the
+same major version as the server (backup and restore refuse any other), network access to PyPI and the npm registry
+for the locked installs.
 
 <!-- step: prerequisites -->
 ```bash
@@ -328,9 +329,7 @@ itself, not from the live database, so it names the checkpoint of that snapshot 
 load_services_env
 umask 077
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-server=$(psql "$DATABASE_URL" -tAc 'SHOW server_version_num')
-client=$(pg_dump --version | sed -E 's/.* ([0-9]+)\..*/\1/')
-[ "$client" -ge "$((server / 10000))" ] || { echo "pg_dump $client is older than server $server" >&2; exit 1; }
+pg_tools_match "$DATABASE_URL" || exit 1   # pg_dump/pg_restore of the server's major version; nothing written
 pg_dump --format=custom --file="$BACKUPS/qaspa-$stamp.dump" "$DATABASE_URL"
 cp "$QASPA_HOME/services.env" "$BACKUPS/services-$stamp.env"
 curl -sS "$API_URL/ready" >"$BACKUPS/ready-$stamp.json" || true
@@ -347,14 +346,15 @@ ls -l "$BACKUPS"
 
 ## 7. Restore to an isolated database
 
-Never restore over the live database. The restored copy is checked by the same preflight (schema, chain identity,
-the node knows its cursor) before anything writes to it.
+Never restore over the live database, and only with `pg_restore` of the server's major version. The restored copy is
+checked by the same preflight (schema, chain identity, the node knows its cursor) before anything writes to it.
 
 <!-- step: restore -->
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 load_services_env
 restore_db=${QASPA_RESTORE_DATABASE_URL##*/}
+pg_tools_match "$DATABASE_URL" || exit 1   # the restore target's server; nothing created
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$restore_db\""
 pg_restore --exit-on-error --no-owner --dbname="$QASPA_RESTORE_DATABASE_URL" "$BACKUPS/latest.dump"
 psql "$QASPA_RESTORE_DATABASE_URL" -tAc "SELECT key || '=' || value FROM vars WHERE key IN

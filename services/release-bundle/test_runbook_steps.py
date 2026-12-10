@@ -6,7 +6,8 @@ ops.sh, the clean-install and pilot-rehearsal CI jobs) uses one `verify_bundle` 
 before any bundle code runs, also in a shell without `set -e`, and leaves no bundle and no changed operator state.
 
 Hot backup: the identity receipt of RUNBOOK.md `backup` belongs to the dump's snapshot, so `restore` accepts a dump
-taken while acceptance advances (PostgreSQL on PREFLIGHT_TEST_DATABASE_URL's server).
+taken while acceptance advances (PostgreSQL on PREFLIGHT_TEST_DATABASE_URL's server). Backup and restore refuse
+pg_dump/pg_restore of another major version than the server's before writing or creating anything.
 """
 import hashlib
 import io
@@ -244,6 +245,37 @@ class HotBackupReceipt(unittest.TestCase):
         self.assertEqual(psql(self.restored, "SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"),
                          "cursor-at-dump")
         self.assertIn("preflight.py", (self.home / "preflight.args").read_text())  # restore reached preflight
+
+    def stub_client(self, tool, major):
+        """A `tool` that reports another major version and would otherwise run the real one."""
+        stub = self.home / "bin" / tool
+        stub.unlink(missing_ok=True)
+        stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && {{ echo "{tool} (PostgreSQL) {major}.1"; exit 0; }}\n'
+                        f'exec "{shutil.which(tool)}" "$@"\n')
+        stub.chmod(0o755)
+
+    def test_backup_and_restore_refuse_client_tools_of_another_major_version(self):
+        server = int(psql(self.url, "SHOW server_version_num")) // 10000
+        for tool in ("pg_dump", "pg_restore"):
+            with self.subTest(step="backup", tool=tool):
+                self.stub_client(tool, server + 1)
+                r = self.run_step("backup")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"{tool} major version {server + 1} differs from the server's major version {server}",
+                              r.stderr)
+                self.assertEqual(list((self.home / "backups").iterdir()), [], "a backup was written anyway")
+                (self.home / "bin" / tool).unlink()
+        self.assertEqual(self.run_step("backup").returncode, 0)  # matching tools: the backup the restore needs
+        for tool, major in (("pg_restore", server + 1), ("pg_restore", server - 1), ("pg_dump", server + 1)):
+            with self.subTest(step="restore", tool=tool, major=major):
+                self.stub_client(tool, major)
+                r = self.run_step("restore")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"{tool} major version {major} differs from the server's major version {server}",
+                              r.stderr)
+                self.assertEqual(psql(DB_URL, "SELECT count(*) FROM pg_database WHERE datname = "
+                                              f"'{self.NAME}_restored'"), "0", "the restore target was created")
+                (self.home / "bin" / tool).unlink()
 
 
 if __name__ == "__main__":

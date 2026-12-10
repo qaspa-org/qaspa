@@ -354,9 +354,7 @@ EOF
     done >"$keep/nodes.txt"
     psql "$DATABASE_URL" -tAc "SELECT key || '=' || value FROM vars ORDER BY key" >"$keep/vars.txt" 2>&1 || true
     psql "$DATABASE_URL" -tAc "SELECT max(version_id) FROM goose_db_version WHERE is_applied" >"$keep/schema.txt" 2>&1 || true
-    server=$(psql "$DATABASE_URL" -tAc 'SHOW server_version_num')
-    client=$(pg_dump --version | sed -E 's/.* ([0-9]+)\..*/\1/')
-    [ "$client" -ge "$((server / 10000))" ] || die "pg_dump $client is older than server $server; nothing changed"
+    pg_tools_match "$DATABASE_URL" || die "the PostgreSQL client tools do not match the server; nothing changed"
     dump=$BACKUPS/qaspa-$PILOT_INSTANCE-pre-reset-$(stamp).dump
     pg_dump --format=custom --file="$dump" "$DATABASE_URL"
     pg_restore --list "$dump" >/dev/null || die "the pre-reset dump is unreadable; nothing changed"

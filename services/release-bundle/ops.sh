@@ -23,6 +23,23 @@ NODE_ARGS=(--pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nod
 # load_services_env: export services.env (mode 600; holds the database credentials) into this shell only
 load_services_env() { set -a; . "$QASPA_HOME/services.env"; set +a; }
 
+# pg_tools_match <database url>: pg_dump and pg_restore on PATH are of that server's major version. PostgreSQL does
+# not promise that a newer client's dump restores into an older server (a PostgreSQL 17 dump sets
+# transaction_timeout, which 15 and 16 reject) nor that an older client reads a newer server. Fails closed.
+pg_tools_match() {
+    local server tool client
+    server=$(psql "$1" -X -tAc 'SHOW server_version_num') \
+        || { echo "cannot read the PostgreSQL server version" >&2; return 1; }
+    server=$((server / 10000))
+    for tool in pg_dump pg_restore; do
+        client=$("$tool" --version | sed -nE 's/^[^0-9]* ([0-9]+).*/\1/p')
+        [ "$client" = "$server" ] && continue
+        echo "$tool major version ${client:-unknown} differs from the server's major version $server; put the" \
+            "PostgreSQL $server client tools first on PATH (e.g. /usr/lib/postgresql/$server/bin)" >&2
+        return 1
+    done
+}
+
 # verify_bundle <tar> <new directory> <expected seal> <expected commit>: the one verified extraction of a release
 # bundle (RUNBOOK.md §1 `fetch` and the CI jobs carry the same text, checked by test_runbook_steps.py). Only regular
 # files and directories inside the new directory are written; then the seal against the out-of-band value, every file

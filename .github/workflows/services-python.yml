@@ -53,7 +53,7 @@ jobs:
           if grep -E '^SKIPPED' pytest.log | grep -v 'tests/test_live_'; then echo 'only live-node modules may skip here' >&2; exit 1; fi
   release-bundle:
     name: Release bundle manifest, verifier and preflight (real PostgreSQL)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # the bundle's documented host (RUNBOOK.md); PGDG publishes PostgreSQL 15 clients for it
     timeout-minutes: 10
     services:
       postgres:
@@ -74,6 +74,19 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r services/indexer/requirements.txt
+      # RUNBOOK.md backup/restore refuse pg_dump/pg_restore of another major version than the server's (15 here);
+      # the runner's own client tools are newer, so the PostgreSQL 15 ones come from PGDG and go first on PATH
+      - name: PostgreSQL 15 client tools
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSLo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends postgresql-client-15
+          echo /usr/lib/postgresql/15/bin >>"$GITHUB_PATH"
+      - run: pg_dump --version | grep -q ' 15\.' && pg_restore --version | grep -q ' 15\.' && pg_dump --version
       # every case must run: a skipped PostgreSQL case fails the job
       # pipefail: a failing unittest must fail the step even though tee succeeds
       - shell: bash

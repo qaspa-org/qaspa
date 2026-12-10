@@ -300,7 +300,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libpq-dev postgresql-client gcc curl util-linux
+          sudo apt-get install -y -qq --no-install-recommends libpq-dev postgresql-client-16 gcc curl util-linux
+          # pg_dump/pg_restore of the postgres:16 service's major version first on PATH (RUNBOOK.md refuses others)
+          echo /usr/lib/postgresql/16/bin >>"$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with:
           name: qaspa-release-bundle-${{ needs.build.outputs.commit }}
@@ -497,7 +499,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libpq-dev postgresql-client gcc curl util-linux
+          sudo apt-get install -y -qq --no-install-recommends libpq-dev postgresql-client-16 gcc curl util-linux
+          # pg_dump/pg_restore of the postgres:16 service's major version first on PATH (RUNBOOK.md refuses others)
+          echo /usr/lib/postgresql/16/bin >>"$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with:
           name: qaspa-release-bundle-${{ needs.build.outputs.commit }}
