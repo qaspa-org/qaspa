@@ -32,7 +32,7 @@ The operator needs:
 4. P2P reachability and identity/sync checks;
 5. one clearly designated lifecycle owner, boot-time restart policy, bounded logs and resource guidance;
 6. safe in-place compatible upgrade, explicit incompatible-upgrade warning, backup/restore and rollback guidance;
-7. an optional local Admin/Grafana view, not an exposed unauthenticated RPC.
+7. optional private metrics for operators who need them; the current Admin/controller is team-only and is not part of the external operator package.
 
 They do **not** need Services/PostgreSQL/Explorer to validate or relay the network. A node operator should be able to run a useful node without running a public RPC service. Public RPC exposure, UTXO indexing and archival/history service are separate opt-in roles with separate resource and security requirements.
 
@@ -183,7 +183,7 @@ No new PR should compete with current #55/#73 work. First close the current owne
 
 ### Phase 1 — smallest useful operator install (Full Node)
 
-**Proposed scope:** existing Qaspa release bundle + a small native Linux installer/CLI wrapper or documented commands + systemd unit + approved profile manifest.
+**Proposed scope:** a node-only artifact produced by the existing trusted release pipeline + a small native Linux install/preflight path or documented commands + systemd unit + approved profile manifest. Reuse Services release-bundle conventions selectively; do not install the Services bundle.
 
 Minimum behavior:
 - `install/check/status/start/stop/logs/upgrade` for the node role;
@@ -980,7 +980,7 @@ Confirmed facts and consequences:
 5. Pilot uses standard library for lifecycle, but the operator flow currently requires Python 3.11+, Linux pidfd, pinned grpcio/grpcio-tools for RPC observation, a checkout path and preverified binaries. It owns a fixed three-node/two-to-three software-miner private topology. It is not a public node installer.
 6. Pilot uses flock, process fingerprints from /proc (boot ID, executable, argv and process start identity) and pidfd signaling. These are strong patterns worth preserving in tests, but not reason to make pilot supervise a public systemd-owned node.
 7. Existing Compose has a dev profile, fixed development credentials and controller Docker-socket access. It is a local dev environment, not a public operator bundle.
-8. Existing controller Admin has lifecycle endpoints and CORS allow-all development config. It must not be exposed as a public remote fleet manager; the operator MVP should use read-only local status or keep Admin optional and private.
+8. Existing controller Admin has lifecycle endpoints and CORS allow-all development config. It must not be exposed as a public remote fleet manager; the operator MVP should use the node's CLI/systemd and Bridge's local dashboard; keep Admin private to the team.
 
 ### Correct status semantics
 
