@@ -869,3 +869,89 @@ A future `status` command or docs should never flatten these distinct states int
 11. reward is mature and spendable.
 
 Only the signals relevant to the installed role are shown. Missing metrics are "unknown", never zero. A healthy HTTP port or accepted share is not evidence of a ready node or spendable reward.
+
+
+## Final review pass — operational packaging and user friction (follow-up)
+
+### What should be downloaded?
+
+Avoid one giant archive and avoid making the user choose among ten packages. The download page should present only three human choices:
+
+1. **Run a node** — node-only archive, one supported Linux target, exact manifest and a short install guide.
+2. **Connect an ASIC** — no Qaspa download if using an existing bridge endpoint; show the ASIC setup fields and endpoint operator identity.
+3. **Run a node + connect your own ASIC** — node + bridge role packages from the same compatible release family.
+
+Advanced links expose optional Services, Admin, Compose demo, source builds and monitoring. This keeps the primary page understandable while preserving composability.
+
+### Do not ship a "Qaspa agent" on every operator host
+
+A permanent Qaspa management daemon would need its own update channel, privileges, API, authentication, crash behavior and security review. It would duplicate systemd and the node's own RPC. No evidence currently justifies it. Use systemd for process lifecycle, a small installer/preflight script for setup, node RPC for node state, and Bridge's own metrics/dashboard for mining.
+
+### A node operator should not have to configure a wallet
+
+The P2P node role does not require a payout wallet. Wallet setup belongs to a miner or user who will spend funds. The node install flow must never ask for a seed phrase, private key, encrypted backup or payout address. This is a major usability and security improvement.
+
+### Separate public P2P from public RPC
+
+The default operator role should advertise/accept P2P as defined by the approved profile while binding gRPC and Wallet Borsh to loopback or an explicitly private interface. A public RPC service is a separate opt-in role with authentication/TLS/rate limiting and measured capacity. Do not put an unauthenticated gRPC endpoint behind a random reverse proxy and call it secure. kHOST's NGINX pattern is informative but not a drop-in because the RPC methods and auth policy must be selected for Qaspa.
+
+### Do not confuse a public bridge with a pool
+
+A public Stratum endpoint operated by one person is a bridge endpoint, not necessarily a pool. In solo mode, the node template and payout path remain tied to the miner's own address, and the bridge translates Stratum. Pool accounting, share credit, payout aggregation and custody are separate scope. Keep the current accepted solo-first plan; do not silently turn the first miner onboarding project into a pool.
+
+### Avoid false "online" and "hashrate" promises
+
+Bridge metrics are not all equivalent to network outcomes. Report:
+- worker connected;
+- fresh job sent;
+- share accepted by bridge;
+- block submitted to node;
+- block accepted by node;
+- selected/confirmed reward;
+- reward matured and spendable.
+
+A stale dashboard value must show its last update time. A worker's hashrate estimate is not network hashrate, and a submitted block is not necessarily a matured reward.
+
+### Support and recruitment should be light
+
+For the first cohort, use one short operator guide and one support template. Ask for OS/release SHA, role, sanitized logs, node identity/sync status, peer count and error timestamp. For ASIC issues add model/firmware, Stratum endpoint (redact private host if needed), share outcome and bridge version. Never ask for keys, wallet backups, device admin passwords or full environment dumps.
+
+### Implementation acceptance refined
+
+**Node install acceptance**
+- no source checkout, Cargo or Python required;
+- no wallet or payout input required;
+- authenticated release manifest and binary digest;
+- preflight shows exact config/ports/data paths and existing state;
+- non-root daemon and explicit systemd ownership;
+- RPC/Borsh not publicly exposed;
+- identity mismatch and occupied/foreign process fail closed;
+- restart/reboot, compatible upgrade and documented restore preserve data;
+- status differentiates process, RPC, identity, peers and sync.
+
+**ASIC connection acceptance**
+- no custom Qaspa ASIC application;
+- existing device UI or HiveOS flight sheet only;
+- full payout string survives save/reboot unchanged;
+- endpoint and bridge identity are verified by the bridge operator;
+- node RPC is not exposed to ASIC network;
+- job freshness, reconnect, accepted shares and block submission are observable;
+- actual reward maturity/spend is qualified independently.
+
+### Review of earlier recommendations
+
+- **Systemd:** retained as first prototype, not yet approved implementation. It directly owns the node process; do not also use pilot to spawn it.
+- **kHOST:** use as UX reference only; do not depend on it or execute its install on Qaspa hosts because it installs its own Kaspa origins/config.
+- **Bridge:** reuse the local Qaspa binary and test suite; external upstream Beta documentation is not a substitute for Qaspa candidate qualification.
+- **HiveOS:** use its custom miner/flight sheet pattern; do not assume its wallet field accepts Qaspa's 70-character address until tested on actual firmware.
+- **Docker:** optional demo only for first release; do not make it a second fully supported production route.
+- **Ansible:** defer until multiple operators ask for fleet provisioning; the initial node guide should work without it.
+- **Prometheus/Grafana:** optional advanced integration; no mandatory monitoring stack.
+- **Admin:** optional private dashboard for our shared pilot, not a required remote control plane.
+- **Explorer/Indexer:** explicitly out of scope for operator onboarding; already implemented elsewhere.
+
+### Final vision
+
+Qaspa's first operator experience should feel like installing a conventional Linux service, not joining a bespoke blockchain development environment. A node operator downloads a verified node release, runs a transparent installer, opens the approved P2P port, and can see that the node joined the correct network and is syncing. An ASIC owner either receives a trusted Stratum endpoint and pastes three fields into their existing miner UI, or chooses the advanced self-host path with a separately installed Bridge. A combined operator can run both services on one machine, but they remain independently supervised and independently upgradeable.
+
+The product is the tested release, safe defaults, role-specific guides and a working first-contribution path—not a new control plane.
