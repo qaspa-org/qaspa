@@ -1095,3 +1095,12 @@ The generic bridge README contains a legacy example using a `kaspa:` payout stri
 - Services/Explorer: separate optional host/role; no requirement for a simple node operator or remote ASIC owner.
 
 These are configuration/documentation requirements grounded in the current code, not a proposal for a new security subsystem.
+
+
+### ASIC authorization source audit
+
+Inspected `bridge/src/default_client.rs` and `bridge/src/client_handler.rs`. The authorization parser splits the ASIC's first Stratum parameter on dots: first segment is the payout address, second is the worker name, and an optional third segment is a legacy secondary address. For a PQ-required node, the first segment is parsed as a complete address and must match the PQ devnet prefix and ML-DSA hash version; malformed, truncated or legacy payout strings are rejected before authorization state changes or work is published.
+
+This is a strong implementation basis for a simple `FULL_PQ_PAYOUT.WORKER` setup card. It does **not** prove that every ASIC firmware preserves the entire long payout field, so model/firmware qualification remains mandatory. Do not place a dot inside the payout itself or invent address shortening. Worker suffix is deliberately separate from the full address.
+
+The source also contains an immediate-job path after authorization, which is important for ASICs that expect a job promptly. Reuse this existing behavior; no custom Qaspa miner agent is needed for ASICs.
