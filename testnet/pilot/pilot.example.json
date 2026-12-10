@@ -1,0 +1,9 @@
+{
+  "binary_dir": "/srv/qaspa-pilot/bundle/built-cli",
+  "payout_addresses": [],
+  "miner_count": 2,
+  "mining_threads": 2,
+  "target_bps": 10,
+  "node_ram_scale": 0.2,
+  "node_async_threads": 2
+}

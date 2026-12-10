@@ -320,7 +320,10 @@ async fn pq_recovery_prefix_calibration() {
 #[ignore = "explicit full 1.08M-depth profile plus finality sample; four-hour budget"]
 async fn pq_full_depth_pruning_archive_ibd_reopen_and_spend() {
     kaspa_alloc::init_allocator_with_default_settings();
-    kaspa_core::log::try_init_logger("warn,kaspa_protocol_flows::ibd=info");
+    // Match the actual kaspa-p2p-flows crate target so a stalled proof or
+    // header/body download leaves stage-level evidence in the recovery log.
+    kaspa_core::log::try_init_logger("warn,kaspa_p2p_flows::ibd=info");
+    assert!(log::log_enabled!(target: "kaspa_p2p_flows::ibd::flow", log::Level::Info), "IBD stage diagnostics must be enabled");
     // Keep ownership outside Timeout: on a budget failure the named future is
     // dropped during panic, allowing DaemonDirectory to preserve diagnostics.
     let mut scenario = Box::pin(run_full_depth());
