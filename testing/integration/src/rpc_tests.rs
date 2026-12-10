@@ -2175,6 +2175,11 @@ async fn test_utxo_index_view_tag_query() {
     assert_eq!(limited_utxos.entries.len(), 1, "Limit=1 should return exactly 1 UTXO");
     println!("Pagination test passed: limit=1 returned 1 entry");
 
+    // Zero is normalized to one; it must still return a row and a progressing cursor.
+    let zero_limit = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, Some(0)).await.unwrap();
+    assert_eq!(zero_limit.entries.len(), 1, "Limit=0 must normalize to one entry");
+    assert!(zero_limit.next_cursor.is_some(), "Limit=0 must return a cursor that advances");
+
     // Walk every page at small limits. The cursor denotes the first row not
     // returned by the previous page, so it must be included by the next query.
     for page_size in [1u32, 2u32] {
