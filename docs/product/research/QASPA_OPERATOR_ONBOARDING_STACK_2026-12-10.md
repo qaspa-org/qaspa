@@ -9,7 +9,7 @@
 Build a **thin, native-Linux-first Qaspa Operator Kit around the existing Qaspa binaries and contracts**. Reuse:
 
 - `kaspad` as the node and its existing CLI/RPC, with Qaspa's selected public profile supplied by C/N.
-- `testnet/pilot` as the starting process lifecycle implementation and tested identity-aware node/miner orchestration, not as a second general daemon framework.
+- `testnet/pilot` as a closed-pilot harness and source of safety/test patterns only; do not reuse its process manager for a public systemd-owned node.
 - `stratum-bridge` already in this repository as the ASIC compatibility boundary; keep its node connection local/private and expose only the Stratum listener required by the miner.
 - `miner-agent` for software mining/bootstrap/diagnostics, not as an ASIC miner replacement.
 - `kaspa-cli` and the existing PQ wallet flow for payout-address creation and covered-key/backup custody.
@@ -78,7 +78,7 @@ OPTIONAL SERVICES HOST (separate role)
 
 ### Control-plane choice
 
-- **Native binaries + one lifecycle owner:** preferred for persistent independent Linux node operators. The current pilot already owns process identity, locking, start/stop/status/logs and persistent state. Do not put systemd in charge of the same process while pilot also supervises it. For a public operator package, choose exactly one: either a systemd unit directly executes `kaspad` (and a separate unit executes the bridge), with pilot reduced to test-only use; or extend the pilot's existing process manager for operator use and let systemd start only that one manager. The first is simpler for a single node; the second reuses more current code. Decide after a narrow prototype and recovery test, not by layering both.
+- **Native binaries + one lifecycle owner:** preferred for persistent independent Linux node operators. The current pilot owns process identity, locking, start/stop/status/logs and persistent state for a closed multi-process rehearsal. For a public single-node operator, the selected prototype is a systemd unit directly executing `kaspad` (and a separate unit for Bridge), with pilot kept test-only. Do not extend pilot into another public supervisor unless a clean-host prototype proves a concrete systemd limitation. Never let systemd and pilot supervise the same daemon.
 - **Docker Compose:** keep for local development, demo stacks and a one-command disposable evaluation. It is already present, but its current devnet compose is not a public operator deployment: it has fixed development profile, dev credentials, a privileged controller/Docker socket mount, local-only port mappings and multiple demo services. Do not publish it as a production template unchanged.
 - **Kubernetes/Helm/Ansible/Terraform:** do not introduce for first Testnet. These add a platform and operational learning curve before there is a demonstrated multi-host fleet need. Ansible may be a later optional automation wrapper around the same pinned artifacts/systemd unit, not a new runtime architecture.
 - **Desktop app/Kaspa NG:** do not fork or adopt as the Qaspa operator product. Kaspa NG is a Kaspa-specific wallet/node/visualizer app, not a headless Qaspa fleet deployer or ASIC onboarding system. Reuse concepts, not its application or network identity assumptions.
@@ -1403,3 +1403,26 @@ Do not call this operator launch path complete until:
 6. an independent non-author operator rehearses the docs and records exact SHA, artifact digest, resource use and support friction.
 
 The current research PR does not itself satisfy these gates; it is an architecture/reuse decision input. No production readiness is implied.
+
+
+## Local systemd prototype — syntax verified, runtime not qualified
+
+A disposable systemd unit was authored and checked locally with `systemd-analyze verify` (exit 0). The test used `/usr/bin/sleep infinity` as an inert placeholder executable, not a Qaspa binary. The unit included:
+- dedicated static `User=qaspa` / `Group=qaspa`;
+- `StateDirectory=qaspa` and `LogsDirectory=qaspa`;
+- `LimitNOFILE=8192`;
+- `Restart=on-failure`, bounded restart delay and stop timeout;
+- `UMask=0077`, `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectHome=yes`, `ProtectSystem=strict`, `RestrictSUIDSGID=yes`, `LockPersonality=yes`.
+
+This proves only that systemd accepts the unit syntax on the available Debian 13/systemd toolchain. It does **not** prove the unit can start kaspad, write RocksDB, open P2P, bind RPC privately, shut down gracefully, reboot, upgrade or restore. The temp unit was removed after verification. No persistent service was installed and no system process was launched.
+
+### Prototype caveats before turning this into a Qaspa unit
+
+- `StateDirectory`/`LogsDirectory` create and own persistent directories for the dedicated service user. Verify the exact kaspad appdir/logdir nesting so systemd does not own a parent directory broader than intended.
+- `ProtectSystem=strict` must be tested against RocksDB and any required sockets/temp files. Add `ReadWritePaths` only for a demonstrated write need; do not weaken the sandbox preemptively.
+- `User=qaspa` must be created by a transparent installer or package script; no daemon should run as root.
+- ExecStart must use the exact approved public profile arguments and an immutable versioned binary path or atomic current symlink. The public identity/bootstrap manifest remains a hard dependency.
+- `Restart=on-failure` is process recovery, not chain readiness. Status must separately check identity, RPC, peers and sync.
+- Validate graceful SIGTERM and RocksDB close on the actual candidate before choosing `TimeoutStopSec`.
+
+This local syntax check is the only machine-side prototype completed in this environment. Cargo and Docker are not installed and no Qaspa checkout/binary is present, so no native build, daemon startup or container test was possible.
