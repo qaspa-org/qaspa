@@ -82,11 +82,15 @@ PY
 fi
 
 echo "== node: pq-devnet-1, rpc 127.0.0.1:$RPC_PORT, appdir $work/node"
-"$node_bin" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
-    --appdir="$work/node" --rpclisten=127.0.0.1:$RPC_PORT --listen=127.0.0.1:$P2P_PORT \
-    >"$work/node.log" 2>&1 &
-pids+=($!)
-wait_for 60 "node rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$RPC_PORT"
+start_node() { # (re)starts the node on its own appdir
+    "$node_bin" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+        --appdir="$work/node" --rpclisten=127.0.0.1:$RPC_PORT --listen=127.0.0.1:$P2P_PORT \
+        >>"$work/node.log" 2>&1 &
+    node_pid=$!
+    pids+=($node_pid)
+    wait_for 60 "node rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$RPC_PORT"
+}
+start_node
 
 echo "== mining ${MINE_SECONDS}s to $PAYOUT_ADDRESS"
 "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
@@ -267,6 +271,93 @@ wait_for 15 "refused indexer exits on SIGTERM" bash -c "! kill -0 $other" || { t
 kill -KILL "$other" 2>/dev/null || true; wait "$other" 2>/dev/null || true
 set_network "$network" >/dev/null
 echo "   refused; network_name restored to $network"
+
+# Busy chain (the pilot's default pacing, target_bps 10, two miners) and a node restart under the running indexer and
+# API. Regressions: /ready stayed not_ready (missing_accepting_block) while mining ran faster than ~0.4 bps, and a
+# node stop ended the indexer (NoAvailableKaspadError) and left the API unverified until both were restarted.
+if [[ -z "$h4_receipt" ]]; then
+    BUSY_BPS=${BUSY_BPS:-10}
+    echo "== busy chain: two miners at target-bps $BUSY_BPS; /ready while mining; node restart under indexer and API"
+    busy_start=$(($(wc -c <"$work/indexer.log") + 1))
+    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
+    busy_indexer=$!
+    pids+=($busy_indexer)
+    wait_for 120 "/ready before busy mining" curl -fsS "http://127.0.0.1:$API_PORT/ready" \
+        || { curl -sS "http://127.0.0.1:$API_PORT/ready"; tail -20 "$work/indexer.log"; exit 1; }
+    busy_miners=()
+    start_busy_miners() {
+        local i
+        busy_miners=()
+        for i in 1 2; do
+            "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
+                --target-bps "$BUSY_BPS" --stats-port 0 >>"$work/miner.log" 2>&1 &
+            busy_miners+=($!)
+            pids+=($!)
+        done
+    }
+    blocks_now() { (cd "$services/indexer" && "$PYTHON" -m tests.live_check dag "127.0.0.1:$RPC_PORT" | cut -d' ' -f1); }
+    ready_watch() { # seconds label: sample /ready, append the summary to the evidence log, print it
+        (cd "$services/indexer" && "$PYTHON" -m tests.live_check ready-watch "http://127.0.0.1:$API_PORT" "$1") \
+            | sed "s/^/$2 /" | tee -a "$work/busy-ready.log"
+    }
+    busy_assert() { # summary-line min-ready: ready often enough while mining, never a missing accepting block
+        "$PYTHON" - "$1" "$2" <<'PY'
+import json, sys
+label, _, raw = sys.argv[1].partition(" ")
+s, need = json.loads(raw), int(sys.argv[2])
+assert "missing_accepting_block" not in s["reasons"], (label, s)
+assert s["ready"] >= need, (label, f"ready in {s['ready']} of {s['samples']} samples, need {need}", s)
+print(f"   {label}: ready in {s['ready']}/{s['samples']} samples (first after {s['first_ready_s']}s); "
+      f"not-ready checks {s['checks']}, reasons {s['reasons']}")
+PY
+    }
+    b0=$(blocks_now)
+    start_busy_miners
+    mining=$(ready_watch 90 mining)
+    b1=$(blocks_now)
+    echo "   mined $((b1 - b0)) blocks in ~90s ($(awk -v n=$((b1 - b0)) 'BEGIN { printf "%.1f", n / 90 }') blocks/s)"
+    busy_assert "$mining" 40 || { tail -30 "$work/indexer.log"; exit 1; }
+
+    echo "== node stop while mining and indexing: /ready not_ready, indexer and API keep running"
+    stop_pids "$node_pid"
+    node_down() { [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$API_PORT/ready")" = 503 ]; }
+    wait_for 30 "/ready 503 while the node is down" node_down
+    down=$(ready_watch 15 node-down)
+    "$PYTHON" - "$down" <<'PY'
+import json, sys
+label, _, raw = sys.argv[1].partition(" ")
+s = json.loads(raw)
+assert s["ready"] == 0 and s["samples"] > 0, s
+assert s["reasons"].get("source_unavailable"), s  # the index names the lost source
+print(f"   node down: not ready in {s['samples']}/{s['samples']} samples; checks {s['checks']}, reasons {s['reasons']}")
+PY
+    kill -0 "$busy_indexer" || { tail -30 "$work/indexer.log"; echo "the indexer exited when the node stopped" >&2; exit 1; }
+    stop_pids "${busy_miners[@]}"
+
+    echo "== node restarts on its appdir; indexer and API reconnect by themselves and resume from the cursor"
+    t0=$(date +%s)
+    start_node
+    start_busy_miners
+    wait_for 180 "/ready again after the node restart" curl -fsS "http://127.0.0.1:$API_PORT/ready" \
+        || { curl -sS "http://127.0.0.1:$API_PORT/ready"; tail -30 "$work/indexer.log"; tail -20 "$work/api.log"; exit 1; }
+    echo "   ready again $(($(date +%s) - t0))s after the node restart"
+    kill -0 "$busy_indexer" || { echo "the indexer was not the same process" >&2; exit 1; }
+    tail -c +"$busy_start" "$work/indexer.log" | grep -q 'Verified kaspad source available again' \
+        || { echo "the indexer did not log its reconnect" >&2; exit 1; }
+    [ "$(tail -c +"$busy_start" "$work/indexer.log" | grep -c 'Indexer loop ready')" = 1 ] \
+        || { echo "the indexer restarted instead of reconnecting" >&2; exit 1; }
+    after=$(ready_watch 45 after-restart)
+    busy_assert "$after" 20 || { tail -30 "$work/indexer.log"; exit 1; }
+    stop_pids "${busy_miners[@]}"
+    (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
+        "$PYTHON" -c "from tests import live_check; live_check.wait_caught_up(timeout=300)") \
+        || { tail -40 "$work/indexer.log"; exit 1; }
+    stop_pids "$busy_indexer"
+    tail -c +"$busy_start" "$work/indexer.log" | grep -q 'Shutdown complete' || { echo "no graceful shutdown" >&2; exit 1; }
+    # the index after the busy chain and the restart equals the node: every block, the payout's UTXOs and balance
+    (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
+        "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
+fi
 
 money_json="$work/money.jsonl"
 live_money=""

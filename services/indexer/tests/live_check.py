@@ -6,6 +6,8 @@ Also a small command line for the shell scenarios, answered from node RPC only (
   python -m tests.live_check rewards <host:port> <address> <maturity>
                                                              -> JSON {"mature": n, "immature": n}
   python -m tests.live_check identity <host:port>            -> JSON network, genesis, P2P id, version, DAG state
+  python -m tests.live_check ready-watch <api url> <seconds> -> JSON summary of /ready sampled every 0.5 s (the API
+                                                                under test, observed only)
 """
 import asyncio
 import json
@@ -116,6 +118,35 @@ def identity_at(endpoint, genesis):
             "tips": sorted(d.get("tipHashes") or []), "pruning_point": d.get("pruningPointHash")}
 
 
+def ready_watch(api_url, seconds):
+    """Samples /ready: how often it was ready, every not-ready check and incomplete reason seen, the first ready."""
+    import urllib.error
+    import urllib.request
+    summary = {"samples": 0, "ready": 0, "first_ready_s": None, "checks": {}, "reasons": {}}
+    start = time.monotonic()
+    while time.monotonic() - start < seconds:
+        try:
+            with urllib.request.urlopen(f"{api_url}/ready", timeout=5) as r:
+                body = json.load(r)
+        except urllib.error.HTTPError as e:
+            body = json.load(e)
+        except OSError:
+            body = {"status": "unreachable", "checks": {"api": "unreachable"}, "coverage": {}}
+        summary["samples"] += 1
+        if body.get("status") == "ready":
+            summary["ready"] += 1
+            if summary["first_ready_s"] is None:
+                summary["first_ready_s"] = round(time.monotonic() - start, 1)
+        for check, state in (body.get("checks") or {}).items():
+            if state != "ok":
+                key = f"{check}={state}"
+                summary["checks"][key] = summary["checks"].get(key, 0) + 1
+        for reason in filter(None, ((body.get("coverage") or {}).get("incomplete_reason") or "").split(",")):
+            summary["reasons"][reason] = summary["reasons"].get(reason, 0) + 1
+        time.sleep(0.5)
+    return summary
+
+
 def _main(argv):
     command, endpoint, *rest = argv
     if command == "dag":
@@ -132,6 +163,8 @@ def _main(argv):
                           "immature": sum(daa + maturity > virtual for daa in coinbase)}))
     elif command == "identity":
         print(json.dumps(identity_at(endpoint, os.environ["EXPECTED_GENESIS_HASH"])))
+    elif command == "ready-watch":
+        print(json.dumps(ready_watch(endpoint, float(rest[0])), sort_keys=True))
     else:
         raise SystemExit(f"unknown command {command}")
     return 0
