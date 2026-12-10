@@ -81,6 +81,49 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('a stopped node shows the Node unavailable badge and text', (
+    tester,
+  ) async {
+    await _pumpCard(
+      tester,
+      _FakeRepo(
+        () async => ServicesReady.fromJson({
+          'status': 'not_ready',
+          'checks': {
+            'database': 'ok',
+            'schema': 'ok',
+            'index_progress': 'incomplete_history',
+            'chain': 'ok',
+            'node_chain': 'unverified',
+            'freshness': 'unknown',
+            'capabilities': 'incomplete',
+          },
+          'coverage': {
+            'history_from_genesis': true,
+            'cursor': 'c0ffee',
+            'cursor_daa_score': 4321,
+            'network_name': 'kaspa-devnet',
+            'incomplete_reason': 'source_unavailable',
+          },
+        }),
+      ),
+    );
+    final badge = tester.widget<StatusBadge>(
+      find.widgetWithText(StatusBadge, 'Node unavailable'),
+    );
+    expect(badge.status, StatusType.warning);
+    expect(find.text('not_ready'), findsNothing);
+    expect(
+      find.text(
+        'Node unavailable — indexing is paused. Showing data indexed up to DAA 4321; '
+        'it resumes automatically when the node returns.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Index acceptance history is incomplete.'), findsNothing);
+    await _unmount(tester);
+  });
+
   testWidgets('a failing request shows unreachable and the operator hint', (
     tester,
   ) async {

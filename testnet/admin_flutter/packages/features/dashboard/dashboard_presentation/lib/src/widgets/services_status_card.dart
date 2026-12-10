@@ -78,6 +78,10 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
         label: 'ready',
         status: StatusType.success,
       ),
+      (final ServicesReady r, _) when r.isNodeUnavailable => const StatusBadge(
+        label: 'Node unavailable',
+        status: StatusType.warning,
+      ),
       (final ServicesReady r, _) => StatusBadge(
         label: r.status,
         status: StatusType.warning,

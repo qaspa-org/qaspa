@@ -41,6 +41,42 @@ class ServicesReady {
     return cursor == null || node == null ? null : node - cursor;
   }
 
+  /// The node is down and nothing else is wrong (Explorer `node_unavailable`): the indexer lost its only source
+  /// (every acceptance gap is `source_unavailable`), or the API cannot reach the node (`node_chain` unverified,
+  /// `freshness` unknown) while the index itself is complete. Indexing is paused at the cursor. A wrong or unverified
+  /// chain, any other coverage gap, malformed or inconsistent claims, an outdated schema or an index that has not
+  /// started keep their own reading, and so does an unavailable database: true exactly when [summary] gives the
+  /// node-unavailable text.
+  bool get isNodeUnavailable {
+    final c = checks;
+    if (isReady || c['database'] == 'unavailable') return false;
+    final schema = c['schema'];
+    final coverageCheck = c['coverage'];
+    if (c['chain'] != 'ok' ||
+        (schema != null && schema.isNotEmpty && schema != 'ok') ||
+        (coverageCheck != null && coverageCheck.isNotEmpty)) {
+      return false;
+    }
+    final caps = c['capabilities'];
+    if (caps != null &&
+        caps.isNotEmpty &&
+        caps != 'ok' &&
+        caps != 'incomplete') {
+      return false;
+    }
+    final gaps = (incompleteReason ?? '')
+        .split(',')
+        .where((g) => g.isNotEmpty)
+        .toList();
+    if (gaps.isNotEmpty) {
+      return c['index_progress'] == 'incomplete_history' &&
+          gaps.every((g) => g == 'source_unavailable');
+    }
+    return c['index_progress'] == 'ok' &&
+        c['node_chain'] == 'unverified' &&
+        c['freshness'] == 'unknown';
+  }
+
   /// Same reading as the Explorer (services/explorer/app/utils/indexState.ts).
   String get summary {
     if (isReady) return 'Index ready for the expected chain.';
@@ -48,6 +84,14 @@ class ServicesReady {
     if (c['database'] == 'unavailable') return 'Indexer database unavailable.';
     if (c['chain'] == 'wrong_chain') {
       return 'Index belongs to a different chain.';
+    }
+    if (isNodeUnavailable) {
+      final daa = cursorDaaScore;
+      return daa != null
+          ? 'Node unavailable — indexing is paused. Showing data indexed up to DAA $daa; '
+                'it resumes automatically when the node returns.'
+          : 'Node unavailable — indexing is paused. Showing data indexed so far; '
+                'it resumes automatically when the node returns.';
     }
     if (c['chain'] == 'unverified' ||
         c['index_progress'] == 'incomplete_history') {
