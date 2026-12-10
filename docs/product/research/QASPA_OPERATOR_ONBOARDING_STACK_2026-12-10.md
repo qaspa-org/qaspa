@@ -1302,3 +1302,20 @@ Recommended sequence:
 4. If a pool is eventually enabled, deploy it as a separate role/service with its own database, Redis, wallet custody/treasury policy, security boundary and operator agreement. It must not be bundled into node-only or bridge-only installation.
 
 This is an important reuse finding: the pool code may save future implementation effort, but adopting it now would not be the simpler or safer launch path. Reuse the Rust Bridge today; qualify the pool separately when there is a concrete demand for pooled mining.
+
+
+## Public Testnet prerequisite — verified against the canonical Qaspa launch documents
+
+Reopened `docs/product/LAUNCH_READINESS_CHECKLIST.md`, `docs/product/STATUS.md`, and `docs/product/research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md`.
+
+These canonical documents explicitly keep public identity/bootstrap separate from the controlled `pq-devnet-1` identity:
+- The Public Testnet checklist requires a reproducible Qaspa-specific genesis/immutable Chain ID and seed configuration, cross-network rejection before gossip/IBD/relay, documented clean-node bootstrap, peer diversity after bootstrap, seed outage/stale-answer resilience and public seed-operator contacts.
+- The ownership split assigns public identity/genesis/profile/bootstrap and node-side qualification to C/N. Artem's #55/#58 work owns Services and Wallet deployment preparation; it does not own the public P2P identity.
+- The current STATUS and RQ-19 explicitly identify public P0-03/G1 as open. Current public Mainnet/Testnet profile source still inherits Kaspa genesis/seeds/network identity; the controlled PQ devnet has its own identity binding, but that does not close the public profile.
+- RQ-19 says the exact identity bytes/field construction and seed trust model remain governed by the existing normative P0-03 contract and owner decisions; the research does not select a new wire format or seed operator.
+
+**Practical consequence:** the node installer can be prototyped against a disposable local profile and tested for generic Linux/systemd mechanics, but it must not publish or default to a public Qaspa endpoint until the approved P0-03/G1 manifest exists. Never copy current Kaspa Mainnet/Testnet DNS seeds or genesis into the Qaspa public profile. This is a real launch dependency, not a packaging inconvenience.
+
+The first public operator package must consume the canonical manifest (network profile, immutable identity, genesis, Qaspa seed inventory, ports, node/bridge/wallet compatibility and release version). It must reject missing/unknown identity and never infer it from an HRP, display name, port, protocol version or DNS domain.
+
+**What can proceed independently:** source/release packaging research, systemd unit prototype on disposable non-public test profile, bridge release reproducibility, ASIC firmware field-length testing against the controlled bridge harness, support docs and clean-host generic installation. **What cannot be truthfully completed before P0-03/G1:** public endpoint/seed configuration, public node join E2E, public cross-network rejection receipt, external public operator recruitment and a public launch claim.
