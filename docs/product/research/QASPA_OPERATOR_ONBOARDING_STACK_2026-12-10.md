@@ -1215,3 +1215,57 @@ Resolver is an application-layer load balancer for a set of Rusty Kaspa P2P node
 **Do not adopt or fork Resolver for the first operator onboarding release.** Use multiple C/N-approved P2P bootstrap peers in the immutable public node manifest for node-to-node discovery. If public RPC access becomes a product requirement, evaluate Resolver separately as an optional client endpoint/load-balancing service, after the node and RPC protocol are stable. A simple DNS/HTTP endpoint list may be sufficient for a small initial cohort; don't deploy a load balancer before there are multiple reliable RPC providers and actual client demand.
 
 This refines the earlier PNN lesson: borrow the contributor onboarding/standardization model, not necessarily the Resolver infrastructure.
+
+
+## Additional practical mining-operator research — avoid building miner management
+
+### Existing miner fleet tools are outside Qaspa's required scope
+
+Reviewed Hiveon ASIC setup/worker management and minerstat worker configuration. They already solve device onboarding, worker grouping, configuration templates and remote management for supported devices. They are not node software and do not replace Qaspa's Stratum Bridge. The correct division is:
+- Qaspa supplies a compatible Stratum endpoint, exact PQ payout/worker format, tested firmware instructions and clear support status.
+- The miner uses the ASIC's own UI or their existing fleet manager (Hiveon/minerstat/vendor UI).
+- The bridge operator owns bridge availability, node connectivity, accepted shares and block/payout observation.
+- The ASIC owner does not need a Qaspa daemon, wallet app, Admin, Docker or an account in a new Qaspa fleet platform merely to connect.
+
+Do not integrate Hiveon/minerstat APIs in the first release. They are optional third-party management systems, may require accounts/subscriptions and do not provide Qaspa network trust or PQ payout correctness. A copy-paste Stratum setup card is the interoperable lowest-friction interface.
+
+### Bridge release discipline matters more than another dashboard
+
+The current upstream bridge documentation confirms a standalone binary and external-node mode. Recent upstream releases also document dashboard hardening and Prometheus-cardinality fixes. Because Qaspa has a local fork, the team should keep a small upstream-sync audit: compare security-relevant bridge changes (HTTP parsing/timeouts, static path traversal, metrics cardinality, share/job validation) and port only after checking Qaspa-specific identity/PQ changes and regression tests. Do not blindly replace local bridge files with upstream.
+
+Useful source references:
+- Hiveon ASIC setup: https://hiveon.com/knowledge-base/getting_started/start_worker_setup/
+- minerstat worker config: https://minerstat.com/help/worker-config
+- Upstream bridge releases/security notes: https://github.com/kaspanet/rusty-kaspa/releases
+- Upstream bridge documentation: https://github.com/kaspanet/rusty-kaspa/blob/master/bridge/docs/README.md
+
+### The simplest miner onboarding artifact
+
+Create a versioned, printable and web-hosted setup card generated from the approved Qaspa network manifest:
+- Network/profile name and release compatibility.
+- Bridge operator name/contact and endpoint trust note.
+- Stratum URL + port.
+- Algorithm/device profile and exact firmware version tested.
+- Username: full PQ payout address + `.worker-name` (the current Qaspa bridge parser splits on the first dot; do not insert dots in the payout).
+- Password value if required by device.
+- Screenshot/field mapping for the exact ASIC UI or Hiveon flight sheet.
+- Troubleshooting: cannot connect, unauthorized payout, no jobs, stale shares, reconnect.
+- A clear statement: a share is not a block and a block is not yet a mature/spendable reward.
+
+No wallet seed, private key, backup, device password or API token is collected by Qaspa. The payout address is public and entered by the miner.
+
+### Bridge operator vs ASIC owner — make the trust boundary explicit
+
+The bridge operator can observe submitted payout address, worker label, share activity and block submissions. The setup card should identify who runs the bridge and who can access its dashboard/logs. Do not imply the miner's connection is trustless if it relies on a third-party bridge. Keep solo payout semantics clear: block rewards are governed by the Qaspa node/consensus, not a Qaspa-operated hosted pool ledger. Do not offer hosted pooled payouts in this first onboarding scope.
+
+### Revised recruiting order
+
+1. Recruit a small number of independent full-node operators to validate bootstrap, uptime and failure-domain diversity.
+2. Recruit ASIC owners who can connect to an already-operated bridge endpoint; this tests the miner path without asking them to become node operators.
+3. Recruit a few combined node+bridge+ASIC operators to validate the fully self-hosted solo path.
+4. Expand device/firmware matrix only from actual physical test results.
+5. Consider minerstat/Hiveon integration only if multiple operators request centralized fleet provisioning and the relevant API/licensing/security model is acceptable.
+
+### Do not confuse PNN-style RPC hosting with network node operation
+
+Kaspa PNN is a useful contributor model, but its Resolver provides RPC client selection for applications. A Qaspa full-node operator can contribute P2P without offering public RPC. A miner can use a bridge endpoint without running a node. Public RPC providers are an optional additional service class with their own security and resource requirements. Keep recruitment and status reporting separated by these roles.
