@@ -218,7 +218,7 @@ For prime `p`, the multiplicative group has order `p−1`; the stronger safe-pri
 
 **New source:** Markus Baumann and Claudia Linnhoff-Popien, [*Sampling the Excess: Faster Quantum Algorithms for Pigeonhole Equal Subset Sum*](https://arxiv.org/abs/2612.10800), arXiv:2612.10800v1, submitted 7 December 2026 (preprint; not yet peer reviewed).
 
-The paper's stated modular problem is: given arbitrary integers and a modulus `q < 2^n`, find two distinct subsets whose sums agree modulo (q). Its main bounds are:
+The paper's stated modular problem is: given arbitrary integers and a modulus `q < 2^n`, find two distinct subsets whose sums agree modulo `q`. Its main bounds are:
 - Integer PESS: $O^*(2^{0.281n})$ with ordinary classical memory and polynomially many qubits; the certified exponent reported in the paper is $9/32 = 0.28125$.
 - Integer PESS with quantum random-access classical memory (QRACM): $O^*(2^{0.22n})$.
 - Modular PESS: $O^*(q^{0.36})$ with ordinary memory and $O^*(q^{0.275})$ with QRACM.
@@ -228,7 +228,7 @@ The paper also includes Lean 4 proof sources/verification records for algorithmi
 
 ### Applicability to MuHash
 
-After an algorithm for the underlying group discrete logarithm is available, each multiplicative MuHash element can be represented by an exponent in the cyclic group of order `q = p - 1`; equality of products then becomes equality of sums modulo (q). Since the source modulus is 3,072 bits and `q < 2^3072`, the paper's modular-PESS promise `q < 2^n` is satisfied at the abstract parameter `n = 3072`. This is a valid application of the theorem to a list of 3,072 group elements as an **abstract subset-balance problem**, conditional on the DLP step and the prime-modulus/group premise. It does not imply that the theorem's list must be the entire UTXO set.
+After an algorithm for the underlying group discrete logarithm is available, each multiplicative MuHash element can be represented by an exponent in the cyclic group of order `q = p - 1`; equality of products then becomes equality of sums modulo `q`. Since the source modulus is 3,072 bits and `q < 2^3072`, the paper's modular-PESS promise `q < 2^n` is satisfied at the abstract parameter `n = 3072`. This is a valid application of the theorem to a list of 3,072 group elements as an **abstract subset-balance problem**, conditional on the DLP step and the prime-modulus/group premise. It does not imply that the theorem's list must be the entire UTXO set.
 
 The result is relevant to the **unrestricted two-subset balance/collision subproblem** and should be included in an independent review of the post-discrete-log assumption. In particular, applying it to a list of existing UTXO elements can find two distinct subsets (A,B) with equal product. But that relation alone is not a forged state: if both (A) and (B) are already subsets of the accepted UTXO set, replacing (A) by (B) would require inserting a second copy of B's records, whose outpoints are already present. The algorithm does not generate new valid records with fresh unique outpoints whose MuHash elements realize the required replacement relation.
 
