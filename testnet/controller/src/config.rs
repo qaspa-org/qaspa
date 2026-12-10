@@ -60,22 +60,20 @@ pub struct Config {
     pub http_bind: SocketAddr,
 
     /// Where nodes and miners come from: `docker` (containers labelled CLUSTER_LABEL, the local devnet) or
-    /// `pilot` (the persistent PQ devnet run by testnet/pilot: fixed loopback endpoints, read-only, no Docker).
+    /// `pilot` (the persistent PQ devnet run by testnet/pilot: PILOT_NODES/PILOT_MINERS, read-only, no Docker).
     #[arg(long, env = "CLUSTER_SOURCE", value_enum, default_value = "docker")]
     pub cluster_source: ClusterSourceKind,
 
-    /// Pilot nodes, `name=host:grpc_port[/p2p_port]`, comma-separated (defaults: testnet/pilot/pilot.py NODES).
-    #[arg(
-        long,
-        env = "PILOT_NODES",
-        default_value = "node-a=127.0.0.1:16610/16611,node-b=127.0.0.1:16620/16621,node-c=127.0.0.1:16630/16631"
-    )]
-    pub pilot_nodes: String,
+    /// Pilot nodes, `name=host:grpc_port[/p2p_port]`, comma-separated. Required with CLUSTER_SOURCE=pilot; no
+    /// default, because the endpoints are defined once in testnet/pilot. `make run-controller-pilot PILOT_HOME=...`
+    /// derives it from `pilot status --json` (testnet/scripts/pilot_endpoints.py); a value set here overrides that.
+    #[arg(long, env = "PILOT_NODES")]
+    pub pilot_nodes: Option<String>,
 
-    /// Pilot miners, `name=host:stats_port@node`, comma-separated (defaults: pilot.py miners 1 and 2,
-    /// `--stats-port` 19090/19091). Add `miner-3=127.0.0.1:19092@node-c` when the pilot runs three.
-    #[arg(long, env = "PILOT_MINERS", default_value = "miner-1=127.0.0.1:19090@node-a,miner-2=127.0.0.1:19091@node-b")]
-    pub pilot_miners: String,
+    /// Pilot miners, `name=host:stats_port@node`, comma-separated (may be empty). Required with CLUSTER_SOURCE=pilot,
+    /// derived like PILOT_NODES.
+    #[arg(long, env = "PILOT_MINERS")]
+    pub pilot_miners: Option<String>,
 
     /// Services API readiness URL, proxied read-only as `GET /api/v1/services/ready` so the admin needs no
     /// extra CORS origin on the Services API.

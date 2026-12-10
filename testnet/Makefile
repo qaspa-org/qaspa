@@ -27,7 +27,7 @@ help:
 	@echo "    make dev             - Start Flutter dev server with hot reload"
 	@echo "    make dev-controller  - Run controller locally with cargo-watch hot reload"
 	@echo "    make run-controller  - Run controller locally (no hot reload, faster)"
-	@echo "    make run-controller-pilot - Run controller on the pilot host, read-only over testnet/pilot (DATABASE_URL=...)"
+	@echo "    make run-controller-pilot - Run controller on the pilot host, read-only over testnet/pilot (PILOT_HOME=... DATABASE_URL=...)"
 	@echo "    make gen             - Run build_runner for code generation"
 	@echo "    make clean           - Clean Flutter build artifacts"
 	@echo "    make clean-chain     - Remove blockchain data (~2GB), keep postgres"
@@ -184,11 +184,25 @@ run-controller:
 # On the pilot host (testnet/pilot running): read-only observation of its 3 nodes and miners, no Docker.
 # Node/miner lifecycle stays with `pilot start|stop|restart`; ALLOW_MUTATIONS is ignored in this mode.
 # Needs a PostgreSQL database for metrics history: DATABASE_URL=postgres://... (not the Services database).
+# The endpoints come from the pilot itself: PILOT_HOME (the pilot's --home) -> `pilot status --json` ->
+# PILOT_NODES/PILOT_MINERS (scripts/pilot_endpoints.py). A PILOT_NODES already set skips that and is used as given.
+# PILOT runs the launcher; override it if pilot.py needs another interpreter (PILOT="/opt/venv/bin/python pilot/pilot.py").
+PILOT ?= python3 pilot/pilot.py
 run-controller-pilot:
 	@test -n "$(DATABASE_URL)" || (echo "set DATABASE_URL=postgres://... for the controller's metrics database" && exit 1)
+	@test -n "$$PILOT_NODES$(PILOT_HOME)" || (echo "set PILOT_HOME=<pilot --home> (or PILOT_NODES and PILOT_MINERS)" && exit 1)
+	@set -e; \
+	if [ -z "$$PILOT_NODES" ]; then \
+		status="$$($(PILOT) --home "$(PILOT_HOME)" status --json)"; \
+		exports="$$(printf '%s' "$$status" | python3 scripts/pilot_endpoints.py)"; \
+		eval "$$exports"; \
+	fi; \
+	echo "PILOT_NODES=$$PILOT_NODES"; echo "PILOT_MINERS=$$PILOT_MINERS"; \
 	cd controller && \
 	RUST_LOG=info \
 	CLUSTER_SOURCE=pilot \
+	PILOT_NODES="$$PILOT_NODES" \
+	PILOT_MINERS="$$PILOT_MINERS" \
 	HTTP_BIND=127.0.0.1:$(ADMIN_PORT) \
 	CORS_ALLOWED_ORIGINS=$(ADMIN_DEV_ORIGINS) \
 	STATIC_DIR=$(PWD)/admin_flutter/apps/admin/build/web \

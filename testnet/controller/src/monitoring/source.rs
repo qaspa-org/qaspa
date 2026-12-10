@@ -1,9 +1,10 @@
 //! Where the monitoring loop finds nodes and miners.
 //!
 //! `Docker` lists the labelled devnet containers (the original behaviour). `Pilot` observes the persistent PQ devnet
-//! run by `testnet/pilot/pilot.py`: its nodes and miners are host processes on fixed loopback endpoints, so the
-//! controller only reads them (node gRPC, miner `/stats`). It never starts, stops or signals them; their lifecycle
-//! stays with `pilot start|stop|restart`.
+//! run by `testnet/pilot/pilot.py`: its nodes and miners are host processes on loopback endpoints, so the controller
+//! only reads them (node gRPC, miner `/stats`). It never starts, stops or signals them; their lifecycle stays with
+//! `pilot start|stop|restart`. The endpoints are defined once, in the pilot, and come from `PILOT_NODES` /
+//! `PILOT_MINERS`, which `make run-controller-pilot` derives from `pilot status --json`. The controller keeps no copy.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,6 +83,21 @@ fn entries(list: &str) -> impl Iterator<Item = &str> {
 }
 
 impl PilotEndpoints {
+    /// The endpoints from `PILOT_NODES` and `PILOT_MINERS`. Both must be set: the pilot owns them, so there is no
+    /// built-in default that could drift from `pilot.py`.
+    pub fn from_env(nodes: Option<&str>, miners: Option<&str>) -> Result<Self> {
+        let missing: Vec<&str> =
+            [("PILOT_NODES", nodes), ("PILOT_MINERS", miners)].into_iter().filter(|(_, v)| v.is_none()).map(|(k, _)| k).collect();
+        if !missing.is_empty() {
+            return Err(ControllerError::InvalidConfig(format!(
+                "CLUSTER_SOURCE=pilot needs {}: run `make run-controller-pilot PILOT_HOME=<pilot --home>`, which derives \
+                 them from `pilot status --json`, or set them (`name=host:grpc[/p2p]`, `name=host:stats@node`)",
+                missing.join(" and ")
+            )));
+        }
+        Self::parse(nodes.unwrap_or_default(), miners.unwrap_or_default())
+    }
+
     /// Parse `PILOT_NODES` (`name=host:grpc[/p2p]`) and `PILOT_MINERS` (`name=host:stats@node`).
     pub fn parse(nodes: &str, miners: &str) -> Result<Self> {
         let nodes = entries(nodes)
@@ -165,7 +181,7 @@ mod tests {
     const MINERS: &str = "miner-1=127.0.0.1:19090@node-a,miner-2=127.0.0.1:19091@node-b";
 
     #[test]
-    fn parses_the_pilot_defaults() {
+    fn parses_pilot_endpoints() {
         let p = PilotEndpoints::parse(NODES, MINERS).unwrap();
         assert_eq!(p.nodes.len(), 3);
         assert_eq!(p.nodes[1], PilotNode { name: "node-b".into(), host: "127.0.0.1".into(), grpc_port: 16620, p2p_port: 16621 });
@@ -177,6 +193,25 @@ mod tests {
         let p = PilotEndpoints::parse(" node-a=localhost:16610 ,", "").unwrap();
         assert_eq!(p.nodes[0].p2p_port, 0);
         assert!(p.miners.is_empty());
+    }
+
+    #[test]
+    fn from_env_requires_both_lists_and_names_what_is_missing() {
+        let err = |nodes, miners| PilotEndpoints::from_env(nodes, miners).unwrap_err().to_string();
+        let none = err(None, None);
+        assert!(none.contains("PILOT_NODES and PILOT_MINERS") && none.contains("pilot status --json"), "{none}");
+        assert!(err(None, Some(MINERS)).contains("needs PILOT_NODES:"));
+        assert!(err(Some(NODES), None).contains("needs PILOT_MINERS:"));
+        // set but empty: nodes are still required, an empty miner list is a nodes-only pilot
+        assert!(err(Some(""), Some("")).contains("PILOT_NODES lists no node"));
+        let p = PilotEndpoints::from_env(Some(NODES), Some("")).unwrap();
+        assert_eq!((p.nodes.len(), p.miners.len()), (3, 0));
+        // the output of testnet/scripts/pilot_endpoints.py, every miner slot included
+        let p = PilotEndpoints::from_env(Some(NODES), Some(&format!("{MINERS},miner-3=127.0.0.1:19092@node-c"))).unwrap();
+        assert_eq!(
+            p.miners[2],
+            PilotMiner { name: "miner-3".into(), host: "127.0.0.1".into(), stats_port: 19092, node: "node-c".into() }
+        );
     }
 
     #[test]

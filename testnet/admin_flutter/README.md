@@ -90,15 +90,19 @@ same host with `CLUSTER_SOURCE=pilot`:
 ```bash
 # on the pilot host, after `pilot start`
 cd testnet && make build-flutter-docker            # or build-flutter
-make run-controller-pilot DATABASE_URL=postgres://USER:PASSWORD@127.0.0.1:5432/qaspa_admin
+make run-controller-pilot PILOT_HOME=$QASPA_HOME DATABASE_URL=postgres://USER:PASSWORD@127.0.0.1:5432/qaspa_admin
 ```
 
 - The controller needs a PostgreSQL database for its metrics history. Use a separate database, not the Services
   database.
-- `PILOT_NODES` defaults to `node-a=127.0.0.1:16610/16611,node-b=127.0.0.1:16620/16621,node-c=127.0.0.1:16630/16631`,
-  the fixed endpoints in `pilot.py` (`name=host:grpc[/p2p]`).
-- `PILOT_MINERS` defaults to `miner-1=127.0.0.1:19090@node-a,miner-2=127.0.0.1:19091@node-b` (`name=host:stats@node`).
-  Add `miner-3=127.0.0.1:19092@node-c` when the pilot runs three miners.
+- The endpoints have one source, the pilot. The target runs `pilot status --json` once and turns its
+  `nodes.*.grpc`/`nodes.*.ports` and `miners.*.stats_endpoint`/`node` into `PILOT_NODES` (`name=host:grpc[/p2p]`) and
+  `PILOT_MINERS` (`name=host:stats@node`) with `testnet/scripts/pilot_endpoints.py`. The controller has no built-in
+  pilot ports: with `CLUSTER_SOURCE=pilot` and either variable unset it stops with an error that says how to set them.
+- Every miner slot the pilot reports is listed, also one that is not started. `miner-3` shows as `unreachable` until
+  `pilot miner stop` and `pilot miner start --count 3`, then turns `running` without a controller restart.
+- To override, set `PILOT_NODES` and `PILOT_MINERS` yourself; the target then uses them as given. Set `PILOT` if
+  `pilot.py` needs another interpreter, for example `PILOT="/opt/venv/bin/python pilot/pilot.py"`.
 - Each endpoint is probed every `POLL_INTERVAL_MS` (2 s). One that accepts a TCP connection is `running` and is read
   with the controller's existing gRPC monitor (`getBlockDagInfo`, peers, server info, mempool) and miner `/stats`
   poller. Otherwise it shows as `unreachable` and recovers on its own once the pilot restarts it.

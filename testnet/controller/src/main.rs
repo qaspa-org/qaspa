@@ -42,7 +42,7 @@ async fn main() -> anyhow::Result<()> {
         }
         ClusterSourceKind::Pilot => {
             // Read-only observation of testnet/pilot: no Docker network, no containers, no lifecycle.
-            let pilot = PilotEndpoints::parse(&config.pilot_nodes, &config.pilot_miners)?;
+            let pilot = PilotEndpoints::from_env(config.pilot_nodes.as_deref(), config.pilot_miners.as_deref())?;
             for n in &pilot.nodes {
                 info!("Pilot node {} gRPC {}:{}", n.name, n.host, n.grpc_port);
             }
