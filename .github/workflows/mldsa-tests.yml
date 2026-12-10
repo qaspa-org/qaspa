@@ -8,6 +8,9 @@ on:
       - 'crypto/txscript/**'
       - 'crypto/addresses/**'
       - 'testing/integration/**'
+      - 'wallet/core/fuzz/**'
+      - 'wallet/core/src/account/**'
+      - 'wallet/core/src/tests/**'
       - 'tests/**'
       - 'Dockerfile.test'
       - 'docker-compose.test.yml'
@@ -164,7 +167,7 @@ jobs:
   # Job 4: Wallet-core fuzz targets (nightly/dispatch only)
   wallet-core-fuzz:
     name: Wallet Core Fuzz (nightly)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
