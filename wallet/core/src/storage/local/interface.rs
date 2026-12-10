@@ -1372,6 +1372,48 @@ mod tests {
             })
         }
 
+        /// A backup bound to another chain is refused by the ordinary import (the `pq restore` path) and leaves no
+        /// profile behind; the same backup bound to the wallet's PQ profile imports. The H2 fixture is re-bound to a
+        /// chain ID one bit away from the profile's, with batch digests recomputed so the chain binding is the only
+        /// difference. That chain ID is a test value standing for "any other network", not a network definition.
+        #[test]
+        fn a_backup_bound_to_another_chain_is_refused_by_import() -> Result<()> {
+            let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../e2e/h2/wallet_h2_payout.json")).unwrap();
+            let artifact = include_bytes!("../../../../e2e/h2/wallet_h2_payout.backup");
+            let secret = pw(fixture["backup"]["password"].as_str().unwrap());
+            let mut foreign = devnet();
+            foreign[0] ^= 1;
+            let mut wallet = WalletStorage::try_from_slice(artifact)?;
+            let mut payload = wallet.payload(&secret)?;
+            assert!(payload.payment_keys.batches.iter().all(|b| b.chain == devnet()), "the fixture is bound to the profile");
+            let original = payload.payment_keys.clone();
+            for batch in payload.payment_keys.batches.iter_mut() {
+                batch.chain = foreign;
+                batch.digest = original.batch_digest(batch.id, &foreign);
+            }
+            wallet.payload = payload.encrypt(&secret, wallet.encryption_kind)?;
+            let rebound = borsh::to_vec(&wallet)?;
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = store_at(dir.path());
+                let err = store.wallet_import(&secret, &rebound).await.expect_err("a backup of another chain must not import");
+                assert!(err.to_string().contains("unsupported payment chain"), "{err}");
+                let wallets = || {
+                    std::fs::read_dir(dir.path())
+                        .unwrap()
+                        .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "wallet"))
+                        .count()
+                };
+                assert_eq!(wallets(), 0, "a refused import leaves no profile");
+                let descriptor = store.wallet_import(&secret, artifact).await?;
+                store.open(&secret, OpenArgs::new(Some(descriptor.filename))).await?;
+                assert!(store.payment_keys(&secret).await?.batches.iter().all(|b| b.chain == devnet()));
+                store.close().await?;
+                assert_eq!(wallets(), 1);
+                Ok(())
+            })
+        }
+
         /// Kills and reaps the child if a test fails before waiting for it.
         struct Child(std::process::Child);
 
@@ -1385,7 +1427,7 @@ mod tests {
         // ~~~ H2: typed payment keys, verified backup coverage and allocation (P1-04 W2)
 
         fn devnet() -> [u8; 32] {
-            kaspa_consensus_core::config::params::pq_devnet_params().pq_chain_id.unwrap()
+            payment_keys::pq_profile().pq_chain_id.unwrap()
         }
 
         /// The inventory in the file on disk, read without taking the profile lock.

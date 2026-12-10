@@ -14,7 +14,7 @@ use crate::storage::payment_keys::{
     ChainAcceptance, NodeEvidence, OperationChain, OperationState, PaymentKeyInventory, PaymentOperation, ReservedInput,
 };
 use crate::tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PqPaymentSigner};
-use kaspa_consensus_core::config::params::{Params, pq_devnet_params};
+use kaspa_consensus_core::config::params::Params;
 use kaspa_consensus_core::tx::Transaction;
 use kaspa_rpc_core::RpcUtxosByAddressesEntry;
 use kaspa_rpc_core::api::rpc::RpcApi;
@@ -269,8 +269,13 @@ async fn open_watch_client(
 /// The expected chain and genesis come from trusted client configuration, never from the response.
 fn verify_pq_server_info(info: &kaspa_rpc_core::GetServerInfoResponse) -> Result<()> {
     let params = params();
+    let not_profile =
+        |err: String| Error::custom(format!("the connected node is not on this wallet's PQ profile {}: {err}", params.network_name()));
+    if info.network_id != params.net {
+        return Err(not_profile(format!("network {}, expected {}", info.network_id, params.net)));
+    }
     info.verify_pq_identity(kaspa_hashes::Hash::from_bytes(chain_id()?), params.genesis.hash)
-        .map_err(|err| Error::custom(format!("the connected node is not pq-devnet-1: {err}")))?;
+        .map_err(|err| not_profile(err.to_string()))?;
     if !info.is_synced {
         return Err(Error::custom("the connected node is not synced"));
     }
@@ -334,12 +339,31 @@ pub struct PqWatchReport {
     pub balance: Option<PqBalance>,
 }
 
+/// The wallet's PQ profile: [`crate::storage::payment_keys::pq_profile`], the single place it is looked up.
 fn params() -> Params {
-    pq_devnet_params()
+    crate::storage::payment_keys::pq_profile()
 }
 
 fn chain_id() -> Result<[u8; 32]> {
-    params().pq_chain_id.ok_or_else(|| Error::custom("pq-devnet-1 defines no chain ID"))
+    params().pq_chain_id.ok_or_else(|| Error::custom("the wallet's PQ profile defines no chain ID"))
+}
+
+/// The wallet's own network setting must be the profile's network id, before any node is asked.
+fn check_pq_network(network_id: NetworkId) -> Result<()> {
+    let params = params();
+    if network_id != params.net {
+        return Err(Error::custom(format!("PQ payments need network {}, not {network_id}", params.net)));
+    }
+    Ok(())
+}
+
+/// A payment destination must be a compact PQ address of the profile's network (its prefix and the ML-DSA version).
+fn check_pq_destination(destination: &Address) -> Result<()> {
+    let params = params();
+    if (destination.prefix, destination.version) != (params.prefix(), kaspa_addresses::Version::PubKeyMLDSAHash) {
+        return Err(Error::custom(format!("{destination} is not a compact PQ destination on {}", params.network_name())));
+    }
+    Ok(())
 }
 
 fn now_ms() -> u64 {
@@ -359,13 +383,10 @@ impl Wallet {
         self.store().payment_keys(secret).await
     }
 
-    /// Fails unless the wallet's network is the development PQ profile and the connected node proves the expected
-    /// chain ID and genesis and is synced. Checked before any payment is constructed or submitted.
+    /// Fails unless the wallet's network is that of its PQ profile ([`crate::storage::payment_keys::pq_profile`]) and
+    /// the connected node proves the expected chain ID and genesis and is synced. Checked before any payment is constructed or submitted.
     pub async fn pq_verify_node(&self) -> Result<()> {
-        let params = params();
-        if self.network_id()? != params.net {
-            return Err(Error::custom(format!("PQ payments need network {}, not {}", params.net, self.network_id()?)));
-        }
+        check_pq_network(self.network_id()?)?;
         let info = self.rpc_api().get_server_info().await?;
         verify_pq_server_info(&info)
     }
@@ -867,9 +888,7 @@ impl Wallet {
         separate: bool,
         from: Option<&[(TransactionId, u32)]>,
     ) -> Result<PaymentOperation> {
-        if (destination.prefix, destination.version) != (Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash) {
-            return Err(Error::custom(format!("{destination} is not a compact PQ destination on pq-devnet-1")));
-        }
+        check_pq_destination(destination)?;
         let to = destination.to_string();
         self.pq_check_new_intent(secret, &to, Some(amount), false, separate, |txid, chain| self.pq_read_operation_chain(txid, chain))
             .await?;
@@ -925,9 +944,7 @@ impl Wallet {
     /// pays the fee. Refused when that takes more than the 6 inputs one compact PQ transaction allows (no automatic
     /// splitting) or when an unresolved send-all to the same destination exists, unless `separate`.
     pub async fn pq_send_all(&self, secret: &Secret, destination: &Address, max_fee: u64, separate: bool) -> Result<PaymentOperation> {
-        if (destination.prefix, destination.version) != (Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash) {
-            return Err(Error::custom(format!("{destination} is not a compact PQ destination on pq-devnet-1")));
-        }
+        check_pq_destination(destination)?;
         let to = destination.to_string();
         self.pq_check_new_intent(secret, &to, None, true, separate, |txid, chain| self.pq_read_operation_chain(txid, chain)).await?;
         let balance = self.pq_balance(secret).await?;
@@ -1334,6 +1351,60 @@ mod tests {
         }
     }
 
+    // ~~~ wrong-network refusal (Testnet consumer contract): every binding comes from the one profile lookup
+
+    /// The profile's identity is the only one accepted: a node of any other existing network (ordinary devnet with
+    /// its own genesis and no PQ chain ID, simnet, testnet, mainnet), or one that claims the profile's chain ID and
+    /// genesis under another network id, is refused before anything is read from it.
+    #[test]
+    fn a_node_of_another_network_is_refused() {
+        use kaspa_consensus_core::config::params::{DEVNET_PARAMS, MAINNET_PARAMS, SIMNET_PARAMS, TESTNET_PARAMS};
+        verify_pq_server_info(&valid_pq_server_info()).expect("the profile's own node");
+        for other in [DEVNET_PARAMS, SIMNET_PARAMS, TESTNET_PARAMS, MAINNET_PARAMS] {
+            let mut info = valid_pq_server_info();
+            (info.network_id, info.genesis_hash, info.pq_chain_id, info.pq_payment_version) =
+                (other.net, Some(other.genesis.hash), None, None);
+            let err = verify_pq_server_info(&info).expect_err(&format!("{} node", other.net));
+            assert!(err.to_string().contains("not on this wallet's PQ profile"), "{}: {err}", other.net);
+            let mut claims = valid_pq_server_info();
+            claims.network_id = other.net;
+            if other.net != params().net {
+                let err = verify_pq_server_info(&claims).expect_err(&format!("profile identity under {}", other.net));
+                assert!(err.to_string().contains("expected"), "{}: {err}", other.net);
+            }
+        }
+    }
+
+    /// The wallet's own network setting is checked before a node is asked: only the profile's network id passes.
+    #[test]
+    fn a_wallet_set_to_another_network_is_refused() {
+        use kaspa_consensus_core::network::NetworkType;
+        check_pq_network(params().net).expect("the profile's network");
+        for other in [NetworkType::Simnet, NetworkType::Testnet, NetworkType::Mainnet] {
+            let network = if other == NetworkType::Testnet { NetworkId::with_suffix(other, 10) } else { NetworkId::new(other) };
+            let err = check_pq_network(network).expect_err(&format!("{network}"));
+            assert!(err.to_string().contains("PQ payments need network"), "{err}");
+        }
+    }
+
+    /// pq_send and pq_send_all refuse a destination of another network before any intent is recorded: the profile's
+    /// prefix with the ML-DSA version is the only accepted form. (The address type itself already refuses to build a
+    /// compact PQ version under any other prefix, or another version under the PQ prefix.)
+    #[test]
+    fn a_destination_of_another_network_is_refused() {
+        let payload = [0x33; 32];
+        let own = Address::new(params().prefix(), kaspa_addresses::Version::PubKeyMLDSAHash, &payload);
+        check_pq_destination(&own).expect("the profile's compact PQ destination");
+        check_pq_destination(&Address::try_from(String::from(&own).as_str()).unwrap()).expect("its parsed form");
+        for prefix in [Prefix::Mainnet, Prefix::Testnet, Prefix::Simnet, Prefix::Devnet] {
+            for version in [kaspa_addresses::Version::PubKey, kaspa_addresses::Version::ScriptHash] {
+                let other = Address::try_from(String::from(&Address::new(prefix, version, &payload)).as_str()).unwrap();
+                let err = check_pq_destination(&other).expect_err(&format!("{other}"));
+                assert!(err.to_string().contains("is not a compact PQ destination on"), "{err}");
+            }
+        }
+    }
+
     #[test]
     fn a_stalled_stop_is_aborted_once_and_reported_within_its_bound() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1649,8 +1720,8 @@ mod tests {
         let mut unsynced = valid.clone();
         unsynced.is_synced = false;
         for (name, answer, expected) in [
-            ("wrong chain", peer::Answer::Identity(Box::new(wrong_chain)), "not pq-devnet-1"),
-            ("wrong genesis", peer::Answer::Identity(Box::new(wrong_genesis)), "not pq-devnet-1"),
+            ("wrong chain", peer::Answer::Identity(Box::new(wrong_chain)), "not on this wallet's PQ profile"),
+            ("wrong genesis", peer::Answer::Identity(Box::new(wrong_genesis)), "not on this wallet's PQ profile"),
             ("unsynced", peer::Answer::Identity(Box::new(unsynced)), "not synced"),
             ("silent", peer::Answer::StallRpc, "watch node identity check did not return"),
         ] {
@@ -1691,7 +1762,7 @@ mod tests {
             let channel = workflow_core::channel::Channel::<kaspa_rpc_core::Notification>::unbounded();
             let listener =
                 watch.register_new_listener(ChannelConnection::new("pq watch", channel.sender.clone(), ChannelType::Persistent));
-            let owned = Address::new(Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash, &[7; 32]);
+            let owned = Address::new(params().prefix(), kaspa_addresses::Version::PubKeyMLDSAHash, &[7; 32]);
             watch.start_notify(listener, UtxosChangedScope::new(vec![owned]).into()).await.unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while !peer.log.lock().unwrap().methods.iter().any(|m| m == "subscribe") {
@@ -1731,7 +1802,7 @@ mod tests {
             let Err(err) = open_watch_client(WrpcEncoding::SerdeJson, peer.url.clone(), now_ms() + 3000).await else {
                 panic!("the reconnected peer must be checked again")
             };
-            assert!(err.to_string().contains("not pq-devnet-1"), "{err}");
+            assert!(err.to_string().contains("not on this wallet's PQ profile"), "{err}");
             tasks_end_within(WATCH_STOP_BOUND_MS).await;
         });
         let log = peer.log.lock().unwrap();
@@ -2112,8 +2183,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         watch_runtime().block_on(async {
             let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
-            let to = Address::new(Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash, &[0x11; 32]);
-            let all = Address::new(Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash, &[0x22; 32]);
+            let to = Address::new(params().prefix(), kaspa_addresses::Version::PubKeyMLDSAHash, &[0x11; 32]);
+            let all = Address::new(params().prefix(), kaspa_addresses::Version::PubKeyMLDSAHash, &[0x22; 32]);
             accepted_payment(&wallet, &secret, "send", &to.to_string(), 100, false, 1).await;
             accepted_payment(&wallet, &secret, "sweep", &all.to_string(), 500, true, 2).await;
             let before = operation_count(&wallet, &secret).await;
