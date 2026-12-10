@@ -43,7 +43,8 @@ pg_tools_match() {
 # verify_bundle <tar> <new directory> <expected seal> <expected commit>: the one verified extraction of a release
 # bundle (RUNBOOK.md §1 `fetch` and the CI jobs carry the same text, checked by test_runbook_steps.py). Only regular
 # files and directories inside the new directory are written; then the seal against the out-of-band value, every file
-# against the seal, and the bundled verifier. On any failure the new directory is removed, so nothing unverified can
+# against the seal, no file the seal does not list (before any bundle Python runs), and the bundled verifier in
+# isolated mode. On any failure the new directory is removed, so nothing unverified can
 # be used by a later command even in a shell without `set -e`. Used here for a compatible update (PILOT.md).
 verify_bundle() (
     set -euo pipefail
@@ -51,8 +52,8 @@ verify_bundle() (
     [ ! -e "$destination" ] || { echo "$destination already exists; nothing extracted" >&2; exit 1; }
     trap 'status=$?; if [ "$status" != 0 ]; then chmod -R u+w "$destination" 2>/dev/null; rm -rf "$destination"
         echo "BUNDLE REJECTED: $archive is not release $commit with seal $seal; nothing installed, stop here" >&2; fi' EXIT
-    mkdir -p "$destination"
-    python3.11 -I - "$archive" "$destination" <<'PY'
+    mkdir -p "$destination" || exit 1
+    python3.11 -I - "$archive" "$destination" <<'PY' || exit 1
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -92,8 +93,15 @@ with tarfile.open(archive, "r:*") as bundle:
 PY
     [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
         || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
-    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256)
-    python3.11 -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
+    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
+    other=$(find "$destination" ! -type d ! -type f -print) || exit 1
+    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
+    unlisted=$(cd "$destination" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
+        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
+    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
+    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
+    python3.11 -I -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
 )
 
 # proc_identity <pid>: "<boot id> <start time in clock ticks>" of that live process (Linux /proc), else fails.

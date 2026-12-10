@@ -65,8 +65,8 @@ verify_bundle() (
     [ ! -e "$destination" ] || { echo "$destination already exists; nothing extracted" >&2; exit 1; }
     trap 'status=$?; if [ "$status" != 0 ]; then chmod -R u+w "$destination" 2>/dev/null; rm -rf "$destination"
         echo "BUNDLE REJECTED: $archive is not release $commit with seal $seal; nothing installed, stop here" >&2; fi' EXIT
-    mkdir -p "$destination"
-    python3.11 -I - "$archive" "$destination" <<'PY'
+    mkdir -p "$destination" || exit 1
+    python3.11 -I - "$archive" "$destination" <<'PY' || exit 1
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -106,8 +106,15 @@ with tarfile.open(archive, "r:*") as bundle:
 PY
     [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
         || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
-    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256)
-    python3.11 -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
+    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
+    other=$(find "$destination" ! -type d ! -type f -print) || exit 1
+    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
+    unlisted=$(cd "$destination" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
+        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
+    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
+    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
+    python3.11 -I -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
 )
 mkdir -p "$QASPA_HOME"
 verify_bundle "$QASPA_BUNDLE_TAR" "$QASPA_HOME/bundle" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
@@ -115,12 +122,14 @@ verify_bundle "$QASPA_BUNDLE_TAR" "$QASPA_HOME/bundle" "$QASPA_EXPECT_SEAL" "$QA
 
 `verify_bundle` is the same verified extraction the CI jobs use (and `ops.sh` for updates). It writes only regular
 files and directories into the new `$QASPA_HOME/bundle` (no links, no absolute or `..` paths, no duplicates), then
-checks the seal, every file and the bundled verifier. If anything fails it prints `BUNDLE REJECTED`, returns non-zero
-and removes `$QASPA_HOME/bundle` again: stop there. No later step can run bundle code without it.
+checks the seal, every file against it, and that the seal lists every extracted file (an unlisted file, even an
+extra Python module beside the verifier, is rejected before any bundle Python runs); only then does it run the bundled
+verifier, in isolated mode (`python3.11 -I`). If anything fails it prints `BUNDLE REJECTED`, returns non-zero and
+removes `$QASPA_HOME/bundle` again: stop there. No later step can run bundle code without it.
 
 <!-- step: verify -->
 ```bash
-python3.11 -B "$QASPA_HOME/bundle/services/release-bundle/release.py" verify --bundle "$QASPA_HOME/bundle" \
+python3.11 -I -B "$QASPA_HOME/bundle/services/release-bundle/release.py" verify --bundle "$QASPA_HOME/bundle" \
     --expect-commit "$QASPA_EXPECT_COMMIT"
 python3.11 -c 'import json, sys; m = json.load(open(sys.argv[1])); p = m["profile"]
 print("profile", p["name"], "chain_id", p["chain_id"], "genesis", p["genesis_hash"], "schema", m["db_schema"]["version"])

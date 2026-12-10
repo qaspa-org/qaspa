@@ -3,7 +3,10 @@ Operator procedure boundaries, executed literally from RUNBOOK.md and PILOT.md (
 
 Verified extraction: every consumer of a release bundle (RUNBOOK.md `fetch`, the PILOT.md compatible update through
 ops.sh, the clean-install and pilot-rehearsal CI jobs) uses one `verify_bundle` text. An invalid archive is rejected
-before any bundle code runs, also in a shell without `set -e`, and leaves no bundle and no changed operator state.
+before any bundle code runs, also in a shell without `set -e` or with errexit suspended (`if ! verify_bundle ...`), and
+leaves no bundle and no changed operator state. That includes an archive whose sealed files are all intact but which
+adds an unlisted Python module beside the verifier: rejected before any Python of the bundle starts, and the verifier
+itself runs isolated (`python3.11 -I`), so its directory is never on the import path.
 
 Hot backup: the identity receipt of RUNBOOK.md `backup` belongs to the dump's snapshot, so `restore` accepts a dump
 taken while acceptance advances (PostgreSQL on PREFLIGHT_TEST_DATABASE_URL's server). Backup and restore refuse
@@ -85,6 +88,10 @@ class VerifiedExtractionIsShared(unittest.TestCase):
         for other in ops + workflow:
             self.assertEqual(other, runbook[0])
         self.assertIn('verify_bundle "$NEW_BUNDLE_TAR"', step(HERE / "PILOT.md", "update"))
+        # defense in depth: the bundled verifier never has its own directory on the import path
+        self.assertIn('\n    python3.11 -I -B "$destination/services/release-bundle/release.py" verify', runbook[0])
+        self.assertTrue(step(HERE / "RUNBOOK.md", "verify").startswith(
+            'python3.11 -I -B "$QASPA_HOME/bundle/services/release-bundle/release.py" verify'))
 
     def test_no_consumer_extracts_before_verification(self):
         for document in ("RUNBOOK.md", "PILOT.md", "pilot_rehearse.sh", "rehearse.sh"):
@@ -120,20 +127,32 @@ class VerifiedExtractionRejects(unittest.TestCase):
         make_tar(path, self.files if files is None else files, **kw)
         return path
 
-    def fetch(self, archive, seal=None, shell=("bash", "-euo", "pipefail")):
-        """RUNBOOK.md `fetch`, then (as a human pasting on would) the first line of `install`."""
-        script = step(HERE / "RUNBOOK.md", "fetch") + '. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"\n'
+    CALL = 'verify_bundle "$QASPA_BUNDLE_TAR" "$QASPA_HOME/bundle" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"\n'
+
+    def fetch(self, archive, seal=None, shell=("bash", "-euo", "pipefail"), guarded=False):
+        """RUNBOOK.md `fetch`, then (as a human pasting on would) the first line of `install`. guarded: the call is an
+        `if` condition, where bash suspends errexit even inside the function's own `set -e`."""
+        script = step(HERE / "RUNBOOK.md", "fetch")
+        if guarded:
+            self.assertEqual(script.count(self.CALL), 1)
+            script = script.replace(self.CALL, f"if ! {self.CALL.strip()}; then exit 1; fi\n")
+        script += '. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"\n'
         env = {**os.environ, "QASPA_HOME": str(self.home), "QASPA_BUNDLE_TAR": str(archive),
                "QASPA_EXPECT_SEAL": seal or self.seal, "QASPA_EXPECT_COMMIT": self.COMMIT}
         return subprocess.run([*shell, "-c", script], env=env, capture_output=True, text=True, timeout=60)
 
     def invalid(self):
         tampered = dict(self.files, **{"payload.txt": b"patched\n"})
+        # every sealed file and the seal unchanged, plus an unlisted module that the verifier's `import pathlib` would
+        # load from its own directory if that directory were on the import path
+        planted = f"open({str(self.marker)!r}, 'w').close()\nraise SystemExit('unlisted module imported')\n".encode()
+        extra = dict(self.files, **{"services/release-bundle/pathlib.py": planted})
         return {
             "wrong seal": (self.tar(), "0" * 64),
             "file differs from the seal": (self.tar(tampered), None),
             "path outside the bundle": (self.tar(traversal=True), None),
             "symbolic link": (self.tar(links=[("services/link", "/etc")]), None),
+            "unlisted module beside the verifier": (self.tar(extra), None),
         }
 
     def test_valid_bundle_is_extracted_and_verified(self):
@@ -142,10 +161,11 @@ class VerifiedExtractionRejects(unittest.TestCase):
         self.assertEqual((self.home / "bundle" / "payload.txt").read_bytes(), b"payload\n")
 
     def test_invalid_archive_is_rejected_before_bundle_code_and_leaves_no_bundle(self):
-        for shell in (("bash", "-euo", "pipefail"), ("bash",)):  # also an operator shell without set -e
+        # also an operator shell without set -e, and a call whose errexit is suspended by an `if`
+        for shell, guarded in ((("bash", "-euo", "pipefail"), False), (("bash",), False), (("bash",), True)):
             for case, (archive, seal) in self.invalid().items():
-                with self.subTest(case=case, shell=" ".join(shell)):
-                    r = self.fetch(archive, seal, shell)
+                with self.subTest(case=case, shell=" ".join(shell), guarded=guarded):
+                    r = self.fetch(archive, seal, shell, guarded)
                     self.assertNotEqual(r.returncode, 0)
                     self.assertIn("BUNDLE REJECTED", r.stderr)
                     self.assertFalse((self.home / "bundle").exists(), "an unverified bundle stayed in place")

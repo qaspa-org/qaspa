@@ -77,8 +77,8 @@ the trust anchor is the SHA-256 of `artifact-inputs.sha256`, printed by the buil
 ## Verify
 
 ```bash
-python3 -B services/release-bundle/release.py verify --bundle B --expect-commit SHA   # installer, no checkout
-python3 -B services/release-bundle/release.py verify --bundle B --repo .              # clean checkout of SHA
+python3 -I -B services/release-bundle/release.py verify --bundle B --expect-commit SHA   # installer, no checkout
+python3 -I -B services/release-bundle/release.py verify --bundle B --repo .              # clean checkout of SHA
 ```
 
 Without `--repo` the verifier checks the closed hash set, internal consistency (source, toolchain, lockfile,
