@@ -35,6 +35,8 @@ One checklist item may require more than one type. A research report is not impl
 
 The owner selected a shared single-server environment for the owner and Artem before the public milestone; see the [canonical pilot scope](QASPA_MVP.md#closed-shared-pilot--owner-clarification-9-december-2026). Use real PoW, mature rewards and PQ payments on the existing controlled profile. Persistent stop/restart preserves chain/service/wallet state; explicit reset is separate. Record single-host functional recovery evidence and actual mining cadence. Public-only items below remain open for Public Testnet and do not prevent running the pilot. Passing this intermediate milestone neither marks the full integration Goal DONE nor qualifies public topology, independent operators, physical ASICs or release security claims.
 
+Current C/N source and successful #65 merge-source combined qualification evidence are recorded in the [closed shared pilot integration receipt](STATUS.md#closed-shared-pilot--integration-receipt); controlled-profile recovery evidence does not close the Public Testnet checklist below.
+
 ## 2. Before a Public Testnet
 
 The public testnet should use the near-final B transaction/consensus candidate, but with a clearly separate testnet genesis, supply, keys and operational profile. These checks are the existing MVP/G0–G8 scope organized as a testnet milestone, not new gate IDs. The current residual implementation estimate is **900–2,500 LOC** (confidence 5/10); see [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md) for per-package LOC, complexity, owners, current evidence and exact E2E closure. This is not a launch-readiness claim.
