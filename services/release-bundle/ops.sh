@@ -30,7 +30,46 @@ proc_identity() {
     case $1 in '' | *[!0-9]*) return 1 ;; esac
     stat=$(cat "/proc/$1/stat" 2>/dev/null) && boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
     set -- ${stat##*") "}   # the fields after "(comm)"; comm may contain spaces
+    case $1 in Z | X) return 1 ;; esac   # field 3, state: a zombie has exited
     echo "$boot ${20}"    # field 22, starttime
+}
+
+# pidfd_signal <pid> <boot id> <start time> <TERM|KILL> <seconds>: signal that process through a stable handle and
+# wait for its exit. The pidfd is opened first and the identity checked after: a pid that exited and was reused
+# before the open fails the check, and once open the handle can only ever name that one process. Exit status:
+#   0 signalled, exit observed   1 signalled, still running after <seconds>   2 no pidfd support (nothing signalled)
+#   3 already exited (nothing signalled)   4 the pid names another process (nothing signalled)
+pidfd_signal() {
+    python3.11 -I - "$@" <<'PY'
+import os, select, signal, sys
+pid, boot, start, name, timeout = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
+try:
+    fd = os.pidfd_open(pid)
+except ProcessLookupError:
+    sys.exit(3)
+except (AttributeError, OSError) as error:
+    print(f"pidfd_open: {error}", file=sys.stderr)
+    sys.exit(2)
+try:
+    if select.select([fd], [], [], 0)[0]:
+        sys.exit(3)
+    try:
+        state, *fields = open(f"/proc/{pid}/stat").read().rsplit(") ", 1)[1].split()
+        now = open("/proc/sys/kernel/random/boot_id").read().strip(), fields[18]
+    except OSError:
+        sys.exit(3)
+    if state in ("Z", "X"):
+        sys.exit(3)
+    if now != (boot, start):
+        sys.exit(4)
+    try:
+        signal.pidfd_send_signal(fd, getattr(signal, "SIG" + name))
+    except ProcessLookupError:
+        sys.exit(3)
+    sys.exit(0 if select.select([fd], [], [], timeout)[0] else 1)
+finally:
+    os.close(fd)
+PY
 }
 
 # service_state <name>: whether $RUN/<name>.pid names the process start_service started (identity in <name>.id).
@@ -75,11 +114,13 @@ start_service() {
     echo "started $name pid $pid"
 }
 
-# stop_service <name> [seconds] [kill]: SIGTERM, wait; refuses to report success while the process still runs.
+# stop_service <name> [seconds] [kill]: SIGTERM, wait; reports success only once the exit is observed.
 # `kill` escalates to SIGKILL after the wait; only for the stateless Explorer server (see RUNBOOK.md §4.5).
-# Only a verified process (service_state running) is ever signalled; a stale pid file is removed, an unverified one kept.
+# Only a verified process (service_state running) is ever signalled, and only through a pidfd that pidfd_signal checks
+# against the identity record again: a pid that is reused between the check and the signal is never signalled.
+# A stale pid file is removed, an unverified one kept; the records are kept while the process may still run.
 stop_service() {
-    local name=$1 t=${2:-60} escalate=${3:-} pid
+    local name=$1 t=${2:-60} escalate=${3:-} pid rc=0 how=
     [ -f "$RUN/$name.pid" ] || { echo "$name: no pid file" >&2; return 0; }
     pid=$(cat "$RUN/$name.pid")
     case $(service_state "$name") in
@@ -92,18 +133,28 @@ stop_service() {
                 "(check it with ps -fp $pid)" >&2
             return 1 ;;
     esac
-    kill -TERM "$pid" 2>/dev/null || true
-    for _ in $(seq "$t"); do
-        [ "$(service_state "$name")" = running ] || { rm -f "$RUN/$name.pid" "$RUN/$name.id"; echo "stopped $name"; return 0; }
-        sleep 1
-    done
-    if [ "$escalate" = kill ]; then
-        [ "$(service_state "$name")" = running ] && kill -KILL "$pid" 2>/dev/null || true
-        rm -f "$RUN/$name.pid" "$RUN/$name.id"
-        echo "stopped $name with SIGKILL after ${t}s (stateless)"
-        return 0
+    # shellcheck disable=SC2046  # split on purpose: name pid boot start (checked by service_state)
+    set -- $(cat "$RUN/$name.id")
+    pidfd_signal "$pid" "$3" "$4" TERM "$t" || rc=$?
+    if [ "$rc" = 1 ] && [ "$escalate" = kill ]; then
+        rc=0
+        pidfd_signal "$pid" "$3" "$4" KILL 10 || rc=$?
+        how=" with SIGKILL after ${t}s (stateless)"
     fi
-    echo "$name (pid $pid) did not stop within ${t}s; inspect $LOGS/$name.log before kill -KILL $pid" >&2
+    case $rc in
+        0 | 3 | 4)
+            if [ "$(service_state "$name")" = running ]; then
+                echo "$name (pid $pid): no exit observed and it is still the process this instance started;" \
+                    "pid file and identity record kept" >&2
+                return 1
+            fi
+            rm -f "$RUN/$name.pid" "$RUN/$name.id"
+            if [ "$rc" = 0 ]; then echo "stopped $name$how"; else
+                echo "stopped $name: pid $pid had already exited or names another process; nothing signalled"; fi
+            return 0 ;;
+        1) echo "$name (pid $pid) did not stop within ${t}s; inspect $LOGS/$name.log before kill -KILL $pid" >&2 ;;
+        *) echo "$name: cannot signal pid $pid through a pidfd (Linux >= 5.3, Python >= 3.9); nothing signalled" >&2 ;;
+    esac
     return 1
 }
 

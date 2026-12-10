@@ -119,6 +119,53 @@ class ProcessIdentity(unittest.TestCase):
         self.assertEqual(self.state(), "stopped")
         self.assertEqual(self.ops("stop_service svc 5").returncode, 0)
 
+    def test_pid_reused_between_identity_check_and_signal_is_never_signalled(self):
+        """The record passes service_state's check, then the pid names another process before the signal is sent
+        (simulated: the first check reports the owned process). Only a pidfd checked after opening is signalled."""
+        other = self.unrelated()
+        boot = BOOT_ID.read_text().strip()
+        self.write(other.pid, f"svc {other.pid} {boot} {int(start_time(other.pid)) + 1}")
+        r = self.ops('eval "real_$(declare -f service_state)"\n'
+                     'service_state() { [ -e "$QASPA_HOME/checked" ] || { touch "$QASPA_HOME/checked"; echo running;'
+                     ' return 0; }; real_service_state "$@"; }\n'
+                     'stop_service svc 5 kill')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("nothing signalled", r.stdout)
+        time.sleep(0.2)
+        self.assertIsNone(other.poll(), "a process that replaced the service after the check was signalled")
+        self.assertFalse((self.run_dir / "svc.pid").exists())
+
+    def test_stop_reports_stopped_only_after_the_exit_is_observed(self):
+        """A signal that does not end the process (simulated: delivery stubbed out) never yields "stopped": the
+        records are kept and stop fails, also with SIGKILL escalation."""
+        r = self.ops('start_service svc "$QASPA_HOME" sleep 300')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pid = int((self.run_dir / "svc.pid").read_text())
+        r = self.ops('kill() { :; }; pidfd_signal() { return 0; }; stop_service svc 1 kill')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("stopped svc", r.stdout)
+        self.assertIn("still the process this instance started", r.stderr)
+        self.assertTrue(alive(pid))
+        self.assertTrue((self.run_dir / "svc.pid").exists() and (self.run_dir / "svc.id").exists())
+        self.assertEqual(self.state(), "running")
+
+    def test_term_ignoring_service_is_kept_or_killed_with_confirmed_exit(self):
+        ignore = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)"
+        r = self.ops(f'start_service svc "$QASPA_HOME" python3.11 -c "{ignore}"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pid = int((self.run_dir / "svc.pid").read_text())
+        time.sleep(0.5)  # the handler is installed
+        r = self.ops("stop_service svc 1")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("did not stop within 1s", r.stderr)
+        self.assertTrue(alive(pid))
+        self.assertEqual(self.state(), "running")
+        r = self.ops("stop_service svc 1 kill")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("stopped svc with SIGKILL after 1s", r.stdout)
+        self.assertFalse(alive(pid))
+        self.assertFalse((self.run_dir / "svc.pid").exists())
+
     def test_live_pid_without_identity_record_is_refused_and_kept(self):
         other = self.unrelated()
         for record in (None, f"other {other.pid} {BOOT_ID.read_text().strip()} {start_time(other.pid)}"):

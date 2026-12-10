@@ -83,7 +83,9 @@ the process state and the indexer log of that start.
 - **Host restart:** the C/N launcher starts the nodes. Then run `$P start`. Stale pid files are ignored: a service
   counts as running only if its pid, the host's boot ID and the process start time all match what `start` recorded
   (`run/<name>.id`). `stop` never signals any other process; a live pid without a matching record is refused
-  (`unverified` in `status`) and left for the operator to check.
+  (`unverified` in `status`) and left for the operator to check. `stop` signals through a pidfd (a stable process
+  handle) whose process it checks against that record after opening it, so a pid reused in between is never
+  signalled. It reports a service stopped only once its exit is observed; otherwise it keeps the pid file and the record.
   PostgreSQL must come up on its own (system service).
 - **Node restart** (e.g. `pilot restart` of node 1): nothing to do. While no verified node answers, `/ready` is
   `not_ready` (`incomplete_reason` `source_unavailable`, `node_chain` `unverified`); the indexer and the API retry
