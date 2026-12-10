@@ -1192,3 +1192,26 @@ The public operator release/docs must not include or reuse:
 - controller Docker socket mounts.
 
 The node-only path should require no secrets at all. The ASIC path needs only the public payout address and Stratum endpoint settings. Wallet secret material remains in the wallet's own protected storage and backup flow.
+
+
+## Kaspa Resolver: deeper assessment and whether to reuse
+
+New official source reviewed: Kaspa Resolver documentation (https://kaspa.aspectron.org/rpc/kaspa-resolver.html) and PNN integration guide (https://kaspa.aspectron.org/rpc/pnn.html).
+
+Resolver is an application-layer load balancer for a set of Rusty Kaspa P2P nodes. Clients query its REST API for a node with fewer active client connections; the Rust/WASM SDK RpcClient can accept a Resolver object and switch endpoints when a node becomes unavailable. PNN uses it as the public RPC access layer for contributor-operated nodes.
+
+**Important distinction:** Resolver is not the P2P bootstrap mechanism that makes an independent Qaspa node join the network. It balances client RPC connections across a known set of nodes. Do not make it a prerequisite for node operators or miners, and do not conflate resolver availability with P2P network decentralization.
+
+### Potential Qaspa use, later and optional
+
+- Could be useful for a public read-only RPC endpoint used by wallets/explorer clients, if Qaspa eventually needs a community RPC service.
+- Could reduce client dependence on a single RPC host and improve failover across independently operated RPC nodes.
+- Would require a Qaspa-aware health/identity check (Chain ID + Genesis), endpoint allowlist/registration policy, TLS and abuse/rate controls, and testing against Qaspa's RPC protocol and PQ payment version.
+- Upstream Resolver and SDK integration are Rusty Kaspa-specific; do not assume it can discover or validate Qaspa PQ nodes without code adaptation.
+- It adds a public shared service and its own operations/availability/security responsibilities.
+
+### Decision for first Qaspa Testnet
+
+**Do not adopt or fork Resolver for the first operator onboarding release.** Use multiple C/N-approved P2P bootstrap peers in the immutable public node manifest for node-to-node discovery. If public RPC access becomes a product requirement, evaluate Resolver separately as an optional client endpoint/load-balancing service, after the node and RPC protocol are stable. A simple DNS/HTTP endpoint list may be sufficient for a small initial cohort; don't deploy a load balancer before there are multiple reliable RPC providers and actual client demand.
+
+This refines the earlier PNN lesson: borrow the contributor onboarding/standardization model, not necessarily the Resolver infrastructure.
