@@ -51,10 +51,11 @@ impl DockerManager {
         Ok(Self { docker, config })
     }
 
-    /// A client that is never verified or used for the cluster: the pilot source reads no containers, and its
-    /// mutating handlers are refused by the watch-only guard. bollard connects lazily, so no socket is needed.
-    pub fn unverified(config: Arc<AppConfig>) -> Result<Self> {
-        Ok(Self { docker: Docker::connect_with_socket_defaults()?, config })
+    /// A client that reaches no Docker daemon, for the pilot source: it lists no containers, its mutating handlers
+    /// are refused by the watch-only guard and /ws/logs answers before using it. bollard connects lazily; any call
+    /// that still got here would fail (port 0) instead of touching a local Docker.
+    pub fn detached(config: Arc<AppConfig>) -> Result<Self> {
+        Ok(Self { docker: Docker::connect_with_http("http://127.0.0.1:0", 1, bollard::API_DEFAULT_VERSION)?, config })
     }
 
     /// Ensure the testnet network exists

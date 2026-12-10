@@ -50,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
                 info!("Pilot miner {} stats http://{}:{}/stats (node {})", m.name, m.host, m.stats_port, m.node);
             }
             let containers = pilot.probe().await;
-            (Arc::new(DockerManager::unverified(config.clone())?), ClusterSource::Pilot(pilot), containers)
+            (Arc::new(DockerManager::detached(config.clone())?), ClusterSource::Pilot(pilot), containers)
         }
     };
 
