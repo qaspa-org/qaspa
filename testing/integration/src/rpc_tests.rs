@@ -2178,7 +2178,15 @@ async fn test_utxo_index_view_tag_query() {
     // Zero is normalized to one; it must still return a row and a progressing cursor.
     let zero_limit = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, Some(0)).await.unwrap();
     assert_eq!(zero_limit.entries.len(), 1, "Limit=0 must normalize to one entry");
-    assert!(zero_limit.next_cursor.is_some(), "Limit=0 must return a cursor that advances");
+    let zero_limit_cursor = zero_limit.next_cursor.clone().expect("Limit=0 must return a next cursor");
+    let zero_limit_next =
+        client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, Some(zero_limit_cursor), Some(1)).await.unwrap();
+    assert_eq!(zero_limit_next.entries.len(), 1, "the normalized cursor must fetch the next row");
+    assert_ne!(
+        zero_limit_next.entries[0].outpoint,
+        zero_limit.entries[0].outpoint,
+        "Limit=0 must advance rather than repeat the same row"
+    );
 
     // Walk every page at small limits. The cursor denotes the first row not
     // returned by the previous page, so it must be included by the next query.
