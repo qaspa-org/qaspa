@@ -28,10 +28,6 @@ on:
       - '.github/workflows/cancel-stale-workflow-runs.yml'
       - '.github/workflows/wallet-stage-b.yml'
       - '.github/workflows/services-live-chain.yml'
-      - 'AGENTS.md'
-      - 'README.md'
-      - 'docs/product/execution/**'
-      - 'docs/product/REMAINING_WORK_LEDGER.md'
       - 'services/indexer/**'
       - 'services/api/**'
       - 'services/docker-compose.yml'
@@ -78,8 +74,9 @@ on:
         type: boolean
         default: false
 
+# Master push runs are isolated; only cohort-aware stale-run cleanup can supersede them.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.run_id || 'auto' }}
   cancel-in-progress: true
 
 permissions:

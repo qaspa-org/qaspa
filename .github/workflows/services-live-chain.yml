@@ -17,21 +17,15 @@ on:
   push:
     branches: [master, mvp/services]
     paths:
-      - 'services/indexer/**'
-      - 'services/api/**'
-      - 'services/docker-compose.yml'
-      - 'services/socket/**'
-      - 'services/explorer/**'
-      - 'services/e2e-tests/live-chain/**'
-      - 'services/e2e-tests/explorer/**'
-      - 'testing/integration/examples/pq_pay.rs'
-      - '.github/workflows/services-live-chain.yml'
-      - '.github/workflows/cancel-stale-workflow-runs.yml'
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/src/processes/difficulty.rs'
       - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
       - 'consensus/src/consensus/**'
       - 'consensus/src/pipeline/virtual_processor/**'
+      - 'consensus/src/pipeline/pruning_processor/**'
+      - 'consensus/src/processes/pruning.rs'
+      - 'consensus/src/processes/pruning_proof/**'
+      - 'consensus/src/model/stores/*pruning*'
       - 'protocol/flows/**'
       - 'consensus/core/**'
       - 'build-info/**'
@@ -41,13 +35,23 @@ on:
       - 'bridge/**'
       - 'Cargo.*'
       - 'testing/integration/**'
+      - 'testnet/miner_agent/**'
       - 'testing/fixtures/**'
+      - '.github/workflows/mining-network.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - '.github/workflows/wallet-stage-b.yml'
+      - '.github/workflows/services-live-chain.yml'
+      - 'services/indexer/**'
+      - 'services/api/**'
+      - 'services/docker-compose.yml'
+      - 'services/socket/**'
+      - 'services/explorer/**'
+      - 'services/e2e-tests/live-chain/**'
+      - 'services/e2e-tests/explorer/**'
       - 'wallet/core/src/**'
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
-      - '.github/workflows/mining-network.yml'
-      - '.github/workflows/wallet-stage-b.yml'
 
 permissions:
   contents: read
@@ -55,8 +59,9 @@ permissions:
   checks: read
   pull-requests: read
 
+# Master push runs are isolated; only cohort-aware stale-run cleanup can supersede them.
 concurrency:
-  group: services-live-chain-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
+  group: services-live-chain-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.run_id || 'auto' }}
   cancel-in-progress: true
 
 jobs:
@@ -160,7 +165,12 @@ jobs:
           # Sibling mode (PRs, mvp/services): qualify against the exact current #37/#34 heads.
           # Combined mode (master): Wallet, Mining and their H3/H4 receipts must all be this same checkout; PR heads are
           # never consulted, and a missing same-checkout receipt fails the gate instead of leaving it green.
-          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$GITHUB_REF" = refs/heads/master ]; then mode=combined; else mode=sibling; fi
+          if [ "$GITHUB_REF" = refs/heads/master ] && { [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; }; then mode=combined; else mode=sibling; fi
+          # A sibling H4 run on the same source SHA is not a combined producer.
+          wallet_run_filter=''
+          if [ "$mode" = combined ]; then
+            wallet_run_filter=' | select(.head_branch == "master" and (.event == "push" or .event == "workflow_dispatch"))'
+          fi
           current_heads() {
             if [ "$mode" = combined ]; then
               # Combined mode qualifies this exact checkout SHA: producers are the same commit, so a later push to
@@ -186,7 +196,7 @@ jobs:
           mining_head="$current_mining"
           find_h4_run() {
             local runs candidate count
-            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f status=success -f per_page=100 --jq '.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .conclusion == "success") | .id')"
+            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f status=success -f per_page=100 --jq '.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .conclusion == "success")'"$wallet_run_filter"' | .id')"
             for candidate in $runs; do
               count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts" --jq "[.artifacts[] | select(.name == \"wallet-h4-$wallet_head\" and .expired == false)] | length")"
               if [ "$count" = 1 ]; then printf '%s\n' "$candidate"; return; fi
@@ -196,7 +206,7 @@ jobs:
           if [ -z "$run" ]; then
             # All independent service checks have finished. Wait once for the exact already-active producer,
             # rather than discarding the built candidate or repeatedly starting new workflows.
-            active="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .status != "completed")] | first | .id // empty')"
+            active="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" -f head_sha="$wallet_head" -f per_page=100 --jq '[.workflow_runs[] | select(.name == "Wallet Stage B qualification" and .status != "completed")'"$wallet_run_filter"'] | first | .id // empty')"
             if [ -n "$active" ]; then
               echo "Watching exact Wallet run $active (head $wallet_head), no restart"
               if ! timeout 180m gh run watch "$active" -R "$GITHUB_REPOSITORY" --exit-status --interval 60; then

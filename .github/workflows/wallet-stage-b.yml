@@ -12,16 +12,15 @@ on:
   push:
     branches: [master]
     paths:
-      - 'wallet/core/src/**'
-      - 'wallet/e2e/**'
-      - 'cli/src/modules/mod.rs'
-      - 'cli/src/modules/pq.rs'
-      - '.github/workflows/wallet-stage-b.yml'
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/src/processes/difficulty.rs'
       - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
       - 'consensus/src/consensus/**'
       - 'consensus/src/pipeline/virtual_processor/**'
+      - 'consensus/src/pipeline/pruning_processor/**'
+      - 'consensus/src/processes/pruning.rs'
+      - 'consensus/src/processes/pruning_proof/**'
+      - 'consensus/src/model/stores/*pruning*'
       - 'protocol/flows/**'
       - 'consensus/core/**'
       - 'build-info/**'
@@ -31,7 +30,12 @@ on:
       - 'bridge/**'
       - 'Cargo.*'
       - 'testing/integration/**'
+      - 'testnet/miner_agent/**'
       - 'testing/fixtures/**'
+      - '.github/workflows/mining-network.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - '.github/workflows/wallet-stage-b.yml'
+      - '.github/workflows/services-live-chain.yml'
       - 'services/indexer/**'
       - 'services/api/**'
       - 'services/docker-compose.yml'
@@ -39,17 +43,19 @@ on:
       - 'services/explorer/**'
       - 'services/e2e-tests/live-chain/**'
       - 'services/e2e-tests/explorer/**'
-      - '.github/workflows/mining-network.yml'
-      - '.github/workflows/services-live-chain.yml'
-      - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - 'wallet/core/src/**'
+      - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
+      - 'cli/src/modules/pq.rs'
 
 permissions:
   contents: read
   actions: read
   pull-requests: read
 
+# Master push runs are isolated; only cohort-aware stale-run cleanup can supersede them.
 concurrency:
-  group: wallet-stage-b-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
+  group: wallet-stage-b-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.run_id || 'auto' }}
   cancel-in-progress: true
 
 jobs:
@@ -125,16 +131,17 @@ jobs:
         run: |
           set -euo pipefail
           # Sibling mode (PRs, branches): H3 from the exact current head of Mining PR #34.
-          # Combined mode (push to master): H3 only from Mining's run on this same checkout; PR heads are never
+          # Combined mode (push or dispatch on master): H3 only from Mining's run on this same checkout; PR heads are never
           # consulted, and a missing same-checkout H3 fails the gate instead of leaving it green.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/master ]; then
+          if [ "$GITHUB_REF" = refs/heads/master ] && { [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; }; then
             mode=combined
-            export H4_MINING_COMMIT="$GITHUB_SHA"
+            export H4_MINING_COMMIT="$(git rev-parse HEAD)"
+            test "$H4_MINING_COMMIT" = "$GITHUB_SHA"
           else
             mode=sibling
           fi
           required_mining_head() {
-            if [ "$mode" = combined ]; then echo "$GITHUB_SHA"; else gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid; fi
+            if [ "$mode" = combined ]; then echo "$H4_MINING_COMMIT"; else gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid; fi
           }
           mining_head="$(required_mining_head)"
           find_h3_run() {
