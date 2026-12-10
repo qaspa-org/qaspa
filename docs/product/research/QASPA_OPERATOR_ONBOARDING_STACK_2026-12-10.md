@@ -13,7 +13,7 @@ Build a **thin, native-Linux-first Qaspa Operator Kit around the existing Qaspa 
 - `stratum-bridge` already in this repository as the ASIC compatibility boundary; keep its node connection local/private and expose only the Stratum listener required by the miner.
 - `miner-agent` for software mining/bootstrap/diagnostics, not as an ASIC miner replacement.
 - `kaspa-cli` and the existing PQ wallet flow for payout-address creation and covered-key/backup custody.
-- Existing CI/release provenance and manifest patterns from `services/release-bundle` where reusable; publish a separate node-only artifact from the same trusted release pipeline. Keep the Services bundle optional and do not make its PostgreSQL/Indexer/API dependencies part of node installation.
+- Existing `services/` development stack is not a release-bundle implementation. The pilot README refers to an Artem-provided compatible release bundle and its `RUNBOOK.md`, but the canonical path/source for that bundle was not located in this repository during this audit. Treat it as an external/handoff artifact until its owner and source are verified. Build a node-only artifact only by extending a verified existing release pipeline once that source is located; do not assume `services/` already provides one.
 - `testnet/admin_flutter` only as an optional private team/devnet controller. Its current API is mutating and Docker-backed, not read-only or suitable for public operator access; do not make it a prerequisite.
 - Existing Docker Compose only as a **local/demo/quick evaluation profile**, not the recommended production full-node/ASIC host runtime.
 
@@ -88,7 +88,7 @@ OPTIONAL SERVICES HOST (separate role)
 | Existing component | Reuse decision | What it should own | Do not make it own |
 |---|---|---|---|
 | `testnet/pilot/pilot.py` | Reuse lifecycle and safety patterns; narrow/extend only after ownership coordination | Existing closed pilot's nodes/miners, process identity, status and logs | New public-network profile, long-term multi-role supervisor, remote fleet API |
-| `services/release-bundle` | Reuse selected release/provenance patterns, not the whole Services deployment | Existing CI, artifact manifest/checksums, release discipline and operator-runbook conventions where compatible | Mandatory PostgreSQL/Indexer/API install for node-only operators; second launcher or node lifecycle owner |
+| `services/` | Existing application services and development Compose, not a verified release bundle | Existing Indexer/API/Socket/Explorer/Pool source and local development Compose | Treating `services/` as a verified node release pipeline or installer; forcing DB/Indexer/API onto node-only operators |
 | `kaspad` | Reuse | Consensus, P2P, RPC, persistence, sync | Qaspa-specific external deployment control plane |
 | `bridge/stratum-bridge` | Reuse | ASIC Stratum protocol compatibility, jobs/shares, node submission, metrics/dashboard | Pool accounting, wallet custody, public RPC proxy |
 | `miner-agent` | Reuse selectively | Software miner, controlled bootstrap, node/PoW diagnostics | ASIC firmware driver or pool |
@@ -183,7 +183,7 @@ No new PR should compete with current #55/#73 work. First close the current owne
 
 ### Phase 1 — smallest useful operator install (Full Node)
 
-**Proposed scope:** a node-only artifact produced by the existing trusted release pipeline + a small native Linux install/preflight path or documented commands + systemd unit + approved profile manifest. Reuse Services release-bundle conventions selectively; do not install the Services bundle.
+**Proposed scope:** first locate and verify the release pipeline/bundle referenced by `testnet/pilot/README.md` (the current repository audit did not locate a canonical `services/release-bundle` path); then, if it is genuinely reusable, add a node-only artifact to that pipeline. Otherwise create the smallest artifact target in the existing repo CI, not a second release framework. Add a small native Linux install/preflight path or documented commands + systemd unit + approved profile manifest. Do not install the Services development stack.
 
 Minimum behavior:
 - `install/check/status/start/stop/logs/upgrade` for the node role;
@@ -514,7 +514,7 @@ A release is not just a tarball. It must bind:
 - bridge compatibility with node RPC/Stratum contract;
 - upgrade/rollback boundary and release notes.
 
-Use existing CI/release bundle conventions where they fit. The installer must authenticate the manifest via a trusted signing key or equivalent authenticated release channel. A checksum downloaded from the same untrusted host as the archive is not an authenticity guarantee. Stage into versioned immutable directories and switch atomically. Do not automatically downgrade a database after an irreversible schema migration. Keep node data outside release directories.
+Reuse a release pipeline only after its source, ownership, trust root and actual manifest format have been verified; the current `services/` directory is an application/dev stack, not proof of such a pipeline. The installer must authenticate the manifest via a trusted signing key or equivalent authenticated release channel. A checksum downloaded from the same untrusted host as the archive is not an authenticity guarantee. Stage into versioned immutable directories and switch atomically. Do not automatically downgrade a database after an irreversible schema migration. Keep node data outside release directories.
 
 **Recommendation:** node-only and bridge-only artifacts can be separate role downloads, but share one signed compatibility manifest and release cadence. Do not require Services artifacts to install a node.
 
@@ -1269,3 +1269,17 @@ The bridge operator can observe submitted payout address, worker label, share ac
 ### Do not confuse PNN-style RPC hosting with network node operation
 
 Kaspa PNN is a useful contributor model, but its Resolver provides RPC client selection for applications. A Qaspa full-node operator can contribute P2P without offering public RPC. A miner can use a bridge endpoint without running a node. Public RPC providers are an optional additional service class with their own security and resource requirements. Keep recruitment and status reporting separated by these roles.
+
+
+## Critical correction — release bundle provenance and actual Services layout
+
+A further repository-path audit found an important overstatement in earlier drafts:
+
+- `testnet/pilot/README.md` says to verify a release bundle through its existing runbook and later refers to "Artem's compatible release bundle" and its `RUNBOOK.md`.
+- Candidate paths `services/release-bundle/README.md`, `services/release-bundle/RUNBOOK.md`, `services/release-bundle/Makefile`, `services/RUNBOOK.md`, and `services/README.md` do not establish a canonical tracked release-bundle implementation at those paths. The first, second, third and fourth candidate paths return not found; `services/README.md` is the application services overview.
+- The actual `services/` tree contains Explorer, Go API, Python Indexer, Socket.IO, pool, faucet, Docker Compose and development scripts. `services/Makefile` wraps local Compose operations; it is not an artifact release/install manager.
+- `services/docker-compose.yml` is a development stack. It hardcodes PostgreSQL credentials, maps node gRPC/P2P/wallet Borsh to host ports, and runs Indexer/API/Socket/Explorer against a local dev node. It is not the public node operator deployment.
+
+**Corrected conclusion:** do not claim that Qaspa already has a reusable `services/release-bundle` implementation. The pilot README proves that a release bundle/runbook is part of the current operational handoff, but the exact source path and owner need to be located and verified. Before implementation, inspect Artem's actual bundle and runbook from its canonical source. If it is not a tracked/reusable release pipeline, add a node-only artifact target to the existing Qaspa CI/release workflow, not a second generic release framework. Keep `services/` as the optional app-services stack.
+
+This is a material correction to the previous reuse map and should supersede earlier references that called `services/release-bundle` an existing Qaspa path.
