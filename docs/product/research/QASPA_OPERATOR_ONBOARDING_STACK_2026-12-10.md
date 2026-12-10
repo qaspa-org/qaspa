@@ -775,3 +775,41 @@ The current public source review confirms:
 - Docker production guidance recommends a separate production override for ports, volumes, environment and restart policy; the current dev stack is not made production-ready by changing one flag.
 - Prometheus Node Exporter is a single binary exposing host/kernel metrics and can be optional. It is not a replacement for node-specific chain identity/sync checks.
 - Ansible is idempotent desired-state automation useful for repeatable multi-host deployment. It is a later optional wrapper if operators request fleet provisioning, not a prerequisite for a single node.
+
+
+## Final source verification and corrections (10 December 2026)
+
+### Directly verified external documentation
+
+This pass reopened the actual source pages, not only search snippets:
+
+- **Rusty Kaspa Stratum Bridge README:** external-node and in-process modes; multiple Stratum instances; per-instance Prometheus endpoints; optional dashboard; worker/share/stale/invalid/block statistics; JSON API; optional config-write API guarded by an environment switch; bridge explicitly marked Beta. This supports reuse of the existing Qaspa bridge and keeping its dashboard/config API private. It does not prove Qaspa's local fork exposes identical options or that any named ASIC firmware works with the PQ payout.
+- **Hiveon custom miner setup:** existing flight-sheet model has package URL, algorithm, wallet/worker template, pool URL, password and optional miner-specific arguments. This is why a Qaspa setup sheet should fit the miner's existing UI rather than introduce a Qaspa ASIC agent.
+- **Kaspa PNN documentation:** contributor-operated public nodes, Debian/Ubuntu standardization, kHOST and a resolver/load-balancer. It is an organizational precedent for operator recruitment and endpoint availability, not a recommendation to copy the resolver or make Qaspa dependent on one central RPC balancer.
+- **systemd.exec:** filesystem restrictions, StateDirectory/LogsDirectory and NoNewPrivileges are available. They are hardening primitives, not a ready-made Qaspa unit. Validate actual RocksDB, socket, config and upgrade needs before enabling strict sandboxing.
+- **Docker Compose production guidance:** recommends a separate production override for ports, volumes, environment and restart policy. It does not make the existing Qaspa devnet Compose production-ready.
+- **Prometheus Node Exporter:** a single binary can expose host/kernel metrics. It is optional host telemetry and cannot replace chain-specific identity, peer, sync or tip checks.
+- **Ansible playbooks:** repeatable, reusable, idempotent desired-state orchestration across multiple hosts. This is valuable if Qaspa later has a fleet of operator machines; it is unnecessary as a prerequisite for one node.
+
+### Corrected claims / remaining unknowns
+
+- Upstream Bridge's documented Beta status and dashboard/config-write features are verified for the inspected upstream documentation. The exact Qaspa bridge fork must be audited at the candidate SHA before claiming parity.
+- The Hiveon article describes generic custom miner configuration. It does not demonstrate Qaspa support, kHeavyHash device compatibility or the ability to preserve Qaspa's full PQ payout string.
+- PNN's "fully decentralized" wording describes contributor-operated nodes, but a resolver/load-balancer still represents a shared service dependency for clients that choose to use it. Qaspa should distinguish P2P node decentralization from optional RPC endpoint availability.
+- No public Qaspa operator release can be built from the current pq-devnet pilot identity. Public profile/genesis/seeds are a hard C/N input; no values are inferred here.
+- The proposed LOC estimates are low-confidence planning ranges. Actual release CI, artifact signing, bundle scripts and systemd prototype must be inspected before authorizing a budget.
+
+### Final recommendation after source re-check
+
+The most practical composition remains:
+1. Existing Qaspa node binary + a small systemd unit (one process owner).
+2. Existing release pipeline/manifest extended to publish a node-only role artifact.
+3. Existing Qaspa Stratum Bridge binary/config, separate service, existing dashboard/metrics private.
+4. ASIC vendor UI/HiveOS as the miner configuration surface.
+5. Existing PQ wallet CLI for payout creation and backup; do not place wallet secrets in node/bridge config.
+6. Existing Services bundle only for operators who deliberately provide indexing/API/Explorer.
+7. Existing Admin only as optional local/shared-pilot monitoring.
+8. Existing Compose only for local/demo, unless operator feedback later justifies a separately hardened persistent container role.
+9. Ansible only as a later optional deployment wrapper for multiple operator hosts.
+
+This is deliberately less ambitious than a unified control plane. It minimizes software we must own and keeps failure domains and responsibilities understandable.
