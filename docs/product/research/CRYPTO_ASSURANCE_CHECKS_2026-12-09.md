@@ -150,9 +150,12 @@ S_{\mathrm{live}}=\sum_{u\in U}u.\mathrm{amount}.
 The common transaction-isolation path rejects zero-value outputs, so one sompi
 is the source-backed positive minimum for that claim. `MAX_SOMPI` limits a
 transaction's amount; it is not a separately enforced global circulating-supply
-bound. The existing [emission reference](../../../testing/fixtures/pq_emission_reference.py)
-labels its sum as nominal table-slot arithmetic, rather than accepted/spendable
-DAG supply. Its arithmetic result, 2,837,624,244,542,025,200 sompi, is unchanged.
+bound. The existing [pq-devnet emission reference](../../../testing/fixtures/pq_emission_reference.py)
+computes 2,061,644,244,967,998,000 sompi for its always-active 10-BPS profile and
+labels it nominal table-slot arithmetic. Separately, the
+[Mainnet schedule cross-check](UTXO_MUHASH_POSTQUANTUM_OPENING_RESEARCH_2026-12-08.md#emission-arithmetic-cross-check)
+computes 2,837,624,244,542,025,200 sompi including its pre-deflationary phase and
+1-to-10-BPS transition. Neither sum establishes accepted/spendable DAG supply.
 
 Two further implications remain unproved in the research package:
 
