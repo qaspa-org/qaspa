@@ -10,7 +10,7 @@ import { useIncomingBlocks } from "./hooks/useIncomingBlocks";
 import { useIndexState } from "./hooks/useIndexState";
 import type { TransactionData } from "./hooks/useTransactionById";
 import Card from "./layout/Card";
-import { balanceLabel } from "./utils/indexState";
+import { balanceLabel, REFRESHING_TEXT } from "./utils/indexState";
 import { knownProfile, networkKind, txKind } from "./utils/qaspa";
 import { parseSompi } from "./utils/sompi";
 import { useQuery } from "@tanstack/react-query";
@@ -32,20 +32,22 @@ const count = (n: number | undefined, why: string) =>
 /** Every number here comes from the API or the node (via /ready); what is not reported is shown as unavailable. */
 const Dashboard = () => {
   const [search, setSearch] = useState("");
-  const { state, ready } = useIndexState();
+  const { state, ready, current } = useIndexState();
   const { data: blocks } = useBlocks(6);
   const { data: hashrate } = useHashrate();
   const { blocksPerSecond } = useIncomingBlocks();
   const coverage = ready?.coverage;
   const name = coverage?.network_name;
   const profile = knownProfile(coverage);
-  // The indexed supply is the sum of indexed unspent outputs: shown only when a balance would be verified too.
-  const supplyVerified = state === "ready" && balanceLabel(state, ready, 1n) === null;
+  // The indexed supply is the sum of indexed unspent outputs: shown only when a balance would be verified too, and
+  // only once it was answered after /ready reported its current cursor.
+  const fundsClaim = state === "ready" && balanceLabel(state, ready, 1n, true) === null;
   const { data: supply } = useQuery({
     queryKey: ["coinSupply"],
     queryFn: async () => (await api.get("/info/coinsupply")).data as { circulatingSompi: string },
-    enabled: supplyVerified,
+    enabled: fundsClaim,
   });
+  const supplyVerified = fundsClaim && current(["coinSupply"]);
   const newest = (blocks ?? []).slice(0, 4).map((b) => b.hash);
   const { data: latestTxs } = useQuery({
     queryKey: ["transactions", "latest", newest],
@@ -128,7 +130,7 @@ const Dashboard = () => {
             supplyVerified && supply ? (
               <Amount sompi={parseSompi(supply.circulatingSompi)} testId="indexed-supply" />
             ) : (
-              <Unavailable why="Shown only when the index is complete and current." />
+              <Unavailable why={fundsClaim ? REFRESHING_TEXT : "Shown only when the index is complete and current."} />
             )
           }
           subtext="sum of indexed unspent outputs"

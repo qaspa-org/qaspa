@@ -1,4 +1,4 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { Query, QueryClient, QueryKey } from "@tanstack/react-query";
 
 /**
  * Index state for the UI, from GET /ready (services/api/cmd/api/ready.go). A shown balance is only "verified" when
@@ -141,10 +141,43 @@ export const QUERY_DEFAULTS = {
 
 export const isIndexedQuery = (queryKey: QueryKey) => INDEXED_KEYS.has(String(queryKey[0]));
 
+/** GET /ready, polled: the only indexed answer refreshed on a timer (useIndexState). */
+export const READY_QUERY = { queryKey: ["ready"], refetchInterval: 15_000, staleTime: 0, retry: 1 } as const;
+
+/**
+ * The /ready cursor last seen, and how many answers each cached indexed view had had when it was seen. /ready is polled
+ * on its own timer, so it can report a newer cursor (or turn ready) after the last refetch of a monetary view: a view
+ * counts as current for the cursor only once it has answered again since (atCheckpoint).
+ */
+export const CHECKPOINT_KEY = ["indexCheckpoint"] as const;
+export interface IndexCheckpoint {
+  cursor: string;
+  answers: Record<string, number>;
+}
+
+const refreshedView = (q: Query) => isIndexedQuery(q.queryKey) && q.queryKey[0] !== "ready";
+
+/** Is this cached view's answer from after /ready reported its current cursor? */
+export function atCheckpoint(
+  checkpoint: IndexCheckpoint | null | undefined,
+  ready: ReadyResponse | undefined,
+  view: Pick<Query, "queryHash" | "state"> | undefined,
+): boolean {
+  const cursor = ready?.coverage?.cursor;
+  return (
+    !!cursor &&
+    !!view &&
+    checkpoint?.cursor === cursor &&
+    view.state.dataUpdateCount > (checkpoint.answers[view.queryHash] ?? 0)
+  );
+}
+
 /**
  * Socket hints to REST refetches. A block event, a (re)connect and the index becoming ready again after an outage
  * (API, database or node) only schedule one coalesced refetch of the indexed views; the event payload is ignored, so
  * duplicate, out-of-order or missed events cannot change what is shown, which is always the REST answer.
+ * A new /ready cursor (onCursor) records the checkpoint and refetches the indexed views at once: the index can commit
+ * after the last block hint was handled (a quiet chain sends no later one), and only /ready sees that commit.
  */
 export function createIndexRefresher(queryClient: QueryClient, delayMs = 1500) {
   const coalescer = createRefreshCoalescer(() => {
@@ -159,20 +192,36 @@ export function createIndexRefresher(queryClient: QueryClient, delayMs = 1500) {
       if (state === "ready" && shown !== "ready" && shown !== "loading") coalescer.hint();
       shown = state;
     },
+    onCursor: (cursor: string | undefined) => {
+      if (!cursor || queryClient.getQueryData<IndexCheckpoint>(CHECKPOINT_KEY)?.cursor === cursor) return;
+      const views = queryClient.getQueryCache().findAll({ predicate: refreshedView });
+      const answers = Object.fromEntries(views.map((q) => [q.queryHash, q.state.dataUpdateCount]));
+      queryClient.setQueryData<IndexCheckpoint>(CHECKPOINT_KEY, { cursor, answers });
+      void queryClient.invalidateQueries({ predicate: refreshedView });
+    },
     cancel: () => coalescer.cancel(),
   };
 }
 
 export type BalanceLabel = { kind: "verified_zero" | "stale" | "not_verified"; text: string } | null;
 
+export const REFRESHING_TEXT = "Refreshing to the index's current checkpoint.";
+
 /**
- * The label next to a displayed balance. A zero is "verified" only when the index is ready for the expected chain and
+ * The label next to a displayed balance. A zero is "verified" only when the index is ready for the expected chain,
  * the API validated an explicit claim that the index derives current funds (checks.capabilities "ok" and
- * current_funds "indexed"). A missing, unvalidated or other claim never verifies a balance: a legacy index without the
- * claim, or a ready answer without it, is "not verified". A balance from a lagging index is "stale"; any other
- * not-ready state is "not verified". A ready, non-zero balance with a validated claim needs no label.
+ * current_funds "indexed"), and the balance was answered after /ready reported its current cursor (`current`, see
+ * atCheckpoint). A missing, unvalidated or other claim never verifies a balance: a legacy index without the claim, or
+ * a ready answer without it, is "not verified", and so is an answer older than the cursor until it is refetched.
+ * A balance from a lagging index is "stale"; any other not-ready state is "not verified". A ready, current, non-zero
+ * balance with a validated claim needs no label.
  */
-export function balanceLabel(state: IndexState, ready: ReadyResponse | undefined, balance: bigint): BalanceLabel {
+export function balanceLabel(
+  state: IndexState,
+  ready: ReadyResponse | undefined,
+  balance: bigint,
+  current: boolean,
+): BalanceLabel {
   if (state === "ready") {
     const funds = ready?.coverage?.history_capabilities?.current_funds;
     if (ready?.checks?.capabilities !== "ok" || funds !== "indexed") {
@@ -182,6 +231,7 @@ export function balanceLabel(state: IndexState, ready: ReadyResponse | undefined
           : INDEX_STATE_TEXT.incomplete_history;
       return { kind: "not_verified", text: `Not verified: ${why}` };
     }
+    if (!current) return { kind: "not_verified", text: `Not verified: ${REFRESHING_TEXT}` };
     return balance === 0n
       ? { kind: "verified_zero", text: "Verified zero: the index is complete and current for this chain." }
       : null;

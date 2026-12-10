@@ -72,7 +72,7 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
     isError: balanceFailed,
     error: balanceError,
   } = useAddressBalance(address);
-  const { state: indexStatus, ready } = useIndexState();
+  const { state: indexStatus, ready, current } = useIndexState();
   const { data: utxoData, isLoading: isLoadingUtxoData } = useAddressUtxos(address);
   const { data: txCount, isLoading: isLoadingTxCount } = useAddressTxCount(address);
   const { data: addressNames } = useAddressNames();
@@ -128,7 +128,7 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
   // verified only when the index is ready for the expected chain.
   const unsupportedAddress = balanceFailed && (balanceError as AxiosError | null)?.response?.status === 400;
   const balanceSompi = parseSompi(data?.balance ?? "0");
-  const label = balanceLabel(indexStatus, ready, balanceSompi);
+  const label = balanceLabel(indexStatus, ready, balanceSompi, current(["addresses", { address }]));
   const profile = knownProfile(ready?.coverage);
   const pqAddress = isPQAddressCandidate(address) && !!parsePQAddress(address);
   const LoadingSpinner = () => <Spinner className="h-5 w-5" />;

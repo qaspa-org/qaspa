@@ -1,11 +1,16 @@
 import {
+  atCheckpoint,
   balanceLabel,
+  CHECKPOINT_KEY,
   createIndexRefresher,
   createRefreshCoalescer,
   INDEX_STATE_TEXT,
   indexState,
   indexStateText,
   QUERY_DEFAULTS,
+  READY_QUERY,
+  REFRESHING_TEXT,
+  type IndexCheckpoint,
   type ReadyResponse,
 } from "./indexState";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
@@ -70,7 +75,7 @@ describe("node unavailable", () => {
       "node_unavailable",
     );
     expect(indexStateText("node_unavailable", nodeDown())).toBe(text);
-    expect(balanceLabel("node_unavailable", nodeDown(), 0n)).toEqual({
+    expect(balanceLabel("node_unavailable", nodeDown(), 0n, true)).toEqual({
       kind: "not_verified",
       text: `Not verified: ${text}`,
     });
@@ -311,37 +316,154 @@ describe("balanceLabel", () => {
   });
 
   it("labels a zero as verified only when the index is ready and can derive current funds", () => {
-    expect(balanceLabel("ready", withFunds("indexed"), 0n)).toEqual({
+    expect(balanceLabel("ready", withFunds("indexed"), 0n, true)).toEqual({
       kind: "verified_zero",
       text: "Verified zero: the index is complete and current for this chain.",
     });
-    expect(balanceLabel("ready", withFunds("indexed"), 5n)).toBeNull();
-    expect(balanceLabel("ready", withFunds("unavailable"), 0n)?.kind).toBe("not_verified");
-    expect(balanceLabel("incomplete_history", undefined, 0n)?.kind).toBe("not_verified");
-    expect(balanceLabel("unavailable", undefined, 0n)?.kind).toBe("not_verified");
-    expect(balanceLabel("loading", undefined, 0n)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", withFunds("indexed"), 5n, true)).toBeNull();
+    expect(balanceLabel("ready", withFunds("unavailable"), 0n, true)?.kind).toBe("not_verified");
+    expect(balanceLabel("incomplete_history", undefined, 0n, true)?.kind).toBe("not_verified");
+    expect(balanceLabel("unavailable", undefined, 0n, true)?.kind).toBe("not_verified");
+    expect(balanceLabel("loading", undefined, 0n, true)?.kind).toBe("not_verified");
   });
 
   it("never verifies a zero without a validated current-funds claim", () => {
     const notVerified = /^Not verified: The index did not report a validated claim/;
     // a legacy index without the record: ready, but no claim
-    expect(balanceLabel("ready", ready("ready", {}), 0n)).toMatchObject({ kind: "not_verified", text: notVerified });
-    expect(balanceLabel("ready", undefined, 0n)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", ready("ready", {}), 0n, true)).toMatchObject({ kind: "not_verified", text: notVerified });
+    expect(balanceLabel("ready", undefined, 0n, true)?.kind).toBe("not_verified");
     // a claim without current_funds (e.g. a malformed "{}")
-    expect(balanceLabel("ready", withFunds(undefined), 0n)).toMatchObject({ kind: "not_verified", text: notVerified });
+    expect(balanceLabel("ready", withFunds(undefined), 0n, true)).toMatchObject({ kind: "not_verified", text: notVerified });
     // "indexed", but the API did not validate the record
-    expect(balanceLabel("ready", withFunds("indexed", null), 0n)?.kind).toBe("not_verified");
-    expect(balanceLabel("ready", withFunds("indexed", "malformed"), 0n)?.kind).toBe("not_verified");
-    expect(balanceLabel("ready", withFunds("indexed", "inconsistent"), 0n)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", withFunds("indexed", null), 0n, true)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", withFunds("indexed", "malformed"), 0n, true)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", withFunds("indexed", "inconsistent"), 0n, true)?.kind).toBe("not_verified");
     // an unknown enum value
-    expect(balanceLabel("ready", withFunds("maybe"), 0n)?.kind).toBe("not_verified");
-    expect(balanceLabel("ready", withFunds(undefined), 5n)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", withFunds("maybe"), 0n, true)?.kind).toBe("not_verified");
+    expect(balanceLabel("ready", withFunds(undefined), 5n, true)?.kind).toBe("not_verified");
   });
 
   it("labels a balance from a lagging index as stale", () => {
-    const label = balanceLabel("stale", ready("not_ready", { freshness: "stale" }), 0n);
+    const label = balanceLabel("stale", ready("not_ready", { freshness: "stale" }), 0n, true);
     expect(label?.kind).toBe("stale");
     expect(label?.text).toMatch(/^Stale balance: /);
-    expect(balanceLabel("wrong_chain", undefined, 7n)?.text).toMatch(/^Not verified: /);
+    expect(balanceLabel("wrong_chain", undefined, 7n, true)?.text).toMatch(/^Not verified: /);
+  });
+});
+
+describe("a ready cursor that advances after the last block hint", () => {
+  afterEach(() => vi.useRealTimers());
+
+  // Regression: balance and supply (staleTime Infinity) were refetched only on block hints, reconnect or focus, while
+  // /ready was polled on its own. The final block's hint can be handled before the indexer commits that block; with
+  // no later block, /ready then reported the new cursor but nothing refetched the money, and the old answers were
+  // labelled "Verified zero" / shown as the current indexed supply indefinitely.
+  it("refetches balance and supply for the new cursor and certifies neither until they answered", async () => {
+    vi.useFakeTimers();
+    // root.tsx's defaults: indexed answers never refetch on a timer; only retries are off for the test
+    const client = new QueryClient({ defaultOptions: { queries: { ...QUERY_DEFAULTS.queries, retry: false } } });
+    // What the API answers now: the index is ready at c1, before the final payment's block is committed.
+    const rest = {
+      ready: { status: "ready", checks: { capabilities: "ok" }, coverage: { cursor: "c1" } } as ReadyResponse,
+      balance: "0",
+      supply: "500000000000",
+    };
+    rest.ready.coverage.history_capabilities = { current_funds: "indexed" };
+    const fetched = { balance: 0, supply: 0 };
+    const balance = new QueryObserver(client, {
+      queryKey: ["addresses", { address: "a" }],
+      queryFn: async () => (fetched.balance++, { balance: rest.balance }),
+    });
+    const supply = new QueryObserver(client, {
+      queryKey: ["coinSupply"],
+      queryFn: async () => (fetched.supply++, { circulatingSompi: rest.supply }),
+    });
+    const refresher = createIndexRefresher(client, 1500);
+    // useIndexState's /ready poll; IndexStatus hands every answer's cursor to the refresher
+    const ready = new QueryObserver(client, {
+      ...READY_QUERY,
+      queryFn: async () => structuredClone(rest.ready),
+    });
+    const unsubscribe = [
+      balance.subscribe(() => {}),
+      supply.subscribe(() => {}),
+      ready.subscribe((r) => refresher.onCursor(r.data?.coverage?.cursor)),
+    ];
+    // what the address page and the Dashboard show (useIndexState's `current`)
+    const shown = () => {
+      const r = ready.getCurrentResult().data;
+      const checkpoint = client.getQueryData<IndexCheckpoint>(CHECKPOINT_KEY);
+      const cache = client.getQueryCache();
+      const balanceCurrent = atCheckpoint(checkpoint, r, cache.find({ queryKey: ["addresses", { address: "a" }] }));
+      const supplyCurrent = atCheckpoint(checkpoint, r, cache.find({ queryKey: ["coinSupply"], exact: true }));
+      return {
+        balance: balance.getCurrentResult().data?.balance,
+        label: balanceLabel("ready", r, BigInt(balance.getCurrentResult().data?.balance ?? "0"), balanceCurrent)
+          ?.kind,
+        supply: supplyCurrent ? supply.getCurrentResult().data?.circulatingSompi : undefined,
+      };
+    };
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({ balance: "0", label: "verified_zero", supply: "500000000000" });
+
+    // The final block arrives: its hint is coalesced and the refetch runs before the indexer has committed it.
+    refresher.onBlockEvent();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(shown()).toEqual({ balance: "0", label: "verified_zero", supply: "500000000000" });
+    const before = { ...fetched };
+
+    // The indexer commits: REST moves on and /ready reports cursor c2. No later block, no reconnect, no focus.
+    rest.balance = "100000000";
+    rest.supply = "550000000000";
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    // the balance refetch for c2 is slow; until it answers, the old zero is not certified for c2
+    rest.ready = { ...rest.ready, coverage: { ...rest.ready.coverage, cursor: "c2" } };
+    const slowBalance = balance.options.queryFn;
+    balance.setOptions({
+      ...balance.options,
+      queryFn: async (ctx) => {
+        await held;
+        return (slowBalance as (c: typeof ctx) => Promise<{ balance: string }>)(ctx);
+      },
+    });
+    // the /ready poll (READY_QUERY.refetchInterval; query-core runs no interval timer outside a browser)
+    await vi.advanceTimersByTimeAsync(READY_QUERY.refetchInterval);
+    await ready.refetch();
+    expect(ready.getCurrentResult().data?.coverage.cursor).toBe("c2");
+    expect(shown().balance).toBe("0");
+    expect(shown().label).toBe("not_verified");
+    expect(balanceLabel("ready", ready.getCurrentResult().data, 0n, false)?.text).toBe(
+      `Not verified: ${REFRESHING_TEXT}`,
+    );
+    expect(shown().supply).toBe("550000000000"); // its refetch already answered for c2
+
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({ balance: "100000000", label: undefined, supply: "550000000000" });
+    expect(fetched).toEqual({ balance: before.balance + 1, supply: before.supply + 1 });
+
+    // further /ready polls at the same cursor do not refetch the money again
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(READY_QUERY.refetchInterval);
+      await ready.refetch();
+    }
+    expect(fetched).toEqual({ balance: before.balance + 1, supply: before.supply + 1 });
+    refresher.cancel();
+    unsubscribe.forEach((u) => u());
+    client.clear();
+  });
+
+  it("does not certify a view whose refetch for the new cursor failed", () => {
+    const ready = { status: "ready", checks: {}, coverage: { cursor: "c2" } } as ReadyResponse;
+    const checkpoint = { cursor: "c2", answers: { h: 3 } };
+    expect(atCheckpoint(checkpoint, ready, { queryHash: "h", state: { dataUpdateCount: 3 } } as never)).toBe(false);
+    expect(atCheckpoint(checkpoint, ready, { queryHash: "h", state: { dataUpdateCount: 4 } } as never)).toBe(true);
+    const answered = { queryHash: "h", state: { dataUpdateCount: 9 } } as never;
+    expect(atCheckpoint({ ...checkpoint, cursor: "c1" }, ready, answered)).toBe(false);
+    expect(atCheckpoint(undefined, ready, answered)).toBe(false);
+    // a view first cached after the checkpoint counts from its first answer
+    expect(atCheckpoint(checkpoint, ready, { queryHash: "new", state: { dataUpdateCount: 1 } } as never)).toBe(true);
   });
 });
