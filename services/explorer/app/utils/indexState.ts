@@ -32,6 +32,7 @@ export type IndexState =
   | "ready"
   | "unavailable" // API or database unreachable
   | "wrong_chain"
+  | "node_unavailable" // the node is unreachable: indexing is paused at the cursor, the indexed history is intact
   | "incomplete_history" // the index starts after genesis (pruned source): older history is missing
   | "unverified_chain"
   | "stale"
@@ -44,22 +45,53 @@ export function indexState(ready: ReadyResponse | undefined, failed: boolean): I
   const c = ready.checks ?? {};
   if (c.database === "unavailable") return "unavailable";
   if (c.chain === "wrong_chain") return "wrong_chain";
+  if (nodeUnavailable(ready)) return "node_unavailable";
   if (c.chain === "unverified" || c.index_progress === "incomplete_history") return "incomplete_history";
   if ((c.chain && c.chain !== "ok") || (c.node_chain && c.node_chain !== "ok")) return "unverified_chain";
   if (c.freshness === "stale" || c.freshness === "node_behind_index") return "stale";
   return "not_ready";
 }
 
+/**
+ * The node is down and nothing else is wrong: the indexer lost its only source (SourceFollower records the acceptance
+ * gap "source_unavailable" until a verified node is back), or the API cannot reach the node (node_chain unverified,
+ * freshness unknown) while the index itself is complete. Any other failure keeps its own state: a wrong or unverified
+ * chain, a real coverage gap (pruned start, lagging or wrong-chain source), malformed or inconsistent claims, an
+ * outdated schema or an index that has not started.
+ */
+function nodeUnavailable(ready: ReadyResponse): boolean {
+  const c = ready.checks ?? {};
+  if (c.chain !== "ok" || (c.schema && c.schema !== "ok") || c.coverage) return false;
+  if (c.capabilities && c.capabilities !== "ok" && c.capabilities !== "incomplete") return false;
+  const gaps = (ready.coverage?.incomplete_reason ?? "").split(",").filter(Boolean);
+  if (gaps.length > 0)
+    return c.index_progress === "incomplete_history" && gaps.every((g) => g === "source_unavailable");
+  return c.index_progress === "ok" && c.node_chain === "unverified" && c.freshness === "unknown";
+}
+
 export const INDEX_STATE_TEXT: Record<Exclude<IndexState, "ready">, string> = {
   loading: "Checking the index state.",
   unavailable: "Indexer data is unavailable. Values shown may be missing or out of date.",
   wrong_chain: "The index belongs to a different chain than this explorer expects. Values are not shown as valid.",
+  node_unavailable:
+    "Node unavailable — indexing is paused. Showing data indexed so far; it resumes automatically when the node returns.",
   incomplete_history:
     "The index does not have complete acceptance history. Some blocks or transactions may be unavailable; displayed balances are not verified as complete.",
   unverified_chain: "The index's chain could not be verified. Values are not confirmed.",
   stale: "The index and the connected node are not at a consistent checkpoint. Recent transactions and balances may be missing.",
   not_ready: "The index is not ready yet. Values shown may be incomplete.",
 };
+
+/** The text for a not-ready state, with the indexed DAA score when the node is down and /ready reports the cursor. */
+export function indexStateText(state: Exclude<IndexState, "ready">, ready: ReadyResponse | undefined): string {
+  const daa = ready?.coverage?.cursor_daa_score;
+  if (state === "node_unavailable" && typeof daa === "number")
+    return (
+      `Node unavailable — indexing is paused. Showing data indexed up to DAA ${daa}; ` +
+      "it resumes automatically when the node returns."
+    );
+  return INDEX_STATE_TEXT[state];
+}
 
 /**
  * Coalesces refresh hints: the first hint schedules one run after `delayMs`; hints before it runs are absorbed.
@@ -155,5 +187,5 @@ export function balanceLabel(state: IndexState, ready: ReadyResponse | undefined
       : null;
   }
   if (state === "stale") return { kind: "stale", text: `Stale balance: ${INDEX_STATE_TEXT.stale}` };
-  return { kind: "not_verified", text: `Not verified: ${INDEX_STATE_TEXT[state]}` };
+  return { kind: "not_verified", text: `Not verified: ${indexStateText(state, ready)}` };
 }

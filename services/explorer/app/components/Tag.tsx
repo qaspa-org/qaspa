@@ -1,6 +1,6 @@
 import Tooltip, { TooltipDisplayMode } from "../Tooltip";
 import { useIndexState } from "../hooks/useIndexState";
-import { type IndexState, INDEX_STATE_TEXT } from "../utils/indexState";
+import { type IndexState, indexStateText } from "../utils/indexState";
 import { type OutputKind, type TxKind, networkKind, outputKind, type ScriptLike } from "../utils/qaspa";
 import type { ReactNode } from "react";
 
@@ -149,17 +149,25 @@ const INDEX_TAG: Record<IndexState, [TagTone, string]> = {
   loading: ["neutral", "Checking index"],
   unavailable: ["bad", "Index unavailable"],
   wrong_chain: ["bad", "Wrong chain"],
+  node_unavailable: ["warn", "Node unavailable"],
   incomplete_history: ["warn", "History incomplete"],
   unverified_chain: ["warn", "Chain unverified"],
   stale: ["warn", "Index stale"],
   not_ready: ["warn", "Index not ready"],
 };
-export const IndexTag = ({ state }: { state: IndexState }) => (
-  <Tag
-    tone={INDEX_TAG[state][0]}
-    testId="index-tag"
-    tip={state === "ready" ? "The index is complete and current for the expected chain." : INDEX_STATE_TEXT[state]}
-  >
-    {INDEX_TAG[state][1]}
-  </Tag>
-);
+export const IndexTag = ({ state }: { state: IndexState }) => {
+  const { ready } = useIndexState();
+  return (
+    <Tag
+      tone={INDEX_TAG[state][0]}
+      testId="index-tag"
+      tip={
+        state === "ready"
+          ? "The index is complete and current for the expected chain."
+          : indexStateText(state, ready)
+      }
+    >
+      {INDEX_TAG[state][1]}
+    </Tag>
+  );
+};

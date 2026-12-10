@@ -312,7 +312,9 @@ test("node, API and socket restarts under an open page recover without a reload"
   // The node stops (its miners too): the API's /ready is not_ready, the page says so; the socket stays connected.
   await step("node-stop");
   await expect(status).toBeVisible({ timeout: 60_000 });
-  expect(await status.getAttribute("data-state")).not.toBe("ready");
+  // the real status: the node is unreachable and indexing paused, not "incomplete history"
+  await expect(status).toHaveAttribute("data-state", "node_unavailable", { timeout: 60_000 });
+  await expect(status).toHaveText(/^Node unavailable — indexing is paused\. Showing data indexed up to DAA \d+;/);
   await shot(`2-node-down-${await status.getAttribute("data-state")}`);
   const opened = ws.opened;
   await step("node-start");

@@ -2,7 +2,9 @@ import {
   balanceLabel,
   createIndexRefresher,
   createRefreshCoalescer,
+  INDEX_STATE_TEXT,
   indexState,
+  indexStateText,
   QUERY_DEFAULTS,
   type ReadyResponse,
 } from "./indexState";
@@ -29,6 +31,92 @@ describe("indexState", () => {
     expect(indexState(ready("not_ready", { chain: "ok", freshness: "node_behind_index" }), false)).toBe("stale");
     expect(indexState(ready("not_ready", { chain: "ok", freshness: "stale" }), false)).toBe("stale");
     expect(indexState(ready("not_ready", { chain: "ok", index_progress: "not_started" }), false)).toBe("not_ready");
+  });
+});
+
+// /ready as services/api/cmd/api/ready.go returns it while the node is stopped: the indexer recorded
+// source_unavailable (SourceFollower) and the API cannot read the node's DAA score.
+const nodeDown = (incomplete_reason = "source_unavailable", extra: Record<string, string> = {}): ReadyResponse => ({
+  status: "not_ready",
+  checks: {
+    database: "ok",
+    schema: "ok",
+    index_progress: incomplete_reason ? "incomplete_history" : "ok",
+    chain: "ok",
+    node_chain: "unverified",
+    freshness: "unknown",
+    capabilities: incomplete_reason ? "incomplete" : "ok",
+    ...extra,
+  },
+  coverage: {
+    history_from_genesis: true,
+    cursor: "c0ffee",
+    cursor_daa_score: 4321,
+    network_name: "kaspa-devnet",
+    ...(incomplete_reason ? { incomplete_reason } : {}),
+  },
+});
+
+describe("node unavailable", () => {
+  const text =
+    "Node unavailable — indexing is paused. Showing data indexed up to DAA 4321; it resumes automatically when the node returns.";
+
+  it("names a stopped node instead of incomplete history", () => {
+    expect(indexState(nodeDown(), false)).toBe("node_unavailable");
+    // the API lost the node before the indexer recorded the gap
+    expect(indexState(nodeDown(""), false)).toBe("node_unavailable");
+    // the indexer lost the node, the API still reaches it
+    expect(indexState(nodeDown("source_unavailable", { node_chain: "ok", freshness: "ok" }), false)).toBe(
+      "node_unavailable",
+    );
+    expect(indexStateText("node_unavailable", nodeDown())).toBe(text);
+    expect(balanceLabel("node_unavailable", nodeDown(), 0n)).toEqual({
+      kind: "not_verified",
+      text: `Not verified: ${text}`,
+    });
+  });
+
+  it("says what is indexed even without a cursor DAA score", () => {
+    const r = nodeDown();
+    delete r.coverage.cursor_daa_score;
+    expect(indexStateText("node_unavailable", r)).toBe(
+      "Node unavailable — indexing is paused. Showing data indexed so far; it resumes automatically when the node returns.",
+    );
+  });
+
+  it("keeps every other failure's own state while the node is down", () => {
+    const api = (r: ReadyResponse) => indexState(r, false);
+    expect(indexState(undefined, true)).toBe("unavailable");
+    expect(api(nodeDown("source_unavailable", { database: "unavailable" }))).toBe("unavailable");
+    expect(api(nodeDown("source_unavailable", { chain: "wrong_chain" }))).toBe("wrong_chain");
+    // a pruned index (history not from genesis) is incomplete history, node or not
+    expect(api(nodeDown("source_unavailable", { chain: "unverified" }))).toBe("incomplete_history");
+    expect(api(nodeDown("", { chain: "unverified" }))).toBe("incomplete_history");
+    // a real coverage gap next to the outage, or another source reason, stays incomplete history
+    expect(api(nodeDown("source_unavailable,mapper_gap"))).toBe("incomplete_history");
+    expect(api(nodeDown("source_lagging"))).toBe("incomplete_history");
+    expect(api(nodeDown("source_wrong_chain"))).toBe("incomplete_history");
+    expect(api(nodeDown("source_history_unavailable"))).toBe("incomplete_history");
+    // claims or metadata that do not hold are not explained away by the outage
+    expect(api(nodeDown("source_unavailable", { capabilities: "malformed" }))).toBe("incomplete_history");
+    expect(api(nodeDown("source_unavailable", { capabilities: "inconsistent" }))).toBe("incomplete_history");
+    expect(api(nodeDown("source_unavailable", { coverage: "inconsistent" }))).toBe("incomplete_history");
+    expect(api(nodeDown("", { schema: "outdated" }))).toBe("unverified_chain");
+    expect(api(nodeDown("", { chain: "unconfigured", node_chain: "unconfigured" }))).toBe("unverified_chain");
+    // an index that never started, or whose cursor block is missing, is not "paused"
+    expect(api(nodeDown("", { index_progress: "not_started" }))).toBe("unverified_chain");
+    // a reachable node: stale or behind keeps its message
+    expect(api(nodeDown("", { node_chain: "ok", freshness: "stale" }))).toBe("stale");
+    expect(api(nodeDown("", { node_chain: "ok", freshness: "node_behind_index" }))).toBe("stale");
+  });
+
+  it("leaves the other states' texts unchanged", () => {
+    const others = ["unavailable", "wrong_chain", "incomplete_history", "unverified_chain", "stale", "not_ready"] as const;
+    for (const s of others) expect(indexStateText(s, nodeDown())).toBe(INDEX_STATE_TEXT[s]);
+    expect(INDEX_STATE_TEXT.incomplete_history).toMatch(/^The index does not have complete acceptance history\./);
+    expect(INDEX_STATE_TEXT.unavailable).toBe(
+      "Indexer data is unavailable. Values shown may be missing or out of date.",
+    );
   });
 });
 
