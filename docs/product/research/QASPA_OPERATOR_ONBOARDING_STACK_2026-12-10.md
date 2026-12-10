@@ -1,7 +1,7 @@
 # Qaspa operator onboarding: reuse-first stack and launch path
 
 **Status:** research / architecture proposal only. No implementation authorization is implied.
-**Baseline inspected:** master candidate `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`; existing Qaspa pilot, Stratum bridge, Docker Compose, Admin, Services release/runbook, and Public Testnet readiness plan.
+**Baseline inspected:** master candidate `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`; existing Qaspa pilot, Stratum bridge, Docker Compose, Admin, Services application stack, pilot-referenced external release-bundle handoff, and Public Testnet readiness plan.
 **Decision sought:** approve a minimal operator experience for independent full nodes and ASIC miners without building a new platform.
 
 ## Executive recommendation
@@ -46,7 +46,7 @@ The miner needs:
 5. reconnect/failover instructions and support for device firmware quirks;
 6. the Bridge's existing local dashboard/metrics, if enabled privately; no Qaspa miner app or public Admin is required.
 
-The miner should **not** need to install a full node, PostgreSQL, indexer, Explorer or Qaspa Admin if connecting to a separately operated bridge/pool. For solo mining, it can point to an operator-provided bridge. If the miner wants to self-host, the documented advanced path is node + bridge + ASIC.
+The miner should **not** need to install a full node, PostgreSQL, indexer, Explorer or Qaspa Admin if connecting to a separately operated bridge endpoint. The initial qualified path is solo mining through the existing Bridge; a future pool is a separate, not-yet-qualified service. If the miner wants to self-host, the documented advanced path is node + bridge + ASIC.
 
 ## Proposed minimal architecture
 
@@ -70,7 +70,7 @@ ASIC HOST / MINER SITE
 
 OPTIONAL SERVICES HOST (separate role)
   existing Indexer -> PostgreSQL -> API/Socket.IO -> Explorer
-  existing release bundle + runbook
+  optional Services application stack (separate); external node release-bundle source not yet located
   Admin is excluded from external operator stack; team-only controller is separate
 ```
 
@@ -673,7 +673,7 @@ For one public node, systemd already provides lifecycle, boot start, restart pol
 
 If this fails due to node lifecycle requirements, revisit. Do not assume pilot can be trimmed without regression. Choose one process owner per daemon.
 
-## Review D — Services release bundle may be wrong package boundary for node-only users
+## Review D — Services application stack is not a node-only release package
 
 Services runbook owns Indexer/PostgreSQL/API/Socket/Explorer and explicitly warns not to run node/mine/whole-stop commands over pilot-owned processes. Reuse artifact verification, release discipline and CI patterns, but do not force the Services package onto node-only operators.
 
