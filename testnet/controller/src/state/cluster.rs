@@ -276,14 +276,7 @@ mod tests {
     }
 
     fn sample() -> NodeMetrics {
-        NodeMetrics {
-            block_count: 20,
-            header_count: 20,
-            virtual_daa_score: 19,
-            peer_count: 2,
-            mempool_size: 3,
-            is_synced: true,
-        }
+        NodeMetrics { block_count: 20, header_count: 20, virtual_daa_score: 19, peer_count: 2, mempool_size: 3, is_synced: true }
     }
 
     #[test]
