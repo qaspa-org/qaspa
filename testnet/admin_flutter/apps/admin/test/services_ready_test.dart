@@ -1,0 +1,91 @@
+import 'dart:convert';
+
+import 'package:admin_data/admin_data.dart';
+import 'package:admin_domain/admin_domain.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+// Shape of services/api/cmd/api/ready.go.
+const _notReady = {
+  'status': 'not_ready',
+  'checks': {
+    'database': 'ok',
+    'schema': 'ok',
+    'index_progress': 'ok',
+    'chain': 'ok',
+    'node_chain': 'ok',
+    'freshness': 'stale',
+    'capabilities': 'ok',
+  },
+  'coverage': {
+    'network_name': 'qaspa-pq-devnet-1',
+    'cursor': 'abc',
+    'cursor_daa_score': 1000,
+    'node_virtual_daa_score': 1250,
+    'history_from_genesis': true,
+    'history_start_hash': 'gen',
+  },
+};
+
+void main() {
+  test('a 503 /ready body is parsed, not treated as an outage', () async {
+    final repo = HttpServicesReadyRepository(
+      baseUrl: 'http://127.0.0.1:8080',
+      client: MockClient((req) async {
+        expect(req.method, 'GET');
+        expect(req.url.toString(), 'http://127.0.0.1:8080/ready');
+        return http.Response(jsonEncode(_notReady), 503);
+      }),
+    );
+
+    final ready = await repo.getReady();
+
+    expect(ready.isReady, isFalse);
+    expect(ready.checks['freshness'], 'stale');
+    expect(ready.checks.length, 7);
+    expect(ready.networkName, 'qaspa-pq-devnet-1');
+    expect(ready.daaLag, 250);
+    expect(ready.historyFromGenesis, isTrue);
+    expect(ready.summary, 'Index and node are not at a consistent checkpoint.');
+  });
+
+  test('ready status and missing coverage fields', () {
+    final ready = ServicesReady.fromJson({
+      'status': 'ready',
+      'checks': {'database': 'ok'},
+      'coverage': <String, dynamic>{},
+    });
+    expect(ready.isReady, isTrue);
+    expect(ready.daaLag, isNull);
+    expect(ready.summary, 'Index ready for the expected chain.');
+  });
+
+  test('other HTTP errors are reported as failures', () async {
+    final repo = HttpServicesReadyRepository(
+      baseUrl: 'http://127.0.0.1:8080',
+      client: MockClient((_) async => http.Response('boom', 500)),
+    );
+    await expectLater(repo.getReady(), throwsA(isA<NetworkException>()));
+  });
+
+  test('watch-only API client refuses POST and DELETE before sending', () async {
+    var sent = 0;
+    final client = AdminApiClient(
+      baseUrl: 'http://127.0.0.1:8081',
+      client: MockClient((_) async {
+        sent++;
+        return http.Response('{}', 200);
+      }),
+    )..watchOnly = true;
+    await expectLater(
+      client.post('/api/v1/nodes/n1/stop'),
+      throwsA(isA<OperationException>()),
+    );
+    await expectLater(
+      client.delete('/api/v1/miners/m1'),
+      throwsA(isA<OperationException>()),
+    );
+    expect(sent, 0);
+  });
+}

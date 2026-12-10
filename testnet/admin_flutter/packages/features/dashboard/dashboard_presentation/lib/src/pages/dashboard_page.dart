@@ -1,4 +1,5 @@
 import 'package:admin_design_system/admin_design_system.dart';
+import 'package:admin_domain/admin_domain.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:get_it/get_it.dart';
@@ -6,6 +7,7 @@ import 'package:get_it/get_it.dart';
 import '../module/dashboard_module.dart';
 import '../stores/dashboard_store.dart';
 import '../widgets/cluster_stats_grid.dart';
+import '../widgets/services_status_card.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
@@ -65,39 +67,44 @@ class _DashboardContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final store = GetIt.instance<DashboardStore>();
 
-    return Observer(
-      builder: (_) {
-        if (store.isLoading && !store.hasStats) {
-          return const LoadingIndicator(message: 'Loading cluster stats...');
-        }
-
-        if (store.error != null && !store.hasStats) {
-          return ErrorView(
-            title: 'Failed to load stats',
-            message: store.error,
-            onRetry: store.refresh,
-          );
-        }
-
-        return RefreshIndicator(
-          onRefresh: store.refresh,
-          child: SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(AdminSpacing.lg),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Cluster Overview',
-                  style: Theme.of(context).textTheme.headlineMedium,
-                ),
-                const SizedBox(height: AdminSpacing.lg),
-                ClusterStatsGrid(store: store),
-              ],
+    return RefreshIndicator(
+      onRefresh: store.refresh,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(AdminSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Shown even when the testnet controller is absent (e.g. the closed pilot).
+            ServicesStatusCard(
+              repository: GetIt.instance<ServicesReadyRepository>(),
             ),
-          ),
-        );
-      },
+            const SizedBox(height: AdminSpacing.lg),
+            Text(
+              'Cluster Overview',
+              style: Theme.of(context).textTheme.headlineMedium,
+            ),
+            const SizedBox(height: AdminSpacing.lg),
+            Observer(
+              builder: (_) {
+                if (store.isLoading && !store.hasStats) {
+                  return const LoadingIndicator(
+                    message: 'Loading cluster stats...',
+                  );
+                }
+                if (store.error != null && !store.hasStats) {
+                  return ErrorView(
+                    title: 'Testnet controller unavailable',
+                    message: store.error,
+                    onRetry: store.refresh,
+                  );
+                }
+                return ClusterStatsGrid(store: store);
+              },
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -1,0 +1,157 @@
+import 'dart:async';
+
+import 'package:admin_design_system/admin_design_system.dart';
+import 'package:admin_domain/admin_domain.dart';
+import 'package:flutter/material.dart';
+
+/// Services API readiness (`GET /ready`): status, each check, network and index cursor vs node DAA.
+/// Read-only: polls every [interval]; works without the testnet controller.
+class ServicesStatusCard extends StatefulWidget {
+  final ServicesReadyRepository repository;
+  final Duration interval;
+
+  const ServicesStatusCard({
+    super.key,
+    required this.repository,
+    this.interval = const Duration(seconds: 10),
+  });
+
+  @override
+  State<ServicesStatusCard> createState() => _ServicesStatusCardState();
+}
+
+class _ServicesStatusCardState extends State<ServicesStatusCard> {
+  Timer? _timer;
+  ServicesReady? _ready;
+  String? _error;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+    _timer = Timer.periodic(widget.interval, (_) => _refresh());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    if (_loading) return;
+    setState(() => _loading = true);
+    try {
+      final ready = await widget.repository.getReady();
+      if (mounted) {
+        setState(() {
+          _ready = ready;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _ready = null;
+          _error = e.toString();
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final secondary = theme.brightness == Brightness.dark
+        ? AdminColors.textSecondaryDark
+        : AdminColors.textSecondaryLight;
+    final ready = _ready;
+    final badge = switch ((ready, _error)) {
+      (_, String _) => const StatusBadge(label: 'unreachable', status: StatusType.error),
+      (ServicesReady r, _) when r.isReady =>
+        const StatusBadge(label: 'ready', status: StatusType.success),
+      (ServicesReady r, _) => StatusBadge(label: r.status, status: StatusType.warning),
+      _ => const StatusBadge(label: 'checking', status: StatusType.info),
+    };
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(AdminSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.dns_outlined, color: AdminColors.info),
+                const SizedBox(width: AdminSpacing.sm),
+                Text('Services API', style: theme.textTheme.titleMedium),
+                const SizedBox(width: AdminSpacing.sm),
+                badge,
+                const Spacer(),
+                Flexible(
+                  child: Text(
+                    '${widget.repository.baseUrl}/ready',
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(color: secondary),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Refresh',
+                  onPressed: _loading ? null : _refresh,
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+            const SizedBox(height: AdminSpacing.sm),
+            if (_error != null)
+              Text(_error!, style: theme.textTheme.bodySmall?.copyWith(color: AdminColors.error))
+            else if (ready != null) ...[
+              Text(ready.summary, style: theme.textTheme.bodyMedium),
+              const SizedBox(height: AdminSpacing.md),
+              Wrap(
+                spacing: AdminSpacing.sm,
+                runSpacing: AdminSpacing.sm,
+                children: [
+                  for (final check in ready.checks.entries)
+                    StatusBadge(
+                      label: '${check.key}: ${check.value}',
+                      status: check.value == 'ok' ? StatusType.success : StatusType.warning,
+                      showDot: false,
+                    ),
+                ],
+              ),
+              const SizedBox(height: AdminSpacing.md),
+              _row('Network', ready.networkName ?? '-', secondary),
+              _row('Index cursor DAA', '${ready.cursorDaaScore ?? '-'}', secondary),
+              _row('Node virtual DAA', '${ready.nodeVirtualDaaScore ?? '-'}', secondary),
+              _row('Index lag (DAA)', '${ready.daaLag ?? '-'}', secondary),
+              _row(
+                'History from genesis',
+                switch (ready.historyFromGenesis) { true => 'yes', false => 'no', null => '-' },
+                secondary,
+              ),
+              if (ready.incompleteReason != null)
+                _row('Incomplete reason', ready.incompleteReason!, secondary),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _row(String label, String value, Color labelColor) => Padding(
+        padding: const EdgeInsets.only(bottom: AdminSpacing.xs),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 180,
+              child: Text(label, style: TextStyle(color: labelColor)),
+            ),
+            Expanded(child: SelectableText(value)),
+          ],
+        ),
+      );
+}

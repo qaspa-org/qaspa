@@ -5,6 +5,7 @@ library admin_data;
 export 'src/clients/admin_api_client.dart';
 export 'src/clients/events_websocket_client.dart';
 export 'src/clients/logs_websocket_client.dart';
+export 'src/clients/services_ready_client.dart';
 
 // Repositories
 export 'src/repositories/cluster_repository_impl.dart';

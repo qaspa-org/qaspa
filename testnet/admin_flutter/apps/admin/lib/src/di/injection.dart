@@ -1,5 +1,6 @@
 import 'package:get_it/get_it.dart';
 import 'package:admin_data/admin_data.dart';
+import 'package:admin_domain/admin_domain.dart';
 import 'package:dashboard_domain/dashboard_domain.dart';
 import 'package:dashboard_presentation/dashboard_presentation.dart';
 import 'package:nodes_domain/nodes_domain.dart';
@@ -17,6 +18,16 @@ final getIt = GetIt.instance;
 Future<void> configureDependencies() async {
   // Core - Data layer
   configureAdminDataDependencies(getIt);
+
+  // Services API readiness (GET /ready). The release bundle / closed pilot serves the API on 127.0.0.1:8080.
+  getIt.registerLazySingleton<ServicesReadyRepository>(
+    () => HttpServicesReadyRepository(
+      baseUrl: const String.fromEnvironment(
+        'SERVICES_API_URL',
+        defaultValue: 'http://127.0.0.1:8080',
+      ),
+    ),
+  );
 
   // Dashboard feature
   configureDashboardDomainDependencies(getIt);
