@@ -30,7 +30,7 @@ The operator needs:
 2. a dedicated unprivileged service account and persistent data directory;
 3. the exact approved network profile, Genesis/Chain ID, P2P/bootstrap configuration and storage mode;
 4. P2P reachability and identity/sync checks;
-5. systemd lifecycle/restart policy, bounded logs and resource guidance;
+5. one clearly designated lifecycle owner, boot-time restart policy, bounded logs and resource guidance;
 6. safe in-place compatible upgrade, explicit incompatible-upgrade warning, backup/restore and rollback guidance;
 7. an optional local Admin/Grafana view, not an exposed unauthenticated RPC.
 
@@ -78,7 +78,7 @@ OPTIONAL SERVICES HOST (separate role)
 
 ### Control-plane choice
 
-- **systemd + native binaries:** recommended for persistent independent Linux node and bridge operators. Native processes avoid container/network/storage indirection and fit the existing Linux x86_64 qualification target. The current pilot already uses pidfd-safe process identity and persistent state, but systemd should own host boot/service supervision for the public operator installation; do not run two supervisors over the same processes.
+- **Native binaries + one lifecycle owner:** preferred for persistent independent Linux node operators. The current pilot already owns process identity, locking, start/stop/status/logs and persistent state. Do not put systemd in charge of the same process while pilot also supervises it. For a public operator package, choose exactly one: either a systemd unit directly executes `kaspad` (and a separate unit executes the bridge), with pilot reduced to test-only use; or extend the pilot's existing process manager for operator use and let systemd start only that one manager. The first is simpler for a single node; the second reuses more current code. Decide after a narrow prototype and recovery test, not by layering both.
 - **Docker Compose:** keep for local development, demo stacks and a one-command disposable evaluation. It is already present, but its current devnet compose is not a public operator deployment: it has fixed development profile, dev credentials, a privileged controller/Docker socket mount, local-only port mappings and multiple demo services. Do not publish it as a production template unchanged.
 - **Kubernetes/Helm/Ansible/Terraform:** do not introduce for first Testnet. These add a platform and operational learning curve before there is a demonstrated multi-host fleet need. Ansible may be a later optional automation wrapper around the same pinned artifacts/systemd unit, not a new runtime architecture.
 - **Desktop app/Kaspa NG:** do not fork or adopt as the Qaspa operator product. Kaspa NG is a Kaspa-specific wallet/node/visualizer app, not a headless Qaspa fleet deployer or ASIC onboarding system. Reuse concepts, not its application or network identity assumptions.
@@ -169,7 +169,7 @@ Kaspa's official build page provides a deliberately ephemeral Docker command tha
 
 Do not conflate the two. A persistent independent node should use native systemd as the primary documented path.
 
-Reference: https://www.kaspa.org/build
+Reference inspected: current official Kaspa build page.
 
 ## Recommended deliverables and order
 
@@ -260,3 +260,58 @@ This is a scoped rehearsal, not proof of network decentralization. Public launch
 10. Prometheus Node Exporter: https://grafana.com/oss/prometheus/exporters/node-exporter/
 
 Kaspa ecosystem tools are not assumed Qaspa-compatible. All binaries, configs, identity, payout handling and upgrade compatibility must be tested against Qaspa's exact candidate and public Testnet manifest.
+
+
+## Additional source-level findings and architecture corrections
+
+### kHOST is a pattern reference, not a drop-in dependency
+
+The source-level review confirms kHOST is Linux-only, uses Rust/systemd/NGINX, prompts for sudo privileges, installs its own node configuration and uses its own maintained origins/branches. Its README warns that prior configurations should be disabled/removed and existing data directories may be reused. Its config source hardcodes Aspectron origins for supported Kaspa networks. Therefore:
+- Do not install kHOST on a Qaspa operator host or fork it as a dependency.
+- Borrow the interactive deployment checklist, systemd/NGINX operational patterns and service-status UX only.
+- A Qaspa installer must preserve existing data/config by default and refuse unknown/incompatible profile rather than replacing it.
+- Keep Qaspa release origin, artifact digest, profile, Chain ID and Genesis in our own reviewed release manifest.
+
+### Stratum Bridge gives us more than a protocol adapter
+
+The inspected bridge documentation describes external-node mode, per-instance Stratum ports, per-instance Prometheus endpoints, a web dashboard, worker/session metrics, shares, stale/invalid counts and found blocks. Its own documentation labels the bridge beta and gives example ASIC compatibility for IceRiver, Bitmain, BzMiner and Goldshell. These are upstream compatibility claims, not Qaspa qualification. Qaspa already has a local bridge and Qaspa-specific expected identity and 70-character PQ payout path. The practical gap is a tested device/firmware matrix and a correct operator guide, not another bridge or dashboard.
+
+### Existing Qaspa boundaries that materially affect the design
+
+- The pilot README explicitly says it owns node/miner processes only; Services, Wallet, release installation and backup/restore remain separate. It uses Linux x86_64, Python 3.11+, pidfd and a preverified binary directory, and stores state outside the checkout. Its current topology is three private nodes and two software miners, not a one-node public operator install.
+- The pilot currently already owns PID identity, flock, start/stop/status/logs and process cleanup. Adding independent systemd restart management for those same PIDs would create two supervisors. A future node operator unit must either directly own the node process or own only the pilot manager.
+- The Qaspa bridge guide is a controlled-devnet procedure, not a public profile. It currently binds Stratum to loopback and requires an explicit private LAN bind for a separate ASIC; node gRPC and Wallet Borsh stay private. The bridge guide explicitly requires the full payout address and warns against truncation. Public operator settings must come from the approved future manifest.
+- Existing Compose includes a development-only profile, fixed test credentials, local port bindings, a controller with Docker socket access, and optional demo components. It is not safe to rename this file or expose its ports and call it a public operator deployment.
+- The existing Admin is useful for the shared pilot but is not a dependency for a remote node operator or ASIC. The bridge already has a suitable per-host mining dashboard/metrics surface. A second mandatory Prometheus/Grafana stack would increase install burden.
+
+### Systemd versus pilot: explicit one-owner rule
+
+Do not implement both process managers for one daemon. For a public single-node operator, a native systemd unit directly launching `kaspad` is likely the smallest production path: systemd already handles boot startup, restart policy, journal logs and service sandboxing. Reuse the pilot's preflight/identity checks as a one-shot `ExecStartPre`/installer check only if those checks can be safely separated; do not let pilot also spawn or signal the systemd-owned PID. Alternatively, if we deliberately generalize pilot, systemd should supervise only pilot. The choice needs a tiny proof-of-concept and restart/upgrade test before coding a custom CLI.
+
+Use systemd hardening settings such as `ProtectSystem=strict`, `ProtectHome=`, `NoNewPrivileges=` and explicit writable state/log directories only after validating the node's actual file/socket needs. The systemd docs recommend a read-only filesystem posture for long-running services but note its limits. Do not cargo-cult a unit that prevents RocksDB, sockets, logs or upgrades from working.
+
+### Docker: two sharply distinct uses
+
+The official Kaspa quickstart's Docker command is intentionally ephemeral: it exposes gRPC but has no persistent volume and no inbound P2P. It is a developer smoke test, not an operator node. Docker's own production guidance requires a production override for ports, volumes, environment, restart policy and service topology. Qaspa's current Compose is a local development stack. Keep it for local/demo; if later a persistent container image is demanded, create a separate hardened profile with named persistent volumes, pinned image digests, correct UID/GID, read-only root filesystem where possible, explicit P2P port, private RPC, backup/restore and no Docker socket mount. This is a future alternative, not an MVP prerequisite.
+
+### Operator onboarding is a two-sided infrastructure task, not an Explorer project
+
+No new Developer Portal, Explorer or Indexer is proposed. Full-node onboarding must prove a clean host can install, join the approved network, stay synced, reboot, upgrade compatibly and recover its data. ASIC onboarding must prove a real device can connect to a reachable Stratum endpoint, receive jobs, submit valid shares, cause node-accepted blocks where expected, and trace the correct PQ payout through maturity. Report shares, accepted blocks and spendable rewards as different metrics.
+
+### Revised minimal first implementation
+
+1. Publish one immutable, signed or otherwise authenticated release manifest and matching node/bridge/miner artifact digests; installer verifies it before execution. A checksum downloaded from the same untrusted endpoint alone is not authenticity.
+2. Node role: one Linux x86_64 install/check/status/start/stop/logs/upgrade/recovery path. Prefer systemd direct ownership for the public single-node role unless a small pilot-generalization spike proves simpler without dual supervision. Persistent data is separate from replaceable binaries.
+3. Miner role: no mandatory Qaspa agent on ASIC. Supply a one-page device-neutral Stratum sheet plus per-model/firmware verified profiles; use bridge's own dashboard and metrics. Self-hosted solo path is node + bridge; connecting to a separately operated endpoint does not require local node, Services, DB, Explorer or Admin.
+4. Optional monitoring: bridge dashboard/Prometheus metrics first. Add Node Exporter only when host CPU/RAM/disk telemetry is required; do not bundle Grafana/Prometheus as a required dependency. Existing Admin may monitor the shared pilot, not act as remote public fleet manager.
+5. Optional Docker quickstart: disposable local smoke environment only. Persistent Docker operator deployment remains a separate option if actual operator demand supports it.
+6. Non-author Linux rehearsal: install from release artifacts only, verify manifest, join approved identity, reboot, compatible upgrade, backup/recovery and a real PQ payout path. ASIC rehearsal separately tests a named model and firmware.
+
+## Evidence limitations
+
+- This is a source/documentation research pass, not a live install on a fresh public-Testnet host.
+- No Qaspa public Genesis/Chain ID/seeds exist in this document; C/N must supply the approved manifest. Current `pq-devnet-1` values must not be copied into public instructions.
+- No physical ASIC/firmware is claimed qualified by upstream Kaspa bridge or HiveOS instructions.
+- No performance or hardware sizing numbers are inferred from the Kaspa community dashboard/wiki.
+- The 2023 HiveOS guide is historical and needs revalidation against current firmware and the Qaspa payout length.
+- No third-party software is proposed as a mandatory runtime dependency.
