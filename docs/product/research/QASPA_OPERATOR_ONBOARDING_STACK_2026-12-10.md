@@ -1319,3 +1319,42 @@ These canonical documents explicitly keep public identity/bootstrap separate fro
 The first public operator package must consume the canonical manifest (network profile, immutable identity, genesis, Qaspa seed inventory, ports, node/bridge/wallet compatibility and release version). It must reject missing/unknown identity and never infer it from an HRP, display name, port, protocol version or DNS domain.
 
 **What can proceed independently:** source/release packaging research, systemd unit prototype on disposable non-public test profile, bridge release reproducibility, ASIC firmware field-length testing against the controlled bridge harness, support docs and clean-host generic installation. **What cannot be truthfully completed before P0-03/G1:** public endpoint/seed configuration, public node join E2E, public cross-network rejection receipt, external public operator recruitment and a public launch claim.
+
+
+## Node CLI/source audit — deployment defaults and why the pilot cannot be repurposed
+
+Inspected current `kaspad/src/args.rs`, `kaspad/src/daemon.rs`, `kaspad/src/main.rs`, and `testnet/pilot/pilot.py`.
+
+### Verified CLI/runtime behavior
+
+- `--appdir` controls the base data directory; the daemon appends a network-specific directory and `datadir`. Logs similarly use the configured logdir or the app directory's network-scoped log path.
+- `--listen` is documented to default to all interfaces for P2P. `--rpclisten` defaults to loopback. wRPC Borsh/JSON listeners are separately configurable. A public unit must set P2P exposure intentionally and explicitly bind gRPC/wRPC to loopback/private addresses.
+- The daemon creates the UTXO index under the node's network-scoped database path when `--utxoindex` is enabled. This can materially increase disk and file-descriptor needs; do not enable it by default for a P2P-only node unless the chosen operator role needs it.
+- The node requests a soft file-descriptor limit of 8192 and warns/fails below a minimum of 4096. A systemd unit must set/verify `LimitNOFILE` accordingly rather than relying on an interactive shell's ulimit.
+- The current `--pq-devnet` mode is intentionally isolated: it enforces loopback listeners and explicit peers and rejects non-loopback P2P/RPC/wRPC/external addresses. It is not a public operator profile and must not be used as the basis for public network deployment.
+- The pilot passes `--pq-devnet`, `--utxoindex`, `--enable-unsynced-mining`, `--disable-upnp`, `--nodnsseed`, three node-specific appdirs, loopback P2P/RPC/wRPC endpoints and explicit peer links. It is a controlled local multi-node rehearsal, not a template for public node flags.
+- Pilot has Python pidfd and process-fingerprint protections, but a normal public node under systemd should be directly owned by systemd; do not wrap it in the pilot's process manager.
+
+### Consequences for the future systemd prototype
+
+A future unit should be generated only from the approved public manifest and the exact candidate CLI. It should:
+- run a dedicated unprivileged service user;
+- use explicit `--appdir` and `--logdir` outside the immutable release directory;
+- set `LimitNOFILE=8192` (then verify actual process limits);
+- explicitly configure public P2P listen/advertised address and keep gRPC/wRPC private unless the operator opts into a separately secured RPC role;
+- not pass `--pq-devnet`, `--testnet` or inherited Kaspa DNS seed flags for a Qaspa public profile unless the approved profile explicitly defines their correct behavior;
+- enable `--utxoindex` only for an optional service/indexing role with measured storage requirements;
+- not enable mining in the full-node service;
+- use systemd's restart/journal semantics and one process owner;
+- fail closed if the manifest identity is missing or does not match the binary's supported profile.
+
+Do not publish a copy-paste unit yet: the public P0-03/G1 identity and seed contract remains open, and public CLI configuration must be reconciled with that owner-approved contract first.
+
+### Updated operator role split
+
+- **P2P Full Node:** kaspad, P2P port, private RPC, no wallet, no PostgreSQL, no UTXO index unless needed, no miner.
+- **RPC/Indexer Provider (optional):** node plus explicitly selected UTXO index and Services bundle; separate disk profile and public RPC security policy.
+- **Bridge Operator:** existing Rust Bridge, private node RPC, restricted Stratum listener, private/disabled dashboard and metrics.
+- **ASIC Owner:** vendor UI/HiveOS settings only when using a trusted bridge; no node or bridge installation required.
+
+This role split is more accurate than a single "Full Node Operator" package that silently enables the UTXO index and application services.
