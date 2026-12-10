@@ -111,7 +111,7 @@ Research was performed across upstream Rusty Kaspa release/docs, Kaspa's officia
 
 ### 1. kHOST — strongest existing node-deployment pattern
 
-Repository: https://github.com/aspectron/khost
+Repository: `aspectron/khost`
 Docs: https://kaspa.aspectron.org/rpc/khost.html
 
 kHOST is a Linux deployment automation tool for Rusty Kaspa nodes. It builds/deploys nodes, configures systemd and NGINX RPC reverse proxy, and is used by Kaspa Public Node Network contributors. It documents a simple CLI install path (`cargo install khost`) and warns that it replaces its own node configuration and may reuse existing data directories.
@@ -122,8 +122,8 @@ kHOST is a Linux deployment automation tool for Rusty Kaspa nodes. It builds/dep
 
 ### 2. Rusty Kaspa official Stratum Bridge — reuse directly
 
-Docs: https://github.com/kaspanet/rusty-kaspa/blob/master/bridge/docs/README.md
-Upstream: https://github.com/kaspanet/rusty-kaspa
+Docs: `bridge/docs/README.md` in upstream Rusty Kaspa source
+Upstream: upstream Rusty Kaspa repository
 
 The upstream bridge supports external-node mode, configurable Stratum listeners, per-instance Prometheus ports, worker/share/block statistics, optional web dashboard and miner compatibility notes for IceRiver, Bitmain, BzMiner and Goldshell. The upstream documentation also calls the bridge beta and documents dashboard/API configuration and metrics.
 
@@ -137,15 +137,15 @@ Kaspa's community mining wiki and lolMiner HiveOS guide show the operator's fami
 
 References:
 - https://wiki.kaspa.org/mining
-- https://github.com/Lolliedieb/lolMiner-releases/wiki/Guide-KStratum-in-HiveOS-%28Kaspa-Mining-directly-to-a-Node%29
-- https://github.com/k9crypto/kaspa-stratum-bridge
+- lolMiner KStratum/HiveOS guide
+- community Stratum adapter source
 
 ### 4. Kaspa NG and deprecated KDX — reference only, not operator stack
 
 Kaspa NG is a cross-platform desktop app incorporating a Rusty Kaspa node, wallet, CLI and DAG visualizer; KDX is deprecated in favour of Kaspa NG. These are useful examples of an integrated desktop experience, but they solve a desktop-wallet/node UX, not headless server operations, remote node hosting, Qaspa identity or ASIC site setup.
 
 References:
-- https://github.com/aspectron/kaspa-ng
+- `aspectron/kaspa-ng`
 - https://kdx.app/
 
 ### 5. Monitoring: reuse Prometheus/Grafana patterns only if existing bridge/Admin metrics are insufficient
@@ -248,14 +248,14 @@ This is a scoped rehearsal, not proof of network decentralization. Public launch
 
 ## Source list and evidence boundaries
 
-1. Rusty Kaspa repository and releases: https://github.com/kaspanet/rusty-kaspa and https://github.com/kaspanet/rusty-kaspa/releases
+1. Rusty Kaspa repository and releases: upstream Rusty Kaspa repository and upstream Rusty Kaspa release notes
 2. Official Kaspa build/node quickstart: https://www.kaspa.org/build
-3. kHOST deployment tool: https://github.com/aspectron/khost and https://kaspa.aspectron.org/rpc/khost.html
-4. Kaspa NG: https://github.com/aspectron/kaspa-ng; KDX deprecation: https://kdx.app/
-5. Upstream Stratum Bridge docs: https://github.com/kaspanet/rusty-kaspa/blob/master/bridge/docs/README.md
+3. kHOST deployment tool: `aspectron/khost` and https://kaspa.aspectron.org/rpc/khost.html
+4. Kaspa NG: `aspectron/kaspa-ng`; KDX deprecation: https://kdx.app/
+5. Upstream Stratum Bridge docs: `bridge/docs/README.md` in upstream Rusty Kaspa source
 6. Kaspa mining wiki: https://wiki.kaspa.org/mining
-7. HiveOS/KStratum setup: https://github.com/Lolliedieb/lolMiner-releases/wiki/Guide-KStratum-in-HiveOS-%28Kaspa-Mining-directly-to-a-Node%29
-8. Community Stratum adapter: https://github.com/k9crypto/kaspa-stratum-bridge
+7. HiveOS/KStratum setup: lolMiner KStratum/HiveOS guide
+8. Community Stratum adapter: community Stratum adapter source
 9. Grafana Kaspa dashboard: https://grafana.com/grafana/dashboards/23835-kaspa-node-monitoring-dashboard/
 10. Prometheus Node Exporter: https://grafana.com/oss/prometheus/exporters/node-exporter/
 
