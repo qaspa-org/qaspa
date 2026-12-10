@@ -1,0 +1,531 @@
+{
+  "all_passed": true,
+  "cases": [
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 1,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 2,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 3,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 4,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 5,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 6,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 7,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 8,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 9,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 10,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 11,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 12,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 13,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 14,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 15,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 16,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 17,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 18,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 19,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 20,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 21,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 22,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 23,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 24,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "keyGen",
+      "tcId": 25,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 1,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 2,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 3,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 4,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 5,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 6,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 7,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 8,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 9,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 10,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 11,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 12,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 13,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 14,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigVer",
+      "tcId": 15,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 1,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 2,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 3,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 4,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 5,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 6,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 7,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 8,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 9,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 10,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 11,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 12,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 13,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 14,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 15,
+      "tgId": 1
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 361,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 362,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 363,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 364,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 365,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 366,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 367,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 368,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 369,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 370,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 371,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 372,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 373,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 374,
+      "tgId": 25
+    },
+    {
+      "matches_expected": true,
+      "mode": "sigGen",
+      "tcId": 375,
+      "tgId": 25
+    }
+  ],
+  "external_pure_seed_sign_deterministic": 15,
+  "external_pure_seed_sign_fixed_randomness": 15,
+  "external_pure_verification": 15,
+  "keygen_public_keys": 25,
+  "schema_version": 1,
+  "scope": "ML-DSA-44 public seed keygen and external pure sign/verify APIs",
+  "execution_date": "2026-12-09",
+  "source_baseline": "c0aef05407bc542ab1e645d6940fea5dc94ee43a",
+  "production_crypto_sources_unchanged": true,
+  "nist": {
+    "repository": "https://github.com/usnistgov/ACVP-Server",
+    "repository_commit": "c719d09ba78c58c8a2083f0967c23fafb2e088bc",
+    "input_sha256": {
+      "ML-DSA-keyGen-FIPS204/expectedResults.json": "2de20e48f07d0e3895b84197917f564504670f17c368a36eae1eed4bc20dbf85",
+      "ML-DSA-keyGen-FIPS204/prompt.json": "e452891e6849605ece0dedaf0d4cd216cda283abd950d7503921e7b46a3f7953",
+      "ML-DSA-sigGen-FIPS204-tr1/expectedResults.json": "944cc5224d1b310f6998f965e28f50dff91ca6179efc57dd6e20e74c2c6b9d07",
+      "ML-DSA-sigGen-FIPS204-tr1/prompt.json": "86899023a5ecea4885771516b1e89bd2b480313d21aff820075a2a73f05c9dbf",
+      "ML-DSA-sigVer-FIPS204/expectedResults.json": "09404115e6ae01df4d7da39d26923f5e7d0f4f4aa8337968e06151ec322e4013",
+      "ML-DSA-sigVer-FIPS204/prompt.json": "c079f98addbde09bb8a577fa37683fa592a32e82ea116f1de21c91eda8c8c9bb"
+    },
+    "matches_independent_python_receipt_input_hashes": true,
+    "verification_valid": 3,
+    "verification_expected_rejections": 12
+  },
+  "toolchain": "rustc 1.97.1 (8bab26f4f 2026-07-14)\nbinary: rustc\ncommit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452\ncommit-date: 2026-07-14\nhost: x86_64-unknown-linux-gnu\nrelease: 1.97.1\nLLVM version: 22.1.6",
+  "dependency": {
+    "name": "ml-dsa",
+    "version": "0.1.2",
+    "crate_sha256": "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c",
+    "default_features": false,
+    "features": [
+      "alloc",
+      "rand_core",
+      "zeroize"
+    ]
+  },
+  "source_sha256": {
+    "crypto/mldsa/src/error.rs": "cb4439617b02447bfef57cc09440f71776680ee44ae6600aac4c36aa24a4d983",
+    "crypto/mldsa/src/keypair.rs": "f6df5853a3d38d74f0d488ead442f3ef2df5180a5dce7750b08df7fb674f1a0c",
+    "crypto/mldsa/src/lib.rs": "d0c7a2df8d9a2f06b7f04ca3206f90ba5f535491d1b766c4c8d23fe5cdc31d08",
+    "crypto/mldsa/src/master.rs": "151304ef899dc2297261a5fa52f87d6b3e3d23f46928bc41fac792812c4a2fdf",
+    "crypto/mldsa/src/params.rs": "5051fbf729fdfe092cc45c2f1e08b6ce59c15dee373571ba7e211133b3266b3a",
+    "crypto/mldsa/src/payment.rs": "f398732e9dcffeabb20bc88f037e602e0c35a3ab6ece66d92cdf3b934ab2f533",
+    "crypto/mldsa/src/sign.rs": "e1bdea2ead81bd936383cb487a1229c482cd2448a6655f34467eb89234919fee",
+    "crypto/mldsa/src/verify.rs": "2c9020ef6b0ad963d52eb93cc389ce800e1d34db73c859062846607791dc8335",
+    "Cargo.toml": "0940cde23bc313ebbbe914d0efbfcb17d6d434e9b558bfc5862ed1899359b1b2",
+    "Cargo.lock": "6a943e9916fb22027dcf4e17f0a190061aa4f57578a98d832a28a3345019e531",
+    "crypto/mldsa/Cargo.toml": "94a789aa2a4f1a70ed2cf3dd72046eb3a69eb326d4d20540773c474f12ac39f4"
+  },
+  "artifact_sha256": {
+    "mldsa_payment_harness.rs": "88914f1203dd3bf978402d30be7760461ec5934c0a5a27cd27268a1fc8dcb5b1",
+    "mldsa_nist_harness.rs": "435e254321784064624435f56805e0bd6d07ed7a831d57f98e10f79d74e5fa47",
+    "mldsa_native_manifest.toml.example": "9ca9c798c1873938a29b2730455ee889ae437cc9af48dcfa7f1d7b1b03f8644b",
+    "mldsa_unit_manifest.toml.example": "f468625f6876b34ae12ac0397cadd7175beae2754151ae0b18e7c81801b2f8cc",
+    "mldsa_payment_independent_v1.json": "c36595d23fe0414e51d0a5d0471e7da3dbb329b21b785fa462953fe48ed483e2",
+    "mldsa_payment_rust_output_v1.json": "f71efa3162b6c53d150ca21ff1ad845daac4bb7311c5782b8cfc98ae09339ee2",
+    "crypto/mldsa/tests/pq_payment_corpus.rs": "c7b6dfbd9221697fea3193be03f7720f18419ca3096c896dc1c390f28eb6c37b"
+  },
+  "standalone_locks": {
+    "native": {
+      "packages": 244,
+      "retained_dependency_entries": 243,
+      "new_harness_package": "qaspa-payment-assurance",
+      "all_retained_versions_sources_checksums_match_repository": true,
+      "sha256": "2ca36413120b1fd1e9d4b54b6e5937228d9b8f2d963c5c945739b3ee8f3a00f6"
+    },
+    "unit": {
+      "packages": 243,
+      "retained_dependency_entries": 242,
+      "new_harness_package": "qaspa-payment-unit-assurance",
+      "all_retained_versions_sources_checksums_match_repository": true,
+      "sha256": "38c874d72204578da8d2356e745e8877f850d63bd0fc11cceb395ce4aafec32c"
+    }
+  },
+  "native_payment_tests": {
+    "passed": 6,
+    "failed": 0,
+    "filtered_other_tests": 62,
+    "unsupported_platform_test": "cfg-disabled on Linux x86_64",
+    "entropy_failure": "existing production unit test rejects partial-write RNG errors for generation and signing"
+  },
+  "corpus_tests": {
+    "passed": 3,
+    "failed": 0,
+    "foreign_signatures_verified": 6,
+    "independent_seed_public_keys_matched": 3,
+    "existing_corpus_signatures": 16
+  },
+  "cross_implementation_signing": {
+    "fresh_hedged_signatures": 3,
+    "output": "mldsa_payment_rust_output_v1.json",
+    "external_verification_receipt": "mldsa_independent_results_2026-12-09.json"
+  },
+  "execution_log_sha256": {
+    "nist-run.log": "181bb539e2c83c267035b5932fea1906e73120225b591204c7209e25a35bb396",
+    "unit-test-locked.log": "ef80f71f609b0b231086d5ab9522a673b879489bc36db17b7bed24f27d210189",
+    "test-corpus-final.log": "b0e4aeafeaac0b566ae295901d25dcf85c0d53926c0e45fcd967c122e1efadb3"
+  },
+  "scope_limits": [
+    "Sample-vector conformance and interoperability, not ACVP certification or a cryptographic audit.",
+    "NIST key generation checks public keys only; selected NIST signing vectors test seed keys and pure external APIs.",
+    "NIST arbitrary contexts and deterministic/fixed-randomness signing belong only to this research binary; ordinary PaymentKey retains fixed context and OS hedging.",
+    "ZeroizeOnDrop trait assertions are not a memory-erasure or side-channel audit.",
+    "Functional OS RNG success/failure checks do not establish entropy-source qualification.",
+    "No performance benchmark, whole-wallet/node E2E, prehash/internal interfaces, expanded-key signing, ML-DSA-65/87, or unsupported-platform execution."
+  ]
+}

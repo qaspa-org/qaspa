@@ -1,0 +1,41 @@
+[package]
+name = "qaspa-payment-unit-assurance"
+version = "1.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+name = "kaspa_mldsa"
+path = "@REPO_ROOT@/crypto/mldsa/src/lib.rs"
+
+[dependencies]
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+rand = { version = "=0.8.5" }
+rand_core = { version = "=0.6.4", features = ["std"] }
+getrandom = { version = "=0.2.17", features = ["js"] }
+borsh = { version = "=1.6.0", features = ["derive", "rc"], optional = true }
+serde = { version = "=1.0.228", features = ["derive", "rc"] }
+thiserror = { version = "=1.0.69" }
+hex = { version = "=0.4.3", features = ["serde"] }
+hkdf = { version = "=0.12.4" }
+sha3 = { version = "=0.10.8" }
+zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
+kaspa-hashes = { version = "1.1.0", path = "@REPO_ROOT@/crypto/hashes" }
+
+[dev-dependencies]
+serde_json = "=1.0.149"
+
+[features]
+default = []
+borsh = ["dep:borsh"]
+wasm = []
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
