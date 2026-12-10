@@ -58,7 +58,7 @@ FULL NODE HOST (native Linux, recommended)
   private RPC (loopback or private network)
   public P2P listener (only approved ports)
   optional node exporter / existing metrics
-  optional Admin/controller (read-only, private)
+  optional team-only Admin/controller (private; mutating)
 
 ASIC HOST / MINER SITE
   ASIC firmware UI
@@ -101,7 +101,7 @@ OPTIONAL SERVICES HOST (separate role)
 1. The pilot is explicitly a closed three-node/two-software-miner single-server environment, not yet the public single-node operator installer. It expects Linux x86_64, Python 3.11, pidfd, a preverified binary directory and a JSON config; docs currently require a source checkout path for the shell wrapper.
 2. The pilot and Services runbook have separate lifecycle ownership and explicitly warn not to run their node/mine/stop commands over each other's processes. Preserve this separation.
 3. The bridge guide is currently a controlled PQ solo-mining recipe. It requires the full 70-character PQ payout address, private node gRPC, a Stratum LAN listener and a device-specific qualification receipt. It is not yet a public ASIC onboarding wizard.
-4. The Admin controller currently reads pilot endpoints through `pilot status --json`; this is a good single-source-of-truth pattern. Keep Admin optional and read-only for external node operators.
+4. The Admin controller currently reads pilot endpoints through `pilot status --json`; this is a good single-source-of-truth pattern. Keep Admin optional and private for the team; its current controller API is mutating and must not be presented as read-only for external node operators.
 5. The current Compose devnet contains development-only configuration and should not be promoted as-is.
 6. Public Testnet profile/genesis/seeds, network identity, actual advertised endpoints and physical ASIC qualification remain C/N/integration inputs. Operator packaging must consume them, not invent them.
 
@@ -152,7 +152,7 @@ References:
 
 The upstream Stratum Bridge already has Prometheus metrics and a dashboard. Kaspa community examples use a Prometheus exporter and Grafana dashboard for node sync, block age, peers, RPC and resource health. Linux Node Exporter provides host CPU/memory/disk/network metrics.
 
-**Recommendation:** first expose/use existing bridge metrics and Qaspa controller/Admin data. Add Node Exporter only if operators need host resource monitoring beyond that. Do not deploy Prometheus + Grafana + Alertmanager as a mandatory stack for every hobbyist node. For a small operator, a CLI `status` and logs plus optional Grafana dashboard is enough.
+**Recommendation:** first use the Bridge's existing local metrics/dashboard; keep the current Qaspa controller/Admin private to the team and do not treat it as an external operator monitoring surface. Add Node Exporter only if operators need host resource monitoring beyond that. Do not deploy Prometheus + Grafana + Alertmanager as a mandatory stack for every hobbyist node. For a small operator, a CLI `status` and logs plus optional Grafana dashboard is enough.
 
 References:
 - https://grafana.com/grafana/dashboards/23835-kaspa-node-monitoring-dashboard/
@@ -397,7 +397,7 @@ The preflight should report current available resources against those measured p
 - Node gRPC, wallet Borsh, Admin HTTP and metrics: loopback/private by default; never bind wildcard without an explicit, reviewed operator setting.
 - Stratum: bind to the intended private/public interface only; firewall restrict where practical. Do not route ASICs to node RPC.
 - Run node and bridge as separate unprivileged users or at minimum separate service units and filesystem permissions; a bridge compromise should not grant wallet backup or node database write access beyond its necessary RPC contract.
-- Admin remains read-only and optional. No public unauthenticated control endpoint.
+- Current Admin/controller remains team-only and private; it is not read-only. No public unauthenticated control endpoint.
 - Backups are operator-controlled, encrypted where applicable, and never automatically uploaded to Qaspa.
 - Support bundles redact addresses where privacy-sensitive, credentials, key material, backup paths/content and environment secrets. Operator explicitly reviews before sharing.
 - Monitoring is local-first; no mandatory telemetry or central phone-home service.
