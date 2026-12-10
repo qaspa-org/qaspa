@@ -123,6 +123,7 @@ dev-controller:
 	cd controller && \
 	RUST_LOG=info \
 	HTTP_BIND=127.0.0.1:8081 \
+	CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000 \
 	STATIC_DIR=$(PWD)/admin_flutter/apps/admin/build/web \
 	DATABASE_URL=postgres://qaspa:qaspa_dev@localhost:5434/qaspa_testnet \
 	NETWORK_NAME=qaspa_testnet_net \
@@ -139,6 +140,7 @@ run-controller:
 	cd controller && \
 	RUST_LOG=info \
 	HTTP_BIND=127.0.0.1:8081 \
+	CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000 \
 	STATIC_DIR=$(PWD)/admin_flutter/apps/admin/build/web \
 	DATABASE_URL=postgres://qaspa:qaspa_dev@localhost:5434/qaspa_testnet \
 	NETWORK_NAME=qaspa_testnet_net \

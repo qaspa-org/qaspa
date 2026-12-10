@@ -58,6 +58,16 @@ pub struct Config {
     #[arg(long, env = "HTTP_BIND", default_value = "127.0.0.1:8080")]
     pub http_bind: SocketAddr,
 
+    /// Allow API requests that change the cluster (create/start/stop/restart/delete nodes and miners, txgen).
+    /// Off by default: the controller is watch-only and answers such requests with 403.
+    #[arg(long, env = "ALLOW_MUTATIONS", default_value = "false")]
+    pub allow_mutations: bool,
+
+    /// Comma-separated browser origins allowed by CORS (e.g. http://127.0.0.1:3000).
+    /// Empty by default: no CORS headers, so only the same-origin admin UI served from STATIC_DIR can call the API.
+    #[arg(long, env = "CORS_ALLOWED_ORIGINS", default_value = "")]
+    pub cors_allowed_origins: String,
+
     /// Directory for serving static files (Flutter web build)
     #[arg(long, env = "STATIC_DIR", default_value = "/static")]
     pub static_dir: PathBuf,

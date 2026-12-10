@@ -22,6 +22,7 @@ async fn main() -> anyhow::Result<()> {
     let config = Arc::new(Config::load());
     info!("HTTP bind: {}", config.http_bind);
     info!("Static dir: {:?}", config.static_dir);
+    info!("Watch-only: {} (ALLOW_MUTATIONS={})", !config.allow_mutations, config.allow_mutations);
     if config.local_mode {
         info!("Local mode: enabled (using localhost for monitoring)");
     }
