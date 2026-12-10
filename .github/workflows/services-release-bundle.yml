@@ -320,12 +320,15 @@ jobs:
           set -euo pipefail
           test ! -e .git && test -z "$(ls -A)"
           echo "workspace empty; cargo/go on PATH are runner-image tools and are never invoked"
-          verify_tar() (
-            set -euo pipefail
-            archive="$1"
-            destination="$2"
-            mkdir -p "$destination"
-            python3.11 - "$archive" "$destination" <<'PY' || return 1
+          # the one verified extraction: byte-identical in RUNBOOK.md `fetch`, ops.sh and the pilot job (test_runbook_steps.py)
+          verify_bundle() (
+              set -euo pipefail
+              archive=$1 destination=$2 seal=$3 commit=$4
+              [ ! -e "$destination" ] || { echo "$destination already exists; nothing extracted" >&2; exit 1; }
+              trap 'status=$?; if [ "$status" != 0 ]; then chmod -R u+w "$destination" 2>/dev/null; rm -rf "$destination"
+                  echo "BUNDLE REJECTED: $archive is not release $commit with seal $seal; nothing installed, stop here" >&2; fi' EXIT
+              mkdir -p "$destination"
+              python3.11 -I - "$archive" "$destination" <<'PY'
           import os
           from pathlib import Path, PurePosixPath
           import shutil
@@ -363,19 +366,18 @@ jobs:
                       shutil.copyfileobj(source, output)
                   os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
           PY
-            seal="$(sha256sum < "$destination/artifact-inputs.sha256" | cut -d' ' -f1)" || return 1
-            [ "$seal" = "$QASPA_EXPECT_SEAL" ] || { echo "bundle trust-anchor mismatch" >&2; return 1; }
-            (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) || return 1
-            python3.11 -B "$destination/services/release-bundle/release.py" verify \
-              --bundle "$destination" --expect-commit "$QASPA_EXPECT_COMMIT" || return 1
+              [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
+                  || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
+              (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256)
+              python3.11 -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
           )
 
           verified="$RUNNER_TEMP/verified-bundle"
-          verify_tar "$QASPA_BUNDLE_TAR" "$verified"
+          verify_bundle "$QASPA_BUNDLE_TAR" "$verified" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
 
           # Negative trust-ordering tests: alter the bundle-supplied harness, or the runbook it executes, but keep the
           # out-of-band seal. The verifier must reject each before any bundle code runs: the marker command added to
-          # either file must never execute (verify_tar runs only trusted workflow commands before the hash checks).
+          # either file must never execute (verify_bundle runs only trusted workflow commands before the hash checks).
           for altered in rehearse.sh RUNBOOK.md; do
             rm -rf "$RUNNER_TEMP/tampered-bundle" "$RUNNER_TEMP/tampered-extracted" "$RUNNER_TEMP/untrusted-executed"
             cp -a "$verified" "$RUNNER_TEMP/tampered-bundle"
@@ -391,7 +393,8 @@ jobs:
             fi
             tar -C "$RUNNER_TEMP/tampered-bundle" --sort=name --owner=0 --group=0 --numeric-owner \
               -cf "$RUNNER_TEMP/tampered-bundle.tar" .
-            if verify_tar "$RUNNER_TEMP/tampered-bundle.tar" "$RUNNER_TEMP/tampered-extracted"; then
+            if verify_bundle "$RUNNER_TEMP/tampered-bundle.tar" "$RUNNER_TEMP/tampered-extracted" "$QASPA_EXPECT_SEAL" \
+              "$QASPA_EXPECT_COMMIT"; then
               echo "::error::tampered $altered was accepted"
               exit 1
             fi
@@ -512,14 +515,60 @@ jobs:
         run: |
           set -euo pipefail
           test ! -e .git && test -z "$(ls -A)"
-          # the harness is run only from a bundle whose seal matches the out-of-band value and that the verifier accepts
+          # the harness is run only from a bundle whose seal matches the out-of-band value and that the verifier accepts,
+          # extracted by the same verified extraction as the clean-install job and RUNBOOK.md `fetch`
+          verify_bundle() (
+              set -euo pipefail
+              archive=$1 destination=$2 seal=$3 commit=$4
+              [ ! -e "$destination" ] || { echo "$destination already exists; nothing extracted" >&2; exit 1; }
+              trap 'status=$?; if [ "$status" != 0 ]; then chmod -R u+w "$destination" 2>/dev/null; rm -rf "$destination"
+                  echo "BUNDLE REJECTED: $archive is not release $commit with seal $seal; nothing installed, stop here" >&2; fi' EXIT
+              mkdir -p "$destination"
+              python3.11 -I - "$archive" "$destination" <<'PY'
+          import os
+          from pathlib import Path, PurePosixPath
+          import shutil
+          import sys
+          import tarfile
+
+          archive, destination = sys.argv[1:]
+          root = Path(destination).resolve()
+          seen = set()
+          with tarfile.open(archive, "r:*") as bundle:
+              for member in bundle.getmembers():
+                  name = PurePosixPath(member.name)
+                  if name.is_absolute() or ".." in name.parts:
+                      raise SystemExit(f"unsafe bundle path: {member.name}")
+                  parts = tuple(part for part in name.parts if part not in ("", "."))
+                  if not parts:
+                      if member.isdir():
+                          continue
+                      raise SystemExit(f"invalid bundle path: {member.name}")
+                  if member.issym() or member.islnk() or not (member.isdir() or member.isfile()):
+                      raise SystemExit(f"unsupported bundle entry: {member.name}")
+                  relative = Path(*parts)
+                  if relative in seen:
+                      raise SystemExit(f"duplicate bundle path: {member.name}")
+                  seen.add(relative)
+                  target = root / relative
+                  if member.isdir():
+                      target.mkdir(parents=True, exist_ok=True)
+                      continue
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  source = bundle.extractfile(member)
+                  if source is None:
+                      raise SystemExit(f"missing bundle bytes: {member.name}")
+                  with source, target.open("xb") as output:
+                      shutil.copyfileobj(source, output)
+                  os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
+          PY
+              [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
+                  || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
+              (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256)
+              python3.11 -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+          )
           verified="$RUNNER_TEMP/verified-bundle"
-          mkdir -p "$verified"
-          tar -xf "$QASPA_BUNDLE_TAR" -C "$verified"
-          test "$(sha256sum < "$verified/artifact-inputs.sha256" | cut -d' ' -f1)" = "$QASPA_EXPECT_SEAL"
-          (cd "$verified" && sha256sum --strict --quiet -c artifact-inputs.sha256)
-          python3.11 -B "$verified/services/release-bundle/release.py" verify --bundle "$verified" \
-            --expect-commit "$QASPA_EXPECT_COMMIT"
+          verify_bundle "$QASPA_BUNDLE_TAR" "$verified" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
           bash "$verified/services/release-bundle/pilot_rehearse.sh" 2>&1 | tee "$RUNNER_TEMP/pilot-rehearsal.log"
           grep -Fx '== PILOT REHEARSAL PASS' "$RUNNER_TEMP/pilot-rehearsal.log"
           {

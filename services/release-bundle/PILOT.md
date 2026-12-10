@@ -97,13 +97,15 @@ the process state and the indexer log of that start.
 **Compatible bundle update.** "Compatible" means the same profile, Genesis and Chain ID, and the same or a newer
 `db_schema` that `api migrate` upgrades. Anything else is a new instance (§4).
 
+The block runs in its own `set -euo pipefail` subshell: a rejected bundle (`BUNDLE REJECTED`) or a failed check ends
+it before anything is stopped or moved, whatever the options of your shell. `verify_bundle` is the verified
+extraction of RUNBOOK.md §1, taken from the installed (verified, read-only) bundle.
+
+<!-- step: update -->
 ```bash
+( set -euo pipefail
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
-mkdir "$QASPA_HOME/bundle.next" && tar -xf "$NEW_BUNDLE_TAR" -C "$QASPA_HOME/bundle.next"
-test "$(sha256sum <"$QASPA_HOME/bundle.next/artifact-inputs.sha256" | cut -d' ' -f1)" = "$NEW_SEAL"
-(cd "$QASPA_HOME/bundle.next" && sha256sum --strict --quiet -c artifact-inputs.sha256)
-python3.11 -B "$QASPA_HOME/bundle.next/services/release-bundle/release.py" verify --bundle "$QASPA_HOME/bundle.next" \
-    --expect-commit "$NEW_COMMIT"
+verify_bundle "$NEW_BUNDLE_TAR" "$QASPA_HOME/bundle.next" "$NEW_SEAL" "$NEW_COMMIT"
 python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-manifest.json"))["profile"] for d in sys.argv[1:])
 assert (a["genesis_hash"], a["chain_id"]) == (b["genesis_hash"], b["chain_id"]), "not compatible: new instance"' \
     "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.next"
@@ -117,6 +119,7 @@ mv "$QASPA_HOME/bundle.next" "$QASPA_HOME/bundle"
 rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"
 (cd "$QASPA_HOME/explorer" && npm ci --omit=dev --no-audit --no-fund)
 bash "$B/services/release-bundle/pilot.sh" start   # migrates, resumes from the stored cursor
+)
 ```
 
 The node binaries in the new bundle are the C/N launcher's to roll out. Wallets are not affected.

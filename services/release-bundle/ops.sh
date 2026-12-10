@@ -23,6 +23,62 @@ NODE_ARGS=(--pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nod
 # load_services_env: export services.env (mode 600; holds the database credentials) into this shell only
 load_services_env() { set -a; . "$QASPA_HOME/services.env"; set +a; }
 
+# verify_bundle <tar> <new directory> <expected seal> <expected commit>: the one verified extraction of a release
+# bundle (RUNBOOK.md §1 `fetch` and the CI jobs carry the same text, checked by test_runbook_steps.py). Only regular
+# files and directories inside the new directory are written; then the seal against the out-of-band value, every file
+# against the seal, and the bundled verifier. On any failure the new directory is removed, so nothing unverified can
+# be used by a later command even in a shell without `set -e`. Used here for a compatible update (PILOT.md).
+verify_bundle() (
+    set -euo pipefail
+    archive=$1 destination=$2 seal=$3 commit=$4
+    [ ! -e "$destination" ] || { echo "$destination already exists; nothing extracted" >&2; exit 1; }
+    trap 'status=$?; if [ "$status" != 0 ]; then chmod -R u+w "$destination" 2>/dev/null; rm -rf "$destination"
+        echo "BUNDLE REJECTED: $archive is not release $commit with seal $seal; nothing installed, stop here" >&2; fi' EXIT
+    mkdir -p "$destination"
+    python3.11 -I - "$archive" "$destination" <<'PY'
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import sys
+import tarfile
+
+archive, destination = sys.argv[1:]
+root = Path(destination).resolve()
+seen = set()
+with tarfile.open(archive, "r:*") as bundle:
+    for member in bundle.getmembers():
+        name = PurePosixPath(member.name)
+        if name.is_absolute() or ".." in name.parts:
+            raise SystemExit(f"unsafe bundle path: {member.name}")
+        parts = tuple(part for part in name.parts if part not in ("", "."))
+        if not parts:
+            if member.isdir():
+                continue
+            raise SystemExit(f"invalid bundle path: {member.name}")
+        if member.issym() or member.islnk() or not (member.isdir() or member.isfile()):
+            raise SystemExit(f"unsupported bundle entry: {member.name}")
+        relative = Path(*parts)
+        if relative in seen:
+            raise SystemExit(f"duplicate bundle path: {member.name}")
+        seen.add(relative)
+        target = root / relative
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source = bundle.extractfile(member)
+        if source is None:
+            raise SystemExit(f"missing bundle bytes: {member.name}")
+        with source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
+PY
+    [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
+        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
+    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256)
+    python3.11 -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+)
+
 # proc_identity <pid>: "<boot id> <start time in clock ticks>" of that live process (Linux /proc), else fails.
 # Within one boot a pid and its start time name exactly one process, so a reused pid has another start time.
 proc_identity() {

@@ -3,8 +3,9 @@
 Controlled `pq-devnet-1` development/demo profile on one Linux x86_64 host. Not a public Testnet/Mainnet
 procedure. Every block marked `<!-- step: NAME -->` is executable as written; the clean-install CI job
 (`.github/workflows/services-release-bundle.yml`, `rehearse.sh`) runs those blocks literally, each in a fresh
-`bash -euo pipefail`. A human runs them in order in one shell. If you need a command that is not here, that is a
-runbook defect: record it (section 15).
+`bash -euo pipefail`. A human runs them in order in one shell started the same way, `bash --norc -euo pipefail`:
+the first failing command then ends that shell and with it the procedure. If you need a command that is not here,
+that is a runbook defect: record it (section 15).
 
 **Acceptance status of this runbook: an end-to-end execution by a person who did not write it is NOT RUN.**
 Only the automated literal execution in CI exists.
@@ -57,12 +58,64 @@ the source components. A bundle that fails here is not installed.
 
 <!-- step: fetch -->
 ```bash
-mkdir -p "$QASPA_HOME/bundle"
-test -z "$(ls -A "$QASPA_HOME/bundle")"
-tar -xf "$QASPA_BUNDLE_TAR" -C "$QASPA_HOME/bundle"
-test "$(sha256sum <"$QASPA_HOME/bundle/artifact-inputs.sha256" | cut -d' ' -f1)" = "$QASPA_EXPECT_SEAL"
-(cd "$QASPA_HOME/bundle" && sha256sum --strict --quiet -c artifact-inputs.sha256)
+verify_bundle() (
+    set -euo pipefail
+    archive=$1 destination=$2 seal=$3 commit=$4
+    [ ! -e "$destination" ] || { echo "$destination already exists; nothing extracted" >&2; exit 1; }
+    trap 'status=$?; if [ "$status" != 0 ]; then chmod -R u+w "$destination" 2>/dev/null; rm -rf "$destination"
+        echo "BUNDLE REJECTED: $archive is not release $commit with seal $seal; nothing installed, stop here" >&2; fi' EXIT
+    mkdir -p "$destination"
+    python3.11 -I - "$archive" "$destination" <<'PY'
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import sys
+import tarfile
+
+archive, destination = sys.argv[1:]
+root = Path(destination).resolve()
+seen = set()
+with tarfile.open(archive, "r:*") as bundle:
+    for member in bundle.getmembers():
+        name = PurePosixPath(member.name)
+        if name.is_absolute() or ".." in name.parts:
+            raise SystemExit(f"unsafe bundle path: {member.name}")
+        parts = tuple(part for part in name.parts if part not in ("", "."))
+        if not parts:
+            if member.isdir():
+                continue
+            raise SystemExit(f"invalid bundle path: {member.name}")
+        if member.issym() or member.islnk() or not (member.isdir() or member.isfile()):
+            raise SystemExit(f"unsupported bundle entry: {member.name}")
+        relative = Path(*parts)
+        if relative in seen:
+            raise SystemExit(f"duplicate bundle path: {member.name}")
+        seen.add(relative)
+        target = root / relative
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source = bundle.extractfile(member)
+        if source is None:
+            raise SystemExit(f"missing bundle bytes: {member.name}")
+        with source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
+PY
+    [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
+        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
+    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256)
+    python3.11 -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+)
+mkdir -p "$QASPA_HOME"
+verify_bundle "$QASPA_BUNDLE_TAR" "$QASPA_HOME/bundle" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
 ```
+
+`verify_bundle` is the same verified extraction the CI jobs use (and `ops.sh` for updates). It writes only regular
+files and directories into the new `$QASPA_HOME/bundle` (no links, no absolute or `..` paths, no duplicates), then
+checks the seal, every file and the bundled verifier. If anything fails it prints `BUNDLE REJECTED`, returns non-zero
+and removes `$QASPA_HOME/bundle` again: stop there. No later step can run bundle code without it.
 
 <!-- step: verify -->
 ```bash
