@@ -467,3 +467,142 @@ describe("a ready cursor that advances after the last block hint", () => {
     expect(atCheckpoint(checkpoint, ready, { queryHash: "new", state: { dataUpdateCount: 1 } } as never)).toBe(true);
   });
 });
+
+describe("a first load already reading the old cursor when /ready advances", () => {
+  afterEach(() => vi.useRealTimers());
+
+  // Regression: an address first opened at c1 with nothing cached starts its balance request, which reads zero at c1
+  // and is still in flight when /ready reports c2. onCursor recorded 0 answers and invalidated, but query-core reuses
+  // an in-flight initial fetch (no data, so no cancelRefetch); the old response then raised the answer count to 1 and
+  // was certified for c2: "Verified zero" with no later block, reconnect or focus to correct it.
+  const setup = () => {
+    vi.useFakeTimers();
+    // root.tsx's defaults: indexed answers never refetch on a timer; only retries are off for the test
+    const client = new QueryClient({ defaultOptions: { queries: { ...QUERY_DEFAULTS.queries, retry: false } } });
+    const rest = { cursor: "c1", balance: "0" }; // what /ready and the balance endpoint answer now
+    const readyAt = (cursor: string): ReadyResponse => ({
+      status: "ready",
+      checks: { capabilities: "ok" },
+      coverage: { cursor, history_capabilities: { current_funds: "indexed" } },
+    });
+    // every balance request: the cursor when it started and a gate holding its answer (read when it started)
+    const requests: { cursor: string; release: () => void }[] = [];
+    const balanceQuery = {
+      queryKey: ["addresses", { address: "a" }],
+      queryFn: async () => {
+        const read = { balance: rest.balance };
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        requests.push({ cursor: rest.cursor, release });
+        await gate;
+        return read;
+      },
+    };
+    const refresher = createIndexRefresher(client, 1500);
+    const ready = new QueryObserver(client, { ...READY_QUERY, queryFn: async () => readyAt(rest.cursor) });
+    const unsubscribeReady = ready.subscribe((r) => refresher.onCursor(r.data?.coverage?.cursor));
+    const balance = new QueryObserver(client, balanceQuery);
+    // what the address page shows (useIndexState's `current`, addressdetails.tsx's label)
+    const shown = () => {
+      const r = ready.getCurrentResult().data;
+      const checkpoint = client.getQueryData<IndexCheckpoint>(CHECKPOINT_KEY);
+      const view = client.getQueryCache().find({ queryKey: balanceQuery.queryKey, exact: true });
+      const data = balance.getCurrentResult().data;
+      return {
+        balance: data?.balance,
+        label: data && balanceLabel("ready", r, BigInt(data.balance), atCheckpoint(checkpoint, r, view))?.kind,
+      };
+    };
+    // the /ready poll moves to `cursor` (READY_QUERY.refetchInterval; query-core runs no interval timer here)
+    const advance = async (cursor: string, balanceNow: string) => {
+      rest.cursor = cursor;
+      rest.balance = balanceNow;
+      await vi.advanceTimersByTimeAsync(READY_QUERY.refetchInterval);
+      await ready.refetch();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getQueryData<IndexCheckpoint>(CHECKPOINT_KEY)?.cursor).toBe(cursor);
+    };
+    const done = () => {
+      refresher.cancel();
+      unsubscribeReady();
+      client.clear();
+    };
+    return { client, requests, balance, balanceQuery, shown, advance, done };
+  };
+
+  it("does not certify the initial answer read at c1 and refetches after c2", async () => {
+    const { requests, balance, shown, advance, done } = setup();
+    await vi.advanceTimersByTimeAsync(0); // /ready answers c1; nothing is cached for the address yet
+    const unsubscribe = balance.subscribe(() => {}); // the address page opens
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests.map((r) => r.cursor)).toEqual(["c1"]);
+
+    await advance("c2", "100000000"); // the payment is committed while the first request is in flight
+    requests[0].release(); // the old answer (zero at c1) arrives
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown().label).not.toBe("verified_zero");
+    expect(shown().balance).toBeUndefined(); // the c1 answer was discarded, not shown as current
+    expect(requests.map((r) => r.cursor)).toEqual(["c1", "c2"]); // a new request started after c2
+
+    requests[1].release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({ balance: "100000000", label: undefined });
+    unsubscribe();
+    done();
+  });
+
+  it("certifies only a request started after the latest of overlapping cursor changes", async () => {
+    const { requests, balance, shown, advance, done } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    const unsubscribe = balance.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    await advance("c2", "0");
+    await advance("c3", "100000000"); // c3 arrives while the request started for c2 is still in flight
+    expect(requests.map((r) => r.cursor)).toEqual(["c1", "c2", "c3"]);
+    requests[1].release(); // the c2 answer (zero) arrives after c3
+    requests[0].release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown().label).not.toBe("verified_zero");
+    expect(shown().balance).toBeUndefined();
+    requests[2].release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({ balance: "100000000", label: undefined });
+
+    // with an answer cached: c4 and c5 overlap the same way, and the zero read at c4 is never certified for c5
+    await advance("c4", "0");
+    await advance("c5", "0");
+    expect(requests.map((r) => r.cursor)).toEqual(["c1", "c2", "c3", "c4", "c5"]);
+    requests[3].release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({ balance: "100000000", label: "not_verified" });
+    requests[4].release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({ balance: "0", label: "verified_zero" });
+    expect(requests).toHaveLength(5);
+    unsubscribe();
+    done();
+  });
+
+  it("does not certify an old request that was in flight while the page was closed", async () => {
+    const { client, requests, balance, balanceQuery, shown, advance, done } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = new QueryObserver(client, balanceQuery);
+    const unsubscribeFirst = first.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    unsubscribeFirst(); // the address page is left while its request reads c1; the request keeps running
+
+    await advance("c2", "100000000"); // the view is inactive: invalidation does not refetch it
+    const unsubscribe = balance.subscribe(() => {}); // the page is opened again after c2
+    await vi.advanceTimersByTimeAsync(0);
+    requests[0].release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests.map((r) => r.cursor)).toEqual(["c1", "c2"]);
+    expect(shown().balance).toBeUndefined();
+    requests[1].release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({ balance: "100000000", label: undefined });
+    unsubscribe();
+    done();
+  });
+});

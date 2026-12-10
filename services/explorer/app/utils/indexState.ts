@@ -176,8 +176,9 @@ export function atCheckpoint(
  * Socket hints to REST refetches. A block event, a (re)connect and the index becoming ready again after an outage
  * (API, database or node) only schedule one coalesced refetch of the indexed views; the event payload is ignored, so
  * duplicate, out-of-order or missed events cannot change what is shown, which is always the REST answer.
- * A new /ready cursor (onCursor) records the checkpoint and refetches the indexed views at once: the index can commit
- * after the last block hint was handled (a quiet chain sends no later one), and only /ready sees that commit.
+ * A new /ready cursor (onCursor) cancels the indexed requests still in flight, records the checkpoint and refetches the
+ * indexed views at once: the index can commit after the last block hint was handled (a quiet chain sends no later one),
+ * and only /ready sees that commit. So a view is certified for the cursor only by a request started after it.
  */
 export function createIndexRefresher(queryClient: QueryClient, delayMs = 1500) {
   const coalescer = createRefreshCoalescer(() => {
@@ -194,6 +195,11 @@ export function createIndexRefresher(queryClient: QueryClient, delayMs = 1500) {
     },
     onCursor: (cursor: string | undefined) => {
       if (!cursor || queryClient.getQueryData<IndexCheckpoint>(CHECKPOINT_KEY)?.cursor === cursor) return;
+      // A request already in flight may have read the index before this cursor. Cancel it (its answer is dropped and
+      // the view reverts to what it had), so only a request started after the checkpoint can raise the answer count.
+      // Invalidation alone would not: query-core reuses an in-flight first load (no data, so no cancelRefetch), and an
+      // inactive view's in-flight request would be reused when its page is opened again.
+      void queryClient.cancelQueries({ predicate: (q) => refreshedView(q) && q.state.fetchStatus !== "idle" });
       const views = queryClient.getQueryCache().findAll({ predicate: refreshedView });
       const answers = Object.fromEntries(views.map((q) => [q.queryHash, q.state.dataUpdateCount]));
       queryClient.setQueryData<IndexCheckpoint>(CHECKPOINT_KEY, { cursor, answers });
