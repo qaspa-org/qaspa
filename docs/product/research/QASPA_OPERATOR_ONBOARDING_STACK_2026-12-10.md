@@ -1378,7 +1378,7 @@ For a public single-node Linux operator, prototype **systemd directly executing 
 
 ### Release source boundary: final
 
-No canonical tracked services/release-bundle path was found. The pilot README's reference to an external Artem bundle/RUNBOOK is not enough to assert its provenance or reuse its contents. Locate and verify that exact artifact/source and its owner before relying on it. If unavailable or unsuitable, extend the existing Qaspa repository's trusted CI/release workflow with the smallest node-only artifact target. Do not create a second release framework and do not turn the Services development Compose stack into a public installer.
+A canonical tracked `services/release-bundle/` implementation exists on active PR #55 head; it is a controlled full Services/demo bundle, not a node-only public installer. The pilot README's reference to an external Artem bundle/RUNBOOK is not enough to assert its provenance or reuse its contents. Locate and verify that exact artifact/source and its owner before relying on it. If unavailable or unsuitable, extend the existing Qaspa repository's trusted CI/release workflow with the smallest node-only artifact target. Do not create a second release framework and do not turn the Services development Compose stack into a public installer.
 
 ### Public network boundary: final
 
@@ -1474,3 +1474,18 @@ Do not collect wallet secrets, private keys, seed phrases, device passwords or f
 ### Repeated local verification and security-score caveat
 
 Repeated the disposable unit check in the current Debian 13 container with systemd 257.9: `systemd-analyze verify` returned exit 0. Then ran `systemd-analyze security --offline=yes` against the same non-production placeholder unit. It reported an overall exposure level of **8.1 EXPOSED** and highlighted missing syscall filters and IP address allow-listing among other controls. This is a useful warning against treating the initial unit as hardened. Do not blindly add `SystemCallFilter`/`IPAddressDeny` to a node unit: first observe kaspad's actual syscall/network needs, then add the narrowest compatible controls and repeat node E2E. The placeholder unit was temporary and removed; no service was installed or started.
+
+
+## Follow-up verification: tracked release bundle located on active PR #55
+
+The earlier path search used `master` and returned 404 for `services/release-bundle/*`. That was incomplete because the bundle is introduced on active PR #55, whose exact head is `a49c71100ba3a8f959cb23f3eb45222132496812`. Re-fetched the exact files from `refs/pull/55/head`: `README.md`, `RUNBOOK.md`, `release.py`, `ops.sh`, `test_pilot.py`, `test_runbook_steps.py`, and `PILOT.md`.
+
+Confirmed details:
+- `release.py` documents `build`, `generate`, `verify`, `compare`; standard-library verifier; manifest schema `qaspa.services.release-bundle.v1`; closed-set `artifact-inputs.sha256`; canonical profile source digests; service DB schema compatibility; source tree archives; and bundled `kaspad`, `kaspa-cli`, `miner-agent`, `stratum-bridge`, API, Explorer, migrations, Indexer and Socket.
+- `RUNBOOK.md` explicitly says controlled `pq-devnet-1`, Linux x86_64, not public Testnet/Mainnet. It says human end-to-end run by a non-author is NOT RUN; only literal automated CI execution exists.
+- `release.py` sets `RELEASE_CLASS = development`, `SUPPORTED_FEATURES = frozenset()` and comments that no public Qaspa profile exists yet (P0-03/G1).
+- `ops.sh` defaults to `--pq-devnet`, `--utxoindex`, `--enable-unsynced-mining`, `--nodnsseed` and loopback endpoints. Those flags are intentionally controlled-demo behavior and must not be reused for public node service.
+- `PILOT.md` says the C/N launcher owns three node processes; Services pilot does not start/stop/write nodes, and its CI harness stands in for the launcher.
+- `test_runbook_steps.py` tests the exact runbook extraction and safety; recent PR #55 comments additionally document the trust-ordering issue around unlisted Python modules, requiring rejection before any verifier code runs and isolated Python invocation.
+
+**Corrected reuse recommendation:** reuse this existing release bundle's artifact integrity, provenance, preflight and runbook test patterns after #55 qualifies. Keep the full Services bundle for the shared controlled pilot. Add node-only package as a distinct output/profile inside the same release workflow, only after the public manifest exists. The research must no longer say that the bundle path is absent; it is absent from baseline master but exists on active #55 head.
