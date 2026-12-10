@@ -1469,3 +1469,8 @@ Track only metrics that change a launch decision:
 - count of independent operators and network failure domains.
 
 Do not collect wallet secrets, private keys, seed phrases, device passwords or full environment dumps. Ask for sanitized logs and exact binary/profile digests only.
+
+
+### Repeated local verification and security-score caveat
+
+Repeated the disposable unit check in the current Debian 13 container with systemd 257.9: `systemd-analyze verify` returned exit 0. Then ran `systemd-analyze security --offline=yes` against the same non-production placeholder unit. It reported an overall exposure level of **8.1 EXPOSED** and highlighted missing syscall filters and IP address allow-listing among other controls. This is a useful warning against treating the initial unit as hardened. Do not blindly add `SystemCallFilter`/`IPAddressDeny` to a node unit: first observe kaspad's actual syscall/network needs, then add the narrowest compatible controls and repeat node E2E. The placeholder unit was temporary and removed; no service was installed or started.
