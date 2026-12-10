@@ -640,3 +640,138 @@ The product is **Qaspa Operator Kit**, a release-and-documentation layer, not a 
 - Grafana Kaspa dashboard: depends on Prometheus and a Kaspa exporter; metric/RPC assumptions require adaptation and verification.
 - Kaspa PNN/kHOST docs: nodes are contributed by independent operators and standardized on Debian-compatible Linux; useful precedent for recruitment and support model.
 - HiveOS/ASIC setup references: miners configure algorithm, URL, wallet/worker and password in their existing device/flight-sheet interface. Qaspa's long PQ payout needs explicit device input-length verification.
+
+# Further critical review — integration choices, code feasibility and practical plan
+
+## Review A — challenge the "one Qaspa Operator Kit" framing
+
+"Operator Kit" is a release/documentation umbrella, not a new executable product or shared daemon. There are three independent operational roles: (1) node operator runs P2P validation and persistence; (2) bridge operator runs Stratum translation and connects miners to a node; (3) ASIC owner configures their device to reach a bridge endpoint. One person may own all three, but software roles remain independently installable and restartable. Services/Explorer is a fourth optional role, never a prerequisite.
+
+An ASIC owner connecting to someone else's bridge needs no Qaspa install: only the ASIC's existing firmware UI/management plane and a trusted endpoint plus payout details. A self-hosting miner installs the bridge, and only installs a node if they also want to operate one. This reduces friction more than creating a Qaspa GUI.
+
+## Review B — reject the tempting "single installer that does everything"
+
+A wizard installing node + bridge + miner-agent + PostgreSQL + Services + Explorer + Admin creates mandatory dependencies, attack surface, coupled upgrades and failure domains, unnecessary resource use, and confusing process/port ownership. Do not ship it.
+
+Provide one download page, one shared release manifest and separate role packages:
+- Node-only operator installs node.
+- ASIC owner selects "connect to existing bridge" and installs nothing from Qaspa.
+- Self-hosted solo operator installs node + bridge.
+- Services and Admin are opt-in roles.
+
+## Review C — systemd direct ownership is leading, not yet proven
+
+Existing pilot has valuable safety behavior (flock, PID identity, pidfd signaling, startup rollback, logs, status, identity checks) but is purpose-built for three nodes and two/three software miners on one Linux host.
+
+For one public node, systemd already provides lifecycle, boot start, restart policy and journal logs. The missing layer is preflight and status semantics, not a custom process manager. Prototype:
+- installer creates dedicated unprivileged account and state/config directories;
+- systemd unit directly executes kaspad;
+- bounded restart policy avoids tight crash loops;
+- journal is canonical process log;
+- qaspa-node check/status are read-only helpers around approved manifest and existing RPC;
+- pilot never spawns/signals the systemd-owned PID.
+
+If this fails due to node lifecycle requirements, revisit. Do not assume pilot can be trimmed without regression. Choose one process owner per daemon.
+
+## Review D — Services release bundle may be wrong package boundary for node-only users
+
+Services runbook owns Indexer/PostgreSQL/API/Socket/Explorer and explicitly warns not to run node/mine/whole-stop commands over pilot-owned processes. Reuse artifact verification, release discipline and CI patterns, but do not force the Services package onto node-only operators.
+
+Preferred packaging: reuse existing provenance/manifest/signing/checksum implementation and CI patterns; add a node-only artifact target to the same release process; add a bridge artifact target only if the current release does not already publish the standalone binary; leave Services optional. Do not create a new top-level operator repository unless existing release structure makes role artifacts unmanageable.
+
+## Review E — do not blindly expose Bridge dashboard as remote control plane
+
+Upstream Bridge documentation describes dashboard, worker/share/block metrics, Prometheus and a config API that can write configuration when an environment switch is enabled. Useful local operator surface, not safe public control plane by default. Bind dashboard and metrics to loopback/private management interfaces, disable config writes, and never publish them unrestricted alongside Stratum. Qualify the exact Qaspa fork's flags and behavior.
+
+No new Grafana stack is required for first Testnet. Bridge dashboard is first-line mining view. Node health is CLI/systemd; optional Node Exporter + centrally hosted Prometheus/Grafana can serve a small professional cohort. Do not make each hobbyist host a monitoring server.
+
+## Review F — public bootstrap and independent operators are hard dependencies
+
+An installer is useless without public network identity/bootstrap. C/N must provide one immutable reviewed manifest containing profile/release channel, Chain ID and reproducible Genesis hash, P2P identity/cross-network refusal contract, Qaspa-specific bootstrap peers/seeds and advertised ports, node config defaults/history mode, and node/bridge/wallet compatibility.
+
+Installer consumes the manifest; it never invents values from devnet. Public discovery must not depend on one Qaspa-operated seed. Count genuinely independent operators and failure domains, not process count. Do not set decentralization thresholds without owner decision.
+
+## Review G — ASIC onboarding is compatibility and endpoint trust
+
+Existing Qaspa bridge guide demonstrates the actual friction: long PQ payout address, explicit bridge bind address, private node RPC, bootstrap tip and firmware-specific Stratum behavior. Turn this into a tested matrix, not a generic "all ASICs supported" claim.
+
+For each physical device record manufacturer/model/firmware, Stratum dialect, full payout preservation (no truncation), difficulty range, reconnect after bridge/node restart, share outcomes, exact node-accepted block, maturity and wallet spend. Do not build ASIC agent. A printable setup card plus endpoint settings is enough. If firmware cannot fit the full payout, mark it incompatible; never truncate or silently map.
+
+## Review H — Docker is useful but not production by default
+
+Keep Compose for local one-command demo/evaluation. Current Qaspa Compose is dev-oriented, with fixed dev credentials and a controller Docker socket mount; it is not ready for public operator deployment.
+
+If persistent Compose is later demanded, require pinned image digest/provenance, dedicated UID/GID, persistent volumes and backup, explicit P2P port, private RPC/Borsh/Admin/metrics, no Docker socket, health checks based on RPC identity/sync, measured resource limits and graceful stop. Do not support native and container paths equally until demand and ownership exist.
+
+## Review I — monitoring is a service promise, not a stack requirement
+
+Minimum actionable signals:
+- node: service active, identity match, sync state, peers, tip age, disk free, version;
+- bridge: worker sessions, job age, shares by outcome, reconnects, block submissions;
+- host: CPU/RAM/disk/network only if operator opts into Node Exporter;
+- cohort: aggregate independent-node/failure-domain view only with consent and honest coverage.
+
+CLI must work without Admin, Prometheus, Grafana or internet. Metrics need freshness/source; stale outage values must not look live. Admin pilot is not a public fleet control plane.
+
+## Review J — measure simplicity
+
+Recruit 2–3 non-author test operators. Measure download-to-node-ready time, manual edits/support interventions, preflight failures, reboot recovery, upgrade/data continuity, ASIC time-to-first-job/valid-share, first node-accepted block, mature reward and spend, and genuinely independent operators/ASNs/providers (voluntary, aggregate only). A safe five-step setup is better than an opaque root one-liner.
+
+## Reconciled plan — minimum sequence
+
+### Gate 0: finish launch-critical work
+- Complete #55 Services and #73 Admin in current owner lanes.
+- Do not add Explorer/Indexer work to operator onboarding.
+- C/N deliver approved public identity/bootstrap manifest and node-side acceptance.
+- Retain exact-source H3/H4/H5 and recovery evidence.
+
+### Gate 1: one-node native Linux spike (one narrow PR)
+1. Node-only artifact from existing build/release pipeline.
+2. Dedicated user, persistent state/config paths, systemd unit directly owning node.
+3. Read-only preflight/status against approved manifest.
+4. Private RPC/Borsh and approved P2P binding.
+5. Bounded restart/logging, no destructive reset.
+6. Clean Debian/Ubuntu x86_64 VM install/reboot/upgrade/restore.
+
+Do not build a generic CLI framework. A small shell wrapper is acceptable only if it materially reduces steps; if systemd + documented commands suffice, write no wrapper.
+
+### Gate 2: ASIC bridge onboarding (docs/config/test, not app)
+1. Publish existing bridge binary in same verified release family.
+2. Add sample config generated from approved public manifest; RPC private, Stratum restricted.
+3. One-page device-neutral setup guide.
+4. Qualify one named ASIC/firmware first.
+5. Verify full PQ payout, jobs/shares, node block, maturity and spend.
+6. Bridge dashboard/Prometheus optional and management-only.
+
+### Gate 3: self-hosted solo combination
+Node and bridge are separate services. Verify bridge identity binding, node restart/reconnect, stale-job refusal, no duplicate block and correct payout. This is advanced path, not required for an ASIC owner using a remote bridge.
+
+### Gate 4: optional local Docker demo
+Only after native path. Separate Compose profile, pinned images, safe volumes, no secrets, no Docker socket, private management ports, clear disposable-vs-persistent semantics. No public deployment claim.
+
+### Gate 5: non-author operator cohort
+At least one independent node operator completes install/reboot/upgrade/restore and one named ASIC/firmware completes physical path. Record support burden and time-to-first-contribution. C/N verify topology and G0-G9. Owner authorizes recruitment/release separately.
+
+## Planning estimates (not normative budget; confidence 4/10)
+
+- Node-only artifact + systemd unit + preflight/upgrade/recovery: 150–350 LOC plus CI/artifact configuration and clean-host rehearsal.
+- Bridge release/config sample + miner guide/device matrix: 50–150 LOC plus physical qualification.
+- Optional Docker quickstart hardening: 80–200 LOC plus image/reproducibility work; defer.
+- No new Admin/Explorer/Indexer/backend implementation.
+
+Subtract existing pipeline coverage after inspecting actual release scripts. Never build a second artifact system.
+
+## Final critical decision
+
+Do not start a broad Operator Kit implementation now. Finish #55/#73 and approve public manifest. Then run one-node systemd spike. ASIC path is mostly existing bridge release + concise docs + physical compatibility test. Add code only when the spike demonstrates a real gap.
+
+## Further external source review
+
+The current public source review confirms:
+- Upstream Stratum Bridge supports external-node mode, separate Stratum listeners, per-instance Prometheus metrics, dashboard/API, worker/share/block reporting, and an opt-in config-write API. It is explicitly Beta. Qaspa must audit its local fork and never expose the write API publicly.
+- HiveOS' current custom miner guide asks for miner name, install URL, algorithm, wallet/worker template, pool URL, password and optional arguments. This confirms that Qaspa should provide a flight-sheet/setup recipe, not its own ASIC UI.
+- Kaspa Public Node Network describes independent contributors, Debian/Ubuntu standardization, kHOST deployment and a resolver/load-balancer for community RPC. Useful recruitment/standardization precedent, not a dependency to copy.
+- systemd recommends filesystem and privilege restrictions such as ProtectSystem and NoNewPrivileges, but those must be tested against RocksDB, sockets, logs and writable state.
+- Docker production guidance recommends a separate production override for ports, volumes, environment and restart policy; the current dev stack is not made production-ready by changing one flag.
+- Prometheus Node Exporter is a single binary exposing host/kernel metrics and can be optional. It is not a replacement for node-specific chain identity/sync checks.
+- Ansible is idempotent desired-state automation useful for repeatable multi-host deployment. It is a later optional wrapper if operators request fleet provisioning, not a prerequisite for a single node.
