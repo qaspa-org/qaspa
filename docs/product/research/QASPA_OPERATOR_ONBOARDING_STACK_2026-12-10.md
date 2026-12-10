@@ -1358,3 +1358,48 @@ Do not publish a copy-paste unit yet: the public P0-03/G1 identity and seed cont
 - **ASIC Owner:** vendor UI/HiveOS settings only when using a trusted bridge; no node or bridge installation required.
 
 This role split is more accurate than a single "Full Node Operator" package that silently enables the UTXO index and application services.
+
+
+## Final consistency review — decisions after all source inspections
+
+This final reconciliation supersedes earlier exploratory alternatives in this document where they conflict.
+
+### One lifecycle owner: selected default
+
+For a public single-node Linux operator, prototype **systemd directly executing kaspad** and a separate systemd unit for Bridge. Keep the existing pilot as a closed multi-node qualification harness and reuse its tests/patterns (PID identity, lock, safe stop, startup rollback), not its public runtime manager. Do not offer two equally supported supervisor models at launch. Only revisit if a clean-host prototype proves a concrete systemd limitation. This is the least surprising Linux operator model and avoids introducing a resident Qaspa management daemon.
+
+### Role boundary: final
+
+- **P2P Full Node:** kaspad, public P2P only, RPC/wRPC private, no wallet requirement, no indexer/DB, no miner.
+- **Bridge Operator:** existing Qaspa Rust Stratum Bridge, separate lifecycle, private node RPC, only intended Stratum listener exposed; dashboard/metrics disabled or loopback/private.
+- **ASIC Owner:** existing ASIC UI/Hiveon/vendor fleet tool. No Qaspa package when using an existing trusted bridge.
+- **Optional RPC/Indexer Provider:** node plus explicitly enabled UTXO index and the separate Services stack; requires its own capacity, RPC security and storage policy.
+- **Pool Operator:** later optional, separate role. Existing TypeScript pool is not yet qualified for public payout/treasury use.
+
+### Release source boundary: final
+
+No canonical tracked services/release-bundle path was found. The pilot README's reference to an external Artem bundle/RUNBOOK is not enough to assert its provenance or reuse its contents. Locate and verify that exact artifact/source and its owner before relying on it. If unavailable or unsuitable, extend the existing Qaspa repository's trusted CI/release workflow with the smallest node-only artifact target. Do not create a second release framework and do not turn the Services development Compose stack into a public installer.
+
+### Public network boundary: final
+
+Generic installation mechanics can be rehearsed on a disposable local profile. Public installation, public P2P E2E, seed/bootstrap config and external operator recruitment require the C/N-owned P0-03/G1 public identity/Genesis/bootstrap manifest and the existing launch checklist evidence. The current controlled PQ devnet profile is intentionally loopback-only and is not a public profile. No inherited Kaspa genesis/seeds may be used as Qaspa public identity.
+
+### Miner onboarding boundary: final
+
+Use a short tested setup card, not a custom miner app or Hiveon API integration. Hiveon Custom Miner/Flight Sheet already accepts package URL, algorithm, wallet/worker template, pool URL, password and miner-specific arguments; its docs do not guarantee that a particular ASIC firmware preserves Qaspa's long PQ address. Test the exact model and firmware physically. The Qaspa bridge's username parser expects full PQ payout followed by .worker; never truncate or add dots inside the payout.
+
+### Monitoring boundary: final
+
+Do not add mandatory Prometheus/Grafana/Node Exporter. Use systemd/journal and existing node/Bridge interfaces first. Optional Node Exporter is a single binary if an operator needs host metrics; chain identity/sync status must still come from Qaspa node-specific checks. Current Admin/controller remains team-only and private.
+
+### Final go/no-go criteria
+
+Do not call this operator launch path complete until:
+1. canonical public P0-03/G1 manifest and seed inventory are approved;
+2. exact node and bridge release artifacts are reproducibly built and their provenance verified;
+3. clean supported Linux host install/reboot/upgrade/restore passes;
+4. public node identity, RPC privacy, P2P bootstrap and cross-network rejection pass;
+5. at least one named ASIC/firmware accepts the complete PQ payout and completes jobs → accepted share → node-accepted block → matured reward → spend;
+6. an independent non-author operator rehearses the docs and records exact SHA, artifact digest, resource use and support friction.
+
+The current research PR does not itself satisfy these gates; it is an architecture/reuse decision input. No production readiness is implied.
