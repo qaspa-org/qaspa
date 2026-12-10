@@ -1,6 +1,6 @@
 use parking_lot::RwLock;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::docker::ContainerInfo;
@@ -9,8 +9,9 @@ use crate::docker::ContainerInfo;
 #[derive(Debug, Clone, Serialize)]
 pub struct ClusterState {
     pub status: ClusterStatus,
-    pub nodes: HashMap<String, NodeState>,
-    pub miners: HashMap<String, MinerState>,
+    /// Ordered by id, so the API and the events list nodes and miners in a stable order.
+    pub nodes: BTreeMap<String, NodeState>,
+    pub miners: BTreeMap<String, MinerState>,
     pub txgen_running: bool,
 }
 
@@ -60,7 +61,7 @@ pub struct MinerState {
 
 impl ClusterState {
     pub fn new() -> Self {
-        Self { status: ClusterStatus::Stopped, nodes: HashMap::new(), miners: HashMap::new(), txgen_running: false }
+        Self { status: ClusterStatus::Stopped, nodes: BTreeMap::new(), miners: BTreeMap::new(), txgen_running: false }
     }
 
     pub fn update_from_containers(&mut self, containers: &[ContainerInfo]) {
@@ -117,7 +118,10 @@ impl ClusterState {
                         existing.status = container.status.clone();
                         existing.target_node = container.target_node.clone();
                         existing.stats_port = container.stats_port;
-                        // Preserve existing hashrate and blocks_found
+                        // Preserve existing hashrate and blocks_found; a miner that is not running has no hashrate
+                        if container.status != "running" {
+                            existing.hashrate = 0.0;
+                        }
                     } else {
                         self.miners.insert(
                             container.id.clone(),
@@ -227,4 +231,35 @@ pub type SharedClusterState = Arc<RwLock<ClusterState>>;
 
 pub fn new_shared_state() -> SharedClusterState {
     Arc::new(RwLock::new(ClusterState::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn miner(status: &str) -> ContainerInfo {
+        ContainerInfo {
+            id: "miner-1".into(),
+            name: "miner-1".into(),
+            container_name: "127.0.0.1".into(),
+            role: "miner".into(),
+            status: status.into(),
+            p2p_port: 0,
+            grpc_port: 0,
+            stats_port: 19090,
+            target_node: "node-a".into(),
+        }
+    }
+
+    #[test]
+    fn a_miner_that_stops_reports_no_hashrate() {
+        let mut state = ClusterState::new();
+        state.update_from_containers(&[miner("running")]);
+        state.miners.get_mut("miner-1").unwrap().hashrate = 2.5;
+        state.update_from_containers(&[miner("running")]);
+        assert_eq!(state.get_aggregate_metrics().total_hashrate, 2.5);
+        state.update_from_containers(&[miner("unreachable")]);
+        assert_eq!(state.get_aggregate_metrics().total_hashrate, 0.0);
+        assert_eq!(state.get_aggregate_metrics().running_miners, 0);
+    }
 }
