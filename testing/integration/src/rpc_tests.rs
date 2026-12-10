@@ -2080,29 +2080,43 @@ async fn test_utxo_index_view_tag_query() {
 
     let regular_address = Address::new(Prefix::Simnet, Version::PubKey, &[1u8; 32]);
 
-    // Mine blocks with stealth payouts - each miner gets a stealth coinbase
-    // Block 1: stealth_addresses[0]
-    let template0 = client.get_block_template(stealth_addresses[0].clone(), vec![]).await.unwrap();
-    client.submit_block(template0.block, false).await.unwrap();
-    println!("Mined block 1 with stealth address 0");
+    // Three stealth payouts followed by a regular merging block produce three
+    // rewards. Bind the index observation to the actual submitted coinbases.
+    let mut expected_stealth_utxos = Vec::new();
+    for (block_index, pay_address) in stealth_addresses.iter().chain(std::iter::once(&regular_address)).enumerate() {
+        let template = client.get_block_template(pay_address.clone(), vec![]).await.unwrap();
+        let coinbase: Transaction = template.block.transactions[0].clone().try_into().unwrap();
+        for (index, output) in coinbase.outputs.iter().enumerate() {
+            if output.script_public_key.version() == STEALTH_SCRIPT_VERSION {
+                expected_stealth_utxos.push((coinbase.id(), index as u32, output.clone()));
+            }
+        }
+        let response = client.submit_block(template.block, false).await.unwrap();
+        assert_eq!(response.report, SubmitBlockReport::Success, "block {} must be accepted", block_index + 1);
+    }
+    assert_eq!(expected_stealth_utxos.len(), 3, "four accepted blocks must create three stealth rewards");
 
-    // Block 2: stealth_addresses[1]
-    let template1 = client.get_block_template(stealth_addresses[1].clone(), vec![]).await.unwrap();
-    client.submit_block(template1.block, false).await.unwrap();
-    println!("Mined block 2 with stealth address 1");
-
-    // Block 3: stealth_addresses[2]
-    let template2 = client.get_block_template(stealth_addresses[2].clone(), vec![]).await.unwrap();
-    client.submit_block(template2.block, false).await.unwrap();
-    println!("Mined block 3 with stealth address 2");
-
-    // Mine a merging block to make the stealth UTXOs appear
-    let merging_template = client.get_block_template(regular_address.clone(), vec![]).await.unwrap();
-    client.submit_block(merging_template.block, false).await.unwrap();
-    println!("Mined merging block");
-
-    // Query all stealth UTXOs via script version
-    let stealth_utxos = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, Some(100)).await.unwrap();
+    // Block submission awaits consensus, but the index consumes its notification
+    // asynchronously. Wait for these exact outputs without adding more blocks.
+    let stealth_utxos = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let response = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, Some(100)).await.unwrap();
+            if expected_stealth_utxos.iter().all(|(transaction_id, index, output)| {
+                response.entries.iter().any(|entry| {
+                    entry.outpoint.transaction_id == *transaction_id
+                        && entry.outpoint.index == *index
+                        && entry.utxo_entry.amount == output.value
+                        && entry.utxo_entry.script_public_key == output.script_public_key
+                        && entry.utxo_entry.is_coinbase
+                })
+            }) {
+                break response;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("UTXO index did not expose all three exact stealth rewards within 10 seconds");
 
     println!("Found {} stealth UTXOs via script version query", stealth_utxos.entries.len());
 
@@ -2130,6 +2144,7 @@ async fn test_utxo_index_view_tag_query() {
     for (key_idx, stealth_key) in stealth_keys.iter().enumerate() {
         let scan_secret = stealth_key.scan_secret();
         let stealth_addr = stealth_key.to_address();
+        let mut key_matches = 0;
 
         for entry in &stealth_utxos.entries {
             // Try to extract ephemeral output from the script
@@ -2143,11 +2158,13 @@ async fn test_utxo_index_view_tag_query() {
                             key_idx,
                             &ephemeral.destination_pubkey.serialize()[..4]
                         );
-                        scan_matches += 1;
+                        key_matches += 1;
                     }
                 }
             }
         }
+        assert!(key_matches > 0, "stealth key {} must scan its accepted reward", key_idx);
+        scan_matches += key_matches;
     }
 
     println!("Total scan matches: {}", scan_matches);

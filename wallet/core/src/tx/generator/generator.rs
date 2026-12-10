@@ -780,10 +780,14 @@ impl Generator {
 
         let randomized_fee = match priority_fee {
             Fees::SenderPays(value) => Fees::SenderPays(
-                value.checked_add(offset).ok_or_else(|| Error::InvalidArgument("Randomized sender priority fee overflows u64".to_string()))?,
+                value
+                    .checked_add(offset)
+                    .ok_or_else(|| Error::InvalidArgument("Randomized sender priority fee overflows u64".to_string()))?,
             ),
             Fees::ReceiverPays(value) => Fees::ReceiverPays(
-                value.checked_add(offset).ok_or_else(|| Error::InvalidArgument("Randomized receiver priority fee overflows u64".to_string()))?,
+                value
+                    .checked_add(offset)
+                    .ok_or_else(|| Error::InvalidArgument("Randomized receiver priority fee overflows u64".to_string()))?,
             ),
             Fees::None => Fees::None,
         };

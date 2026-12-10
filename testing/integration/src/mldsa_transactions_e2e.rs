@@ -34,7 +34,9 @@ use std::{
 use tempfile::TempDir;
 use tokio::time::sleep;
 
-const PAYMENT_AMOUNT: u64 = 1_000_000_000;
+// Raw ML-DSA payment and change outputs need enough value to satisfy the
+// existing standard storage-mass policy without changing node limits.
+const PAYMENT_AMOUNT: u64 = 10_000_000_000;
 const FEE: u64 = 100_000;
 const FUNDING_AMOUNT: u64 = 2 * PAYMENT_AMOUNT;
 const RPC_START_TIMEOUT_ATTEMPTS: usize = 120;
@@ -240,6 +242,11 @@ impl TestNode {
     }
 
     async fn submit_transaction(&self, transaction: &Transaction) -> Result<Hash, Box<dyn Error>> {
+        // Native relay batches announcements for 500 ms after block/transaction
+        // broadcasts and flushes them only on a subsequent event. This isolated
+        // fixture stops mining while asserting peer mempool receipt, so respect
+        // that cadence before submission, as the PQ payment scenarios do.
+        sleep(Duration::from_millis(600)).await;
         Ok(self.client.submit_transaction(transaction.into(), false).await?)
     }
 

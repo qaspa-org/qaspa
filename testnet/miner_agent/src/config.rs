@@ -1,4 +1,5 @@
 use clap::{Parser, ValueEnum};
+use std::net::IpAddr;
 
 /// Mining mode selection
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
@@ -46,6 +47,10 @@ pub struct Config {
     #[arg(long, env = "EXTRA_DATA", default_value = "miner-agent")]
     pub extra_data: String,
 
+    /// Bind address for stats HTTP API (use 127.0.0.1 for a local pilot)
+    #[arg(long, env = "STATS_HOST", default_value = "0.0.0.0")]
+    pub stats_host: IpAddr,
+
     /// Port for stats HTTP API (0 to disable)
     #[arg(long, env = "STATS_PORT", default_value = "9090")]
     pub stats_port: u16,
@@ -54,5 +59,55 @@ pub struct Config {
 impl Config {
     pub fn load() -> Self {
         Config::parse()
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.threads > 0, "THREADS must be at least 1");
+        if let Some(bps) = self.target_bps {
+            anyhow::ensure!(bps.is_finite() && bps > 0.0, "TARGET_BPS must be finite and greater than zero");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        Config::try_parse_from([
+            "miner-agent",
+            "--payout-address",
+            "test",
+            "--threads",
+            "1",
+            "--target-bps",
+            "5",
+            "--stats-host",
+            "127.0.0.1",
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn rejects_zero_threads_and_invalid_pacing() {
+        let mut config = config();
+        config.threads = 0;
+        assert!(config.validate().is_err());
+        config.threads = 1;
+        for bps in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            config.target_bps = Some(bps);
+            assert!(config.validate().is_err(), "accepted invalid rate {bps}");
+        }
+    }
+
+    #[test]
+    fn accepts_loopback_stats_and_two_or_three_miner_rates() {
+        let mut config = config();
+        assert_eq!(config.stats_host, IpAddr::from([127, 0, 0, 1]));
+        for rate in [None, Some(5.0), Some(10.0 / 3.0)] {
+            config.target_bps = rate;
+            config.validate().unwrap();
+        }
     }
 }
