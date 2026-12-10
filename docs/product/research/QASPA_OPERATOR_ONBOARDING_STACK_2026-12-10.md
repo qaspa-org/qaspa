@@ -315,3 +315,121 @@ No new Developer Portal, Explorer or Indexer is proposed. Full-node onboarding m
 - No performance or hardware sizing numbers are inferred from the Kaspa community dashboard/wiki.
 - The 2023 HiveOS guide is historical and needs revalidation against current firmware and the Qaspa payout length.
 - No third-party software is proposed as a mandatory runtime dependency.
+
+
+## Operator journey design: optimize for the first successful contribution
+
+The user-facing objective is not "install all Qaspa". It is to make the first useful contribution obvious, verifiable and reversible.
+
+### Journey A — run an independent full node
+
+1. Operator selects the supported Linux release and role (full node; optional public RPC/indexer is a separate advanced role).
+2. Downloads a release archive and its authenticated manifest from the official release channel.
+3. Runs an unprivileged preflight command. It reports OS/architecture, free disk/RAM, required ports, existing Qaspa processes/data, identity compatibility and whether this host can accept inbound P2P.
+4. Reviews a short plan: install path, service account, data path, P2P port, private RPC binding, firewall change (if any), service manager and rollback boundary.
+5. Explicitly confirms privileged changes. Installer creates a dedicated service account, systemd unit and persistent state directory; it does not overwrite an existing database or config.
+6. Starts node, validates the approved Chain ID/Genesis and peer connectivity, then reports sync progress and resource use.
+7. Reboot test: service resumes, database remains intact, node reconnects and catches up.
+8. Upgrade test: release manifest declares data compatibility; stop, backup required state, replace binaries atomically, start and verify. If compatibility is unknown or breaking, fail closed and require a documented migration plan.
+
+The operator should not need to understand Cargo, Python virtualenvs, a source checkout, gRPC internals or the private pilot topology. Advanced flags remain available but are not the first-run path.
+
+### Journey B — operate an ASIC
+
+There are two legitimate cases; do not confuse them:
+
+**B1. Connect to a separately operated bridge endpoint (lowest friction).**
+1. Operator obtains the approved Stratum URL, port, worker/payout format, password placeholder and device-specific settings from a trusted bridge operator.
+2. Enters them into the ASIC's existing web UI or mining OS flight sheet.
+3. Verifies the full PQ payout address is preserved; never truncate it or substitute an unreviewed mapping.
+4. Checks bridge dashboard/metrics for worker online, job age, accepted/rejected/stale shares.
+5. The bridge operator separately observes node-accepted blocks and payout/reward maturity. The ASIC operator must not interpret share acceptance as a spendable reward.
+
+This path does not require the ASIC owner to run a Qaspa node, bridge binary, Docker, Admin, database or Explorer.
+
+**B2. Self-host solo mining (advanced).**
+1. Install/operate a Qaspa full node.
+2. Install the same-release Stratum Bridge on the node host or trusted private LAN.
+3. Keep gRPC and Wallet Borsh private; expose only the Stratum listener to the authorized ASIC subnet.
+4. Set the exact public network identity and full covered PQ payout.
+5. Connect ASIC, verify jobs/shares, node-accepted blocks, maturity and actual wallet spend.
+
+A Qaspa pool is not required for the initial solo-first Stage B. If a future pool is selected, it is a separate protocol/operations decision, not hidden inside the miner installer.
+
+### Role selection and packaging
+
+Ship one release set with explicit roles rather than three independent products:
+
+- `node`: kaspad + approved node config + systemd unit + node check/status/logs.
+- `bridge`: existing stratum-bridge + bridge config template + metrics/dashboard + firewall guidance.
+- `miner-tools`: optional miner-agent for software mining/diagnostics only.
+- `services`: optional existing Services bundle (indexer/API/socket/Explorer) for operators who intentionally provide these services.
+- `admin`: optional monitoring UI/controller. Never required for the node to join or ASIC to mine.
+
+Roles can share a versioned release manifest and compatibility matrix but must not share lifecycle/data ownership. A node upgrade must not silently upgrade PostgreSQL or alter wallet files; a bridge upgrade must not reset node data.
+
+## Release and update contract
+
+A minimal operator package still needs strong supply-chain behavior:
+- Build binaries in existing CI from a reviewed exact commit; record source SHA, target triple, features, toolchain, artifact digests and data compatibility.
+- Authenticate the manifest/signature using a trust root distributed independently of the downloaded archive. SHA-256 alone detects corruption only when the digest itself is trusted.
+- Install into versioned immutable release directories; atomically switch a current symlink or systemd ExecStart path after preflight.
+- Store config, keys/backups, node database and logs outside the release directory with strict ownership/permissions.
+- Keep last-known-good binary available for rollback only when the data format remains backward compatible. Never automatically downgrade a database after a schema/storage migration.
+- Support explicit `check`, `status`, `logs`, `upgrade`, `backup` and `doctor` operations. Do not add an always-on Qaspa management daemon for these.
+- Installer must be idempotent, show the plan before privileged changes, and fail closed on unknown identity, untrusted manifest, existing unmanaged process, incompatible data or occupied port.
+- No secret values in command-line arguments, telemetry, logs or support bundles.
+
+## Minimum resource guidance
+
+Do not invent universal CPU/RAM/disk minimums from Kaspa mainnet data or the current small devnet. Publish a measured table for the exact Qaspa release/profile:
+- node-only, node + solo bridge, and node + optional services as separate profiles;
+- idle, initial sync, steady-state, and catch-up CPU/RSS/disk/network observations;
+- disk growth per day/week at declared block rate and history/index settings;
+- ASIC host resource use separately from ASIC power/hashrate;
+- measurement host model, OS, storage type, peers, chain height, test duration and source SHA.
+
+The preflight should report current available resources against those measured profiles, not promise that a generic 2-core/4-GB server is sufficient.
+
+## Operational security defaults
+
+- P2P listener: public only where the approved node profile requires it.
+- Node gRPC, wallet Borsh, Admin HTTP and metrics: loopback/private by default; never bind wildcard without an explicit, reviewed operator setting.
+- Stratum: bind to the intended private/public interface only; firewall restrict where practical. Do not route ASICs to node RPC.
+- Run node and bridge as separate unprivileged users or at minimum separate service units and filesystem permissions; a bridge compromise should not grant wallet backup or node database write access beyond its necessary RPC contract.
+- Admin remains read-only and optional. No public unauthenticated control endpoint.
+- Backups are operator-controlled, encrypted where applicable, and never automatically uploaded to Qaspa.
+- Support bundles redact addresses where privacy-sensitive, credentials, key material, backup paths/content and environment secrets. Operator explicitly reviews before sharing.
+- Monitoring is local-first; no mandatory telemetry or central phone-home service.
+
+## Open decisions that should not block research, but must be settled before public packaging
+
+1. Exact public Testnet release manifest, Chain ID, Genesis, seeds and advertised P2P endpoints (C/N).
+2. Supported OS/architecture for first operator package (recommend Linux x86_64 first because current pilot qualification targets it; ARM64 only after a real build/runtime qualification).
+3. Lifecycle owner: direct systemd ownership of kaspad vs systemd supervising the existing pilot manager. Never both.
+4. Whether the public node bundle uses existing release-bundle format or a narrowly separated node-only artifact generated by the same release pipeline. Do not force Services/DB onto node-only users.
+5. Trusted manifest signing root and release publication location.
+6. Exact supported node data upgrade compatibility and backup/rollback guarantees.
+7. Which ASIC models/firmware have actually passed the full Qaspa address → share → accepted block → mature reward → spend path.
+8. Whether the first external miner cohort self-hosts bridge or connects to a separately operated bridge. Keep the self-host path documented either way.
+
+## Suggested next implementation slice after current #55/#73
+
+Do not start a broad "Operator Platform" project. First perform a bounded spike (one PR, no new daemon):
+- Produce a node-only release from the existing artifact pipeline.
+- Generate a systemd unit/config from the approved manifest and existing config contract.
+- Implement or document preflight/check/status/start/stop/logs using systemd's own service state; reuse pilot identity checks only as test fixtures or extracted pure checks, not a competing supervisor.
+- Run it on a clean Linux x86_64 VM with no checkout and verify install, wrong-identity refusal, inbound P2P, private RPC, reboot, compatible upgrade, backup and restore.
+- In parallel, turn the existing bridge recipe into a concise miner operator sheet and qualify one real ASIC model/firmware; do not create a miner web app.
+- Keep optional Admin/Prometheus as separate install choices.
+
+If this spike shows a genuine gap in systemd lifecycle or release tooling, then decide whether to extend the current pilot or add a very small wrapper. Do not pre-commit to a custom CLI framework before this proof.
+
+## Confidence and scope
+
+- Reuse of Qaspa node, bridge, Wallet CLI, pilot patterns, Services bundle and Admin: high confidence based on source inspection.
+- Native Linux/systemd as the first persistent operator target: medium-high; still requires a clean-host proof and final decision on process ownership.
+- kHOST as a direct dependency: low / not recommended due to hardcoded Kaspa network origins, config replacement behavior and root/sudo requirements.
+- Docker as a persistent public node default: low / not recommended; useful for local quickstart and later optional container operators.
+- HiveOS/vendor UI as ASIC configuration surface: high conceptual confidence; exact Qaspa compatibility is unqualified until physical model/firmware testing.
+- No new Explorer/Indexer/Developer portal work is justified by this operator objective.
