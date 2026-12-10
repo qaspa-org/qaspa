@@ -1283,3 +1283,22 @@ A further repository-path audit found an important overstatement in earlier draf
 **Corrected conclusion:** do not claim that Qaspa already has a reusable `services/release-bundle` implementation. The pilot README proves that a release bundle/runbook is part of the current operational handoff, but the exact source path and owner need to be located and verified. Before implementation, inspect Artem's actual bundle and runbook from its canonical source. If it is not a tracked/reusable release pipeline, add a node-only artifact target to the existing Qaspa CI/release workflow, not a second generic release framework. Keep `services/` as the optional app-services stack.
 
 This is a material correction to the previous reuse map and should supersede earlier references that called `services/release-bundle` an existing Qaspa path.
+
+
+## Mining-pool alternative — source-level assessment, not selected for first onboarding
+
+Inspected `services/pool/README.md`, `services/pool/package.json`, `services/pool/src/index.ts`, `services/pool/src/stratum/server.ts`, and `services/README.md`.
+
+The repository does contain a separate TypeScript pool implementation, not just the Rust Stratum Bridge. It advertises Stratum, variable difficulty, PostgreSQL/Redis, reward accounting, treasury/payout processing, Prometheus/Grafana and stealth-payout features. Its package scripts include unit tests, E2E, a real-miners distribution suite, lint, type-check and separate payment process. Runtime requires Node 22+, PostgreSQL 16+, Redis 7+ and a Qaspa node RPC endpoint. The entrypoint requires a DB connection and Redis, initializes a Qaspa network adapter and optional wallet from private-key configuration, and wires reward/block-confirmation/payout-retry services. The Stratum server binds a configured port and manages connections/rate limiting.
+
+However, the pool README itself labels this a restored development snapshot and explicitly says production/mainnet readiness is not established and historical feature claims need fresh validation. The Services README repeats that pool target calculation, network identity and PQ payout path still require qualification; the pool frontend has an external local dependency and is not reproducible from the checkout alone. Therefore its feature list is not a launch-readiness claim.
+
+**Critical decision: do not make this pool the first external miner onboarding path.** It introduces a database, Redis, payout/treasury process, wallet key custody and a much larger operational/security surface than solo Stratum via the existing Rust Bridge. It also changes the economic model: pool share accounting, reward attribution, fee policy, payout thresholds, orphan handling, treasury solvency and operational trust all become launch-critical.
+
+Recommended sequence:
+1. First qualify existing solo path: ASIC → Qaspa Rust Bridge → local/private Qaspa node → consensus block → mature PQ reward → spend. This has the smallest trust and deployment surface and aligns with the current solo-first controlled guide.
+2. Let ASIC owners connect to a bridge operated by themselves or a clearly identified third-party bridge operator. Do not imply a shared endpoint is a Qaspa-operated pool.
+3. Keep the TypeScript pool as a later optional product path. Before offering it publicly, run its existing real-miner E2E and payment E2E on exact candidate; audit payout accounting, wallet key handling, confirmation/reorg behavior, Redis/DB failure recovery, duplicate/retry semantics, fee disclosure, and actual PQ payout maturity/spend.
+4. If a pool is eventually enabled, deploy it as a separate role/service with its own database, Redis, wallet custody/treasury policy, security boundary and operator agreement. It must not be bundled into node-only or bridge-only installation.
+
+This is an important reuse finding: the pool code may save future implementation effort, but adopting it now would not be the simpler or safer launch path. Reuse the Rust Bridge today; qualify the pool separately when there is a concrete demand for pooled mining.
