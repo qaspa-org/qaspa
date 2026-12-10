@@ -85,7 +85,11 @@ the process state and the indexer log of that start.
   (`run/<name>.id`). `stop` never signals any other process; a live pid without a matching record is refused
   (`unverified` in `status`) and left for the operator to check.
   PostgreSQL must come up on its own (system service).
-- **Node replacement or restart:** follow RUNBOOK.md §9. `$P start` reruns the identity preflight.
+- **Node restart** (e.g. `pilot restart` of node 1): nothing to do. While no verified node answers, `/ready` is
+  `not_ready` (`incomplete_reason` `source_unavailable`, `node_chain` `unverified`); the indexer and the API retry
+  with backoff (1 s doubling to at most 30 s), verify the node's network and Genesis again, and the indexer resumes
+  from its stored cursor. `/ready` is `ready` again once it has caught up. A node of another chain is refused.
+- **Node replacement:** follow RUNBOOK.md §9. `$P start` reruns the identity preflight.
 - **Backup of the service database:** RUNBOOK.md §6 `backup` (the indexer may keep running).
 
 **Compatible bundle update.** "Compatible" means the same profile, Genesis and Chain ID, and the same or a newer

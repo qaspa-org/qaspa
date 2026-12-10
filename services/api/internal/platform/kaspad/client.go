@@ -81,11 +81,18 @@ func (c *Client) connect() error {
 	return nil
 }
 
+// Reconnect backoff after the RPC stream is lost: doubled after every failed attempt, bounded, reset on success.
+var (
+	reconnectMinBackoff = time.Second
+	reconnectMaxBackoff = 30 * time.Second
+)
+
 func (c *Client) receiveLoop() {
 	// Reusable timer to reduce GC pressure (vs time.After creating new timer each call)
 	reconnectTimer := time.NewTimer(time.Second)
 	reconnectTimer.Stop() // Start stopped, will be reset when needed
 	defer reconnectTimer.Stop()
+	backoff := reconnectMinBackoff
 
 	for {
 		// Check for shutdown signal
@@ -102,13 +109,25 @@ func (c *Client) receiveLoop() {
 		c.mu.Unlock()
 
 		if !connected || stream == nil {
+			// Disconnected: retry until the node answers again. A failed attempt used to leave the client
+			// disconnected for good (readiness stayed node_chain unverified until the API was restarted).
 			// Use context-aware sleep to allow graceful shutdown
-			reconnectTimer.Reset(time.Second)
+			reconnectTimer.Reset(backoff)
 			select {
 			case <-c.ctx.Done():
 				return
 			case <-reconnectTimer.C:
 			}
+			// this backoff is the bound: do not also wait out gRPC's own channel backoff (up to 120s)
+			c.conn.ResetConnectBackoff()
+			if err := c.connect(); err != nil {
+				backoff = min(2*backoff, reconnectMaxBackoff)
+				c.logger.Warn("Failed to reconnect", zap.Error(err), zap.Duration("retry_in", backoff))
+				continue
+			}
+			// a new connection epoch: readiness verifies the node's network and genesis again before using it
+			c.logger.Info("Reconnected to kaspad")
+			backoff = reconnectMinBackoff
 			continue
 		}
 
@@ -125,17 +144,6 @@ func (c *Client) receiveLoop() {
 			c.mu.Lock()
 			c.connected = false
 			c.mu.Unlock()
-
-			reconnectTimer.Reset(time.Second)
-			select {
-			case <-c.ctx.Done():
-				return
-			case <-reconnectTimer.C:
-			}
-
-			if err := c.connect(); err != nil {
-				c.logger.Error("Failed to reconnect", zap.Error(err))
-			}
 			continue
 		}
 
@@ -205,8 +213,8 @@ func (c *Client) GetMempoolEntries(ctx context.Context) ([]MempoolEntry, error) 
 	msg := &protowire.KaspadMessage{
 		Payload: &protowire.KaspadMessage_GetMempoolEntriesRequest{
 			GetMempoolEntriesRequest: &protowire.GetMempoolEntriesRequestMessage{
-				IncludeOrphanPool:      false,
-				FilterTransactionPool:  false,
+				IncludeOrphanPool:     false,
+				FilterTransactionPool: false,
 			},
 		},
 	}
