@@ -5,6 +5,7 @@ import signal
 import threading
 
 from SourceFollower import SourceFollower, SOURCE_ERRORS
+from config import config
 from TxAddrMappingUpdater import TxAddrMappingUpdater
 from VirtualChainProcessor import VirtualChainProcessor
 from dbsession import require_schema, hold_writer_lock
@@ -57,11 +58,26 @@ def start_mapper():
     threading.Thread(target=tx_addr_mapping_updater.loop, daemon=True, name="TxAddrMappingUpdater").start()
 
 
+def require_projections():
+    """
+    Balances, supply and address history are read from the derived utxos and address_tx tables, and the coverage
+    claims (current_funds, address_history) assume both follow acceptance. With either projection disabled, acceptance
+    would move the cursor past rows those tables never get (and enabling it later does not rebuild them), so refuse
+    the configuration before anything is written.
+    """
+    disabled = [name for name, enabled in (("ENABLE_UTXO_TABLE", config.ENABLE_UTXO_TABLE),
+                                           ("ENABLE_ADDRESS_TX", config.ENABLE_ADDRESS_TX)) if not enabled]
+    if disabled:
+        raise RuntimeError(f"{', '.join(disabled)} must be true: the index serves balances and address history from "
+                           "these projections")
+
+
 async def main(start_workers=start_mapper):
     """
     No worker that writes the database (the address mapper, the raw and acceptance loops) starts before the persisted
     binding is validated against this configuration: a refused start leaves the index exactly as it was.
     """
+    require_projections()
     # Reject legacy/partial metadata before the first node request or any identity write.
     identity = KeyValueStore.chain_identity()
     # Check the durable expected Genesis for full and partial history before any endpoint is selected.

@@ -1083,3 +1083,28 @@ def test_a_refused_start_mutates_nothing_before_the_binding_is_checked(migrated)
     started = start_indexer()
     assert started.returncode == 0 and "STARTED" in started.stdout, started.stderr
     assert durable_state()["mapping"] == expected(node).address_mapping()
+
+
+@pytest.mark.parametrize("flag", ["ENABLE_UTXO_TABLE", "ENABLE_ADDRESS_TX"])
+def test_a_disabled_projection_is_refused_before_anything_is_written(migrated, flag):
+    """
+    Regression: with a projection disabled, acceptance advanced the cursor without utxos/address_tx rows while the
+    capability claim still said current_funds "indexed" and address_history "complete" (and re-enabling the flag
+    did not rebuild the skipped prefix). Such a configuration is refused before any write, and the index is unchanged.
+    """
+    node = migrated
+    ingest(node, "B1", "B2", "B3", "B4")  # stored, not accepted yet: a start would accept and project them
+    node.select(CHAIN_SPEND)
+    before = durable_state()
+    claim = capabilities()
+
+    refused = start_indexer(**{flag: "false"})
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    assert f"{flag} must be true" in refused.stderr
+    assert "STARTED" not in refused.stdout
+    assert durable_state() == before and capabilities() == claim
+
+    started = start_indexer(**{flag: "true"})  # a restart with the projection enabled runs normally
+    assert started.returncode == 0 and "STARTED" in started.stdout, started.stderr
+    accept(node)
+    check(node)
