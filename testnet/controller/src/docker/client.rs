@@ -51,6 +51,12 @@ impl DockerManager {
         Ok(Self { docker, config })
     }
 
+    /// A client that is never verified or used for the cluster: the pilot source reads no containers, and its
+    /// mutating handlers are refused by the watch-only guard. bollard connects lazily, so no socket is needed.
+    pub fn unverified(config: Arc<AppConfig>) -> Result<Self> {
+        Ok(Self { docker: Docker::connect_with_socket_defaults()?, config })
+    }
+
     /// Ensure the testnet network exists
     pub async fn ensure_network(&self) -> Result<()> {
         let networks = self.docker.list_networks::<String>(None).await?;

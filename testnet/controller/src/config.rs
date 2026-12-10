@@ -54,17 +54,42 @@ pub struct Config {
     #[arg(long, env = "NETWORK_TYPE", value_enum, default_value = "devnet")]
     pub network_type: NetworkType,
 
-    /// HTTP server bind address (default localhost for security)
-    #[arg(long, env = "HTTP_BIND", default_value = "127.0.0.1:8080")]
+    /// HTTP server bind address (default localhost for security). 8090 keeps clear of the Services ports
+    /// (API 8080, Socket.IO 8081, Explorer 3000).
+    #[arg(long, env = "HTTP_BIND", default_value = "127.0.0.1:8090")]
     pub http_bind: SocketAddr,
+
+    /// Where nodes and miners come from: `docker` (containers labelled CLUSTER_LABEL, the local devnet) or
+    /// `pilot` (the persistent PQ devnet run by testnet/pilot: fixed loopback endpoints, read-only, no Docker).
+    #[arg(long, env = "CLUSTER_SOURCE", value_enum, default_value = "docker")]
+    pub cluster_source: ClusterSourceKind,
+
+    /// Pilot nodes, `name=host:grpc_port[/p2p_port]`, comma-separated (defaults: testnet/pilot/pilot.py NODES).
+    #[arg(
+        long,
+        env = "PILOT_NODES",
+        default_value = "node-a=127.0.0.1:16610/16611,node-b=127.0.0.1:16620/16621,node-c=127.0.0.1:16630/16631"
+    )]
+    pub pilot_nodes: String,
+
+    /// Pilot miners, `name=host:stats_port@node`, comma-separated (defaults: pilot.py miners 1 and 2,
+    /// `--stats-port` 19090/19091). Add `miner-3=127.0.0.1:19092@node-c` when the pilot runs three.
+    #[arg(long, env = "PILOT_MINERS", default_value = "miner-1=127.0.0.1:19090@node-a,miner-2=127.0.0.1:19091@node-b")]
+    pub pilot_miners: String,
+
+    /// Services API readiness URL, proxied read-only as `GET /api/v1/services/ready` so the admin needs no
+    /// extra CORS origin on the Services API.
+    #[arg(long, env = "SERVICES_READY_URL", default_value = "http://127.0.0.1:8080/ready")]
+    pub services_ready_url: String,
 
     /// Allow API requests that change the cluster (create/start/stop/restart/delete nodes and miners, txgen).
     /// Off by default: the controller is watch-only and answers such requests with 403.
     #[arg(long, env = "ALLOW_MUTATIONS", default_value = "false")]
     pub allow_mutations: bool,
 
-    /// Comma-separated browser origins allowed by CORS (e.g. http://127.0.0.1:3000).
-    /// Empty by default: no CORS headers, so only the same-origin admin UI served from STATIC_DIR can call the API.
+    /// Comma-separated browser origins allowed by CORS and by the WebSocket Origin check (e.g. http://127.0.0.1:3090
+    /// for `flutter run -d chrome --web-port 3090`). Empty by default: no CORS headers, so only the same-origin admin
+    /// UI served from STATIC_DIR can call the API.
     #[arg(long, env = "CORS_ALLOWED_ORIGINS", default_value = "")]
     pub cors_allowed_origins: String,
 
@@ -133,8 +158,23 @@ pub struct Config {
     pub local_mode: bool,
 }
 
+/// Source of the cluster's nodes and miners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ClusterSourceKind {
+    /// Docker containers with the cluster label (local devnet; lifecycle via this controller if ALLOW_MUTATIONS).
+    Docker,
+    /// The testnet/pilot launcher's processes, observed over their loopback gRPC and miner stats endpoints.
+    Pilot,
+}
+
 impl Config {
     pub fn load() -> Self {
         Config::parse()
+    }
+
+    /// Mutating requests reach the handlers only with ALLOW_MUTATIONS=true and a Docker source.
+    /// The pilot's lifecycle stays with testnet/pilot, so a pilot source is always watch-only.
+    pub fn mutations_enabled(&self) -> bool {
+        self.allow_mutations && self.cluster_source == ClusterSourceKind::Docker
     }
 }

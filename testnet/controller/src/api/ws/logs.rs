@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
 
 use crate::api::AppState;
+use crate::config::ClusterSourceKind;
 
 /// Maximum number of log lines to fetch (prevents DoS via tail=u64::MAX)
 const MAX_TAIL_LINES: u64 = 10_000;
@@ -36,7 +37,18 @@ fn default_tail() -> u64 {
 /// GET /ws/logs?container={id}&tail={n}
 /// WebSocket endpoint for container logs
 pub async fn handler(State(state): State<AppState>, Query(query): Query<LogsQuery>, ws: WebSocketUpgrade) -> Response {
+    if state.config.cluster_source == ClusterSourceKind::Pilot {
+        return ws.on_upgrade(pilot_logs_notice);
+    }
     ws.on_upgrade(move |socket| handle_socket(socket, state, query))
+}
+
+/// Pilot processes are not containers: their logs stay on the pilot host (`pilot logs <component>`).
+async fn pilot_logs_notice(mut socket: WebSocket) {
+    let message = "Pilot source: node and miner logs are not streamed here; on the pilot host run `pilot logs <component>` (node-a, node-b, node-c, miner-1, ...)";
+    let notice = serde_json::json!({ "type": "info", "data": { "message": message } });
+    let _ = socket.send(Message::Text(notice.to_string().into())).await;
+    let _ = socket.send(Message::Close(None)).await;
 }
 
 async fn handle_socket(socket: WebSocket, state: AppState, query: LogsQuery) {
