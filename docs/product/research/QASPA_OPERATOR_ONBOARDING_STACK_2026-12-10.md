@@ -813,3 +813,59 @@ The most practical composition remains:
 9. Ansible only as a later optional deployment wrapper for multiple operator hosts.
 
 This is deliberately less ambitious than a unified control plane. It minimizes software we must own and keeps failure domains and responsibilities understandable.
+
+
+## Qaspa source-level deep dive — exact bridge and pilot contracts
+
+This pass inspected the current Qaspa source files directly, not just upstream documentation.
+
+### Bridge configuration and identity enforcement
+
+Files inspected: `bridge/src/app_config.rs`, `bridge/src/main.rs`, `bridge/src/kaspaapi.rs`, `bridge/tests/profile_binding.rs`, `bridge/Cargo.toml`.
+
+Verified facts:
+- `GlobalConfig.expected_pq_identity` is optional in the YAML schema and defaults to `None`. The type itself has `deny_unknown_fields`.
+- The API identity verifier is fail-closed for a PQ node when expected identity is absent: if the node reports PQ Chain ID or payment version without configured expected identity, bridge startup returns an error. A wrong Chain ID or Genesis is also rejected.
+- Bridge main creates the API client with the operator-supplied expected identity before it waits for sync and starts Stratum listeners. This is a strong foundation for the operator package.
+- The existing `profile_binding.rs` integration test covers clean node startup, wrong/missing expected identity, wrong Chain ID, wrong Genesis, same data directory reopen, trusted reconnect, payout fixture parsing, and a real accepted reward path. This is stronger than a mock-only config test.
+- Stratum instances and Prometheus ports are separately configured. Empty dashboard/metrics ports disable those HTTP surfaces. The dashboard/config API must remain private; the optional config-write API is not part of the public operator path.
+- The global health check is spawned before the API client identity validation and before the sync wait. Therefore a responding health port alone must not be interpreted as "bridge ready for mining". Operator status should distinguish process/health endpoint, node identity verified, node synced, and Stratum listener active. If current health endpoint cannot express these states, don't write a new health service immediately; use existing bridge logs/dashboard and test what existing status endpoints report first.
+
+**Packaging consequence:** require explicit `expected_pq_identity` in every Qaspa public bridge config and generate it from the approved public manifest. Do not rely on the default config. Add a preflight that rejects a missing identity before bridge launch, even though the bridge's PQ verifier itself fails closed. Test the precise Qaspa fork behavior at the release SHA.
+
+### Pilot source and operational boundaries
+
+Files inspected: `testnet/pilot/pilot.py`, `testnet/pilot/README.md`, `testnet/pilot/pilot.example.json`, `testnet/pilot/test_pilot.py`, `testnet/pilot/test_smoke.py`.
+
+Verified facts:
+- The pilot uses only Python standard library in the launcher itself, but its RPC observer invokes the existing wallet observer in a child and the operator setup installs pinned `grpcio` and `grpcio-tools`.
+- It uses `flock`, stable process fingerprints from `/proc`, boot ID and executable/argv, and Linux pidfd signaling. It does not simply kill a PID number.
+- It has fixed three-node endpoint allocation and a bounded 2–3 software-miner topology. Config validates a small explicit set of keys and requires an absolute preverified binary directory.
+- It derives and persists a private devnet instance marker and refuses to reuse that data directory if the checked-out profile identity differs.
+- Its README explicitly says it is a closed single-server `pq-devnet-1` pilot, not a public network or public operator installer. Services and wallet lifecycle remain with their existing owners.
+- The current setup requires a source checkout path in a shell function. It is therefore not a downloadable binary-only operator experience.
+
+**Packaging consequence:** do not rename this pilot "public node installer". Reuse its identity validation and process-safety test patterns. For a single public node, prototype direct systemd ownership first; keep pilot unchanged for shared multi-node rehearsals. If a later implementation extracts pure preflight helpers, make sure they cannot spawn/stop the systemd-owned daemon.
+
+### Bridge dependency and release shape
+
+The local `bridge/Cargo.toml` declares the bridge as a workspace binary, using the same workspace Qaspa/Kaspa node and RPC dependencies. It already includes Prometheus and YAML config support. It is not a standalone external adapter that can be upgraded independently without checking compatibility with the node's RPC and shared consensus dependencies.
+
+**Packaging consequence:** publish node and bridge artifacts from the same reviewed source release/compatibility family, even if the operator downloads role-specific archives. The compatibility manifest must state the node↔bridge compatibility pair. Do not independently update bridge from upstream while keeping an older Qaspa node without integration tests.
+
+### Corrected status signal contract
+
+A future `status` command or docs should never flatten these distinct states into "online":
+1. process is running;
+2. RPC transport is reachable;
+3. expected Qaspa Chain ID and Genesis have been verified;
+4. node is synced / has current progress;
+5. P2P peers are connected;
+6. bridge is connected to the same expected node;
+7. Stratum listener is accepting jobs;
+8. ASIC worker is connected and receiving fresh jobs;
+9. shares are accepted;
+10. node accepted a block;
+11. reward is mature and spendable.
+
+Only the signals relevant to the installed role are shown. Missing metrics are "unknown", never zero. A healthy HTTP port or accepted share is not evidence of a ready node or spendable reward.
