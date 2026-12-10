@@ -597,8 +597,151 @@ def test_a_second_indexer_process_is_refused(node):
         with pytest.raises(RuntimeError, match="writer lock lost"):
             asyncio.run(VirtualChainProcessor(node, None).yield_to_database())
     finally:
-        dbsession._writer_connection = None
+        dbsession._writer_connection = dbsession._writer_owner = None
     assert snapshot()["raw"] == {h("cb1")}
+
+
+REPLACEMENT = r"""
+import os, sys
+sys.path.insert(0, os.getcwd())
+import dbsession
+from helper import KeyValueStore
+dbsession.hold_writer_lock()
+KeyValueStore.set("probe", "replacement")
+print("REPLACED", flush=True)
+"""
+
+
+def start_replacement():
+    """A replacement indexer process: it takes the writer lock and writes (through the fenced commit)."""
+    import os
+    import subprocess
+    import sys
+    return subprocess.Popen([sys.executable, "-B", "-c", REPLACEMENT], cwd=os.path.dirname(os.path.dirname(__file__)),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def lose_writer_lock():
+    """The lock's server session ends (network cut, server-side kill) while this process does not notice."""
+    import time
+    import dbsession
+    pid = dbsession._writer_connection.execute(text("SELECT pg_backend_pid()")).scalar()
+    dbsession._writer_connection.commit()
+    with dbsession.engine.connect() as admin:
+        admin.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
+        for _ in range(500):
+            if not admin.execute(text("SELECT count(*) FROM pg_stat_activity WHERE pid = :pid"), {"pid": pid}).scalar():
+                return
+            admin.rollback()
+            time.sleep(0.01)
+    raise AssertionError("the lock session did not end")
+
+
+@pytest.fixture
+def writer():
+    import dbsession
+    dbsession.hold_writer_lock()
+    connection = dbsession._writer_connection
+    yield dbsession
+    connection.invalidate()
+    dbsession._writer_connection = None
+    if hasattr(dbsession, "_writer_owner"):
+        dbsession._writer_owner = None
+
+
+def test_a_stale_writer_never_commits_after_its_replacement_started(node, writer):
+    """
+    Regression: ownership was checked before a write transaction, not at its commit. A transaction in flight when the
+    lock session ended could commit after a replacement process had taken the lock and written.
+    """
+    ingest(node, "B1")
+    with session_maker() as stale:
+        KeyValueStore.set("probe_stale", "stale", session=stale)  # this process's write, in flight
+        lose_writer_lock()
+        replacement = start_replacement()
+        out, err = replacement.communicate(timeout=30)
+        assert replacement.returncode == 0 and "REPLACED" in out, err
+        with pytest.raises(RuntimeError, match="writer lock lost"):
+            stale.commit()
+    assert (KeyValueStore.get("probe"), KeyValueStore.get("probe_stale")) == ("replacement", None)
+    with pytest.raises(RuntimeError, match="writer lock lost"):
+        ingest(node, "B2")  # every later write of the stale process is refused as well
+    assert snapshot()["raw"] == {h("cb1")}
+
+
+def test_a_replacement_waits_for_a_write_already_past_its_ownership_check(node, writer):
+    """
+    The window between a transaction's ownership check and its COMMIT: the replacement takes the lock but cannot
+    pass the write fence until that transaction ends, so the stale commit is ordered before every replacement write.
+    """
+    import time
+    with writer.engine.connect() as inflight:
+        inflight.execute(text("SELECT pg_advisory_xact_lock_shared(:id)"), {"id": writer.WRITE_FENCE_ID})
+        assert writer._owned(inflight)  # what fence_write checks; COMMIT has not been sent yet
+        inflight.execute(text("INSERT INTO vars (key, value) VALUES ('probe', 'stale')"))
+        lose_writer_lock()
+        replacement = start_replacement()
+        for _ in range(500):
+            if inflight.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+                                     "AND ((classid::bigint << 32) | objid::bigint) = :id"),
+                                {"id": writer.WRITE_FENCE_ID}).scalar():
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("the replacement did not wait for the write fence")
+        assert replacement.poll() is None  # it holds the writer lock and waits for the in-flight transaction
+        inflight.commit()
+    out, err = replacement.communicate(timeout=30)
+    assert replacement.returncode == 0 and "REPLACED" in out, err
+    assert KeyValueStore.get("probe") == "replacement"
+
+
+class StarterOnly:
+    """The writer-lock connection, refusing any use after the lock is taken (only its liveness flags are read)."""
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    invalidated = property(lambda self: self._connection.invalidated)
+    closed = property(lambda self: self._connection.closed)
+
+    def invalidate(self):
+        self._connection.invalidate()
+
+    def __getattr__(self, name):
+        import threading
+        raise AssertionError(f"writer-lock connection used ({name}) by thread {threading.current_thread().name}")
+
+
+def test_overlapping_mapper_and_raw_writers_never_share_the_lock_connection(node, writer):
+    """
+    Regression: every writer checked the lock on the one dedicated SQLAlchemy Connection, from the mapper thread and
+    the asyncio loop at once; a Connection is not safe to share between threads. Ownership is checked on each
+    writer's own connection, so the lock connection is not touched after it is taken.
+    """
+    import threading
+    writer._writer_connection = StarterOnly(writer._writer_connection)
+    errors, done = [], threading.Event()
+
+    def mapper():
+        try:
+            while not done.is_set():
+                mapping_pass()
+        except Exception as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    thread = threading.Thread(target=mapper, name="TxAddrMappingUpdater")
+    thread.start()
+    try:
+        for name in ("B1", "B2", "B3", "B4", "B5"):
+            ingest(node, name)
+    finally:
+        done.set()
+        thread.join(30)
+    assert errors == []
+    node.select(CHAIN_SPEND + [("B5", ["late"])])
+    accept(node)
+    assert mapping_pass() == expected(node).address_mapping()
 
 
 def test_schema_outside_the_known_range_is_refused(node):
