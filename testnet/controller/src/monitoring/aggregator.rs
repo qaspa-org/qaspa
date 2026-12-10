@@ -157,6 +157,7 @@ impl MonitoringAggregator {
                 }
                 Err(e) => {
                     warn!("Failed to get metrics for node {}: {}", node_id, e);
+                    self.state.write().clear_node_metrics(node_id);
                     // Drop the client: the next poll reconnects (e.g. after a node restart between two polls).
                     monitor.disconnect().await;
                 }

@@ -91,7 +91,10 @@ impl ClusterState {
                         existing.status = container.status.clone();
                         existing.p2p_port = container.p2p_port;
                         existing.grpc_port = container.grpc_port;
-                        // Preserve existing metrics
+                        // Unavailable nodes have no current metrics. Historical samples remain in the database.
+                        if container.status != "running" {
+                            existing.metrics = None;
+                        }
                     } else {
                         self.nodes.insert(
                             container.id.clone(),
@@ -164,6 +167,13 @@ impl ClusterState {
     pub fn update_node_metrics(&mut self, node_id: &str, metrics: NodeMetrics) {
         if let Some(node) = self.nodes.get_mut(node_id) {
             node.metrics = Some(metrics);
+        }
+    }
+
+    /// A failed RPC poll invalidates the previous live sample, even if TCP still accepts connections.
+    pub fn clear_node_metrics(&mut self, node_id: &str) {
+        if let Some(node) = self.nodes.get_mut(node_id) {
+            node.metrics = None;
         }
     }
 
@@ -249,6 +259,68 @@ mod tests {
             stats_port: 19090,
             target_node: "node-a".into(),
         }
+    }
+
+    fn node(status: &str) -> ContainerInfo {
+        ContainerInfo {
+            id: "node-a".into(),
+            name: "node-a".into(),
+            container_name: "127.0.0.1".into(),
+            role: "peer".into(),
+            status: status.into(),
+            p2p_port: 16611,
+            grpc_port: 16610,
+            stats_port: 0,
+            target_node: String::new(),
+        }
+    }
+
+    fn sample() -> NodeMetrics {
+        NodeMetrics {
+            block_count: 20,
+            header_count: 20,
+            virtual_daa_score: 19,
+            peer_count: 2,
+            mempool_size: 3,
+            is_synced: true,
+        }
+    }
+
+    #[test]
+    fn unreachable_node_loses_live_metrics_until_a_new_sample() {
+        let mut state = ClusterState::new();
+        state.update_from_containers(&[node("running")]);
+        state.update_node_metrics("node-a", sample());
+        state.update_from_containers(&[node("running")]);
+        assert_eq!(state.get_aggregate_metrics().synced_nodes, 1);
+        state.update_from_containers(&[node("unreachable")]);
+        assert!(state.nodes["node-a"].metrics.is_none());
+        let aggregate = state.get_aggregate_metrics();
+        assert_eq!(aggregate.running_nodes, 0);
+        assert_eq!(aggregate.synced_nodes, 0);
+        assert_eq!(aggregate.total_block_count, 0);
+        assert_eq!(aggregate.virtual_daa_score, 0);
+        assert_eq!(aggregate.total_peers, 0);
+        assert_eq!(aggregate.total_mempool_size, 0);
+        state.update_from_containers(&[node("running")]);
+        assert_eq!(state.get_aggregate_metrics().synced_nodes, 0);
+        state.update_node_metrics("node-a", sample());
+        assert_eq!(state.get_aggregate_metrics().synced_nodes, 1);
+    }
+
+    #[test]
+    fn failed_rpc_poll_invalidates_metrics_even_while_tcp_is_running() {
+        let mut state = ClusterState::new();
+        state.update_from_containers(&[node("running")]);
+        state.update_node_metrics("node-a", sample());
+        state.clear_node_metrics("node-a");
+        assert!(state.nodes["node-a"].metrics.is_none());
+        let aggregate = state.get_aggregate_metrics();
+        assert_eq!(aggregate.running_nodes, 1);
+        assert_eq!(aggregate.synced_nodes, 0);
+        assert_eq!(aggregate.total_peers, 0);
+        state.update_node_metrics("node-a", sample());
+        assert_eq!(state.get_aggregate_metrics().synced_nodes, 1);
     }
 
     #[test]
