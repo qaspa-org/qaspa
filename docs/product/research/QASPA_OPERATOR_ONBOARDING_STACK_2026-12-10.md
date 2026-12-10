@@ -13,13 +13,13 @@ Build a **thin, native-Linux-first Qaspa Operator Kit around the existing Qaspa 
 - `stratum-bridge` already in this repository as the ASIC compatibility boundary; keep its node connection local/private and expose only the Stratum listener required by the miner.
 - `miner-agent` for software mining/bootstrap/diagnostics, not as an ASIC miner replacement.
 - `kaspa-cli` and the existing PQ wallet flow for payout-address creation and covered-key/backup custody.
-- `services/release-bundle` as the existing artifact, preflight, install, upgrade, backup and operator-runbook source.
-- `testnet/admin_flutter` controller/Admin for optional read-only monitoring; do not make it a prerequisite for node or miner operation.
+- Existing CI/release provenance and manifest patterns from `services/release-bundle` where reusable; publish a separate node-only artifact from the same trusted release pipeline. Keep the Services bundle optional and do not make its PostgreSQL/Indexer/API dependencies part of node installation.
+- `testnet/admin_flutter` only as an optional private team/devnet controller. Its current API is mutating and Docker-backed, not read-only or suitable for public operator access; do not make it a prerequisite.
 - Existing Docker Compose only as a **local/demo/quick evaluation profile**, not the recommended production full-node/ASIC host runtime.
 
 Do not build a new web control plane, node supervisor, wallet manager, indexer, explorer, pool, remote fleet manager or Kubernetes layer. Do not make Docker, PostgreSQL, Services or Admin mandatory for a standalone node or ASIC miner.
 
-The key deliverable is not a new daemon: it is a **small, versioned, verified release bundle plus one role-specific setup/check/run/upgrade/recovery workflow and tested docs**. Keep persistent data outside the replaceable bundle. Keep node RPC and wallet endpoints private. Never execute an unverified `curl | sh` installer as root.
+The key deliverable is not a new daemon: it is a **small, versioned, verified node-only artifact plus a role-specific setup/check/run/upgrade/recovery workflow and tested docs**. Node and Bridge artifacts share one compatibility manifest/release family; Services remains a separate optional role. Keep persistent data outside the replaceable bundle. Keep node RPC and wallet endpoints private. Never execute an unverified `curl | sh` installer as root.
 
 ## Why two role-specific paths
 
@@ -44,7 +44,7 @@ The miner needs:
 3. simple ASIC vendor-neutral fields: URL, username/address.worker, password placeholder if required;
 4. a connection/job/share diagnostic and a way to distinguish accepted shares from node-accepted blocks and matured/spendable reward;
 5. reconnect/failover instructions and support for device firmware quirks;
-6. a small operator page/dashboard or bridge's existing metrics—not the full Admin stack.
+6. the Bridge's existing local dashboard/metrics, if enabled privately; no Qaspa miner app or public Admin is required.
 
 The miner should **not** need to install a full node, PostgreSQL, indexer, Explorer or Qaspa Admin if connecting to a separately operated bridge/pool. For solo mining, it can point to an operator-provided bridge. If the miner wants to self-host, the documented advanced path is node + bridge + ASIC.
 
@@ -71,7 +71,7 @@ ASIC HOST / MINER SITE
 OPTIONAL SERVICES HOST (separate role)
   existing Indexer -> PostgreSQL -> API/Socket.IO -> Explorer
   existing release bundle + runbook
-  Admin reads existing health/metrics; it does not own lifecycle
+  Admin is excluded from external operator stack; team-only controller is separate
 ```
 
 **Important trust boundary:** Stratum is not a public RPC endpoint. Never expose node gRPC/wallet Borsh or admin mutation APIs to the internet for miner connectivity. Only expose the chosen Stratum TCP listener, with firewall restriction and an explicit transport/authentication decision. The public network's seed/bootstrap and advertised node endpoints are C/N-owned and must come from the approved manifest—not copied from devnet defaults.
@@ -88,12 +88,12 @@ OPTIONAL SERVICES HOST (separate role)
 | Existing component | Reuse decision | What it should own | Do not make it own |
 |---|---|---|---|
 | `testnet/pilot/pilot.py` | Reuse lifecycle and safety patterns; narrow/extend only after ownership coordination | Existing closed pilot's nodes/miners, process identity, status and logs | New public-network profile, long-term multi-role supervisor, remote fleet API |
-| `services/release-bundle` | Reuse as release/install/update source | Verified artifact, manifest, preflight, clean install, supported Services recovery/runbook | Node consensus config or second launcher |
+| `services/release-bundle` | Reuse selected release/provenance patterns, not the whole Services deployment | Existing CI, artifact manifest/checksums, release discipline and operator-runbook conventions where compatible | Mandatory PostgreSQL/Indexer/API install for node-only operators; second launcher or node lifecycle owner |
 | `kaspad` | Reuse | Consensus, P2P, RPC, persistence, sync | Qaspa-specific external deployment control plane |
 | `bridge/stratum-bridge` | Reuse | ASIC Stratum protocol compatibility, jobs/shares, node submission, metrics/dashboard | Pool accounting, wallet custody, public RPC proxy |
 | `miner-agent` | Reuse selectively | Software miner, controlled bootstrap, node/PoW diagnostics | ASIC firmware driver or pool |
 | `kaspa-cli` / PQ Wallet | Reuse | PQ payout, key allocation, backup/restore, wallet status | Node process supervisor |
-| `testnet/controller` + Admin | Reuse as optional private monitoring | Read-only node/miner/DAG/Services status | Mandatory dependency, internet-facing fleet control, wallet key handling |
+| `testnet/controller` + Admin | Keep optional and private for team/devnet only | Existing pilot control/visualization within trusted local environment | Public read-only monitoring claim, internet-facing control plane, mandatory node/miner dependency, wallet key handling |
 | Existing Compose | Keep for local/demo | Repeatable dev/test multi-service topology | Default persistent public node/ASIC install |
 
 ### Existing gaps worth solving
@@ -282,7 +282,7 @@ The inspected bridge documentation describes external-node mode, per-instance St
 - The pilot currently already owns PID identity, flock, start/stop/status/logs and process cleanup. Adding independent systemd restart management for those same PIDs would create two supervisors. A future node operator unit must either directly own the node process or own only the pilot manager.
 - The Qaspa bridge guide is a controlled-devnet procedure, not a public profile. It currently binds Stratum to loopback and requires an explicit private LAN bind for a separate ASIC; node gRPC and Wallet Borsh stay private. The bridge guide explicitly requires the full payout address and warns against truncation. Public operator settings must come from the approved future manifest.
 - Existing Compose includes a development-only profile, fixed test credentials, local port bindings, a controller with Docker socket access, and optional demo components. It is not safe to rename this file or expose its ports and call it a public operator deployment.
-- The existing Admin is useful for the shared pilot but is not a dependency for a remote node operator or ASIC. The bridge already has a suitable per-host mining dashboard/metrics surface. A second mandatory Prometheus/Grafana stack would increase install burden.
+- The existing Admin is a Docker-backed controller with mutating endpoints, not a read-only remote monitoring panel. Keep it private for team/devnet. It is not a dependency for a remote node operator or ASIC. The bridge already has a suitable per-host mining dashboard/metrics surface. A second mandatory Prometheus/Grafana stack would increase install burden.
 
 ### Systemd versus pilot: explicit one-owner rule
 
