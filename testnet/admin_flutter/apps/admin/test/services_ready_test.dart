@@ -61,6 +61,19 @@ void main() {
     expect(ready.summary, 'Index ready for the expected chain.');
   });
 
+  test('incomplete history from genesis is not called a pruned start', () {
+    final ready = ServicesReady.fromJson({
+      'status': 'not_ready',
+      'checks': {'index_progress': 'incomplete_history', 'chain': 'ok'},
+      'coverage': {
+        'history_from_genesis': true,
+        'incomplete_reason': 'missing_accepting_block',
+      },
+    });
+    expect(ready.summary, 'Index acceptance history is incomplete.');
+    expect(ready.incompleteReason, 'missing_accepting_block');
+  });
+
   test('other HTTP errors are reported as failures', () async {
     final repo = HttpServicesReadyRepository(
       baseUrl: 'http://127.0.0.1:8080',

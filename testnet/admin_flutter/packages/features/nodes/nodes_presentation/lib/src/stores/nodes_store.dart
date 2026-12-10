@@ -56,7 +56,8 @@ abstract class _NodesStore with Store {
   int get runningCount => nodes.where((n) => n.status == 'running').length;
 
   @computed
-  int get stoppedCount => nodes.where((n) => n.status == 'stopped').length;
+  // Everything not running: stopped, exited, or `unreachable` (pilot source).
+  int get stoppedCount => nodes.where((n) => n.status != 'running').length;
 
   @action
   Future<void> init() async {

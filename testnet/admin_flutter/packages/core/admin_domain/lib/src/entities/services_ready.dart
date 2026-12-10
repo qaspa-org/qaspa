@@ -51,7 +51,9 @@ class ServicesReady {
     }
     if (c['chain'] == 'unverified' ||
         c['index_progress'] == 'incomplete_history') {
-      return 'Index history is incomplete (starts after genesis).';
+      // Explorer: "The index does not have complete acceptance history." The reason (e.g. a pruned start or
+      // missing_accepting_block while catching up) is shown separately as the incomplete reason.
+      return 'Index acceptance history is incomplete.';
     }
     if ((c['chain'] != null && c['chain'] != 'ok') ||
         (c['node_chain'] != null && c['node_chain'] != 'ok')) {
