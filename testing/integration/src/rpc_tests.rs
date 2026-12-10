@@ -2175,9 +2175,19 @@ async fn test_utxo_index_view_tag_query() {
     assert_eq!(limited_utxos.entries.len(), 1, "Limit=1 should return exactly 1 UTXO");
     println!("Pagination test passed: limit=1 returned 1 entry");
 
-    // Zero is invalid: reject it rather than returning an empty page with a stuck cursor.
-    let zero_limit = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, Some(0)).await;
-    assert!(zero_limit.is_err(), "Limit=0 must return an explicit invalid-limit error");
+    // The gRPC proto3 scalar uses zero as the omitted-limit sentinel. Preserve that
+    // wire contract while rejecting an explicit zero at the core API boundary.
+    let zero_limit = daemon.rpc_core_service().get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, Some(0)).await;
+    assert!(
+        matches!(zero_limit, Err(error) if error.to_string().contains("limit must be greater than zero")),
+        "Explicit core limit=0 must return the invalid-limit error"
+    );
+    let grpc_zero = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, Some(0)).await.unwrap();
+    let grpc_default = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, None).await.unwrap();
+    assert_eq!(grpc_zero.entries.len(), stealth_utxos.entries.len());
+    assert_eq!(grpc_zero.entries.len(), grpc_default.entries.len());
+    assert!(grpc_zero.entries.iter().zip(&grpc_default.entries).all(|(a, b)| a.outpoint == b.outpoint));
+    assert!(grpc_zero.next_cursor.is_none() && grpc_default.next_cursor.is_none());
 
     // Walk every page at small limits. The cursor denotes the first row not
     // returned by the previous page, so it must be included by the next query.
