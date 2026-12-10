@@ -17,11 +17,11 @@ GetIt configureDagDataDependencies(
   // URLs
   const controllerBaseUrl = String.fromEnvironment(
     'CONTROLLER_BASE_URL',
-    defaultValue: 'http://localhost:8081',
+    defaultValue: 'http://127.0.0.1:8090',
   );
   const dagWsUrl = String.fromEnvironment(
     'DAG_WS_URL',
-    defaultValue: 'ws://localhost:8081/ws/dag',
+    defaultValue: 'ws://127.0.0.1:8090/ws/dag',
   );
 
   // Cache

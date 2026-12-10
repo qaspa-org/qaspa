@@ -1,14 +1,15 @@
 # Qaspa Testnet Development Makefile
 # Usage: make <target>
 
-.PHONY: help up down restart logs build-flutter build-controller build-miner dev dev-controller run-controller clean clean-chain clean-all add-miner add-miners up-dag status gen up-pool pool-up pool-down pool-logs pool-status down-all miner-pool miner-solo up-full build-pool pool-dev-infra pool-dev pool-dev-down pool-dev-reset-db e2e-test e2e-test-only e2e-test-pipeline e2e-test-integration e2e-test-fresh e2e-test-full e2e-miners-up e2e-miners-down e2e-miners-logs e2e-miners-status e2e-real-test
+.PHONY: help up down restart logs build-flutter build-flutter-docker build-controller up-admin run-controller-pilot require-mutations build-miner dev dev-controller run-controller clean clean-chain clean-all add-miner add-miners up-dag status gen up-pool pool-up pool-down pool-logs pool-status down-all miner-pool miner-solo up-full build-pool pool-dev-infra pool-dev pool-dev-down pool-dev-reset-db e2e-test e2e-test-only e2e-test-pipeline e2e-test-integration e2e-test-fresh e2e-test-full e2e-miners-up e2e-miners-down e2e-miners-logs e2e-miners-status e2e-real-test
 
 # Default target
 help:
 	@echo "Qaspa Testnet Commands:"
 	@echo ""
 	@echo "  Docker:"
-	@echo "    make up              - Start all services (nodes + controller)"
+	@echo "    make up              - Start all services (nodes + controller, recreated to serve the current web build)"
+	@echo "    make up-admin        - Rebuild the web app (Docker Flutter) and recreate the controller"
 	@echo "    make down            - Stop all services"
 	@echo "    make restart         - Restart controller"
 	@echo "    make logs            - View controller logs"
@@ -16,7 +17,8 @@ help:
 	@echo "    make logs-miner      - View miner logs (if running)"
 	@echo ""
 	@echo "  Build:"
-	@echo "    make build-flutter   - Build Flutter web app"
+	@echo "    make build-flutter   - Build Flutter web app (host flutter)"
+	@echo "    make build-flutter-docker - Build Flutter web app in $(FLUTTER_IMAGE)"
 	@echo "    make build-controller - Rebuild controller Docker image"
 	@echo "    make build-miner     - Rebuild miner Docker image"
 	@echo "    make build-all       - Build all images"
@@ -25,6 +27,7 @@ help:
 	@echo "    make dev             - Start Flutter dev server with hot reload"
 	@echo "    make dev-controller  - Run controller locally with cargo-watch hot reload"
 	@echo "    make run-controller  - Run controller locally (no hot reload, faster)"
+	@echo "    make run-controller-pilot - Run controller on the pilot host, read-only over testnet/pilot (DATABASE_URL=...)"
 	@echo "    make gen             - Run build_runner for code generation"
 	@echo "    make clean           - Clean Flutter build artifacts"
 	@echo "    make clean-chain     - Remove blockchain data (~2GB), keep postgres"
@@ -35,6 +38,10 @@ help:
 	@echo "    make add-miner       - Add a single test miner"
 	@echo "    make add-miners      - Add 3 miners for DAG (or COUNT=N)"
 	@echo "    make up-dag          - Start cluster + 3 miners for DAG"
+	@echo "    (add-miner/add-miners/up-dag change the cluster: run them with ALLOW_MUTATIONS=true)"
+	@echo ""
+	@echo "  Watch-only is the default. ALLOW_MUTATIONS=true opts the controller (and, unless"
+	@echo "  ADMIN_ALLOW_MUTATIONS is given, the web build) in to add/start/stop/remove."
 	@echo ""
 	@echo "  Pool:"
 	@echo "    make up-pool         - Start nodes + pool (Stratum on :3333)"
@@ -68,9 +75,29 @@ help:
 COMPOSE_FILE = compose/docker-compose.devnet.yml
 COMPOSE = docker compose -f $(COMPOSE_FILE)
 
+# Admin ports: the controller (API, WebSockets and the web build) on 127.0.0.1:8090 and the Flutter dev server on
+# 127.0.0.1:3090, clear of the Services ports (API 8080, Socket.IO 8081, Explorer 3000, PostgreSQL 5432).
+ADMIN_PORT = 8090
+ADMIN_DEV_PORT = 3090
+ADMIN_DEV_ORIGINS = http://127.0.0.1:$(ADMIN_DEV_PORT),http://localhost:$(ADMIN_DEV_PORT)
+
+# Local management opt-in (default watch-only). ALLOW_MUTATIONS goes to the controller container/process,
+# ADMIN_ALLOW_MUTATIONS to the Flutter build as a --dart-define; it follows ALLOW_MUTATIONS unless given.
+ALLOW_MUTATIONS ?= false
+ADMIN_ALLOW_MUTATIONS ?= $(ALLOW_MUTATIONS)
+export ALLOW_MUTATIONS ADMIN_ALLOW_MUTATIONS
+FLUTTER_DEFINES = --dart-define=ADMIN_ALLOW_MUTATIONS=$(ADMIN_ALLOW_MUTATIONS)
+FLUTTER_IMAGE = ghcr.io/cirruslabs/flutter:3.35.7
+
+# --force-recreate: the controller picks up a changed ALLOW_MUTATIONS and serves the current build/web mount.
 up:
 	$(COMPOSE) up -d
-	$(COMPOSE) --profile controller up -d
+	$(COMPOSE) --profile controller up -d --build --force-recreate controller
+	@echo "Admin: http://127.0.0.1:$(ADMIN_PORT)/ (ALLOW_MUTATIONS=$(ALLOW_MUTATIONS))"
+
+up-admin: build-flutter-docker
+	$(COMPOSE) --profile controller up -d --build --force-recreate controller
+	@echo "Admin: http://127.0.0.1:$(ADMIN_PORT)/ (ALLOW_MUTATIONS=$(ALLOW_MUTATIONS), ADMIN_ALLOW_MUTATIONS=$(ADMIN_ALLOW_MUTATIONS))"
 
 down:
 	$(COMPOSE) --profile controller down
@@ -94,12 +121,17 @@ FLUTTER_DIR = admin_flutter/apps/admin
 PROJECT_ROOT = ..
 
 build-flutter:
-	cd $(FLUTTER_DIR) && flutter build web --release
-	@echo "Build complete: $(FLUTTER_DIR)/build/web"
+	cd $(FLUTTER_DIR) && flutter build web --release $(FLUTTER_DEFINES)
+	@echo "Build complete: $(FLUTTER_DIR)/build/web (ADMIN_ALLOW_MUTATIONS=$(ADMIN_ALLOW_MUTATIONS))"
+
+# Same build without a host Flutter: the compose service admin-web (profile admin-web) in $(FLUTTER_IMAGE).
+build-flutter-docker:
+	$(COMPOSE) --profile admin-web run --rm admin-web
+	@echo "Build complete: $(FLUTTER_DIR)/build/web (ADMIN_ALLOW_MUTATIONS=$(ADMIN_ALLOW_MUTATIONS))"
 
 build-controller:
 	docker build -f docker/Dockerfile.controller -t qaspa/controller:latest $(PROJECT_ROOT)
-	docker restart qaspa_controller || true
+	$(COMPOSE) --profile controller up -d --force-recreate controller || true
 
 build-miner:
 	docker build -f docker/Dockerfile.miner_agent -t qaspa/miner-agent:latest $(PROJECT_ROOT)
@@ -110,7 +142,7 @@ build-all: build-flutter build-controller build-miner
 # ============== Development ==============
 
 dev:
-	cd $(FLUTTER_DIR) && flutter run -d chrome --web-port=3000
+	cd $(FLUTTER_DIR) && flutter run -d chrome --web-hostname 127.0.0.1 --web-port=$(ADMIN_DEV_PORT) $(FLUTTER_DEFINES)
 
 # Run controller locally with hot reload (requires: cargo install cargo-watch)
 dev-controller:
@@ -122,8 +154,8 @@ dev-controller:
 	@echo "Press Ctrl+C to stop"
 	cd controller && \
 	RUST_LOG=info \
-	HTTP_BIND=127.0.0.1:8081 \
-	CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000 \
+	HTTP_BIND=127.0.0.1:$(ADMIN_PORT) \
+	CORS_ALLOWED_ORIGINS=$(ADMIN_DEV_ORIGINS) \
 	STATIC_DIR=$(PWD)/admin_flutter/apps/admin/build/web \
 	DATABASE_URL=postgres://qaspa:qaspa_dev@localhost:5434/qaspa_testnet \
 	NETWORK_NAME=qaspa_testnet_net \
@@ -139,8 +171,8 @@ run-controller:
 	@sleep 1
 	cd controller && \
 	RUST_LOG=info \
-	HTTP_BIND=127.0.0.1:8081 \
-	CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000 \
+	HTTP_BIND=127.0.0.1:$(ADMIN_PORT) \
+	CORS_ALLOWED_ORIGINS=$(ADMIN_DEV_ORIGINS) \
 	STATIC_DIR=$(PWD)/admin_flutter/apps/admin/build/web \
 	DATABASE_URL=postgres://qaspa:qaspa_dev@localhost:5434/qaspa_testnet \
 	NETWORK_NAME=qaspa_testnet_net \
@@ -148,6 +180,20 @@ run-controller:
 	SEED_GRPC_URL=grpc://localhost:16210 \
 	LOCAL_MODE=true \
 	cargo run
+
+# On the pilot host (testnet/pilot running): read-only observation of its 3 nodes and miners, no Docker.
+# Node/miner lifecycle stays with `pilot start|stop|restart`; ALLOW_MUTATIONS is ignored in this mode.
+# Needs a PostgreSQL database for metrics history: DATABASE_URL=postgres://... (not the Services database).
+run-controller-pilot:
+	@test -n "$(DATABASE_URL)" || (echo "set DATABASE_URL=postgres://... for the controller's metrics database" && exit 1)
+	cd controller && \
+	RUST_LOG=info \
+	CLUSTER_SOURCE=pilot \
+	HTTP_BIND=127.0.0.1:$(ADMIN_PORT) \
+	CORS_ALLOWED_ORIGINS=$(ADMIN_DEV_ORIGINS) \
+	STATIC_DIR=$(PWD)/admin_flutter/apps/admin/build/web \
+	DATABASE_URL=$(DATABASE_URL) \
+	cargo run --release
 
 gen:
 	cd admin_flutter && dart run build_runner build --delete-conflicting-outputs
@@ -178,19 +224,22 @@ clean-all:
 
 # ============== Cluster ==============
 
-API_URL = http://localhost:8081/api/v1
+API_URL = http://127.0.0.1:$(ADMIN_PORT)/api/v1
 MINER_COUNT ?= 3
 
 status:
 	@echo "=== Nodes ===" && curl -s $(API_URL)/nodes | jq '.[] | {name, status, metrics: .metrics | {blocks: .block_count, synced: .is_synced}}'
 	@echo "\n=== Miners ===" && curl -s $(API_URL)/miners | jq '.[] | {name, status, hashrate, blocks_found}'
 
-add-miner:
+require-mutations:
+	@test "$(ALLOW_MUTATIONS)" = true || (echo "this changes the cluster: run it with ALLOW_MUTATIONS=true (and a controller started with it, e.g. make up ALLOW_MUTATIONS=true)" && exit 1)
+
+add-miner: require-mutations
 	@curl -s -X POST $(API_URL)/miners \
 		-H "Content-Type: application/json" \
 		-d '{"target_node": "$(shell curl -s $(API_URL)/nodes | jq -r '.[] | select(.name == "seed") | .id')", "payout_address": "kaspadev:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6cqmuuq4", "threads": 2}' | jq
 
-add-miners:
+add-miners: require-mutations
 	@echo "Adding $(MINER_COUNT) miners for DAG on seed node..."
 	@SEED_ID=$$(curl -s $(API_URL)/nodes | jq -r '.[] | select(.name == "seed") | .id'); \
 	for i in $$(seq 1 $(MINER_COUNT)); do \
@@ -202,7 +251,7 @@ add-miners:
 	done
 	@echo "Done! Added $(MINER_COUNT) miners"
 
-up-dag: up
+up-dag: require-mutations up
 	@echo "Waiting for cluster to be ready..."
 	@sleep 10
 	@$(MAKE) add-miners

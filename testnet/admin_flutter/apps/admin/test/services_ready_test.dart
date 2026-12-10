@@ -69,12 +69,40 @@ void main() {
     await expectLater(repo.getReady(), throwsA(isA<NetworkException>()));
   });
 
+  test('the controller proxy error is part of the failure', () async {
+    final repo = HttpServicesReadyRepository(
+      baseUrl: 'http://127.0.0.1:8090/api/v1/services',
+      client: MockClient((req) async {
+        expect(
+          req.url.toString(),
+          'http://127.0.0.1:8090/api/v1/services/ready',
+        );
+        return http.Response(
+          '{"error":"http://127.0.0.1:8080/ready: connection refused"}',
+          502,
+        );
+      }),
+    );
+    await expectLater(
+      repo.getReady(),
+      throwsA(
+        isA<NetworkException>()
+            .having((e) => e.statusCode, 'statusCode', 502)
+            .having(
+              (e) => e.message,
+              'message',
+              contains('8080/ready: connection refused'),
+            ),
+      ),
+    );
+  });
+
   test(
     'watch-only API client refuses POST and DELETE before sending',
     () async {
       var sent = 0;
       final client = AdminApiClient(
-        baseUrl: 'http://127.0.0.1:8081',
+        baseUrl: 'http://127.0.0.1:8090',
         client: MockClient((_) async {
           sent++;
           return http.Response('{}', 200);

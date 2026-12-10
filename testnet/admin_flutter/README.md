@@ -3,61 +3,136 @@
 Melos/pub workspace: `apps/admin` (the app), `packages/core/*` (domain + data: HTTP/WebSocket clients for the
 testnet controller), `packages/features/*` (dashboard, nodes, miners, logs, DAG), `packages/ui/admin_design_system`.
 
-The app talks to two backends, both over plain HTTP/WebSocket on loopback:
+The app reads one backend, the testnet controller (`testnet/controller`). The controller observes the nodes and
+miners and serves the web build, its API and its WebSockets from one loopback port. It has two sources:
 
-| Backend | Default | Override (`--dart-define`) | Used by |
-|---|---|---|---|
-| Testnet controller (`testnet/controller`) | `http://localhost:8081`, `ws://localhost:8081/ws/...` | `ADMIN_API_URL`, `EVENTS_WS_URL`, `LOGS_WS_URL`, `CONTROLLER_BASE_URL`, `DAG_WS_URL` | Cluster overview, Nodes, Miners, Logs, DAG |
-| Qaspa services API (`services/api`) | `http://127.0.0.1:8080` | `SERVICES_API_URL` | Services card on the Dashboard (`GET /ready`) |
+| `CLUSTER_SOURCE` | Nodes and miners | Lifecycle |
+|---|---|---|
+| `docker` (default) | the labelled containers of the local Docker devnet (`testnet/compose`) | the controller, only with `ALLOW_MUTATIONS=true` |
+| `pilot` | the persistent PQ devnet of [`testnet/pilot`](../pilot/README.md): node gRPC and miner `/stats` on loopback | `pilot start/stop/restart` only; the controller never starts, stops or signals them |
 
-## Watch-only
+## Ports
 
-The admin only observes. By default the UI shows no add/start/stop/restart/remove actions and the API client
-refuses `POST`/`DELETE` without sending them. The controller is watch-only too: unless `ALLOW_MUTATIONS=true`, it
-answers every request other than `GET`/`HEAD`/`OPTIONS` with 403. It sends no CORS headers unless
-`CORS_ALLOWED_ORIGINS` lists origins (never `*`).
+Everything stays on loopback. The admin keeps clear of the Services ports.
 
-Ports: the controller binary binds `127.0.0.1:8080` by default (`HTTP_BIND`), which is also the services API's
-port. The app expects the controller on `8081`, so run it there (`make run-controller`, or
-`HTTP_BIND=127.0.0.1:8081`) whenever the services API is on `8080`.
+| Component | Address | Owner |
+|---|---|---|
+| Admin controller: web UI, `/api/v1/*`, `/ws/events`, `/ws/logs`, `/ws/dag` | `127.0.0.1:8090` (`HTTP_BIND`) | this admin |
+| Admin web dev server (`make dev`) | `127.0.0.1:3090` | this admin |
+| Admin controller metrics database (Docker devnet) | `127.0.0.1:5434` | this admin |
+| Services API (`/ready`, REST) | `127.0.0.1:8080` | Services, see below |
+| Services Socket.IO | `127.0.0.1:8081` | Services |
+| Explorer | `127.0.0.1:3000` | Services |
+| Services PostgreSQL | `127.0.0.1:5432` | Services |
+| Pilot nodes A/B/C: gRPC, P2P, wallet Borsh | `16610/16611/17610`, `16620/...`, `16630/...` | `testnet/pilot` |
+| Pilot miners 1/2/3: `/stats` | `19090`, `19091`, `19092` | `testnet/pilot` |
 
-For a throwaway local devnet only, both sides can opt in to cluster changes:
-`--dart-define=ADMIN_ALLOW_MUTATIONS=true` for the app and `ALLOW_MUTATIONS=true` for the controller (the
-`make add-miner(s)` / `make up-dag` recipes need the controller opt-in).
+App defaults (`--dart-define` overrides):
+
+| Define | Default |
+|---|---|
+| `ADMIN_API_URL`, `CONTROLLER_BASE_URL` | `http://127.0.0.1:8090` |
+| `EVENTS_WS_URL`, `LOGS_WS_URL`, `DAG_WS_URL` | `ws://127.0.0.1:8090/ws/events`, `.../ws/logs`, `.../ws/dag` |
+| `SERVICES_API_URL` | `http://127.0.0.1:8090/api/v1/services` (the controller's read-only proxy of the Services `/ready`) |
+| `ADMIN_ALLOW_MUTATIONS` | `false` |
+
+Open the served UI as `http://127.0.0.1:8090/`, the origin the defaults use. On another origin (for example
+`http://localhost:8090/` or the dev server), list it in the controller's `CORS_ALLOWED_ORIGINS`.
+
+The Services card on the Dashboard reads `GET /ready` through the controller (`SERVICES_READY_URL`, default
+`http://127.0.0.1:8080/ready`). The controller passes 200 and 503 (`not_ready`, same JSON) through and answers 502
+with `{"error": ...}` when the API is unreachable. This way the Services API needs no admin origin in its
+`CORS_ALLOWED_ORIGINS` (it allows only the Explorer, `http://127.0.0.1:3000`). To read the API directly instead,
+build with `--dart-define=SERVICES_API_URL=http://127.0.0.1:8080`; then only the desktop app, or a web page on an
+origin the API allows, can read it.
+
+## Watch-only, browser origins
+
+The admin only observes by default:
+
+- The app shows no add/start/stop/restart/remove actions, and its API client refuses `POST`/`DELETE` without
+  sending them.
+- The controller answers every request other than `GET`/`HEAD`/`OPTIONS` with 403 unless `ALLOW_MUTATIONS=true`.
+  With `CLUSTER_SOURCE=pilot` it stays watch-only even then.
+- CORS headers are sent only for the origins in `CORS_ALLOWED_ORIGINS` (comma-separated, never `*`; empty by
+  default).
+- WebSocket handshakes and mutating requests are also checked against `Origin`, because CORS does not cover them.
+  Allowed are: the origins in `CORS_ALLOWED_ORIGINS`; the same origin as the controller (`Origin` is
+  `http://` + `Host`) when `Host` is `127.0.0.1`, `localhost` or `[::1]`; and requests without `Origin`. Browsers
+  always send `Origin` on these requests, so a missing one means curl, websocat or the desktop app, which can reach
+  the loopback port anyway. Any other origin gets 403, including a DNS-rebound name and `null`.
+
+For a throwaway local Docker devnet only, both sides can opt in to changes. From `testnet/`:
+
+```bash
+make up-admin ALLOW_MUTATIONS=true   # web build with ADMIN_ALLOW_MUTATIONS=true, controller recreated with ALLOW_MUTATIONS=true
+make add-miners ALLOW_MUTATIONS=true # add-miner/add-miners/up-dag refuse to run without it
+make up-admin                        # back to watch-only (rebuild + recreate)
+```
+
+`ADMIN_ALLOW_MUTATIONS` follows `ALLOW_MUTATIONS` unless given. `make up`, `make up-admin` and `make build-controller`
+recreate the controller container (`--force-recreate`), so it picks up the setting and serves the current
+`apps/admin/build/web`. `make build-flutter` builds with a host Flutter. `make build-flutter-docker` builds in
+`ghcr.io/cirruslabs/flutter:3.35.7` (compose service `admin-web`). Both pass the setting as
+`--dart-define=ADMIN_ALLOW_MUTATIONS=...`.
+
+## Persistent PQ devnet (testnet/pilot)
+
+The admin's Nodes, Miners and DAG views can show the persistent PQ devnet started by `testnet/pilot`. Its three
+nodes and two (optionally three) miners are host processes owned by the pilot launcher. Run the controller on the
+same host with `CLUSTER_SOURCE=pilot`:
+
+```bash
+# on the pilot host, after `pilot start`
+cd testnet && make build-flutter-docker            # or build-flutter
+make run-controller-pilot DATABASE_URL=postgres://USER:PASSWORD@127.0.0.1:5432/qaspa_admin
+```
+
+- The controller needs a PostgreSQL database for its metrics history. Use a separate database, not the Services
+  database.
+- `PILOT_NODES` defaults to `node-a=127.0.0.1:16610/16611,node-b=127.0.0.1:16620/16621,node-c=127.0.0.1:16630/16631`,
+  the fixed endpoints in `pilot.py` (`name=host:grpc[/p2p]`).
+- `PILOT_MINERS` defaults to `miner-1=127.0.0.1:19090@node-a,miner-2=127.0.0.1:19091@node-b` (`name=host:stats@node`).
+  Add `miner-3=127.0.0.1:19092@node-c` when the pilot runs three miners.
+- Each endpoint is probed every `POLL_INTERVAL_MS` (2 s). One that accepts a TCP connection is `running` and is read
+  with the controller's existing gRPC monitor (`getBlockDagInfo`, peers, server info, mempool) and miner `/stats`
+  poller. Otherwise it shows as `unreachable` and recovers on its own once the pilot restarts it.
+- The DAG view connects to the selected node's gRPC like in the Docker devnet.
+- Logs are not streamed in this mode; the Logs page says to use `pilot logs <component>` on the host.
+
+Operators reach the admin over SSH, next to the Services forwards from the pilot README:
+
+```bash
+ssh -N -L 8090:127.0.0.1:8090 user@server
+# then open http://127.0.0.1:8090/
+```
+
+### Services (not on master yet)
+
+The Services side (indexer, API, Socket.IO, Explorer and its pilot launcher `pilot.sh`) is in PR
+[#55](https://github.com/qaspa-org/qaspa/pull/55), branch `mvp/services-recovery`, not on master yet. See
+`services/release-bundle/PILOT.md` and `services/release-bundle/services.env.example` there. Its endpoints are the
+ones in the ports table: API `127.0.0.1:8080`, Socket.IO `127.0.0.1:8081`, Explorer `127.0.0.1:3000`. The admin
+only reads the API's `/ready`, through the controller. Without Services running, the Dashboard's Services card shows
+the 502 from the controller and an operator hint; the cluster views work regardless.
 
 ## Run locally
 
 Requires Flutter >= 3.35 (the lockfile pins vector_math 2.2.0).
 
 ```bash
-cd testnet/admin_flutter
-flutter pub get
-cd apps/admin
-flutter run -d macos                       # desktop: no browser CORS involved
-flutter run -d chrome --web-port=3000      # web: the controller must list this origin (make run-controller does)
+cd testnet && make up          # Docker devnet + controller on http://127.0.0.1:8090/ (serves apps/admin/build/web)
+make dev                       # Flutter dev server on http://127.0.0.1:3090 (needs a controller, e.g. make run-controller)
+make run-controller            # cargo controller on 127.0.0.1:8090, allows the dev server origins
 ```
 
-Local devnet with the controller (from `testnet/`): `make up` (Docker, controller on `127.0.0.1:8081`) or
-`make run-controller` (cargo, `127.0.0.1:8081`, allows `http://localhost:3000` and `http://127.0.0.1:3000`).
-
-Checks: `flutter analyze` and `flutter test` in each package (or `melos run analyze` / `melos run test`).
-
-## Closed pilot over an SSH tunnel
-
-The pilot (`services/release-bundle/PILOT.md`) keeps the node, API, Socket.IO and Explorer on the server's
-loopback and runs no testnet controller. Forward the API only:
+Or the app directly:
 
 ```bash
-ssh -N -L 8080:127.0.0.1:8080 <you>@<server>
-cd testnet/admin_flutter/apps/admin
-flutter run -d macos --dart-define=SERVICES_API_URL=http://127.0.0.1:8080
+cd testnet/admin_flutter && flutter pub get && cd apps/admin
+flutter run -d macos                                                  # desktop: no browser origin involved
+flutter run -d chrome --web-hostname 127.0.0.1 --web-port 3090       # web: the controller must list this origin
 ```
 
-The Services card then shows the API status, every `/ready` check, the network and the index cursor DAA vs the
-node's virtual DAA. The controller-backed parts (cluster, nodes, miners, logs, DAG) show "unavailable" there.
-
-- The pilot API only allows the Explorer origin (`CORS_ALLOWED_ORIGINS=http://127.0.0.1:3000`). A web build
-  works if it uses exactly that origin and the Explorer's port 3000 is not forwarded at the same time:
-  `flutter run -d chrome --web-hostname 127.0.0.1 --web-port 3000`. On any other origin, use the desktop build.
-- If you also forward the Explorer's ports (`-L 8081:... -L 3000:...`), local `8081` is the pilot's Socket.IO, not a
-  controller; the cluster pages just fail to load. Nothing is sent to it but `GET`s and WebSocket opens.
+Checks: `flutter analyze` and `flutter test` in each package (or `melos run analyze` / `melos run test`), and
+`cargo test -p testnet-controller` for the controller.

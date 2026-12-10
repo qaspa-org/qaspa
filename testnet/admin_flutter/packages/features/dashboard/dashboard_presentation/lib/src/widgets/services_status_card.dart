@@ -118,7 +118,7 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
             const SizedBox(height: AdminSpacing.sm),
             if (_error != null) ...[
               Text(
-                'Not reachable: API not running, tunnel not open, or CORS origin not allowed.',
+                'Not reachable: Services API or testnet controller not running, tunnel not open, or origin not allowed.',
                 style: theme.textTheme.bodyMedium,
               ),
               const SizedBox(height: AdminSpacing.xs),

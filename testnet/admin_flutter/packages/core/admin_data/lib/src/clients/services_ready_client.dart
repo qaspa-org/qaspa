@@ -21,7 +21,7 @@ class HttpServicesReadyRepository implements ServicesReadyRepository {
     // 503 carries the same JSON body with status "not_ready".
     if (response.statusCode != 200 && response.statusCode != 503) {
       throw NetworkException(
-        'GET /ready failed',
+        'GET /ready failed${_proxyError(response.body)}',
         statusCode: response.statusCode,
       );
     }
@@ -36,6 +36,16 @@ class HttpServicesReadyRepository implements ServicesReadyRepository {
         'GET /ready: unexpected JSON',
         statusCode: 0,
       );
+    }
+  }
+
+  /// The controller's /api/v1/services/ready proxy answers 502 with `{"error": "..."}`.
+  static String _proxyError(String body) {
+    try {
+      final error = (json.decode(body) as Map<String, dynamic>)['error'];
+      return error is String ? ': $error' : '';
+    } on Object {
+      return '';
     }
   }
 }
