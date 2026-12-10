@@ -212,3 +212,23 @@ For prime `p`, the multiplicative group has order `p−1`; the stronger safe-pri
 8. **Public claim:** until steps 1–7 have an independent disposition, retain a bounded statement: PQ payment authorization is a candidate; the inherited UTXO state commitment has an unresolved quantum assurance boundary. Do not claim full-L1 PQ.
 
 **Current recommendation:** retain MuHash as the implementation baseline for now, but do not treat its 3,072-bit field size as a 3,072-bit post-quantum security claim. The next decision is a D19 assurance decision, not an immediate accumulator replacement.
+
+
+## 10 December 2026 addendum — quantum PESS results and the MuHash game boundary
+
+**New source:** Markus Baumann and Claudia Linnhoff-Popien, [*Sampling the Excess: Faster Quantum Algorithms for Pigeonhole Equal Subset Sum*](https://arxiv.org/abs/2612.10800), arXiv:2612.10800v1, submitted 7 December 2026 (preprint; not yet peer reviewed).
+
+The paper reports:
+- Pigeonhole Equal Subset Sum (PESS): (O^*(2^{0.281n})) time with ordinary classical memory and polynomially many qubits;
+- PESS with quantum random-access classical memory (QRACM): (O^*(2^{0.22n}));
+- modular PESS: (O^*(q^{0.36})) with ordinary memory and (O^*(q^{0.275})) with QRACM, where (q) is the modulus.
+
+### Applicability to MuHash
+
+After an algorithm for the underlying group discrete logarithm is available, a multiplicative MuHash equality can be expressed as an additive modular subset-sum equality in the group order. The new paper is therefore relevant to the **unrestricted two-set collision/balance subproblem** and should be included in an independent review of the post-discrete-log assumption.
+
+It does **not**, by itself, solve Qaspa's fixed-header snapshot-opening game. PESS returns two colliding subsets of a supplied input collection; it does not guarantee that one subset is exactly the already accepted selected-chain UTXO multiset (or a subset of it that can be replaced while preserving all valid-record and outpoint constraints). The Qaspa attack game additionally requires a different syntactically valid UTXO map, exact canonical record encoding, unique outpoints, admissible amounts/scripts/DAA metadata, and equality to one fixed authenticated header commitment. Those constraints are not established by the PESS theorem.
+
+The modular exponents must not be substituted into the existing (2^{97.35}) fixed-header query illustration. They use a different problem parameter and success condition; the (q) in the paper is the modular group size, not the number of UTXOs or the nominal coin supply. Any proposed reduction must state whether it solves unrestricted collision, chosen-set collision, or fixed-target second-preimage, and must account for valid-record generation and memory-access assumptions separately.
+
+**Decision impact:** research only. This source strengthens the case for an independent post-Shor modular-balance review, but does not demonstrate a Qaspa snapshot forgery, change the current MuHash implementation, establish a practical attack, or select Hash Queue/Patricia. Keep the existing D19 decision boundary and all current implementation lanes unchanged.
