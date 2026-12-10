@@ -107,15 +107,15 @@ impl MasterMachine {
             }
             Command::AttachStealth(id) => {
                 if let Some(anchor) = self.anchor {
-                    if let Some(existing) = self.stealth_links.get(&id) {
-                        // Production rejects re-linking an existing stealth account
-                        // to a different master. Treat that command as a no-op in
-                        // this state-machine model, not as a fuzz-harness panic.
-                        if existing == &anchor {
-                            // Idempotent link to the same master.
+                    match self.stealth_links.get(&id) {
+                        Some(existing) if existing != &anchor => {
+                            // Production rejects re-linking an existing stealth
+                            // account to a different master; model that as a no-op.
                         }
-                    } else {
-                        self.stealth_links.insert(id, anchor);
+                        Some(_) => {} // Idempotent link to the same master.
+                        None => {
+                            self.stealth_links.insert(id, anchor);
+                        }
                     }
                 }
             }
