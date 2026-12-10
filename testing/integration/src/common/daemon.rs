@@ -9,11 +9,21 @@ use kaspa_rpc_service::service::RpcCoreService;
 use kaspa_utils::triggers::Listener;
 use kaspa_wrpc_server::address::WrpcNetAddress;
 use kaspad_lib::{args::Args, daemon::create_core_with_runtime};
-use parking_lot::RwLock;
-use std::{net::TcpListener, ops::Deref, sync::Arc, time::Duration};
+use parking_lot::{Mutex, RwLock};
+use std::{
+    collections::HashSet,
+    net::TcpListener,
+    ops::Deref,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tempfile::TempDir;
 
 use kaspa_grpc_client::ClientPool;
+
+// Daemons may allocate their listeners before any of them starts. Keep automatic
+// allocations unique for the lifetime of this test process, including reopens.
+static DAEMON_TEST_PORTS: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 // Own the directory before core construction too: an initialization panic must
 // not delete the persisted database that the test was trying to reopen.
@@ -80,18 +90,41 @@ impl ClientManager {
     }
 
     pub async fn new_multi_listener_client(&self) -> GrpcClient {
-        GrpcClient::connect_with_args(
-            NotificationMode::MultiListeners,
-            format!("grpc://localhost:{}", self.rpc_port),
-            Some(self.context.clone()),
-            true,
-            None,
-            false,
-            Some(500_000),
-            Default::default(),
-        )
-        .await
-        .unwrap()
+        let url = format!("grpc://127.0.0.1:{}", self.rpc_port);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                panic!("Timed out connecting to gRPC server at {url} within 10 seconds");
+            }
+            let attempt_timeout = remaining.min(Duration::from_secs(1));
+            let last_error = match tokio::time::timeout(
+                attempt_timeout,
+                GrpcClient::connect_with_args(
+                    NotificationMode::MultiListeners,
+                    url.clone(),
+                    Some(self.context.clone()),
+                    true,
+                    None,
+                    false,
+                    Some(500_000),
+                    Default::default(),
+                ),
+            )
+            .await
+            {
+                Ok(Ok(client)) => return client,
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "connection attempt timed out".to_string(),
+            };
+
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                panic!("Failed to connect to gRPC server at {url} within 10 seconds: {last_error}");
+            }
+            tokio::time::sleep(Duration::from_millis(25).min(remaining)).await;
+        }
     }
 
     pub async fn new_client_pool<T: Send + 'static>(&self, pool_size: usize, distribution_channel_capacity: usize) -> ClientPool<T> {
@@ -124,9 +157,15 @@ impl Daemon {
     }
 
     pub fn fill_args_with_random_ports(args: &mut Args) {
-        // Use ephemeral OS ports to avoid collisions across parallel test processes.
-        // Ensure ports are distinct inside a single daemon instance.
-        let mut ports = std::collections::HashSet::new();
+        let explicit_port = |address: &Option<WrpcNetAddress>| match address.as_ref() {
+            Some(WrpcNetAddress::Custom(addr)) if !addr.port_not_specified() => Some(addr.normalize(0).port),
+            _ => None,
+        };
+        let rpc_json_port = explicit_port(&args.rpclisten_json);
+        let rpc_borsh_port = explicit_port(&args.rpclisten_borsh);
+        let mut ports = DAEMON_TEST_PORTS.lock();
+        // Preserve caller-selected WRPC ports and exclude them from automatic allocation.
+        ports.extend([rpc_json_port, rpc_borsh_port].into_iter().flatten());
         let mut next_unique = || loop {
             let p = Daemon::next_port();
             if ports.insert(p) {
@@ -138,14 +177,8 @@ impl Daemon {
         // fixed listen ports which collide when multiple daemons are started in parallel.
         let rpc_port = next_unique();
         let p2p_port = next_unique();
-        let rpc_json_port = match args.rpclisten_json.as_ref() {
-            Some(WrpcNetAddress::Custom(addr)) if !addr.port_not_specified() => addr.normalize(0).port,
-            _ => next_unique(),
-        };
-        let rpc_borsh_port = match args.rpclisten_borsh.as_ref() {
-            Some(WrpcNetAddress::Custom(addr)) if !addr.port_not_specified() => addr.normalize(0).port,
-            _ => next_unique(),
-        };
+        let rpc_json_port = rpc_json_port.unwrap_or_else(&mut next_unique);
+        let rpc_borsh_port = rpc_borsh_port.unwrap_or_else(&mut next_unique);
 
         args.rpclisten = Some(format!("127.0.0.1:{rpc_port}").try_into().unwrap());
         args.listen = Some(format!("127.0.0.1:{p2p_port}").try_into().unwrap());
@@ -283,7 +316,26 @@ impl Drop for Daemon {
 
 #[cfg(test)]
 mod tests {
-    use super::DaemonDirectory;
+    use super::*;
+
+    #[test]
+    fn random_ports_are_distinct_across_unstarted_daemons() {
+        let mut seen = HashSet::new();
+        for _ in 0..128 {
+            let mut args = Args { rpclisten_json: None, rpclisten_borsh: None, ..Default::default() };
+            Daemon::fill_args_with_random_ports(&mut args);
+            let wrpc_ports = [&args.rpclisten_json, &args.rpclisten_borsh].map(|address| match address.as_ref().unwrap() {
+                WrpcNetAddress::Custom(addr) => addr.normalize(0).port,
+                _ => panic!("expected an explicit WRPC listener"),
+            });
+            let rpc = args.rpclisten.unwrap().normalize(0).port;
+            let p2p = args.listen.unwrap().normalize(0).port;
+            for port in [rpc, p2p, wrpc_ports[0], wrpc_ports[1]] {
+                assert!(seen.insert(port), "duplicate port {port} before daemon startup");
+                assert!(DAEMON_TEST_PORTS.lock().contains(&port));
+            }
+        }
+    }
 
     #[test]
     fn directory_cleanup_preserves_failure() {

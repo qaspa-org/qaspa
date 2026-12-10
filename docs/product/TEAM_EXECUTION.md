@@ -1,10 +1,10 @@
 # Qaspa — Execution, Parallel Work and Team Handoffs
 
-**Status:** Instructions for the existing plan, not accepted assignments to named people or evidence of completed implementation.
+**Status:** Instructions for the existing plan; the named W/S assignment and Public Testnet split below are owner-approved. Assignment is not evidence of completed implementation.
 
 **Start:** [Execution map](README.md). **Risks:** [Risk register](RISK_REGISTER.md). **Evidence:** [Qualification plan](QUALIFICATION_PLAN.md).
 
-**Current execution arrangement:** [Foundation and assignment cards](execution/README.md) select the sync → MVP → sibling-contribution stack and its start/wait boundaries. The owner keeps C + N + integration; W and S are separately assignable. The initial implementation profile is native Linux x86_64 on a controlled local/development network. Exact protocol fields and runtime results remain outstanding implementation inputs, not facts established by these cards.
+**Current execution arrangement:** [Foundation and assignment cards](execution/README.md) select the sync → MVP → sibling-contribution stack and its start/wait boundaries. The owner keeps C + N + integration; Artem (`artemrootman`) owns W (#58) and S (#55). The initial implementation profile is native Linux x86_64 on a controlled local/development network. Exact protocol fields and runtime results remain outstanding implementation inputs, not facts established by these cards.
 
 For implementation-level input/output ordering, use [detailed H0–H7 handoffs](details/DELIVERY_HANDOFFS.md). Its full package map covers the same 49 tasks, with logical data/validation/accounting contracts and composed-failure checks linked by responsibility. It is not another backlog or an instruction to create a PR per handoff.
 
@@ -43,6 +43,8 @@ P1-03 implements resource/policy primitives; P2-04 exercises them through relay/
 | Four or more | C, W, N, S; extras take review or a named test/platform slice | No parallel competing authors of consensus/storage semantics |
 
 Split by responsibility, not language alone. Rust/Go/Python/JavaScript implementations consume one address/amount/state contract and shared vectors.
+
+**Public Testnet (9 December 2026):** follow the [owner-approved Public Testnet execution split](QASPA_MVP.md#public-testnet--owner-approved-execution-split-9-december-2026). C/N own the single public identity, profile, Genesis, seed/bootstrap and node-side evidence; Artem owns Wallet compatibility and Services deployment preparation/recovery, including #55 and #58. Integration coordinates #60 and the exact-source combined receipt, and arranges a non-author runbook rehearsal. Faucet is deferred; use ordinary transfers of matured mined test funds. Live publication/hosting requires separate owner authorization.
 
 ## 3. Concrete handoffs
 

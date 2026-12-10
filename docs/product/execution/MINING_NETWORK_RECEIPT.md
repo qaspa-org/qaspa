@@ -1,4 +1,8 @@
-# Mining/network — first execution receipt
+# Mining/network — execution receipts
+
+**Latest qualified software receipt:** §46, source `717eea28`, full-depth recovery PASS on 10 December 2026. Physical ASIC remains owner-deferred and nonblocking.
+
+**Initial receipt — historical:**
 
 **Date:** 6 December 2026. **Owner:** N / project implementer; C owns the shared
 contract and integration owns parent updates. **Status:** bounded harness and reward
@@ -12,7 +16,7 @@ and follows [execution coordination](README.md). It belongs to P2-01/P2-02 prepa
 and P2-03/P2-07 reward-source qualification. It does not close those full packages,
 H3/H4, D07, G1/G5/G7 or public B. Keep publication inside `qaspa-org/qaspa`.
 
-**Current-state rule:** §§1–43 below are historical, append-only implementation and qualification snapshots. Earlier uses of “current” refer to their dated source SHA, not today's branch. §44 is the current merged Mining MVP B and exact H3/H4/H5 qualification checkpoint. Never promote a PASS from an older SHA to a newer candidate without matching source/artifact evidence.
+**Current-state rule:** §§1–45 below are historical, append-only implementation and qualification snapshots. Earlier uses of “current” refer to their dated source SHA, not today's branch. §46 records the qualified #62 software continuation and full-depth recovery. Historical H3/H4/H5 producer/consumer identities remain unchanged. Never promote a PASS from an older SHA to a newer candidate without matching source/artifact evidence.
 
 ## 1. Initial intake: source, scope and ordered implementation
 
@@ -1385,3 +1389,165 @@ This entry supplements §44 without changing its historical exact-pair evidence.
 ### Scope boundary
 
 No Mining runtime change is implied by the Wallet workflow-only delta. Do not rewrite §44's exact H3/H4/H5 source identities: they remain valid for the exact producer pair stated there. This section records the newer open-branch state and the additional qualification needed before merging Wallet/Services.
+
+## 46. Mining software continuation qualified through full-depth recovery — 10 December 2026
+
+**Result:** the six Mining/N software continuation rows in the owner card are **PASS** on the exact source below. This closes the controlled-profile software recovery acceptance in #62, including the previously unqualified full-depth P2-08 route. P2-06/G5 physical ASIC execution remains **NOT RUN, owner-deferred and nonblocking**. Wallet #58, Services #55 and the combined persistent pilot #65 retain their separate owners and receipts.
+
+### 46.1 Source, execution identity and integration
+
+| Identity | Qualified value |
+|---|---|
+| Producer PR | [#62](https://github.com/qaspa-org/qaspa/pull/62), branch `mvp/mining-recovery-e2e` |
+| Executed Mining source | `717eea28fafb6667d2a5da6422e4e8f426d4f728` |
+| Qualified source tree | `b86a1432bb32a0653c5cdc358a101b15a05c3a55` |
+| Base integrated before qualification | `be1ff550bf76acdcb31b2f062a346d2acfda61a2` |
+| General CI synthetic merge | `b7e132aa47eff04b757fcdeecb2dee30dae4d68b`; parents are the recorded base and source; tree exactly equals the qualified tree |
+| Development Chain ID | `3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d` |
+| Development genesis | `1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8` |
+
+Mining and Wallet Stage B check out source `717eea28` directly. Tests, PQ Core, Package Trial and ML-DSA use the recorded synthetic merge, with the same complete tree. This identifies the tested inputs rather than attributing a previous candidate's result to a new SHA.
+
+#65 observed source `7878379faf0223d690e11da71123225c3d2993a5` already has `717eea28` as its second parent, following pilot source `8127c563847cf6957009eaaa013b29aae8905af6`. Preserve the original producer ancestry with a normal merge commit. Do not squash/rebase this producer or reverse-merge pilot implementation into it. The producer result does not replace the pilot's separate combined-source qualification.
+
+**Merge provenance:** [normal merge `0df51edea5844c8e739e3ff16fd417c76a122080`](https://github.com/qaspa-org/qaspa/commit/0df51edea5844c8e739e3ff16fd417c76a122080) preserves parents `be1ff550bf76acdcb31b2f062a346d2acfda61a2` and `717eea28fafb6667d2a5da6422e4e8f426d4f728`. The actual merge tree is exactly `b86a1432bb32a0653c5cdc358a101b15a05c3a55`, the qualified source tree. This receipt is published afterward as a separate two-file documentation update; it does not claim execution of a newly rebuilt merge/docs binary.
+
+### 46.2 Full-depth recovery — actual completed execution
+
+[Mining run 48405850236](https://github.com/qaspa-org/qaspa/actions/runs/48405850236), full-depth [job 148715457789](https://github.com/qaspa-org/qaspa/actions/runs/48405850236/job/148715457789): **SUCCESS**. The job ran from **9 December 2026 22:25:56 UTC** to **10 December 2026 00:08:00 UTC**; completion was **02:08:00 Kyiv**.
+
+The exact ignored test `pq_recovery_tests::pq_full_depth_pruning_archive_ibd_reopen_and_spend` was explicitly invoked with `--ignored --exact --nocapture --test-threads=1`. It executed **once: 1 passed, 0 failed, 0 ignored**, with 101 unrelated cases filtered. Native test time was **6,111.19 seconds**, including cleanup. The subsequent CI grep repeats of the result and final marker are not additional executions.
+
+The test retained **pruning depth 1,080,000** and **finality interval 432,000**, with **1,512,200 valid real-PoW prefix blocks**. Its predeclared budgets remained 10,800 seconds for prefix construction and 14,400 seconds for the complete scenario. Historical timestamps follow the unchanged target interval; PoW, normal block validation and consensus depths remain enabled and unchanged. Live blocks after recovery exercise ordinary current-time payment relay.
+
+| Executed gate | Observed result |
+|---|---|
+| Prefix construction | 1,512,200 blocks in **3,444,886 ms** (57 min 24.886 s) |
+| Actual pruning | Non-genesis pruning point at score **432,000**, with prefix tip score **1,512,200**; old body unavailable in pruned consensus storage and retained in archive |
+| Archive cursor | **1,512,198** blocks after the old cursor, **71,259 ms** |
+| Fresh-peer P2P IBD | Fresh genesis-only peer reached the source sink and pruning point and recovered the same reward |
+| Recovered cursor | **1,080,200** blocks after the pruning point, **90,914 ms** |
+| Same-directory peerless reopen | Preserved sink, pruning point and reward without reimporting a fixture or relying on a live peer |
+| Reopened cursor | **1,080,200** blocks, **67,308 ms**, same checkpoint |
+| Ordinary recovered-reward spend | Signed, relayed and accepted; source and recovered nodes reached the same final sink |
+| Final execution guard | Actual `PQ_FULL_DEPTH_RECOVERY PASS:`, actual 1/0/0 test result and process exit 0 |
+
+The logged IBD interval was **9 December 23:26:27.2768535 UTC → 10 December 00:04:36.8785347 UTC**, approximately **38 min 9.60 s**. This is the observed interval between those two markers, not an isolated networking throughput benchmark.
+
+The archive and recovered cursor checks walk all pages at a frozen checkpoint, assert no removed blocks, unique added blocks, exact range counts and an empty terminal page. They inspect one accepted coinbase entry per added block. Header retention alone is not treated as body retention; pruned historical body/cursor capability is checked separately in consensus storage and through RPC. This qualification concerns the selected-chain history cursor, not every unrelated UTXO pagination API.
+
+| Checkpoint | Identifier |
+|---|---|
+| Actual pruning point | `72a75974c1e609789a43b7808cfcc0e2b6218d7f3c8e2e11e2fcfcafc9088085` |
+| Old archive block/cursor | `546aa5c5fe237e50ddc4fe290cafb613a428603ad40f55dae107d1540401e44e` |
+| Original recovered coinbase txid | `a1f4b8fa5ecfbe3a0976452af241208445ec1c675eb399b66c5280692b2fe9a7` |
+| Prefix / IBD / reopen sink | `f4e7612fb67c6a9a8c8b024c2d61a538db841987a90d2ba17cd82ebc678d0df8` |
+| Recovered spend txid | `baf3a88645893f7a163a9f8e9778d439c6c1f77f8340e3ef77a99a81d9ad17e6` |
+| Final common sink | `93a85158cc9985a1abf9e3aab2511f8769b259c6f7d443b8d3a7886f5a0c5ed3` |
+
+The recovered reward had entry DAA score 2 and value **4,400,000,000 atoms**. The passed test asserts that the original owner output is spent, and that accepted recipient output 0 has the expected script, value **4,399,900,000 atoms** and non-coinbase status. This is an ordinary signed recovered-funds payment, not merely successful database opening or a balance display.
+
+### 46.3 Independently verified artifacts and executable
+
+Both artifacts were downloaded independently. The ZIP digest, exact source/tree identity and every entry of their respective SHA256SUMS manifests matched.
+
+| Artifact | ZIP bytes | SHA256SUMS entries verified | ZIP SHA-256 |
+|---|---:|---:|---|
+| [Baseline 16342471576](https://github.com/qaspa-org/qaspa/actions/runs/48405850236/artifacts/16342471576), `mining-network-717eea28fafb6667d2a5da6422e4e8f426d4f728` | 98,931,935 | **75/75** | `23a5dca432a97d8d0099c42cee58e34229a70946cd9ea60c05d703b92828b2b2` |
+| [Full-depth 16348179888](https://github.com/qaspa-org/qaspa/actions/runs/48405850236/artifacts/16348179888), `mining-full-depth-717eea28fafb6667d2a5da6422e4e8f426d4f728` | 18,988 | **18/18** | `27da55ff0fe58c44622a822ddd1fc8497763ce88251fb8fa9f439128c63d0f3e` |
+
+The full-depth job consumed the same run's already built and hashed integration executable, without rebuilding it. Independently verified executable SHA-256:
+
+`b98cf456ca3dfdd570560884e24a0ebf9dd191ed6f81cb8b38af1939ed3d48e5`
+
+This is the hash of `executables/signed-relay`, the executable used for both the 10k calibration and full recovery. It is not the hash of the text file `executable.sha256`, nor the separate VM/corpus calibration executable. The full artifact's `recovery.log` SHA-256 is `14d7095bfa9fd50e3d4cb7240954bd7b9a1287a6b514af2358646e75a8e78bd6`.
+
+| Other baseline executable / receipt | Independently verified SHA-256 |
+|---|---|
+| Solo lifecycle executable | `aeb9d52dc251921c557355a8dc31d5920909247977e879f30bde71d0e94f87ad` |
+| Profile-binding executable | `9aec46230d81a3ef664e9f9820740835a7ee6d89b884a02206e2cc0db3aae511` |
+| VM/corpus calibration executable | `a64ccc5e2523ce51a57735ffbf2001ccdd054d4a64db404368e124e680a21bc9` |
+| Node CLI | `48a29990c821d2f00059ff79fb632874b1e15afce960b3631cbd597481d8b971` |
+| Miner CLI | `d284d18a5834531dee64116532637bc6065e155163dcad40d76f3055cf667acf` |
+| Bridge CLI | `8a58b2e250606d309f67a038ac9cd164d95b30894450542c21072fd64d0061c8` |
+| Current `h3/h3-receipt.json` | `54322d97fccc194bbba8a4be1ab50f083dc5019c252be4164aab6f5352eba024` |
+
+The artifact API recorded expiry **9 March 2027 21:09:25 UTC** at verification. These Actions artifacts are evidence with finite retention, not a permanent published release archive.
+
+### 46.4 Current baseline and money-path coverage
+
+The same run's baseline [job 148667777095](https://github.com/qaspa-org/qaspa/actions/runs/48405850236/job/148667777095) completed **SUCCESS on 9 December at 22:20:45 UTC**. Actual native logs contain **24 Rust result groups: 205 passed, 0 failed, 3 inherited ignored**; Python handoff-contract checks executed **5 passed**. Result groups are not represented as a count of Cargo commands.
+
+Ignored and not credited as execution: `processes::coinbase::tests::verify_crescendo_emission_schedule` (long), `hasher::tests::test_calculate_target`, and `hasher::tests::test_diff_to_target`.
+
+| Exact scenario | Actual native result / elapsed time |
+|---|---|
+| Existing solo miner identity, fresh reconnect, same-directory node restart and prompt pacing stop | 1 passed / 0 failed / 0 ignored; **2.76 s** |
+| Three-node ordinary payments, conflict/reorg/reopen, 3/4/5-input shapes and seven-input resource rejection | 1/0/0; **8.77 s** |
+| Consensus-versus-relay fee boundary, dust, eight-payment queue and recovered-output spend | 1/0/0; **9.07 s** |
+| Full Chain ID / genesis / inherited-network rejection before Ready, then persisted valid-peer reconnect | 1/0/0; **1.64 s** |
+| Separate 10,000-block unchanged-profile real-PoW calibration | 1/0/0; **9.10 s**, prefix **7,927 ms** |
+
+The genuinely signed **4,802-atom fee** transaction passed consensus validation and failed ordinary relay policy; **4,803 atoms** passed ordinary relay. A **11,522-atom** dust output was refused without consuming the intended funds. Eight independently funded ordinary payments reached both mempools, drained from peak **8 to 0** in **4,912 ms**, produced exact accepted effects, survived reopen and funded a reverse-relayed spend.
+
+The existing 1/2/6-input payments are retained and the 3/4/5-input shapes use real mature rewards, ordinary signing, relay and real-PoW inclusion. The seven-input negative rejects the resource boundary before signature validation; it does not qualify a supported signed seven-input payment. The separate new-shape matrix recorded 2,240 ms. The 10k calibration and earlier short-depth component are retained as supporting results, not substituted for §46.2.
+
+Current H3 contains reward outpoint `ab377766780fecb5e52a449e7574a9f5a96cc80c44741903df69f8833fe6e2c7:0`, **4,400,000,000 atoms**, coinbase entry DAA 2, maturity DAA 12, accepting virtual DAA 3 and containing-header DAA 1. Its accepting block is `4650f217b007a83654e846600646af57a928879155a87bf0fefb11d5fa813e87`. Isolated snapshot reopen and three-node convergence passed. Its non-secret H2 payout fixture records Wallet source `a36359f5e17b585c8a5cfbb37f97b3c6b83c6436`; this receipt does not claim a new H4 consumer of the current H3.
+
+Reference Python outputs were independently regenerated and matched CI byte-for-byte: genesis reference SHA-256 `9a17c5820fe4ee0af2d870e3e0585817d91b037e7020ae0f4fc771aa10fb6db9`; emission reference `c7c742d7aa1d6e83cd7211f092da75258dca3fbe82ee38f5086f75a283daac28`. Emission output is nominal table-slot arithmetic, not measured accepted supply or approval of public economics.
+
+### 46.5 Observed resources and interpretation
+
+The full-depth process ran on Ubuntu 24.04 x86_64 with Intel Xeon 6975P-C, **four logical CPUs**, `MemTotal=16,078,396 KiB`, `MemAvailable=15,096,560 KiB` and `SwapTotal=3,145,724 KiB` at capture. Its executable was built with Rust 1.93.0 by the baseline job.
+
+| GNU time observation, full recovery | Value |
+|---|---:|
+| Wall time | **1:41:51** |
+| User CPU time | 10,750.24 s |
+| System CPU time | 2,459.82 s |
+| CPU utilization | 216% |
+| Maximum resident set size | **10,193,108 KiB** |
+| Reported swaps | 0 |
+| Exit status | 0 |
+
+After successful cleanup, the retained temporary directory was **8.0 KiB**. The filesystem's rounded `df` display was **145G total / 57G used / 88G available** before and after. These are endpoint and post-cleanup observations, **not peak database size**, minimum host requirements or a retention capacity estimate.
+
+The baseline host had the same CPU model and logical count but a separate `MemTotal=16,078,388 KiB` reading. Its 10k calibration measured 9.14 s GNU wall time and maximum RSS 557,828 KiB; relay/reopen measured 8.78 s and 349,972 KiB; policy/workload measured 9.08 s and 201,736 KiB. The baseline's whole-runner loopback counters reported 1,186,692 bytes in each direction, and VM/corpus cases used 20 samples per shape/scenario. These bounded observations do not establish sustained transactions per second, a public-network operating envelope, minimum RAM or production node capacity.
+
+### 46.6 Completed repository qualification
+
+All seven PR-event workflows for `717eea28` are **completed / SUCCESS**. Actual relevant jobs and execution logs were inspected; skipped/ignored/filtered cases remain separate.
+
+| Workflow | Completed evidence |
+|---|---|
+| [Mining Network Baseline 48405850236](https://github.com/qaspa-org/qaspa/actions/runs/48405850236) | Baseline and full-depth jobs SUCCESS; exact-source evidence in §§46.2–46.5 |
+| [Tests 48405850238](https://github.com/qaspa-org/qaspa/actions/runs/48405850238) | All 8 jobs SUCCESS. Workspace nextest **1,325 passed / 29 skipped**, separate no-assembly configuration **29 passed / 0 skipped**. Doctests **18 passed / 0 failed / 16 ignored** across 62 result groups. Documentation, example, fmt/Clippy, native/no_std/WASM checks and release builds succeeded. |
+| [PQ Core 48405850267](https://github.com/qaspa-org/qaspa/actions/runs/48405850267) | 14 actual Rust result groups: **140 passed / 0 failed / 0 ignored**; four real-node scenarios and explicit legacy compatibility execution included |
+| [Package Trial 48405850229](https://github.com/qaspa-org/qaspa/actions/runs/48405850229) | All **7/7 jobs SUCCESS**, including actual Linux, Windows and macOS ARM64 TLS/hash coverage where selected, MSRV 1.88, live SDK/pool consumer and compatibility checks |
+| [ML-DSA E2E 48405850274](https://github.com/qaspa-org/qaspa/actions/runs/48405850274) | Unit **99 passed**; integration **3 + 16 passed**; Docker **6 comprehensive + 3 real legacy transaction E2Es passed**. Nightly fuzz was skipped by PR-event selection and is not qualified by this run. |
+| [Wallet Stage B 48405850877](https://github.com/qaspa-org/qaspa/actions/runs/48405850877) | Direct source checkout `717eea28`; native groups **248 + 6 = 254 passed** and separate real-node rehearsal PASS. Repeated grep summaries are not extra tests. H4/supplement consumes the historical sibling Mining run described below. |
+| [Cancel stale workflow runs 48405850210](https://github.com/qaspa-org/qaspa/actions/runs/48405850210) | SUCCESS; administrative workflow, not an additional test suite |
+
+The general native suite actually executed the latest two fixture regressions: `common::daemon::tests::random_ports_are_distinct_across_unstarted_daemons` passed in 0.030 s and `rpc_tests::test_utxo_index_view_tag_query` in 0.603 s. No local duplicate of those two runs is attributed to this receipt.
+
+Package compatibility used **four Cargo commands producing seven result groups**, **118 passed / 0 failed / 0 ignored**, plus three independently executed native UTXO checks at 6.266 / 6.552 / 6.214 s. The SDK/pool lane passed three chart TAP cases, strict TypeScript consumer checks, live Borsh/JSON mempool/reward checks and pool type checking; this is not production pool accounting. WASM tests executed **15 passed** with one inherited ignored doctest. Build-only jobs are compile/package evidence, not additional runtime tests.
+
+The repository Lints job used Rust 1.93.0 and passed workspace fmt and Clippy with warnings denied. Several generic build jobs used their resolved stable Rust 1.100.1, while the designated MSRV/legacy lanes used Rust 1.88.0. An optional LLVM setup command in WASM tests failed under its existing continue-on-error policy; the actual preinstalled-toolchain WASM suites completed successfully. No successful setup or build is counted as an executed behavioral test.
+
+Current Wallet Stage B's H4 and supplement reference Mining **run 48224576042 / source `97a38771`**, not the new current-source H3 from run 48405850236. This successful workflow is a repository compatibility result; it does not close Artem's Wallet #58 or claim a new current-source H3 → H4 → H5 join. Historical exact producer/consumer receipts in §§44–45 keep their original identities.
+
+### 46.7 Changes, reviews and boundaries
+
+The implementation repairs the existing PQ solo miner's immutable identity verification, stale-work discard, fresh verified reconnect, prompt stop and fatal-error propagation. It adds the acceptance cases above to the existing harness and a separate full-depth CI job that consumes the same run's verified binary. Operator commands remain in `bridge/docs/README.md`. No second miner service, signer, identity protocol, storage owner or consensus-parameter framework was added.
+
+Necessary qualification fixes preserve the normal 600 ms announcement cadence and standard mass policy in legacy transaction fixtures; allocate distinct automatic ports across unstarted in-process test daemons; apply Rustfmt 1.93 import formatting; and wait at most ten seconds for the exact three asynchronous coinbase-index entries after the same four accepted blocks. The registry is process-local, not a cross-process OS port reservation.
+
+Independent engineering reviews covered the implementation, source integration, monetary assertions, port isolation, exact index wait and final receipt. Those reviews are not GitHub review submissions. Pre-merge GitHub review submissions and inline threads were empty; repository protections/rules were not removed or weakened.
+
+The index-wait regression preserves its existing assertions but does not prove complete script-version UTXO pagination. The existing first-unreturned-row pagination defect is tracked separately in [issue #71](https://github.com/qaspa-org/qaspa/issues/71), with a bounded fix and acceptance. It affects a different UTXO discovery API; the full-depth selected-chain cursor and address-based recovered-reward queries above do not use it. This receipt does not qualify complete paginated legacy-stealth discovery.
+
+Before the closeout documentation, #62 changed 17 files: Rust 1,520 additions / 76 deletions across 11 files; CI 176 / 1 in one file; documentation 330 / 6 in two files; manifests 12 / 0 in three files. Total **2,038 additions / 83 deletions**. The original continuation estimate was 1,800–2,100 changed lines, complexity 7/10, expected reliability 8/10 and estimate confidence 7/10; these are planning judgments, not runtime guarantees.
+
+Remaining boundaries are explicit: physical ASIC/firmware P2-06/G5 is owner-deferred and nonblocking; public economics/bootstrap/release values require their owner decisions; installed combined pilot #65, Wallet #58, Services #55 and final H3/H4/H5/H6 release joins keep their own qualification. No public deployment or launch is implied. Superseded/cancelled earlier full-depth runs remain non-PASS historical evidence.
+
+The software source was qualified before publishing this receipt. Its normal merge and the separate two-file documentation commit are recorded in #62's closure evidence. Any later rebuild embeds its own Git identity and must not be described as byte-identical merely because executable source files are unchanged.

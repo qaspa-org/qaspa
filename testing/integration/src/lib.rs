@@ -39,5 +39,14 @@ pub mod mldsa_master;
 #[cfg(test)]
 pub mod airgap_mldsa;
 
+#[cfg(test)]
+pub mod mldsa_transactions_e2e;
+
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod pq_payment_tests;
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod pq_identity_tests;
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod pq_recovery_tests;

@@ -126,7 +126,7 @@ func main() {
 			// Don't fatal - continue without kaspad
 		} else {
 			defer kaspadClient.Close()
-			logger.Info("Connected to kaspad", zap.String("address", cfg.Kaspad.RPCAddress))
+			logger.Info("Kaspad client initialized; transport readiness is monitored", zap.String("address", cfg.Kaspad.RPCAddress))
 		}
 	}
 
@@ -302,7 +302,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 	// Wire up Mempool feature (if kaspad is connected)
 	// Create fee estimator first as it's also used by Info feature
 	var getFeeEstimateUC *mempoolApp.GetFeeEstimateUseCase
-	if kaspadClient != nil && kaspadClient.IsConnected() {
+	if kaspadClient != nil {
 		mempoolRepository := mempoolKaspad.NewRepository(kaspadClient, logger.Named("mempool-repo"))
 		getMempoolUC := mempoolApp.NewGetMempoolUseCase(mempoolRepository)
 		getFeeEstimateUC = mempoolApp.NewGetFeeEstimateUseCase(mempoolRepository)
@@ -326,7 +326,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 
 	// Create hash rate use case with kaspad adapter (nil if not connected)
 	var getHashRateUC *infoApp.GetHashRateUseCase
-	if kaspadClient != nil && kaspadClient.IsConnected() {
+	if kaspadClient != nil {
 		hashRateRepo := infoKaspad.NewRepository(kaspadClient, logger.Named("hashrate-repo"))
 		getHashRateUC = infoApp.NewGetHashRateUseCase(hashRateRepo, infoRepository)
 	}

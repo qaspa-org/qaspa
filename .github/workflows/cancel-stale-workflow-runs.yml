@@ -152,6 +152,25 @@ jobs:
               });
             }
 
+            // A combined master qualification is a three-workflow cohort on one SHA.
+            // Do not strand an older consumer merely because one replacement was registered.
+            const combinedWorkflowNames = [
+              "Mining Network Baseline",
+              "Wallet Stage B qualification",
+              "Services live-chain qualification",
+            ];
+            const completeCombinedReplacement = combinedWorkflowNames.every(name =>
+              currentRuns.some(candidate =>
+                candidate?.name === name &&
+                candidate.head_sha === current.headSha &&
+                candidate.head_branch === current.branch &&
+                candidate.head_repository?.full_name === repository &&
+                candidate.event === "push" &&
+                ((candidate.status === "completed" && candidate.conclusion === "success") ||
+                  activeStatuses.includes(candidate.status))
+              )
+            );
+
             const staleRuns = runs.filter((run) => {
               if (run.id === context.runId) return false;
               // Let older cleanup jobs finish their small reconciliation; don't cancel each other.
@@ -199,6 +218,8 @@ jobs:
               }
 
               if (createdDuringCleanup && run.head_sha !== current.headSha) return false;
+              if (current.branch === "master" && combinedWorkflowNames.includes(run.name) &&
+                  !completeCombinedReplacement) return false;
               return run.event === "push" && run.head_sha !== current.headSha &&
                 run.head_repository?.full_name === repository && hasReplacement(run, "push");
             });
