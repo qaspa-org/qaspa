@@ -217,3 +217,106 @@ def test_bootstrap_verifies_exact_genesis_and_uses_the_real_sink_daa_not_virtual
     assert asyncio.run(c.bootstrap_identity(GENESIS)) == ("kaspa-devnet", PRUNING, False, 100)
     with pytest.raises(RuntimeError, match="cannot verify block"):
         asyncio.run(c.bootstrap_identity("bb" * 32))
+
+
+class GatedNode(FakeNode):
+    """A FakeNode whose DAG-info answer can be held (a classification in progress) and whose data request can run
+    a coroutine while it is in flight."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.dag_gate, self.while_in_flight = None, None
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == "getBlockDagInfoRequest" and self.dag_gate is not None:
+            await self.dag_gate.wait()
+        if command == "x" and self.while_in_flight is not None:
+            hook, self.while_in_flight = self.while_in_flight, None
+            await hook()
+        return await super().request(command, params, timeout, retry)
+
+
+def test_an_overlapping_reclassification_cannot_bless_a_response_of_a_replaced_node():
+    """
+    Regression: _classify stored the new node's P2P id as the shared session before verifying it, and request()
+    compared the finishing ping with that shared value. A reclassification that had only pinged the replacement
+    (another chain at the same address) made the request's check pass, and its response was returned.
+    """
+    node = GatedNode("primary")
+    c = client(node)
+    reclassifications = []
+
+    async def replaced_while_a_reclassification_starts():
+        node.node_id, node.network = "primary-2", "kaspa-mainnet"
+        node.dag_gate = asyncio.Event()
+        reclassifications.append(asyncio.create_task(c.initialize_all()))
+        for _ in range(5):
+            await asyncio.sleep(0)  # it has pinged the replacement and waits for its DAG info
+
+    async def run():
+        node.while_in_flight = replaced_while_a_reclassification_starts
+        request = asyncio.create_task(c.request("x"))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        node.dag_gate.set()
+        return await asyncio.gather(request, *reclassifications, return_exceptions=True)
+
+    answer = asyncio.run(run())[0]
+    assert isinstance(answer, NoAvailableKaspadError), answer
+    assert (c.status, node.state, node.session) == ("wrong_chain", "wrong_chain", "primary-2")
+
+
+def test_an_older_classification_never_overwrites_a_newer_one():
+    node = GatedNode("primary")
+    c = client(node)
+    generation = node.generation
+
+    async def run():
+        gate = node.dag_gate = asyncio.Event()
+        older = asyncio.create_task(c.initialize_all())  # pinged "primary", waits
+        for _ in range(5):
+            await asyncio.sleep(0)
+        node.node_id, node.network, node.dag_gate = "primary-2", "kaspa-mainnet", None
+        await c.initialize_all()  # the replacement is classified and published first
+        node.node_id, node.network = "primary", "kaspa-devnet"
+        gate.set()
+        await older  # ... then the older pass finishes: it must not publish over the newer one
+    asyncio.run(run())
+    assert (node.state, node.session, c.status) == ("wrong_chain", "primary-2", "wrong_chain")
+    assert node.generation > generation
+
+
+class SwappedDuringBootstrap(FakeNode):
+    """After its first DAG-info answer, another node (another network, a later sink) answers at the same address."""
+
+    def __init__(self, *args, swaps=1, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.dag_requests, self.swaps = 0, swaps
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        response = await super().request(command, params, timeout, retry)
+        if command == "getBlockDagInfoRequest":
+            self.dag_requests += 1
+            if self.swaps:
+                self.swaps -= 1
+                self.node_id, self.network, self.daa = f"{self.node_id}+", "kaspa-devnet-2", 200
+        return response
+
+
+def test_bootstrap_metadata_comes_from_one_verified_session():
+    """
+    Regression: Genesis proof, pruning anchor and sink DAA were read by direct endpoint calls with no session check,
+    so a node replaced during the collection bound the index to a mixture (network and start of the first node, sink
+    of the second). Any change discards the reads and the bootstrap starts again on the verified replacement.
+    """
+    node = SwappedDuringBootstrap("good")
+    c = client(node, identity=None)
+    assert asyncio.run(c.bootstrap_identity(GENESIS)) == ("kaspa-devnet-2", PRUNING, False, 200)
+    assert node.dag_requests == 2 and node.session == "good-1+"
+
+
+def test_bootstrap_fails_closed_while_the_endpoint_keeps_changing():
+    node = SwappedDuringBootstrap("flapping", swaps=10)
+    c = client(node, identity=None)
+    with pytest.raises(NoAvailableKaspadError):
+        asyncio.run(c.bootstrap_identity(GENESIS))
