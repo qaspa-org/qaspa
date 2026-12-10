@@ -42,15 +42,17 @@ mod tests {
     const TARGET_TIME_PER_BLOCK: u64 = 1_000;
     const MAX_BLOCK_MASS: u64 = 500_000;
 
-    fn disable_stealth_policy() {
-        unsafe {
-            std::env::set_var("KASPA_DISABLE_STEALTH_POLICY", "1");
-        }
-    }
-
     fn new_manager(counters: Arc<MiningCounters>) -> MiningManager {
-        disable_stealth_policy();
-        MiningManager::new(TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS, None, counters)
+        MiningManager::new_with_extended_config_and_stealth_policy(
+            TARGET_TIME_PER_BLOCK,
+            false,
+            MAX_BLOCK_MASS,
+            1.0,
+            false,
+            true,
+            None,
+            counters,
+        )
     }
 
     // test_validate_and_insert_transaction verifies that valid transactions were successfully inserted into the mempool.
