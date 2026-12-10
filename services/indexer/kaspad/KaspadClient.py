@@ -33,7 +33,7 @@ class KaspadClient(object):
         _logger.debug(f'Request start: {command}, {params}')
         for i in range(1 + retry):
             try:
-                with KaspadThread(self.kaspad_host, self.kaspad_port) as t:
+                async with KaspadThread(self.kaspad_host, self.kaspad_port) as t:
                     resp = await t.request(command, params, wait_for_response=True, timeout=timeout)
                     _logger.debug('Request end')
                     return resp
@@ -49,5 +49,6 @@ class KaspadClient(object):
                 raise
 
     async def notify(self, command, params, callback):
-        t = KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True)
-        return await t.notify(command, params, callback)
+        # the channel is closed when the stream ends or fails, so a reconnect never leaks the previous one
+        async with KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True) as t:
+            return await t.notify(command, params, callback)
