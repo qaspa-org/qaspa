@@ -1,28 +1,34 @@
 # Mining and Network — Owner Execution Card
 
 **Implementation owner:** N for remaining Mining/network gates; the original Mining delivery #34 is merged. C owns the shared payment contract; integration owns parent intake. The project owner retains consensus, D07 economics, scope and release decisions.
-**Status:** #34 merged at `d0412f4e`. Final H3/H4/H5 producer chain passed on `97a38771` / `bf43457d` / `d41d5f26`. Combined master qualification pending at this snapshot; physical ASIC, full-depth recovery, economics and public release remain separate.
+**Status:** #62 merged at `0df51ede`; its software continuation is qualified on `717eea28`: all six continuation rows PASS, including full-depth real-PoW pruning/archive/P2P-IBD/reopen/spend. All seven current-source PR workflows are SUCCESS. Exact source, artifacts and limits are in [receipt §46](MINING_NETWORK_RECEIPT.md#46-mining-software-continuation-qualified-through-full-depth-recovery--10-december-2026). Physical ASIC is owner-deferred and nonblocking; public decisions and final W/S/pilot/release joins retain their owners.
 **Stage:** transparent B; existing P2-01–P2-09 work, with no additional work packages.
 **Initial profile:** native Linux x86_64, controlled local development network, separate data directories. This does not qualify other platforms or authorize a public network launch.
 
-## Active N continuation — 9 December 2026
+## Qualified N software continuation — 10 December 2026
+
+**Merge provenance:** [normal merge `0df51edea5844c8e739e3ff16fd417c76a122080`](https://github.com/qaspa-org/qaspa/commit/0df51edea5844c8e739e3ff16fd417c76a122080) preserves parents `be1ff550bf76acdcb31b2f062a346d2acfda61a2` and `717eea28fafb6667d2a5da6422e4e8f426d4f728`. The actual merge tree is exactly `b86a1432bb32a0653c5cdc358a101b15a05c3a55`, the qualified source tree. This receipt is published afterward as a separate two-file documentation update; it does not claim execution of a newly rebuilt merge/docs binary.
 
 The owner requested completion of the remaining Mining plan. The follow-up branch
 `mvp/mining-recovery-e2e` starts from master `f701e1e0`; it does not reopen the merged
 #34 or take over Artem's Wallet #58 / Services #55. Follow-up [PR #62](https://github.com/qaspa-org/qaspa/pull/62)
-also incorporates master's `6ab79924` closed-pilot clarification. Implementation and
-review are in progress. **The new tests below are not qualified until their exact-source runs pass.**
+also incorporates master's `6ab79924` closed-pilot clarification and integrates master
+`be1ff550`. **The six rows below executed and passed on source `717eea28`, tree
+`b86a1432bb32a0653c5cdc358a101b15a05c3a55`.** Mining run
+[48405850236](https://github.com/qaspa-org/qaspa/actions/runs/48405850236) completed
+SUCCESS at **00:08 UTC / 02:08 Kyiv on 10 December 2026**. The full test executed
+1 passed / 0 failed / 0 ignored in 6,111.19 seconds, including cleanup.
 The owner explicitly deferred ASIC execution on 9 December: unavailable hardware
 does **not** block this software continuation or the closed pilot; G5 remains NOT RUN.
 
-| Existing acceptance | Follow-up evidence | Completion rule |
-|---|---|---|
-| P2-01, identity before working P2P flows | `pq_identity_tests::pq_p2p_identity_rejects_mismatches_before_ready_and_reconnects` | Same-protocol peers advertising a different Chain ID, genesis or inherited network receive the exact network-mismatch rejection before Ready; the real persisted peer reconnects afterward. |
-| P2-04, ordinary supported input shapes | Existing `pq_payment_tests::pq_payment_three_node_relay_and_reopen`, extended with 3/4/5-input payments and the 7-input resource rejection | Real mature rewards, ordinary signer/mempool/P2P/PoW, exact bytes/masses/fees and accepted outpoints. The 7-input negative deliberately checks resource rejection before signature validation; it is not a supported signed payment. |
-| P2-04, relay-policy boundaries and bounded workload | `pq_payment_tests::pq_payment_policy_boundaries_and_bounded_workload` | The same genuinely signed low-fee payment passes the node's consensus validator and fails ordinary relay; exact minimum fee succeeds. Dust rejection preserves funds. Eight independent real payments fill both peers' mempools, drain into accepted effects, survive reopen and fund a reverse-relayed spend. |
-| P2-01/P2-08, software miner identity and node restart | `miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity` in the existing `miner-agent` | Verify the shared immutable PQ identity before work; after disconnection discard old work, establish a fresh verified transport and resume mining on the same node directory. A replacement endpoint with another identity cannot receive work. |
-| P2-08, unchanged-profile resource calibration | `pq_recovery_tests::pq_recovery_prefix_calibration` | 10,000 normal templates, real PoW and normal validation on separate archive/pruned stores. Record elapsed time and resources; this alone never qualifies pruning. |
-| P2-08, full-depth recovery | `pq_recovery_tests::pq_full_depth_pruning_archive_ibd_reopen_and_spend` | Advance beyond the actual first non-genesis pruning sample; compare full archive history with pruned capability, synchronize a clean peer through P2P, reopen the same directory, resume history and spend the recovered reward normally. |
+| Existing acceptance | Follow-up evidence | Qualified acceptance | Result |
+|---|---|---|---|
+| P2-01, identity before working P2P flows | `pq_identity_tests::pq_p2p_identity_rejects_mismatches_before_ready_and_reconnects` | Same-protocol peers advertising a different Chain ID, genesis or inherited network receive the exact network-mismatch rejection before Ready; the real persisted peer reconnects afterward. | **PASS** |
+| P2-04, ordinary supported input shapes | Existing `pq_payment_tests::pq_payment_three_node_relay_and_reopen`, extended with 3/4/5-input payments and the 7-input resource rejection | Real mature rewards, ordinary signer/mempool/P2P/PoW, exact bytes/masses/fees and accepted outpoints. The 7-input negative deliberately checks resource rejection before signature validation; it is not a supported signed payment. | **PASS** |
+| P2-04, relay-policy boundaries and bounded workload | `pq_payment_tests::pq_payment_policy_boundaries_and_bounded_workload` | The same genuinely signed low-fee payment passes the node's consensus validator and fails ordinary relay; exact minimum fee succeeds. Dust rejection preserves funds. Eight independent real payments fill both peers' mempools, drain into accepted effects, survive reopen and fund a reverse-relayed spend. | **PASS** |
+| P2-01/P2-08, software miner identity and node restart | `miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity` in the existing `miner-agent` | Verify the shared immutable PQ identity before work; after disconnection discard old work, establish a fresh verified transport and resume mining on the same node directory. A replacement endpoint with another identity cannot receive work. | **PASS** |
+| P2-08, unchanged-profile resource calibration | `pq_recovery_tests::pq_recovery_prefix_calibration` | 10,000 normal templates, real PoW and normal validation on separate archive/pruned stores. Record elapsed time and resources; this alone never qualifies pruning. | **PASS** |
+| P2-08, full-depth recovery | `pq_recovery_tests::pq_full_depth_pruning_archive_ibd_reopen_and_spend` | Advance beyond the actual first non-genesis pruning sample; compare full archive history with pruned capability, synchronize a clean peer through P2P, reopen the same directory, resume history and spend the recovered reward normally. | **PASS** |
 
 The controlled PQ profile already has its own Chain ID/genesis, immutable directory
 binding and a P2P network name containing the full identity. The follow-up tests that
@@ -58,7 +64,7 @@ authorization for H6. The owner assignment in `QASPA_MVP.md` §7 does not select
 public values or authorize deployment. Missing inputs do not prevent the software
 continuation above, and software evidence does not stand in for them.
 
-## Current implementation and integration checkpoint — 9 December 2026
+## Historical implementation and integration checkpoint — 9 December 2026
 
 **Post-merge checkpoint — 9 December 2026.** Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash.
 
@@ -66,9 +72,9 @@ Mining #34 `97a38771` / H3 [48224576042](https://github.com/qaspa-org/qaspa/acti
 
 [Wallet #58](https://github.com/qaspa-org/qaspa/pull/58) (`mvp/wallet-recovery`, observed head `09ef27e3`) is assigned to **Artem (`artemrootman`), W**, for residual W3–W5/G4 qualification and narrow Wallet fixes. [Services #55](https://github.com/qaspa-org/qaspa/pull/55) (`mvp/services-recovery`, observed head `e469c7a2`) is assigned to **Artem (`artemrootman`), S**, for the remaining original P3-01–P3-05 acceptance together with the already assigned service-side G7/G8/G9 recovery, integrated E2E, release bundle and runbook. Both are Draft and target master; at this snapshot both contain master `f294ded8` with zero commits behind. This is one Services continuation, not a reason to create a third Services PR. Wallet implementation stays in #58. Independent public identity, full-depth node pruning, physical ASIC, public economics and release authorization retain their C/N/owner boundaries.
 
-**Current qualification:** see [STATUS.md](../STATUS.md#qualification-at-this-snapshot) for the dated exact-head run/job results, including failed tests hidden by a green workflow. Preserve the final producer receipts above as historical source evidence; they do not qualify #55, #58 or a new combined master. The failed final #37/#35 Package Trial lanes remain recorded there.
+**Qualification at that historical snapshot:** see [STATUS.md](../STATUS.md#qualification-at-this-snapshot) for the dated exact-head run/job results, including failed tests hidden by a green workflow. Preserve the final producer receipts above as historical source evidence; they do not qualify #55, #58 or a new combined master. The failed final #37/#35 Package Trial lanes remain recorded there.
 
-Historical exact receipts, measured pruning-import cost and hardware exclusions remain in [MINING_NETWORK_RECEIPT.md](MINING_NETWORK_RECEIPT.md), especially §44. The original Mining PR is merged; do not re-merge its source after squash. Mining/N retains full-depth IBD/pruning/archive recovery, physical ASIC and owner-approved launch/economics boundaries. Original intake/implementation text below is preserved as acceptance and historical source guidance, not a direction to recreate #34.
+Historical exact receipts and measured pruning-import cost remain in [MINING_NETWORK_RECEIPT.md](MINING_NETWORK_RECEIPT.md), especially §§44–45. Current controlled-profile full-depth recovery is qualified in §46. The original #34 remains merged; do not recreate it. The #62 → #65 integration preserves original producer SHAs with normal merges. Original intake/implementation text below remains acceptance guidance; public economics, physical ASIC and release authorization keep their stated boundaries.
 
 ## 1. Delivery boundary and current inputs
 
@@ -87,10 +93,10 @@ The earlier intake refs below remain provenance, not the active branch base.
 | H2 / W, P1-04 | **CONSUMED BY N** | Wallet #37's non-secret covered-payout fixture is consumed by Mining. No private key, backup or passphrase belongs in this PR. |
 | P1-01 / C with N | **IMPLEMENTED ON THE PRIOR QUALIFIED CANDIDATE** | Mining uses the shared canonical output path. The current candidate requalifies the H3 handoff and its stricter artifact checks. |
 | P1-01–03 / C | **SHARED IMPLEMENTATION AVAILABLE** | Ordinary signer/witness/resource ownership remains with C/W; Mining must not duplicate it. Final producer sources are Mining `97a38771` and Wallet `bf43457d`; older pairs in receipt §42 remain historical. |
-| H3 / N | **PASS — final merged producer source** | Mining `97a38771`, Baseline run `48224576042`; see the current checkpoint and append-only receipt for source/artifact provenance. New master workflow status is recorded separately in STATUS. |
-| H4 / C+W+N | **PASS — final merged producer source** | Wallet `bf43457d`, run `48307677962`, consumes Mining run `48224576042`; #37 is merged. W-owned residual recovery stays in #58. |
-| H5 / S | **PASS — final sibling-source join** | Services `d41d5f26`, run `48313247332`, joins the final H3/H4 pair. Remaining service acceptance and G7/G8/G9 stay in #55; combined master qualification is separate. |
-| Named ASIC / N | **NOT RUN** | Physical-device P2-06 / G5 requires an authorized named model/firmware and actual device evidence. Simulator or software bridge CI is not a substitute. |
+| H3 / N | **PASS — current software producer** | Mining `717eea28`, Baseline run `48405850236`, independently verified artifact `16342471576`; see receipt §46. The historical H3/H4/H5 chain below retains its original producer identities. |
+| H4 / C+W+N | **PASS — historical merged producer pair** | Wallet `bf43457d`, run `48307677962`, consumes Mining run `48224576042`; #37 is merged. W-owned residual recovery stays in #58. |
+| H5 / S | **PASS — historical sibling-source join** | Services `d41d5f26`, run `48313247332`, joins the final H3/H4 pair. Remaining service acceptance and G7/G8/G9 stay in #55; combined master qualification is separate. |
+| Named ASIC / N | **NOT RUN — owner-deferred, nonblocking** | Physical-device P2-06 / G5 requires an authorized named model/firmware and actual device evidence. Simulator or software bridge CI is not a substitute. |
 | H6 / integration | **NOT RUN** | Public B compatibility/release evidence and publication references remain separate; no public launch is authorized by this PR. |
 
 Sync #29 owns its selected upstream routes and regressions. Consume its bridge, database,
@@ -374,7 +380,7 @@ open until the applicable wallet, services, network, hardware and review evidenc
 ## 7. Verified test entry points and their limits
 
 The commands below are source-inspected regression entry points, not a live status board.
-The latest executed results and their exact SHAs are in [MINING_NETWORK_RECEIPT.md §44](MINING_NETWORK_RECEIPT.md#44-mining-mvp-b-merged-to-master-and-exact-h3h4h5-qualification--9-december-2026).
+The latest Mining executed results and exact SHAs are in [MINING_NETWORK_RECEIPT.md §46](MINING_NETWORK_RECEIPT.md#46-mining-software-continuation-qualified-through-full-depth-recovery--10-december-2026). Historical H3/H4/H5 producer pairs remain in §§44–45.
 They were not executed by this planning change. Run from the repository root on the actual
 implementation revision, with the recorded toolchain/features. Select the affected baseline;
 the list is not a requirement to rerun every suite after every document or unrelated edit.
