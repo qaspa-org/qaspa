@@ -6,6 +6,8 @@ import 'package:injectable/injectable.dart';
 import 'package:mobx/mobx.dart';
 import 'package:nodes_domain/nodes_domain.dart';
 
+import '../layout/dag_window.dart';
+
 part 'dag_store.g.dart';
 
 /// Maximum number of blocks to keep in memory
@@ -294,35 +296,8 @@ abstract class _DagStore with Store {
   }
 
   void _trimOldBlocks() {
-    if (blocks.length <= kMaxBlocksInMemory) return;
-
-    // Collect all parent hashes that must be kept for graph connectivity
-    final requiredParents = <String>{};
-    for (final block in blocks.values) {
-      for (final parentHash in block.parentHashes) {
-        requiredParents.add(parentHash.value);
-      }
-    }
-
-    // Sort by DAA score (newest first)
-    final sorted = blocks.entries.toList()
-      ..sort((a, b) => b.value.daaScore.value.compareTo(a.value.daaScore.value));
-
-    // Remove only blocks that:
-    // 1. Are beyond the limit
-    // 2. Are NOT parents of other blocks (to preserve graph connectivity)
-    int kept = 0;
-    final toRemove = <String>[];
-    for (final entry in sorted) {
-      if (kept < kMaxBlocksInMemory || requiredParents.contains(entry.key)) {
-        kept++;
-      } else {
-        toRemove.add(entry.key);
-      }
-    }
-
-    for (final key in toRemove) {
-      blocks.remove(key);
+    for (final hash in blocksOutsideWindow(blocks, kMaxBlocksInMemory)) {
+      blocks.remove(hash);
     }
   }
 
