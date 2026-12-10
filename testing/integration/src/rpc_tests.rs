@@ -2182,10 +2182,7 @@ async fn test_utxo_index_view_tag_query() {
         let mut paginated = Vec::new();
         let mut page_count = 0usize;
         loop {
-            let page = client
-                .get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, cursor, Some(page_size))
-                .await
-                .unwrap();
+            let page = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, cursor, Some(page_size)).await.unwrap();
             page_count += 1;
             assert!(page_count <= stealth_utxos.entries.len() + 1, "pagination must terminate");
             paginated.extend(page.entries);
