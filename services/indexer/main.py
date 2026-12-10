@@ -49,13 +49,28 @@ client.stored_block = KeyValueStore.block_stored
 client.expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
 
 
-async def main():
+tx_addr_mapping_updater = TxAddrMappingUpdater()
+tx_addr_mapping_updater.shutdown_event = shutdown_event
+
+
+def start_mapper():
+    threading.Thread(target=tx_addr_mapping_updater.loop, daemon=True, name="TxAddrMappingUpdater").start()
+
+
+async def main(start_workers=start_mapper):
+    """
+    No worker that writes the database (the address mapper, the raw and acceptance loops) starts before the persisted
+    binding is validated against this configuration: a refused start leaves the index exactly as it was.
+    """
     # Reject legacy/partial metadata before the first node request or any identity write.
     identity = KeyValueStore.chain_identity()
     # Check the durable expected Genesis for full and partial history before any endpoint is selected.
     # A pruned endpoint need not serve Genesis, but the existing index must still be bound to the configured one.
     expected = client.expected_genesis
     KeyValueStore.verify_expected_genesis(expected)
+    if identity is not None:
+        # the binding is valid for this configuration: map the stored backlog while no node is verified yet
+        start_workers()
     await client.initialize_all()
     while client.status:  # no endpoint verified against the bound identity (or, unbound, none synced and indexed)
         _logger.info(f'No verified synced indexed node yet ({client.status}). Waiting...')
@@ -74,6 +89,7 @@ async def main():
         # Choose the history start and verify the expected genesis on the same node.
         network, start_hash, from_genesis, target_daa = await client.bootstrap_identity(expected_genesis)
         KeyValueStore.initialize_chain_identity(network, start_hash, from_genesis, target_daa, expected_genesis=expected_genesis)
+        start_workers()  # the mapper runs only on an index with an established identity
         # All subsequent failovers must match the identity just committed.
         await client.initialize_all()
     else:
@@ -132,10 +148,6 @@ if __name__ == '__main__':
     signal.signal(signal.SIGTERM, signal_handler)
     signal.signal(signal.SIGINT, signal_handler)
 
-    tx_addr_mapping_updater = TxAddrMappingUpdater()
-    tx_addr_mapping_updater.shutdown_event = shutdown_event
-
-
     # custom exception hook for thread
     def custom_hook(args):
         global tx_addr_mapping_updater
@@ -145,18 +157,14 @@ if __name__ == '__main__':
 
         # check if TxAddrMappingUpdater
         if thread.name == 'TxAddrMappingUpdater' and not shutdown_event.is_set():
-            p = threading.Thread(target=tx_addr_mapping_updater.loop, daemon=True, name="TxAddrMappingUpdater")
-            p.start()
+            start_mapper()  # it ran, so the binding was validated
             raise Exception("TxAddrMappingUpdater thread crashed.")
 
 
     # set the exception hook
     threading.excepthook = custom_hook
 
-    # run TxAddrMappingUpdater
-    # will be rerun
-    _logger.info('Starting updater thread now.')
-    threading.Thread(target=tx_addr_mapping_updater.loop, daemon=True, name="TxAddrMappingUpdater").start()
+    # main() starts TxAddrMappingUpdater once the persisted binding is validated (the hook above restarts it)
     _logger.info('Starting main thread now.')
 
     try:

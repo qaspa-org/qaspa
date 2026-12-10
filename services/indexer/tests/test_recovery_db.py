@@ -998,3 +998,88 @@ def test_source_loss_reconnects_with_bounded_backoff_and_resumes_from_the_cursor
     assert ("source_wrong_chain", "wrong_chain") in seen
     assert verified and set(verified) == {GENESIS}
     check(node)
+
+
+# The real entry point (main.py run as __main__) in a child process against the test database. The node is never
+# reached: the first node request waits for the mapper's first pass and then exits, so a configuration main.py
+# accepts is observable as "the mapper ran". verify_expected_genesis first waits for that same pass (bounded), so a
+# worker started before the binding is checked has every chance to write before the refusal.
+ENTRY_POINT = r"""
+import os, runpy, sys, threading
+sys.path.insert(0, os.getcwd())
+import TxAddrMappingUpdater as mapper
+from helper import KeyValueStore
+from kaspad.KaspadMultiClient import KaspadMultiClient
+mapped = threading.Event()
+real_step, real_verify = mapper.TxAddrMappingUpdater.step, KeyValueStore.verify_expected_genesis
+def step(self):
+    try:
+        return real_step(self)
+    finally:
+        mapped.set()
+def verify(expected):
+    mapped.wait(2)
+    return real_verify(expected)
+async def initialize_all(self):
+    import asyncio
+    await asyncio.to_thread(mapped.wait, 10)
+    print("STARTED", flush=True)
+    os._exit(0)
+mapper.TxAddrMappingUpdater.step = step
+KeyValueStore.verify_expected_genesis = verify
+KaspadMultiClient.initialize_all = initialize_all
+runpy.run_path("main.py", run_name="__main__")
+"""
+
+
+def start_indexer(**env):
+    import os
+    import subprocess
+    import sys
+    child_env = dict(os.environ, KASPAD_HOST_1="127.0.0.1:1", EXPECTED_GENESIS_HASH=GENESIS)
+    child_env.update(env)
+    return subprocess.run([sys.executable, "-B", "-c", ENTRY_POINT], cwd=os.path.dirname(os.path.dirname(__file__)),
+                          env=child_env, capture_output=True, text=True, timeout=60)
+
+
+def durable_state():
+    with session_maker() as s:
+        return {"vars": dict(s.execute(text("SELECT key, value FROM vars")).all()),
+                "mapping": set(s.execute(select(TxAddrMapping.transaction_id, TxAddrMapping.address)).all()),
+                "cursor": durable_cursor(s)}
+
+
+@pytest.fixture
+def migrated(node):
+    """The schema as `api migrate` leaves it (main.py refuses to start without goose's version)."""
+    import dbsession
+    with dbsession.engine.begin() as c:
+        c.execute(text("CREATE TABLE goose_db_version (id serial PRIMARY KEY, version_id bigint NOT NULL, "
+                       "is_applied boolean NOT NULL, tstamp timestamp DEFAULT now())"))
+        c.execute(text("INSERT INTO goose_db_version (version_id, is_applied) VALUES (:n, true)"),
+                  {"n": dbsession.REQUIRED_SCHEMA_VERSION})
+    return node
+
+
+def test_a_refused_start_mutates_nothing_before_the_binding_is_checked(migrated):
+    """
+    Regression: the entry point started TxAddrMappingUpdater before main() checked the persisted binding, so a start
+    refused for another Genesis could still write mappings, counters, unresolved ids and coverage first.
+    """
+    node = migrated
+    ingest(node, "B1", "B2", "B3")  # a pending mapping backlog
+    node.select(CHAIN_PAY)
+    accept(node)
+    before = durable_state()
+    assert before["mapping"] == set() and "last_id_counter_inputs" not in before["vars"]
+
+    refused = start_indexer(EXPECTED_GENESIS_HASH="ff" * 32)
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    assert "The index is bound to expected Genesis" in refused.stderr
+    assert "STARTED" not in refused.stdout
+    assert durable_state() == before
+
+    # the same index under its own configuration: the mapper runs (only then) and maps the backlog
+    started = start_indexer()
+    assert started.returncode == 0 and "STARTED" in started.stdout, started.stderr
+    assert durable_state()["mapping"] == expected(node).address_mapping()
