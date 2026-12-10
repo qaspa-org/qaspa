@@ -196,6 +196,8 @@ run-controller-pilot:
 		status="$$($(PILOT) --home "$(PILOT_HOME)" status --json)"; \
 		exports="$$(printf '%s' "$$status" | python3 scripts/pilot_endpoints.py)"; \
 		eval "$$exports"; \
+	elif [ -z "$${PILOT_MINERS+set}" ]; then \
+		echo "PILOT_NODES is set: set PILOT_MINERS too (empty for no miners)"; exit 1; \
 	fi; \
 	echo "PILOT_NODES=$$PILOT_NODES"; echo "PILOT_MINERS=$$PILOT_MINERS"; \
 	cd controller && \
