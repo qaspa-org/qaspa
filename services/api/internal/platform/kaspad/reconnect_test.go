@@ -85,6 +85,8 @@ func TestReconnectsAfterTheNodeIsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	// NewClient is lazy (grpc.NewClient): the reconnect loop makes the first connection in the background
+	waitFor(t, "first connection", 5*time.Second, func() bool { return c.ConnectionEpoch() > 0 })
 	if daa, err := c.GetVirtualDAAScore(t.Context()); err != nil || daa != 100 {
 		t.Fatalf("first call: %d %v", daa, err)
 	}
@@ -92,8 +94,9 @@ func TestReconnectsAfterTheNodeIsBack(t *testing.T) {
 
 	node.Stop() // the node goes down (pilot stop node-a)
 	waitFor(t, "disconnect", 5*time.Second, func() bool { return c.ConnectionEpoch() == 0 })
-	// several attempts fail while it is down; the old client gave up after the first
-	waitFor(t, "repeated reconnect attempts", 5*time.Second, func() bool { return failures() >= 3 })
+	// several attempts fail while it is down; the old client gave up after the first. An attempt can take up to
+	// connect()'s 5 s transport-readiness timeout, so allow time for two.
+	waitFor(t, "repeated reconnect attempts", 15*time.Second, func() bool { return failures() >= 2 })
 	if _, err := c.GetVirtualDAAScore(t.Context()); err == nil {
 		t.Fatal("a call succeeded while the node was down")
 	}

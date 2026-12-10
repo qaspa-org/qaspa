@@ -1,0 +1,33 @@
+[package]
+name = "qaspa-payment-assurance"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+kaspa-mldsa = { path = "@REPO_ROOT@/crypto/mldsa" }
+serde_json = "=1.0.149"
+hex = "=0.4.3"
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[[bin]]
+name = "qaspa-payment-assurance"
+path = "@REPO_ROOT@/docs/product/research/fixtures/mldsa_payment_harness.rs"
+
+[[test]]
+name = "pq_payment_corpus"
+path = "@REPO_ROOT@/crypto/mldsa/tests/pq_payment_corpus.rs"
+
+[[bin]]
+name = "qaspa-nist-assurance"
+path = "@REPO_ROOT@/docs/product/research/fixtures/mldsa_nist_harness.rs"
