@@ -13,7 +13,9 @@
 #                       Core signer with public corpus test seeds (keys 0 -> 1 -> 2); needs the default PAYOUT_ADDRESS
 #           LIVE_H4_ARTIFACT: verified wallet-h4 artifact root (resume a COPY, use receipt-specific checks).
 #           RUN_BROWSER=1: also run the explorer in Chromium (needs Docker for the socket server, npm deps and
-#                          `npx playwright install chromium` in services/explorer, or PW_CHANNEL=chrome)
+#                          `npx playwright install chromium` in services/explorer, or PW_CHANNEL=chrome); then the
+#                          node restart also checks Socket.IO, and one open explorer page goes through a node, an API
+#                          and a socket server restart (LIVE_OUTAGE_SHOTS_DIR: keep its screenshots there)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -53,8 +55,19 @@ stop_pids() {
     done
     for p in "$@"; do kill -KILL "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
 }
-cleanup() { local status=$?; [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"; rm -rf "$work"; exit "$status"; }
+socket_container=""
+SOCKET_PORT=$((API_PORT + 2))
+cleanup() {
+    local status=$?
+    [ -n "$socket_container" ] && docker rm -f "$socket_container" >/dev/null 2>&1
+    [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"
+    rm -rf "$work"
+    exit "$status"
+}
 trap cleanup EXIT
+
+# shellcheck source=browser.sh
+source "$here/browser.sh"
 
 wait_for() { # timeout_seconds description command...
     local t=$1 d=$2; shift 2
@@ -160,8 +173,12 @@ assert not d.get("error") and "simnet" in d["networkName"], d
 (cd "$services/api" && go build -o "$work/api" ./cmd/api)
 api_env=(env DATABASE_URL="$DATABASE_URL" HOST=127.0.0.1 KASPAD_ENABLED=true KASPAD_RPC_ADDRESS="127.0.0.1:$RPC_PORT"
     RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
-"${api_env[@]}" PORT=$API_PORT EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH "$work/api" >"$work/api.log" 2>&1 &
-pids+=($!)
+start_api() { # the API under test, on API_PORT; its log is appended across restarts
+    "${api_env[@]}" PORT=$API_PORT EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH "$work/api" >>"$work/api.log" 2>&1 &
+    api_pid=$!
+    pids+=($api_pid)
+}
+start_api
 "${api_env[@]}" PORT=$((API_PORT + 1)) EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) "$work/api" >"$work/api-wrong.log" 2>&1 &
 pids+=($!)
 wait_for 30 "api" curl -fsS "http://127.0.0.1:$API_PORT/ping"
@@ -275,6 +292,9 @@ echo "   refused; network_name restored to $network"
 # Busy chain (the pilot's default pacing, target_bps 10, two miners) and a node restart under the running indexer and
 # API. Regressions: /ready stayed not_ready (missing_accepting_block) while mining ran faster than ~0.4 bps, and a
 # node stop ended the indexer (NoAvailableKaspadError) and left the API unverified until both were restarted.
+# The reconnect must resume from the stored cursor: the re-fetched stored blocks are counted from the indexer's log
+# and bounded by those at or after the cursor. With RUN_BROWSER=1 the Socket.IO server runs too: /ready 503 while the
+# node is down, 200 again after it returns, and one subscribed client gets new-block events again without reconnecting.
 if [[ -z "$h4_receipt" ]]; then
     BUSY_BPS=${BUSY_BPS:-10}
     echo "== busy chain: two miners at target-bps $BUSY_BPS; /ready while mining; node restart under indexer and API"
@@ -311,6 +331,31 @@ print(f"   {label}: ready in {s['ready']}/{s['samples']} samples (first after {s
       f"not-ready checks {s['checks']}, reasons {s['reasons']}")
 PY
     }
+    # Socket.IO (Docker, as in the browser phase) with a subscribed client through the node restart
+    if [[ "${RUN_BROWSER:-}" == 1 ]]; then
+        start_socket_server "$RPC_PORT"
+        wait_for 60 "socket server subscribed to the node" curl -fsS "http://127.0.0.1:$SOCKET_PORT/ready"
+        node "$here/socket-recorder.mjs" "http://127.0.0.1:$SOCKET_PORT" "$work/socket-busy.jsonl" \
+            >>"$work/socket-recorder.log" 2>&1 &
+        busy_recorder=$!
+        pids+=($busy_recorder)
+        wait_for 30 "socket client connected" grep -q '"type":"connect"' "$work/socket-busy.jsonl"
+    fi
+    socket_events() { grep -c '"type":"new-block"' "$work/socket-busy.jsonl" 2>/dev/null || true; }
+    socket_not_ready() { [ "$(curl -s -o "$work/socket-ready.json" -w '%{http_code}' "http://127.0.0.1:$SOCKET_PORT/ready")" = 503 ]; }
+    socket_events_reach() { [ "$(socket_events)" -ge "$1" ]; }
+    # the durable cursor, its DAA score, the stored blocks and those at or after the cursor's DAA score
+    cursor_state() {
+        (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c "
+from sqlalchemy import text
+from dbsession import engine
+with engine.connect() as c:
+    cursor = c.execute(text(\"select value from vars where key = 'vspc_last_start_hash'\")).scalar()
+    daa = c.execute(text('select daa_score from blocks where hash = :h'), {'h': cursor}).scalar()
+    total = c.execute(text('select count(*) from blocks')).scalar()
+    after = c.execute(text('select count(*) from blocks where daa_score >= :d'), {'d': daa}).scalar()
+print(cursor, daa, total, after)")
+    }
     b0=$(blocks_now)
     start_busy_miners
     mining=$(ready_watch 90 mining)
@@ -333,6 +378,16 @@ print(f"   node down: not ready in {s['samples']}/{s['samples']} samples; checks
 PY
     kill -0 "$busy_indexer" || { tail -30 "$work/indexer.log"; echo "the indexer exited when the node stopped" >&2; exit 1; }
     stop_pids "${busy_miners[@]}"
+    # the index cannot move while its only node is down: this is the state the reconnect must resume from
+    read -r cursor0 cursor0_daa blocks0 after0 < <(cursor_state)
+    restart_log=$(($(wc -c <"$work/indexer.log") + 1))
+    echo "   stored: cursor $cursor0 (DAA $cursor0_daa), $blocks0 blocks, $after0 at or after the cursor's DAA score"
+    if [[ "${RUN_BROWSER:-}" == 1 ]]; then
+        wait_for 30 "socket /ready 503 while the node is down" socket_not_ready \
+            || { cat "$work/socket-ready.json" 2>/dev/null; exit 1; }
+        echo "   socket server: not ready while the node is down: $(cat "$work/socket-ready.json")"
+        socket_down_events=$(socket_events)
+    fi
 
     echo "== node restarts on its appdir; indexer and API reconnect by themselves and resume from the cursor"
     t0=$(date +%s)
@@ -346,12 +401,36 @@ PY
         || { echo "the indexer did not log its reconnect" >&2; exit 1; }
     [ "$(tail -c +"$busy_start" "$work/indexer.log" | grep -c 'Indexer loop ready')" = 1 ] \
         || { echo "the indexer restarted instead of reconnecting" >&2; exit 1; }
+    if [[ "${RUN_BROWSER:-}" == 1 ]]; then
+        wait_for 120 "socket /ready after the node restart" curl -fsS "http://127.0.0.1:$SOCKET_PORT/ready" \
+            || { docker logs "$socket_container" 2>&1 | tail -20; exit 1; }
+        wait_for 60 "new-block events to the subscribed client after the node restart" \
+            socket_events_reach $((socket_down_events + 20)) || { docker logs "$socket_container" 2>&1 | tail -20; exit 1; }
+        [ "$(grep -c '"type":"connect"' "$work/socket-busy.jsonl")" = 1 ] \
+            || { echo "the socket client had to reconnect: the server dropped it" >&2; exit 1; }
+        echo "   socket server: subscribed again ($(curl -s "http://127.0.0.1:$SOCKET_PORT/ready")); the same client" \
+            "got $(($(socket_events) - socket_down_events)) new-block events after the restart"
+    fi
     after=$(ready_watch 45 after-restart)
     busy_assert "$after" 20 || { tail -30 "$work/indexer.log"; exit 1; }
     stop_pids "${busy_miners[@]}"
     (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
         "$PYTHON" -c "from tests import live_check; live_check.wait_caught_up(timeout=300)") \
         || { tail -40 "$work/indexer.log"; exit 1; }
+    # No re-indexing: the reconnect resumed from the stored cursor, re-fetched only blocks at or after it, kept every
+    # stored block and moved the cursor forward.
+    read -r _ cursor1_daa blocks1 _ < <(cursor_state)
+    since_restart() { tail -c +"$restart_log" "$work/indexer.log" | { grep -o "$1" || true; }; }
+    resumed=$(since_restart 'resuming from cursor [0-9a-f]*' | sed -n '1s/.* //p')
+    refetched=$(since_restart 'Re-fetched [0-9]* already stored' | awk '{n += $2} END {print n + 0}')
+    echo "   resumed from $resumed; re-fetched $refetched stored blocks (stored at or after the cursor: $after0," \
+        "total before $blocks0); cursor DAA $cursor0_daa -> $cursor1_daa; blocks $blocks0 -> $blocks1"
+    [ "$resumed" = "$cursor0" ] || { echo "resumed from $resumed, not the stored cursor $cursor0" >&2; exit 1; }
+    [ "$refetched" -le $((after0 + 50)) ] && [ $((refetched * 10)) -lt "$blocks0" ] \
+        || { echo "re-fetched $refetched stored blocks: more than the blocks after the cursor ($after0)" >&2; exit 1; }
+    [ "$cursor1_daa" -gt "$cursor0_daa" ] && [ "$blocks1" -gt "$blocks0" ] \
+        || { echo "the cursor or the stored blocks went back" >&2; exit 1; }
+    if [[ "${RUN_BROWSER:-}" == 1 ]]; then stop_pids "$busy_recorder"; fi
     stop_pids "$busy_indexer"
     tail -c +"$busy_start" "$work/indexer.log" | grep -q 'Shutdown complete' || { echo "no graceful shutdown" >&2; exit 1; }
     # the index after the busy chain and the restart equals the node: every block, the payout's UTXOs and balance
@@ -456,11 +535,7 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     echo "== browser: socket server, two explorers, Chromium; mining resumes while the page is open"
     (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
     pids+=($!)
-    SOCKET_PORT=$((API_PORT + 2))
-    # shellcheck source=browser.sh
-    source "$here/browser.sh"
-    start_socket_server "$RPC_PORT"
-    trap 'docker rm -f "$socket_container" >/dev/null 2>&1 || true; cleanup' EXIT
+    [ -n "$socket_container" ] || start_socket_server "$RPC_PORT"
     start_explorer 5174 "$API_PORT"
     start_explorer 5175 $((API_PORT + 1))
     wait_for 120 "explorer" curl -fsS http://127.0.0.1:5174/ || { cat "$work/explorer-5174.log"; exit 1; }
@@ -470,6 +545,37 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     # During mining /ready must remain free to report an incomplete index; never relax it to satisfy a test.
     wait_for 60 "initial verified index" curl -fsS "http://127.0.0.1:$API_PORT/ready"
     browser_qualification "$RPC_PORT"
+    if [[ -z "$h4_receipt" ]]; then
+        # One open page through a node restart, an API restart and a socket server restart, with two miners at the
+        # pilot's pacing. They pay another public test address, so the watched balance is exact while blocks flow.
+        BUSY_BPS=${BUSY_BPS:-10}
+        echo "== browser: node, API and socket restarts under one open explorer page; two miners at target-bps $BUSY_BPS"
+        outage_payout=$(python3 -c "import json;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][1]['address'])")
+        outage_miners=()
+        start_outage_miners() {
+            local i
+            outage_miners=()
+            for i in 1 2; do
+                "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$outage_payout" --threads 2 \
+                    --target-bps "$BUSY_BPS" --stats-port 0 >>"$work/miner.log" 2>&1 &
+                outage_miners+=($!)
+                pids+=($!)
+            done
+        }
+        outage_node_stop() { stop_pids "${outage_miners[@]}" "$node_pid"; }
+        outage_node_start() { start_node && start_outage_miners; }
+        outage_api_stop() { stop_pids "$api_pid"; }
+        outage_api_start() { start_api && wait_for 30 "api after its restart" curl -fsS "http://127.0.0.1:$API_PORT/ping"; }
+        outage_socket_restart() {
+            docker rm -f "$socket_container" >/dev/null
+            socket_container=""
+            start_socket_server "$RPC_PORT"
+            wait_for 60 "socket server after its restart" curl -fsS "http://127.0.0.1:$SOCKET_PORT/ready"
+        }
+        start_outage_miners
+        browser_outage || { tail -20 "$work/api.log"; tail -20 "$work/indexer.log"; exit 1; }
+        stop_pids "${outage_miners[@]}"
+    fi
 fi
 
 if [[ -n "$h4_receipt" ]]; then

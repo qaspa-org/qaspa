@@ -338,6 +338,9 @@ class BlocksProcessor(object):
             else:
                 session.add(b)
         session.flush()
+        if stored:  # after a (re)start from the durable cursor: how much was fetched again, never the whole chain
+            _logger.info("Re-fetched %d already stored blocks (of %d in this cluster)", len(stored),
+                         len(self.blocks_to_add))
 
     def is_tx_id_in_queue(self, tx_id):
         """

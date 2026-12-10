@@ -4,7 +4,7 @@
  */
 import { formatSompi, parseSompi } from "../../app/utils/sompi";
 import { expect, type Page, type Route, test } from "@playwright/test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const address = process.env.LIVE_PAYOUT_ADDRESS ?? "";
 const apiBase = process.env.LIVE_API_URL ?? "";
@@ -250,6 +250,93 @@ test("index state while the only source is lagging: the page names it and does n
   await page.goto("/");
   await expect(page.getByTestId("index-tag")).toHaveText("History incomplete");
   await shoot(page, "dashboard-lagging", "index-tag");
+});
+
+// run.sh outage phase: LIVE_OUTAGE_DIR is a control directory. The test writes `<step>.request`; the runner performs
+// the step (node stop/start with its miners, API stop/start, socket server restart) and answers `<step>.done`. Mining
+// pays another address, so the watched balance is stable and every check is exact; blocks still flow at the runner's
+// pacing. One page stays open throughout: it must show each outage and recover from it by itself.
+test("node, API and socket restarts under an open page recover without a reload", async ({ page, request }) => {
+  const control = process.env.LIVE_OUTAGE_DIR;
+  test.skip(!control, "no outage control directory");
+  test.setTimeout(900_000);
+  const step = async (name: string) => {
+    writeFileSync(`${control}/${name}.request`, "");
+    await expect.poll(() => existsSync(`${control}/${name}.done`), { timeout: 300_000, intervals: [500] }).toBe(true);
+  };
+  const shot = async (name: string) => {
+    const dir = process.env.LIVE_OUTAGE_SHOTS_DIR;
+    if (!dir) return;
+    mkdirSync(dir, { recursive: true });
+    await page.screenshot({ path: `${dir}/${name}.png`, fullPage: true });
+  };
+  // the page's own Socket.IO traffic: connections opened and new-block events received
+  const ws = { opened: 0, blocks: 0 };
+  page.on("websocket", (socket) => {
+    if (!socket.url().includes("/ws/socket.io")) return;
+    ws.opened += 1;
+    socket.on("framereceived", (f) => {
+      if (typeof f.payload === "string" && f.payload.includes('"new-block"')) ws.blocks += 1;
+    });
+  });
+  // the page's own balance refetches (socket hints, reconnects, recovery)
+  let balanceFetches = 0;
+  page.on("request", (r) => {
+    if (r.method() === "GET" && new URL(r.url()).pathname.endsWith(`/addresses/${address}/balance`)) balanceFetches++;
+  });
+  const status = page.getByTestId("index-status");
+  const ready = async (timeout: number) => {
+    await expect(status).toHaveCount(0, { timeout });
+    await expect(async () => {
+      expect(await page.getByTestId("balance").textContent()).toBe(await apiBalance(request));
+    }).toPass({ timeout: 60_000 });
+  };
+  // events flow on the page's socket and trigger refetches of the indexed views
+  const following = async (what: string) => {
+    const blocks = ws.blocks;
+    const fetches = balanceFetches;
+    await expect
+      .poll(() => ws.blocks, { timeout: 120_000, message: `${what}: new-block events` })
+      .toBeGreaterThan(blocks + 5);
+    await expect
+      .poll(() => balanceFetches, { timeout: 60_000, message: `${what}: refetches` })
+      .toBeGreaterThan(fetches);
+  };
+
+  await page.goto(`/addresses/${address}`);
+  await ready(60_000);
+  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+  await following("before the outages");
+  await shot("1-before");
+
+  // The node stops (its miners too): the API's /ready is not_ready, the page says so; the socket stays connected.
+  await step("node-stop");
+  await expect(status).toBeVisible({ timeout: 60_000 });
+  expect(await status.getAttribute("data-state")).not.toBe("ready");
+  await shot(`2-node-down-${await status.getAttribute("data-state")}`);
+  const opened = ws.opened;
+  await step("node-start");
+  await ready(300_000);
+  await following("after the node restart");
+  expect(ws.opened).toBe(opened); // the same Socket.IO connection carried the events again
+  await shot("3-node-recovered");
+
+  // The API stops: the page says the index is unavailable, then recovers when the API is back.
+  await step("api-stop");
+  await expect(status).toHaveAttribute("data-state", "unavailable", { timeout: 60_000 });
+  await shot("4-api-down");
+  await step("api-start");
+  await ready(120_000);
+  await following("after the API restart");
+  await shot("5-api-recovered");
+
+  // The socket server restarts: the page reconnects, joins its room again and refetches.
+  await step("socket-restart");
+  await expect.poll(() => ws.opened, { timeout: 120_000 }).toBeGreaterThan(opened);
+  await following("after the socket server restart");
+  await ready(60_000);
+  await shot("6-socket-recovered");
+  expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
 });
 
 test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ page }) => {

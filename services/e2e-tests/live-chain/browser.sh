@@ -37,7 +37,8 @@ browser_tests() {
         LIVE_PAYOUT_ADDRESS="$PAYOUT_ADDRESS" LIVE_API_URL="http://127.0.0.1:$API_PORT" \
         LIVE_WRONG_CHAIN_BASE_URL="http://127.0.0.1:${WRONG_BROWSER_PORT:-5175}" LIVE_MONEY="${live_money:-}" \
         LIVE_H4_RECEIPT="${h4_receipt:-}" LIVE_START_MINING="$work/start-browser-miner" \
-        LIVE_SHOTS_DIR="${LIVE_SHOTS_DIR:-}" LIVE_PHASE="$phase" \
+        LIVE_SHOTS_DIR="${LIVE_SHOTS_DIR:-}" LIVE_PHASE="$phase" LIVE_OUTAGE_DIR="${LIVE_OUTAGE_DIR:-}" \
+        LIVE_OUTAGE_SHOTS_DIR="${LIVE_OUTAGE_SHOTS_DIR:-}" \
         PLAYWRIGHT_JSON_OUTPUT_FILE="$work/browser-$phase.json" \
         npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --forbid-only --reporter=line,json "$@") \
         || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; curl -sS "http://127.0.0.1:$API_PORT/ready" || true; return 1; }
@@ -67,7 +68,7 @@ browser_qualification() {
         || { tail -40 "$work/indexer.log"; exit 1; }
     wait_for 60 "verified index after live events" curl -fsS "http://127.0.0.1:$API_PORT/ready" \
         || { curl -sS "http://127.0.0.1:$API_PORT/ready"; tail -40 "$work/indexer.log"; exit 1; }
-    browser_tests checkpoint --grep-invert "$live_pattern|selected-chain state|only source is lagging"
+    browser_tests checkpoint --grep-invert "$live_pattern|selected-chain state|only source is lagging|restarts under an open page"
     "$PYTHON" - "$work/browser-live.json" "$work/browser-checkpoint.json" <<'PY'
 import json,sys
 total=0
@@ -76,5 +77,34 @@ for filename, expected in zip(sys.argv[1:], (4, 6)):
     assert stats["expected"] == expected and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
     total += stats["expected"]
 print(f"Browser qualification: {total} passed, 0 skipped, 0 failed, 0 flaky")
+PY
+}
+
+# browser_outage: one open explorer page through a node restart, an API restart and a socket server restart (the
+# Playwright test "restarts under an open page"). The test asks for each step through files in LIVE_OUTAGE_DIR; the
+# caller defines outage_node_stop, outage_node_start, outage_api_stop, outage_api_start and outage_socket_restart.
+browser_outage() {
+    local dir="$work/outage" step pw status
+    rm -rf "$dir" && mkdir -p "$dir"
+    LIVE_OUTAGE_DIR="$dir" browser_tests outage --grep "restarts under an open page" &
+    pw=$!
+    while kill -0 "$pw" 2>/dev/null; do
+        for step in node-stop node-start api-stop api-start socket-restart; do
+            if [ -e "$dir/$step.request" ] && [ ! -e "$dir/$step.done" ]; then
+                echo "   outage step: $step"
+                "outage_${step//-/_}" || { kill "$pw" 2>/dev/null; wait "$pw" 2>/dev/null; return 1; }
+                touch "$dir/$step.done"
+            fi
+        done
+        sleep 0.5
+    done
+    status=0
+    wait "$pw" || status=$?
+    [ "$status" = 0 ] || return "$status"
+    "$PYTHON" - "$work/browser-outage.json" <<'PY'
+import json,sys
+stats=json.load(open(sys.argv[1]))["stats"]
+assert stats["expected"] == 1 and not any(stats[k] for k in ("unexpected", "skipped", "flaky")), stats
+print("Browser outage: 1 passed, 0 skipped, 0 failed, 0 flaky")
 PY
 }
