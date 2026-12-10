@@ -1,5 +1,4 @@
 use kaspa_consensus_core::constants::TX_VERSION;
-use std::env;
 
 pub(crate) const DEFAULT_MAXIMUM_TRANSACTION_COUNT: usize = 1_000_000;
 pub(crate) const DEFAULT_MEMPOOL_SIZE_LIMIT: usize = 1_000_000_000;
@@ -104,8 +103,17 @@ impl Config {
     /// Build a default config.
     /// The arguments should be obtained from the current consensus [`kaspa_consensus_core::config::params::Params`] instance.
     pub fn build_default(target_milliseconds_per_block: u64, relay_non_std_transactions: bool, max_block_mass: u64) -> Self {
-        let disable_stealth_policy =
-            env::var("KASPA_DISABLE_STEALTH_POLICY").map(|value| matches!(value.as_str(), "1" | "true" | "TRUE")).unwrap_or(false);
+        Self::build_default_with_stealth_policy(target_milliseconds_per_block, relay_non_std_transactions, max_block_mass, true)
+    }
+
+    /// Build a default config with an explicit per-node stealth-only policy.
+    /// This is intentionally not read from process-global environment state.
+    pub fn build_default_with_stealth_policy(
+        target_milliseconds_per_block: u64,
+        relay_non_std_transactions: bool,
+        max_block_mass: u64,
+        stealth_only_policy_enabled: bool,
+    ) -> Self {
         Self {
             maximum_transaction_count: DEFAULT_MAXIMUM_TRANSACTION_COUNT,
             mempool_size_limit: DEFAULT_MEMPOOL_SIZE_LIMIT,
@@ -130,8 +138,8 @@ impl Config {
             maximum_standard_transaction_version: DEFAULT_MAXIMUM_STANDARD_TRANSACTION_VERSION,
             network_blocks_per_second: 1000 / target_milliseconds_per_block,
             pq_only: false,
-            stealth_only_inputs: !disable_stealth_policy,
-            stealth_only_outputs: !disable_stealth_policy,
+            stealth_only_inputs: stealth_only_policy_enabled,
+            stealth_only_outputs: stealth_only_policy_enabled,
         }
     }
 
@@ -146,5 +154,28 @@ impl Config {
     pub(crate) fn minimum_feerate(&self) -> f64 {
         // The parameter minimum_relay_transaction_fee is in sompi/kg units so divide by 1000 to get sompi/gram
         self.minimum_relay_transaction_fee as f64 / 1000.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_stealth_policy_is_enabled() {
+        let config = Config::build_default(1_000, false, 1_000_000);
+        assert!(config.stealth_only_inputs);
+        assert!(config.stealth_only_outputs);
+    }
+
+    #[test]
+    fn explicit_policy_override_is_scoped_to_the_config_instance() {
+        let disabled = Config::build_default_with_stealth_policy(1_000, false, 1_000_000, false);
+        assert!(!disabled.stealth_only_inputs);
+        assert!(!disabled.stealth_only_outputs);
+
+        let default = Config::build_default(1_000, false, 1_000_000);
+        assert!(default.stealth_only_inputs);
+        assert!(default.stealth_only_outputs);
     }
 }
