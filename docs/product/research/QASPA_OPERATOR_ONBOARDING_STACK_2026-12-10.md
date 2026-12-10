@@ -1426,3 +1426,46 @@ This proves only that systemd accepts the unit syntax on the available Debian 13
 - Validate graceful SIGTERM and RocksDB close on the actual candidate before choosing `TimeoutStopSec`.
 
 This local syntax check is the only machine-side prototype completed in this environment. Cargo and Docker are not installed and no Qaspa checkout/binary is present, so no native build, daemon startup or container test was possible.
+
+
+## Implementation backlog proposal — smallest independently shippable slices
+
+Estimates below are planning ranges for a later implementation PR, not measured LOC or delivery commitments. They assume the existing node and Bridge contracts remain stable and that the public P0-03 manifest is supplied by its owner. Complexity, reliability risk and confidence are rated 1–10 (10 = highest complexity/risk/confidence respectively).
+
+| Slice | Deliverable | Indicative scope | Complexity | Reliability risk | Confidence | Dependency / owner |
+|---|---|---:|---:|---:|---:|---|
+| A. Release provenance | Locate Artem bundle + RUNBOOK, record source/revision/digests/trust root, or confirm absent | 0 code; audit only | 2 | 5 | 8 | Artifact owner / release maintainer |
+| B. Public profile contract | Immutable manifest schema and approved instance, generated from P0-03 decision | 100–250 LOC if schema is absent | 5 | 10 | 6 | C/N owns identity/genesis/seeds; no inference by installer |
+| C. Node-only artifact | Existing CI produces pinned Linux x86_64 kaspad artifact + digest/provenance + compatibility metadata | 100–250 LOC workflow/scripts, only if not already supported | 4 | 7 | 7 | Release maintainer; after A |
+| D. systemd package | One unit, service user/state/log directories, install/uninstall/check commands | 150–350 LOC | 5 | 8 | 7 | Node/runtime owner; after B/C |
+| E. Preflight/status | Verify OS/arch/disk/ports/manifest/binary digest; report process/RPC/identity/peers/sync separately | 150–300 LOC | 6 | 8 | 6 | Node/runtime owner; exact RPC contract |
+| F. Upgrade/recovery | Compatible upgrade guard, backup/restore runbook, reboot/recovery tests | 100–250 LOC + tests | 7 | 9 | 6 | Node/runtime + release maintainer |
+| G. Bridge operator package | Same-family Bridge artifact/config, private RPC, Stratum-only exposure, private metrics | 100–250 LOC/config/tests | 6 | 9 | 6 | Bridge owner; after B/C |
+| H. ASIC qualification | Setup card + named model/firmware test receipt and mature/spend receipt | Mostly docs/test operations | 4 | 9 | 5 | Miner/ASIC operator with physical device |
+| I. Independent rehearsal | Non-author clean-host install, update, restore, ASIC path, support friction | 0–100 LOC harness | 5 | 9 | 5 | Independent operator |
+
+**Recommended order:** A → B → C → D → E → F, then G → H → I. B may proceed as a schema/design draft but must not be populated with public values before owner approval. C/D/E can be rehearsed against a disposable local profile without advertising public network endpoints. G's configuration should use the same immutable compatibility manifest as C, never a separately hand-maintained network profile.
+
+### Explicit stop conditions (avoid wasted implementation)
+
+- If A locates an existing maintained release bundle with a suitable trust model, extend it; do not create a competing release process.
+- If A finds only a manually assembled or unverifiable archive, do not elevate it to trusted production input; use the repo's existing CI to publish the smallest signed/checksummed artifact.
+- If B is not approved, keep the public installer disabled/fail-closed. Do not hardcode a devnet identity as a temporary default.
+- If systemd direct ownership passes clean-host tests, do not build a Qaspa supervisor.
+- If an ASIC accepts the existing Stratum protocol and full PQ address, do not build a custom miner agent or Hiveon integration.
+- If solo mining satisfies early miner recruitment, do not activate the TypeScript pool merely because its code exists.
+- If existing Bridge metrics and journal logs answer operator questions, do not deploy mandatory Prometheus/Grafana.
+
+### Minimum first cohort metrics
+
+Track only metrics that change a launch decision:
+- node install completion and time-to-first-valid-peer;
+- time-to-identity-verified and time-to-sync;
+- restart/reboot recovery success and data continuity;
+- operator support interventions per install;
+- ASIC model/firmware and full payout field acceptance;
+- fresh-job latency, accepted/stale share ratio and block submission outcome;
+- time from block acceptance to mature/spendable reward;
+- count of independent operators and network failure domains.
+
+Do not collect wallet secrets, private keys, seed phrases, device passwords or full environment dumps. Ask for sanitized logs and exact binary/profile digests only.
