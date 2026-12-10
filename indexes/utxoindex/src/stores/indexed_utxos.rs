@@ -235,9 +235,12 @@ impl UtxoSetByScriptPublicKeyStoreReader for DbUtxoSetByScriptPublicKeyStore {
         limit: usize,
     ) -> StoreResult<Vec<(ScriptPublicKey, TransactionOutpoint, CompactUtxoEntry, Vec<u8>)>> {
         let mut results = Vec::new();
-        let skip_first = cursor_key.is_some();
+        // The RPC cursor points to the first row not returned on the previous page
+        // (the handler fetches limit + 1 and stores that lookahead key). Resume
+        // inclusively so the lookahead row is returned. If it was deleted between
+        // requests, the ordered seek naturally starts at the next surviving row.
         let seek_from = cursor_key.map(|key| UtxoEntryFullAccessKey(Arc::new(key)));
-        let mut iterator = self.access.seek_iterator(None, seek_from, usize::MAX, skip_first);
+        let mut iterator = self.access.seek_iterator(None, seek_from, usize::MAX, false);
 
         while let Some(item) = iterator.next() {
             let (key_bytes, entry) = match item {
