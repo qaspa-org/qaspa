@@ -1012,3 +1012,42 @@ Unknown or stale measurements must be reported as unknown/stale, not zero/curren
 9. Only after these proofs invite external operators; measure time-to-first-node/share, support interventions, uptime, recovery and failure-domain diversity.
 
 No new code is authorized by this research pass. The smallest valuable next implementation is the node-only artifact/systemd spike, after the public manifest is supplied.
+
+
+## Fresh external documentation review — exact operator UX implications
+
+This additional review checked the current vendor documentation rather than relying only on general mining conventions.
+
+### Hiveon custom miner and Flight Sheet
+
+Hiveon documents a Custom Miner path where the operator supplies a package URL, algorithm, wallet/worker template, pool URL, password and optional miner-specific arguments. Its standard Flight Sheet model combines coin, wallet, pool and miner and can be applied to workers. This strongly supports the "do not build a Qaspa ASIC UI" decision.
+
+Important caveat: Hiveon's docs describe generic custom miners and common wallet macros. They do not guarantee that a specific ASIC firmware accepts a 70-character Qaspa PQ address in the exact worker field, or that it preserves it after saving/reboot. That must be physically tested. Do not build or publish a custom miner package until we know the ASIC needs one; if the stock ASIC UI can enter URL + username + password, that is the best route.
+
+### Official Stratum Bridge details
+
+The inspected upstream bridge documentation confirms standalone binary distribution, external-node mode, configurable Stratum listeners, per-instance Prometheus ports, optional dashboard and worker/share/block statistics. It also documents a config read/write API gated by an environment variable and marks the bridge Beta. These details support reusing our local bridge and making dashboard/metrics private. They do not establish that our local fork exposes every upstream option identically. The Qaspa source-level audit above is the authority for current local behavior.
+
+### systemd and Docker deployment guidance
+
+systemd documents useful controls including `NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, and managed StateDirectory/LogsDirectory. Apply them selectively after testing RocksDB, config, sockets and upgrade paths. A too-strict unit that prevents writes to node state is not a security success.
+
+Docker's production Compose guidance explicitly suggests a separate production override for ports, volumes, environment and restart policy. That validates keeping the existing development Compose file untouched and not presenting it as a public deployment profile.
+
+### Prometheus and Ansible
+
+Prometheus Node Exporter is a single binary for host/kernel metrics; it is optional and does not replace Qaspa chain health. Ansible's idempotent desired-state modules are useful for repeated multi-host deployment, but add a prerequisite and maintenance surface for the first single-node operator. Keep Ansible as a future optional playbook consuming the same pinned release manifest/systemd unit if multiple operators request it.
+
+### Source links (vendor documentation)
+
+- Hiveon Custom Miner: https://hiveon.com/knowledge-base/ASIC-Hub/start_custom_miner/
+- Hiveon Flight Sheets: https://hiveon.com/knowledge-base/getting_started/start_dashboard_setup/
+- Hiveon wallet/worker macros: https://hiveon.com/knowledge-base/guides/how_to_start_mine_in_hiveon_os/
+- systemd execution and sandboxing: https://www.freedesktop.org/software/systemd/man/latest/systemd.exec
+- Docker Compose production: https://docs.docker.com/compose/how-tos/production/
+- Prometheus Node Exporter: https://prometheus.io/docs/guides/node-exporter/
+- Ansible playbooks/idempotency: https://docs.ansible.com/projects/ansible/latest/user_guide/playbooks_intro.html
+
+### Final friction-reduction rule
+
+For an ASIC owner with a trusted remote bridge, onboarding should be a one-page setup card and endpoint details. They do not download the Qaspa node, bridge, wallet CLI, Docker or Admin. For a node operator, onboarding should be a verified node artifact plus one transparent install/preflight flow. For a combined solo operator, install node and bridge as separate systemd services. This is the simplest composition that keeps independent operation possible.
