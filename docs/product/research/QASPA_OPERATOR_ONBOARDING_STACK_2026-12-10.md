@@ -1104,3 +1104,65 @@ Inspected `bridge/src/default_client.rs` and `bridge/src/client_handler.rs`. The
 This is a strong implementation basis for a simple `FULL_PQ_PAYOUT.WORKER` setup card. It does **not** prove that every ASIC firmware preserves the entire long payout field, so model/firmware qualification remains mandatory. Do not place a dot inside the payout itself or invent address shortening. Worker suffix is deliberately separate from the full address.
 
 The source also contains an immediate-job path after authorization, which is important for ASICs that expect a job promptly. Reuse this existing behavior; no custom Qaspa miner agent is needed for ASICs.
+
+
+## External source re-check — official operator workflow references
+
+Additional live documentation reviewed:
+- Hiveon Custom Miner Integration and Flight Sheet workflow.
+- Hiveon ASIC worker setup and wallet/worker conventions.
+- Official Rusty Kaspa Stratum Bridge release-mode documentation.
+- Kaspa Public Node Network contributor integration page.
+- Official Kaspa build and SDK entry point.
+- systemd execution/sandboxing documentation.
+- Docker Compose production and profiles documentation.
+
+### What the references actually support
+
+**Hiveon:** the documented custom miner flow asks for package URL, algorithm, wallet/worker template, pool URL, password and optional miner-specific arguments. This supports using existing ASIC/HiveOS setup surfaces, not building Qaspa ASIC UI. It does not prove the PQ payout address length is accepted by any particular firmware. We must test the exact full 70-character payout string on each named device/firmware. Source: https://hiveon.com/knowledge-base/ASIC-Hub/start_custom_miner/
+
+**Rusty Kaspa Bridge:** the upstream bridge is explicitly Beta and supports external or in-process node mode, standalone release binary, Stratum ports, dashboard and Prometheus. The local Qaspa fork has already been inspected and contains its own identity check and PQ authorize path. Use the local Qaspa binary and release SHA; do not assume upstream config flags or compatibility transfer automatically. Source: https://github.com/kaspanet/rusty-kaspa/blob/master/bridge/docs/README.md
+
+**Kaspa PNN:** contributor nodes are standardized on Debian/Ubuntu and deployed with kHOST, while a resolver/load-balancer selects a node with fewer active client connections. Useful for recruiting and operational standardization. It is not evidence that Qaspa should rely on a single resolver; public P2P bootstrap and optional RPC availability are separate problems. Source: https://kaspa.aspectron.org/rpc/pnn.html
+
+**systemd:** sandboxing controls are recommended only as far as the process can still operate. Test RocksDB, data, sockets and logs with each hardening option; do not cargo-cult `ProtectSystem=strict`. Source: https://www.freedesktop.org/software/systemd/man/latest/systemd.exec
+
+**Docker Compose:** production deployments commonly use a separate override, adjusted port bindings, volumes, environment and restart policy. Compose profiles can enable only selected services. If we ever offer a container role, profiles can separate node/bridge/optional services, but current Qaspa Compose is still a devnet file with dev credentials and Docker socket access and must not be promoted unchanged. Sources: https://docs.docker.com/compose/how-tos/production/ and https://docs.docker.com/reference/compose-file/profiles/
+
+### Updated adoption recommendation
+
+- Keep the first supported public operator path native Linux/systemd.
+- Use Compose profiles only for a later local/demo or optional container path; no duplicate production path in first release.
+- Offer node-only and bridge-only artifacts from the same source/compatibility release, not one all-in-one bundle.
+- ASIC owners can connect to a trusted bridge without downloading Qaspa software.
+- Do not use a central resolver as a prerequisite for P2P participation; publish multiple approved bootstrap peers and document RPC endpoints separately.
+- Avoid Ansible until operators actually need repeatable fleet deployment. A single host should not require a configuration-management platform.
+
+## Practical release page and download experience
+
+The public operator page should have three top-level choices only:
+
+1. **Run a node** — verified Linux x86_64 node artifact, transparent preflight/install, status, reboot, upgrade and recovery.
+2. **Connect an ASIC** — no Qaspa install when using an existing bridge; show endpoint operator, Stratum URL/port, full PQ payout.worker, password and device-specific verified steps.
+3. **Run a node and your own bridge** — two separately supervised services from one compatible release family, with private RPC and restricted Stratum.
+
+Advanced links provide optional Services/Explorer, private Admin, local Compose demo, Prometheus scrape and source build. A node-only user is never asked for wallet credentials; an ASIC owner is never asked to install PostgreSQL or Explorer.
+
+## Final risk register additions
+
+| Risk | Why it matters | Minimum mitigation |
+|---|---|---|
+| Public profile not finalized | Installers could join wrong network or seed set | C/N-approved immutable manifest; fail closed |
+| Unauthenticated release archive | Privileged installer could run substituted binary | Signed manifest/trusted verification root |
+| systemd/pilot double supervision | Stop/restart can signal wrong process or race | One owner per daemon; direct systemd node prototype |
+| Bridge health 200 mistaken for readiness | Miners may be told node is ready when not | Treat as liveness only; identity/sync/listener states separate |
+| Dashboard/metrics wildcard bind | Exposes worker/config/status surface | Disabled or explicit loopback/private bind |
+| Admin Docker socket exposure | Controller can mutate host containers | Keep local-only/private; never public |
+| PQ address truncation by ASIC | Shares/payout can be rejected or misdirected | Physical full-address save/reboot test |
+| Node/bridge version mismatch | RPC/protocol incompatibility | Shared compatibility manifest and exact-pair test |
+| Single seed/resolver dependence | Central availability and discovery failure | Multiple C/N-approved P2P bootstrap peers; optional RPC service separate |
+| Unsupported resource claims | Operators may run out of disk/RAM | Measure exact release/profile and publish observed ranges |
+
+## Research completeness boundary
+
+This is a source- and architecture-level recommendation, not proof of a deployable public operator release. No Qaspa public manifest, signed release artifact, clean-host installer, or physical ASIC qualification is produced by this document. Those are implementation/owner qualification gates and must not be inferred from upstream Kaspa materials or the controlled pq-devnet.
