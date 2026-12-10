@@ -2177,7 +2177,7 @@ async fn test_utxo_index_view_tag_query() {
 
     // Walk every page at small limits. The cursor denotes the first row not
     // returned by the previous page, so it must be included by the next query.
-    for page_size in [1u64, 2u64] {
+    for page_size in [1u32, 2u32] {
         let mut cursor = None;
         let mut paginated = Vec::new();
         let mut page_count = 0usize;
