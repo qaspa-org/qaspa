@@ -319,7 +319,8 @@ for s in socket api indexer kaspad; do stop_service "$s" 120; done
 
 Custom-format dump of the service database plus the service configuration and the `/ready` coverage at that
 moment. The indexer may keep running: `pg_dump` takes one consistent snapshot, and the cursor is stored in the same
-transactions as the rows it covers.
+transactions as the rows it covers. The identity receipt (network, history start, cursor) is read from the dump
+itself, not from the live database, so it names the checkpoint of that snapshot even while acceptance advances.
 
 <!-- step: backup -->
 ```bash
@@ -333,9 +334,12 @@ client=$(pg_dump --version | sed -E 's/.* ([0-9]+)\..*/\1/')
 pg_dump --format=custom --file="$BACKUPS/qaspa-$stamp.dump" "$DATABASE_URL"
 cp "$QASPA_HOME/services.env" "$BACKUPS/services-$stamp.env"
 curl -sS "$API_URL/ready" >"$BACKUPS/ready-$stamp.json" || true
-psql "$DATABASE_URL" -tAc "SELECT key || '=' || value FROM vars WHERE key IN
-    ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') ORDER BY key" \
-    >"$BACKUPS/identity-$stamp.txt"
+pg_restore --data-only --table=vars --file=- "$BACKUPS/qaspa-$stamp.dump" | awk -F'\t' '
+    /^COPY [^ ]*vars \(key, value\) FROM stdin;$/ { inside = 1; next }
+    inside && $0 == "\\." { inside = 0; next }
+    inside && $2 != "\\N" && $1 ~ /^(network_name|history_start_hash|history_from_genesis|vspc_last_start_hash)$/ {
+        print $1 "=" $2 }' | LC_ALL=C sort >"$BACKUPS/identity-$stamp.txt"
+test -s "$BACKUPS/identity-$stamp.txt"
 ln -sfn "qaspa-$stamp.dump" "$BACKUPS/latest.dump"
 ln -sfn "identity-$stamp.txt" "$BACKUPS/latest-identity.txt"
 ls -l "$BACKUPS"
@@ -354,8 +358,8 @@ restore_db=${QASPA_RESTORE_DATABASE_URL##*/}
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$restore_db\""
 pg_restore --exit-on-error --no-owner --dbname="$QASPA_RESTORE_DATABASE_URL" "$BACKUPS/latest.dump"
 psql "$QASPA_RESTORE_DATABASE_URL" -tAc "SELECT key || '=' || value FROM vars WHERE key IN
-    ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') ORDER BY key" \
-    | diff - "$BACKUPS/latest-identity.txt"
+    ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') AND value IS NOT NULL" \
+    | LC_ALL=C sort | diff - "$BACKUPS/latest-identity.txt"
 umask 077
 sed -e "s|^DATABASE_URL=.*|DATABASE_URL=$QASPA_RESTORE_DATABASE_URL|" \
     -e "s|^SQL_URI=.*|SQL_URI=$QASPA_RESTORE_DATABASE_URL|" "$QASPA_HOME/services.env" >"$QASPA_HOME/services.restore.env"

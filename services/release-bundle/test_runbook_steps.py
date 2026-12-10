@@ -4,6 +4,9 @@ Operator procedure boundaries, executed literally from RUNBOOK.md and PILOT.md (
 Verified extraction: every consumer of a release bundle (RUNBOOK.md `fetch`, the PILOT.md compatible update through
 ops.sh, the clean-install and pilot-rehearsal CI jobs) uses one `verify_bundle` text. An invalid archive is rejected
 before any bundle code runs, also in a shell without `set -e`, and leaves no bundle and no changed operator state.
+
+Hot backup: the identity receipt of RUNBOOK.md `backup` belongs to the dump's snapshot, so `restore` accepts a dump
+taken while acceptance advances (PostgreSQL on PREFLIGHT_TEST_DATABASE_URL's server).
 """
 import hashlib
 import io
@@ -12,12 +15,14 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "services-release-bundle.yml"
+DB_URL = os.getenv("PREFLIGHT_TEST_DATABASE_URL")
 LINUX = Path("/proc/sys/kernel/random/boot_id").exists()
 
 
@@ -173,6 +178,72 @@ class VerifiedExtractionRejects(unittest.TestCase):
                 self.assertFalse(stopped.exists(), "the services were stopped for an invalid bundle")
                 self.assertFalse(self.marker.exists())
                 self.assertEqual(sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*")), before)
+
+
+def psql(url, *sql):
+    args = ["psql", url, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"] + [a for q in sql for a in ("-c", q)]
+    return subprocess.run(args, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+
+@unittest.skipUnless(LINUX and DB_URL, "Linux and PREFLIGHT_TEST_DATABASE_URL required")
+class HotBackupReceipt(unittest.TestCase):
+    """RUNBOOK.md `backup` with the indexer running: acceptance commits a newer cursor right after pg_dump's snapshot
+    (simulated by a pg_dump wrapper). `restore` must accept that dump: its receipt is the dump's own checkpoint."""
+    NAME = "qaspa_hot_backup_test"
+
+    def setUp(self):
+        base = DB_URL.rsplit("/", 1)[0]
+        self.url, self.restored = f"{base}/{self.NAME}", f"{base}/{self.NAME}_restored"
+        for name in (self.NAME, self.NAME + "_restored"):
+            psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        psql(DB_URL, f"CREATE DATABASE {self.NAME}")
+        psql(self.url, "CREATE TABLE vars (key varchar PRIMARY KEY, value text)",
+             "INSERT INTO vars VALUES ('network_name', 'pq-devnet-1'), ('history_start_hash', 'genesis'), "
+             "('history_from_genesis', 'true'), ('vspc_last_start_hash', 'cursor-at-dump'), ('other', 'x')")
+        self.home = Path(tempfile.mkdtemp())
+        (self.home / "bundle").symlink_to(ROOT)  # ops.sh and preflight.py paths as installed
+        (self.home / "services.env").write_text(f"DATABASE_URL={self.url}\nSQL_URI={self.url}\n")
+        (self.home / "backups").mkdir()
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "pg_dump").write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            "{shutil.which('pg_dump')}" "$@" || exit
+            case " $* " in *" --file="*)
+                psql "{self.url}" -X -q -v ON_ERROR_STOP=1 \\
+                    -c "UPDATE vars SET value = 'cursor-after-dump' WHERE key = 'vspc_last_start_hash'" ;;
+            esac
+            """))
+        venv = self.home / "venv-indexer" / "bin"
+        venv.mkdir(parents=True)
+        (venv / "python").write_text(f'#!/bin/sh\necho "$@" >"{self.home}/preflight.args"\n')  # preflight stand-in
+        for f in (bin_dir / "pg_dump", venv / "python"):
+            f.chmod(0o755)
+        self.env = {**os.environ, "QASPA_HOME": str(self.home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "QASPA_RESTORE_DATABASE_URL": self.restored}
+
+    def tearDown(self):
+        for name in (self.NAME, self.NAME + "_restored"):
+            psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def run_step(self, name):
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", name)], env=self.env,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_backup_while_acceptance_advances_restores_at_the_dump_checkpoint(self):
+        r = self.run_step("backup")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(psql(self.url, "SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"),
+                         "cursor-after-dump")  # the live index moved on after the snapshot
+        self.assertEqual((self.home / "backups" / "latest-identity.txt").read_text().splitlines(), [
+            "history_from_genesis=true", "history_start_hash=genesis", "network_name=pq-devnet-1",
+            "vspc_last_start_hash=cursor-at-dump"])
+        r = self.run_step("restore")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(psql(self.restored, "SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"),
+                         "cursor-at-dump")
+        self.assertIn("preflight.py", (self.home / "preflight.args").read_text())  # restore reached preflight
 
 
 if __name__ == "__main__":
