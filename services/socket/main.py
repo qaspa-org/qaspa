@@ -1,10 +1,11 @@
 # encoding: utf-8
 import asyncio
 import os
-from asyncio import Task, InvalidStateError
+import time
+from asyncio import Task
 
 from fastapi_utils.tasks import repeat_every
-from starlette.responses import RedirectResponse
+from starlette.responses import JSONResponse, RedirectResponse
 
 import sockets
 from server import app, kaspad_client
@@ -20,7 +21,6 @@ print(
     f"{periodic_coin_supply} {periodical_blockdag} {periodical_blue_score} {periodical_mempool}")
 
 BLOCKS_TASK = None  # type: Task
-_blocks_task_lock = asyncio.Lock()
 
 
 @app.on_event("startup")
@@ -28,28 +28,26 @@ async def startup():
     global BLOCKS_TASK
     # find kaspad before staring webserver
     await kaspad_client.initialize_all()
-    BLOCKS_TASK = asyncio.create_task(blocks.config())
+    # renews the node's block subscription by itself, with bounded backoff, for the life of the process
+    BLOCKS_TASK = asyncio.create_task(blocks.follow())
 
 
-@app.on_event("startup")
-@repeat_every(seconds=5)
-async def watchdog():
-    global BLOCKS_TASK
-
-    async with _blocks_task_lock:
-        if BLOCKS_TASK is None:
-            return
-
-        try:
-            exception = BLOCKS_TASK.exception()
-        except InvalidStateError:
-            # Task is still running, all good
-            return
-
-        print(f"Watch found an error! {exception}\n"
-              f"Reinitialize kaspads and start task again")
-        await kaspad_client.initialize_all()
-        BLOCKS_TASK = asyncio.create_task(blocks.config())
+@app.get("/ready", include_in_schema=False)
+async def ready():
+    """
+    200 while the node's block subscription is live, 503 while it is not (node stopped, restarting or refusing):
+    the real state behind the "blocks" room, not only that this process answers.
+    """
+    s = blocks.STATE
+    last = s["last_block_at"]
+    body = {
+        "status": "ready" if s["subscribed"] else "not_ready",
+        "checks": {"node_subscription": "ok" if s["subscribed"] else "unavailable"},
+        "subscriptions": s["subscriptions"],
+        "last_block_seconds_ago": None if last is None else round(time.time() - last, 1),
+        "last_error": None if s["subscribed"] else s["last_error"],
+    }
+    return JSONResponse(body, status_code=200 if s["subscribed"] else 503)
 
 
 @app.on_event("startup")

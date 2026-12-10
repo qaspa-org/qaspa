@@ -252,6 +252,9 @@ code, body = get(f"{socket_url}/ws/socket.io/?EIO=4&transport=polling")
 alive = code == 200 and '"sid"' in body
 ok &= alive
 print(f"  socket.io: {'handshake ok' if alive else f'NO HANDSHAKE ({code})'}")
+code, body = get(f"{socket_url}/ready")  # the node's block subscription behind the "blocks" room
+ok &= code == 200
+print(f"  socket.io node subscription: {'ready' if code == 200 else f'NOT READY ({code} {body[:160]})'}")
 code, _ = get(f"{explorer}/")
 ok &= code == 200
 print(f"  explorer: HTTP {code}")
