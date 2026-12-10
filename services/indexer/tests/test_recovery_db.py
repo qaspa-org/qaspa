@@ -922,3 +922,79 @@ def test_unusable_archive_keeps_the_verified_index_and_cursor(node, archive, rea
     asyncio.run(via([pruned, Endpoint(node, "archive")]).yield_to_database())  # a verified archive continues
     check(node)
     assert capabilities()["full_history_to_checkpoint"] is True
+
+
+class WrongGenesisEndpoint(Endpoint):
+    """Same network name and address, but its block under the expected Genesis hash has parents: another chain."""
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        response = await super().request(command, params, timeout, retry)
+        if command == "getBlockRequest" and params["hash"] == GENESIS:
+            response["getBlockResponse"]["block"]["header"]["parents"] = [{"parentHashes": [h("elsewhere")]}]
+        return response
+
+
+def test_source_loss_reconnects_with_bounded_backoff_and_resumes_from_the_cursor(node, monkeypatch):
+    """
+    Regression (pilot restart of node-a): losing the only verified endpoint ended the indexer with
+    NoAvailableKaspadError until someone restarted it. Now the index reports source_<status> (not ready) while no
+    verified endpoint answers, retries with bounded backoff, refuses a wrong-Genesis node at the same address, and
+    resumes from the durable cursor once the node is back, reaching complete coverage again.
+    """
+    import BlocksProcessor as bp_module
+    import SourceFollower as follower_module
+    from SourceFollower import SourceFollower
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(bp_module.asyncio, "sleep", lambda _: real_sleep(0))
+    node.observed = ["B1", "B2", "B3"]
+    node.select(CHAIN_PAY)
+    primary = Endpoint(node, "node-a")
+    client = KaspadMultiClient([])
+    client.kaspads, client.identity, client.stored_block = [primary], KeyValueStore.anchor, KeyValueStore.block_stored
+    client.expected_genesis = GENESIS
+    asyncio.run(client.initialize_all())
+
+    delays, seen, verified = [], [], []
+    real_verify = KeyValueStore.verify_expected_genesis
+    monkeypatch.setattr(KeyValueStore, "verify_expected_genesis",
+                        lambda g: (verified.append(g), real_verify(g))[1])
+    plan = {  # reconnect attempt -> what happens before it (the node is down from attempt 1)
+        3: lambda: client.kaspads.__setitem__(0, WrongGenesisEndpoint(node, "node-a")),  # wrong chain answers
+        9: lambda: (setattr(primary, "up", True), client.kaspads.__setitem__(0, primary),
+                    node.observed.append("B4"), node.select(CHAIN_SPEND)),  # node-a is back, the chain grew
+    }
+
+    async def sleep(seconds):
+        delays.append(seconds)
+        seen.append((KeyValueStore.get(INCOMPLETE_KEY), client.status))
+        if len(delays) in plan:
+            plan[len(delays)]()
+        await real_sleep(0)
+
+    async def run():
+        follower = SourceFollower(client, VirtualChainProcessor(client, None), sleep=sleep)
+        task = asyncio.create_task(follower.run())
+        try:
+            for _ in range(20_000):
+                await real_sleep(0)
+                assert not task.done(), task.result()  # the follower must never exit on a source loss
+                if durable_cursor() == h("B3") and not delays:
+                    primary.up = False  # pilot stop node-a while indexing
+                if durable_cursor() == h("B4") and KeyValueStore.get(INCOMPLETE_KEY) == "":
+                    return follower
+            raise AssertionError("did not resume")
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    follower = asyncio.run(run())
+    monkeypatch.undo()
+    assert follower.reconnects == 1
+    # bounded exponential backoff
+    assert delays == [1, 2, 4, 8, 16, 30, 30, 30, 30]
+    assert follower_module.RECONNECT_MAX_SECONDS == 30
+    # not ready (named source gap) during the whole outage; the wrong-Genesis node is refused, never used
+    assert all(reason.startswith("source_") for reason, _ in seen), seen
+    assert ("source_wrong_chain", "wrong_chain") in seen
+    assert verified and set(verified) == {GENESIS}
+    check(node)

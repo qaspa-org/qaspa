@@ -4,7 +4,7 @@ import os
 import signal
 import threading
 
-from BlocksProcessor import BlocksProcessor
+from SourceFollower import SourceFollower, SOURCE_ERRORS
 from TxAddrMappingUpdater import TxAddrMappingUpdater
 from VirtualChainProcessor import VirtualChainProcessor
 from dbsession import require_schema, hold_writer_lock
@@ -82,12 +82,11 @@ async def main():
 
     _logger.info(f"Start hash: {start_hash}, network: {KeyValueStore.get('network_name')}")
 
-    # create instances of blocksprocessor and virtualchainprocessor
-    bp = BlocksProcessor(client)
+    # the raw loop (BlocksProcessor) and acceptance (VirtualChainProcessor); acceptance runs after each raw commit and
+    # idle poll, and wake-ups during a running pass are coalesced, not dropped. The follower restarts the raw loop from
+    # the durable cursor after the verified source is lost and a verified endpoint is back (bounded backoff).
     vcp = VirtualChainProcessor(client, start_hash)
-
-    # acceptance runs after each raw commit and idle poll; wake-ups during a running pass are coalesced, not dropped
-    bp.on_commited += vcp.on_blocks_committed
+    follower = SourceFollower(client, vcp)
 
     # SIGTERM/SIGINT: stop polling, store the queued partial cluster and apply acceptance once more, then exit.
     # (signal.signal handlers alone only set the thread's event; the asyncio loop never stopped.)
@@ -104,15 +103,18 @@ async def main():
 
     # The restart harness waits for this process to install its handlers before sending TERM/KILL.
     _logger.info("Indexer loop ready.")
-    # start blocks processor working concurrent
     try:
-        await bp.loop(start_hash)
+        await follower.run(start_hash)
     except asyncio.CancelledError:
-        if bp.blocks_to_add:
+        bp = follower.bp
+        if bp is not None and bp.blocks_to_add:
             await bp.commit_all()
         if vcp._task and not vcp._task.done():
             await vcp._task
-        await vcp.yield_to_database()
+        try:
+            await vcp.yield_to_database()
+        except SOURCE_ERRORS:  # stopped while no verified source answers: nothing more to apply
+            _logger.info('No verified source for a final acceptance pass.')
         _logger.info('Shutdown complete.')
     except Exception:
         _logger.exception('Exception occured and script crashed..')
