@@ -280,3 +280,41 @@ func TestDAACache_OneNodeCallPerTTL(t *testing.T) {
 		t.Fatalf("reconnection must invalidate cached verification: %v calls %d", v, calls)
 	}
 }
+
+// Regression (pilot at target_bps 10): the cursor moves past a node score cached moments ago. A cached score below
+// the cursor is observed again instead of reporting node_behind_index; a node that really is behind still is.
+func TestDAACache_RefreshesAScoreBelowTheCursor(t *testing.T) {
+	now := time.Unix(0, 0)
+	c := &daaCache{ttl: 2 * time.Second, now: func() time.Time { return now }}
+	node := uint64(100)
+	calls := 0
+	fetch := func(context.Context) (uint64, error) { calls++; return node, nil }
+	ctx := context.Background()
+	key := daaCacheKey{network: "test-network", genesis: genesis, epoch: 1}
+	if v := c.getAtLeast(ctx, key, 90, fetch); v == nil || *v != 100 || calls != 1 {
+		t.Fatalf("first: %v calls %d", v, calls)
+	}
+	if v := c.getAtLeast(ctx, key, 100, fetch); *v != 100 || calls != 1 {
+		t.Fatalf("a cached score at the cursor is served: %v calls %d", *v, calls)
+	}
+	node = 120 // the chain grew and the index applied a block at 110 within the TTL
+	if v := c.getAtLeast(ctx, key, 110, fetch); *v != 120 || calls != 2 {
+		t.Fatalf("a cached score below the cursor is observed again: %v calls %d", *v, calls)
+	}
+	st := indexState{SchemaVersion: requiredSchemaVersion, Cursor: "c", CursorStored: true, CursorDAAScore: 110,
+		HistoryStart: genesis, HistoryFromGenes: true, NetworkName: "test-network"}
+	if r, code := evaluateReadiness(nil, st, genesis, c.getAtLeast(ctx, key, 110, fetch), 600); code != 200 {
+		t.Fatalf("not ready on a fresh score: %+v", r)
+	}
+	node = 105 // the API's node really is behind the index: refetched, still behind
+	if v := c.getAtLeast(ctx, key, 130, fetch); *v != 105 || calls != 3 {
+		t.Fatalf("refetch: %v calls %d", *v, calls)
+	}
+	st.CursorDAAScore = 130
+	if r, _ := evaluateReadiness(nil, st, genesis, c.getAtLeast(ctx, key, 130, fetch), 600); r.Checks["freshness"] != "node_behind_index" {
+		t.Fatalf("a node behind the index must stay not ready: %+v", r)
+	}
+	if calls != 4 { // each refetch is bounded by one call per request
+		t.Fatalf("calls %d", calls)
+	}
+}

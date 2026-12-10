@@ -363,10 +363,18 @@ type daaCache struct {
 }
 
 func (c *daaCache) get(ctx context.Context, key daaCacheKey, fetch func(context.Context) (uint64, error)) *uint64 {
+	return c.getAtLeast(ctx, key, 0, fetch)
+}
+
+// getAtLeast is get, but a cached score below atLeast is observed again: the index cursor moved past it after it
+// was cached. On a busy chain (10 bps) the cursor advances within the TTL, and a stale score would report
+// node_behind_index although the node is not behind. A cached failure is still served for the TTL.
+func (c *daaCache) getAtLeast(ctx context.Context, key daaCacheKey, atLeast uint64,
+	fetch func(context.Context) (uint64, error)) *uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if c.key == key && !c.at.IsZero() && now.Sub(c.at) < c.ttl {
+	if c.key == key && !c.at.IsZero() && now.Sub(c.at) < c.ttl && (c.value == nil || *c.value >= atLeast) {
 		return c.value
 	}
 	c.value, c.at, c.key = nil, now, key
