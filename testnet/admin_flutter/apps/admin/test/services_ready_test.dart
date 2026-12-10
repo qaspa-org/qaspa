@@ -74,6 +74,37 @@ void main() {
     expect(ready.incompleteReason, 'missing_accepting_block');
   });
 
+  test('HTTP status and readiness body must agree', () async {
+    for (final (code, status) in [
+      (503, 'ready'),
+      (200, 'not_ready'),
+      (200, 'unknown'),
+    ]) {
+      final repo = HttpServicesReadyRepository(
+        baseUrl: 'http://127.0.0.1:8080',
+        client: MockClient(
+          (_) async => http.Response(jsonEncode({'status': status}), code),
+        ),
+      );
+      await expectLater(
+        repo.getReady(),
+        throwsA(
+          isA<NetworkException>().having((e) => e.statusCode, 'statusCode', code),
+        ),
+      );
+    }
+  });
+
+  test('a 200 ready response is accepted', () async {
+    final repo = HttpServicesReadyRepository(
+      baseUrl: 'http://127.0.0.1:8080',
+      client: MockClient(
+        (_) async => http.Response(jsonEncode({'status': 'ready'}), 200),
+      ),
+    );
+    expect((await repo.getReady()).isReady, isTrue);
+  });
+
   test('other HTTP errors are reported as failures', () async {
     final repo = HttpServicesReadyRepository(
       baseUrl: 'http://127.0.0.1:8080',

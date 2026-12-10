@@ -26,9 +26,17 @@ class HttpServicesReadyRepository implements ServicesReadyRepository {
       );
     }
     try {
-      return ServicesReady.fromJson(
+      final ready = ServicesReady.fromJson(
         json.decode(response.body) as Map<String, dynamic>,
       );
+      final expectedStatus = response.statusCode == 200 ? 'ready' : 'not_ready';
+      if (ready.status != expectedStatus) {
+        throw NetworkException(
+          'GET /ready: status does not match HTTP response',
+          statusCode: response.statusCode,
+        );
+      }
+      return ready;
     } on FormatException {
       throw const NetworkException('GET /ready: invalid JSON', statusCode: 0);
     } on TypeError {

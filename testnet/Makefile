@@ -235,21 +235,25 @@ require-mutations:
 	@test "$(ALLOW_MUTATIONS)" = true || (echo "this changes the cluster: run it with ALLOW_MUTATIONS=true (and a controller started with it, e.g. make up ALLOW_MUTATIONS=true)" && exit 1)
 
 add-miner: require-mutations
-	@curl -s -X POST $(API_URL)/miners \
-		-H "Content-Type: application/json" \
-		-d '{"target_node": "$(shell curl -s $(API_URL)/nodes | jq -r '.[] | select(.name == "seed") | .id')", "payout_address": "kaspadev:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6cqmuuq4", "threads": 2}' | jq
+	@$(MAKE) add-miners MINER_COUNT=1
 
 add-miners: require-mutations
-	@echo "Adding $(MINER_COUNT) miners for DAG on seed node..."
-	@SEED_ID=$$(curl -s $(API_URL)/nodes | jq -r '.[] | select(.name == "seed") | .id'); \
-	for i in $$(seq 1 $(MINER_COUNT)); do \
+	@set -eu; \
+	COUNT='$(MINER_COUNT)'; \
+	case "$$COUNT" in ''|*[!0-9]*) echo "MINER_COUNT must be a positive integer" >&2; exit 1;; esac; \
+	test "$$COUNT" -gt 0 || { echo "MINER_COUNT must be a positive integer" >&2; exit 1; }; \
+	NODES=$$(curl -fsS $(API_URL)/nodes); \
+	SEED_ID=$$(printf '%s\n' "$$NODES" | jq -er '[.[] | select(.name == "seed") | .id] | if length == 1 and (.[0] | type == "string" and length > 0) then .[0] else error("expected one seed node ID") end'); \
+	PAYLOAD=$$(jq -nc --arg target "$$SEED_ID" '{target_node: $$target, payout_address: "kaspadev:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6cqmuuq4", threads: 2}'); \
+	echo "Adding $$COUNT miners for DAG on seed node..."; \
+	i=1; while [ "$$i" -le "$$COUNT" ]; do \
 		echo "Starting miner $$i..."; \
-		curl -s -X POST $(API_URL)/miners \
-			-H "Content-Type: application/json" \
-			-d "{\"target_node\": \"$$SEED_ID\", \"payout_address\": \"kaspadev:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6cqmuuq4\", \"threads\": 2}" | jq -r '.name // .error'; \
+		RESPONSE=$$(curl -fsS -X POST $(API_URL)/miners -H "Content-Type: application/json" -d "$$PAYLOAD"); \
+		printf '%s\n' "$$RESPONSE" | jq -er 'if (.id | type == "string" and length > 0) and (.name | type == "string" and length > 0) then .name else error("invalid create-miner response") end'; \
+		i=$$((i + 1)); \
 		sleep 1; \
-	done
-	@echo "Done! Added $(MINER_COUNT) miners"
+	done; \
+	echo "Done! Added $$COUNT miners"
 
 up-dag: require-mutations up
 	@echo "Waiting for cluster to be ready..."
