@@ -271,12 +271,9 @@ async fn daemon_utxos_propagation_test() {
     kaspa_core::log::try_init_logger(
         "INFO,kaspa_testing_integration=trace,kaspa_notify=debug,kaspa_rpc_core=debug,kaspa_grpc_client=debug",
     );
-    // Disable stealth-only mempool policy for legacy UTXO propagation test
-    unsafe {
-        std::env::set_var("KASPA_DISABLE_STEALTH_POLICY", "1");
-    }
-
+    // Disable stealth-only mempool policy only for these two test daemons.
     let args = Args {
+        disable_stealth_policy_for_tests: true,
         simnet: true,
         unsafe_rpc: true,
         enable_unsynced_mining: true,
