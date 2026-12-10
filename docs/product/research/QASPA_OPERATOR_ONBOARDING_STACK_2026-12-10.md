@@ -955,3 +955,60 @@ For the first cohort, use one short operator guide and one support template. Ask
 Qaspa's first operator experience should feel like installing a conventional Linux service, not joining a bespoke blockchain development environment. A node operator downloads a verified node release, runs a transparent installer, opens the approved P2P port, and can see that the node joined the correct network and is syncing. An ASIC owner either receives a trusted Stratum endpoint and pastes three fields into their existing miner UI, or chooses the advanced self-host path with a separately installed Bridge. A combined operator can run both services on one machine, but they remain independently supervised and independently upgradeable.
 
 The product is the tested release, safe defaults, role-specific guides and a working first-contribution path—not a new control plane.
+
+
+## Verified Qaspa implementation details — final source review
+
+Inspected exact current source paths:
+- `bridge/src/app_config.rs`
+- `bridge/src/main.rs`
+- `bridge/src/kaspaapi.rs`
+- `bridge/tests/profile_binding.rs`
+- `bridge/Cargo.toml`
+- `testnet/pilot/pilot.py`
+- `testnet/pilot/README.md`
+- `testnet/pilot/pilot.example.json`
+- `testnet/pilot/test_pilot.py`
+- `testnet/compose/docker-compose.devnet.yml`
+- `testnet/docker/Dockerfile.controller`
+
+Confirmed facts and consequences:
+1. Bridge YAML has optional `expected_pq_identity`, but the bridge's PQ identity verifier fails closed when a PQ node reports a PQ Chain ID/payment version and no expected identity is configured. Wrong Chain ID or Genesis is rejected. Public config generation must always set both values from the approved manifest; do not rely on defaults.
+2. Bridge main creates its identity-aware API client before waiting for node sync and starting Stratum listeners. However, the health server is spawned before identity verification/sync. A responding health port is not proof that mining is ready. Expose separate states for process, identity, sync, Stratum listener and worker.
+3. Existing `profile_binding.rs` already exercises missing/wrong identity, wrong Chain ID, wrong Genesis, persisted node reopen, reconnect, payout fixture validation and real reward acceptance. Reuse and extend this test; do not create another integration harness.
+4. Local Bridge workspace dependencies tie it to the node/RPC source family. Publish/qualify node and bridge together and state their compatibility in one manifest.
+5. Pilot uses standard library for lifecycle, but the operator flow currently requires Python 3.11+, Linux pidfd, pinned grpcio/grpcio-tools for RPC observation, a checkout path and preverified binaries. It owns a fixed three-node/two-to-three software-miner private topology. It is not a public node installer.
+6. Pilot uses flock, process fingerprints from /proc (boot ID, executable, argv and process start identity) and pidfd signaling. These are strong patterns worth preserving in tests, but not reason to make pilot supervise a public systemd-owned node.
+7. Existing Compose has a dev profile, fixed development credentials and controller Docker-socket access. It is a local dev environment, not a public operator bundle.
+8. Existing controller Admin has lifecycle endpoints and CORS allow-all development config. It must not be exposed as a public remote fleet manager; the operator MVP should use read-only local status or keep Admin optional and private.
+
+### Correct status semantics
+
+Never compress these stages into one green "online" indicator:
+- process running;
+- RPC reachable;
+- expected identity verified;
+- sync current;
+- P2P peers connected;
+- bridge connected to the expected node;
+- Stratum listener accepting jobs;
+- worker connected and receiving fresh jobs;
+- shares accepted;
+- block submitted and accepted by node;
+- reward selected/matured/spendable.
+
+Unknown or stale measurements must be reported as unknown/stale, not zero/current. An HTTP health response or accepted share does not establish a spendable reward.
+
+### Revised practical plan after source review
+
+1. Finish existing launch-critical #55 and #73; do not create a parallel operator platform.
+2. Wait for C/N's approved immutable public network manifest: Chain ID, Genesis, network identity, bootstrap peers, P2P ports, supported history/storage mode and compatibility contract. Never reuse current devnet identity.
+3. Extend the existing release pipeline with a **node-only artifact**. Do not reuse the Services bundle as a mandatory node package. Reuse its proven manifest/provenance/install patterns where applicable.
+4. Prototype one systemd unit that directly owns one `kaspad`; node data/config live outside versioned binaries. A read-only preflight checks OS, architecture, disk, ports, existing state, artifact authenticity and manifest identity. No custom daemon and no pilot process supervision.
+5. Add a separate bridge artifact from the same source release family, with required expected identity, private node RPC, restricted Stratum bind, private dashboard/metrics and no config-write API exposure.
+6. ASIC owners who use an existing bridge endpoint install nothing. They enter URL, full PQ payout.worker and password in existing ASIC firmware/HiveOS. Self-host solo operators install Node + Bridge as separate services.
+7. Keep Services/PostgreSQL/Explorer and Admin optional. Do not add a new monitoring stack; use existing bridge metrics first.
+8. Validate on a clean Linux x86_64 VM: install, wrong identity rejection, private RPC, P2P, reboot, compatible upgrade, backup/restore. Separately test a named physical ASIC/firmware end-to-end through payout maturity and spend.
+9. Only after these proofs invite external operators; measure time-to-first-node/share, support interventions, uptime, recovery and failure-domain diversity.
+
+No new code is authorized by this research pass. The smallest valuable next implementation is the node-only artifact/systemd spike, after the public manifest is supplied.
