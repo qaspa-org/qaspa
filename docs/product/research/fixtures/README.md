@@ -4,6 +4,28 @@
 
 **These scripts are independent toy/source-semantic checks, not Qaspa Rust tests, consensus acceptance, formal cryptographic proofs, peer-network E2E or audit certificates.** They use Python 3's standard library and disposable deterministic integers; they do not use private funds or the current wallet storage.
 
+## D19 and ML-DSA assurance follow-up — 9 December
+
+[Measured report and reproduction](../CRYPTO_ASSURANCE_CHECKS_2026-12-09.md) records
+the new bounded checks. Unlike the earlier Python-only fixtures, this follow-up
+also includes explicit native harnesses that link the unchanged production
+`kaspa-mldsa` crate, independent Python/OpenSSL references, and libsodium-backed
+MuHash composition. The report distinguishes each evidence layer and its external
+dependencies; none is a cryptographic audit or a new required CI gate.
+
+- `mldsa_independent_checks.py` verifies pinned official NIST inputs, the existing
+  Qaspa canonical corpus, independent signatures and retained fresh Rust output.
+- `mldsa_payment_harness.rs` / `mldsa_nist_harness.rs` exercise the actual payment
+  crate and exact locked ML-DSA dependency through isolated build manifests.
+- `rq01_assurance_checks.py` compares independent C/Python composition, source
+  known answers and retained native roots. Version-1 synthetic serialization
+  shapes are not native consensus acceptance.
+
+All private seeds in these fixtures are explicitly public/disposable test
+material. The independent Python implementation is educational/nonconstant-time
+and must not be used for production keys. See the report and JSON receipts for
+exact pins, counts, commands and excluded claims.
+
 ## New independent queue/Merkle and SQLite investigations — 7 December
 
 - [Minimal exact-base hash-queue invariant script](hash_queue_consensus_regressions_min.py): 5,000 deterministic operations, empty-after-drain root, and minimum 6-coin/2-spend batch cleanup root divergence under synthetic records.
