@@ -1,0 +1,82 @@
+name: Shared devnet pilot
+
+on:
+  pull_request:
+    paths:
+      - 'testnet/pilot/**'
+      - 'testnet/miner_agent/**'
+      - '.github/workflows/shared-pilot.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'testnet/pilot/**'
+      - 'testnet/miner_agent/**'
+      - '.github/workflows/shared-pilot.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shared-pilot-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Persistent lifecycle regressions
+        run: python -m unittest discover -s testnet/pilot -p 'test_*.py' -v
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: shared-pilot
+      - name: Miner validation and loopback statistics
+        run: cargo test --release --locked -p miner-agent --bin miner-agent -- --skip miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity
+      - name: Build exact native node, miner and wallet
+        run: cargo build --release --locked -p kaspad -p miner-agent -p kaspa-cli --bin kaspad --bin miner-agent --bin kaspa-cli
+      - name: Native verified solo recovery on the combined source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pilot-evidence
+          export TMPDIR="$RUNNER_TEMP/pilot-native-recovery"
+          mkdir -p "$TMPDIR"
+          git rev-parse HEAD > pilot-evidence/native-solo-source.txt
+          cargo test --release --locked -p miner-agent --bin miner-agent \
+            miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity \
+            -- --exact --nocapture --test-threads=1 \
+            2>&1 | tee pilot-evidence/native-solo-recovery.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' pilot-evidence/native-solo-recovery.log
+          grep -F 'PQ_SOLO_MINER_RECONNECT PASS:' pilot-evidence/native-solo-recovery.log
+          grep -F 'PQ_SOLO_MINER_IDENTITY PASS:' pilot-evidence/native-solo-recovery.log
+      - name: Three-node persistent mining smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install grpcio==1.71.0 grpcio-tools==1.71.0
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          python testnet/pilot/smoke.py --binary-dir "$target_dir/release" --work-dir "$RUNNER_TEMP/shared-pilot" --evidence-dir pilot-evidence
+      - name: Preserve pilot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-pilot-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: pilot-evidence
+          if-no-files-found: warn
+          retention-days: 14

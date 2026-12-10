@@ -9,6 +9,10 @@ on:
       - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
       - 'consensus/src/consensus/**'
       - 'consensus/src/pipeline/virtual_processor/**'
+      - 'consensus/src/pipeline/pruning_processor/**'
+      - 'consensus/src/processes/pruning.rs'
+      - 'consensus/src/processes/pruning_proof/**'
+      - 'consensus/src/model/stores/*pruning*'
       - 'protocol/flows/**'
       - 'consensus/core/**'
       - 'build-info/**'
@@ -18,6 +22,7 @@ on:
       - 'bridge/**'
       - 'Cargo.*'
       - 'testing/integration/**'
+      - 'testnet/miner_agent/**'
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
@@ -45,6 +50,10 @@ on:
       - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
       - 'consensus/src/consensus/**'
       - 'consensus/src/pipeline/virtual_processor/**'
+      - 'consensus/src/pipeline/pruning_processor/**'
+      - 'consensus/src/processes/pruning.rs'
+      - 'consensus/src/processes/pruning_proof/**'
+      - 'consensus/src/model/stores/*pruning*'
       - 'protocol/flows/**'
       - 'consensus/core/**'
       - 'build-info/**'
@@ -54,6 +63,7 @@ on:
       - 'bridge/**'
       - 'Cargo.*'
       - 'testing/integration/**'
+      - 'testnet/miner_agent/**'
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
@@ -62,6 +72,11 @@ on:
       - 'docs/product/execution/**'
       - 'docs/product/REMAINING_WORK_LEDGER.md'
   workflow_dispatch:
+    inputs:
+      full_depth:
+        description: 'Run unchanged-profile full-depth pruning, archive, IBD and recovered-spend qualification'
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_id || 'auto' }}
@@ -75,6 +90,8 @@ jobs:
     name: Local profile, bridge, persistence and reward ledger
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      full_depth: ${{ steps.recovery_scope.outputs.full_depth }}
     env:
       CARGO_PROFILE_RELEASE_DEBUG: 0
       QASPA_H3_ARTIFACT_DIR: ${{ github.workspace }}/mining-network-logs/h3
@@ -82,6 +99,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Select full-depth recovery qualification
+        id: recovery_scope
+        shell: bash
+        env:
+          REQUEST_FULL_DEPTH: ${{ inputs.full_depth || 'false' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          full_depth="$REQUEST_FULL_DEPTH"
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" != 0000000000000000000000000000000000000000 ]]; then
+            if [[ "$EVENT_NAME" == pull_request ]]; then
+              git diff --name-only "$BASE_SHA...HEAD" > "$RUNNER_TEMP/mining-changed-paths.txt"
+            else
+              git diff --name-only "$BASE_SHA" HEAD > "$RUNNER_TEMP/mining-changed-paths.txt"
+            fi
+            if grep -Eq '^(testing/integration/src/pq_recovery_tests\.rs|consensus/core/src/config/|consensus/src/consensus/|consensus/src/pipeline/pruning_processor/|consensus/src/processes/pruning|consensus/src/model/stores/[^/]*pruning|protocol/flows/src/(ibd/|v[0-9]+/request_pruning))' "$RUNNER_TEMP/mining-changed-paths.txt"; then
+              full_depth=true
+            fi
+          fi
+          printf 'full_depth=%s\n' "$full_depth" | tee -a "$GITHUB_OUTPUT"
       - uses: arduino/setup-protoc@v3
         with:
           version: '27.1'
@@ -142,6 +181,34 @@ jobs:
           set -o pipefail
           cargo test --release --locked -p kaspa-testing-integration --lib common::daemon::tests::directory_cleanup_preserves_failure -- --exact --nocapture 2>&1 | tee mining-network-logs/directory.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/directory.log
+      - name: PQ solo miner identity and automatic recovery after node restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p mining-network-logs/executables
+          build_json="$(mktemp)"
+          cargo test --release --locked -p miner-agent --bin miner-agent --no-run --message-format=json > "$build_json"
+          binary="$(python3 - "$build_json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              messages = [json.loads(line) for line in stream]
+          binaries = [msg["executable"] for msg in messages
+                      if msg.get("reason") == "compiler-artifact"
+                      and msg.get("target", {}).get("name") == "miner-agent"
+                      and msg.get("profile", {}).get("test")
+                      and msg.get("executable")]
+          assert len(binaries) == 1, binaries
+          print(binaries[0])
+          PY
+          )"
+          rm "$build_json"
+          install -m 755 "$binary" mining-network-logs/executables/solo-miner
+          mining-network-logs/executables/solo-miner \
+            miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/solo-miner-recovery.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/solo-miner-recovery.log
+          grep -F 'PQ_SOLO_MINER_RECONNECT PASS:' mining-network-logs/solo-miner-recovery.log
+          grep -F 'PQ_SOLO_MINER_IDENTITY PASS:' mining-network-logs/solo-miner-recovery.log
       - name: Existing template and notification regression
         run: |
           set -o pipefail
@@ -260,6 +327,41 @@ jobs:
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/signed-relay.log
           grep -F 'PQ_PAYMENT_THREE_NODE_REOPEN PASS:' mining-network-logs/signed-relay.log
           grep -F 'PQ_PAYMENT_CONFLICT_REORG PASS:' mining-network-logs/signed-relay.log
+          grep -F 'PQ_PAYMENT_OVER_LIMIT PASS:' mining-network-logs/signed-relay.log
+          for inputs in 3 4 5; do
+            grep -F "PQ_PAYMENT_SHAPE PASS: inputs=$inputs outputs=2" mining-network-logs/signed-relay.log
+          done
+          grep -F 'PQ_PAYMENT_SHAPE_MATRIX PASS:' mining-network-logs/signed-relay.log
+      - name: Qualify real fee and dust policy, bounded queue drain and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          LC_ALL=C /usr/bin/time -v -o mining-network-logs/payment-policy-resource.txt \
+            mining-network-logs/executables/signed-relay \
+            pq_payment_tests::pq_payment_policy_boundaries_and_bounded_workload \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/payment-policy.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/payment-policy.log
+          grep -F 'PQ_PAYMENT_DUST_POLICY PASS:' mining-network-logs/payment-policy.log
+          grep -F 'PQ_PAYMENT_FEE_BOUNDARY PASS:' mining-network-logs/payment-policy.log
+          grep -F 'PQ_PAYMENT_BOUNDED_WORKLOAD PASS:' mining-network-logs/payment-policy.log
+      - name: Reject mismatched P2P identity before Ready and reconnect valid peer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mining-network-logs/executables/signed-relay \
+            pq_identity_tests::pq_p2p_identity_rejects_mismatches_before_ready_and_reconnects \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/p2p-identity.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/p2p-identity.log
+          grep -F 'PQ_P2P_IDENTITY_REJECTION PASS:' mining-network-logs/p2p-identity.log
+      - name: Measure 10000-block real-PoW recovery prefix (not full-depth PASS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          LC_ALL=C /usr/bin/time -v -o mining-network-logs/recovery-calibration-resource.txt \
+            mining-network-logs/executables/signed-relay pq_recovery_tests::pq_recovery_prefix_calibration \
+            --ignored --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/recovery-calibration.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/recovery-calibration.log
+          grep -F 'PQ_RECOVERY_CALIBRATION blocks=10000 ' mining-network-logs/recovery-calibration.log
       - name: Compact PQ reward pruning and history capability (short-depth component only)
         shell: bash
         run: |
@@ -304,13 +406,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked -p kaspad -p kaspa-stratum-bridge --bin kaspad --bin stratum-bridge
+          cargo build --release --locked -p kaspad -p kaspa-stratum-bridge -p miner-agent --bin kaspad --bin stratum-bridge --bin miner-agent
           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
           mkdir -p mining-network-logs/built-cli mining-network-logs/corpus
           install -m 755 "$target_dir/release/kaspad" mining-network-logs/built-cli/kaspad
           install -m 755 "$target_dir/release/stratum-bridge" mining-network-logs/built-cli/stratum-bridge
+          install -m 755 "$target_dir/release/miner-agent" mining-network-logs/built-cli/miner-agent
           mining-network-logs/built-cli/kaspad --version > mining-network-logs/kaspad-version.txt
           mining-network-logs/built-cli/stratum-bridge --version > mining-network-logs/stratum-bridge-version.txt
+          mining-network-logs/built-cli/miner-agent --version > mining-network-logs/miner-agent-version.txt
           cp testing/fixtures/{pq_payment_v1.json,pq_payment_v1.schema.json,README.md} mining-network-logs/corpus/
           printf '%s\n' 'executables/: exact executed test/calibration binaries' \
             'built-cli/: same-source builds, version smoke only; not external-process qualified' \
@@ -319,12 +423,20 @@ jobs:
             'H2 backup: public address, batch digest and backup SHA only; encrypted backup and password are not included' \
             'h3/: retained stopped node, offline receipt validation and converter for explicitly supplied resumed-node endpoints' \
             'pruned-history.log: real storage pruning under shortened test-only depths and synthetic PoW; not selected-profile pruning qualification' \
+            'p2p-identity.log: actual same-protocol wire rejection before Ready and valid persisted-peer reconnect' \
+            'solo-miner-recovery.log: existing solo loop verifies immutable PQ identity and resumes real PoW after node restart; same-name legacy replacement rejected' \
+            'payment-policy.log: consensus-versus-relay fee boundary, dust rejection, eight-payment queue drain and post-reopen spend; no sustained-throughput claim' \
+            'recovery-calibration.log: 10000 real-PoW blocks with unchanged profile; not full-depth pruning qualification' \
+            'Full-depth recovery, when selected, is a separate same-run job consuming the hashed executed binary' \
             'H4 spend/restore and physical ASIC G5 remain NOT RUN' \
             'Development evidence only; no H6/public-release claim' > mining-network-logs/artifact-scope.txt
           (
             cd mining-network-logs
             find executables built-cli corpus h3 -type f -print0 | sort -z | xargs -0 sha256sum
             sha256sum maturity-boundary.log signed-relay.log pruned-history.log relay-resource.txt relay-network.txt profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
+            sha256sum p2p-identity.log recovery-calibration.log recovery-calibration-resource.txt
+            sha256sum payment-policy.log payment-policy-resource.txt
+            sha256sum solo-miner-recovery.log miner-agent-version.txt
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()
@@ -351,3 +463,66 @@ jobs:
           if-no-files-found: error
           # The retained disposable node database must not lose hidden files on extraction.
           include-hidden-files: true
+
+  full-depth-recovery:
+    name: Full-depth PQ pruning, archive, IBD, reopen and spend
+    needs: local-network
+    if: needs.local-network.outputs.full_depth == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 270
+    env:
+      EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Prepare isolated recovery directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s/mining-full-depth\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/mining-full-depth" full-depth-logs
+      - uses: actions/download-artifact@v4
+        with:
+          name: mining-network-${{ github.event.pull_request.head.sha || github.sha }}
+          path: mining-network-logs
+      - name: Verify the same-run source and executed binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat mining-network-logs/source.txt)" = "$EXPECTED_SOURCE"
+          (cd mining-network-logs && sha256sum -c artifact-inputs.sha256)
+          chmod +x mining-network-logs/executables/signed-relay
+          mkdir -p full-depth-logs "$TMPDIR"
+          cp mining-network-logs/{source.txt,source-tree.txt,toolchain.txt,genesis.json,emission.json,artifact-inputs.sha256,recovery-calibration.log,recovery-calibration-resource.txt} full-depth-logs/
+          sha256sum mining-network-logs/executables/signed-relay > full-depth-logs/executable.sha256
+          lscpu > full-depth-logs/cpu.txt
+          cat /proc/meminfo > full-depth-logs/memory-host.txt
+          df -h "$TMPDIR" > full-depth-logs/disk-before.txt
+      - name: Execute actual full-depth recovery through an ordinary P2P peer
+        shell: bash
+        run: |
+          set -euo pipefail
+          LC_ALL=C /usr/bin/time -v -o full-depth-logs/resource.txt \
+            mining-network-logs/executables/signed-relay \
+            pq_recovery_tests::pq_full_depth_pruning_archive_ibd_reopen_and_spend \
+            --ignored --exact --nocapture --test-threads=1 2>&1 | tee full-depth-logs/recovery.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' full-depth-logs/recovery.log
+          grep -F 'PQ_FULL_DEPTH_RECOVERY PASS:' full-depth-logs/recovery.log
+      - name: Record recovery diagnostics without deleting failed databases
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p full-depth-logs "$TMPDIR"
+          df -h "$TMPDIR" > full-depth-logs/disk-after.txt
+          du -sh "$TMPDIR" > full-depth-logs/retained-data-size.txt
+          find "$TMPDIR" -type f -printf '%s %p\n' > full-depth-logs/retained-files.txt
+          printf '%s\n' 'Unchanged controlled PQ profile, real PoW, archive/pruned source comparison, fresh-peer P2P IBD, persisted reopen and ordinary signed spend.' \
+            'No public-bootstrap, physical ASIC, Wallet-H4 or release qualification is implied.' \
+            'Failed databases remain in the runner temp directory; only diagnostics are uploaded here.' > full-depth-logs/scope.txt
+          (cd full-depth-logs && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum) > full-depth-logs/SHA256SUMS
+      - name: Preserve exact-source full-depth results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mining-full-depth-${{ github.event.pull_request.head.sha || github.sha }}
+          path: full-depth-logs
+          if-no-files-found: error

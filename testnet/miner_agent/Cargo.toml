@@ -45,5 +45,10 @@ rand = { workspace = true }
 anyhow = "1.0"
 hex = "0.4"
 
+[dev-dependencies]
+kaspa-alloc.workspace = true
+kaspa-testing-integration.workspace = true
+kaspad.workspace = true
+
 [lints]
 workspace = true
