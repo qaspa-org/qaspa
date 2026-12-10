@@ -146,23 +146,24 @@ test("an explicit reload after missed socket hints shows the authoritative REST 
       socket.send(message);
     });
   });
-  // The page's own balance requests: the first one of the loaded page passes; every later one of that page (the
-  // socket's connect hint, any coalesced refresh) is held unanswered, so only the reload can update the page. The
-  // independent API observer (`request`) is not routed. Answers are recorded per document: 0 = loaded, 1 = reloaded.
+  // The page's own balance requests: those of the loaded page pass until it shows a balance (a first request still in
+  // flight when /ready reports its cursor is cancelled and sent again, see createIndexRefresher.onCursor); every later
+  // one of that page (the socket's connect hint, any coalesced or cursor refresh) is held unanswered, so only the
+  // reload can update the page. The independent API observer (`request`) is not routed. Answers are recorded per
+  // document: 0 = loaded, 1 = reloaded.
   const balancePath = `/addresses/${address}/balance`;
   let documentIndex = 0;
-  let firstPassed = false;
+  let holding = false;
   const held: Route[] = [];
   const answers: string[][] = [[], []];
   await page.route(
     (url) => url.pathname.endsWith(balancePath),
     async (route) => {
       if (route.request().method() === "GET" && documentIndex === 0) {
-        if (firstPassed) {
+        if (holding) {
           held.push(route);
           return;
         }
-        firstPassed = true;
       }
       await route.continue();
     },
@@ -174,17 +175,20 @@ test("an explicit reload after missed socket hints shows the authoritative REST 
     else into.push(formatSompi(parseSompi((await r.json()).balance), { group: true, minDecimals: 2 }));
   });
   await page.goto(`/addresses/${address}`);
-  await expect.poll(() => answers[0].length, { timeout: 30_000 }).toBe(1);
-  const before = answers[0][0];
-  expect(before).not.toMatch(/^http /);
-  await expect(page.getByTestId("balance")).toHaveText(before);
+  await expect(page.getByTestId("balance")).toBeVisible({ timeout: 30_000 });
+  holding = true;
+  // nothing is mined yet: every answer the loaded page got (or still gets for a request sent before this) is the
+  // balance it shows
+  await expect.poll(() => answers[0].length, { timeout: 30_000 }).toBeGreaterThan(0);
+  const before = (await page.getByTestId("balance").textContent()) ?? "";
+  expect(answers[0].every((a) => a === before)).toBe(true);
   await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
   startLiveMining();
   await expect.poll(() => dropped, { timeout: 60_000 }).toBeGreaterThan(0);
   await expect.poll(() => apiBalance(request), { timeout: 60_000 }).not.toBe(before);
   // the hints were missed and the page's later requests are held: it shows exactly its original REST answer
   await expect(page.getByTestId("balance")).toHaveText(before);
-  expect(answers[0]).toEqual([before]);
+  expect(answers[0].every((a) => a === before)).toBe(true);
 
   // Allow the reload: the loaded page sends nothing more meanwhile (its hints are dropped, its pending requests held).
   documentIndex = 1;
@@ -199,7 +203,7 @@ test("an explicit reload after missed socket hints shows the authoritative REST 
     expect(shown).not.toBe(before);
     expect(shown).toBe(answers[1][answers[1].length - 1]);
   }).toPass({ timeout: 30_000 });
-  expect(answers[0]).toEqual([before]);
+  expect(answers[0].every((a) => a === before)).toBe(true);
 });
 
 // The Dashboard's indexed supply is an indexed REST view: it follows real accepted rewards from socket hints alone.
