@@ -15,6 +15,8 @@ LIMIT = 1000
 PRECONDITION_RETRIES = 2
 UNRESOLVED_KEY = "address_mapping_unresolved_input_ids"
 UNRESOLVED_LIMIT = 10_000
+# set while unresolved ids above it were not retained (overflow): the next passes rescan from it
+UNRESOLVED_RESCAN_KEY = "address_mapping_unresolved_rescan_from"
 
 _logger = logging.getLogger(__name__)
 
@@ -112,6 +114,11 @@ class TxAddrMappingUpdater(object):
         that bound is exact) and rechecked each pass; only those of accepted transactions hold readiness, so an
         unaccepted transaction spending an output that never existed cannot. A partial-history index declares its
         range through history_from_genesis instead; its pre-history predecessors are not tracked.
+
+        At most UNRESOLVED_LIMIT ids are kept, the lowest ones. On overflow every id that was not kept is above the
+        highest kept id, which is stored durably (UNRESOLVED_RESCAN_KEY, in this transaction): each later pass, also
+        after a restart, rescans all passed inputs above it, and only a pass whose complete set fits clears it and the
+        overflow gap. Truncation therefore never forgets an unresolved input.
         """
         if KeyValueStore.get_in(s, "history_from_genesis") != "true":
             return ""
@@ -121,14 +128,21 @@ class TxAddrMappingUpdater(object):
             first_new = old_in
         except ValueError:  # an earlier count-only value: rebuild from all passed inputs
             ids, first_new = [], 0
-        ids = list(s.execute(text("""SELECT i.id FROM tx_inputs i
+        rescan_from = KeyValueStore.get_in(s, UNRESOLVED_RESCAN_KEY)
+        if rescan_from:
+            first_new = min(first_new, int(rescan_from))
+        ids = sorted(s.execute(text("""SELECT i.id FROM tx_inputs i
             LEFT JOIN tx_outputs o ON o.transaction_id = i.previous_outpoint_hash
                 AND o.output_index = i.previous_outpoint_index AND o.id <= :maxOut
             WHERE o.id IS NULL AND (i.id = ANY(:ids) OR (i.id > :minIn AND i.id <= :maxIn))"""),
             {"ids": ids, "minIn": first_new, "maxIn": max_in, "maxOut": max_out}).scalars())
-        KeyValueStore.set(UNRESOLVED_KEY, json.dumps(sorted(ids)[:UNRESOLVED_LIMIT]), session=s)
+        kept = ids[:UNRESOLVED_LIMIT]
+        KeyValueStore.set(UNRESOLVED_KEY, json.dumps(kept), session=s)
         if len(ids) > UNRESOLVED_LIMIT:
+            KeyValueStore.set(UNRESOLVED_RESCAN_KEY, str(kept[-1]), session=s)
             return "address_mapping_unresolved_overflow"
+        if rescan_from:
+            KeyValueStore.set(UNRESOLVED_RESCAN_KEY, "", session=s)  # the complete set is retained again
         accepted = s.execute(text("""SELECT count(*) FROM tx_inputs i
             JOIN transactions t ON t.transaction_id = i.transaction_id AND t.is_accepted
             WHERE i.id = ANY(:ids)"""), {"ids": ids}).scalar()

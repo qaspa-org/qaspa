@@ -436,6 +436,51 @@ def test_missing_address_mapping_prerequisite(node, monkeypatch):
     assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_inputs"
 
 
+def test_unresolved_overflow_is_kept_until_the_omitted_inputs_are_reconciled(node, monkeypatch):
+    """
+    Regression: on overflow only the lowest UNRESOLVED_LIMIT ids were stored while the input counter moved on, so
+    the next pass never looked at the others again and the overflow gap disappeared with an accepted input still
+    unresolved. Here the limit is 1: spend (input 1) is kept, late (input 2, spending an output this genesis-history
+    index never stores) is omitted.
+    """
+    import TxAddrMappingUpdater as mapper_module
+    monkeypatch.setattr(mapper_module, "UNRESOLVED_LIMIT", 1)
+    ingest(node, "B4", "B5")
+    mapping_pass()
+    assert unresolved_ids() == [1]
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_overflow"
+    mapping_pass()  # a restart (each pass is a new updater) and a pass without new inputs keep the overflow
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_overflow"
+
+    # spend's predecessor arrives and late is accepted; the pass that resolves the kept id must still find late
+    ingest(node, "B1", "B2", "B3")
+    node.select(CHAIN_SPEND + [("B5", ["late"])])
+    accept(node)
+    mapping_pass()
+    assert unresolved_ids() == [2]
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_inputs"
+    assert capabilities()["address_history"] == "incomplete"
+    mapping_pass()
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "address_mapping_unresolved_inputs"
+    assert mapping_pass() == expected(node).address_mapping()
+
+
+def test_unresolved_overflow_clears_only_when_every_omitted_input_resolves(node, monkeypatch):
+    import TxAddrMappingUpdater as mapper_module
+    monkeypatch.setattr(mapper_module, "UNRESOLVED_LIMIT", 1)
+    ingest(node, "B4", "B4b")  # spend and conflict (inputs 1 and 2) both wait for pay
+    mapping_pass()
+    assert (unresolved_ids(), KeyValueStore.get(INCOMPLETE_KEY)) == ([1], "address_mapping_unresolved_overflow")
+    ingest(node, "B1", "B2", "B3")
+    node.select(CHAIN_SPEND)
+    accept(node)
+    mapping_pass()
+    assert (unresolved_ids(), KeyValueStore.get(INCOMPLETE_KEY)) == ([], "")
+    assert KeyValueStore.get("address_mapping_unresolved_rescan_from") == ""
+    assert capabilities()["address_history"] == "complete"
+    assert mapping_pass() == expected(node).address_mapping()
+
+
 def test_unaccepted_junk_spend_does_not_hold_readiness(node):
     """A block may carry a transaction spending an output that never existed; it is never accepted."""
     ingest(node, "B1", "B2", "B3", "B7")
