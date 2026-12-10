@@ -153,10 +153,14 @@ impl MasterMachine {
         // legitimately refer to an older anchor. Existing links must never be
         // silently rewritten by unrelated state transitions.
         for (id, old_anchor) in before_links {
-            if !matches!(cmd, Command::DetachStealth(detached) if detached == id)
-                && self.stealth_links.contains_key(&id)
-            {
-                assert_eq!(self.stealth_links.get(&id), Some(&old_anchor), "stealth master binding must remain immutable");
+            if matches!(cmd, Command::DetachStealth(detached) if detached == id) {
+                assert!(!self.stealth_links.contains_key(&id), "explicitly detached stealth link must be removed");
+            } else {
+                assert_eq!(
+                    self.stealth_links.get(&id),
+                    Some(&old_anchor),
+                    "stealth master binding must remain present and immutable"
+                );
             }
         }
     }
