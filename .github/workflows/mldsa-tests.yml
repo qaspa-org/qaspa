@@ -187,11 +187,25 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
 
+      # cargo-fuzz 0.13.2 does not forward --locked to its internal Cargo build.
+      # Resolve this independent fuzz workspace explicitly and preserve the exact
+      # generated lockfile so it can be reviewed and committed if it drifted.
+      - name: Resolve fuzz workspace lockfile
+        run: cargo metadata --manifest-path wallet/core/fuzz/Cargo.toml --format-version 1 > /dev/null
+
       - name: Run wallet_mldsa_delegation fuzz target
         run: cargo fuzz run wallet_mldsa_delegation --fuzz-dir wallet/core/fuzz -- -max_total_time=600
 
       - name: Run wallet_mldsa_master_state fuzz target
         run: cargo fuzz run wallet_mldsa_master_state --fuzz-dir wallet/core/fuzz -- -max_total_time=300
+
+      - name: Preserve resolved fuzz lockfile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-fuzz-lock-${{ github.sha }}
+          path: wallet/core/fuzz/Cargo.lock
+          if-no-files-found: error
 
   # Job 4: Test Results Summary
   test-summary:
