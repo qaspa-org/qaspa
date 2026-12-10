@@ -259,13 +259,20 @@ def test_coinbase_subnetwork_matches_node_encoding():
 
 
 def test_incomplete_prefix_stops_and_resumes():
-    store_blocks(*BLOCKS[:2])  # B3/B4 and their transactions not stored yet
+    store_blocks(*BLOCKS[:2])  # B3/B4 and their transactions not fetched yet: the newest chain blocks
     cursor = apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
     assert cursor == h("B2")
     st = state()
     assert st["accepted"] == {h("cb1"): h("B2")}
     assert st["cursor"] == h("B2")
+    # Not yet fetched at the tip is lag, not a gap: the index is complete up to its cursor (freshness bounds the lag).
+    # On a busy chain every pass ends like this; reporting it as a gap kept /ready not_ready while mining ran.
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
 
+    # B4 stored while B3 is not: the raw walk passed over B3, a real gap
+    store_blocks(BLOCKS[3])
+    assert apply(accepted(("B3", ["pay"]), ("B4", ["spend"]))) is None
+    assert state()["cursor"] == h("B2")
     assert KeyValueStore.get(INCOMPLETE_KEY) == "missing_accepting_block"
 
     # B3 stored but the transaction it accepts is not: still stops at B2
@@ -282,6 +289,35 @@ def test_incomplete_prefix_stops_and_resumes():
     apply(accepted(("B3", ["pay"]), ("B4", ["spend"])))
     assert KeyValueStore.get(INCOMPLETE_KEY) == ""
     assert state()["balances"] == {ADDR_MINER: 19_000, ADDR_BOB: 29_000}
+
+
+def test_busy_chain_tip_lag_is_not_a_gap():
+    """
+    Regression (pilot at target_bps 10): each delta ends at the node's newest chain blocks, which the raw loop fetches
+    on its next poll. Every pass applies the stored prefix and the coverage stays complete; nothing is applied twice.
+    """
+    chain = [("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])]
+    # (blocks the raw loop has stored, the delta from the durable cursor to the node's sink B4, applied cursor)
+    for stored, delta, cursor in ((2, chain, "B2"), (3, chain[1:], "B3"), (4, chain[2:], "B4")):
+        store_blocks(*BLOCKS[:stored])
+        assert apply(accepted(*delta)) == h(cursor)
+        assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+        assert state()["cursor"] == h(cursor)
+    assert state()["balances"] == {ADDR_MINER: 19_000, ADDR_BOB: 29_000}
+
+
+def test_tip_reorg_to_unfetched_blocks_is_lag_but_removal_without_added_blocks_is_a_gap():
+    store_blocks(*BLOCKS[:3])
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"])))
+    before = state()
+    # the selected chain moved to B3x, which the raw loop has not fetched yet: nothing changes, no gap
+    assert apply(accepted(("B3x", ["pay"]), removed=("B3",))) is None
+    assert state() == before
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+    # a removal the node cannot follow with any added block is still a gap
+    assert apply(accepted(removed=("B3",))) is None
+    assert state() == before
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "acceptance_data_incomplete"
 
 
 def test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_run():

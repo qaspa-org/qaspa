@@ -470,8 +470,9 @@ def test_output_without_address_does_not_stall_the_mapping(node):
 def test_mapping_backlog_and_coverage_views_join_in_the_readiness_reason(node, monkeypatch):
     import TxAddrMappingUpdater as mapper_module
     monkeypatch.setattr(mapper_module, "LIMIT", 1)
-    ingest(node, "B1", "B2", "B3")
-    node.select([("B1", []), ("B2", ["cb1"]), ("B3b", ["pay"])])  # B3b not stored: acceptance stops at B2
+    ingest(node, "B1", "B2", "B3", "B3c")
+    # B3b not stored but the later chain block B3c is (a gap, not tip lag): acceptance stops at B2
+    node.select([("B1", []), ("B2", ["cb1"]), ("B3b", ["pay"]), ("B3c", [])])
     accept(node)
     mapping_pass()
     assert KeyValueStore.get(INCOMPLETE_KEY) == "missing_accepting_block,address_mapping_behind"
@@ -762,6 +763,33 @@ def test_final_payment_is_applied_within_the_flush_bound(node, monkeypatch, traf
     print(f"measured flush+acceptance latency ({traffic} later blocks): {latency} simulated s")
     assert latency <= FLUSH_BOUND_SECONDS
     ingest(node, *node.observed)  # what was served but still queued when the run stopped (a restart stores it)
+    check(node)
+
+
+def test_anticone_order_and_tip_lag_never_report_a_gap(node, monkeypatch):
+    """
+    Regression (pilot at target_bps 10, /ready stuck on missing_accepting_block while mining ran): the node lists the
+    sink's anticone children first, and the chain keeps growing past what the raw loop has fetched. Clusters are
+    stored ancestors first, and the acceptance pass that runs between commits and polls never reports a gap.
+    """
+    import BlocksProcessor as bp_module
+    for i, name in enumerate(("B1", "B2", "B3", "B4")):
+        b = {**PLAN[name], "header": {**PLAN[name]["header"], "blueWork": format(i + 1, "x")}}
+        monkeypatch.setitem(PLAN, name, b)
+    monkeypatch.setattr(bp_module, "CLUSTER_SIZE_INITIAL", 2)  # B1+B2, then B3 alone: a split between B4 and B3
+    reasons, stored_order = [], []
+    real_set_coverage, real_add = KeyValueStore.set_coverage, BlocksProcessor._add_blocks
+    monkeypatch.setattr(KeyValueStore, "set_coverage",
+                        lambda view, reason, session=None: (reasons.append((view, reason)),
+                                                            real_set_coverage(view, reason, session))[1])
+    monkeypatch.setattr(BlocksProcessor, "_add_blocks",
+                        lambda self, s: (stored_order.extend(b.hash for b in self.blocks_to_add), real_add(self, s))[1])
+    node.observed = ["B1", "B2", "B4", "B3"]  # B4 before its parent B3, as in the node's anticone listing
+    node.select(CHAIN_SPEND)
+    run_indexer(node, cursor_at("B4"))
+    assert stored_order.index(h("B3")) < stored_order.index(h("B4"))
+    assert ("acceptance", "missing_accepting_block") not in reasons, reasons
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
     check(node)
 
 

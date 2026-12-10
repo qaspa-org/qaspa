@@ -147,20 +147,29 @@ def apply_virtual_chain_response(s, response, start_hash):
     # the stored prefix of added chain blocks: each block and every transaction it accepts must be stored
     prefix = []
     incomplete = ""
-    for item in accepted:
+    for i, item in enumerate(accepted):
         block = blocks.get(item['acceptingBlockHash'])
         tx_ids = item.get('acceptedTransactionIds') or []
         if block is None:
-            incomplete = "missing_accepting_block"
+            # The delta reaches the node's current sink. The raw loop (getBlocks walks the selected chain in order)
+            # has not fetched the chain blocks that arrived after its last poll: on a busy chain that is every pass.
+            # A trailing run of unstored chain blocks is that lag, not a gap; it is applied on a later pass, and /ready
+            # bounds it by freshness (cursor DAA vs the node's DAA). An unstored chain block followed by a stored one
+            # was passed over by the raw walk: that is a gap.
+            if any(x['acceptingBlockHash'] in blocks for x in accepted[i + 1:]):
+                incomplete = "missing_accepting_block"
+            else:
+                _logger.debug("%d newest chain block(s) not stored yet; applying the stored prefix", len(accepted) - i)
             break
         if not _all_transactions_stored(s, tx_ids):
             incomplete = "missing_accepted_transactions"
             break
         prefix.append((block, tx_ids))
 
-    # Without an applicable added block the cursor cannot move past removed blocks. Preserve all monetary effects,
-    # expose the coverage gap (including when a pruned source can never supply it) and retry the same cursor.
-    if not prefix and response.get("removedChainBlockHashes") and not incomplete:
+    # Without an added block the cursor cannot move past removed blocks. Preserve all monetary effects, expose the
+    # coverage gap (including when a pruned source can never supply it) and retry the same cursor. Added blocks that
+    # are only not fetched yet (a reorg at the tip) are lag, as above.
+    if not prefix and response.get("removedChainBlockHashes") and not incomplete and not accepted:
         incomplete = "acceptance_data_incomplete"
     KeyValueStore.set_coverage("acceptance", incomplete, session=s)
     if incomplete:

@@ -34,6 +34,22 @@ FLUSH_BOUND_SECONDS = MAX_QUEUE_SECONDS + IDLE_POLL_SECONDS + CLUSTER_WAIT_SECON
 _now = time.monotonic
 
 
+def _topological(response):
+    """
+    (index, hash) of a getBlocks response, ancestors before descendants. The node appends the sink's anticone in
+    breadth-first order from the tips (children before parents), and blocks are committed in clusters of the iteration
+    order: a child could be durable while its parent still waits in the queue. A block has more blue work than each of
+    its parents, so a stable sort by blue work keeps every committed prefix closed under ancestry; acceptance relies on
+    that to tell a chain block the raw walk has not reached yet from one it skipped.
+    """
+    hashes = response.get("blockHashes", [])
+    try:
+        work = [int(response["blocks"][i]["header"]["blueWork"], 16) for i in range(len(hashes))]
+    except (IndexError, KeyError, TypeError, ValueError):
+        return list(enumerate(hashes))  # no blue work to order by: the node's order
+    return sorted(enumerate(hashes), key=lambda item: work[item[0]])
+
+
 class BlocksProcessor(object):
     """
     BlocksProcessor polls kaspad for blocks and adds the meta information and it's transactions into database.
@@ -120,8 +136,8 @@ class BlocksProcessor(object):
             if not self.synced:
                 daginfo = await self.client.request("getBlockDagInfoRequest", {})
 
-            # go through each block and yield
-            for i, _ in enumerate(resp["getBlocksResponse"].get("blockHashes", [])):
+            # go through each block and yield, ancestors first (see _topological)
+            for i, _ in _topological(resp["getBlocksResponse"]):
 
                 if not self.synced:
                     tip_hashes = daginfo.get("getBlockDagInfoResponse", {}).get("tipHashes", [])
