@@ -190,7 +190,14 @@ class LifecycleLock(unittest.TestCase):
         Path(self.home, "pilot.env").write_text(
             "PILOT_INSTANCE=t1\nPILOT_NODE1_RPC=127.0.0.1:1\nPILOT_NODE1_BORSH=127.0.0.1:2\n"
             "PILOT_NODE2_RPC=127.0.0.1:3\nPILOT_NODE3_RPC=127.0.0.1:4\nPILOT_NODE1_APPDIR=/nonexistent\n")
-        self.env = {**os.environ, "QASPA_HOME": self.home}
+        # reset names its database before the prompt; these lock cases need no server: a stand-in psql answers
+        Path(self.home, "services.env").write_text("DATABASE_URL=postgresql://stub@127.0.0.1:1/stub\n")
+        stub = Path(self.home, "stub-bin")
+        stub.mkdir()
+        (stub / "psql").write_text('#!/bin/sh\ncase " $* " in *" -f - "*) cat >/dev/null ;; esac\n'
+                                   'echo "stub (oid 1) on 127.0.0.1:1"\n')
+        (stub / "psql").chmod(0o755)
+        self.env = {**os.environ, "QASPA_HOME": self.home, "PATH": f"{stub}:{os.environ['PATH']}"}
         self.lock = Path(self.home, "pilot.lock")
 
     def pilot(self, *args, stdin=""):
@@ -257,6 +264,134 @@ class LifecycleLock(unittest.TestCase):
             self.assertFalse(self.held(), "the service holds the lifecycle lock")
         finally:
             os.kill(pid, 9)
+
+
+WRITER_LOCK_ID = 0x7161737061_00
+DB_URL = os.getenv("PREFLIGHT_TEST_DATABASE_URL")
+
+
+def psql(url, *sql, check=True):
+    args = ["psql", url, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"] + [a for q in sql for a in ("-c", q)]
+    return subprocess.run(args, capture_output=True, text=True, check=check, timeout=60).stdout.strip()
+
+
+@unittest.skipUnless(BOOT_ID.exists() and DB_URL, "Linux, util-linux flock and PREFLIGHT_TEST_DATABASE_URL required")
+class ResetDatabaseOwnership(unittest.TestCase):
+    """
+    `pilot.sh reset` empties a database, so the per-home lock is not enough: two installations (homes) configured with
+    one database, or a separately started indexer, must make it refuse, before the prompt and again inside the DDL
+    transaction, without changing any row or the schema. A disposable database on PREFLIGHT_TEST_DATABASE_URL's server.
+    """
+    NAME = "qaspa_reset_owner_test"
+
+    def setUp(self):
+        self.url = DB_URL.rsplit("/", 1)[0] + "/" + self.NAME
+        psql(DB_URL, f"DROP DATABASE IF EXISTS {self.NAME} WITH (FORCE)", f"CREATE DATABASE {self.NAME}")
+        psql(self.url, "CREATE TABLE vars (key varchar PRIMARY KEY, value text)",
+             "INSERT INTO vars VALUES ('vspc_last_start_hash', 'cursor-1'), ('network_name', 'pq-devnet-1')",
+             "CREATE TABLE blocks (hash text PRIMARY KEY)", "INSERT INTO blocks VALUES ('b1'), ('b2')")
+        self.before = self.fingerprint()
+        self.homes = {name: self.home(name) for name in ("a", "b")}
+        self.holders = []
+
+    def tearDown(self):
+        for p in self.holders:
+            p.kill()
+            p.wait()
+        psql(DB_URL, f"DROP DATABASE IF EXISTS {self.NAME} WITH (FORCE)")
+
+    def home(self, instance):
+        home = Path(tempfile.mkdtemp())
+        (home / "run").mkdir()
+        (home / "pilot.env").write_text(
+            f"PILOT_INSTANCE={instance}\nPILOT_NODE1_RPC=127.0.0.1:1\nPILOT_NODE1_BORSH=127.0.0.1:2\n"
+            "PILOT_NODE2_RPC=127.0.0.1:3\nPILOT_NODE3_RPC=127.0.0.1:4\nPILOT_NODE1_APPDIR=/nonexistent\n")
+        (home / "services.env").write_text(f"DATABASE_URL={self.url}\n")
+        return home
+
+    def fingerprint(self):
+        return psql(self.url, "SELECT coalesce(string_agg(table_name, ',' ORDER BY table_name), '') FROM "
+                    "information_schema.tables WHERE table_schema = 'public'",
+                    "SELECT string_agg(key || '=' || value, ',' ORDER BY key) FROM vars",
+                    "SELECT string_agg(hash, ',' ORDER BY hash) FROM blocks")
+
+    def reset(self, instance, typed=None):
+        return subprocess.run(["bash", str(HERE / "pilot.sh"), "reset", instance], input=f"{typed or instance}\n",
+                              env={**os.environ, "QASPA_HOME": str(self.homes[instance])},
+                              capture_output=True, text=True, timeout=120)
+
+    def hold(self, lock):
+        """Another installation's session on the database: its indexer (writer lock) or e.g. its API."""
+        sql = [f"SELECT pg_advisory_lock({WRITER_LOCK_ID})"] if lock else []
+        p = subprocess.Popen(["psql", self.url, "-X", "-q", "-v", "ON_ERROR_STOP=1",
+                              *[a for q in sql + ["SELECT pg_sleep(600)"] for a in ("-c", q)]],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.holders.append(p)
+        query = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted" if lock else
+                 "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                 " AND wait_event = 'PgSleep'")
+        for _ in range(100):
+            if psql(self.url, query) != "0":
+                return p
+            time.sleep(0.1)
+        self.fail("the other session never started")
+
+    def assert_unchanged(self):
+        self.assertEqual(self.fingerprint(), self.before)
+
+    def test_writer_lock_id_is_the_indexers(self):
+        source = (HERE.parent / "indexer" / "dbsession.py").read_text()
+        self.assertRegex(source, r"\nWRITER_LOCK_ID = 0x7161737061_00\n")
+        self.assertIn(f"WRITER_LOCK_ID={WRITER_LOCK_ID}\n", (HERE / "pilot.sh").read_text())
+
+    def test_unused_database_is_named_in_the_confirmation_and_emptied(self):
+        r = self.reset("a")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        oid = psql(DB_URL, f"SELECT oid FROM pg_database WHERE datname = '{self.NAME}'")
+        self.assertIn(f"service database: {self.NAME} (oid {oid}) on ", r.stdout)
+        self.assertIn("RESET=DONE a", r.stdout)
+        self.assertEqual(psql(self.url, "SELECT to_regclass('public.vars') IS NULL"), "t")
+        self.assertEqual(len(list((self.homes["a"] / "backups").glob("qaspa-a-pre-reset-*.dump"))), 1)
+
+    def test_shared_database_with_another_installations_indexer_is_refused_before_the_prompt(self):
+        self.hold(lock=True)  # home b's indexer writes the database home a is configured with
+        r = self.reset("a")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("an indexer holds the writer lock of this database", r.stderr)
+        self.assertIn("is not exclusively this instance's; nothing changed", r.stderr)
+        self.assertNotIn("Type the instance name", r.stdout)
+        self.assert_unchanged()
+        self.assertFalse(list((self.homes["a"] / "backups").glob("*.dump")))
+
+    def test_shared_database_used_by_another_session_is_refused(self):
+        self.hold(lock=False)  # e.g. home b's API, configured with the same database
+        r = self.reset("a")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("other sessions use this database", r.stderr)
+        self.assert_unchanged()
+
+    def test_writer_started_during_the_confirmation_is_refused_inside_the_ddl_transaction(self):
+        out = Path(self.homes["a"], "reset.out")
+        with out.open("w") as stdout:
+            reset = subprocess.Popen(["bash", str(HERE / "pilot.sh"), "reset", "a"], text=True,
+                                     env={**os.environ, "QASPA_HOME": str(self.homes["a"])},
+                                     stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.PIPE)
+            try:
+                for _ in range(300):
+                    if "Type the instance name" in out.read_text():
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.fail("no prompt: " + out.read_text())
+                self.hold(lock=True)  # an indexer of another installation starts after the checks, before the DDL
+                _, err = reset.communicate("a\n", timeout=120)
+            finally:
+                reset.kill()
+        self.assertEqual(reset.returncode, 1, out.read_text() + err)
+        self.assertIn("an indexer holds the writer lock of this database", err)
+        self.assertIn("is not exclusively this instance's; nothing changed (dump ", err)
+        self.assert_unchanged()
+        self.assertEqual(len(list((self.homes["a"] / "backups").glob("qaspa-a-pre-reset-*.dump"))), 1)  # kept
 
 
 if __name__ == "__main__":

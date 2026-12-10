@@ -11,7 +11,8 @@
 #                                (exit 0 only when every service runs and /ready is ready)
 #   pilot.sh logs [NAME] [LINES] the tail of one service log, or of every log
 #   pilot.sh reset INSTANCE      services only: typed confirmation, pg_dump + diagnostics, then an empty service
-#                                database (schema and cursor gone). Never touches nodes, wallets or backups.
+#                                database (schema and cursor gone), only while no other session (and no indexer of
+#                                any installation) uses that database. Never touches nodes, wallets or backups.
 #
 # Requires QASPA_HOME (RUNBOOK.md layout: verified bundle, venvs, services.env) and $QASPA_HOME/pilot.env.
 set -euo pipefail
@@ -50,6 +51,44 @@ require_stopped() {
     done
 }
 stamp() { date -u +%Y%m%dT%H%M%SZ; }
+# The database a reset would empty, as the server names it: name, oid, server address and port. A reset dumps and
+# empties only the database it showed in its confirmation.
+DB_TARGET_SQL="current_database() || ' (oid ' || (SELECT oid FROM pg_database WHERE datname = current_database())
+    || ') on ' || coalesce(host(inet_server_addr()), 'local socket') || ':' || coalesce(inet_server_port()::text, '-')"
+# services/indexer/dbsession.py WRITER_LOCK_ID (0x7161737061_00): every running indexer holds it on its database
+WRITER_LOCK_ID=124663362511104
+# db_exclusive_sql: SQL that fails ("reset refused: ...") unless the database is still the confirmed :'target', no
+# indexer of any installation holds its writer lock, and no other session uses it. Run inside the reset transaction it
+# takes the writer lock until commit, so no indexer can start writing before the DDL is committed or rolled back.
+db_exclusive_sql() {
+    cat <<SQL
+SELECT set_config('qaspa.reset_target', :'target', true);
+DO \$\$
+DECLARE other text;
+BEGIN
+    IF $DB_TARGET_SQL IS DISTINCT FROM current_setting('qaspa.reset_target') THEN
+        RAISE EXCEPTION 'reset refused: the database is now %, not the confirmed %', $DB_TARGET_SQL,
+            current_setting('qaspa.reset_target');
+    END IF;
+    IF NOT pg_try_advisory_xact_lock($WRITER_LOCK_ID) THEN
+        RAISE EXCEPTION 'reset refused: an indexer holds the writer lock of this database (another installation or a separately started indexer)';
+    END IF;
+    FOR attempt IN 1..50 LOOP  -- up to 5 s: a session that just closed (this reset's own dump) may still be listed
+        PERFORM pg_stat_clear_snapshot();
+        SELECT string_agg(format('pid %s %s from %s %s', pid, usename, coalesce(host(client_addr), 'local socket'),
+                                 coalesce(nullif(application_name, ''), '-')), '; ' ORDER BY pid) INTO other
+            FROM pg_stat_activity
+            WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend';
+        EXIT WHEN other IS NULL;
+        PERFORM pg_sleep(0.1);
+    END LOOP;
+    IF other IS NOT NULL THEN
+        RAISE EXCEPTION 'reset refused: other sessions use this database (another installation?): %', other;
+    END IF;
+END
+\$\$;
+SQL
+}
 indexer_py() { (cd "$B/services/indexer" && INDEXER_LIVE_RPC=$NODE_RPC "$PY_INDEXER" "$@"); }
 preflight() {
     "$PY_INDEXER" -B "$B/services/release-bundle/preflight.py" --bundle "$B" --env "$QASPA_HOME/services.env" "$@" \
@@ -278,15 +317,24 @@ cmd_logs() {
 }
 
 cmd_reset() {
-    local name=${1:-} typed s keep server client dump
+    local name=${1:-} typed s keep server client dump target err
     [ "$name" = "$PILOT_INSTANCE" ] || die "usage: pilot.sh reset $PILOT_INSTANCE (the instance in $PILOT_ENV)"
     # held through the confirmation, the dump and the DDL: no start/configure/stop of this instance can interleave
     lifecycle_lock
     require_stopped
+    load_services_env
+    # The per-home lock and pid checks cover this installation only: the database itself must be unused by anyone else
+    target=$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -tAc "SELECT $DB_TARGET_SQL") && [ -n "$target" ] \
+        || die "the service database is unreachable; nothing changed"
+    db_exclusive_sql | psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -q -v target="$target" -f - \
+        >/dev/null || die "database $target is not exclusively this instance's; nothing changed"
     cat <<EOF
 Reset of the SERVICES side of instance $PILOT_INSTANCE:
-  - first a pg_dump of its service database into $BACKUPS, logs and diagnostics into $QASPA_HOME/reset-*;
-  - then its service database is emptied (schema, index rows and cursor); \`pilot.sh start\` re-indexes from Genesis.
+  - service database: $target
+  - first a pg_dump of that database into $BACKUPS, logs and diagnostics into $QASPA_HOME/reset-*;
+  - then that database is emptied (schema, index rows and cursor); \`pilot.sh start\` re-indexes from Genesis.
+    Refused, with the dump kept, if it is then another database, an indexer of any installation holds its writer
+    lock, or any other session uses it.
 Untouched: node data directories, wallets and wallet backups, $BACKUPS.
 This is not a chain reset. A chain reset is the owner's coordinated step (C/N launcher, every pilot node); after it,
 every wallet must reconcile its operations and history against the new chain before any further payment.
@@ -294,7 +342,6 @@ EOF
     printf 'Type the instance name to confirm: '
     read -r typed || true
     [ "$typed" = "$PILOT_INSTANCE" ] || die "confirmation did not match; nothing changed"
-    load_services_env
     umask 077
     keep=$QASPA_HOME/reset-$PILOT_INSTANCE-$(stamp)
     mkdir -p "$keep"
@@ -315,10 +362,16 @@ EOF
     pg_restore --list "$dump" >/dev/null || die "the pre-reset dump is unreadable; nothing changed"
     echo "pre-reset dump $dump ($(stat -c %s "$dump") bytes); diagnostics in $keep"
     require_stopped   # again, immediately before the destructive SQL
-    # one transaction: a failure after DROP rolls back to the intact schema
-    psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -q -c 'DROP SCHEMA public CASCADE' -c 'CREATE SCHEMA public' \
-        || die "the reset DDL failed and was rolled back; the service database is unchanged (dump $dump)"
-    printf 'reset of %s services at %s; pre-reset dump %s\n' "$PILOT_INSTANCE" "$(stamp)" "$dump" >"$keep/RESET.txt"
+    # one transaction: the target and ownership checks hold the writer lock through the DDL; a refusal or a failure
+    # after DROP rolls back to the intact schema
+    if ! err=$({ db_exclusive_sql; printf 'DROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n'; } |
+        psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -q -v target="$target" -f - 2>&1 >/dev/null); then
+        echo "$err" >&2
+        grep -q 'reset refused' <<<"$err" && die "database $target is not exclusively this instance's; nothing changed (dump $dump kept)"
+        die "the reset DDL failed and was rolled back; the service database is unchanged (dump $dump)"
+    fi
+    printf 'reset of %s services (database %s) at %s; pre-reset dump %s\n' "$PILOT_INSTANCE" "$target" "$(stamp)" "$dump" \
+        >"$keep/RESET.txt"
     echo "RESET=DONE $PILOT_INSTANCE: service database emptied; run \`pilot.sh start\` to re-index from Genesis"
 }
 
@@ -329,5 +382,5 @@ case "${1:-}" in
     status) cmd_status ;;
     logs) shift; cmd_logs "$@" ;;
     reset) shift; cmd_reset "$@" ;;
-    *) sed -n '2,16p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,17p' "$0" >&2; exit 2 ;;
 esac
