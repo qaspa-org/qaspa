@@ -62,6 +62,11 @@ The admin only observes by default:
   always send `Origin` on these requests, so a missing one means curl, websocat or the desktop app, which can reach
   the loopback port anyway. Any other origin gets 403, including a DNS-rebound name and `null`.
 
+The admin is private. The controller listens on `127.0.0.1:8090` by default, and Compose publishes it on
+`127.0.0.1` only. To reach it on a server, use an SSH tunnel such as `ssh -L 8090:127.0.0.1:8090 <host>` and open
+`http://127.0.0.1:8090/`. Do not publish the port. For now there is no login, and the checks above are the whole
+access model.
+
 For a throwaway local Docker devnet only, both sides can opt in to changes. From `testnet/`:
 
 ```bash
