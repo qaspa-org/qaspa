@@ -2175,10 +2175,38 @@ async fn test_utxo_index_view_tag_query() {
     assert_eq!(limited_utxos.entries.len(), 1, "Limit=1 should return exactly 1 UTXO");
     println!("Pagination test passed: limit=1 returned 1 entry");
 
-    // If there's a next_cursor, we can paginate
-    if let Some(cursor) = limited_utxos.next_cursor {
-        let next_page = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, Some(cursor), Some(10)).await.unwrap();
-        println!("Pagination: next page has {} entries", next_page.entries.len());
+    // Walk every page at small limits. The cursor denotes the first row not
+    // returned by the previous page, so it must be included by the next query.
+    for page_size in [1u64, 2u64] {
+        let mut cursor = None;
+        let mut paginated = Vec::new();
+        let mut page_count = 0usize;
+        loop {
+            let page = client
+                .get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, cursor, Some(page_size))
+                .await
+                .unwrap();
+            page_count += 1;
+            assert!(page_count <= stealth_utxos.entries.len() + 1, "pagination must terminate");
+            paginated.extend(page.entries);
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+
+        assert_eq!(
+            paginated.len(),
+            stealth_utxos.entries.len(),
+            "all pages at limit={page_size} must contain the complete result without duplicates"
+        );
+        for expected in &stealth_utxos.entries {
+            assert_eq!(
+                paginated.iter().filter(|entry| entry.outpoint == expected.outpoint).count(),
+                1,
+                "each outpoint must appear exactly once across limit={page_size} pages"
+            );
+        }
     }
 
     println!("Stealth UTXO view tag query test PASSED!");
