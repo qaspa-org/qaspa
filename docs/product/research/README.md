@@ -196,6 +196,14 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 
 - [RQ-19 network bootstrap/routing source collection v6](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) — DNS seed/peer discovery, Qaspa's inherited network identity/bootstrap source audit, layered network identity/transport/address types, ASN-aware peer grouping, eclipse/BGP/routing attacks and Testnet/Mainnet evidence needs.
 
+### Operator onboarding and release experience
+
+- [Operator onboarding decision study, updated 11 December](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md) — node/Bridge/ASIC roles, native and container alternatives, current-source corrections, artifact trust, storage-aware upgrades, honest status, hardware failover and scoped LOC estimates.
+- [Evidence and proposed experiments](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md) — immutable source ledger, primary references, clean-host/lifecycle/recovery/resource/device observations and non-author rehearsal mapped to existing P3-06/07/08, D02/D13/D18 and G5/G9.
+- [Historical research rounds](QASPA_OPERATOR_ONBOARDING_HISTORY_2026-12-10.md) — preserved original observations; superseded present-tense claims are not current readiness evidence.
+
+This is research within the existing release/operator scope, not a new RQ, protocol contract, installer, CI gate or public launch authorization.
+
 ### Process and branch integrity
 
 - [Branch plan integrity](BRANCH_PLAN_INTEGRITY_2026-12-07.md) — branch-local plan preservation and agent handoffs.
