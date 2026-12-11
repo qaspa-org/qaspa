@@ -111,8 +111,54 @@ class _ClusterSection extends StatelessWidget {
             onRetry: store.refresh,
           );
         }
-        return ClusterStatsGrid(store: store);
+        final lastSample = store.stats?.timestamp;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (store.isStale) ...[
+              _StaleBanner(lastSample: lastSample),
+              const SizedBox(height: AdminSpacing.sm),
+            ],
+            ClusterStatsGrid(store: store),
+          ],
+        );
       },
+    );
+  }
+}
+
+/// Says the cluster values are unknown because the controller was lost after the last sample.
+class _StaleBanner extends StatelessWidget {
+  final DateTime? lastSample;
+
+  const _StaleBanner({required this.lastSample});
+
+  @override
+  Widget build(BuildContext context) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    final at = lastSample == null
+        ? ''
+        : ' Last sample at ${two(lastSample!.hour)}:${two(lastSample!.minute)}:${two(lastSample!.second)}.';
+    return Container(
+      padding: const EdgeInsets.all(AdminSpacing.sm),
+      decoration: BoxDecoration(
+        color: AdminColors.warning.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(AdminSpacing.sm),
+        border: Border.all(color: AdminColors.warning),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_off_outlined, color: AdminColors.warning),
+          const SizedBox(width: AdminSpacing.sm),
+          Expanded(
+            child: Text(
+              'Cluster stats unknown: no connection to the testnet controller.$at '
+              'Waiting for a new sample.',
+              key: const Key('cluster-stats-stale'),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

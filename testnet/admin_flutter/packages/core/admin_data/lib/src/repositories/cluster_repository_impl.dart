@@ -68,9 +68,44 @@ class ClusterRepositoryImpl implements ClusterRepository {
     );
   }
 
+  /// Each ClusterUpdated sample from the controller socket, and an error whenever that socket is lost (or is still
+  /// down when this is listened to): the shared events stream reconnects on its own and never errors or closes, so
+  /// without this a lost controller would leave the last sample looking current. The next sample after a reconnect
+  /// arrives as data again.
   @override
   Stream<ClusterStats> watchStats() {
-    return _wsClient.events
+    final samples = _samples(_wsClient.events);
+    StreamSubscription<ClusterStats>? samplesSub;
+    StreamSubscription<bool>? connectionSub;
+    late final StreamController<ClusterStats> controller;
+    void lost() => controller.addError(
+      const NetworkException(
+        'Lost the connection to the testnet controller',
+        statusCode: 0,
+      ),
+    );
+    controller = StreamController<ClusterStats>(
+      onListen: () {
+        samplesSub = samples.listen(
+          controller.add,
+          onError: controller.addError,
+          onDone: controller.close,
+        );
+        connectionSub = _wsClient.connectionState.listen((connected) {
+          if (!connected) lost();
+        });
+        if (_wsClient.isConnected == false) lost();
+      },
+      onCancel: () async {
+        await samplesSub?.cancel();
+        await connectionSub?.cancel();
+      },
+    );
+    return controller.stream;
+  }
+
+  Stream<ClusterStats> _samples(Stream<Map<String, dynamic>> events) {
+    return events
         .where((msg) => msg['type'] == 'ClusterUpdated')
         .map((msg) {
       try {

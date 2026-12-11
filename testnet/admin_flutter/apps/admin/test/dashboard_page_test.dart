@@ -281,6 +281,68 @@ void main() {
   );
 
   testWidgets(
+    'controller lost after a sample: the old values are not shown as current; the next sample is live again',
+    (tester) async {
+      ClusterStats stats(int running, double hashrate) => ClusterStats(
+        totalNodes: 3,
+        runningNodes: running,
+        syncedNodes: running,
+        totalMiners: 2,
+        runningMiners: 2,
+        totalBlockCount: 100,
+        virtualDaaScore: 100,
+        totalPeers: 4,
+        totalMempoolSize: 0,
+        totalHashrate: hashrate,
+        timestamp: DateTime(2026, 12, 11, 10, 20, 30),
+      );
+      final updates = StreamController<ClusterStats>.broadcast();
+      final requests = <Uri>[];
+      await _pumpPage(
+        tester,
+        cluster: _FakeCluster(
+          stats: () async => stats(3, 18.5),
+          watch: () => updates.stream,
+        ),
+        services: _readyServices(requests),
+      );
+      expect(find.text('3 running'), findsOneWidget);
+      expect(find.text('18.50 H/s'), findsOneWidget);
+      expect(find.byKey(const Key('cluster-stats-stale')), findsNothing);
+
+      // What ClusterRepositoryImpl.watchStats emits when the controller socket is lost.
+      updates.addError(
+        const NetworkException(
+          'Lost the connection to the testnet controller',
+          statusCode: 0,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('3 running'), findsNothing);
+      expect(find.text('18.50 H/s'), findsNothing);
+      expect(find.text('3'), findsNothing);
+      expect(find.text(ClusterStatsGrid.unknownValue), findsNWidgets(8));
+      expect(find.byKey(const Key('cluster-stats-stale')), findsOneWidget);
+      expect(find.textContaining('Last sample at 10:20:30'), findsOneWidget);
+      // No fabricated zeros either.
+      expect(find.text('0 running'), findsNothing);
+      expect(find.text('0.00 H/s'), findsNothing);
+      // The Services card reads the Services API directly and stays ready.
+      expect(find.text('ready'), findsOneWidget);
+
+      updates.add(stats(2, 9.0));
+      await tester.pump();
+      expect(find.byKey(const Key('cluster-stats-stale')), findsNothing);
+      expect(find.text(ClusterStatsGrid.unknownValue), findsNothing);
+      expect(find.text('2 running'), findsOneWidget);
+      expect(find.text('9.00 H/s'), findsOneWidget);
+
+      await _unmount(tester);
+      await updates.close();
+    },
+  );
+
+  testWidgets(
     'page left while the controller GET is pending: no subscription or state after it resolves; re-entry works',
     (tester) async {
       final pending = Completer<ClusterStats>();

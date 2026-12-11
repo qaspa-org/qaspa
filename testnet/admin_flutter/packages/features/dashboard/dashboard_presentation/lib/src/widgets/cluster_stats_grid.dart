@@ -7,6 +7,9 @@ import '../stores/dashboard_store.dart';
 class ClusterStatsGrid extends StatelessWidget {
   final DashboardStore store;
 
+  /// Shown in place of every value while the store's stats are stale.
+  static const unknownValue = '—';
+
   const ClusterStatsGrid({
     super.key,
     required this.store,
@@ -26,6 +29,10 @@ class ClusterStatsGrid extends StatelessWidget {
                   : constraints.maxWidth > 600
                       ? 2
                       : 1;
+          // A lost controller leaves only an old sample: show its values as unknown, never as current.
+          final stale = store.isStale;
+          String v(String current) => stale ? unknownValue : current;
+          String? sub(String current) => stale ? 'unknown' : current;
 
           return GridView.count(
             crossAxisCount: crossAxisCount,
@@ -37,55 +44,55 @@ class ClusterStatsGrid extends StatelessWidget {
             children: [
               StatCard(
                 title: 'Total Nodes',
-                value: '${store.totalNodes}',
+                value: v('${store.totalNodes}'),
                 icon: Icons.dns_outlined,
                 iconColor: AdminColors.info,
-                subtitle: '${store.runningNodes} running',
+                subtitle: sub('${store.runningNodes} running'),
               ),
               StatCard(
                 title: 'Total Miners',
-                value: '${store.totalMiners}',
+                value: v('${store.totalMiners}'),
                 icon: Icons.memory_outlined,
                 iconColor: AdminColors.secondary,
-                subtitle: '${store.runningMiners} active',
+                subtitle: sub('${store.runningMiners} active'),
               ),
               StatCard(
                 title: 'Block Count',
-                value: _formatNumber(store.totalBlockCount),
+                value: v(_formatNumber(store.totalBlockCount)),
                 icon: Icons.view_module_outlined,
                 iconColor: AdminColors.primary,
               ),
               StatCard(
                 title: 'Total Hashrate',
-                value: _formatHashrate(store.totalHashrate),
+                value: v(_formatHashrate(store.totalHashrate)),
                 icon: Icons.speed_outlined,
                 iconColor: AdminColors.warning,
               ),
               StatCard(
                 title: 'DAA Score',
-                value: _formatNumber(store.stats?.virtualDaaScore ?? 0),
+                value: v(_formatNumber(store.stats?.virtualDaaScore ?? 0)),
                 icon: Icons.timeline_outlined,
                 iconColor: AdminColors.success,
               ),
               StatCard(
                 title: 'Mempool Size',
-                value: '${store.stats?.totalMempoolSize ?? 0}',
+                value: v('${store.stats?.totalMempoolSize ?? 0}'),
                 icon: Icons.layers_outlined,
                 iconColor: AdminColors.error,
                 subtitle: 'transactions',
               ),
               StatCard(
                 title: 'Total Peers',
-                value: '${store.stats?.totalPeers ?? 0}',
+                value: v('${store.stats?.totalPeers ?? 0}'),
                 icon: Icons.hub_outlined,
                 iconColor: AdminColors.info,
               ),
               StatCard(
                 title: 'Synced Nodes',
-                value: '${store.stats?.syncedNodes ?? 0}',
+                value: v('${store.stats?.syncedNodes ?? 0}'),
                 icon: Icons.sync_outlined,
                 iconColor: AdminColors.success,
-                subtitle: 'of ${store.totalNodes}',
+                subtitle: sub('of ${store.totalNodes}'),
               ),
             ],
           );

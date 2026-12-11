@@ -39,6 +39,10 @@ abstract class _DashboardStore with Store {
   @computed
   bool get hasStats => stats != null;
 
+  /// The last sample is not current: the controller connection was lost, or a refresh failed, after it arrived.
+  /// Cleared by the next sample. (A plain getter over observables, so an Observer tracks it.)
+  bool get isStale => stats != null && error != null;
+
   @computed
   int get totalNodes => stats?.totalNodes ?? 0;
 
