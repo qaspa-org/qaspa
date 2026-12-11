@@ -133,7 +133,9 @@ the 502 from the controller and an operator hint; the cluster views work regardl
 
 ## Run locally
 
-Requires Flutter >= 3.35 (the lockfile pins vector_math 2.2.0).
+Requires Flutter >= 3.35 (checked with 3.35.0 and 3.35.7). `fl_chart` ^1.1.1 needs `vector_math` ^2.2.0, and Flutter
+3.32 pins `vector_math` 2.1.4, so `flutter pub get` fails there (checked with 3.32.8), although the pubspecs still
+declare `flutter: ">=3.32.0"`.
 
 ```bash
 cd testnet && make up          # Docker devnet + controller on http://127.0.0.1:8090/ (serves apps/admin/build/web)
