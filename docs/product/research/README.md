@@ -18,6 +18,10 @@
 
 - [Legacy L1 post-quantum transition debt and monetary continuity (11 Dec 2026)](LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md) — owner thesis, comparative evidence from BTC, ETH, BNB, XRP and SOL, with NEAR as an additional production comparator. Covers legacy ownership/rescue, freeze and recirculation, community dissent, measured migration costs, monetary/security-budget scenarios, **forced migration under threat of lockout as a major structural risk to financial sovereignty**, governance neutrality versus independent enforcement, the right to remain offline, counterarguments and Qaspa's clean-genesis differentiation. The [public ownership-first vision](../../../README.md#ownership-first-why-start-with-a-pq-genesis) records the owner's strategic position; the dossier separates that position from source evidence and retains the same product boundaries. This is a strategic evidence dossier, not a prediction of incumbent failure, an empirical exposure census, a new RQ/D-item, a protocol decision or a release gate.
 
+## Strategic research — fair-launch funding and ecosystem economics
+
+- [Fair-launch funding and the post-quantum market (11 Dec 2026)](FAIR_LAUNCH_FUNDING_AND_PQ_MARKET_2026-12-11.md) — dated non-normative research on grant eligibility, disclosed PQ investment, historical fair-launch funding mechanisms, potential paid open-source deliverables, financial boundaries and remaining market/adoption research. No funding award, partnership, listing, launch or protocol change is implied.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |
