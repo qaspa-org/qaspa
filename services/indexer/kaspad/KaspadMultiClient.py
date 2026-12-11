@@ -70,7 +70,7 @@ class KaspadMultiClient(object):
         seq = self._classifications
         identity = self.identity()
         results = await asyncio.gather(*[self._classify(k, identity) for k in self.kaspads])
-        for k, (state, session) in zip(self.kaspads, results):
+        for k, (state, session, is_synced, is_utxo_indexed) in zip(self.kaspads, results):
             if getattr(k, "classified", 0) > seq:
                 continue  # a newer pass already published this endpoint
             # A wrong-chain endpoint stays excluded; say so once per endpoint, naming it, until it changes
@@ -81,6 +81,7 @@ class KaspadMultiClient(object):
             if (state, session) != (getattr(k, "state", None), getattr(k, "session", None)):
                 k.generation = getattr(k, "generation", 0) + 1
             k.state, k.session, k.classified = state, session, seq
+            k.p2p_id, k.is_synced, k.is_utxo_indexed = session, is_synced, is_utxo_indexed
         states = [k.state for k in self.kaspads]
         # report the most specific reason: a wrong chain outranks lag, lag outranks an outage
         self.status = "" if "ok" in states else next(
@@ -91,22 +92,23 @@ class KaspadMultiClient(object):
                                                          states)))
 
     async def _classify(self, k, identity):
-        """(state, session): every identity query and the P2P id are read on one stream, so from one peer."""
+        """Classify one stream using only its own peer and readiness snapshot; publish nothing here."""
         try:
             async with k.stream() as stream:
                 info = _info(await stream.request("getInfoRequest"))
-                k.p2p_id, k.is_synced, k.is_utxo_indexed = (info.get("p2pId"), bool(info.get("isSynced")),
-                                                            bool(info.get("isUtxoIndexed")))
-                if not k.p2p_id:
-                    return "unknown_identity", None  # no peer identity to bind operations to
-                return await self._classify_session(stream.request, k, identity), k.p2p_id
+                session = info.get("p2pId")
+                is_synced = bool(info.get("isSynced"))
+                is_utxo_indexed = bool(info.get("isUtxoIndexed"))
+                if not session:
+                    return "unknown_identity", None, is_synced, is_utxo_indexed
+                state = await self._classify_session(stream.request, is_synced and is_utxo_indexed, identity)
+                return state, session, is_synced, is_utxo_indexed
         except Exception:  # EOF, error or timeout on the stream, or an unusable answer: verify again on the next pass
-            k.is_synced = k.is_utxo_indexed = False
-            return "unavailable", None
+            return "unavailable", None, False, False
 
-    async def _classify_session(self, request, k, identity):
+    async def _classify_session(self, request, ready, identity):
         if identity is None:  # bootstrap: bootstrap_identity verifies the selected node
-            return "ok" if k.is_synced and k.is_utxo_indexed else "lagging"
+            return "ok" if ready else "lagging"
         network, anchor, anchor_daa = identity
         dag = (await request("getBlockDagInfoRequest", {}))["getBlockDagInfoResponse"]
         if dag.get("error") or not dag.get("networkName"):
@@ -120,7 +122,7 @@ class KaspadMultiClient(object):
         if genesis is not None and genesis["header"].get("parents"):
             return "wrong_chain"
         if await self._block_or_none(request, anchor) is not None:  # a block hash commits to its whole past
-            return "ok" if k.is_synced and k.is_utxo_indexed else "lagging"
+            return "ok" if ready else "lagging"
         if anchor_daa is None:
             return "unknown_identity"
         if int(dag.get("virtualDaaScore") or 0) < anchor_daa:
