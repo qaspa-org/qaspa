@@ -1,0 +1,126 @@
+# Qaspa operator implementation handoff
+
+**Updated:** 11 December 2026. **Purpose:** bounded instructions for an assigned implementation of the [web-first operator plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md). This elaborates the same accepted operator scope and estimate; it adds no protocol decision, work-package ID, release gate or public deployment.
+
+**Current state:** research only. Cockpit integration, the shared one-shot helper and the operator workflow are proposed. Do not represent them as existing commands or start implementing from this research branch without a selected implementation base and assignment. The public wallet remains a separate workstream; its [client comparison](QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md) does not enlarge this task.
+
+## 1. Fixed result and exclusions
+
+Deliver three journeys: node-only; ASIC connected to an already qualified Bridge; and self-hosted node plus Bridge. Web is primary, with the same operations available locally for console automation/recovery.
+
+The first target is one declared Linux x86_64/systemd host profile, one administering operator and one named physical ASIC/firmware tuple when hardware evidence is claimed. Use stock Cockpit plus a small Qaspa extension and the existing Bridge view. Node-only requires no PostgreSQL, Services, Bridge or wallet; an external ASIC owner receives no host-administration account.
+
+Do not add a second supervisor/control stack, auth store, metrics database, worker inventory, generic execution queue, plugin/fleet platform, public miner portal or another installer/trust system. Protocol/genesis/seeds, new wallet clients, signer portability, pool accounting, desktop operator packaging and additional host platforms are outside this assignment.
+
+## 2. Intake before code
+
+The assigned integration owner records one short intake in the implementation PR/runbook:
+
+| Input | Required concrete value |
+|---|---|
+| Implementation baseline | Exact commit/tree containing the sources being changed, with existing owners and repository instructions rechecked |
+| Release source | Exact supplied artifact/source and trust inputs; the Services candidate and research branch are not interchangeable |
+| Profile | Existing controlled profile or owner-approved public profile, with its expected identity; no agent-invented network/HRP/genesis |
+| Host/test environment | Declared Linux image, architecture, systemd/Cockpit versions and disposable test target |
+| Resource ownership | One writer for every shared file/directory; owned test VM, units, data roots and port allocation |
+| Existing evidence | Relevant exact-SHA receipts and their limits; do not combine unrelated passing builds into a release claim |
+
+Research inspected master `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7`, Services #55 at `7161a5bf74d863b4aaea858edcbf3150c4cc5916` and Admin #73 at `942bcc1719a673ab041b2ca564d1a139885c9a5f`. Recheck them at implementation time. In particular, `services/release-bundle/` is supplied by the Services candidate and is absent from the PR #81 research tree at `9cdcd07`. Coordinate that handoff with its owner; do not independently recreate or merge the Services continuation.
+
+The first 1–2-day installed fit is already included in the estimate. Its first complete slice is:
+
+**Stock login → packaged Qaspa page → real structured node status → one owned service action → visible result/journal → console recovery.**
+
+Do not build the full page or parallel controllers before that slice settles the host transport, executable entry, permission path and small shared contract.
+
+## 3. Work order, owners and outputs
+
+These rows divide the existing work. They are not new product packages.
+
+| Order / work | Writer and source boundary | Output passed to the next work | How to verify completion |
+|---|---|---|---|
+| 1. Installed fit and intake | Integration owner; stock packages and one disposable target | Chosen host/session/API/helper approach, exact artifact inputs and writable paths | Record the complete first slice above, intended account/elevation, offline assets/CSP and remote-browser host access |
+| 2. Shared operation contract | One backend owner; existing RPC types/client, profile contract, systemd and release verification | One structured observation/result contract and permitted action set | Demonstrate one-shot status without creating/opening a wallet profile, an interactive prompt or signing initialization; consumers agree on fixtures |
+| 3. Role artifacts and units | Existing release owner; supplied `services/release-bundle/` and its workflow | Verified node-only and node-plus-Bridge packages, bootstrap, units and explicit data/config paths | Fresh installed artifact without an on-host checkout/compiler; node-only dependency exclusion; effective unit/path/permission checks |
+| 4. Shared operations and recovery | Backend owner; one helper entry selected by the fit | Status/config/apply/update/result/recovery operations used by both web and CLI | Rejected changes preserve usable state; one logical operation survives reconnect; compatible A→B retains data; unsupported DB transitions follow existing refusal/restore rules |
+| 5. Cockpit and Bridge presentation | Web owner consumes the contract; Bridge owner retains its DTO/assets | Three complete journeys with real states, settings, logs, update outcome and mining view | Browser actions change the intended installed service; host-local endpoints use the host channel; existing worker/share semantics and full payout are preserved |
+| 6. Installed E2E and teammate path | Test/integration owner consumes exact assembled artifacts and contract | Proposed workflow, safe disposable-target access, sanitized report and bounded cleanup | Real login/permissions, lifecycle, invalid config/artifact, A→B, interruption, web-down CLI recovery, declared guest reboot, software Stratum and ownership cases |
+| 7. Runbook and role observations | Documentation/integration owner; device/user execution remains attributable | Actual validated commands, vendor card and independent attempt receipts | Same qualified artifact; record active time, assistance and failures. Separate software, physical ASIC and human-usability evidence |
+
+After the first slice and contract, role packaging and web/Bridge presentation may proceed in parallel within assigned files. Installed E2E joins their exact outputs. Native database/profile changes or a new control backend are not silently added to make integration pass.
+
+## 4. One small contract
+
+Document the exact payload alongside the chosen implementation. Reuse existing core types and errors; do not invent a second node protocol or wallet authority.
+
+| Contract item | Required meaning |
+|---|---|
+| Target | Selected owned instance, configured endpoint and expected profile/identity |
+| Observation | Observation time, freshness and source; requested/effective settings where relevant |
+| Service state | Stopped/starting/running/fault plus actual unit outcome; executable launch is not chain readiness |
+| Chain state | Identity match, synchronization progress, observed synced, unavailable or stale; no false zero/default success |
+| Measurements | Defined units and explicit unavailable values; real filesystem capacity instead of the placeholder RPC disk zero |
+| Configuration | Supported fields, validation errors, restart implications and previous usable configuration |
+| Mutation | Bounded action/arguments, logical operation ID, pending/final/uncertain outcome and useful error |
+| Recovery | Inspect the original operation after disconnect; refuse conflicting repetition; CLI can use the same local operation when Cockpit is down |
+
+Presentation may hold input drafts and view state. The operation implementation remains the single authority for validation, apply, locking and final result. Use existing service mechanisms plus a narrow durable lock/result where needed, not a new daemon/database/queue.
+
+The current `cli/src/main.rs` is terminal-oriented; `cli/src/modules/rpc.rs` accesses its context's RPC client and prints Debug output. Reuse the clients/types, but **do not assume this is already a headless operator API**. The fit chooses the smallest suitable entry. A thin new executable entry is acceptable if necessary; a new supervisor or RPC protocol is not.
+
+## 5. Writable paths and shared files
+
+Choose final paths once during intake, then record a single writer for each:
+
+| Area | Placement / reuse rule |
+|---|---|
+| Release manifest, verifier and install workflow | Existing Services release owner; preserve its trust and artifact contract |
+| Shared operations | One narrow location selected after checking existing executable/client bootstrap; other agents consume it |
+| Cockpit files | One small extension directory; e.g. `services/release-bundle/operator/cockpit/` is a proposed placement, not an existing package or mandatory framework |
+| Units/config templates | Alongside the selected role packaging; no second canonical set in UI assets |
+| Bridge view | Existing `bridge/static/` and actual Bridge definitions remain canonical; coordinate adaptation with that owner |
+| Browser/installed tests | Extend the existing Playwright and verified-release patterns with a narrow operator spec/runner |
+| Documentation | Actual bootstrap/helper/E2E commands in the existing release runbook plus role-specific instructions |
+
+Do not fork Bridge assets into a separately maintained dashboard, build a second installer, or create a general VM-provisioning library. Public payout/profile parsing consumes the existing contract; wallet keys and backups never become operator configuration.
+
+## 6. Verification that matches the claim
+
+Use the [environment and teammate matrix](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md#testing-without-a-linux-workstation) and its practical completion observations.
+
+- Direct disposable Ubuntu VM jobs can qualify installed native login, systemd and browser behavior. Plain container/UI tests cannot claim the same host path.
+- Actual reboot requires a separate guest and an external controller/browser. A process kill or restarting a service is not reboot evidence.
+- Shared-server tests mutate only their guest. Resource limits, collision refusal and ownership-checked cleanup are required; an unrelated test sentinel and concurrent run resources remain intact.
+- The installed node/Bridge have one systemd owner. Pilot fixtures may run separately; do not put the same daemon under two managers.
+- A software Stratum wire client tests the installed Bridge path. Physical firmware persistence/fallback and reward/maturity/spend need the named hardware.
+- Native Wallet CLI may provide a covered public payout/test fixture. This does not qualify a public Flutter/TS wallet.
+- Automated UI success and independent human usability are separate observations.
+
+**Existing commands versus proposed interfaces.** The Services candidate already supplies `release.py verify --bundle DIR --expect-commit SHA`, its authenticated install rehearsal and live-chain browser runner. Use their documented scope. Verify the independent trust input before executing artifact-carried code, following the existing bootstrap. None of these commands is a completed Cockpit workflow.
+
+The implementation must publish its actual helper, install and operator-test invocations after they work. Logical action names and example locations in this handoff are proposed, not commands to paste today.
+
+### Completion receipt for each work item
+
+Return a short record in the existing PR/evidence location:
+
+1. Changed paths, writer and exact interface/artifact delivered.
+2. Source/artifact/profile/image identifiers and meaningful commands executed.
+3. PASS / FAIL / NOT RUN and bounded evidence for the actual scenario.
+4. Remaining input gaps, user-visible result and changed substantive implementation/config versus test LOC.
+5. Next consumer and the exact handoff, so another agent does not repeat the implementation.
+
+A passing isolated spec does not close installed integration. Queued/running/skipped tests are not PASS. Avoid unrelated broad test runs for a narrow change; execute the necessary affected scope and the integrated journey before its readiness claim.
+
+## 7. When a finding changes the work
+
+| Finding | Continue within scope | Boundary |
+|---|---|---|
+| Public profile/bootstrap is not supplied | Qualify mechanics on the existing controlled profile | Do not invent a public chain or advertise public readiness |
+| Services/artifact input is not integrated | Complete independent contract/UI/fixture preparation and coordinate the exact handoff | Do not create another Services continuation or assume the research tree contains that source |
+| Physical ASIC or human participant unavailable | Complete software preparation and report the missing observation | No fabricated hardware/non-author PASS |
+| Cockpit fit needs a fork or another control platform | Record the concrete incompatibility, compare the existing native-controller alternative and revise the affected estimate | Select one control path; never implement both in parallel |
+| Wallet/platform or consensus changes appear necessary | Return the exact consumer requirement to its existing owner | Do not absorb wallet, signer, protocol or public-infrastructure work into this task |
+| Shared-host capacity/access unavailable | Use an available disposable CI/VM target, or report that scenario NOT RUN | Do not stop foreign workloads, reboot the host or alter its global services |
+
+The handoff does not increase the operator scope or repeat its LOC estimate. The [single estimate](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md#5-scope-and-estimate) remains authoritative, including its conditional VM-adapter allowance. Re-estimate a demonstrated mismatch rather than quietly broadening the implementation.

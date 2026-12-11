@@ -4,7 +4,7 @@
 
 **Status:** implementation proposal and estimate within PR #81. This document records the requested product direction; the chosen integration remains subject to a bounded compatibility check. It does not add a new protocol decision, CI gate, public profile or deployment authorization.
 
-**Read with:** [decision study](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md), [source evidence](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md), [Phase 3](../phases/PHASE_3_SERVICES_RELEASE.md) and [launch acceptance](../LAUNCH_READINESS_CHECKLIST.md).
+**Read with:** [bounded agent handoff](QASPA_OPERATOR_AGENT_HANDOFF_2026-12-11.md), [decision study](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md), [source evidence](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md), [Phase 3](../phases/PHASE_3_SERVICES_RELEASE.md) and [launch acceptance](../LAUNCH_READINESS_CHECKLIST.md).
 
 ## 1. Deliverable and first supported scope
 
@@ -153,6 +153,8 @@ A one- or two-day compatibility check reduces the largest uncertainty. It does n
 
 ## 6. Integrated sequence and evidence
 
+Before distributing implementation work, use the [bounded agent handoff](QASPA_OPERATOR_AGENT_HANDOFF_2026-12-11.md): exact implementation base and inputs, one writer per shared path, the first vertical slice, one operation contract, concrete outputs and scenario-specific verification. It elaborates these same steps and estimate; it does not add product scope. The release candidate and research tree are not one source baseline, and the current terminal CLI is not assumed to be a ready headless operator API.
+
 1. **Prove the reused host path.** Perform the bounded check above on one target; fix the exact package/permission/API choice before building more screens.
 2. **Package roles and common operations.** Reuse release trust, node client, config and data recovery; qualify console recovery before exposing the same operations in the page.
 3. **Connect the three web journeys.** Add the Qaspa page and reuse the Bridge mining view, with local assets and actual readiness/error semantics.
@@ -238,6 +240,8 @@ Future clients should call the **same Rust wallet operations and Core signer/cod
 This requires more than wiring FFI or changing logos: the Flutter repository currently exposes mnemonic-oriented creation, while Stage B uses Core-defined independent covered PQ keys. Follow the existing key/profile/backup contract; do not introduce new derivation or classical fallback. The Linux signing restriction is an implementation/support boundary, not evidence that ML-DSA is inherently impossible on another platform. Removing the guard alone is not qualification.
 
 Existing authority remains [Phase 1](../phases/PHASE_1_PQ_WALLET.md), [Wallet execution](../execution/WALLET.md), [Wallet goal](../execution/WALLET_GOAL.md), [recovery contract](../details/WALLET_RECOVERY.md) and [MVP scope](../QASPA_MVP.md). The roadmap separates one selected native Flutter target from later multi-platform/app-store delivery. Merged #58's recovery continuation does not become a new Flutter assignment. The public-wallet backlog and estimate must be reconciled there; do not create a second wallet plan here.
+
+The separate [Flutter-versus-TypeScript client comparison](QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md) records current readiness, actual source gaps and matched estimates excluding quick scaffolding. It considers the owner's TS direction without authorizing a rewrite or duplicating the Wallet plan.
 
 Wallet client delivery and additional-platform qualification are **excluded from the operator LOC/time totals**. Operator testing may reuse the existing native Wallet as a fixture and payout provider; it does not close public-wallet acceptance.
 

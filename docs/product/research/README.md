@@ -196,8 +196,13 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 
 - [RQ-19 network bootstrap/routing source collection v6](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) — DNS seed/peer discovery, Qaspa's inherited network identity/bootstrap source audit, layered network identity/transport/address types, ASN-aware peer grouping, eclipse/BGP/routing attacks and Testnet/Mainnet evidence needs.
 
+### Wallet clients and shared SDK
+
+- [Flutter readiness and TypeScript client comparison, 11 December](QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md) — current source inventory, readiness by direction, reusable Rust API/platform foundation, shared UI limits and matched substantive LOC estimates. Wallet remains separate from operator delivery; this is not approval to replace Flutter or a second wallet implementation plan.
+
 ### Operator onboarding and release experience
 
+- [Bounded operator agent handoff](QASPA_OPERATOR_AGENT_HANDOFF_2026-12-11.md) — implementation intake, exact source/artifact handoffs, one writer and shared operation contract, dependency order, bounded outputs and verification; no scope or estimate expansion.
 - [Web-first delivery and reuse plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md) — owner priority: browser setup and real management, console recovery, stock host-console reuse, existing Bridge, isolated CI/teammate E2E without a personal Linux PC, shared-wallet boundary and one nonduplicated implementation estimate.
 - [Operator onboarding decision study, updated 11 December](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md) — roles, runtime alternatives, storage-aware updates, honest status and hardware qualification; current scope follows the web-first plan.
 - [Evidence and proposed experiments](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md) — source ledger, external reuse boundaries, exact execution receipts, CI isolation and actual Flutter/SDK/platform gaps; missing installed-web/device/user observations remain under existing acceptance.

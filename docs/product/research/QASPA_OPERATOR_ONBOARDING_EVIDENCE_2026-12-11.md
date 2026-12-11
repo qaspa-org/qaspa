@@ -324,6 +324,12 @@ The current merged status comes from PR metadata; older dated execution/status t
 
 **Existing scope:** [Phase 1](../phases/PHASE_1_PQ_WALLET.md), [WALLET.md](../execution/WALLET.md), [WALLET_GOAL.md](../execution/WALLET_GOAL.md), [WALLET_RECOVERY.md](../details/WALLET_RECOVERY.md), [QASPA_MVP.md](../QASPA_MVP.md). One native Flutter client and later multi-platform releases are already distinct roadmap scopes. Re-estimate their real gaps in that workstream; do not add public-wallet implementation to the operator total or treat this research as approval to remove platform restrictions.
 
+### Follow-up client assessment
+
+The [separate wallet client comparison](QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md) deepens E20 with a complete Flutter source inventory, current Dart/Core address mismatch, native-bound history layer, missing durable-operation presentation and the distinction between structural/mock tests and actual GUI qualification. Readiness percentages and remaining LOC there are explicit engineering estimates, not measured completion. It compares Flutter and TS at equal scope, excludes quick scaffolding and counts shared Rust/platform work once.
+
+The [operator agent handoff](QASPA_OPERATOR_AGENT_HANDOFF_2026-12-11.md) operationalizes the existing proposal with intake, ownership, dependencies and exact evidence expectations. It creates no implementation, extra release gate or Wallet assignment.
+
 ## Proposed experiments
 
 These are proposed observations for later authorized work, **not new CI or release gates**. The defaults below are candidate methods to refine with the existing owners. No runtime experiment in this section is reported as executed by this research.
