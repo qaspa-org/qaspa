@@ -32,6 +32,8 @@
 
 - **Decision-facing synthesis:** [Monetization strategy and evidence-led roadmap (11 Dec 2026)](QASPA_MONETIZATION_STRATEGY_AND_ROADMAP_2026-12-11.md) — ranked 14 funding/revenue/adoption hypotheses, low-capital validation experiments, cash/runway sensitivities, conditional 3/6/12/24-month horizons and stop criteria. No owner-approved spending, partner, release or implementation decision.
 
+- [PQ sponsorship, grant qualification and procurement evidence (11 Dec 2026)](PQ_SPONSORSHIP_AND_GRANT_QUALIFICATION_2026-12-11.md) — fresh market changes, research-grant precedent, primary-source eligibility, sponsorship rules and paid qualification hypotheses. No applications, client commitments or protocol changes.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |

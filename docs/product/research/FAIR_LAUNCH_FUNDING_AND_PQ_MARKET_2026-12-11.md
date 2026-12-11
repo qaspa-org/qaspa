@@ -1,6 +1,6 @@
 # Qaspa: fair-launch funding and the post-quantum market
 
-**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2 with passes 3–7 cross-references; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
+**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2 with passes 3–8 cross-references; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
 
 ## 1. Executive decision surface
 
@@ -146,7 +146,7 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 
 | Area | Current evidence | Next independent check |
 |---|---|---|
-| A: Funding and sponsor mechanics | Pass 2 primary-source scan; [pass 5](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md) adds dated local accelerator intake and funding instrument boundaries | Re-check exact applicant/cost/AI eligibility, available grant budget and deadlines before application; none sent |
+| A: Funding and sponsor mechanics | Pass 2 primary-source scan; [pass 5](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md) adds dated local accelerator intake and funding instrument boundaries; [pass 8](PQ_SPONSORSHIP_AND_GRANT_QUALIFICATION_2026-12-11.md) adds grant/sponsor eligibility and primary Horizon evidence | Re-check exact applicant/cost/AI eligibility, available grant budget and deadlines before application; none sent |
 | B: Historical fair-launch economics | [Market access pass 3](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md): dated exchange trajectories; primary listings plus secondary early history | Exact early historical telemetry unavailable; mining economics and survival bias remain |
 | C: Investor landscape | [Pass 5](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md): prioritized routes, verified portfolio precedents, differentiated pitch and conflicts | Direct fund mandate/check size/eligibility verification before any outreach; no termsheets or contacts |
 | D: Exchange integration | [Pass 3 venue matrix](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md#3-venue-candidate-matrix-not-approved-counterparties), current terms, market observations and readiness package | Confirm venue legal status, individual terms and native-chain acceptance before any action |
@@ -169,5 +169,6 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 - [x] Initial investor routes and legal/entity evidence (A/C/H); exact eligibility, legal opinion and actual contact remain unverified.
 - [x] Initial mining and user adoption evidence and arithmetic scenarios (G); no mining profitability or partner claims.
 - [x] Initial consolidated recommendation, downside operating model and conditional roadmap (I); independent review remains open.
+- [x] Pass 8: primary-source grant refresh, negative eligibility screen and procurement/sponsor models; no applications or eligibility determination.
 
 This report records research, not approvals, forecasts, investment solicitation, production claims or a new implementation requirement.

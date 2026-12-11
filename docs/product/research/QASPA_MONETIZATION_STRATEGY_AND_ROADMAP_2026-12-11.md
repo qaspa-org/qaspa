@@ -2,6 +2,8 @@
 
 **Date:** 2026-12-11. **Status:** non-normative synthesis, not owner-approved execution, expenditure, commercial terms, launch, investment advice or protocol decision. Uses [funding and PQ market](FAIR_LAUNCH_FUNDING_AND_PQ_MARKET_2026-12-11.md), [market access](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md), [commercial product validation](PQ_COMMERCIAL_PRODUCT_VALIDATION_2026-12-11.md), [funding/entity boundaries](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md) and [miner/adoption economics](MINER_AND_USER_ADOPTION_ECONOMICS_2026-12-11.md). Existing launch readiness and Decision Register remain authoritative. No actual client, award, partner, listing, equity round or executable coin market is established.
 
+**Pass 8 evidence update:** [sponsor and grant qualification](PQ_SPONSORSHIP_AND_GRANT_QUALIFICATION_2026-12-11.md) confirms new PQ research-funding precedents and a primary €19m Horizon topic, adds a conditional January 2027 PhotonQBoost route, and documents December Ethereum roadmap acceleration and Strongpoint product competition. Rankings remain conditional on buyer validation and actual eligibility; program budgets are not available Qaspa cash.
+
 ## 1. Recommendation: three engines, independently valid
 
 **Funding engine:** milestone sponsorship, grants and eventually equity in a legitimate commercial business. Fund specific public-good R&D and existing roadmap work. Restricted grant capital is not profit; equity entails dilution and obligations.
