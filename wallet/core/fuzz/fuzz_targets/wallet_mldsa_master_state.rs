@@ -67,6 +67,7 @@ impl MasterMachine {
     fn apply(&mut self, cmd: Command) {
         let before_anchor = self.anchor;
         let before_status = self.status;
+        let before_links = self.stealth_links.clone();
 
         match cmd {
             Command::Create(seed) => {
@@ -80,7 +81,8 @@ impl MasterMachine {
                 self.status = Status::Active;
                 self.locked = false;
                 self.rotations = 0;
-                self.stealth_links.clear();
+                // Existing stealth accounts remain bound to the anchor they were
+                // originally linked to; creating a new master must not rewrite them.
             }
             Command::Rotate => {
                 if self.status == Status::Revoked {
@@ -105,11 +107,15 @@ impl MasterMachine {
             }
             Command::AttachStealth(id) => {
                 if let Some(anchor) = self.anchor {
-                    if let Some(existing) = self.stealth_links.get(&id) {
-                        // Stealth account must not hop between anchors.
-                        assert_eq!(existing, &anchor);
-                    } else {
-                        self.stealth_links.insert(id, anchor);
+                    match self.stealth_links.get(&id) {
+                        Some(existing) if existing != &anchor => {
+                            // Production rejects re-linking an existing stealth
+                            // account to a different master; model that as a no-op.
+                        }
+                        Some(_) => {} // Idempotent link to the same master.
+                        None => {
+                            self.stealth_links.insert(id, anchor);
+                        }
                     }
                 }
             }
@@ -142,10 +148,19 @@ impl MasterMachine {
         if matches!(cmd, Command::Rotate) && before_anchor.is_some() {
             assert_ne!(before_anchor, self.anchor, "rotate must change anchor");
         }
-        for (_id, linked_anchor) in self.stealth_links.iter() {
-            if let Some(current_anchor) = self.anchor {
-                // Stealth links must always point to the current anchor.
-                assert_eq!(linked_anchor, &current_anchor);
+        // Rotation changes the active master, not the immutable master binding
+        // stored on previously linked stealth accounts. A link may therefore
+        // legitimately refer to an older anchor. Existing links must never be
+        // silently rewritten by unrelated state transitions.
+        for (id, old_anchor) in before_links {
+            if matches!(cmd, Command::DetachStealth(detached) if detached == id) {
+                assert!(!self.stealth_links.contains_key(&id), "explicitly detached stealth link must be removed");
+            } else {
+                assert_eq!(
+                    self.stealth_links.get(&id),
+                    Some(&old_anchor),
+                    "stealth master binding must remain present and immutable"
+                );
             }
         }
     }
