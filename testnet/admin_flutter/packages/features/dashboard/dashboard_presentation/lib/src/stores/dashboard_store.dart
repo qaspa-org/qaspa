@@ -24,6 +24,9 @@ abstract class _DashboardStore with Store {
   /// Old stream events are ignored if their version doesn't match current.
   int _subscriptionVersion = 0;
 
+  /// Bumped by [dispose]: an [init] or load still pending from before it must not subscribe or set state late.
+  int _generation = 0;
+
   @observable
   ClusterStats? stats;
 
@@ -56,21 +59,26 @@ abstract class _DashboardStore with Store {
 
   @action
   Future<void> init() async {
-    await loadStats();
+    final generation = _generation;
+    await _load(generation);
+    if (generation != _generation) return; // disposed while loading
     _subscribeToUpdates();
   }
 
   @action
-  Future<void> loadStats() async {
+  Future<void> loadStats() => _load(_generation);
+
+  Future<void> _load(int generation) async {
     isLoading = true;
     error = null;
 
     try {
-      stats = await _getClusterStatsUseCase();
+      final loaded = await _getClusterStatsUseCase();
+      if (generation == _generation) stats = loaded;
     } catch (e) {
-      error = e.toString();
+      if (generation == _generation) error = e.toString();
     } finally {
-      isLoading = false;
+      if (generation == _generation) isLoading = false;
     }
   }
 
@@ -110,6 +118,9 @@ abstract class _DashboardStore with Store {
   }
 
   void dispose() {
+    _generation++;
+    _subscriptionVersion++;
     _statsSubscription?.cancel();
+    _statsSubscription = null;
   }
 }

@@ -279,4 +279,70 @@ void main() {
       await updates.close();
     },
   );
+
+  testWidgets(
+    'page left while the controller GET is pending: no subscription or state after it resolves; re-entry works',
+    (tester) async {
+      final pending = Completer<ClusterStats>();
+      var listens = 0;
+      final updates = StreamController<ClusterStats>.broadcast(
+        onListen: () => listens++,
+      );
+      final sample = ClusterStats(
+        totalNodes: 3,
+        runningNodes: 3,
+        syncedNodes: 3,
+        totalMiners: 2,
+        runningMiners: 2,
+        totalBlockCount: 100,
+        virtualDaaScore: 100,
+        totalPeers: 4,
+        totalMempoolSize: 0,
+        totalHashrate: 18.5,
+        timestamp: DateTime(2026),
+      );
+      var calls = 0;
+      await _pumpPage(
+        tester,
+        cluster: _FakeCluster(
+          stats: () => ++calls == 1 ? pending.future : Future.value(sample),
+          watch: () => updates.stream,
+        ),
+        services: _readyServices([]),
+      );
+      expect(
+        find.text('Connecting to the testnet controller...'),
+        findsOneWidget,
+      );
+
+      // Leave the page, then let the controller answer.
+      await tester.pumpWidget(const SizedBox());
+      pending.complete(sample);
+      await tester.pump();
+      await tester.pump();
+
+      final store = GetIt.instance<DashboardStore>();
+      expect(listens, 0);
+      expect(updates.hasListener, isFalse);
+      expect(store.stats, isNull);
+      expect(DashboardModule.isInitialized, isFalse);
+
+      // Coming back initializes afresh and subscribes once.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AdminTheme.light,
+          home: const Scaffold(body: DashboardPage()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(DashboardModule.isInitialized, isTrue);
+      expect(listens, 1);
+      expect(find.text('3 running'), findsOneWidget);
+
+      await _unmount(tester);
+      expect(updates.hasListener, isFalse);
+      await updates.close();
+    },
+  );
 }

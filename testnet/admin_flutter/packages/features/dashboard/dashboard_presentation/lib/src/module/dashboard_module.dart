@@ -9,6 +9,9 @@ class DashboardModule {
   static Completer<void>? _initCompleter;
   static bool _initialized = false;
 
+  /// Bumped by [dispose]: an [init] that resolves after it leaves the module uninitialized.
+  static int _generation = 0;
+
   static Future<void> init() async {
     // Thread-safe initialization using Completer
     if (_initialized) return;
@@ -19,7 +22,8 @@ class DashboardModule {
       return completer.future;
     }
 
-    _initCompleter = Completer<void>()
+    final generation = _generation;
+    final own = _initCompleter = Completer<void>()
       // Only a concurrent init() listens to this future; without one, a failure must not surface as an uncaught
       // error (the caller of this init() gets it through rethrow).
       ..future.ignore();
@@ -27,21 +31,26 @@ class DashboardModule {
     try {
       final store = GetIt.instance<DashboardStore>();
       await store.init();
-      _initialized = true;
-      _initCompleter?.complete();
+      // Disposed while the controller GET was pending: the store has already dropped that init (no subscription);
+      // a later init starts afresh.
+      if (generation == _generation) _initialized = true;
+      own.complete();
     } catch (e) {
-      _initCompleter?.completeError(e);
+      own.completeError(e);
       rethrow;
     } finally {
-      _initCompleter = null;
+      if (identical(_initCompleter, own)) _initCompleter = null;
     }
   }
 
+  /// Unsubscribes the store, including from an [init] still pending (which then subscribes nothing when it resolves).
   static void dispose() {
-    if (!_initialized) return;
+    final getIt = GetIt.instance;
+    final pending = _initCompleter != null;
+    if (!_initialized && !pending) return;
 
-    final store = GetIt.instance<DashboardStore>();
-    store.dispose();
+    _generation++;
+    if (getIt.isRegistered<DashboardStore>()) getIt<DashboardStore>().dispose();
     _initialized = false;
     _initCompleter = null;
   }
