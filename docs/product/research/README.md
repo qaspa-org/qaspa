@@ -34,6 +34,8 @@
 
 - [PQ sponsorship, grant qualification and procurement evidence (11 Dec 2026)](PQ_SPONSORSHIP_AND_GRANT_QUALIFICATION_2026-12-11.md) — fresh market changes, research-grant precedent, primary-source eligibility, sponsorship rules and paid qualification hypotheses. No applications, client commitments or protocol changes.
 
+- [Native payment adoption and independent merchant economics (11 Dec 2026)](NATIVE_PAYMENT_ADOPTION_AND_MERCHANT_ECONOMICS_2026-12-11.md) — payment-market primary data, independent gateway precedents, merchant settlement preference, fee/subscription economics, PQ invoice and recovery boundaries, evidence-led adoption. No merchant, integration or production payment established.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |

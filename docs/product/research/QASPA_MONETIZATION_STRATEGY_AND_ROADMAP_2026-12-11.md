@@ -4,6 +4,8 @@
 
 **Pass 8 evidence update:** [sponsor and grant qualification](PQ_SPONSORSHIP_AND_GRANT_QUALIFICATION_2026-12-11.md) confirms new PQ research-funding precedents and a primary €19m Horizon topic, adds a conditional January 2027 PhotonQBoost route, and documents December Ethereum roadmap acceleration and Strongpoint product competition. Rankings remain conditional on buyer validation and actual eligibility; program budgets are not available Qaspa cash.
 
+**Pass 9 evidence update:** [native merchant economics](NATIVE_PAYMENT_ADOPTION_AND_MERCHANT_ECONOMICS_2026-12-11.md) adds processor demand, fiat-versus-native settlement evidence and independent gateway scenarios. Merchant integrations remain an adoption subchannel, not a fifteenth immediate funding route. No revision of scores without validated buyer/merchant evidence. Preserve zero payment revenue in the cash downside case.
+
 ## 1. Recommendation: three engines, independently valid
 
 **Funding engine:** milestone sponsorship, grants and eventually equity in a legitimate commercial business. Fund specific public-good R&D and existing roadmap work. Restricted grant capital is not profit; equity entails dilution and obligations.
