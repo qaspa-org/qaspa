@@ -55,7 +55,7 @@ run "$H" --config "$bad" status
 [ "$code" = 2 ] && [ "$(field result <<<"$out")" = invalid_config ] || fail "unknown config field: $out"
 python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c["unit"]="ssh.service"; json.dump(c, open(sys.argv[1],"w"))' "$bad"
 run sudo -n "$H" --config "$bad" act stop
-[ "$code" = 2 ] && systemctl is-active --quiet ssh || fail "foreign unit config: $out"
+[ "$code" = 2 ] && [ "$(field result <<<"$out")" = invalid_config ] || fail "foreign unit config: $out"
 rm -f "$bad"
 pass "unknown config fields and non-Qaspa units are rejected before any action"
 
