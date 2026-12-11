@@ -16,23 +16,32 @@ class NoAvailableKaspadError(Exception):
 
 
 class SessionChanged(Exception):
-    """The verified session an operation was bound to was replaced or invalidated before it finished."""
+    """The peer on an operation's stream is not the verified session, or the session was invalidated meanwhile."""
 
 
-def _p2p_id(info):
-    return ((info or {}).get("getInfoResponse") or {}).get("p2pId")
+# bounded attempts of one verified operation, each on a new stream, with a growing pause between them
+ATTEMPTS = 3
+RETRY_BACKOFF_SECONDS = 0.3
+
+
+def _info(info):
+    return (info or {}).get("getInfoResponse") or {}
 
 
 class KaspadMultiClient(object):
     """
     Uses only endpoints verified against the index's identity. Each endpoint is classified on every
     initialize_all (start, reconnect, failover): ok, unavailable, unknown_identity, wrong_chain, lagging or
-    history_unavailable. The node's P2P id taken at verification is the session. A classification publishes its state
-    and session together, and only when it is complete (an overlapping, older classification never overwrites a
-    newer one); any change of either bumps the endpoint's generation. An operation (a request, or the whole bootstrap
-    read) captures one verified (endpoint, session, generation) and each response counts only if that same session
-    still answers afterwards and nothing was published for the endpoint in between; otherwise it is discarded and the
-    operation is retried on a freshly verified session.
+    history_unavailable. A classification runs on one MessageStream: the node serves a stream from one connection, so
+    the P2P id it reports there is the peer that answered every identity query, and that P2P id is the session. It
+    publishes state and session together, only when complete (an older pass never overwrites a newer one); any change
+    bumps the endpoint's generation.
+
+    Every operation (a request, or the whole bootstrap read) also runs on its own single stream: it first checks that
+    the peer there is the verified session (P2P id and network), and only then sends its data requests on that same
+    stream. Separate operations use separate streams, never a shared one. On EOF, an error, a timeout, a different
+    peer, or a newer publication for the endpoint, everything read in the attempt is discarded and the operation starts
+    again on a new stream after reclassification, for a bounded number of attempts; then it fails closed.
     """
 
     def __init__(self, hosts: list[str]):
@@ -61,7 +70,6 @@ class KaspadMultiClient(object):
         seq = self._classifications
         identity = self.identity()
         results = await asyncio.gather(*[self._classify(k, identity) for k in self.kaspads])
-        states = [state for state, _ in results]
         for k, (state, session) in zip(self.kaspads, results):
             if getattr(k, "classified", 0) > seq:
                 continue  # a newer pass already published this endpoint
@@ -83,54 +91,53 @@ class KaspadMultiClient(object):
                                                          states)))
 
     async def _classify(self, k, identity):
-        """(state, session): the state of the session that answered the first ping, verified on that same session."""
-        info = await k.ping()
-        if not info:
+        """(state, session): every identity query and the P2P id are read on one stream, so from one peer."""
+        try:
+            async with k.stream() as stream:
+                info = _info(await stream.request("getInfoRequest"))
+                k.p2p_id, k.is_synced, k.is_utxo_indexed = (info.get("p2pId"), bool(info.get("isSynced")),
+                                                            bool(info.get("isUtxoIndexed")))
+                if not k.p2p_id:
+                    return "unknown_identity", None  # no peer identity to bind operations to
+                return await self._classify_session(stream.request, k, identity), k.p2p_id
+        except Exception:  # EOF, error or timeout on the stream, or an unusable answer: verify again on the next pass
             k.is_synced = k.is_utxo_indexed = False
             return "unavailable", None
-        session = _p2p_id(info)
-        state = await self._classify_session(k, identity)
-        if state == "ok" and _p2p_id(await k.ping()) != session:
-            return "unavailable", None  # replaced while it was being verified: verify again on the next pass
-        return state, session
 
-    async def _classify_session(self, k, identity):
+    async def _classify_session(self, request, k, identity):
         if identity is None:  # bootstrap: bootstrap_identity verifies the selected node
             return "ok" if k.is_synced and k.is_utxo_indexed else "lagging"
         network, anchor, anchor_daa = identity
-        try:
-            dag = (await k.request("getBlockDagInfoRequest", {}))["getBlockDagInfoResponse"]
-            if dag.get("error") or not dag.get("networkName"):
-                return "unknown_identity"
-            if dag["networkName"] != network:
-                return "wrong_chain"
-            # Genesis is a pruning-proof header that a node synced from a pruning point may not serve (node source:
-            # pruning_processor/processor.rs keeps proof headers only with a valid status; get_block needs one), so an
-            # unserved genesis proves nothing; a served block with parents under that hash is another chain.
-            genesis = await self._block_or_none(k.request, self.expected_genesis) if self.expected_genesis else None
-            if genesis is not None and genesis["header"].get("parents"):
-                return "wrong_chain"
-            if await self._block_or_none(k.request, anchor) is not None:  # a block hash commits to its whole past
-                return "ok" if k.is_synced and k.is_utxo_indexed else "lagging"
-            if anchor_daa is None:
-                return "unknown_identity"
-            if int(dag.get("virtualDaaScore") or 0) < anchor_daa:
-                return "lagging"  # never used: its tip must not replace the verified cursor
-            pruning = await self._block_or_none(k.request, dag.get("pruningPointHash"))
-            if pruning is None:
-                return "unknown_identity"
-            # Same chain: it serves the expected genesis as a parentless block, or its pruning point is a block we
-            # indexed. A missing anchor is not evidence of another chain: the anchor may not have reached this node
-            # yet (propagation, a parallel block of its own), so a DAA score at or past the anchor's proves nothing.
-            same_chain = genesis is not None or self.stored_block(dag["pruningPointHash"])
-            if int(pruning["header"]["daaScore"]) <= anchor_daa:
-                # it keeps history back past the anchor but does not have it yet: never used until it does, and
-                # reclassified on every pass, so it is used again once it has the anchor
-                return "lagging" if same_chain else "unknown_identity"
-            # pruned past the anchor
-            return "history_unavailable" if same_chain else "unknown_identity"
-        except Exception:
-            return "unavailable"
+        dag = (await request("getBlockDagInfoRequest", {}))["getBlockDagInfoResponse"]
+        if dag.get("error") or not dag.get("networkName"):
+            return "unknown_identity"
+        if dag["networkName"] != network:
+            return "wrong_chain"
+        # Genesis is a pruning-proof header that a node synced from a pruning point may not serve (node source:
+        # pruning_processor/processor.rs keeps proof headers only with a valid status; get_block needs one), so an
+        # unserved genesis proves nothing; a served block with parents under that hash is another chain.
+        genesis = await self._block_or_none(request, self.expected_genesis) if self.expected_genesis else None
+        if genesis is not None and genesis["header"].get("parents"):
+            return "wrong_chain"
+        if await self._block_or_none(request, anchor) is not None:  # a block hash commits to its whole past
+            return "ok" if k.is_synced and k.is_utxo_indexed else "lagging"
+        if anchor_daa is None:
+            return "unknown_identity"
+        if int(dag.get("virtualDaaScore") or 0) < anchor_daa:
+            return "lagging"  # never used: its tip must not replace the verified cursor
+        pruning = await self._block_or_none(request, dag.get("pruningPointHash"))
+        if pruning is None:
+            return "unknown_identity"
+        # Same chain: it serves the expected genesis as a parentless block, or its pruning point is a block we
+        # indexed. A missing anchor is not evidence of another chain: the anchor may not have reached this node
+        # yet (propagation, a parallel block of its own), so a DAA score at or past the anchor's proves nothing.
+        same_chain = genesis is not None or self.stored_block(dag["pruningPointHash"])
+        if int(pruning["header"]["daaScore"]) <= anchor_daa:
+            # it keeps history back past the anchor but does not have it yet: never used until it does, and
+            # reclassified on every pass, so it is used again once it has the anchor
+            return "lagging" if same_chain else "unknown_identity"
+        # pruned past the anchor
+        return "history_unavailable" if same_chain else "unknown_identity"
 
     @classmethod
     async def _block_or_none(cls, request, block_hash):
@@ -162,23 +169,11 @@ class KaspadMultiClient(object):
 
     async def bootstrap_identity(self, expected_genesis):
         """
-        Read bootstrap metadata from one verified session, not a mixture of failover responses or of nodes that
-        answered behind the same address: every response is bound to the session verified before the first one, and
-        any change discards everything read so far and starts again on a freshly verified session.
+        Read bootstrap metadata (Genesis proof, pruning anchor, sink DAA target) on one stream of one verified session,
+        never a mixture of failover responses or of peers that answered behind the same address: any stream failure or
+        change discards everything read so far and starts again on a new stream of a freshly verified session.
         """
-        for _ in range(3):
-            k, session, generation = self._verified()
-
-            async def request(command, params=None):
-                return await self._bound_request(k, session, generation, command, params)
-            try:
-                return await self._bootstrap_from(request, expected_genesis)
-            except SessionChanged:
-                _logger.warning("kaspad %s:%s changed during bootstrap; reverifying", k.kaspad_host, k.kaspad_port)
-            except KaspadCommunicationError:
-                pass
-            await self.initialize_all()
-        raise NoAvailableKaspadError(f"No stable verified kaspad for bootstrap ({self.status or 'session_changed'})")
+        return await self._operation("bootstrap", lambda request: self._bootstrap_from(request, expected_genesis))
 
     @classmethod
     async def _bootstrap_from(cls, request, expected_genesis):
@@ -200,35 +195,50 @@ class KaspadMultiClient(object):
         sink = max(tips, key=lambda b: (int(b["header"].get("blueWork") or "0", 16), b["verboseData"]["hash"]))
         return network, start, from_genesis, int(sink["header"].get("daaScore") or 0)
 
-    async def _bound_request(self, k, session, generation, command, params=None, timeout=60, retry=0):
+    async def _check_peer(self, request, session):
+        """Before any data is read on a stream: its peer is the verified session, on the indexed network."""
+        answering = _info(await request("getInfoRequest")).get("p2pId")
+        if answering != session:
+            raise SessionChanged(f"peer {answering} on the stream, verified session {session}")
+        identity = self.identity()
+        if identity is not None:
+            network = (await request("getBlockDagInfoRequest", {}))["getBlockDagInfoResponse"].get("networkName")
+            if network != identity[0]:
+                raise SessionChanged(f"peer {answering} reports network {network}, index network {identity[0]}")
+
+    async def _operation(self, what, body, timeout=60):
         """
-        A response of the captured verified session: the same session answers after it, and no classification
-        published another state or session for the endpoint meanwhile (also when the transport reconnected during
-        its retries). Otherwise SessionChanged, and the response is discarded.
+        body(request) on one new stream of a verified session, after _check_peer on that same stream, and only if no
+        classification published another state or session for the endpoint meanwhile. Otherwise everything read is
+        discarded and the whole operation is retried on a new stream (bounded, with backoff); then it fails closed.
         """
-        response = await k.request(command, params, timeout=timeout, retry=retry)
-        answering = _p2p_id(await k.ping())
-        if answering != session or getattr(k, "generation", None) != generation or k.state != "ok":
-            raise SessionChanged(f"{command}: session {session} -> {answering}")
-        return response
+        for attempt in range(ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1))
+            k, session, generation = self._verified()
+            try:
+                async with k.stream(timeout=timeout) as stream:
+                    await self._check_peer(stream.request, session)
+                    result = await body(stream.request)
+                if getattr(k, "generation", None) != generation or k.state != "ok":
+                    raise SessionChanged(f"kaspad {k.kaspad_host}:{k.kaspad_port} was reclassified")
+                return result
+            except SessionChanged as exc:
+                _logger.warning("kaspad %s:%s changed during %s (%s); reverifying", k.kaspad_host, k.kaspad_port,
+                                what, exc)
+            except KaspadCommunicationError as exc:
+                _logger.warning("kaspad %s:%s stream failed during %s (%s); reverifying", k.kaspad_host,
+                                k.kaspad_port, what, exc)
+            await self.initialize_all()
+        raise NoAvailableKaspadError(f"No stable verified kaspad for {what} ({self.status or 'session_changed'})")
 
     async def request(self, command, params=None, timeout=60):
-        """Answer from one verified session that is unchanged after the response; else reverify, fail over."""
+        """One response, read on a stream whose peer was checked as the verified session first; else fail over."""
         if self.status:
             # No endpoint was usable at the last pass. Lagging, unknown and unavailable states are transient:
             # reclassify before refusing, so an endpoint that has caught up is verified and used again.
             await self.initialize_all()
-        for retry in (1, 3):
-            k, session, generation = self._verified()
-            try:
-                return await self._bound_request(k, session, generation, command, params, timeout=timeout,
-                                                 retry=retry)
-            except SessionChanged:
-                _logger.warning("kaspad %s:%s changed during %s; reverifying", k.kaspad_host, k.kaspad_port, command)
-            except KaspadCommunicationError:
-                pass
-            await self.initialize_all()
-        raise NoAvailableKaspadError(f"No stable verified kaspad ({self.status or 'session_changed'})")
+        return await self._operation(command, lambda request: request(command, params), timeout=timeout)
 
     async def notify(self, command, params, callback):
         return await self.__get_kaspad().notify(command, params, callback)

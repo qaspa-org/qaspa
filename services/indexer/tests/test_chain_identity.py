@@ -1,9 +1,10 @@
 """
 G7.3: an endpoint is used only after verification against the index identity (network, durable cursor anchor and
-expected genesis) on initial connect, reconnect and failover, and a response only counts if the verified session
-still answers afterwards. Lagging, pruned, unknown and wrong-chain endpoints are distinguished and never used.
+expected genesis) on initial connect, reconnect and failover, and a response only counts if it was read on a stream
+whose peer is the verified session. Lagging, pruned, unknown and wrong-chain endpoints are distinguished and never used.
 """
 import asyncio
+import contextlib
 
 import pytest
 
@@ -15,6 +16,39 @@ TIP, SIDE_TIP = "ee" * 32, "ef" * 32  # the sink and another DAG tip
 IDENTITY = ("kaspa-devnet", ANCHOR, 50)  # the durable cursor block and its DAA score
 
 
+class FakeStream:
+    """
+    One MessageStream to an in-memory endpoint (ping/request/node_id/up). Like a real one it is served by the peer it
+    was opened to: once another peer answers at the address (node_id changed) or the endpoint is down, the stream is
+    broken and every request on it fails; it never silently continues on the new peer.
+    """
+
+    def __init__(self, endpoint):
+        self.endpoint, self.peer = endpoint, endpoint.node_id
+
+    def _check(self, command):
+        if not self.endpoint.up or self.endpoint.node_id != self.peer:
+            raise KaspadCommunicationError(f"{command}: stream ended")
+
+    async def request(self, command, params=None):
+        self._check(command)
+        e = self.endpoint
+        if command == "getInfoRequest":
+            if not await e.ping():
+                raise KaspadCommunicationError(f"{command}: stream ended")
+            response = {"getInfoResponse": {"p2pId": e.p2p_id, "isSynced": e.is_synced,
+                                            "isUtxoIndexed": e.is_utxo_indexed}}
+        else:
+            response = await e.request(command, params)
+        self._check(command)  # replaced while answering: that connection died with the old peer
+        return response
+
+
+@contextlib.asynccontextmanager
+async def fake_stream(endpoint, timeout=60):
+    yield FakeStream(endpoint)
+
+
 class FakeNode:
     def __init__(self, name, network="kaspa-devnet", blocks=(ANCHOR, GENESIS), daa=100, pruning_daa=0, up=True,
                  synced=True, genesis_parents=False):
@@ -24,6 +58,9 @@ class FakeNode:
         self.node_id = name + "-1"
         self.during_request = None  # called while a data request is in flight
         self.is_utxo_indexed = self.is_synced = None
+
+    def stream(self, timeout=60):
+        return fake_stream(self, timeout)
 
     async def ping(self):
         if not self.up:

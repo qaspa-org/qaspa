@@ -42,6 +42,7 @@ from kaspad.KaspadMultiClient import KaspadMultiClient, NoAvailableKaspadError
 from models.Block import Block
 from models.TransactionBlock import TransactionBlock
 from tests.oracle import Oracle
+from tests.test_chain_identity import fake_stream
 
 GENESIS = h("genesis")
 ADDR_CAROL = "qaspa-dev1synthetic-carol"
@@ -813,6 +814,9 @@ class Endpoint:
         self.node, self.kaspad_host, self.kaspad_port = node, name, "1"
         self.network, self.hidden, self.daa, self.pruning_daa = network, {h(n) for n in hidden}, daa, pruning_daa
         self.up, self.node_id, self.during_request = True, name, None
+
+    def stream(self, timeout=60):
+        return fake_stream(self, timeout)
 
     async def ping(self):
         self.is_synced = self.is_utxo_indexed = self.up

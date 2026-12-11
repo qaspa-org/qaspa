@@ -1,5 +1,6 @@
 # encoding: utf-8
 import asyncio
+import contextlib
 import logging
 from queue import Queue
 
@@ -27,6 +28,49 @@ def _to_dict(message):
         return json_format.MessageToDict(message, including_default_value_fields=True)
 
 class KaspadCommunicationError(Exception): pass
+
+
+def _message(cmd, params=None):
+    msg = KaspadMessage()
+    payload = getattr(msg, cmd)
+    if params:
+        if isinstance(params, dict):
+            json_format.ParseDict(params, payload)
+        if isinstance(params, str):
+            json_format.Parse(params, payload)
+    payload.SetInParent()
+    return msg
+
+
+class KaspadStream(object):
+    """
+    One bidirectional MessageStream used for sequential request/response pairs. The node serves a whole stream from
+    one connection (rpc/grpc/server/src/connection.rs: one Connection owns the incoming stream, routes each request in
+    its receive loop and ends on EOF or error), so every answer on it comes from the same peer, unlike separate
+    MessageStream calls, even on one channel. It ends with an error, never a silent reconnect. Not for concurrent use.
+    """
+
+    def __init__(self, call):
+        self._call = call
+        self._busy = False
+
+    async def request(self, command, params=None):
+        if self._busy:
+            raise RuntimeError("a KaspadStream serves one request at a time")
+        self._busy = True
+        try:
+            await self._call.write(_message(command, params))
+            resp = await self._call.read()
+        except (grpc.aio.AioRpcError, asyncio.InvalidStateError) as e:
+            raise KaspadCommunicationError(f"{command}: {e}")
+        finally:
+            self._busy = False
+        if resp is grpc.aio.EOF:
+            raise KaspadCommunicationError(f"{command}: stream ended")
+        expected = command[:-len("Request")] + "Response"
+        if resp.WhichOneof("payload") != expected:
+            raise KaspadCommunicationError(f"{command}: unexpected {resp.WhichOneof('payload')} on the stream")
+        return _to_dict(resp)
 
 
 # pipenv run python -m grpc_tools.protoc -I./protos --python_out=. --grpc_python_out=. ./protos/rpc.proto ./protos/messages.proto ./protos/p2p.proto
@@ -84,6 +128,16 @@ class KaspadThread(object):
                     await closed
             except Exception as e:
                 _logger.warning(f"Error closing gRPC channel: {e}")
+
+    @contextlib.asynccontextmanager
+    async def stream(self, timeout=60):
+        """A KaspadStream whose deadline (seconds) covers every request on it; cancelled when the block exits."""
+        call = self.stub.MessageStream(timeout=timeout)
+        try:
+            yield KaspadStream(call)
+        finally:
+            if not call.done():
+                call.cancel()
 
     async def request(self, command, params=None, wait_for_response=True, timeout=5):
         if wait_for_response:

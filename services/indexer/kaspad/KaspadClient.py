@@ -1,5 +1,6 @@
 # encoding: utf-8
 import asyncio
+import contextlib
 
 from kaspad.KaspadThread import KaspadThread, KaspadCommunicationError
 import logging
@@ -47,6 +48,13 @@ class KaspadClient(object):
             except Exception:
                 _logger.exception('I should not be here.')
                 raise
+
+    @contextlib.asynccontextmanager
+    async def stream(self, timeout=60):
+        """One KaspadStream on its own channel; both are closed when the block exits."""
+        async with KaspadThread(self.kaspad_host, self.kaspad_port) as t:
+            async with t.stream(timeout) as s:
+                yield s
 
     async def notify(self, command, params, callback):
         # the channel is closed when the stream ends or fails, so a reconnect never leaks the previous one
