@@ -53,14 +53,28 @@ class StealthEnricher:
 
             response_data = resp.get("getBlockViewTagsResponse", {})
 
-            if "error" in response_data:
+            if response_data.get("error"):
                 _logger.warning(f"Error getting view tags for block {block_hash}: {response_data['error']}")
                 return {"stealth_outputs": []}
 
+            # GetBlockViewTagsResponseMessage / RpcStealthOutputInfo in rpc/grpc/core/proto/rpc.proto (uint64 fields
+            # arrive as JSON strings). The node fills daaScore with the block's blue score.
             return {
-                "block_hash": response_data.get("blockHash", block_hash),
-                "daa_score": int(response_data.get("daaScore", 0)),
-                "stealth_outputs": response_data.get("stealthOutputs", [])
+                "block_hash": response_data.get("blockHash") or block_hash,
+                "daa_score": int(response_data.get("daaScore") or 0),
+                "stealth_outputs": [
+                    {
+                        "transaction_id": o.get("transactionId"),
+                        "output_index": int(o.get("outputIndex") or 0),
+                        "view_tag": int(o.get("viewTag") or 0),
+                        "ephemeral_pubkey": o.get("ephemeralPubkey"),
+                        "destination_pubkey": o.get("destinationPubkey"),
+                        "amount": int(o.get("amount") or 0),
+                        "is_coinbase": bool(o.get("isCoinbase")),
+                        "anchor_hint": o.get("anchorHint") or None,
+                    }
+                    for o in response_data.get("stealthOutputs", [])
+                ],
             }
 
         except Exception as e:

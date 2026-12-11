@@ -139,6 +139,8 @@ message KaspadMessage {
     GetMempoolEntriesByAddressesResponseMessage getMempoolEntriesByAddressesResponse = 1085;
     GetCoinSupplyRequestMessage getCoinSupplyRequest = 1086;
     GetCoinSupplyResponseMessage getCoinSupplyResponse= 1087;
+    GetBlockViewTagsRequestMessage getBlockViewTagsRequest = 1116;
+    GetBlockViewTagsResponseMessage getBlockViewTagsResponse = 1117;
   }
 }
 

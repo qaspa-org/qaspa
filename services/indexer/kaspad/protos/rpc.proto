@@ -721,3 +721,27 @@ message GetCoinSupplyResponseMessage{
 
         RPCError error = 1000;
 }
+
+// GetBlockViewTags - Get stealth outputs (view tags) from a specific block
+// (copied from rpc/grpc/core/proto/rpc.proto; wire numbers 1116/1117 in messages.proto)
+message RpcStealthOutputInfo {
+  string transactionId = 1;
+  uint32 outputIndex = 2;
+  uint32 viewTag = 3;
+  string ephemeralPubkey = 4;
+  string destinationPubkey = 5;
+  uint64 amount = 6;
+  bool isCoinbase = 7;
+  string anchorHint = 8;
+}
+
+message GetBlockViewTagsRequestMessage {
+  string hash = 1;
+}
+
+message GetBlockViewTagsResponseMessage {
+  string blockHash = 1;
+  uint64 daaScore = 2;
+  repeated RpcStealthOutputInfo stealthOutputs = 3;
+  RPCError error = 1000;
+}
