@@ -1,6 +1,6 @@
 # Qaspa: fair-launch funding and the post-quantum market
 
-**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2 with passes 3–4 cross-references; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
+**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2 with passes 3–6 cross-references; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
 
 ## 1. Executive decision surface
 
@@ -152,7 +152,7 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 | D: Exchange integration | [Pass 3 venue matrix](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md#3-venue-candidate-matrix-not-approved-counterparties), current terms, market observations and readiness package | Confirm venue legal status, individual terms and native-chain acceptance before any action |
 | E: Independent exchange and P2P | [Pass 3](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md#5-independent-trading-model-and-pq-architecture-fit): six trust models, affiliate terms, operator break-even and PQ limitations | Native trustless swap research remains deferred; no provider or architecture selected |
 | F: B2B product validation | [Pass 4](PQ_COMMERCIAL_PRODUCT_VALIDATION_2026-12-11.md): competitive products and price anchors, reuse inventory, ranked product hypotheses, pilot economics and demand validation | No buyer interviews or willingness-to-pay evidence; owner-authorized discovery and cost validation before building |
-| G: Mining and adoption | Existing RQ-18 remains authoritative research boundary | Evidence-driven economic scenarios and independent operator acquisition; do not reopen approved PoW or pool decisions |
+| G: Mining and adoption | [Pass 6](MINER_AND_USER_ADOPTION_ECONOMICS_2026-12-11.md): hardware cost and public fee anchors, operator economics, acquisition and retention metrics; RQ-18 remains authoritative | Verify independent demand and actual measured usage; no profitability or partner claims, do not reopen PoW/pool decisions |
 | H: Entity and legal design | [Pass 5](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md): EU primary law/Q&A, Moldovan regulator and secondary law text, MITP examples, separated roles | Official consolidated Moldovan law and qualified entity-specific counsel before any actual regulated/commercial activity |
 | I: Consolidated roadmap | In progress | Ranked 3/6/12/24-month options with evidence, scenario model, measurable gates and stop criteria |
 
@@ -167,6 +167,7 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 - [x] Initial venue, independent-operator and swap-channel research in companion market access report (D/E); no approval or actual integration.
 - [x] Initial B2B competitive analysis, reuse map and paid-pilot hypotheses (F); actual buyer validation not performed.
 - [x] Initial investor routes and legal/entity evidence (A/C/H); exact eligibility, legal opinion and actual contact remain unverified.
-- [ ] Expand mining/adoption and consolidated recommendation (G/I).
+- [x] Initial mining and user adoption evidence and arithmetic scenarios (G); no mining profitability or partner claims.
+- [ ] Consolidated recommendation and downside operating model (I).
 
 This report records research, not approvals, forecasts, investment solicitation, production claims or a new implementation requirement.
