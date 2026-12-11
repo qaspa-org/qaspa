@@ -298,10 +298,17 @@ void main() {
       );
       final updates = StreamController<ClusterStats>.broadcast();
       final requests = <Uri>[];
+      final failedRefresh = Completer<ClusterStats>();
+      final freshRefresh = Completer<ClusterStats>();
+      var calls = 0;
       await _pumpPage(
         tester,
         cluster: _FakeCluster(
-          stats: () async => stats(3, 18.5),
+          stats: () => switch (++calls) {
+            1 => Future.value(stats(3, 18.5)),
+            2 => failedRefresh.future,
+            _ => freshRefresh.future,
+          },
           watch: () => updates.stream,
         ),
         services: _readyServices(requests),
@@ -329,6 +336,27 @@ void main() {
       expect(find.text('0.00 H/s'), findsNothing);
       // The Services card reads the Services API directly and stays ready.
       expect(find.text('ready'), findsOneWidget);
+
+      final store = GetIt.instance<DashboardStore>();
+      final failed = store.refresh();
+      await tester.pump();
+      expect(store.isLoading, isTrue);
+      expect(find.text(ClusterStatsGrid.unknownValue), findsNWidgets(8));
+      expect(find.text('18.50 H/s'), findsNothing);
+      failedRefresh.completeError(StateError('refresh failed'));
+      await failed;
+      await tester.pump();
+      expect(find.text(ClusterStatsGrid.unknownValue), findsNWidgets(8));
+
+      final fresh = store.refresh();
+      await tester.pump();
+      expect(find.text(ClusterStatsGrid.unknownValue), findsNWidgets(8));
+      freshRefresh.complete(stats(1, 5.0));
+      await fresh;
+      await tester.pump();
+      expect(find.byKey(const Key('cluster-stats-stale')), findsNothing);
+      expect(find.text('1 running'), findsOneWidget);
+      expect(find.text('5.00 H/s'), findsOneWidget);
 
       updates.add(stats(2, 9.0));
       await tester.pump();

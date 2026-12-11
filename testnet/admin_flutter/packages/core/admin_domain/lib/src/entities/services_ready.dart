@@ -16,14 +16,35 @@ class ServicesReady {
     required this.coverage,
   });
 
-  factory ServicesReady.fromJson(Map<String, dynamic> json) => ServicesReady(
-    status: json['status'] as String? ?? 'unknown',
-    checks: {
-      for (final e in (json['checks'] as Map? ?? const {}).entries)
-        '${e.key}': '${e.value}',
-    },
-    coverage: Map<String, dynamic>.from(json['coverage'] as Map? ?? const {}),
-  );
+  factory ServicesReady.fromJson(Map<String, dynamic> json) {
+    final coverage = Map<String, dynamic>.from(
+      json['coverage'] as Map? ?? const {},
+    );
+    // Reject malformed known fields at the parsing boundary, not in widgets.
+    // Omitted and null optional fields remain valid; unknown keys are preserved.
+    for (final key in ['network_name', 'cursor', 'incomplete_reason']) {
+      if (coverage[key] != null && coverage[key] is! String) {
+        throw FormatException('Invalid coverage field: $key');
+      }
+    }
+    for (final key in ['cursor_daa_score', 'node_virtual_daa_score']) {
+      if (coverage[key] != null && coverage[key] is! num) {
+        throw FormatException('Invalid coverage field: $key');
+      }
+    }
+    if (coverage['history_from_genesis'] != null &&
+        coverage['history_from_genesis'] is! bool) {
+      throw const FormatException('Invalid coverage field: history_from_genesis');
+    }
+    return ServicesReady(
+      status: json['status'] as String? ?? 'unknown',
+      checks: {
+        for (final e in (json['checks'] as Map? ?? const {}).entries)
+          '${e.key}': '${e.value}',
+      },
+      coverage: coverage,
+    );
+  }
 
   bool get isReady => status == 'ready';
   String? get networkName => coverage['network_name'] as String?;

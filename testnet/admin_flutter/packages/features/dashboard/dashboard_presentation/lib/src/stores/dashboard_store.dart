@@ -74,11 +74,15 @@ abstract class _DashboardStore with Store {
 
   Future<void> _load(int generation) async {
     isLoading = true;
-    error = null;
+    // A pending retry is not a fresh sample. Keep cached values stale.
+    if (stats == null) error = null;
 
     try {
       final loaded = await _getClusterStatsUseCase();
-      if (generation == _generation) stats = loaded;
+      if (generation == _generation) {
+        stats = loaded;
+        error = null;
+      }
     } catch (e) {
       if (generation == _generation) error = e.toString();
     } finally {

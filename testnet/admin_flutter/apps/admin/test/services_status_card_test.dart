@@ -1,8 +1,13 @@
+import 'dart:convert';
+
+import 'package:admin_data/admin_data.dart';
 import 'package:admin_design_system/admin_design_system.dart';
 import 'package:admin_domain/admin_domain.dart';
 import 'package:dashboard_presentation/dashboard_presentation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 class _FakeRepo implements ServicesReadyRepository {
   final Future<ServicesReady> Function() _get;
@@ -42,6 +47,40 @@ Future<void> _unmount(WidgetTester tester) async {
 }
 
 void main() {
+  for (final field in <String, Object>{
+    'network_name': 123,
+    'cursor': false,
+    'incomplete_reason': [],
+    'cursor_daa_score': '123',
+    'node_virtual_daa_score': {},
+    'history_from_genesis': 'true',
+  }.entries) {
+    testWidgets('malformed HTTP coverage ${field.key} is unavailable', (
+      tester,
+    ) async {
+      await _pumpCard(
+        tester,
+        HttpServicesReadyRepository(
+          baseUrl: 'http://127.0.0.1:8090/api/v1/services',
+          client: MockClient(
+            (_) async => http.Response(
+              jsonEncode({
+                'status': 'not_ready',
+                'coverage': {field.key: field.value},
+              }),
+              503,
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('unreachable'), findsOneWidget);
+      expect(find.text('controller unreachable'), findsNothing);
+      expect(find.text('not_ready'), findsNothing);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('ready shows the ready badge and a check chip', (tester) async {
     await _pumpCard(
       tester,
