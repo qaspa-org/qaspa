@@ -174,10 +174,8 @@ async fn sanity_test() {
 
                     // The first block has distinct DAA and blue scores; the RPC must return the header's DAA score.
                     assert_ne!(header.daa_score, header.blue_score);
-                    let view_tags = rpc_client
-                        .get_block_view_tags_call(None, GetBlockViewTagsRequest { hash: block_hash })
-                        .await
-                        .unwrap();
+                    let view_tags =
+                        rpc_client.get_block_view_tags_call(None, GetBlockViewTagsRequest { hash: block_hash }).await.unwrap();
                     assert_eq!(view_tags.block_hash, block_hash);
                     assert_eq!(view_tags.daa_score, header.daa_score);
                     assert!(view_tags.stealth_outputs.is_empty());
