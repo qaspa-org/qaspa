@@ -46,6 +46,12 @@ with `{"error": ...}` when the API is unreachable. This way the Services API nee
 build with `--dart-define=SERVICES_API_URL=http://127.0.0.1:8080`; then only the desktop app, or a web page on an
 origin the API allows, can read it.
 
+The card does not wait for the cluster data: it polls `/ready` on its own while the Cluster Overview below it is
+still connecting to the controller or shows the controller's error. Through the proxy it depends on the controller
+and says so: with the controller down the card shows `controller unreachable` (Services readiness unknown), with the
+controller up but the Services API down it shows the controller's 502. With a direct `SERVICES_API_URL` the card
+keeps working while the controller is down. The card names the path it uses (proxy or direct).
+
 ## Watch-only, browser origins
 
 The admin only observes by default:

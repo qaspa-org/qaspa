@@ -5,7 +5,9 @@ import 'package:admin_domain/admin_domain.dart';
 import 'package:flutter/material.dart';
 
 /// Services API readiness (`GET /ready`): status, each check, network and index cursor vs node DAA.
-/// Read-only: polls every [interval]; works without the testnet controller.
+/// Read-only: polls every [interval]. It does not wait for the cluster (controller) data. Through the controller's
+/// proxy (the default) it depends on the controller answering and says so when it does not; a directly configured
+/// Services endpoint keeps working while the controller is down.
 class ServicesStatusCard extends StatefulWidget {
   final ServicesReadyRepository repository;
   final Duration interval;
@@ -24,6 +26,9 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
   Timer? _timer;
   ServicesReady? _ready;
   String? _error;
+
+  /// The last failed request got no HTTP answer at all (connection refused, timeout, blocked by the browser).
+  bool _noAnswer = false;
   bool _loading = false;
 
   @override
@@ -48,6 +53,7 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
         setState(() {
           _ready = ready;
           _error = null;
+          _noAnswer = false;
         });
       }
     } catch (e) {
@@ -55,6 +61,8 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
         setState(() {
           _ready = null;
           _error = e.toString();
+          // The client turns every HTTP answer it cannot use into a NetworkException; anything else never got one.
+          _noAnswer = e is! NetworkException;
         });
       }
     } finally {
@@ -69,7 +77,13 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
         ? AdminColors.textSecondaryDark
         : AdminColors.textSecondaryLight;
     final ready = _ready;
+    final viaProxy = isControllerServicesProxy(widget.repository.baseUrl);
+    final controllerDown = viaProxy && _error != null && _noAnswer;
     final badge = switch ((ready, _error)) {
+      (_, String _) when controllerDown => const StatusBadge(
+        label: 'controller unreachable',
+        status: StatusType.error,
+      ),
       (_, String _) => const StatusBadge(
         label: 'unreachable',
         status: StatusType.error,
@@ -119,12 +133,26 @@ class _ServicesStatusCardState extends State<ServicesStatusCard> {
                 ),
               ],
             ),
+            Text(
+              viaProxy
+                  ? 'Read through the testnet controller (Services /ready proxy)'
+                  : 'Read directly from the Services API',
+              style: theme.textTheme.bodySmall?.copyWith(color: secondary),
+            ),
             const SizedBox(height: AdminSpacing.sm),
             if (_error != null) ...[
-              Text(
-                'Not reachable: Services API or testnet controller not running, tunnel not open, or origin not allowed.',
-                style: theme.textTheme.bodyMedium,
-              ),
+              Text(switch ((viaProxy, _noAnswer)) {
+                (true, true) =>
+                  'Testnet controller unreachable: this card reads the Services /ready through the controller, so '
+                      'Services readiness is unknown while the controller is down. To read the Services API '
+                      'directly, build with SERVICES_API_URL.',
+                (true, false) =>
+                  'The testnet controller answered, but not with a usable Services /ready: Services API not '
+                      'running, tunnel not open, or SERVICES_READY_URL wrong.',
+                (false, _) =>
+                  'Services API not reachable: not running, tunnel not open, or this origin not in its '
+                      'CORS_ALLOWED_ORIGINS.',
+              }, style: theme.textTheme.bodyMedium),
               const SizedBox(height: AdminSpacing.xs),
               Text(
                 _error!,

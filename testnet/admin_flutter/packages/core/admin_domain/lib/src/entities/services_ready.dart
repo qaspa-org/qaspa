@@ -110,6 +110,16 @@ class ServicesReady {
   }
 }
 
+/// Path of the testnet controller's read-only proxy of the Services API's `/ready` (`GET /api/v1/services/ready`).
+const servicesReadyProxyPath = '/api/v1/services';
+
+/// Whether [baseUrl] is the controller's proxy rather than the Services API itself: then `/ready` can only be read
+/// while the testnet controller answers.
+bool isControllerServicesProxy(String baseUrl) {
+  final path = Uri.tryParse(baseUrl)?.path ?? '';
+  return path.replaceFirst(RegExp(r'/+$'), '') == servicesReadyProxyPath;
+}
+
 /// Read-only source of [ServicesReady].
 abstract interface class ServicesReadyRepository {
   /// Base URL of the services API, e.g. http://127.0.0.1:8080.

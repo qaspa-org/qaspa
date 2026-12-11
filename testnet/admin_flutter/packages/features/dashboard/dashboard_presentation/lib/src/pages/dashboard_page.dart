@@ -9,6 +9,8 @@ import '../stores/dashboard_store.dart';
 import '../widgets/cluster_stats_grid.dart';
 import 'package:dashboard_presentation/src/widgets/services_status_card.dart';
 
+/// The Services card is built at once and polls on its own; only the cluster section waits for
+/// [DashboardModule.init] (the testnet controller), so a slow or failing controller never hides or delays the card.
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
 
@@ -31,51 +33,32 @@ class _DashboardPageState extends State<DashboardPage> {
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<void>(
-      future: _initFuture,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const LoadingIndicator(message: 'Initializing dashboard...');
-        }
-
-        if (snapshot.hasError) {
-          return ErrorView(
-            title: 'Failed to initialize',
-            message: snapshot.error.toString(),
-            onRetry: () {
-              if (mounted) {
-                setState(() {
-                  _initFuture = DashboardModule.init();
-                });
-              }
-            },
-          );
-        }
-
-        return const _DashboardContent();
-      },
-    );
+  void _retryInit() {
+    if (mounted) {
+      setState(() {
+        _initFuture = DashboardModule.init();
+      });
+    }
   }
-}
 
-class _DashboardContent extends StatelessWidget {
-  const _DashboardContent();
+  Future<void> _refresh() async {
+    if (DashboardModule.isInitialized) {
+      await DashboardModule.store.refresh();
+    } else {
+      _retryInit();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final store = GetIt.instance<DashboardStore>();
-
     return RefreshIndicator(
-      onRefresh: store.refresh,
+      onRefresh: _refresh,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(AdminSpacing.lg),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Shown even when the testnet controller is absent (e.g. the closed pilot).
             ServicesStatusCard(
               repository: GetIt.instance<ServicesReadyRepository>(),
             ),
@@ -85,26 +68,51 @@ class _DashboardContent extends StatelessWidget {
               style: Theme.of(context).textTheme.headlineMedium,
             ),
             const SizedBox(height: AdminSpacing.lg),
-            Observer(
-              builder: (_) {
-                if (store.isLoading && !store.hasStats) {
+            FutureBuilder<void>(
+              future: _initFuture,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
                   return const LoadingIndicator(
-                    message: 'Loading cluster stats...',
+                    message: 'Connecting to the testnet controller...',
                   );
                 }
-                if (store.error != null && !store.hasStats) {
+                if (snapshot.hasError) {
                   return ErrorView(
                     title: 'Testnet controller unavailable',
-                    message: store.error,
-                    onRetry: store.refresh,
+                    message: snapshot.error.toString(),
+                    onRetry: _retryInit,
                   );
                 }
-                return ClusterStatsGrid(store: store);
+                return const _ClusterSection();
               },
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ClusterSection extends StatelessWidget {
+  const _ClusterSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final store = GetIt.instance<DashboardStore>();
+    return Observer(
+      builder: (_) {
+        if (store.isLoading && !store.hasStats) {
+          return const LoadingIndicator(message: 'Loading cluster stats...');
+        }
+        if (store.error != null && !store.hasStats) {
+          return ErrorView(
+            title: 'Testnet controller unavailable',
+            message: store.error,
+            onRetry: store.refresh,
+          );
+        }
+        return ClusterStatsGrid(store: store);
+      },
     );
   }
 }

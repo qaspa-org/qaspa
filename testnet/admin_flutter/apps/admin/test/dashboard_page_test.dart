@@ -1,0 +1,236 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:admin_data/admin_data.dart';
+import 'package:admin_design_system/admin_design_system.dart';
+import 'package:admin_domain/admin_domain.dart';
+import 'package:dashboard_domain/dashboard_domain.dart';
+import 'package:dashboard_presentation/dashboard_presentation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get_it/get_it.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+/// The testnet controller as the dashboard store sees it: [getStats] and [watchStats] are the two calls of init.
+class _FakeCluster implements ClusterRepository {
+  final Future<ClusterStats> Function() stats;
+  final Stream<ClusterStats> Function() watch;
+
+  _FakeCluster({required this.stats, required this.watch});
+
+  @override
+  Future<ClusterStats> getStats() => stats();
+
+  @override
+  Stream<ClusterStats> watchStats() => watch();
+
+  @override
+  Future<Cluster> getCluster() => throw UnimplementedError();
+
+  @override
+  Future<NetworkInfo> getNetworkInfo() => throw UnimplementedError();
+
+  @override
+  Future<void> startCluster() => throw UnimplementedError();
+
+  @override
+  Future<void> stopCluster() => throw UnimplementedError();
+}
+
+const _direct = 'http://127.0.0.1:8080';
+const _proxy = 'http://127.0.0.1:8090/api/v1/services';
+
+/// The real client against a stubbed Services `/ready` that answers 200 `ready`.
+HttpServicesReadyRepository _readyServices(List<Uri> requests) =>
+    HttpServicesReadyRepository(
+      baseUrl: _direct,
+      client: MockClient((request) async {
+        requests.add(request.url);
+        return http.Response(
+          json.encode({
+            'status': 'ready',
+            'checks': {'database': 'ok', 'chain': 'ok'},
+            'coverage': {'network_name': 'qaspa-pq-devnet-1'},
+          }),
+          200,
+        );
+      }),
+    );
+
+Future<void> _pumpPage(
+  WidgetTester tester, {
+  required ClusterRepository cluster,
+  required ServicesReadyRepository services,
+}) async {
+  final getIt = GetIt.instance;
+  getIt.registerSingleton<ServicesReadyRepository>(services);
+  getIt.registerSingleton<DashboardStore>(
+    DashboardStore(
+      GetClusterStatsUseCase(cluster),
+      WatchClusterStatsUseCase(cluster),
+    ),
+  );
+  await tester.binding.setSurfaceSize(const Size(1200, 1000));
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: AdminTheme.light,
+      home: const Scaffold(body: DashboardPage()),
+    ),
+  );
+  // Let the card's first GET /ready and the dashboard init settle; never pumpAndSettle (spinners animate forever).
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 50));
+}
+
+/// Unmounts the page, which cancels the card's poll timer and any spinner ticker; the test fails on a pending timer.
+Future<void> _unmount(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox());
+  await tester.binding.setSurfaceSize(null);
+}
+
+void main() {
+  tearDown(() async {
+    DashboardModule.resetForTesting();
+    await GetIt.instance.reset();
+  });
+
+  testWidgets(
+    'controller init that never completes: the Services card (direct) is ready, only the cluster waits',
+    (tester) async {
+      final requests = <Uri>[];
+      final never = Completer<ClusterStats>();
+      await _pumpPage(
+        tester,
+        cluster: _FakeCluster(
+          stats: () => never.future,
+          watch: () => const Stream.empty(),
+        ),
+        services: _readyServices(requests),
+      );
+
+      expect(requests, [Uri.parse('$_direct/ready')]);
+      expect(find.text('ready'), findsOneWidget);
+      expect(find.text('database: ok'), findsOneWidget);
+      expect(find.text('Read directly from the Services API'), findsOneWidget);
+      expect(
+        find.text('Connecting to the testnet controller...'),
+        findsOneWidget,
+      );
+      expect(find.byType(ErrorView), findsNothing);
+      expect(find.text('Initializing dashboard...'), findsNothing);
+      expect(never.isCompleted, isFalse);
+
+      // The card keeps polling on its own while init is still pending.
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(requests, hasLength(2));
+      expect(find.text('ready'), findsOneWidget);
+
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'controller init that fails: the Services card (direct) is ready, the error stays in the cluster section',
+    (tester) async {
+      final requests = <Uri>[];
+      await _pumpPage(
+        tester,
+        cluster: _FakeCluster(
+          stats: () async =>
+              throw const NetworkException('connection refused', statusCode: 0),
+          watch: () => throw StateError('controller events unavailable'),
+        ),
+        services: _readyServices(requests),
+      );
+
+      expect(find.text('ready'), findsOneWidget);
+      expect(find.text('qaspa-pq-devnet-1'), findsOneWidget);
+      final error = tester.widget<ErrorView>(find.byType(ErrorView));
+      expect(error.title, 'Testnet controller unavailable');
+      expect(error.message, contains('controller events unavailable'));
+      expect(error.onRetry, isNotNull);
+      // The error replaced only the cluster section: the card is still above it.
+      expect(
+        tester.getTopLeft(find.text('Services API')).dy,
+        lessThan(tester.getTopLeft(find.byType(ErrorView)).dy),
+      );
+
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'proxy unreachable: the card says the controller is down, not that the Services API is',
+    (tester) async {
+      final requests = <Uri>[];
+      await _pumpPage(
+        tester,
+        cluster: _FakeCluster(
+          stats: () async =>
+              throw const NetworkException('connection refused', statusCode: 0),
+          watch: () => throw StateError('controller events unavailable'),
+        ),
+        services: HttpServicesReadyRepository(
+          baseUrl: _proxy,
+          client: MockClient((request) async {
+            requests.add(request.url);
+            throw http.ClientException('XMLHttpRequest error.', request.url);
+          }),
+        ),
+      );
+
+      expect(requests, [Uri.parse('$_proxy/ready')]);
+      expect(find.text('controller unreachable'), findsOneWidget);
+      expect(find.text('ready'), findsNothing);
+      expect(
+        find.text(
+          'Read through the testnet controller (Services /ready proxy)',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Testnet controller unreachable'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('SERVICES_API_URL'), findsOneWidget);
+
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'proxy answers 502: the controller is up but the Services API is not',
+    (tester) async {
+      await _pumpPage(
+        tester,
+        cluster: _FakeCluster(
+          stats: () => Completer<ClusterStats>().future,
+          watch: () => const Stream.empty(),
+        ),
+        services: HttpServicesReadyRepository(
+          baseUrl: _proxy,
+          client: MockClient(
+            (_) async => http.Response(
+              json.encode({
+                'error': 'http://127.0.0.1:8080/ready: error sending request',
+              }),
+              502,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('unreachable'), findsOneWidget);
+      expect(find.text('controller unreachable'), findsNothing);
+      expect(
+        find.textContaining('The testnet controller answered'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('error sending request'), findsOneWidget);
+
+      await _unmount(tester);
+    },
+  );
+}
