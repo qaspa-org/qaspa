@@ -6,7 +6,7 @@ import {
   Pickaxe,
   Send,
   Shield,
-  Github,
+  GitBranch,
 } from "lucide-react";
 import { HomeScreenshotCarousel } from "./home-screenshot-carousel";
 import { HomeBenchmark } from "./home-benchmark";
@@ -142,7 +142,7 @@ export function HomeFeatures(): React.ReactElement {
               One-time post-quantum receiving invoices on the same chain, designed to work with the released Stage B rules. Amounts remain public.
             </p>
             <a
-              href={`${reviewRouterSourceCodeUrl}/tree/main/deploy/self-hosted`}
+              href={`${docsUrl}/UPGRADE_COMPATIBILITY.md`}
               target="_blank"
               rel="noopener noreferrer"
               className="rr-home-hosting__link"
@@ -152,10 +152,10 @@ export function HomeFeatures(): React.ReactElement {
           </article>
         </div>
         <div className="rr-home-hosting__source">
-          <Github size={18} aria-hidden="true" />
+          <GitBranch size={18} aria-hidden="true" />
           <span>Open source, independently verifiable rules.</span>
           <a
-            href={reviewRouterSourceCodeUrl}
+            href={repoUrl}
             target="_blank"
             rel="noopener noreferrer"
           >

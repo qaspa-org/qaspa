@@ -17,7 +17,7 @@ import {
   DialogPortal,
   DialogRoot,
   DialogTitle,
-} from "../../../../../ui/dialog/dialog";
+} from "../../../../ui/dialog/dialog";
 
 const slides = [
   {

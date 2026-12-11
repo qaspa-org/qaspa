@@ -1,11 +1,11 @@
-import { ShieldCheck, Network, Pickaxe, Coins, Code2 } from "lucide-react";
+import { ShieldCheck, Network, Pickaxe, Coins, Code } from "lucide-react";
 
 const pillars = [
   { icon: ShieldCheck, label: "ML-DSA" },
   { icon: Network, label: "GHOSTDAG" },
   { icon: Pickaxe, label: "Proof of work" },
   { icon: Coins, label: "Fair-launch design" },
-  { icon: Code2, label: "Open source" },
+  { icon: Code, label: "Open source" },
 ] as const;
 
 export function HomeProviders(): React.ReactElement {

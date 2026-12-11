@@ -1,5 +1,5 @@
 import { ArrowUpRight } from "lucide-react";
-import { Github } from "lucide-react";
+import { GitBranch } from "lucide-react";
 import { HomeCtaCluster } from "./home-cta-cluster";
 import { HomeHeroBackdrop } from "./home-hero-backdrop";
 import { HomeHeroVideo } from "./home-hero-video";
@@ -31,7 +31,7 @@ export function HomeHero(): React.ReactElement {
               target="_blank"
               rel="noopener noreferrer"
             >
-              <Github size={18} aria-hidden="true" />
+              <GitBranch size={18} aria-hidden="true" />
               Source code <ArrowUpRight size={14} aria-hidden="true" />
             </a>
           </div>

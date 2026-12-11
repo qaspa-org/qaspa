@@ -87,7 +87,7 @@ export function HomeBenchmark(): React.ReactElement {
       </p>
       <p className="rr-home-benchmark__note">
         <a
-          href={`${openCodeReviewRepoUrl}#benchmark`}
+          href={`${`${docsUrl}/STATUS.md#closed-shared-pilot--integration-receipt`}#benchmark`}
           target="_blank"
           rel="noopener noreferrer"
         >
