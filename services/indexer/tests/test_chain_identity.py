@@ -8,7 +8,7 @@ import contextlib
 
 import pytest
 
-from kaspad.KaspadMultiClient import KaspadMultiClient, NoAvailableKaspadError
+from kaspad.KaspadMultiClient import KaspadMultiClient, NoAvailableKaspadError, SessionChanged
 from kaspad.KaspadThread import KaspadCommunicationError
 
 ANCHOR, GENESIS, PRUNING = "aa" * 32, "00" * 32, "pp" * 32
@@ -357,3 +357,57 @@ def test_bootstrap_fails_closed_while_the_endpoint_keeps_changing():
     c = client(node, identity=None)
     with pytest.raises(NoAvailableKaspadError):
         asyncio.run(c.bootstrap_identity(GENESIS))
+
+
+@pytest.mark.parametrize("replacement_synced", [True, False])
+def test_overlapping_stream_classifications_publish_only_their_own_peer(replacement_synced):
+    """Two live streams at one address may answer from different peers (e.g. a proxy).
+    A pending classification must not overwrite the peer or readiness of another.
+    """
+
+    class PausedPeer(FakeNode):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.entered, self.release = asyncio.Event(), asyncio.Event()
+
+        async def request(self, command, params=None, timeout=60, retry=0):
+            if command == "getBlockDagInfoRequest":
+                self.entered.set()
+                await self.release.wait()
+            return await super().request(command, params, timeout, retry)
+
+    async def run():
+        a = PausedPeer("verified")
+        b = PausedPeer("unverified", blocks=(), synced=replacement_synced)
+        endpoint = FakeNode("routed")
+        routes = iter((a, b))
+        endpoint.stream = lambda timeout=60: next(routes).stream(timeout)
+        c = KaspadMultiClient([])
+        c.kaspads = [endpoint]
+        c.identity = lambda: IDENTITY
+        c.expected_genesis = GENESIS
+
+        older = asyncio.create_task(c.initialize_all())
+        newer = None
+        try:
+            await asyncio.wait_for(a.entered.wait(), 5)
+            newer = asyncio.create_task(c.initialize_all())
+            await asyncio.wait_for(b.entered.wait(), 5)
+            a.release.set()
+            await asyncio.wait_for(older, 5)
+            # B has answered getInfo but has not proved the durable anchor.
+            assert c.status == ""
+            assert (endpoint.state, endpoint.session) == ("ok", a.node_id)
+            assert (endpoint.p2p_id, endpoint.is_synced, endpoint.is_utxo_indexed) == (a.node_id, True, True)
+            async with b.stream() as stream:
+                with pytest.raises(SessionChanged):
+                    await c._check_peer(stream.request, c._verified()[1])
+            b.release.set()
+            await asyncio.wait_for(newer, 5)
+            assert (endpoint.state, endpoint.session) == ("unknown_identity", b.node_id)
+        finally:
+            a.release.set()
+            b.release.set()
+            await asyncio.gather(older, *([newer] if newer is not None else []), return_exceptions=True)
+
+    asyncio.run(run())

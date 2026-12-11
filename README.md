@@ -1,33 +1,69 @@
 # Qaspa
 
-**Building digital cash for the post-quantum era.**
+**Your money. Your keys. Built for the quantum era.**
 
-Kaspa's blockDAG foundation. ML-DSA signatures. Privacy by choice.
+**Post-quantum digital cash from genesis. No inherited classical-wallet migration debt.**
 
-Qaspa is building a fast, scalable proof-of-work blockDAG on [Rusty Kaspa](https://github.com/kaspanet/rusty-kaspa), bringing together **post-quantum transaction security**, **optional privacy**, and the infrastructure for everyday payments. The goal is straightforward: make digital ownership ready for the post-quantum era, with the speed and usability people expect from digital cash.
+Qaspa is building an independent, fair-launch proof-of-work blockDAG on the established [Rusty Kaspa](https://github.com/kaspanet/rusty-kaspa) codebase, designed for **post-quantum ownership, financial sovereignty, fast everyday payments and privacy by choice**.
+
+The quantum threat is not just a problem for cryptography. It is a threat to the promise that the money you own remains yours to spend. Once a classical signature can be forged in practice, a legacy blockchain faces a painful choice: keep an unsafe spending path, or change the rules governing money that already belongs to people.
+
+**We refuse to build that initial dilemma into our monetary history.** Qaspa reuses an established engineering foundation, not an existing ledger or distribution of classical balances. Our intended independent genesis starts with PQ-authorized payments and mining rewards, rather than asking future holders to migrate old classical wallets under threat of losing access.
+
+[Why ownership comes first](#ownership-first-why-start-with-a-pq-genesis) · [Evidence from five major blockchains](docs/product/research/LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md)
 
 The codebase already spans ML-DSA cryptography, transaction scripts and addresses, wallet authority and offline workflows, stealth receiving, mining, an explorer, and API/indexing services. The next step is to bring these components together into an independently configured Qaspa network with reproducible end-to-end verification.
 
 **Stage:** active development and end-to-end qualification. [Explore the release milestones](#current-work-and-pull-requests).
 
-[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [PQ architecture research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) · [Deeper PQ trade-offs](docs/product/research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) · [Decision criticality and handoffs](docs/product/research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) · [PQ research library](docs/product/research/README.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
+[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [PQ architecture research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) · [Deeper PQ trade-offs](docs/product/research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) · [Decision criticality and handoffs](docs/product/research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) · [Ownership-first vision](#ownership-first-why-start-with-a-pq-genesis) · [PQ research library](docs/product/research/README.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
 
 ## Why post-quantum, why now?
 
 Post-quantum cryptography has reached a practical milestone: [NIST has standardized ML-DSA and recommends beginning the transition to quantum-resistant cryptography](https://csrc.nist.gov/Projects/Post-Quantum-Cryptography). For digital cash, that transition reaches into the systems that authorize spending and protect ownership.
 
-Qaspa focuses on that full journey: from a post-quantum signature to addresses, transaction validation, usable wallets and recovery. We are bringing that work to Kaspa's parallel blockDAG architecture, with optional privacy as a core product goal.
+The time to build secure ownership is before the threat becomes practical. Adding a PQ signature option to an existing chain is valuable, but it does not secure every historical balance or retire every classical authorization path. That is why Qaspa focuses on the entire payment lifecycle: signatures, addresses, validation, self-custody, recovery and the economics of operating a real network.
 
 ## Vision
 
 | What matters | The Qaspa vision | Engineering foundation |
 | --- | --- | --- |
+| **Ownership first** | Your money must remain under your control. No inherited classical-wallet migration deadline or discretionary recovery authority in the intended monetary model | Independent strict-PQ genesis; recoverable, owner-controlled wallets |
+| **PQ by design** | Post-quantum payment authorization from the first spendable output, not an optional retrofit for old funds | Standardized ML-DSA; shared payment/change/reward contract |
+| **Fair launch and decentralization** | New monetary history, open participation and independently verifiable rules; no hidden premine or inherited privileged allocation | Proof-of-work blockDAG, reproducible genesis and published monetary rules; actual decentralization must be measured |
 | **Built for speed** | Responsive payments powered by parallel block processing | Rusty Kaspa's blockDAG and GHOSTDAG ordering |
-| **Designed to scale** | More throughput with measurable validation and node resource costs | The Rust node, networking, storage and indexing stack; Qaspa-specific benchmarks are part of release work |
-| **Post-quantum ownership** | ML-DSA signatures at the heart of transaction authorization and wallet design | Implemented cryptography and address/script integration; complete spending and recovery flows are the next qualification milestone |
-| **Privacy by choice** | Optional privacy alongside straightforward transparent payments | Existing stealth receiving and scanning; a separate post-quantum one-time receive proposal in [PR #19](https://github.com/qaspa-org/qaspa/pull/19) |
+| **Designed to scale** | PQ-aware throughput and resource costs designed in from the start | Rust networking, storage, fee/mass and validation stack; Qaspa-specific benchmarks |
+| **Privacy by choice** | Transparent PQ payments first, optional post-quantum receiver privacy later on the same chain | Compatible Stage B → A release direction; [receiver privacy research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) |
 
 Speed and scalability are architectural priorities, not a published Qaspa throughput result. Post-quantum signatures have different size and verification costs from classical signatures; Qaspa-specific benchmarks and resource limits are part of the release work.
+
+### Ownership first: why start with a PQ genesis
+
+**A balance you cannot spend is not financial sovereignty.** Digital cash must protect the owner's ability to spend, not merely preserve a number in a ledger. Saving for decades, keeping funds in cold storage and choosing not to transact are legitimate uses of money. Inactivity is not abandonment.
+
+The inherited classical-signature problem is a major structural monetary risk. If practical quantum forgery arrives before a sufficiently complete migration, keeping legacy authorization open endangers rightful owners and allows unauthorized redistribution of existing wealth. Closing it can lock out genuine owners who missed a deadline or lack the newly required recovery evidence. A fixed supply cap does not prevent either outcome.
+
+**Forced migration under threat of permanent loss of access is a serious failure of the self-custody promise.** Even when independent nodes enforce the same publicly adopted rule, the fact that a holder must act before a cutoff or lose control is a fundamental negative for financial sovereignty. A decentralized decision can still change the conditions of ownership. A general cryptographic sunset is distinct from a discretionary blacklist; privileged approval or reassignment would introduce an additional trust problem.
+
+This dilemma is documented by the networks themselves:
+
+- **Bitcoin:** [BIP-361](https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki) proposes a legacy-signature sunset and limited recovery; a universal rescue for all historical output classes has not been established.
+- **Ethereum:** [EIP-8425](https://eips.ethereum.org/EIPS/eip-8425) proposes a cutoff and seed-based recovery. Some people who retain their original private key still do not qualify for this rescue.
+- **BNB Chain:** the [official Beacon Chain sunset FAQ](https://docs.bnbchain.org/bc-fusion/post-fusion/faq/) documents asset classes made permanently unrecoverable by an earlier, actual **non-quantum** migration.
+- **XRP Ledger and Solana:** published quantum contingency and recovery plans address key rotation and historical authorization, while universal recovery coverage remains unproven.
+
+The Bitcoin and Ethereum proposals are not enacted cutoffs. The BNB precedent is not a quantum attack. Together with the [research dossier's original community debate and measurements](docs/product/research/LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md), they establish why historical migration is a real ownership and economic problem, not just a software-upgrade task.
+
+| Legacy-chain challenge | The Qaspa design advantage |
+| --- | --- |
+| Billions in historical claims may need to change authorization rules | A fresh monetary history with no imported classical balances |
+| Existing holders can face a forced migration deadline or limited rescue eligibility | No initial classical-to-PQ migration for Qaspa holders |
+| Freezing or unauthorized recirculation can change spendability and wealth distribution without changing nominal supply | Predictable fair-launch monetary rules without a legacy-coin treatment problem at genesis |
+| PQ data and validation costs must be accommodated around existing protocol constraints | PQ payment costs and recovery designed into the initial payment contract |
+
+**We are building the next generation of digital cash, not asking holders to rescue the previous one.** Our direction is independent proof-of-work, strict PQ payment authorization from genesis, fair launch, self-custody without discretionary permission, and optional receiver privacy later on the same chain. We consider the absence of initial classical-wallet debt a major, durable architectural advantage. No inactivity-based confiscation or privileged recovery operator belongs in our intended ownership model.
+
+A clean PQ genesis removes that particular inherited liability by construction. It does not make future cryptographic upgrades unnecessary or prove that incumbent networks will collapse. We judge Qaspa by the same ownership standard: preserve valid ownership as far as demonstrably possible, prefer permissionless recovery and expose emergency trade-offs instead of hiding them. [Current engineering status](docs/product/STATUS.md) and the [release qualification checklist](docs/product/LAUNCH_READINESS_CHECKLIST.md) distinguish this vision from measured performance, whole-chain PQ assurance and public-mainnet readiness.
 
 ## Implemented components
 

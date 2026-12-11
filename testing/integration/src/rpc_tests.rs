@@ -2175,10 +2175,49 @@ async fn test_utxo_index_view_tag_query() {
     assert_eq!(limited_utxos.entries.len(), 1, "Limit=1 should return exactly 1 UTXO");
     println!("Pagination test passed: limit=1 returned 1 entry");
 
-    // If there's a next_cursor, we can paginate
-    if let Some(cursor) = limited_utxos.next_cursor {
-        let next_page = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, Some(cursor), Some(10)).await.unwrap();
-        println!("Pagination: next page has {} entries", next_page.entries.len());
+    // The gRPC proto3 scalar uses zero as the omitted-limit sentinel. Preserve that
+    // wire contract while rejecting an explicit zero at the core API boundary.
+    let zero_limit = daemon.rpc_core_service().get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, Some(0)).await;
+    assert!(
+        matches!(zero_limit, Err(error) if error.to_string().contains("limit must be greater than zero")),
+        "Explicit core limit=0 must return the invalid-limit error"
+    );
+    let grpc_zero = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, Some(0)).await.unwrap();
+    let grpc_default = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, None, None).await.unwrap();
+    assert_eq!(grpc_zero.entries.len(), stealth_utxos.entries.len());
+    assert_eq!(grpc_zero.entries.len(), grpc_default.entries.len());
+    assert!(grpc_zero.entries.iter().zip(&grpc_default.entries).all(|(a, b)| a.outpoint == b.outpoint));
+    assert!(grpc_zero.next_cursor.is_none() && grpc_default.next_cursor.is_none());
+
+    // Walk every page at small limits. The cursor denotes the first row not
+    // returned by the previous page, so it must be included by the next query.
+    for page_size in [1u32, 2u32] {
+        let mut cursor = None;
+        let mut paginated = Vec::new();
+        let mut page_count = 0usize;
+        loop {
+            let page = client.get_utxos_by_script_version(STEALTH_SCRIPT_VERSION, cursor, Some(page_size)).await.unwrap();
+            page_count += 1;
+            assert!(page_count <= stealth_utxos.entries.len() + 1, "pagination must terminate");
+            paginated.extend(page.entries);
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+
+        assert_eq!(
+            paginated.len(),
+            stealth_utxos.entries.len(),
+            "all pages at limit={page_size} must contain the complete result without duplicates"
+        );
+        for expected in &stealth_utxos.entries {
+            assert_eq!(
+                paginated.iter().filter(|entry| entry.outpoint == expected.outpoint).count(),
+                1,
+                "each outpoint must appear exactly once across limit={page_size} pages"
+            );
+        }
     }
 
     println!("Stealth UTXO view tag query test PASSED!");

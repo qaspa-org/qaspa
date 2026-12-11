@@ -172,11 +172,14 @@ jobs:
             wallet_run_filter=' | select(.head_branch == "master" and (.event == "push" or .event == "workflow_dispatch"))'
           fi
           current_heads() {
-            current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
             if [ "$mode" = combined ]; then
+              # Combined mode qualifies this exact checkout SHA: producers are the same commit, so a later push to
+              # master (for example documentation only) neither changes nor invalidates what this run qualifies.
+              current_services="$services_head"
               current_wallet="$services_head"
               current_mining="$services_head"
             else
+              current_services="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$services_ref_name" --jq '.object.sha')"
               current_wallet="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
               current_mining="$(gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
             fi
