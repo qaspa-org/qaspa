@@ -23,17 +23,18 @@ The assigned integration owner records one short intake in the implementation PR
 | Implementation baseline | Exact commit/tree containing the sources being changed, with existing owners and repository instructions rechecked |
 | Release source | Exact supplied artifact/source and trust inputs; the Services candidate and research branch are not interchangeable |
 | Profile | Existing controlled profile or owner-approved public profile, with its expected identity; no agent-invented network/HRP/genesis |
-| Host/test environment | Declared Linux image, architecture, systemd/Cockpit versions and disposable test target |
+| Host/test environment | Executed preflight: permitted provider/guest access, real systemd, image/architecture/versions, intended account/elevation, browser URL/trust, resources/TTL and external reboot controller |
+| Controlled scenario | Existing C/N chain/peer/bootstrap fixture and owner, empty data-root start, expected identity and public test payout; separate from user destinations |
 | Resource ownership | One writer for every shared file/directory; owned test VM, units, data roots and port allocation |
 | Existing evidence | Relevant exact-SHA receipts and their limits; do not combine unrelated passing builds into a release claim |
 
-Research inspected master `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7`, Services #55 at `7161a5bf74d863b4aaea858edcbf3150c4cc5916` and Admin #73 at `942bcc1719a673ab041b2ca564d1a139885c9a5f`. Recheck them at implementation time. In particular, `services/release-bundle/` is supplied by the Services candidate and is absent from the PR #81 research tree at `9cdcd07`. Coordinate that handoff with its owner; do not independently recreate or merge the Services continuation.
+The targeted refresh inspected master `4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f`, Services #55 at `21c62b54ca46c5a7c5031f6c94f83106a2796040` and Admin #73 at `942bcc1719a673ab041b2ca564d1a139885c9a5f`. Existing Services runtime receipts at `7161a5bf` are not silently transferred to the new candidate; consume the updated binary-layout/serialization handoff described in the Goal. Recheck them at implementation time. In particular, `services/release-bundle/` is supplied by the Services candidate and is absent from the PR #81 research tree at `9cdcd07`. Coordinate that handoff with its owner; do not independently recreate or merge the Services continuation.
 
 The first 1–2-day installed fit is already included in the estimate. Its first complete slice is:
 
 **Stock login → packaged Qaspa page → real structured node status → one owned service action → visible result/journal → console recovery.**
 
-Do not build the full page or parallel controllers before that slice settles the host transport, executable entry, permission path and small shared contract.
+Include documented initial-access credentials/URL/trust and the outcome of closing the browser/channel during an operation. Do not build the full page or parallel controllers before that slice settles the host transport, executable entry, permission path and small shared contract. The [Goal](../execution/OPERATOR_ONBOARDING_GOAL.md) is the single detailed execution/failure matrix; use its current source-bound constraints instead of duplicating them into agent-specific plans.
 
 ## 3. Work order, owners and outputs
 
@@ -57,14 +58,16 @@ Document the exact payload alongside the chosen implementation. Reuse existing c
 
 | Contract item | Required meaning |
 |---|---|
-| Target | Selected owned instance, configured endpoint and expected profile/identity |
+| Target | Selected owned instance, canonical config/data roots, endpoint, expected profile/identity and configuration/artifact revision; late observations remain bound to their generation |
 | Observation | Observation time, freshness and source; requested/effective settings where relevant |
 | Service state | Stopped/starting/running/fault plus actual unit outcome; executable launch is not chain readiness |
 | Chain state | Identity match, synchronization progress, observed synced, unavailable or stale; no false zero/default success |
 | Measurements | Defined units and explicit unavailable values; real filesystem capacity instead of the placeholder RPC disk zero |
 | Configuration | Supported fields, validation errors, restart implications and previous usable configuration |
-| Mutation | Bounded action/arguments, logical operation ID, pending/final/uncertain outcome and useful error |
+| Mutation | Bounded action/normalized arguments and original revision, logical operation ID, pending/final/uncertain outcome; changed-argument ID reuse and stale apply conflict under the shared lock |
 | Recovery | Inspect the original operation after disconnect; refuse conflicting repetition; CLI can use the same local operation when Cockpit is down |
+
+Validate before publishing complete owned config and distinguish requested/saved/running revisions. One lock covers conflicting lifecycle/config/update actions from web and CLI; keep Bridge's legacy writer disabled. The installed Bridge explicitly uses external node mode and a validated absolute config, with no sample/default fallback. First-install interruption, result-write failure and stale requests follow the Goal's failure matrix.
 
 Presentation may hold input drafts and view state. The operation implementation remains the single authority for validation, apply, locking and final result. Use existing service mechanisms plus a narrow durable lock/result where needed, not a new daemon/database/queue.
 
@@ -91,10 +94,10 @@ Do not fork Bridge assets into a separately maintained dashboard, build a second
 Use the [environment and teammate matrix](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md#testing-without-a-linux-workstation) and its practical completion observations.
 
 - Direct disposable Ubuntu VM jobs can qualify installed native login, systemd and browser behavior. Plain container/UI tests cannot claim the same host path.
-- Actual reboot requires a separate guest and an external controller/browser. A process kill or restarting a service is not reboot evidence.
+- Actual reboot requires a separate guest and an external controller/browser: same guest ID, changed boot ID, preserved data checkpoint/profile, automatic units and usable lifecycle within a declared deadline. A process kill or restarting a service is not reboot evidence.
 - Shared-server tests mutate only their guest. Resource limits, collision refusal and ownership-checked cleanup are required; an unrelated test sentinel and concurrent run resources remain intact.
 - The installed node/Bridge have one systemd owner. Pilot fixtures may run separately; do not put the same daemon under two managers.
-- A software Stratum wire client tests the installed Bridge path. Physical firmware persistence/fallback and reward/maturity/spend need the named hardware.
+- A software Stratum wire client tests the installed Bridge job→submit→declared fixture result, starting from the documented fresh-chain/bootstrap boundary where needed. Physical firmware persistence/fallback and reward/maturity/spend need the named hardware; the existing owner-deferred hardware work stays nonblocking for software/closed-pilot milestones.
 - Native Wallet CLI may provide a covered public payout/test fixture. This does not qualify a public Flutter/TS wallet.
 - Automated UI success and independent human usability are separate observations.
 
@@ -111,6 +114,8 @@ Return a short record in the existing PR/evidence location:
 3. PASS / FAIL / NOT RUN and bounded evidence for the actual scenario.
 4. Remaining input gaps, user-visible result and changed substantive implementation/config versus test LOC.
 5. Next consumer and the exact handoff, so another agent does not repeat the implementation.
+
+Keep one resumable progress receipt with source/artifact, CI/job IDs, owned target/run ID, pending operation IDs and next action. Reconnect to known work before rerunning it. Installed components and the test-controller revision must match the receipt; no unrecorded checkout overlays.
 
 A passing isolated spec does not close installed integration. Queued/running/skipped tests are not PASS. Avoid unrelated broad test runs for a narrow change; execute the necessary affected scope and the integrated journey before its readiness claim.
 

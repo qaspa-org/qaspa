@@ -43,6 +43,7 @@ Spend the first 1–2 engineering days, **inside the estimate**, on an installed
 3. Perform an authorized service action and read its bounded journal.
 4. Run the shared operation command through the documented extension interface.
 5. Check package/CSP/offline asset compatibility, browser reconnect, permissions and the existing Bridge view integration.
+6. Begin from the documented initial SSH/admin access rather than a prepared browser session; settle stock credentials/elevation, URL and certificate/host verification. Prove the selected long-operation behavior after the browser/channel closes and recovery through the same CLI path.
 
 If this cannot meet the one-host operator experience without a Cockpit fork or a second control platform, compare the narrow native mode in the existing Qaspa controller and revise the estimate. This is an implementation choice within the task, not an additional release gate. There is no Qaspa/Cockpit runtime PASS from this research.
 
@@ -96,6 +97,25 @@ The current Admin software-miner `/stats` DTO is not the Bridge `/api/stats` DTO
 
 Reuse the Bridge's worker/share view and data definitions. Package its maintained assets once and adapt the presentation/transport where needed for the chosen web entry. Do not create a second worker inventory, payout store or mining dashboard with its own interpretation of rewards. Node-only users do not install or start Bridge merely to obtain a web interface.
 
+### Concrete integration constraints
+
+The critical review on 11 December makes the following existing commitments explicit. Detailed steps and failure assertions are maintained in the [operator Goal](../execution/OPERATOR_ONBOARDING_GOAL.md); this is not a second implementation budget or task registry. Source observations are recorded in [E17](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e17-current-reuse-and-qualification).
+
+| Seam | Required bounded contract |
+|---|---|
+| Initial host access | An executable preflight from the supplied SSH/admin access to stock Cockpit login/elevation, explicit URL/server trust, real systemd and owned test resources; preserve existing access |
+| Role package closure | Existing release metadata identifies every installed node/Bridge/helper/UI/unit/config component and the test-controller revision; no checkout overlays, fixture payouts or keys in user packages |
+| One node and one configuration writer | Explicit Bridge `--node-mode external`, absolute validated config and expected identity; no sample/default fallback. Keep `RKSTRATUM_ALLOW_CONFIG_WRITE` disabled and route settings through the common helper; reuse the already embedded Bridge assets |
+| Fresh controlled chain | Existing C/N software bootstrap is an explicit bounded fixture if needed before Bridge can open Stratum; internal Bridge mining cannot bootstrap its earlier sync wait. Record its stop/boundary before device evidence; no new public-profile bypass |
+| Device route and payout | Consume the qualified Bridge owner's endpoint/profile/observation handoff and test from the device's network; private RPC/admin remain private. Never default real mining to a published fixture payout or invent payout mapping |
+| Operation/config concurrency | Instance/profile/config/artifact revision and normalized request identity bind the outcome. One lock covers conflicting web/CLI actions; stale apply and changed-argument ID reuse conflict. Late responses cannot replace a different target generation |
+| Installation/config/update interruption | Validate before publishing complete owned config; distinguish saved from running. Interrupt first install and update at real boundaries; disk/result-write failure preserves data and an honest recoverable outcome |
+| Update ownership | Consume the current C/N–S versioned-binary fix and its exact evidence. Serialize conflicting lifecycle actions; a process scan alone is not exclusion. Independently qualify the operator's A→B, without assuming node DB downgrade |
+| Installed evidence | Exact source→artifact→running component linkage; changed runtime content in B; externally observed same-guest reboot with changed boot ID and preserved checkpoints; software Stratum job→submit→fixture result |
+| Continuing work | One progress receipt retains CI/job/guest/operation IDs; a replacement agent reconnects to known work before starting a duplicate operation or environment |
+
+These checks refine the existing packaging, operation, Bridge and E2E rows. Re-estimate only a demonstrated missing fixture or integration capability after fit; do not add a platform to satisfy a checklist.
+
 ## 4. Reuse and reference map for implementers
 
 Check these sources before creating a replacement capability. A public repository is not automatically a permission grant or proof of Qaspa compatibility.
@@ -147,7 +167,7 @@ The former 900–1,900 implementation/config and 670–1,400 test estimate cover
 
 One engineering day means six productive hours of analysis, implementation, meaningful checks and review. Machine execution, chain sync, waiting for hardware or participants, and stochastic reward waiting are separate. Figures assume the approved inputs, host and device are available.
 
-**Conditional test-infrastructure allowance:** the table already includes installed browser/reboot/recovery cases and a thin integration with an available disposable-VM runner/provider. If no suitable target/provisioning path exists, preparing one bounded create/access/collect/destroy adapter adds approximately **100–250 orchestration/config lines + 150–300 test lines and 1–3 engineering days**. That conditional total is **3,750–7,400 lines and 15.5–30 days**. It is not a second E2E suite or a general VM platform; validate the actual target before including or removing this allowance. Machine rental/runtime costs and waiting time are separate.
+**Conditional test-infrastructure allowance:** the table already includes installed browser/reboot/recovery cases and a thin integration with an available disposable-VM runner/provider. If the authorized provider/host, credentials and capacity exist but no reusable target/provisioning integration does, preparing one bounded create/access/collect/destroy adapter adds approximately **100–250 orchestration/config lines + 150–300 test lines and 1–3 engineering days**. That conditional total is **3,750–7,400 lines and 15.5–30 days**. It is not a second E2E suite or a general VM platform; validate the actual target before including or removing this allowance. Machine rental/runtime costs and waiting time are separate.
 
 A one- or two-day compatibility check reduces the largest uncertainty. It does not turn this forecast into a measured delivery rate. Normal dependency updates affect only the selected operator/runtime path; a whole-workspace major upgrade is separate.
 
@@ -159,7 +179,7 @@ Before distributing implementation work, use the [bounded agent handoff](QASPA_O
 2. **Package roles and common operations.** Reuse release trust, node client, config and data recovery; qualify console recovery before exposing the same operations in the page.
 3. **Connect the three web journeys.** Add the Qaspa page and reuse the Bridge mining view, with local assets and actual readiness/error semantics.
 4. **Exercise the installed browser path.** Run the downloaded/verified artifact without source checkout; cover real start/stop/restart, config, logs, update, lost browser connection, reboot and restore.
-5. **Qualify the chosen device and non-author runbook.** Use actual vendor persistence/fallback and reward evidence; record every participant attempt and resulting corrections.
+5. **Qualify the non-author runbook and the device when assigned/available.** Record human attempts and corrections separately. Preserve the existing owner-deferred physical-ASIC boundary; actual vendor persistence/fallback and reward evidence is required for a hardware-qualified claim, not invented as a new blocker for software delivery.
 
 These map to existing P3-06/07/08, D02/D13/D18 and G5/G9. Existing successful subsystem runs remain evidence for their exact source/profile; they do not replace the new installed web journey. Do not rerun unrelated deep consensus tests for this Markdown change.
 
@@ -206,11 +226,13 @@ The UI test job, browser report and one-click/manual handoff still need implemen
 | Console fallback | Uses the same operations and can diagnose/recover with web unavailable |
 | Invalid config/update | Previous usable state is preserved; reason is clear |
 | Browser interruption | No duplicate mutation or invisible completed/failed update |
-| Reboot | Intended services and profile return with preserved data |
+| Reboot | External controller sees the same guest ID, a changed boot ID, preserved checkpoints/profile, automatic units and usable lifecycle within a declared deadline |
 | ASIC setup | Full payout/optional worker survives save/reboot/fallback/manager reapply |
 | Physical device | Named tuple completes the applicable reward/maturity/spend path |
 | Non-author use | Operator follows published steps; assistance and failure are recorded |
 | Isolation and cleanup | Owned resources only; an unrelated test sentinel survives; concurrent run resources remain intact |
+
+Documentation merge accepts the plan; implementation merge follows existing repository rules and software acceptance. Report software delivery, independent usability and physical qualification separately. The [existing owner-deferred ASIC work](../execution/MINING_NETWORK.md) remains NOT RUN/nonblocking for software and closed-pilot milestones; it is not made a new CI gate here. A merge never converts absent hardware/human evidence to PASS.
 
 Proposed UX targets, to measure rather than advertise as achieved: node setup within 10–15 minutes of active work after package acquisition/verification; ASIC settings within 5–10 minutes with an existing covered payout. Measure download, sync and reward waits separately. Start with a small exploratory cohort; it does not establish population-wide success rates.
 
@@ -249,6 +271,6 @@ For ordinary compatible releases, reserve roughly 0.5–2 engineering days for t
 
 ## 8. Evidence and maintenance of this plan
 
-Source inspection: master `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7`, Services candidate `7161a5bf74d863b4aaea858edcbf3150c4cc5916`, Admin candidate `942bcc1719a673ab041b2ca564d1a139885c9a5f`. These are not one integrated release.
+Latest targeted source inspection: master `4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f`, Services candidate `21c62b54ca46c5a7c5031f6c94f83106a2796040`, Admin candidate `942bcc1719a673ab041b2ca564d1a139885c9a5f`. Earlier exact receipts at `7161a5bf` remain limited to that candidate. The newer versioned node-bin layout and outstanding qualification/serialization observations are recorded in E17 and the Goal; none is one combined operator release.
 
 This revision records the owner's web priority, isolated teammate E2E delivery and the boundary with the existing shared Wallet foundation. No new Qaspa/Cockpit installation, physical-device test or independent human run was executed here. Later results update the relevant evidence and estimate directly; do not append another contradictory final round.

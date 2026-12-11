@@ -11,7 +11,7 @@ E-labels below are local citation labels, not new research questions, D-items, w
 
 | Source | Revision / source link | Narrow use |
 |---|---|---|
-| Current inspected master | [`24ea601e`](https://github.com/qaspa-org/qaspa/tree/24ea601edfbb8ffe67015f600ad6d09850d8ca1e) | Node/RPC/Bridge implementation and current normative context |
+| Initial consolidated master snapshot | [`24ea601e`](https://github.com/qaspa-org/qaspa/tree/24ea601edfbb8ffe67015f600ad6d09850d8ca1e) | Node/RPC/Bridge implementation and current normative context |
 | Research before consolidation | [`a6458a40` report](https://github.com/qaspa-org/qaspa/blob/a6458a40ae984059d3d87cae536b9e9b80cf6e33/docs/product/research/QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md) | Preserved historical observations; not present-tense authority |
 | Services candidate | [`7161a5bf` release source](https://github.com/qaspa-org/qaspa/tree/7161a5bf74d863b4aaea858edcbf3150c4cc5916/services/release-bundle) | Controlled packaging/recovery machinery |
 | Admin candidate | [`942bcc17` controller](https://github.com/qaspa-org/qaspa/tree/942bcc1719a673ab041b2ca564d1a139885c9a5f/testnet/controller) | Actual watch-only and pilot-mode behavior |
@@ -250,7 +250,7 @@ Calculated with JavaScript `Math.exp` / `Math.log` in this research pass:
 
 **Type:** follow-up source inspection and reading of existing execution logs, not new runtime execution by this research.
 
-Follow-up master is `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7`; the delta from E1 master corrects getBlockViewTags DAA plus a regression. Services and Admin candidate SHAs are unchanged.
+The earlier follow-up inspected master `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7`; its delta from E1 corrected getBlockViewTags DAA plus a regression. The targeted execution-plan review later on 11 December inspected master `4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f` and Services `21c62b54ca46c5a7c5031f6c94f83106a2796040`; Admin remains `942bcc17`. Earlier rows below retain their exact evidence source; they are not new-head passes.
 
 | Reuse surface | Exact source / receipt | Finding and limit |
 |---|---|---|
@@ -265,6 +265,22 @@ Follow-up master is `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7`; the delta from E
 | Current Admin browser | [author receipt on 942bcc17](https://github.com/qaspa-org/qaspa/pull/73#issuecomment-7626468946) | Actual controller-loss/reconnect UI on arm64/OrbStack; Services source build, not sealed bundle or physical ASIC |
 
 **Inference:** reuse the implementation and the exact qualified portions. Do not estimate the entire release/Bridge/client from zero. Also do not label these results the future installed native web product: fresh host/systemd, new package, operation interruption, chosen physical ASIC and non-author use still need their stated observations.
+
+### Targeted execution constraints from the later source review
+
+| Observed source | Concrete finding and bounded consequence |
+|---|---|
+| [Bridge main](https://github.com/qaspa-org/qaspa/blob/4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f/bridge/src/main.rs) | Missing node-mode selects Inprocess; missing config can select defaults. Operator packaging must explicitly select external mode and reject missing/invalid role config before launch |
+| [Bridge prom/assets/config](https://github.com/qaspa-org/qaspa/blob/4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f/bridge/src/prom.rs) | Assets are embedded; a separate config POST can be enabled with RKSTRATUM_ALLOW_CONFIG_WRITE and has its own writer. Reuse one assets source; leave this writer disabled in the single-helper operator path |
+| [Controlled Bridge recipe](https://github.com/qaspa-org/qaspa/blob/4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f/bridge/docs/README.md) | Stratum waits for sync before the internal miner can start. A fresh isolated tip needs the existing bounded bootstrap procedure; device reachability, full payout and software/device evidence boundary remain explicit |
+| [Payment codec](https://github.com/qaspa-org/qaspa/blob/4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f/crypto/addresses/src/payment.rs) and [PQ contract](../../protocol/PQ_PAYMENT_V1.md) | Compact address validates HRP/version/checksum/canonical payload, not Chain ID/genesis, key possession or backup coverage. Compare canonical destinations and independently verify expected node identity; external Bridge retains its operator-trust limit |
+| [Services release.py](https://github.com/qaspa-org/qaspa/blob/21c62b54ca46c5a7c5031f6c94f83106a2796040/services/release-bundle/release.py) and [PILOT.md](https://github.com/qaspa-org/qaspa/blob/21c62b54ca46c5a7c5031f6c94f83106a2796040/services/release-bundle/PILOT.md) | Full bundle includes stratum-bridge; the new pilot node-bin step names kaspad/miner-agent/kaspa-cli. Neither is automatically the future node-only/operator role payload |
+| [Installed 7161a5bf receipt](https://github.com/qaspa-org/qaspa/pull/55#issuecomment-7628769221) | Explorer and distinct-bundle update were exercised on native arm64 with x86_64 Rosetta binaries and an unpublished B; it found lost pilot ownership after bundle rename. Preserve this evidence and its platform/reproducibility limits |
+| [21c62b54 follow-up](https://github.com/qaspa-org/qaspa/pull/55#issuecomment-7631982349) | Versioned node-bin is now the candidate fix. Follow-up reports 75/75 release tests with three new cases, while identifying update serialization and safe cleanup observations; it is explicitly not native real-Qaspa A→B qualification |
+| [Mining execution](../execution/MINING_NETWORK.md) | Physical ASIC is owner-deferred/nonblocking for software and closed pilot; absent device evidence does not become a new operator CI gate or a hardware PASS |
+| [Cockpit authentication](https://docs.cockpit-project.org/cockpit-guide/latest/guide/authentication.html) and [TLS](https://docs.cockpit-project.org/cockpit-guide/latest/guide/https.html) | Native stock login commonly uses PAM/local credentials and HTTPS server trust. The first-access recipe must close the gap from the actual initial host credentials; prepared browser sessions do not test onboarding |
+
+**Design consequence, not an existing runtime claim:** the [operator Goal](../execution/OPERATOR_ONBOARDING_GOAL.md) now requires explicit role composition, operation/config generation and concurrency, install/update interruption and result-write recovery, real first access, same-guest reboot identity, installed-component provenance and resumable execution receipts. These refine the existing one-helper delivery and tests; no additional daemon, auth store, wallet or hardware gate is introduced.
 
 ## E18 Ready web host management
 
