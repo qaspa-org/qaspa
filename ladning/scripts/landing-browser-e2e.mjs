@@ -17,6 +17,8 @@ async function inspect(page, label) {
   page.on("request", request => {
     if (/^https?:/.test(request.url()) && !request.url().startsWith(url + "/")) errors.push("External request: " + request.url());
   });
+  page.setDefaultTimeout(20_000);
+  console.log("Inspecting " + label);
   await page.goto(url, { waitUntil: "networkidle" });
   await page.locator("h1").waitFor();
   assert.match(await page.locator("h1").innerText(), /quantum-resistant money/);
@@ -31,6 +33,7 @@ async function inspect(page, label) {
 }
 
 async function capture(page, name) {
+  console.log("Capturing " + name);
   // Trigger the original intersection-driven entrance and number animations.
   for (const section of await page.locator("main section").all()) {
     await section.scrollIntoViewIfNeeded();
@@ -40,19 +43,34 @@ async function capture(page, name) {
   await page.waitForFunction(() => document.querySelector(".rr-home-count [aria-hidden=true]")?.textContent === "1.5M+");
   await page.locator("#protocol").scrollIntoViewIfNeeded();
   const next = page.getByRole("button", { name: "Next diagram", exact: true });
+  const previous = await page.locator('.rr-home-carousel__dot[aria-current="true"]').getAttribute("aria-label");
   await next.click();
-  await page.waitForFunction(() => document.querySelectorAll(".rr-home-carousel__dot")[1]?.getAttribute("aria-current") === "true" || document.querySelectorAll(".rr-home-carousel__dot")[2]?.getAttribute("aria-current") === "true" || [...document.querySelectorAll(".rr-home-carousel__dot")].some((el,i)=>i!==0&&el.getAttribute("aria-current")==="true"));
+  await page.waitForFunction(before => document.querySelector('.rr-home-carousel__dot[aria-current="true"]')?.getAttribute("aria-label") !== before, previous);
   await page.locator(".rr-home-carousel__dot").first().click();
   await page.waitForTimeout(450);
-  await page.evaluate(async () => { await document.fonts.ready; await Promise.all([...document.images].map(image => image.decode().catch(() => {}))); window.scrollTo({ top: 0, behavior: "instant" }); });
+  // decode() on an offscreen lazy image can remain pending indefinitely.
+  // Force eager loading in this screenshot session only; production stays lazy.
+  await page.evaluate(async () => {
+    const images = [...document.images];
+    for (const image of images) image.loading = "eager";
+    let timer;
+    try {
+      await Promise.race([
+        Promise.all([document.fonts.ready, ...images.map(image => image.decode())]),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Visual assets did not decode within 15 seconds")), 15_000); }),
+      ]);
+    } finally { clearTimeout(timer); }
+    window.scrollTo({ top: 0, behavior: "instant" });
+  });
   await page.waitForTimeout(450);
   const dimensions = await page.evaluate(() => ({ width: innerWidth, document: document.documentElement.scrollWidth }));
   assert(dimensions.document <= dimensions.width + 1, name + ": horizontal overflow " + JSON.stringify(dimensions));
-  const failedImages = await page.evaluate(() => [...document.images].filter(i => i.complete && !i.naturalWidth).map(i => i.src));
+  const failedImages = await page.evaluate(() => [...document.images].filter(i => !i.complete || !i.naturalWidth).map(i => i.src));
   assert.deepEqual(failedImages, []);
   await page.screenshot({ path: new URL(name + "-hero.png", out).pathname, animations: "disabled" });
   await page.screenshot({ path: new URL(name + "-full.png", out).pathname, fullPage: true, animations: "disabled" });
   evidence.push({ name, ...dimensions });
+  console.log("Captured " + name, dimensions);
 }
 
 try {
