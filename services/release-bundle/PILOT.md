@@ -144,8 +144,8 @@ Participants may run `kaspa-cli` from there too.
 **Compatible bundle update.** "Compatible" means the same profile, Genesis and Chain ID, and the same or a newer
 `db_schema` that `api migrate` upgrades. Anything else is a new instance (§4).
 
-The block runs in its own `set -euo pipefail` subshell: a rejected bundle (`BUNDLE REJECTED`) or a failed check ends
-it before anything is stopped or moved, whatever the options of your shell. `verify_bundle` is the verified
+The block runs in its own `set -euo pipefail` subshell: a rejected bundle (`BUNDLE REJECTED`) or a failed initial
+check ends it before anything is stopped or moved, whatever the options of your shell. `verify_bundle` is the verified
 extraction of RUNBOOK.md §1, taken from the installed (verified, read-only) bundle.
 
 The update stops only the Services. Nodes and miners keep running. `require_bundle_unused` refuses the update, before
@@ -153,6 +153,14 @@ anything is stopped or moved, while any process other than the Services' own run
 `$QASPA_HOME/bundle`, for example a node whose `binary_dir` still points into the bundle, or a `kaspa-cli` session
 started from `$B/built-cli`. The refusal names each pid and binary. Move `binary_dir` to a `node-bin` directory and
 restart the nodes there first. `$P status` warns about such processes.
+
+Coordinate one operator maintenance window with C/N: serialize this update with other Services lifecycle, bundle,
+and node-binary operations; do not launch any executable from the legacy bundle during the window. The process
+scan is a defensive check, not a kernel-level launch lock. After verification and the Services stop, the block
+checks again immediately before the first rename. If this late check refuses, the installed bundle and node
+processes are untouched, but Services stop has already run and `bundle.next` remains staged for inspection.
+Inspect status, remove the staged candidate after inspection (not the installed bundle), and restart the old
+Services through `$P start` if needed before retrying with the maintenance window in place.
 
 <!-- step: update -->
 ```bash
@@ -166,6 +174,16 @@ assert (a["genesis_hash"], a["chain_id"]) == (b["genesis_hash"], b["chain_id"]),
 bash "$B/services/release-bundle/pilot.sh" stop
 # RUNBOOK §6 `backup` here
 chmod -R a-w "$QASPA_HOME/bundle.next"
+for service in indexer api socket explorer; do
+    [ "$(service_state "$service")" = stopped ] || {
+        echo "update refused: $service not confirmed stopped; installed bundle unchanged, inspect status" >&2
+        exit 1
+    }
+done
+if ! require_bundle_unused; then
+    echo "late update refusal: Services stop already ran; installed bundle unchanged; inspect status and bundle.next" >&2
+    exit 1
+fi
 mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.prev-$(date -u +%Y%m%dT%H%M%SZ)"
 mv "$QASPA_HOME/bundle.next" "$QASPA_HOME/bundle"
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"

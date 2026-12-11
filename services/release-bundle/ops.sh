@@ -271,7 +271,7 @@ require_bundle_unused() {
     echo "A bundle update would move $B away under these processes (nodes, miners or a wallet CLI). Point the" \
         "pilot's binary_dir at a verified directory outside the bundle and restart them from there first" \
         "(PILOT.md §3, node binaries)." \
-        "Nothing was stopped or moved." >&2
+        "The installed bundle was not moved." >&2
     return 1
 }
 

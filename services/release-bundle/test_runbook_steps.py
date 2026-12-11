@@ -269,9 +269,11 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         for p in self.procs:
             p.kill()
             p.wait()
-        subprocess.run(["kill", "-KILL", str(self.api)], capture_output=True)
+        # Use the same identity-bound pidfd stop as the runbook; the numeric PID may already have exited.
+        r = self.ops("stop_service api 10")
         subprocess.run(["chmod", "-R", "u+w", str(self.tmp)])
         shutil.rmtree(self.tmp, ignore_errors=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def ops(self, script):
         script = f'. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"; {script}'
@@ -309,6 +311,46 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         r = self.ops("bundle_processes")
         self.assertIn(f"{node.pid} ", r.stdout)
         self.assertNotIn(f"{self.api} ", r.stdout)
+
+    def test_update_refuses_a_node_launched_after_the_initial_guard(self):
+        # Pause the literal update in its stop step, after verification and the initial process scan.
+        pilot = self.home / "bundle/services/release-bundle/pilot.sh"
+        pilot.write_bytes(self.STUB.replace(
+            b"stop) stop_service api 10 ;;",
+            b'stop) stop_service api 10 || exit $?; touch "$QASPA_HOME/update-stopped"; '
+            b'for i in $(seq 1 600); do [ ! -e "$QASPA_HOME/continue-update" ] || exit 0; '
+            b'sleep 0.05; done; exit 1 ;;'))
+        update = subprocess.Popen(["bash", "-c", step(HERE / "PILOT.md", "update")],
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for _ in range(600):
+                if (self.home / "update-stopped").exists():
+                    break
+                if update.poll() is not None:
+                    self.fail("update exited before reaching the stop barrier")
+                time.sleep(0.05)
+            else:
+                self.fail("update did not reach the stop barrier")
+            node = self.node(self.home / "bundle/built-cli/kaspad")
+        finally:
+            (self.home / "continue-update").touch()
+            try:
+                stdout, stderr = update.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                update.kill()
+                update.communicate()
+                raise
+        self.assertNotEqual(update.returncode, 0, stdout + stderr)
+        self.assertIn(f"update refused: pid {node.pid} runs", stderr)
+        self.assertIn("Services stop already ran", stderr)
+        self.assertEqual((self.home / "bundle/marker").read_text(), "A\n")
+        self.assertEqual((self.home / "bundle.next/marker").read_text(), "B\n")
+        self.assertFalse(list(self.home.glob("bundle.prev-*")))
+        self.assertFalse((self.home / "pilot-start").exists())
+        self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
+        self.assertIsNone(node.poll())
+        self.assertEqual(os.path.realpath(f"/proc/{node.pid}/exe"),
+                         str((self.home / "bundle/built-cli/kaspad").resolve()))
 
     def test_update_proceeds_under_a_node_running_from_outside_the_bundle(self):
         binary = self.tmp / "node-bin" / self.COMMIT / "kaspad"
