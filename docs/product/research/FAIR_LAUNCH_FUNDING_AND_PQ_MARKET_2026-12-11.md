@@ -26,10 +26,10 @@ Avoid privileged allocation, hidden founder inventory, mandatory developer fees,
 | Company / date | Announced capital | Business and evidence | Relevance |
 |---|---:|---|---|
 | Project Eleven, 2026-01-14 | $20m Series A | [Issuer announcement](https://www.projecteleven.com/blog/project-eleven-raises-20m-to-prepare-digital-asset-infrastructure-for-the-quantum-era) | Digital asset migration infrastructure |
-| Project Eleven, Sep 2026 | product / acquisition, no transaction price claimed | [Strongpoint announcement](https://www.projecteleven.com/blog/project-eleven-launches-strongpoint-for-post-quantum-custody-with-zcash-foundation-as-initial-development-partner) | Multi-chain institutional custody; initial development partner; no claim of GA or recurring revenue |
+| Project Eleven, 2026-10-07 | product launch / development partnership, no contract price claimed | [Strongpoint announcement](https://www.projecteleven.com/blog/project-eleven-launches-strongpoint-for-post-quantum-custody-with-zcash-foundation-as-initial-development-partner) | Multi-chain institutional custody; initial development partner; no claim of GA or recurring revenue |
 | Q.security, 2026-11-23 | $11.5m Seed | [Issuer press release](https://www.globenewswire.com/news-release/2026/11/23/3408334/0/en/q-security-launches-with-11-5m-to-make-enterprise-cryptography-quantum-safe.html) | Enterprise remediation program, not speculative coin |
 | QIZ Security, 2026-07-09 | $17m Seed | [Issuer release](https://www.prnewswire.com/news-releases/qiz-security-raises-17m-seed-to-lead-cyber-readiness-for-the-post-quantum-era-302820074.html) | Cryptographic posture management |
-| QIZ Security, 2026-12-07 | $19m Series A reported | [Axios](https://www.axios.com/2026/12/07/qiz-security-post-quantum) | Recent independent report, issuer confirmation still desirable |
+| QIZ Security, 2026-12-07 | $19m Series A reported; $36m total confirmed by issuer | [Issuer announcement](https://qizsecurity.com/blog/qiz-series-a-team8/) and [Axios](https://www.axios.com/2026/12/07/qiz-security-post-quantum) | Repeat financing within five months |
 | QuSecure, 2025-02-12 | $28m total Series A, including extension | [Issuer release](https://www.qusecure.com/qusecure-closes-additional-series-a-funding-led-by-two-bear-capital-with-participation-from-accenture/) | Crypto-agility deployments and enterprise software |
 | pQCee, 2026-07-13 | $3.9m Seed | [Issuer release](https://www.pqcee.com/blog/pqcee-raises-us39-million-to-accelerate-global-expansion-of-quantum-safe-cybersecurity-solutions) | Quantum-safe products; customers in critical infrastructure, finance and government claimed by issuer |
 
@@ -48,6 +48,25 @@ These are selected comparators, not a market-size estimate. Company funding is n
 | QRL | [Tokenomics](https://www.theqrl.org/tokenomics/): initial 65m supply, 52m public, 13m reserved, another 40m through emission. | PQ demand comparator, not clean-genesis mining-only distribution precedent. |
 
 [Brink's sponsors](https://brink.dev/sponsors) show participation from custody, mining, exchange and wallet businesses; these are examples of aligned beneficiaries, not prospective Qaspa commitments. Kaspa community fundraising provides another comparison: [29 Aug 2022 historical report](https://kaspanews.net/kaspa-org-is-proud-to-announce-the-successful-completion-of-their-top-tier-exchange-community-fundraising-campaign/) describes $50k for a proposed exchange listing after five days of fundraising. This is a secondary retrospective report, not an invoice, current listing quote, or developer income. Verify with original archived announcement before using in external pitches. No contact with upstream is authorized; see root AGENTS.md.
+
+
+### 3.1. High-relevance new comparator: Quantus, September–December 2026
+
+Quantus is a recently launched PQ PoW payment network and a useful direct market-adoption comparator. However, it is **not** a mining-only fair launch comparable to Qaspa's accepted direction: its [whitepaper](https://www.quantus.com/whitepaper/) specifies 27% genesis mint (5.67m QTC) for investors/founders/team/company and 73% mining. The [SafeTrade listing notice](https://support.safetrade.com/hc/en-us/articles/48787585602317-Quantus-QUANTUS-has-been-listed-on-SafeTrade) says 1% of maximum supply is available at genesis for initial liquidity and the remainder of genesis allocation is locked/vested; it confirms QUANTUS/USDT trading by Sep 19. Do not infer no insider allocation merely from a statement that the public initially obtained coins through mining.
+
+- Sep 9: genesis, as reported in the [Sep 16 project update](https://www.quantus.com/blog/weekly-update-09-16-2026/). Issuer reports 7,000+ GPUs at startup, 2,371 mobile-wallet DAU at launch, 3,546 accounts in the first week. These are self-reported metrics, not audited distinct humans. Mining cost figures are model estimates, not realizable returns or Qaspa ASIC economics.
+- Sep 19: SafeTrade published listing confirmation (see above), ten calendar days after genesis. Initial liquidity source and custody/finality assumptions differ from Qaspa; no listing-fee quote.
+- Sep 30: [project report](https://www.quantus.com/blog/weekly-update-09-30-2026/) states 650–1,100 daily active accounts, describes testnet miner airdrop and forthcoming NEAR Intents integration. Account counts are not comparable to mobile-wallet users.
+- Oct 7: [Project Eleven announced planned institutional custody integration](https://www.projecteleven.com/blog/project-eleven-and-quantus-plan-strongpoint-integration-with-quantus-joining-as-a-development-partner). Development partnership, not a confirmed deployed integration or paid contract.
+- Nov 11: [Quantus wallet guide](https://www.quantus.com/blog/how-to-swap-qtc-quantus-wallet/) documents in-app swaps via NEAR Intents, and notes that assets on exchanges or other chains inherit different key/security assumptions.
+
+Lessons: a useful competitive path is miner acquisition, easy wallet onboarding, third-party market access and institutional custody integration. Separate native PQ custody from wrapped-asset and solver/bridge trust; never describe a classical external representation as PQ-equivalent. A trading venue can be a partner without any preferential issuance. Qaspa cannot rely on a genesis liquidity allocation under the accepted distribution direction; independent liquidity providers must use legitimately acquired coins and disclose relevant conflicts. Further work: verify venue coverage and current operating/legal status, examine the external integration trust model, quantify real volume and liquidity, and compare 30/60/100-day retention. No transfer, listing, bridge or implementation is authorized.
+
+### 3.2. Strategic alternatives to competing directly with funded PQ companies
+
+- [Project Eleven acquired Riva Labs on Sep 29](https://www.projecteleven.com/blog/project-eleven-acquires-riva-labs-to-expand-post-quantum-research-and-engineering); price not disclosed. Evidence that specialized engineering capabilities may create strategic value independent of native-coin capitalization.
+- On Oct 7, [Zcash Foundation joined Strongpoint as initial development partner](https://www.projecteleven.com/blog/project-eleven-launches-strongpoint-for-post-quantum-custody-with-zcash-foundation-as-initial-development-partner) and the Quantus plan above was announced. Possible category: independently owned PQ-network integration for custody vendors, subject to diligence and technical compatibility. This does not establish any Qaspa partnership, available payment, or reason to duplicate a full institutional custody platform.
+- On Oct 20, [Project Eleven and Relm Insurance announced exploratory work](https://www.projecteleven.com/blog/project-eleven-and-relm-insurance-partner-to-explore-quantum-risk-in-digital-asset-insurance) on insurance underwriting evidence and quantum readiness. Not a policy, premium discount, or guarantee. Longer-term hypothesis: independently verifiable PQ controls and recovery evidence for insurers and risk teams.
 
 ## 4. Funding pipeline, ranked by next useful action
 
@@ -88,7 +107,7 @@ Candidate names come from disclosed deals, not assumptions of willingness to inv
 | Quantonation, Fin Capital, Variant, Nebular, Formation, Lattice Fund, Nascent Ventures, Satstreet Ventures | Project Eleven issuer announcement | Crypto/PQ and adjacent infrastructure; verify individual mandates. |
 | New York Life Ventures | Q.security issuer announcement | Enterprise security use case, not native coin sale. |
 | Bessemer, Merlin, Evolution Equity, Qbeat, Singtel Innov8, Qino Cyber Capital | QIZ July issuer announcement | Enterprise posture and recurring security value; need meaningful differentiation. |
-| Team8 | QIZ December report | Recent market signal, check issuer evidence. |
+| Team8 | QIZ December issuer announcement | Recent market signal. |
 | Two Bear Capital, Accenture Ventures | QuSecure announcement | Enterprise migration and integration; channel/strategic fit. |
 | SGInnovate, Lotus Singapore Group, Wavemaker, SUTD Venture Holdings | pQCee issuer announcement | PQ market signal, geographic mandate and investment stage unknown. |
 
@@ -128,7 +147,7 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 | Area | Current evidence | Next independent check |
 |---|---|---|
 | A: Funding and sponsor mechanics | Pass 2 primary-source scan; material corrections to initial grant ranking | Exact official intake, country/entity/cost/AI eligibility and deadlines; no applications sent |
-| B: Historical fair-launch economics | Six primary historical mechanisms plus secondary Kaspa fundraiser | First 100 days and exchange/miner economics; historical raw evidence and survival bias |
+| B: Historical fair-launch economics | Seven primary historical comparison records plus secondary Kaspa fundraiser | First 100 days and exchange/miner economics; historical raw evidence and survival bias |
 | C: Investor landscape | Named disclosed deal participants | Official mandate, investment stage, geography and channel; shortlist with overlap risks |
 | D: Exchange integration | Concept only | Current venue-specific requirements, published pricing/availability, custody/reorg acceptance, legal scope |
 | E: Independent exchange and P2P | Concept only | Business model, operator incentives, counterparty and liquidity risks, PQ swap compatibility research without implementation approval |
