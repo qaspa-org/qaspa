@@ -923,7 +923,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Err(RpcError::ConsensusInTransitionalIbdState);
         }
 
-        let limit = request.limit.unwrap_or(1000).min(10000) as usize;
+        // Reject zero explicitly: with the lookahead row removed it would otherwise return
+        // an empty page and a cursor that cannot make progress.
+        let limit = match request.limit {
+            Some(0) => return Err(RpcError::General("limit must be greater than zero".to_string())),
+            Some(limit) => limit.min(10000),
+            None => 1000,
+        } as usize;
         let fetch_limit = limit.saturating_add(1);
         let target_version = request.script_version;
         let cursor_key = match request.cursor {

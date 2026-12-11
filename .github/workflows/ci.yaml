@@ -278,7 +278,8 @@ jobs:
 
   check-wasm32:
     name: Check WASM32
-    runs-on: ubuntu-latest
+    # LLVM/gcc-multilib dependencies are supported on Ubuntu 24.04; ubuntu-latest moved to 26.04.
+    runs-on: ubuntu-24.04
     env:
       CC_wasm32_unknown_unknown: clang
       AR_wasm32_unknown_unknown: llvm-ar
@@ -319,7 +320,8 @@ jobs:
 
   test-wasm32:
     name: Test WASM32
-    runs-on: ubuntu-latest
+    # This job installs LLVM 15 and gcc-multilib, which are unavailable on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout sources
         uses: actions/checkout@v4
@@ -387,7 +389,8 @@ jobs:
 
   build-wasm32:
     name: Build WASM32 SDK
-    runs-on: ubuntu-latest
+    # Keep the native linker/multilib toolchain on the supported Ubuntu 24.04 image.
+    runs-on: ubuntu-24.04
     env:
       CC_wasm32_unknown_unknown: clang
       AR_wasm32_unknown_unknown: llvm-ar

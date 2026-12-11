@@ -3,6 +3,8 @@
 
 usage: observe.py <host:port> utxos <address>...      -> JSON {"txid:index": [amount, daa, is_coinbase], ...}
        observe.py <host:port> mempool <txid>           -> JSON {"found": bool, "signature_scripts": [...]}
+       observe.py <host:port> mempool-all              -> JSON [{"txid", "full_hash", "witness_sha256", "fee",
+                                                          "inputs": ["txid:index"], "outputs": [amount]}] (every entry)
        observe.py <host:port> synced                   -> JSON {"synced": bool}
        observe.py <host:port> genesis <hash>           -> JSON {"found": bool, "parentless": bool}
        observe.py <host:port> selected <genesis> <txid>... -> selected-chain acceptance from genesis
@@ -12,6 +14,7 @@ usage: observe.py <host:port> utxos <address>...      -> JSON {"txid:index": [am
 The gRPC messages are generated from the exact daemon schema in this checkout.
 """
 import asyncio
+import hashlib
 import json
 import sys
 
@@ -95,6 +98,22 @@ def main():
         found = not r.get("error")
         tx = r.get("entry", {}).get("transaction", {}) if found else {}
         print(json.dumps({"found": found, "signature_scripts": [i.get("signatureScript", "") for i in tx.get("inputs", [])]}))
+    elif what == "mempool-all":
+        r = rpc(target, "getMempoolEntriesRequest", {"includeOrphanPool": True, "filterTransactionPool": False})
+        r = r["getMempoolEntriesResponse"]
+        if r.get("error"):
+            raise SystemExit(r["error"])
+        out = []
+        for e in r.get("entries", []):
+            tx, verbose = e["transaction"], e["transaction"].get("verboseData", {})
+            inputs = tx.get("inputs", [])
+            out.append({
+                "txid": verbose.get("transactionId"), "full_hash": verbose.get("hash"), "fee": int(e.get("fee", 0)),
+                "witness_sha256": hashlib.sha256(b"".join(bytes.fromhex(i.get("signatureScript", "")) for i in inputs)).hexdigest(),
+                "inputs": [f"{i['previousOutpoint']['transactionId']}:{i['previousOutpoint'].get('index', 0)}" for i in inputs],
+                "outputs": [int(o.get("amount", 0)) for o in tx.get("outputs", [])],
+            })
+        print(json.dumps(sorted(out, key=lambda t: t["txid"] or "")))
     elif what == "synced":
         r = rpc(target, "getInfoRequest")["getInfoResponse"]
         print(json.dumps({"synced": bool(r.get("isSynced", False))}))

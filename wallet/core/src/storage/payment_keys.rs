@@ -136,10 +136,20 @@ impl PaymentKeyRecord {
     }
 }
 
-/// The address prefix of a supported chain. Only `pq-devnet-1` is defined by payment contract v1.
+/// The one PQ network profile this wallet build consumes: Core's consensus [`Params`] (network id, genesis, chain ID,
+/// coinbase maturity) as Core/Network define them. Every wallet-side binding (key batches, destinations, the address
+/// prefix, the expected node identity, the network id) reads it from here; nothing else names a profile. Today this
+/// is the controlled `pq-devnet-1`; the owner's Testnet profile replaces this lookup, it does not add a definition.
+pub fn pq_profile() -> kaspa_consensus_core::config::params::Params {
+    kaspa_consensus_core::config::params::pq_devnet_params()
+}
+
+/// The address prefix of a supported chain: only the chain ID of [`pq_profile`], with that profile's prefix. A batch,
+/// operation or restored backup bound to any other chain is refused.
 pub fn prefix_for_chain(chain: &[u8; 32]) -> Result<Prefix> {
-    match kaspa_consensus_core::config::params::pq_devnet_params().pq_chain_id {
-        Some(devnet) if &devnet == chain => Ok(Prefix::PqDevnet),
+    let profile = pq_profile();
+    match profile.pq_chain_id {
+        Some(expected) if &expected == chain => Ok(profile.prefix()),
         _ => Err(Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex()))),
     }
 }
@@ -439,7 +449,7 @@ mod tests {
     use super::*;
 
     fn devnet() -> [u8; 32] {
-        kaspa_consensus_core::config::params::pq_devnet_params().pq_chain_id.unwrap()
+        pq_profile().pq_chain_id.unwrap()
     }
 
     /// Deterministic disposable keys (`from_seed`), so these tests run on every platform. Core's `generate` is
