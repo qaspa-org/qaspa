@@ -146,14 +146,14 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 
 | Area | Current evidence | Next independent check |
 |---|---|---|
-| A: Funding and sponsor mechanics | Pass 2 primary-source scan; material corrections to initial grant ranking | Exact official intake, country/entity/cost/AI eligibility and deadlines; no applications sent |
+| A: Funding and sponsor mechanics | Pass 2 primary-source scan; [pass 5](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md) adds dated local accelerator intake and funding instrument boundaries | Re-check exact applicant/cost/AI eligibility, available grant budget and deadlines before application; none sent |
 | B: Historical fair-launch economics | [Market access pass 3](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md): dated exchange trajectories; primary listings plus secondary early history | Exact early historical telemetry unavailable; mining economics and survival bias remain |
-| C: Investor landscape | Named disclosed deal participants | Official mandate, investment stage, geography and channel; shortlist with overlap risks |
+| C: Investor landscape | [Pass 5](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md): prioritized routes, verified portfolio precedents, differentiated pitch and conflicts | Direct fund mandate/check size/eligibility verification before any outreach; no termsheets or contacts |
 | D: Exchange integration | [Pass 3 venue matrix](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md#3-venue-candidate-matrix-not-approved-counterparties), current terms, market observations and readiness package | Confirm venue legal status, individual terms and native-chain acceptance before any action |
 | E: Independent exchange and P2P | [Pass 3](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md#5-independent-trading-model-and-pq-architecture-fit): six trust models, affiliate terms, operator break-even and PQ limitations | Native trustless swap research remains deferred; no provider or architecture selected |
 | F: B2B product validation | [Pass 4](PQ_COMMERCIAL_PRODUCT_VALIDATION_2026-12-11.md): competitive products and price anchors, reuse inventory, ranked product hypotheses, pilot economics and demand validation | No buyer interviews or willingness-to-pay evidence; owner-authorized discovery and cost validation before building |
 | G: Mining and adoption | Existing RQ-18 remains authoritative research boundary | Evidence-driven economic scenarios and independent operator acquisition; do not reopen approved PoW or pool decisions |
-| H: Entity and legal design | Concept only | Qualified counsel; company/nonprofit/independent operators, licensing, tax, consumer protection, conflicts |
+| H: Entity and legal design | [Pass 5](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md): EU primary law/Q&A, Moldovan regulator and secondary law text, MITP examples, separated roles | Official consolidated Moldovan law and qualified entity-specific counsel before any actual regulated/commercial activity |
 | I: Consolidated roadmap | In progress | Ranked 3/6/12/24-month options with evidence, scenario model, measurable gates and stop criteria |
 
 ### Review checklist
@@ -166,6 +166,7 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 - [ ] Obtain independent review of this research and verify every future call at time of application.
 - [x] Initial venue, independent-operator and swap-channel research in companion market access report (D/E); no approval or actual integration.
 - [x] Initial B2B competitive analysis, reuse map and paid-pilot hypotheses (F); actual buyer validation not performed.
-- [ ] Expand investor validation, mining/adoption, legal and consolidated recommendation (C/G–I).
+- [x] Initial investor routes and legal/entity evidence (A/C/H); exact eligibility, legal opinion and actual contact remain unverified.
+- [ ] Expand mining/adoption and consolidated recommendation (G/I).
 
 This report records research, not approvals, forecasts, investment solicitation, production claims or a new implementation requirement.
