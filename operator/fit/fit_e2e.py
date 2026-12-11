@@ -93,7 +93,7 @@ class Fit:
         page.fill("#login-user-input", user)
         page.fill("#login-password-input", password)
         page.click("#login-button")
-        page.wait_for_selector("#topnav, #main, nav", timeout=60_000)
+        page.wait_for_selector("iframe", state="attached", timeout=60_000)  # the shell has loaded a page
         return page
 
     def ensure_admin(self, page, password):
