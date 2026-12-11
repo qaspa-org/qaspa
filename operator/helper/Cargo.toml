@@ -1,0 +1,28 @@
+[package]
+name = "qaspa-operator"
+description = "Headless Qaspa node operations helper: one-shot status and bounded systemd unit actions"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "qaspa-operator"
+path = "src/main.rs"
+
+[dependencies]
+kaspa-consensus-core.workspace = true
+kaspa-grpc-client.workspace = true
+kaspa-hashes.workspace = true
+kaspa-rpc-core.workspace = true
+chrono.workspace = true
+clap = { workspace = true, features = ["derive"] }
+libc = "0.2"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "time"] }
+uuid.workspace = true
+
+[lints]
+workspace = true
