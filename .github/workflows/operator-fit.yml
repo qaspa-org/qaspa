@@ -1,0 +1,140 @@
+name: Operator fit
+
+# Installed fit slice on a disposable GitHub-hosted Ubuntu 24.04 x86_64 VM: stock Cockpit with a
+# real PAM login, the Qaspa page, a real PQ devnet node under systemd, a browser restart with its
+# journal, CLI recovery and a non-admin refusal. Scoped to this slice; no shared CI is changed.
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/operator-onboarding]
+    paths:
+      - 'operator/**'
+      - '.github/workflows/operator-fit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: operator-fit-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  fit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_INCREMENTAL: '0'
+      EVIDENCE: ${{ github.workspace }}/fit-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record source and VM
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          {
+            echo "source=$(git rev-parse HEAD)"
+            echo "tree=$(git rev-parse 'HEAD^{tree}')"
+            echo "image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "virt=$(systemd-detect-virt || true)"
+            echo "kernel=$(uname -srm)"
+            echo "systemd=$(systemctl --version | head -1)"
+            echo "pid1=$(ps -p 1 -o comm=)"
+            echo "cpus=$(nproc) mem_mb=$(free -m | awk '/Mem:/{print $2}')"
+            grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
+          } | tee "$EVIDENCE/environment.txt"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: operator-fit
+      - name: Helper unit tests
+        run: cargo test --release --locked -p qaspa-operator 2>&1 | tee "$EVIDENCE/helper-unit-tests.log"
+      - name: Build node, fixture miner and helper from this commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p kaspad -p miner-agent -p qaspa-operator --bin kaspad --bin miner-agent --bin qaspa-operator
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          mkdir -p "$RUNNER_TEMP/fit-bin"
+          install -m 0755 "$target_dir"/release/{kaspad,miner-agent,qaspa-operator} "$RUNNER_TEMP/fit-bin/"
+          (cd "$RUNNER_TEMP/fit-bin" && sha256sum kaspad miner-agent qaspa-operator) | tee "$EVIDENCE/binaries.sha256"
+          "$RUNNER_TEMP/fit-bin/kaspad" --version | tee "$EVIDENCE/kaspad-version.txt"
+      - name: Install stock Cockpit from Ubuntu
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends cockpit-ws cockpit-system cockpit-bridge
+          sudo systemctl enable --now cockpit.socket
+          dpkg-query -W -f='${Package}=${Version}\n' cockpit-ws cockpit-system cockpit-bridge | tee "$EVIDENCE/cockpit-version.txt"
+      - name: Create the intended admin and a non-admin account
+        shell: bash
+        run: |
+          set -euo pipefail
+          admin_pw=$(openssl rand -base64 18 | tr -d '/+=')
+          viewer_pw=$(openssl rand -base64 18 | tr -d '/+=')
+          echo "::add-mask::$admin_pw"
+          echo "::add-mask::$viewer_pw"
+          sudo useradd --create-home --shell /bin/bash --groups sudo qaspa-admin
+          sudo useradd --create-home --shell /bin/bash qaspa-viewer
+          printf 'qaspa-admin:%s\nqaspa-viewer:%s\n' "$admin_pw" "$viewer_pw" | sudo chpasswd
+          { echo "FIT_ADMIN_PASSWORD=$admin_pw"; echo "FIT_VIEWER_PASSWORD=$viewer_pw"; } >> "$GITHUB_ENV"
+          { id qaspa-admin; id qaspa-viewer; sudo -l -U qaspa-admin | tail -n 3; sudo -l -U qaspa-viewer | tail -n 1; } | tee "$EVIDENCE/accounts.txt"
+      - name: Install the fit slice (node-bin, helper, unit, Cockpit page)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo operator/fit/install-fit.sh --bin-dir "$RUNNER_TEMP/fit-bin" --commit "$(git rev-parse HEAD)" --repo "$PWD" | tee "$EVIDENCE/install.log"
+          for i in $(seq 1 120); do
+            if qaspa-operator status > "$EVIDENCE/status-initial.json" && python -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s["chain"]["status"]=="ok" else 1)' "$EVIDENCE/status-initial.json"; then
+              break
+            fi
+            sleep 1
+          done
+          cat "$EVIDENCE/status-initial.json"
+          python -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["chain"]["identity"]["match"], s' "$EVIDENCE/status-initial.json"
+      - name: Shared helper contract checks
+        run: bash operator/fit/contract_checks.sh "$EVIDENCE"
+      - name: Browser fit (Playwright through the host IP)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -q playwright==1.49.1
+          python -m playwright install --with-deps chromium > "$EVIDENCE/playwright-install.log" 2>&1
+          ip=$(hostname -I | awk '{print $1}')
+          echo "cockpit_url=https://$ip:9090" | tee -a "$EVIDENCE/environment.txt"
+          python operator/fit/fit_e2e.py --url "https://$ip:9090" --admin-user qaspa-admin --viewer-user qaspa-viewer \
+            --evidence "$EVIDENCE/browser" 2>&1 | tee "$EVIDENCE/browser-fit.log"
+          python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["result"], r["browser"], r.get("admin_access_path")); sys.exit(r["result"]!="PASS")' "$EVIDENCE/browser/fit-receipt.json" \
+            | tee -a "$EVIDENCE/environment.txt"
+      - name: Collect host logs
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          qaspa-operator status > "$EVIDENCE/status-final.json"
+          sudo cat /var/lib/qaspa-operator/operations.json > "$EVIDENCE/operations.json"
+          sudo journalctl -u qaspa-node.service --no-pager -n 400 > "$EVIDENCE/journal-qaspa-node.txt"
+          sudo journalctl -u qaspa-fit-miner.service --no-pager -n 100 > "$EVIDENCE/journal-fit-miner.txt"
+          sudo journalctl -u cockpit.service -u 'qaspa-operator-op-*' --no-pager -n 400 > "$EVIDENCE/journal-cockpit-and-ops.txt"
+          systemctl cat qaspa-node.service > "$EVIDENCE/unit-qaspa-node.txt"
+          ls -la /opt/qaspa/node-bin/* /usr/local/share/cockpit/qaspa /var/lib/qaspa-operator > "$EVIDENCE/installed-paths.txt" 2>&1
+          printf -- '- Operator fit: %s\n' "$(cat "$EVIDENCE/environment.txt" | tail -n 1)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload fit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: operator-fit-${{ github.sha }}
+          path: fit-evidence
+          if-no-files-found: warn
+          retention-days: 14

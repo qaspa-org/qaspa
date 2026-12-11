@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Qaspa node</title>
+    <link rel="stylesheet" href="qaspa.css">
+    <script src="../base1/cockpit.js"></script>
+    <script src="qaspa.js"></script>
+</head>
+<body>
+<main>
+    <header>
+        <h1>Qaspa node</h1>
+        <p class="muted">
+            <span data-qa="target-unit">-</span> &middot; profile <span data-qa="target-profile">-</span>
+            &middot; observed <span data-qa="observed-at">-</span> <span data-qa="freshness" class="badge">-</span>
+        </p>
+        <p data-qa="load-error" class="error" hidden></p>
+    </header>
+
+    <section class="cards">
+        <article>
+            <h2>Service</h2>
+            <dl>
+                <dt>State</dt><dd><span data-qa="service-state" class="badge">-</span></dd>
+                <dt>systemd</dt><dd data-qa="service-detail">-</dd>
+                <dt>Start at boot</dt><dd data-qa="service-boot">-</dd>
+                <dt>Since</dt><dd data-qa="service-since">-</dd>
+                <dt>Invocation</dt><dd data-qa="service-invocation" class="mono">-</dd>
+            </dl>
+            <p class="muted">Stopping the service does not change whether it starts at boot.</p>
+        </article>
+        <article>
+            <h2>Chain</h2>
+            <dl>
+                <dt>State</dt><dd><span data-qa="chain-state" class="badge">-</span></dd>
+                <dt>Identity</dt><dd data-qa="chain-identity">-</dd>
+                <dt>Network</dt><dd data-qa="chain-network">-</dd>
+                <dt>Node version</dt><dd data-qa="chain-version">-</dd>
+                <dt>DAA score</dt><dd data-qa="chain-daa">-</dd>
+                <dt>Blocks / headers</dt><dd data-qa="chain-blocks">-</dd>
+                <dt>Peers</dt><dd data-qa="chain-peers">-</dd>
+            </dl>
+        </article>
+        <article>
+            <h2>Disk</h2>
+            <dl>
+                <dt>Data directory</dt><dd data-qa="disk-path" class="mono">-</dd>
+                <dt>Available</dt><dd data-qa="disk-available">-</dd>
+                <dt>Used / total</dt><dd data-qa="disk-used">-</dd>
+            </dl>
+        </article>
+    </section>
+
+    <section>
+        <h2>Operation</h2>
+        <p>
+            <button type="button" data-qa="restart">Restart node</button>
+            <span class="muted">Restart applies only to a running node; a stopped node is started from the console or systemd.</span>
+        </p>
+        <dl class="wide">
+            <dt>ID</dt><dd data-qa="op-id" class="mono">-</dd>
+            <dt>Action</dt><dd data-qa="op-action">-</dd>
+            <dt>State</dt><dd><span data-qa="op-state" class="badge">-</span> <span data-qa="op-outcome">-</span></dd>
+            <dt>Message</dt><dd data-qa="op-message">-</dd>
+            <dt>Requested / updated</dt><dd data-qa="op-times">-</dd>
+        </dl>
+    </section>
+
+    <section>
+        <h2>Journal <span class="muted">(last 40 lines)</span></h2>
+        <pre data-qa="journal">-</pre>
+    </section>
+</main>
+</body>
+</html>
