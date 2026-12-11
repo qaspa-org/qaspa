@@ -239,6 +239,42 @@ stop_service() {
     return 1
 }
 
+# bundle_processes: "<pid> <executable>" of every live process that runs an executable inside $B, except the verified
+# running Services (indexer, api, socket, explorer; `pilot.sh stop` ends them). The executable is /proc/<pid>/exe, or,
+# for a process of another account whose exe is unreadable, its absolute argv[0]. Nodes and miners belong outside the
+# bundle (PILOT.md §3, node binaries): a bundle update moves the bundle away under them.
+bundle_processes() {
+    local root own=" " s d pid exe
+    root=$(realpath -e "$B") || return 1
+    for s in indexer api socket explorer; do
+        [ "$(service_state "$s")" = running ] && own+="$(cat "$RUN/$s.pid") "
+    done
+    for d in /proc/[0-9]*; do
+        pid=${d#/proc/}
+        case $own in *" $pid "*) continue ;; esac
+        if ! exe=$(readlink "$d/exe" 2>/dev/null); then
+            exe=$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | head -n 1) || continue
+            case $exe in /*) exe=$(realpath -m -- "$exe") ;; *) continue ;; esac
+        fi
+        case $exe in "$root"/*) echo "$pid $exe" ;; esac
+    done
+}
+
+# require_bundle_unused: fails, naming each pid and binary, while any process other than the Services runs from $B
+require_bundle_unused() {
+    local found pid exe
+    found=$(bundle_processes) || { echo "cannot resolve the bundle $B; update refused" >&2; return 1; }
+    [ -z "$found" ] && return 0
+    while read -r pid exe; do
+        echo "update refused: pid $pid runs $exe from inside the Services bundle $B" >&2
+    done <<<"$found"
+    echo "A bundle update would move $B away under these processes (nodes, miners or a wallet CLI). Point the" \
+        "pilot's binary_dir at a verified directory outside the bundle and restart them from there first" \
+        "(PILOT.md §3, node binaries)." \
+        "Nothing was stopped or moved." >&2
+    return 1
+}
+
 # wait_until <seconds> <description> <command...>
 wait_until() {
     local t=$1 d=$2
