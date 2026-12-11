@@ -233,4 +233,50 @@ void main() {
       await _unmount(tester);
     },
   );
+
+  testWidgets(
+    'cluster stats follow the controller stream (e.g. pilot stop: 0 running, 0 synced)',
+    (tester) async {
+      ClusterStats stats(int running, int synced, double hashrate) =>
+          ClusterStats(
+            totalNodes: 3,
+            runningNodes: running,
+            syncedNodes: synced,
+            totalMiners: 3,
+            runningMiners: running == 0 ? 0 : 2,
+            totalBlockCount: 100,
+            virtualDaaScore: 100,
+            totalPeers: running * 2,
+            totalMempoolSize: 0,
+            totalHashrate: hashrate,
+            timestamp: DateTime(2026),
+          );
+      final updates = StreamController<ClusterStats>.broadcast();
+      await _pumpPage(
+        tester,
+        cluster: _FakeCluster(
+          stats: () async => stats(3, 3, 18.5),
+          watch: () => updates.stream,
+        ),
+        services: _readyServices([]),
+      );
+      expect(find.text('3 running'), findsOneWidget);
+      expect(find.text('18.50 H/s'), findsOneWidget);
+
+      updates.add(stats(0, 0, 0));
+      await tester.pump();
+      expect(find.text('0 running'), findsOneWidget);
+      expect(find.text('3 running'), findsNothing);
+      expect(find.text('0.00 H/s'), findsOneWidget);
+      expect(find.text('0 active'), findsOneWidget);
+
+      updates.add(stats(3, 3, 19.0));
+      await tester.pump();
+      expect(find.text('3 running'), findsOneWidget);
+      expect(find.text('19.00 H/s'), findsOneWidget);
+
+      await _unmount(tester);
+      await updates.close();
+    },
+  );
 }

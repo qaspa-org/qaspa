@@ -14,9 +14,11 @@ class ClusterStatsGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Observer(
-      builder: (_) => LayoutBuilder(
-        builder: (context, constraints) {
+    // LayoutBuilder outside, Observer inside: LayoutBuilder runs its builder during layout, outside an enclosing
+    // Observer's tracking, so the store values read there would never trigger a rebuild (stale stats).
+    return LayoutBuilder(
+      builder: (context, constraints) => Observer(
+        builder: (_) {
           final crossAxisCount = constraints.maxWidth > 1400
               ? 4
               : constraints.maxWidth > 900
