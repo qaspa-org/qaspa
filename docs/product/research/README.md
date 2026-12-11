@@ -26,6 +26,8 @@
 
 - [PQ commercial products and buyer validation (11 Dec 2026)](PQ_COMMERCIAL_PRODUCT_VALIDATION_2026-12-11.md) — competitive landscape, public pricing anchors, existing Qaspa evidence and licensing boundaries, ranked reuse-first paid-pilot options, delivery economics, candidate buyer categories and demand-validation stop criteria. No actual buyer, contract, product-market fit or approved implementation.
 
+- [Funding access, investor routes and entity boundaries (11 Dec 2026)](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md) — target-specific funding routes, capital instruments, separation of protocol/business/operator, Moldova/EU admission boundaries, IT Park tax illustrations and diligence packet. No applications, legal decision or incorporation.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |
