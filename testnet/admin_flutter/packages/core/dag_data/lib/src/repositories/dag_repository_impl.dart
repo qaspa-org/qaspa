@@ -217,10 +217,17 @@ class DagRepositoryImpl implements DagRepository {
 
       final updatedBlocks = _cache.allAsMap;
 
+      final updatedTips = List<BlockHash>.from(_currentState.tipHashes);
+      for (final parentHash in block.parentHashes) {
+        updatedTips.remove(parentHash);
+      }
+      if (!updatedTips.contains(block.hash)) {
+        updatedTips.add(block.hash);
+      }
+
       _currentState = _currentState.copyWith(
         blocks: updatedBlocks,
-        tipHashes: advanceTips(_currentState.tipHashes, block, updatedBlocks),
-        virtualDaaScore: advanceDaa(_currentState.virtualDaaScore, block),
+        tipHashes: updatedTips,
         blockCount: _currentState.blockCount + 1,
       );
 

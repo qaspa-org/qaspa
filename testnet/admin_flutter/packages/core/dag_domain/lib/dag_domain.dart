@@ -17,7 +17,6 @@ export 'src/value_objects/daa_score.dart';
 // Entities
 export 'src/entities/dag_block.dart';
 export 'src/entities/dag_state.dart';
-export 'src/entities/dag_tips.dart';
 export 'src/entities/virtual_chain_changed.dart';
 
 // Repository Interfaces
