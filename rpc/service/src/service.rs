@@ -971,11 +971,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
     ) -> RpcResult<GetBlockViewTagsResponse> {
         let session = self.consensus_manager.consensus().session().await;
         let block = session.async_get_block_even_if_header_only(request.hash).await?;
-        let ghostdag = session.async_get_ghostdag_data(request.hash).await?;
 
         let stealth_outputs = self.extract_stealth_outputs_from_block(&block);
 
-        Ok(GetBlockViewTagsResponse::new(request.hash, ghostdag.blue_score, stealth_outputs))
+        Ok(GetBlockViewTagsResponse::new(request.hash, block.header.daa_score, stealth_outputs))
     }
 
     async fn get_balance_by_address_call(
