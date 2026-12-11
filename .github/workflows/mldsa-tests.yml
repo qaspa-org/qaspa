@@ -8,6 +8,10 @@ on:
       - 'crypto/txscript/**'
       - 'crypto/addresses/**'
       - 'testing/integration/**'
+      - 'wallet/**'
+      - 'crypto/stealth/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'tests/**'
       - 'Dockerfile.test'
       - 'docker-compose.test.yml'
@@ -19,6 +23,10 @@ on:
       - 'crypto/txscript/**'
       - 'crypto/addresses/**'
       - 'testing/integration/**'
+      - 'wallet/**'
+      - 'crypto/stealth/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'tests/**'
       - 'Dockerfile.test'
       - 'docker-compose.test.yml'
@@ -161,10 +169,46 @@ jobs:
           rm -rf /tmp/.buildx-cache
           mv /tmp/.buildx-cache-new /tmp/.buildx-cache
 
-  # Job 4: Wallet-core fuzz targets (nightly/dispatch only)
+  # Select wallet changes before starting the bounded nightly fuzz targets.
+  wallet-fuzz-scope:
+    name: Wallet fuzz scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        with:
+          fetch-depth: 0
+      - name: Select wallet changes
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            range="$BASE_SHA...$HEAD_SHA"
+          elif [[ "$EVENT_NAME" == "push" && "$BASE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+            range="$BASE_SHA..$HEAD_SHA"
+          else
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --quiet "$range" -- wallet/ crypto/mldsa/ crypto/stealth/ Cargo.toml Cargo.lock .github/workflows/mldsa-tests.yml; then
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ "$status" != 1 ]]; then exit "$status"; fi
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Job 4: Wallet-core fuzz targets (wallet changes, nightly and dispatch).
   wallet-core-fuzz:
-    name: Wallet Core Fuzz (nightly)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Wallet Core Fuzz
+    needs: wallet-fuzz-scope
+    if: needs.wallet-fuzz-scope.outputs.required == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
@@ -181,7 +225,37 @@ jobs:
           override: true
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      # cargo-fuzz 0.13.2 does not forward --locked to its internal Cargo build.
+      # Validate the committed graph first and reject any later lockfile mutation.
+      - name: Validate locked fuzz workspace
+        run: cargo metadata --locked --manifest-path wallet/core/fuzz/Cargo.toml --format-version 1 > /dev/null
+
+      - name: Check shared package versions against production
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          def packages(path):
+              return tomllib.loads(Path(path).read_text())["package"]
+
+          def identity(package):
+              return package["name"], package["version"], package.get("source")
+
+          root = {identity(p): p.get("checksum") for p in packages("Cargo.lock")}
+          root_names = {key[0] for key in root}
+          mismatch = [
+              f'{p["name"]} {p["version"]}'
+              for p in packages("wallet/core/fuzz/Cargo.lock")
+              if p["name"] in root_names
+              and (identity(p) not in root or root[identity(p)] != p.get("checksum"))
+          ]
+          if mismatch:
+              raise SystemExit("Fuzz packages differ from production lock: " + ", ".join(mismatch))
+          print("All shared package versions and checksums match the production lock")
+          PY
 
       - name: Run wallet_mldsa_delegation fuzz target
         run: cargo fuzz run wallet_mldsa_delegation --fuzz-dir wallet/core/fuzz -- -max_total_time=600
@@ -189,17 +263,30 @@ jobs:
       - name: Run wallet_mldsa_master_state fuzz target
         run: cargo fuzz run wallet_mldsa_master_state --fuzz-dir wallet/core/fuzz -- -max_total_time=300
 
+      - name: Reject fuzz lockfile mutation
+        if: always()
+        run: git diff --exit-code -- wallet/core/fuzz/Cargo.lock
+
+      - name: Preserve resolved fuzz lockfile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-fuzz-lock-${{ github.sha }}
+          path: wallet/core/fuzz/Cargo.lock
+          if-no-files-found: error
+
   # Job 4: Test Results Summary
   test-summary:
     name: Test Results Summary
     runs-on: ubuntu-latest
-    needs: [unit-tests, integration-tests, e2e-docker-tests, wallet-core-fuzz]
+    needs: [unit-tests, integration-tests, e2e-docker-tests, wallet-fuzz-scope, wallet-core-fuzz]
     if: always()
     env:
       UNIT_TESTS_RESULT: ${{ needs.unit-tests.result }}
       INTEGRATION_TESTS_RESULT: ${{ needs.integration-tests.result }}
       E2E_DOCKER_TESTS_RESULT: ${{ needs.e2e-docker-tests.result }}
       WALLET_CORE_FUZZ_RESULT: ${{ needs.wallet-core-fuzz.result }}
+      WALLET_CORE_FUZZ_REQUIRED: ${{ needs.wallet-fuzz-scope.outputs.required }}
 
     steps:
       - name: Check test results
@@ -226,11 +313,11 @@ jobs:
           fi
 
           if [ "$WALLET_CORE_FUZZ_RESULT" == "success" ]; then
-            echo "✅ **Wallet-core fuzz (nightly)**: Passed" >> $GITHUB_STEP_SUMMARY
-          elif [ "$WALLET_CORE_FUZZ_RESULT" == "skipped" ]; then
-            echo "⏭️ **Wallet-core fuzz (nightly)**: Skipped (non-nightly run)" >> $GITHUB_STEP_SUMMARY
+            echo "✅ **Wallet-core fuzz**: Passed" >> $GITHUB_STEP_SUMMARY
+          elif [ "$WALLET_CORE_FUZZ_RESULT" == "skipped" ] && [ "$WALLET_CORE_FUZZ_REQUIRED" == "false" ]; then
+            echo "⏭️ **Wallet-core fuzz**: Skipped (no wallet changes)" >> $GITHUB_STEP_SUMMARY
           else
-            echo "❌ **Wallet-core fuzz (nightly)**: Failed" >> $GITHUB_STEP_SUMMARY
+            echo "❌ **Wallet-core fuzz**: Failed" >> $GITHUB_STEP_SUMMARY
           fi
 
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -238,8 +325,10 @@ jobs:
           echo "**Commit:** \`${GITHUB_SHA}\`" >> $GITHUB_STEP_SUMMARY
 
       - name: Fail if any test failed
-        if: needs.unit-tests.result != 'success'
+        if: needs.wallet-fuzz-scope.result != 'success'
+          || needs.unit-tests.result != 'success'
           || needs.integration-tests.result != 'success'
           || needs.e2e-docker-tests.result != 'success'
-          || (needs.wallet-core-fuzz.result != 'success' && needs.wallet-core-fuzz.result != 'skipped')
+          || (needs.wallet-fuzz-scope.outputs.required == 'true' && needs.wallet-core-fuzz.result != 'success')
+          || (needs.wallet-fuzz-scope.outputs.required == 'false' && needs.wallet-core-fuzz.result != 'skipped')
         run: exit 1
