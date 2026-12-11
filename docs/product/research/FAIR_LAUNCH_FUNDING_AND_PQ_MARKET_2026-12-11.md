@@ -1,6 +1,6 @@
 # Qaspa: fair-launch funding and the post-quantum market
 
-**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
+**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2 with pass 3 cross-reference; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
 
 ## 1. Executive decision surface
 
@@ -147,10 +147,10 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 | Area | Current evidence | Next independent check |
 |---|---|---|
 | A: Funding and sponsor mechanics | Pass 2 primary-source scan; material corrections to initial grant ranking | Exact official intake, country/entity/cost/AI eligibility and deadlines; no applications sent |
-| B: Historical fair-launch economics | Seven primary historical comparison records plus secondary Kaspa fundraiser | First 100 days and exchange/miner economics; historical raw evidence and survival bias |
+| B: Historical fair-launch economics | [Market access pass 3](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md): dated exchange trajectories; primary listings plus secondary early history | Exact early historical telemetry unavailable; mining economics and survival bias remain |
 | C: Investor landscape | Named disclosed deal participants | Official mandate, investment stage, geography and channel; shortlist with overlap risks |
-| D: Exchange integration | Concept only | Current venue-specific requirements, published pricing/availability, custody/reorg acceptance, legal scope |
-| E: Independent exchange and P2P | Concept only | Business model, operator incentives, counterparty and liquidity risks, PQ swap compatibility research without implementation approval |
+| D: Exchange integration | [Pass 3 venue matrix](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md#3-venue-candidate-matrix-not-approved-counterparties), current terms, market observations and readiness package | Confirm venue legal status, individual terms and native-chain acceptance before any action |
+| E: Independent exchange and P2P | [Pass 3](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md#5-independent-trading-model-and-pq-architecture-fit): six trust models, affiliate terms, operator break-even and PQ limitations | Native trustless swap research remains deferred; no provider or architecture selected |
 | F: B2B product validation | Candidate packages and indicative arithmetic | Competitive landscape, buyer discovery and measurable willingness to pay |
 | G: Mining and adoption | Existing RQ-18 remains authoritative research boundary | Evidence-driven economic scenarios and independent operator acquisition; do not reopen approved PoW or pool decisions |
 | H: Entity and legal design | Concept only | Qualified counsel; company/nonprofit/independent operators, licensing, tax, consumer protection, conflicts |
@@ -164,6 +164,7 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 - [x] Preserve no-hidden-premine / no privileged distribution and B→A scope.
 - [x] No outreach, application, legal entity, funds movement, exchange implementation or consensus change.
 - [ ] Obtain independent review of this research and verify every future call at time of application.
-- [ ] Expand remaining research tracks D–I and complete consolidated recommendation.
+- [x] Initial venue, independent-operator and swap-channel research in companion market access report (D/E); no approval or actual integration.
+- [ ] Expand investor validation, B2B, mining/adoption, legal and consolidated recommendation (C/F–I).
 
 This report records research, not approvals, forecasts, investment solicitation, production claims or a new implementation requirement.
