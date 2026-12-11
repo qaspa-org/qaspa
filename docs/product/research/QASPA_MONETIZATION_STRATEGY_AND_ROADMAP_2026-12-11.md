@@ -8,6 +8,8 @@
 
 **Pass 10 evidence update:** [independent exchange build-versus-integrate](INDEPENDENT_EXCHANGE_BUILD_VERSUS_INTEGRATE_2026-12-11.md) verifies current source maintenance and license metadata for exchange candidates, excludes archived/unmaintained defaults, and separates hosted vendor economics from genuinely independent operations. Existing multi-asset operator integration remains higher priority than a standalone venue; no score or protocol change.
 
+**Passes 11–12 evidence update:** [capital qualification](FIRST_CAPITAL_AND_INVESTOR_QUALIFICATION_2026-12-11.md) adds Mozaic and other regional check-size precedents, identifies current Alliance token-side-letter conflict, and separates collected sponsorship, commercial receipts and equity. [Early user growth and market quality](EARLY_USER_GROWTH_AND_MARKET_QUALITY_2026-12-11.md) adds Quantus day-80 install reporting (not retention), explicit cohort/fee/support economics and independent liquidity cost and integrity boundaries. The pre-mainnet ranking remains unchanged; no actual investment, customer or growth evidence changes its assumptions.
+
 ## 1. Recommendation: three engines, independently valid
 
 **Funding engine:** milestone sponsorship, grants and eventually equity in a legitimate commercial business. Fund specific public-good R&D and existing roadmap work. Restricted grant capital is not profit; equity entails dilution and obligations.
