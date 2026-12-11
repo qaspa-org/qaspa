@@ -6,7 +6,7 @@
 
 Реализуй и проверь полный путь: чистая поддерживаемая Linux-машина → проверенный релизный артефакт → первоначальная установка → понятный запуск из браузера → наблюдение за реальным состоянием → управление, обновление и восстановление. Для автоматизации и восстановления предоставь CLI, вызывающий тот же операционный слой.
 
-Передача владельцем этого Goal означает назначение реализации в указанном объёме. Исследовательский статус PR #81 описывает исходную документацию, а не указание закончить ещё одним исследованием. Продолжай через исправления, интеграцию, установленный E2E и применимые проверки до проверяемого результата.
+Передача владельцем этого Goal означает назначение реализации в указанном объёме. Документация PR #81 уже включена в `master` коммитом `d7e2c6cc496a180d6a3d4a5af6ba4cc6ebabb396`. Начинай с актуального default-branch HEAD либо продолжай уже назначенные implementation branch/PR; закрытую research branch не продолжай и повторно не сливай. Исторические SHA ниже — происхождение исследования, не команда откатить базу. Продолжай через исправления, интеграцию, установленный E2E и применимые проверки до проверяемого результата.
 
 **Кошелёк — полностью отдельная задача.** Здесь нет нового wallet UI, Flutter/TS-приложения, SDK/FFI, генератора ключей, signer, backup или миграции кошелька. Для майнинга принимается готовый публичный payout из существующего процесса Wallet; существующие тестовые процедуры можно использовать как внешние fixtures.
 
@@ -20,7 +20,9 @@
 | Подключить ASIC к существующему квалифицированному Bridge | Endpoint, полный payout, optional worker, инструкция для выбранной модели, проверка работы | Без локальной ноды/Cockpit и без выдачи владельцу ASIC доступа администратора Linux-хоста |
 | Запустить свою ноду и Bridge | Те же операции управления плюс настройка Bridge и существующее представление майнинга | Один service manager и общий операционный слой |
 
-Первая поддерживаемая конфигурация: **один Linux x86_64/systemd target, один хост, один оператор с правами администрирования этого хоста, один названный ASIC model/firmware tuple для аппаратной квалификации**. Для CI начни с native x86_64 Ubuntu 24.04 VM и зафиксируй реально установленные версии. Windows/macOS-браузер — клиент Linux-хоста; распространение ноды под эти ОС сюда не входит.
+Первая поддерживаемая конфигурация: **один Linux x86_64/systemd target, один хост, одна созданная role package нода с optional Bridge, один оператор с правами администрирования этого хоста и один названный ASIC model/firmware tuple для аппаратной квалификации**. Для CI начни с native x86_64 Ubuntu 24.04 VM и зафиксируй реально установленные версии. Windows/macOS-браузер — клиент Linux-хоста; распространение ноды под эти ОС сюда не входит.
+
+Для ASIC управление в v1 — подготовить карточку endpoint/payout/worker, наблюдать доступные результаты и диагностировать соединение. Save/reboot/fallback/reapply и остановку устройства выполняет оператор в существующем vendor UI или уже используемом разрешённом инструменте. Qaspa не хранит device-admin credentials и не добавляет discovery, firmware/control API или fleet adapter. Stop Bridge прекращает обслуживание его endpoint, **не выключает ASIC**; карточка объясняет fallback выбранного tuple.
 
 Полный scope и ограничения: [web-first план, §1–4](../research/QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md). Не добавляй fleet management, pool accounting, публичный multi-tenant портал, второй supervisor, auth/metrics database, worker inventory, очередь исполнения, plugin platform или отдельный installer/trust engine. Генезис, PoW/consensus, публичный bootstrap и параметры сети остаются у C/N.
 
@@ -38,8 +40,8 @@
 
 | Вход | Состояние при подготовке Goal | Действие исполнителя |
 |---|---|---|
-| Master | `4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f` | Проверить свежий head, инструкции и релевантный diff перед кодом |
-| [PR #81](https://github.com/qaspa-org/qaspa/pull/81) | Research branch; исходные планы прочитаны на `2098951144db3a2d8cdd3fc38f96c89726be786c` | Взять Goal и планы; не считать исследовательскую ветку готовой implementation base |
+| Master при исходном исследовании | `4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f` | Проверить свежий head, инструкции и релевантный diff перед кодом |
+| [PR #81](https://github.com/qaspa-org/qaspa/pull/81) | MERGED в `master` через `d7e2c6cc496a180d6a3d4a5af6ba4cc6ebabb396` | Использовать актуальную документацию и назначенную implementation base; merge исследования не означает готовый продукт |
 | [Services #55](https://github.com/qaspa-org/qaspa/pull/55) | `21c62b54ca46c5a7c5031f6c94f83106a2796040`, кандидат после исправления layout F1 | Получить release-bundle/artifact/trust contract и актуальный receipt у S; native A→B и координация update отдельно, см. §4 |
 | [Admin #73](https://github.com/qaspa-org/qaspa/pull/73) | `942bcc1719a673ab041b2ca564d1a139885c9a5f`, Draft | Private pilot UI и источник повторного использования; не обязательная зависимость node-only |
 
@@ -73,9 +75,15 @@
 
 Контракт должен содержать target/expected identity, время и источник наблюдения, freshness, service state отдельно от chain state, измерения с единицами и unavailable, requested/effective config, валидируемые действия, logical operation ID и pending/final/uncertain outcome. Полное описание — [handoff, §4](../research/QASPA_OPERATOR_AGENT_HANDOFF_2026-12-11.md#4-one-small-contract).
 
+В fit зафиксируй в существующем контракте/runbook **одну конечную таблицу команд и полей v1**: существующий источник, роль, допустимые значения, bootstrap-only/read-only/editable, способ применения и restart. Она покрывает необходимые трём сценариям profile/data-root при установке, выбранные host endpoints/ports и ASIC setup card; посторонние CLI flags/tuning не переносятся автоматически. Profile/data-root после установки не становятся обычными settings. UI и CLI потребляют один список, общий слой отвергает неизвестное поле; свободный YAML editor, schema framework и генератор форм не требуются.
+
 Привяжи operation/result к разрешённому instance, expected profile, canonical config/data roots и версии исходного config. Общий lock охватывает конфликтующие start/stop/config/update из двух вкладок и CLI, а не только повтор одного request ID. Устаревший config apply или повтор того же ID с иными параметрами дают конфликт; поздний status/result другого instance/config/artifact generation не заменяет текущее состояние UI. Перед изменением под общей блокировкой повторно сверяй права, ownership, target и ожидаемую revision; чужой instance не затрагивается. Проверяй allowlist action/unit/path на стороне общего слоя; UI не передаёт произвольный shell script, executable или привилегированный file path.
 
-**Приёмка:** one-shot status выдаёт машинно-читаемый результат без создания/открытия wallet profile, prompt или signing initialization. Web и CLI используют одну валидацию, apply, блокировку и результат операции. Достаточен узкий durable lock/result; новый daemon, database, job queue или RPC protocol не требуется.
+Базовый объём — один локальный lock на instance и ограниченная запись текущей/последней изменяющей операции. Status/logs не создают durable operations; короткий lifecycle использует lock и фактическое состояние systemd, стадии нужны там, где install/config/update меняют сохраняемое состояние. Повтор/recovery с ID относится к удерживаемой записи; неизвестный или вытесненный ID возвращает unknown/expired и **не превращается в новый запрос на изменение**. Явное новое действие проверяет текущие state/revision. Нужны диагностика и безопасное reconciliation, без бессрочной истории, очереди и автоматического replay любой ошибки; переиспользуй существующий lock/result, если он подходит.
+
+Lock сериализует управляемые Qaspa web/CLI действия. Host-admin может менять unit/config через штатный Cockpit/systemctl или вручную: обнаруженное внешнее изменение требует повторного наблюдения/conflict/reconciliation, а не обещания блокировать root. Второй supervisor или постоянный watcher не нужен.
+
+**Приёмка:** one-shot status выдаёт машинно-читаемый результат без создания/открытия wallet profile, prompt или signing initialization. Web и CLI используют одну валидацию, apply, блокировку и результат операции; новый daemon, database или RPC protocol не требуется.
 
 ### Шаг 3. Артефакты, bootstrap и service ownership
 
@@ -85,17 +93,25 @@
 
 Запиши **role payload** существующими release metadata: node-only содержит node, выбранный helper, нужные units/config и Cockpit package; node+Bridge добавляет существующий `stratum-bridge` и его canonical view. Full Services bundle, pilot `node-bin` и эти role packages не взаимозаменяемы. Свяжи source revisions → sealed artifact → реально установленные node/Bridge/helper/UI/units; запиши commit test-controller/spec. Во время qualification никаких файлов, подложенных из checkout; изменение содержимого создаёт новый идентифицированный кандидат.
 
-Для Bridge unit обязательны явные `--node-mode external`, абсолютный путь к подготовленному config, существование/валидность файла и согласованные endpoint/`expected_pq_identity`. Без них текущая программа может выбрать Inprocess/defaults; sample config не является operator preset. Missing/invalid config должен давать отказ, без второй ноды или inherited network. Проверь effective argv, `User/Group`, владельцев executable/config/data/result paths и разрешённые writable roots; daemon не должен менять свои binaries или privileged config. Подтверди один ожидаемый node instance и отсутствие лишней data root после install/reboot. Источник: [Bridge main](https://github.com/qaspa-org/qaspa/blob/4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f/bridge/src/main.rs).
+Для Bridge unit обязательны явные `--node-mode external`, абсолютный путь к подготовленному config, существование/валидность файла и согласованные endpoint/`expected_pq_identity`. Без них текущая программа может выбрать Inprocess/defaults; sample config не является operator preset. Missing/invalid config должен давать отказ, без второй ноды или inherited network. Проверь effective argv, `User/Group`, владельцев executable/config/data/result paths и разрешённые writable roots; daemon не должен менять свои binaries или privileged config. Подтверди один ожидаемый node instance и отсутствие лишней data root после install/reboot.
 
-До изменения хоста проверь architecture/runtime, доступное место для A+B/staging и допустимый data growth, права/владение directories, выбранные порты и конфликты units. Не перенимай существующую чужую установку и не очищай диск автоматически. Прерванный bootstrap/повторная установка должны распознавать собственные созданные ресурсы, сохранять данные и давать документированный resume/cleanup. Проверь interruption после staging, после публикации units/config и после первого запуска до final receipt: повтор не требует ручного удаления директорий, не создаёт второй daemon и сначала сверяет фактический этап. Это не требование сделать весь OS package manager транзакционным. Обычные stop/удаление принадлежащих пакету файлов не означают reset appdirs или удаление общего Cockpit.
+У каждого редактируемого поля один canonical источник. Bridge применяет CLI overrides после YAML: не дублируй редактируемое значение старым `ExecStart` override. `GET /api/config` читает файл и часть первого instance, не полный effective config. В external mode `--testnet` не выбирает сеть удалённой ноды; используй согласованные endpoint и trusted expected identity. Не меняй Bridge precedence и не создавай общий introspection API. Основание: [main.rs](https://github.com/qaspa-org/qaspa/blob/d7e2c6cc496a180d6a3d4a5af6ba4cc6ebabb396/bridge/src/main.rs), [cli.rs](https://github.com/qaspa-org/qaspa/blob/d7e2c6cc496a180d6a3d4a5af6ba4cc6ebabb396/bridge/src/cli.rs), [E17](../research/QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e17-current-reuse-and-qualification).
 
-**Приёмка:** установка с чистой VM из проверенного артефакта, понятные effective unit/config/data paths, startup после boot и один владелец lifecycle — systemd. Pilot может обслуживать отдельные fixtures; не запускай один daemon одновременно под pilot и systemd. Повторная установка не сбрасывает данные и не захватывает чужой instance.
+До изменения хоста проверь architecture/runtime, доступное место для A+B/staging и допустимый data growth, права/владение directories, выбранные порты и конфликты units. Повторная установка/обновление распознаёт тот же package-owned instance; ручная, pilot или неизвестная установка остаётся внешней даже у того же владельца. При конфликте покажи её и откажи без автоматического import/adoption или очистки диска. Добавление Bridge к поддержанной node-only установке использует ту же ноду/appdir. Multi-instance manager и миграция старых layouts не входят в v1.
+
+Прерванный bootstrap/повторная установка сохраняют данные и дают документированный resume/cleanup. Проверь interruption после staging, после публикации units/config и после первого запуска до final receipt: повтор не требует ручного удаления директорий, не создаёт второй daemon и сначала сверяет фактический этап. Это не требование сделать весь OS package manager транзакционным. Обычные stop/удаление принадлежащих пакету файлов не означают reset appdirs или удаление общего Cockpit.
+
+**Приёмка:** установка с чистой VM из проверенного артефакта, понятные effective unit/config/data paths и boot policy, один владелец lifecycle — systemd. Pilot может обслуживать отдельные fixtures; не запускай один daemon одновременно под pilot и systemd. Повторная установка сохраняет package-owned instance и данные, добавление Bridge не создаёт новую ноду.
 
 ### Шаг 4. Настройки, обновление и восстановление
 
 Реализуй общий путь status/config/apply/start/stop/restart/update/result/recovery. Не показывай HTTP 200, старт процесса или устаревший ответ как синхронизированную ноду. Не подменяй отсутствующие значения нулём; для disk capacity используй реальные filesystem measurements, а не placeholder из RPC.
 
-Валидируй candidate до замены рабочего config; публикуй целостное поколение с заданными owner/modes и сохраняй прежнее пригодное состояние. Недопустимый config сохраняет прежний рабочий config. Requested, saved и actually running settings различимы; если сохранение прошло, а restart не прошёл, результат показывает именно этот сбой и recovery. Profile/data-location/destructive maintenance следуют существующей отдельной политике, без permanent `--yes`/`KASPAD_NONINTERACTIVE`. Переподключение, reload страницы и повтор нажатия находят исходную операцию; конфликтующий повтор не запускает второе обновление. При недоступном Cockpit CLI может диагностировать и завершить/восстановить тот же операционный путь.
+Валидируй candidate до замены рабочего config; публикуй целостное поколение с заданными owner/modes и сохраняй прежнее пригодное состояние. Недопустимый config сохраняет прежний рабочий config. Requested, saved и actually running settings различимы; если сохранение прошло, а restart не прошёл, результат показывает именно этот сбой и recovery. Startup-настройки Bridge вступают в силу после контролируемого restart; **hot reload не добавлять**. Для node-полей используй только существующий подтверждённый способ применения. Достаточно одного поддержанного config-сценария saved/pending → restart → наблюдаемый эффект, плюс отрицательные случаи общей валидации.
+
+Показывай отдельно текущий service state и boot enablement. Stop сам по себе не отключает автозапуск; объясни это в интерфейсе. Обычный apply/update сохраняет намеренно остановленный сервис: не запускай его без явного Start/согласованного действия. До изменения node+Bridge покажи затронутые units и семантику зависимостей; reboot следует установленному boot policy. Отдельный enable/disable UI или менеджер desired state не требуется: достаточно штатного пути и понятного состояния. У systemd `restart` может запустить inactive unit, поэтому не применяй его без учёта исходного состояния ([systemctl](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)).
+
+Profile/data-location/destructive maintenance следуют существующей отдельной политике, без permanent `--yes`/`KASPAD_NONINTERACTIVE`. Переподключение, reload страницы и повтор нажатия находят удерживаемую исходную операцию; конфликтующий/expired повтор не запускает второе обновление. При недоступном Cockpit CLI может диагностировать и завершить/восстановить тот же операционный путь.
 
 Переход A → B проверяет trust/profile/совместимость до переключения. Appdirs и ожидаемая identity сохраняются. Отдельно проверь ошибку запуска B и прерывание update; оставшийся старый executable не доказывает возможность отката изменённой database. Следуй существующей refusal/restore политике, без автоматического reset, удаления данных или постоянного обхода интерактивных защит.
 
@@ -107,9 +123,11 @@
 
 Доведи три сценария из §1. Покажи разрешённый профиль, identity, sync и freshness, peers, реальные ресурсы, bounded logs, причину сбоя, настройки, lifecycle и состояние update. Core UI/assets должны работать без CDN. Ребрендинг ограничь Qaspa-названиями, текстами, конфигурацией, выбранными assets и entrypoints; stock Cockpit не форкай.
 
-Используй существующий Bridge view и его DTO. Software-miner `/stats` и Bridge `/api/stats` не взаимозаменяемы. Сохрани полный payout; если firmware ограничивает длину, можно отказаться от optional worker, но нельзя обрезать адрес. Карточка ASIC содержит реальную модель/firmware, endpoint, save/reboot/fallback/reapply и наблюдаемый результат.
+Используй существующий Bridge view и его DTO с фактическими единицами, окнами активности и reset semantics: worker activity не равно точному числу подключённых физических ASIC; hashrate — оценка; runtime counters не означают долговечную историю или spendable reward. Поле с неразличимым fallback не показывай как подтверждённую network metric; неподдержанное значение можно скрыть/пометить unavailable. Identity/sync берутся из общего RPC observation path. Software-miner `/stats` и Bridge `/api/stats` не взаимозаменяемы; новый metrics/history store не нужен. Точные поля и ограничения: [E17](../research/QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e17-current-reuse-and-qualification).
 
-Существующий Bridge уже встраивает `bridge/static` в binary. Переиспользуй и при необходимости адаптируй эту единственную копию. **Legacy config writer Bridge остаётся выключенным**: не включай `RKSTRATUM_ALLOW_CONFIG_WRITE` и не веди изменения параллельно через `POST /api/config`. Все supported settings применяет общий helper; stats/assets reuse не разрешает второй apply path. Проверь effective environment, read-only legacy endpoint и общий web/CLI результат. Источник: [prom.rs](https://github.com/qaspa-org/qaspa/blob/4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f/bridge/src/prom.rs).
+Сохрани полный payout; если firmware ограничивает длину, можно отказаться от optional worker, но нельзя обрезать адрес. Для внешнего ASIC payout/worker формируют `mining.authorize` username в vendor card и применяются **на устройстве**, а Bridge получает их при авторизации клиента. Изменение карточки не перенастраивает работающий ASIC; проверяется фактически авторизованный canonical destination. Общего Bridge payout override/store нет; `--internal-cpu-miner-address` относится только к internal miner. Карточка содержит модель/firmware, endpoint, действия в vendor UI и наблюдаемый результат ([default_client.rs](https://github.com/qaspa-org/qaspa/blob/d7e2c6cc496a180d6a3d4a5af6ba4cc6ebabb396/bridge/src/default_client.rs)).
+
+Существующий Bridge уже встраивает `bridge/static` в binary. Переиспользуй и при необходимости адаптируй эту единственную копию. **Legacy config writer Bridge остаётся выключенным**: не включай `RKSTRATUM_ALLOW_CONFIG_WRITE` и не веди изменения параллельно через `POST /api/config`. Общий helper применяет поддержанные **host-настройки ноды/Bridge**; stats/assets reuse не разрешает второй apply path. Проверь effective environment, read-only legacy endpoint и общий web/CLI результат. Источник: [prom.rs](https://github.com/qaspa-org/qaspa/blob/d7e2c6cc496a180d6a3d4a5af6ba4cc6ebabb396/bridge/src/prom.rs).
 
 Для fresh controlled profile начинай с пустой data root и потреби существующую [C/N bootstrap-процедуру](../../../bridge/docs/README.md#4-bootstrap-a-fresh-tip-then-connect-the-device). Bridge ждёт sync до открытия Stratum; optional internal miner запускается после ожидания. Если нужен отдельный software bootstrap miner, это ограниченный fixture step с thread/pacing budget, штатной остановкой и записанным boundary перед ASIC evidence. Не переноси unsynced-mining режим в public profile. UI различает process running → waiting for node/sync → Stratum listening → device getting work; потеря RPC/ноды не превращается в «всё работает» или restart loop.
 
@@ -151,7 +169,7 @@ Cockpit-сессия принадлежит администратору хос�
 
 ### Минимальная матрица сбоев общей операции
 
-Это проверки уже обещанного config/update/recovery, не новая workflow engine. Выбери минимальное durable представление и host lock; фиксируй target, stage, исходную/целевую версии и наблюдаемый результат.
+Это проверки уже обещанного config/update/recovery, не новая workflow engine. Используй ограниченную запись/lock из шага 2: target, stage там, где он нужен, исходная/целевая версии и наблюдаемый результат. Автоматический replay и постоянная история операций не требуются.
 
 | Точка прерывания/конфликт | Требуемый результат после повторного входа или CLI recovery |
 |---|---|
@@ -189,20 +207,22 @@ Test resources имеют уникальные run IDs, порты, units и dat
 | Bootstrap/access | Начальный SSH/admin access → проверенный browser URL/login; installer interruption/retry, порт/путь/место conflict; исходный доступ и чужая установка сохранены |
 | Bridge ownership/config | Явный external mode, один node instance; missing/invalid config отвергнут; legacy writer выключен; web/CLI используют общий config revision |
 | Login/permissions | Реальный Cockpit/PAM login и intended elevation; действие без соответствующих прав отвергнуто; hiding UI не единственный контроль |
-| Lifecycle из браузера | Start/stop/restart конкретного unit, подтверждение реальным service/RPC state; bounded journal |
+| Lifecycle из браузера | Start/stop/restart конкретного unit, реальный service/RPC state и bounded journal; active и boot enablement разделены; остановленный сервис не запускается обычным apply/update |
 | Состояния и диагностика | Initial sync, synced, wrong identity/profile, stale/unavailable и fault различимы; filesystem resources измерены |
-| Config | Допустимое изменение действует; invalid input сохраняет прежний рабочий config; restart implications видны |
+| Config | Поля совпадают с конечным списком; неизвестное/invalid input отвергнуто без потери рабочего config; одно изменение saved/pending → restart → observed effect, без скрытого CLI override |
 | Compatible A → B | Два идентифицированных различных артефакта; правильная версия, те же profile/data; lifecycle ownership после update сохранён |
 | Rejected update/recovery | Invalid seal, wrong profile, unsupported DB transition, ошибка запуска B и interruption; нет reset данных или неподтверждённого downgrade |
-| Disconnect/retry | Reload/потеря браузерной связи/повтор действия не порождают вторую мутацию; исходный outcome доступен |
+| Disconnect/retry | Reload/потеря связи/повтор не порождают вторую мутацию; удерживаемый outcome доступен; unknown/expired ID не исполняется как новое действие |
 | Web down | CLI использует тот же operational path для диагностики и recovery |
 | Offline UI assets | Выбранные core screens/actions работают без загрузки CDN assets |
-| Guest reboot | Внешний controller фиксирует тот же guest ID и изменившийся Linux boot ID; data checkpoints/identity сохранены, нужные units стартуют автоматически, lifecycle снова работает в пределах заданного deadline |
-| Software mining | Fresh controlled bootstrap и boundary записаны; установленный Bridge: ожидаемый job → submit → предусмотренный fixture результат; один connect/subscribe и direct-node miner API не заменяют этот путь |
+| Guest reboot | Внешний controller фиксирует тот же guest ID и изменившийся Linux boot ID; checkpoints/identity сохранены, units следуют установленному boot policy, lifecycle доступен в пределах deadline |
+| Software mining | Fresh controlled bootstrap и boundary записаны; установленный Bridge: job → submit → fixture результат, корректные единицы/activity/reset labels; один connect/subscribe или direct-node miner API не заменяют этот путь |
 | ASIC route/payout | Endpoint достижим из сети клиента; нет fixture payout по умолчанию; invalid checksum/encoding или unsupported HRP/version/length отвергнуты; canonical complete destination сохранён. Wrong node identity проверяется отдельно от адреса |
 | Physical ASIC | Названные model/firmware; full payout, save/reboot/fallback/reapply; отдельно reward → maturity → spend через существующую Wallet/Mining процедуру |
 | Cleanup и параллельность | Удалены только принадлежащие run ресурсы; sentinel и второй run не нарушены |
 | Non-author flow | Человек проходит опубликованный путь; записаны время, ошибки и подсказки; аппаратные/неисполненные части обозначены отдельно |
+
+В fit сопоставь строки software-матрицы с конечным набором проверок выбранной конфигурации. Общие config/update/locking failures проверяй на общем операционном пути, не перемножай каждый отказ на все роли и браузеры. Отдельные installed journeys покрывают реальные различия payload/пользовательского пути. Новый тест добавляется для конкретного непокрытого риска.
 
 Для каждого сценария до запуска укажи fixture/input, действие, независимый observable assertion, deadline и восстановление состояния. Deadline выбирай по конкретной fixture, без придуманного универсального времени sync/reward и без изменения consensus/difficulty. При timeout сохрани фактический FAIL/NOT RUN и причину; фиксированный sleep, HTTP 200 или открытый TCP socket не заменяют assertion. Сохрани boot ID (например, `/proc/sys/kernel/random/boot_id`) и guest ID с обеих сторон reboot: новая пустая VM не доказывает сохранность прежнего гостя.
 
@@ -252,7 +272,7 @@ Aliases зависят от провайдера и меняются со вре
 
 ## 8. Приёмка и итоговый receipt
 
-Задача завершается работающей реализацией и её доказательствами, а не количеством написанных строк, красивым dashboard или ответом subagent «готово». В существующем PR/evidence location публикуй:
+Software milestone завершается работающей реализацией, PASS применимых software-сценариев/required checks и независимым review. Итог содержит **три отдельных статуса: software delivery, independent usability, physical ASIC qualification**. При owner-deferred hardware или недоступном человеке укажи NOT RUN, владельца, необходимый вход и исполнимую оставшуюся процедуру; не удерживай VM и не продолжай ожидание без назначенного внешнего запуска. Это не разрешает объявить hardware/usability PASS. В существующем PR/evidence location публикуй:
 
 1. Выбранный source commit/tree, artifact A/B hashes/seals, профиль/identity, Linux image/arch и версии Cockpit/systemd/браузера; exact commit для каждого результата.
 2. Изменённые пути и владелец capability; какие готовые компоненты использованы и почему нет второго installer/controller/config/update engine.

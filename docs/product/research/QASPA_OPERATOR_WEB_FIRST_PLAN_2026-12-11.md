@@ -2,7 +2,7 @@
 
 **Owner clarification:** 11 December 2026. Web is the primary interface; console commands support automation, diagnostics and recovery. Desktop applications, additional host platforms and remote fleet management are later priorities.
 
-**Status:** delivery scope and estimate within PR #81. The owner-requested [end-to-end operator Goal](../execution/OPERATOR_ONBOARDING_GOAL.md) is the executable assignment for the receiving teammate; this plan remains its architecture and estimate reference. The chosen integration remains subject to the included bounded compatibility check. No new protocol decision, CI gate, public profile or deployment authorization is added.
+**Status:** PR #81's documentation was merged into `master` at `d7e2c6cc496a180d6a3d4a5af6ba4cc6ebabb396`. The owner-requested [end-to-end operator Goal](../execution/OPERATOR_ONBOARDING_GOAL.md) is the executable assignment; this plan remains its architecture and estimate reference. Start from current default HEAD or continue the assigned implementation PR, not the closed research branch. The integration remains subject to the included bounded fit; no new protocol decision, CI gate, public profile or deployment authorization is added.
 
 **Read with:** [bounded agent handoff](QASPA_OPERATOR_AGENT_HANDOFF_2026-12-11.md), [decision study](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md), [source evidence](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md), [Phase 3](../phases/PHASE_3_SERVICES_RELEASE.md) and [launch acceptance](../LAUNCH_READINESS_CHECKLIST.md).
 
@@ -16,9 +16,9 @@ Deliver one understandable web entry for three journeys:
 | Connect an ASIC to an existing qualified Bridge | Copy the complete payout/optional worker and endpoint settings, follow the vendor card, and observe device-side work; use an already authorized read-only Bridge view or operator receipt where available | No local node, Cockpit or controller required on the ASIC owner's computer |
 | Run my node and Bridge | Add the existing Bridge, configure it once, manage both services and see the mining view | Node, existing Bridge, the same web entry and service manager |
 
-The initial host scope is **one declared Linux x86_64/systemd target, one host, one operator who already owns/administers that host, and one provided ASIC model/firmware tuple**. A browser on Windows/macOS is a client of that Linux host; it does not require a Windows/macOS node distribution. Test the claimed browser matrix explicitly.
+The initial host scope is **one declared Linux x86_64/systemd target, one host, one package-owned node with an optional Bridge, one administering operator, and one provided ASIC model/firmware tuple**. A Windows/macOS browser is a client of that host, not a node distribution. Test the claimed browser matrix explicitly. Adding Bridge reuses the supported node/appdir. Manual/pilot/unknown installations remain external even for the same owner: report conflicts without import/adoption; no multi-instance manager or layout migration.
 
-External ASIC users are not given a Cockpit host-administration session; a new public miner dashboard is not required by this path.
+External ASIC users receive a setup card and available observations, not a Cockpit host-administration session. Device save/reboot/fallback/reapply/stop remain in the existing vendor UI or authorized tool; no stored device-admin credentials, discovery or firmware/control API. Stopping Bridge stops that endpoint, not ASIC hardware; explain the selected tuple's fallback. No new public miner dashboard is required.
 
 A fresh machine needs one verified bootstrap/install step before its web console exists. After that step, routine configuration and management are available in the browser. The package must not require an on-host source checkout or compiler. A new wallet owner uses the existing Wallet receive/backup procedure on its supported native target; the operator UI accepts only the public payout. Graphical/mobile/web wallet readiness is a separate Wallet scope described below.
 
@@ -73,9 +73,9 @@ For a remote browser, ordinary browser requests to 127.0.0.1 address the user's 
 | Entry and setup | Choose the role, inspect prerequisites, show the exact approved profile, data location and intended changes |
 | Status | Distinguish stopped, starting, synchronizing, observed synced, identity mismatch, stale/unavailable and actual faults |
 | Resources | Show measured filesystem free/used capacity; never present the current placeholder RPC disk zero as a measurement |
-| Lifecycle | Start, stop and restart the selected owned node/Bridge; show result and useful failure reason |
+| Lifecycle | Start/stop/restart the owned units; separate active state from boot enablement, show affected dependencies and preserve deliberately stopped services during ordinary apply/update |
 | Logs | Open the relevant bounded/live journal without requiring users to find process IDs or dump all environment data |
-| Settings | Edit the supported fields, validate before applying, show whether restart is needed and preserve the previous valid configuration |
+| Settings | One finite v1 field list fixed at fit: source, role, allowed values, bootstrap/read-only/editable status and restart effect. Reject unknown fields; validate before publishing and retain previous valid config |
 | Update | Inspect version/profile/DB compatibility, authenticate the selected artifact, show progress and the final result |
 | Recovery | Refuse unsupported/destructive transitions; preserve diagnostics and offer the qualified restore or re-sync procedure appropriate to the role |
 | Mining | Copy the complete payout and optional worker, produce the vendor setup card, inspect self-hosted Bridge workers/shares or the external device/authorized read-only view, and disclose unobserved reward state |
@@ -87,7 +87,9 @@ Identity is the approved chain/genesis/payment contract, not a display label or 
 
 Configuration, apply and update share one validation and execution path across web and CLI. Bound the supported actions and arguments to the chosen instance. Avoid arbitrary command templates and unrestricted file editors in the Qaspa page.
 
-A browser reload, lost connection or closed tab must not cause a second update or leave the only record in browser memory. Use the existing host service/operation mechanisms plus a small durable result/lock where needed. Reconnect reads actual outcome. This does not justify a new queue, database or distributed operation registry.
+A browser reload, lost connection or closed tab must not cause a second update or leave the only record in browser memory. Prefer one local lock and a bounded current/latest mutating-operation record, reusing existing host mechanisms. Status/logs need no durable record; stages apply where install/config/update persist changes. Retried IDs refer to retained records; unknown/expired retries are not new mutations. Explicit new actions revalidate current state/revision. This requires safe diagnosis/reconciliation, not indefinite history, automatic replay, a queue or a database.
+
+The lock covers Qaspa-managed web/CLI actions. Direct host-admin changes through stock Cockpit/systemctl/files can bypass it; observed changes require refreshed state/conflict/reconciliation, not another supervisor. Stop does not disable boot startup. Apply/update must not silently start a stopped service, and reboot follows the declared boot policy; a separate enable/disable UI or desired-state engine is unnecessary.
 
 Ordinary initial sync remains progress; do not repeatedly restart it. A retained old binary does not imply that it can open migrated data. Keep the database compatibility rules from the main report.
 
@@ -95,7 +97,9 @@ Ordinary initial sync remains progress; do not repeatedly restart it. A retained
 
 The current Admin software-miner `/stats` DTO is not the Bridge `/api/stats` DTO. Do not point one client at the other endpoint or reinterpret missing fields as zeros.
 
-Reuse the Bridge's worker/share view and data definitions. Package its maintained assets once and adapt the presentation/transport where needed for the chosen web entry. Do not create a second worker inventory, payout store or mining dashboard with its own interpretation of rewards. Node-only users do not install or start Bridge merely to obtain a web interface.
+Reuse the Bridge's worker/share view, data definitions and single embedded assets source. Preserve actual units, activity windows and runtime-counter resets: worker activity is not physical-device count, hashrate is an estimate, and an indistinguishable fallback is not a verified network metric. Hide/mark unsupported values; use the common node RPC path for identity/sync. Do not create a metrics history, worker inventory or second dashboard. Node-only users do not require Bridge.
+
+ASIC payout/worker form the vendor-card `mining.authorize` username and are applied on the device, then observed at client authorization. Editing a card does not reconfigure a running ASIC. The helper applies supported node/Bridge **host settings**, not a global payout override/store; internal CPU miner flags do not set external ASIC destinations.
 
 ### Concrete integration constraints
 
@@ -105,11 +109,11 @@ The critical review on 11 December makes the following existing commitments expl
 |---|---|
 | Initial host access | An executable preflight from the supplied SSH/admin access to stock Cockpit login/elevation, explicit URL/server trust, real systemd and owned test resources; preserve existing access |
 | Role package closure | Existing release metadata identifies every installed node/Bridge/helper/UI/unit/config component and the test-controller revision; no checkout overlays, fixture payouts or keys in user packages |
-| One node and one configuration writer | Explicit Bridge `--node-mode external`, absolute validated config and expected identity; no sample/default fallback. Keep `RKSTRATUM_ALLOW_CONFIG_WRITE` disabled and route settings through the common helper; reuse the already embedded Bridge assets |
+| One node and one configuration writer | Explicit Bridge external mode, validated absolute config and expected identity; no defaults. Keep the legacy writer disabled. One canonical source per editable field; CLI overrides win over YAML, and `/api/config` is not the full effective config. External-mode `--testnet` does not select the remote chain |
 | Fresh controlled chain | Existing C/N software bootstrap is an explicit bounded fixture if needed before Bridge can open Stratum; internal Bridge mining cannot bootstrap its earlier sync wait. Record its stop/boundary before device evidence; no new public-profile bypass |
 | Device route and payout | Consume the qualified Bridge owner's endpoint/profile/observation handoff and test from the device's network; private RPC/admin remain private. Never default real mining to a published fixture payout or invent payout mapping |
-| Operation/config concurrency | Instance/profile/config/artifact revision and normalized request identity bind the outcome. One lock covers conflicting web/CLI actions; stale apply and changed-argument ID reuse conflict. Late responses cannot replace a different target generation |
-| Installation/config/update interruption | Validate before publishing complete owned config; distinguish saved from running. Interrupt first install and update at real boundaries; disk/result-write failure preserves data and an honest recoverable outcome |
+| Operation/config concurrency | Instance/profile/config/artifact revision and normalized request bind the bounded retained outcome. One lock covers managed web/CLI actions; stale apply and changed-argument ID reuse conflict. Late responses cannot replace a different generation |
+| Installation/config/update interruption | Validate before publishing complete owned config; distinguish saved/running. Bridge startup changes need controlled restart, not new hot reload. Interrupt install/update at real boundaries; disk/result-write failure preserves data and an honest recoverable outcome |
 | Update ownership | Consume the current C/N–S versioned-binary fix and its exact evidence. Serialize conflicting lifecycle actions; a process scan alone is not exclusion. Independently qualify the operator's A→B, without assuming node DB downgrade |
 | Installed evidence | Exact source→artifact→running component linkage; changed runtime content in B; externally observed same-guest reboot with changed boot ID and preserved checkpoints; software Stratum job→submit→fixture result |
 | Continuing work | One progress receipt retains CI/job/guest/operation IDs; a replacement agent reconnects to known work before starting a duplicate operation or environment |
@@ -220,19 +224,21 @@ The UI test job, browser report and one-click/manual handoff still need implemen
 | Observation | Required meaning |
 |---|---|
 | Node-only install | Does not require PostgreSQL, Services, a wallet or Bridge |
-| Browser lifecycle | Changes the intended real service and displays its actual state |
+| Browser lifecycle | Changes the intended real service; shows active/boot states separately; ordinary apply/update preserves a deliberately stopped service |
 | Operator permission | Real login/elevation works for the intended account; unauthorized action is rejected |
 | Update A to B | Two identified compatible releases preserve real data/profile; reinstalling the same file is insufficient |
 | Console fallback | Uses the same operations and can diagnose/recover with web unavailable |
 | Invalid config/update | Previous usable state is preserved; reason is clear |
 | Browser interruption | No duplicate mutation or invisible completed/failed update |
-| Reboot | External controller sees the same guest ID, a changed boot ID, preserved checkpoints/profile, automatic units and usable lifecycle within a declared deadline |
+| Reboot | External controller sees the same guest ID, changed boot ID, preserved checkpoints/profile, units following the declared boot policy and usable lifecycle within a deadline |
 | ASIC setup | Full payout/optional worker survives save/reboot/fallback/manager reapply |
 | Physical device | Named tuple completes the applicable reward/maturity/spend path |
 | Non-author use | Operator follows published steps; assistance and failure are recorded |
 | Isolation and cleanup | Owned resources only; an unrelated test sentinel survives; concurrent run resources remain intact |
 
-Documentation merge accepts the plan; implementation merge follows existing repository rules and software acceptance. Report software delivery, independent usability and physical qualification separately. The [existing owner-deferred ASIC work](../execution/MINING_NETWORK.md) remains NOT RUN/nonblocking for software and closed-pilot milestones; it is not made a new CI gate here. A merge never converts absent hardware/human evidence to PASS.
+Map the software matrix to a finite set at fit. Test common config/update/locking failures once on the shared path; installed role journeys cover real payload/flow differences. Do not multiply every fault by all roles/browsers or add tests without a remaining material risk.
+
+Documentation merge accepts the plan; implementation merge follows existing repository rules and software acceptance. After applicable software PASS, required checks and independent review, deliver separate software, usability and physical-qualification statuses. The [owner-deferred ASIC work](../execution/MINING_NETWORK.md) remains NOT RUN/nonblocking for software and closed pilot; absent human/device evidence needs an owner/input/remaining procedure, not an indefinitely retained VM. A merge never converts absent evidence to PASS.
 
 Proposed UX targets, to measure rather than advertise as achieved: node setup within 10–15 minutes of active work after package acquisition/verification; ASIC settings within 5–10 minutes with an existing covered payout. Measure download, sync and reward waits separately. Start with a small exploratory cohort; it does not establish population-wide success rates.
 
@@ -271,6 +277,6 @@ For ordinary compatible releases, reserve roughly 0.5–2 engineering days for t
 
 ## 8. Evidence and maintenance of this plan
 
-Latest targeted source inspection: master `4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f`, Services candidate `21c62b54ca46c5a7c5031f6c94f83106a2796040`, Admin candidate `942bcc1719a673ab041b2ca564d1a139885c9a5f`. Earlier exact receipts at `7161a5bf` remain limited to that candidate. The newer versioned node-bin layout and outstanding qualification/serialization observations are recorded in E17 and the Goal; none is one combined operator release.
+Latest operator-semantic source inspection: master `d7e2c6cc496a180d6a3d4a5af6ba4cc6ebabb396`, after PR #81 merged. Earlier dated inspections remain master `4c9a5ce6741c3060d83246c9e77dc538d8ddfe7f`, Services `21c62b54ca46c5a7c5031f6c94f83106a2796040` and Admin `942bcc1719a673ab041b2ca564d1a139885c9a5f`; their receipts are not transferred to a newer candidate. Configuration precedence, startup effects, client payout and DTO limits are recorded in E17. Consume the current owner-qualified Services handoff; historical pins are provenance, not an instruction to roll back the implementation base.
 
 This revision records the owner's web priority, isolated teammate E2E delivery and the boundary with the existing shared Wallet foundation. No new Qaspa/Cockpit installation, physical-device test or independent human run was executed here. Later results update the relevant evidence and estimate directly; do not append another contradictory final round.
