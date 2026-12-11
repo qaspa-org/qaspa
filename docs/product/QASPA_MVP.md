@@ -21,6 +21,8 @@ Use the [execution map](README.md) to navigate the detailed implementation phase
 
 Qaspa is an independent proof-of-work BlockDAG L1 based on the Rusty Kaspa codebase. Its first usable release must demonstrate a real post-quantum payment lifecycle on Qaspa's own network, not merely ML-DSA library support, a VM proof of concept, a service stack, or a renamed Kaspa network.
 
+**Ownership-first strategic rationale (owner direction, 11 December 2026).** The [public vision](../../README.md#ownership-first-why-start-with-a-pq-genesis) and [legacy-chain transition evidence dossier](research/LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md) explain why the product starts with a fresh strict-PQ monetary history rather than importing historical classical balances. A migration deadline backed by loss of spendability threatens self-custody and monetary predictability, even when the rules are enforced by independent nodes. We want long-term holders to retain practical control without privileged approvals or an initial classical-key migration obligation; absence from the network is not abandonment. Preserve the accepted B-to-A compatibility contract and fair-launch direction. Prefer transparent, owner-controlled evolution and accessible recovery over discretionary historical-balance intervention. This is a product-value statement and rationale for existing scope, not a new consensus restriction, release gate, guarantee against every future emergency, or approval of a new recovery mechanism. Any future cryptographic transition requires separate review and an explicit owner decision under the existing process.
+
 The product goals for Genesis v1 are:
 
 1. Independent Qaspa network identity and a reproducible genesis.

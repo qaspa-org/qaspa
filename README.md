@@ -10,7 +10,7 @@ The codebase already spans ML-DSA cryptography, transaction scripts and addresse
 
 **Stage:** active development and end-to-end qualification. [Explore the release milestones](#current-work-and-pull-requests).
 
-[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [PQ architecture research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) · [Deeper PQ trade-offs](docs/product/research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) · [Decision criticality and handoffs](docs/product/research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) · [PQ research library](docs/product/research/README.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
+[Get started](#quick-start) · [Explore the implementation](#implemented-components) · [MVP execution plan](docs/product/README.md) · [PQ architecture research](docs/product/research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) · [Deeper PQ trade-offs](docs/product/research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md) · [Decision criticality and handoffs](docs/product/research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) · [Ownership-first vision](#ownership-first-why-start-with-a-pq-genesis) · [PQ research library](docs/product/research/README.md) · [Follow the roadmap](#current-work-and-pull-requests) · [Build with us](#open-source-research-and-collaboration) · [Services](services/README.md)
 
 ## Why post-quantum, why now?
 
@@ -25,9 +25,24 @@ Qaspa focuses on that full journey: from a post-quantum signature to addresses, 
 | **Built for speed** | Responsive payments powered by parallel block processing | Rusty Kaspa's blockDAG and GHOSTDAG ordering |
 | **Designed to scale** | More throughput with measurable validation and node resource costs | The Rust node, networking, storage and indexing stack; Qaspa-specific benchmarks are part of release work |
 | **Post-quantum ownership** | ML-DSA signatures at the heart of transaction authorization and wallet design | Implemented cryptography and address/script integration; complete spending and recovery flows are the next qualification milestone |
+| **Financial sovereignty** | Self-custody without a migration deadline inherited from classical wallets; no discretionary authority over balances as a product principle | Fresh, strict-PQ payment/change/reward genesis, fair launch, locally verifiable ownership and recoverable wallet design; public qualification remains necessary |
 | **Privacy by choice** | Optional privacy alongside straightforward transparent payments | Existing stealth receiving and scanning; a separate post-quantum one-time receive proposal in [PR #19](https://github.com/qaspa-org/qaspa/pull/19) |
 
 Speed and scalability are architectural priorities, not a published Qaspa throughput result. Post-quantum signatures have different size and verification costs from classical signatures; Qaspa-specific benchmarks and resource limits are part of the release work.
+
+### Ownership first: why start with a PQ genesis
+
+**We believe that digital money must protect the owner's ability to spend, not merely the ledger's record of a balance.** Long-term saving, offline custody and choosing not to transact are legitimate uses of money. Inactivity must not be treated as abandonment or as a reason to take someone's coins.
+
+Existing networks face a structural dilemma if classical signatures become practically forgeable: retaining them can permit unauthorized spending, while retiring them can deprive genuine owners of an existing spending path. A compulsory migration under threat of indefinite lockout is therefore a serious cost to financial sovereignty. Even a transparently adopted, universally enforced consensus change can weaken the predictability of ownership. Decentralized enforcement does not make every rule change compatible with permissionless self-custody; nor does a network-wide cryptographic sunset by itself prove centralized control.
+
+This is a concrete concern, not merely an assumption about competitors. Bitcoin's [BIP-361](https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki) proposes retiring vulnerable signatures; Ethereum's [EIP-8425](https://eips.ethereum.org/EIPS/eip-8425) proposes a cutoff and seed-based recovery that excludes some historical key types. BNB's [Beacon Chain sunset FAQ](https://docs.bnbchain.org/bc-fusion/post-fusion/faq/) documents real, permanently unrecoverable asset classes in an earlier **non-PQ** migration. These are different evidence types: proposals, explicit recovery limitations and an implemented historical precedent.
+
+**Our direction:** build independent, fair-launch proof-of-work digital cash with PQ authorization for every spendable monetary output from genesis. Avoid importing a class of classical claims that would later require a special freeze, redistribution or compulsory conversion. Prefer owner-controlled key evolution, broadly accessible recovery and objectively verifiable, publicly reviewable rules. No discretionary seizure, inactivity-based redistribution or dependence on a privileged recovery operator is part of our intended ownership model.
+
+We believe this clean start is a structural advantage for the next generation of digital cash. It is not a guarantee that incumbent networks will fail or that Qaspa will never need a cryptographic upgrade. Future vulnerabilities may force difficult choices for any chain. Our standard is to preserve legitimate ownership as far as demonstrably possible, and to confront such trade-offs openly rather than conceal them behind a security or decentralization label.
+
+[Read the five-network evidence dossier: ownership, governance and monetary continuity](docs/product/research/LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md). Whole-chain PQ security, decentralization in practice, performance and public launch still require the existing engineering qualification; these are product commitments, not claims that every property is already proven.
 
 ## Implemented components
 

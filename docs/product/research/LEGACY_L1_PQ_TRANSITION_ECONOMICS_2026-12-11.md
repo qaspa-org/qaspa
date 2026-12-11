@@ -2,7 +2,7 @@
 
 **Research snapshot:** 11 December 2026. **Status:** non-normative strategic evidence dossier; not a price forecast, investment recommendation, protocol specification, launch gate or independent cryptographic audit.
 
-**Owner thesis being investigated:** Existing large networks may face a discontinuity in ownership and economic credibility when replacing their original cryptography. A new network designed for post-quantum ownership from genesis avoids the initial classical-wallet migration liability. A wave of new PQ-native chains could follow or precede incumbent migrations. Qaspa's intended differentiation is a clean PQ genesis, PoW/blockDAG, fair launch and later optional receiving privacy.
+**Owner thesis being investigated:** Existing large networks may face a discontinuity in ownership, financial sovereignty, governance legitimacy and economic credibility when replacing their original cryptography. The owner considers a mandatory migration backed by loss of spendability a major structural disadvantage for decentralized digital cash, even if it is enforced through a public consensus rule. A new network designed for post-quantum ownership from genesis avoids the initial classical-wallet migration liability. A wave of new PQ-native chains could follow or precede incumbent migrations. Qaspa's intended differentiation is a clean PQ genesis, PoW/blockDAG, fair launch and later optional receiving privacy.
 
 The strong version of this thesis — that incumbents cannot survive and their tokenomics are already broken — is **not established**. This dossier preserves evidence supporting the concern, the strongest objections and what would falsify it. Do not turn it into a protocol decision, add an RQ/D-item or represent a draft proposal as deployed consensus.
 
@@ -15,6 +15,7 @@ The strong version of this thesis — that incumbents cannot survive and their t
 5. **The threat is not hypothetical in the sense of being mathematically invented, but the timing is uncertain.** No cited evidence establishes a publicly demonstrated practical break of production elliptic-curve signatures on these chains. Engineering should respond before such a break, not predict a date from a resource-estimation paper.
 6. **Qaspa avoids the initial legacy migration problem only if the independent public genesis actually enforces PQ spending for all monetary outputs.** It does not thereby prove the security of inherited state commitments, mining, implementations, key entropy, wallets or future cryptographic migrations.
 7. **Incumbents have powerful counterweights:** existing users, liquidity, custody, mature applications, security budgets, client teams and the ability to retain account identity while changing authorization. Competition must be evaluated on completed, independently qualified products rather than a list of promises.
+8. **A forced migration is a sovereignty cost, not merely an operational cost.** A holder who retains the original authorization material but loses all usable spending paths after a deadline has suffered a real loss of control, irrespective of whether the rule was adopted by a decentralized process. The owner considers this a major reason to prefer a new PQ-native monetary history. See §3.4 and §13.4 for the value judgment, evidence, counterargument and design boundaries.
 
 ## 2. Scope, evidence hierarchy and selection
 
@@ -61,9 +62,45 @@ A bounded impossibility argument: if the only admissible historical authorizatio
 
 These categories can be combined. Freeze is not necessarily confiscation in a legal sense; that depends on jurisdiction, remedies and facts. A frozen balance is not necessarily a burned balance. A lost key is not necessarily a lost seed. No legal or investment conclusion is implied.
 
+### 3.4 Decentralization, financial sovereignty and the right to remain offline
+
+**Qaspa's position (11 Dec 2026):** a monetary system should be judged by who actually controls validly acquired funds over time, not only by the number of nodes or the distribution of block production. A deadline under which genuine holders can permanently lose an existing spending path is a material negative for decentralized self-custody. We consider avoiding this initial forced-migration liability a first-order reason to build a clean PQ genesis.
+
+There are three different questions often conflated under the word decentralization:
+
+| Dimension | Question | Why a compulsory migration matters |
+|---|---|---|
+| Consensus and verification | Can independent participants validate and enforce the same rules? | A signature sunset may still be verified by many independent nodes; that does not resolve the loss of old authorization. |
+| Governance and rule neutrality | Who proposes, adopts and can alter the eligibility of historical claims? Are rules general, predictable and publicly auditable? | An emergency cutoff, rescue predicate or allocation rule places a consequential property decision in the hands of the upgrade process. That may be collectively adopted rather than centrally imposed. |
+| Financial sovereignty | Can a legitimate holder exercise control without another party's discretionary consent or a deadline that destroys access? | Previously sufficient credentials may become unusable; recovery may require evidence, devices or services not previously necessary. |
+
+A network-wide rule that rejects a broken signature scheme is not the same as a selectively administered blacklist. A protocol can enforce the first without introducing a single administrator. Conversely, a discretionary recovery approver, address-specific exception or authority to reassign balances would add a different trust relationship. Do not infer any particular network has such unilateral powers merely because it has a migration roadmap. Also distinguish node-level transaction rejection, wallet-service refusal, custodian freezes and changes to consensus validity.
+
+The concern is sharper for money than for a conventional software service. An offline wallet is not an inactive subscription. People may legitimately hold value for decades, move infrequently, use a cold device no longer supported, rely on an inheritance arrangement or lack timely access to connectivity or expensive proof generation. A missing migration transaction says nothing definitive about whether an owner has consented to lose the asset. Advance notice, multiple years to migrate and an audited open recovery implementation can reduce exclusion, but cannot supply a missing independent secret or guarantee that every genuine owner can act.
+
+A chain may continue operating and maintain a nominal monetary cap while changing the **effective conditions of ownership**. If preservation of access depends on coordinated emergency decisions, narrowly supported recovery proofs, off-chain approvals or custody-provider intervention, holders bear new burdens. Inaccessible small balances and long-tail wallets matter even if large institutions migrate most economically relevant value; aggregate-value success is not individual ownership success.
+
+#### Evidence and criticality across the five networks
+
+| Network | Documented pressure on ownership continuity | What Qaspa considers the decentralization/sovereignty concern | Status boundary |
+|---|---|---|---|
+| Bitcoin | BIP-361 proposes a phased legacy-signature sunset; no known rescue covers every historical output class [B2]. Direct dissent rejects consensus-level interference [B4]; a co-author addresses the conflicting ownership and system-security objectives [B6]. | A formerly sufficient key may cease to confer a spending path; miners, users, nodes and custodians would have to coordinate over the treatment of historical claims. | Draft; no enacted PQ cutoff or proven future fork in this dossier. |
+| Ethereum | EIP-8425 proposes rejecting classical protocol signatures at a cutoff, preserving state and adding limited seed-proof recovery [E1]; original forum discusses the emergency response and objections [E2]. | Holding a balance and even the original leaf key may no longer be enough. Some contracts can lose their only authorization path. A proof-based route can remain permissionless but has meaningful eligibility and resource barriers. | Draft with unset activation time; not evidence of current freezing. |
+| BNB Chain | The earlier Beacon Chain final sunset permanently excluded specified unbound token and small staking-balance classes [N7]. The FAQ describes a ledger snapshot and governance proposal setting a recovery Merkle root and approver account; later tooling changes are documented [N8][N9]. | A real transition demonstrates that access can depend on a cutoff, the eligibility rules and successor recovery infrastructure. Inspect approval powers separately; do not infer a centralized PQ freeze from this non-PQ example. | Historical implemented migration, not a future PQ-mainnet policy. |
+| XRP Ledger | Ripple's published Q-Day contingency explicitly anticipates rejecting classical signatures and migrating funds; seed-based ownership proofs are an explored solution [X1]. Native key rotation can preserve account identity [X2]. | Rotation helps active holders but does not establish universal access for inactive or unsupported holders after retirement. | Official contingency roadmap, not an activated amendment or measured loss. |
+| Solana | Seed-derived authorization can support proof recovery; imported-key users require another approach [S1][S2]. Developer discussion exposes unresolved dormant-account and proof/fee questions [S5]. | A permissionless rescue must be available to different legitimate wallet classes; tool compatibility and practical ability to migrate are separate from cryptographic proof existence. | Research, roadmap and individual proposal; no adopted blanket freeze shown. |
+
+BNB's official FAQ is especially informative because it does not merely describe a theoretical risk: it identifies unmirrored/unbound BEP2/BEP8 tokens and certain residual BEP153 staking amounts as permanently unrecoverable after the non-PQ cutoff. It also records a governance-mediated recovery setup. This supports the plausibility of real exclusion and long-tail recovery dependency, not a claim that every migration requires a trusted approver or that those restrictions apply to current BNB PQ plans.
+
+#### The strongest counterargument
+
+The choice is not between a perfectly free status quo and an unnecessary restriction. Under a practical classical-signature break, permitting the compromised authorization indefinitely can itself destroy exclusive ownership, including for people who never agreed to any change. A publicly reviewed, general cryptographic sunset with a long transition period and permissionless, independently verifiable recovery may be the least harmful response. The pro-sunset case is explicitly discussed by Jameson Lopp [B6], a co-author of BIP-361. Freezing is not necessarily reassignment of value, and there is no evidence here that every legacy network must resort to targeted administrative freezes.
+
+That counterargument explains why incumbent developers face a genuine dilemma rather than simply making a bad choice. **It does not remove the original architectural debt.** They need to alter the authority over previously distributed money or accept the security consequences of keeping a vulnerable authorization rule. Our preference is not to create that initial dilemma at genesis.
+
 ## 4. Bitcoin (BTC): UTXO ownership, lost coins and the monetary contract
 
-**Primary evidence:** [BIP-360][B1], [BIP-361][B2], [Bitcoin development mailing list: Hourglass V2][B3], [Light's alternative][B4], [PWLR discussion][B5].
+**Primary evidence:** [BIP-360][B1], [BIP-361][B2], [Bitcoin development mailing list: Hourglass V2][B3], [Light's alternative][B4], [PWLR discussion][B5], [Lopp's migration-debate synthesis][B6].
 
 ### 4.1 Technical and activation status
 
@@ -78,6 +115,7 @@ The draft expressly acknowledges that no rescue asymmetry is presently known for
 - **Property rights:** in the May 2026 Lost and Found mailing-list contribution, Light rejects intervention in legacy spendability at consensus level and proposes an application-layer alternative [B4]. This is direct evidence of dissent, not a claim that most Bitcoin users agree.
 - **Redistribution and throttling:** Hourglass V2 (10 Feb 2026) aims to limit aggregate movement from affected P2PK outputs [B3]. It trades instantaneous liquidation risk for delayed access; it cannot prove that the first claimant is the original owner.
 - **Miner-directed alternative:** a December 2026 PWLR draft discussion [B5] proposes routing restricted legacy redemption into mining-related rewards instead of leaving all such value frozen. The author raises pool bargaining, timing and owner exclusion. This illustrates why a dispute can be about the allocation of already-issued value rather than only signature design.
+- **Legitimacy and ownership dispute:** Jameson Lopp's 17 Sep 2026 essay [B6] reviews both sides and frames the conflict between retaining owners' valid spending rights and preventing a systemic quantum-driven redistribution. It is valuable evidence that this tension is recognized by a sunset proponent, not merely by competing projects. It is an author's analysis, not community-wide agreement or an enacted rule.
 - **Counterargument:** BIP-361's stated objective is to protect ownership and avoid a windfall for parties with early quantum capability. A known migration window and a widely available rescue could reduce both risk and loss. BIP-360 supplies a narrower, less disruptive protection step.
 
 ### 4.3 Economic exposure
@@ -292,6 +330,14 @@ The last row does not assume every unit will be stolen or sold. If 10 previously
 
 A nominal cap can remain unchanged in every row. A freeze may reduce effective float; recirculation may increase it; both affect distribution and liquidity. The direction of price is indeterminate without demand, depth, market expectations, custody constraints, timing and policy assumptions. Market capitalization is not equivalent to cash available to absorb sales.
 
+### 11.1a Monetary credibility is also a property-rights issue
+
+The owner's concern that legacy tokenomics could be broken is most defensible when stated conditionally: if a practical break arrives while substantial classical authority remains, the monetary contract can fail to preserve exclusive control over historically distributed assets. If a subsequent sunset prevents rightful holders from spending, the original spendability assumption is changed even without theft. Both scenarios are material to evaluating digital money, not merely a new transaction format.
+
+Separate three claims: (a) nominal supply/emission integrity; (b) economic availability, distribution and market depth; (c) practical security and predictability of ownership. A network can preserve (a) and survive as software while suffering serious damage to (b) or (c). A coordinated freeze may reduce float without improving the position of the excluded holder. Neither changes in float nor migration announcements alone establish an asset's future market price.
+
+In an illustrative, **non-empirical** cohort of 100 legitimate historical holders, assume 80 migrate before cutoff, 15 can recover later without privileged permission, and 5 retain their old valid-under-prior-rules credentials but cannot meet the replacement predicate. Even if the 95 migrating/recoverable holders own 99% of the value, the remaining five face real individual exclusion. Value-weighted recovery coverage, holder coverage, availability of recovery tooling and governance legitimacy must be assessed separately. Do not infer these proportions or ownership counts from on-chain inactivity.
+
 ### 11.2 Migration capacity and access cost
 
 If K operations are required and an additional sustained capacity r operations/s is actually available to migration, the idealized lower bound is K/r seconds. For illustration, 10 million operations at 10/s take about 11.6 days; at 1/s about 116 days. This ignores normal traffic, retries, multisig approvals, batching, proof generation and time-locked funds. An account operation may cover many users; UTXO counts are not wallet counts. A network that can migrate in batches is not equivalent to one requiring an individual transaction for every output.
@@ -339,6 +385,8 @@ A reproducible future dataset should pin chain height/time and document classifi
 | Consensus | Real qualified validator/peer/commitment upgrades and residual classical components |
 | Economic outcomes | Actual liquid float, market depth, custody/bridge availability, security revenue and application collateral stress; no inference from market cap alone |
 | Governance | Adopted consensus changes, documented dissent, fork effects, operational agreements and legal uncertainty |
+| Sovereign access | Count/estimate affected value and eligible holder classes separately; legacy cutoff, recovery without discretionary permission, safe offline tooling, deadlines, unsupported credentials, small balances and unresolved claims. On-chain inactivity is not consent or abandonment. |
+| Discretionary authority | Identify actual actors and precise powers (if any) to approve claims, change eligibility, blacklist, reassign balances or override recovery; distinguish consensus-enforced general predicates from privileged decisions. |
 
 Historical dormant balances cannot reliably be mapped to unique persons or known backup status from chain data. The BIP-361 exposed-key percentage and EF abandoned-ETH estimate have different denominators and must not be combined into one comparative statistic. No validated cross-chain recovery-coverage or dormant-float measurement is present in this dossier.
 
@@ -383,6 +431,16 @@ The strongest bearish claim is falsifiable: if large chains preserve broad user 
 
 Use the present tense only for verified implementation facts and state the public-release/whole-chain assurance boundary. Do not say that BTC/ETH/BNB/XRP/SOL are doomed, that users' funds are currently stolen, that all old keys must be frozen, that incumbent issuance schedules automatically change, or that Qaspa's value will rise as a result. Do not imply any new protocol change or launch criterion is approved by this research.
 
+### 13.4 Ownership-first vision: the reason for our direction
+
+The [public Qaspa vision](../../../README.md#ownership-first-why-start-with-a-pq-genesis) records the owner's strategic position. We believe decentralized digital cash should preserve the ability to hold value offline, use self-custody and exercise legitimate spending rights without an externally imposed migration obligation inherited from classical cryptography. A network that requires a previously legitimate holder to act before a deadline or permanently lose access imposes a major sovereignty cost. That remains a serious criticism even if the chain survives, the cap stays unchanged and the rule was adopted by distributed consensus.
+
+We favor an independent, clean-PQ genesis and fair launch over copying old balances with unresolved classical authorization. The existing Stage B payment/change/reward contract and Stage A compatibility direction express that preference. Privacy by choice and an independently verifiable PoW/blockDAG are complementary product goals, not substitutes for credible property rights. We aim for no discretionary recovery authority or inactivity-based confiscation/redistribution as part of the intended monetary ownership model.
+
+The strategic thesis is that the combination of PQ ownership from genesis, predictable monetary rules, permissionless self-custody and a viable payment stack can make a new generation of networks more attractive to users who prioritize sovereignty. This is a belief supported by the evidence and trade-offs above, not a demonstrated competitive outcome. Evaluate Qaspa by the same standard: no claim that the current code is already immune to quantum attacks, governance capture, concentrated mining, key loss or every future migration.
+
+For future upgrades our preference is owner-controlled, permissionless and independently verifiable evolution, continuity of valid ownership, safe offline recovery and explicit review of any exception. If a future cryptographic emergency makes those objectives conflict, disclose the unresolved trade-off rather than promising that no possible consensus upgrade could ever restrict an old spending condition. There is no new migration mechanism, irrevocable governance rule, supply change or implementation gate authorized by this addendum. Existing release scope and assurance obligations remain in the [product MVP](../QASPA_MVP.md) and decision register.
+
 ## 14. Source register and limitations
 
 The sources are direct public links; primary proposals and discussion pages are mutable. The date below is the publication/creation date where observed, not an activation date. This is a structured literature/source review, not a chain-wide empirical wallet census, community survey, legal opinion, independent implementation benchmark or investment thesis validation. It found especially strong direct dissent for Bitcoin and Ethereum, explicit individual Solana and BSC design/assurance discussions, and direct XRPL conformance and readiness criticism. The BNB historical sunset and Ethereum historical fork/recovery cases are non-PQ precedents, not observations of a quantum-driven market loss. It does not fabricate a comparable level of anti-freeze sentiment where the evidence is weaker.
@@ -398,6 +456,7 @@ The sources are direct public links; primary proposals and discussion pages are 
 | B3 | [Hourglass V2 mailing-list thread][B3] (10 Feb 2026) | Primary alternative proposal |
 | B4 | [Bitcoin Lost and Found mailing-list thread][B4] (2026) | Direct dissent and alternative |
 | B5 | [PWLR draft mailing-list discussion][B5] (Dec 2026) | Direct alternative and distribution concerns |
+| B6 | [Jameson Lopp, Bitcoin's Quantum Migration Debate][B6] (17 Sep 2026) | BIP-361 co-author's discussion of competing ownership, governance and security objectives |
 | E1 | [EIP-8425][E1] (27 Sep 2026) | Draft, explicit exclusions and reference benchmark |
 | E2 | [Ethereum Magicians discussion][E2] (Sep 2026 onward) | Direct attributed community critique |
 | E3 | [EF transition inventory][E3] | Technical component inventory |
@@ -436,6 +495,7 @@ The sources are direct public links; primary proposals and discussion pages are 
 [B3]: https://groups.google.com/g/bitcoindev/c/0E1UyyQIUA0
 [B4]: https://groups.google.com/g/bitcoindev/c/YQmrRN0aRvE/m/cj4L3ypqAQAJ
 [B5]: https://groups.google.com/g/bitcoindev/c/a3IbLUTnxHU/m/3uk6TSKECQAJ
+[B6]: https://blog.lopp.net/bitcoin-quantum-migration-debate/
 [E1]: https://eips.ethereum.org/EIPS/eip-8425
 [E2]: https://ethereum-magicians.org/t/eip-8425-quantum-freeze-and-account-recovery/29770
 [E3]: https://pq.ethereum.org/transition/
