@@ -28,6 +28,8 @@
 
 - [Funding access, investor routes and entity boundaries (11 Dec 2026)](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md) — target-specific funding routes, capital instruments, separation of protocol/business/operator, Moldova/EU admission boundaries, IT Park tax illustrations and diligence packet. No applications, legal decision or incorporation.
 
+- [Miner economics and evidence-led user adoption (11 Dec 2026)](MINER_AND_USER_ADOPTION_ECONOMICS_2026-12-11.md) — dated hardware, operator-fee and launch-adoption evidence, mining cost and pool revenue sensitivity, independent operator and user acquisition/retention measures. RQ-18/19 remain authoritative; no mining, pool or launch decision.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |
