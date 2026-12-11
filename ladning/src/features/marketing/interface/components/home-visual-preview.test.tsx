@@ -8,35 +8,35 @@ afterEach(() => cleanup());
 describe("HomeVisualPreview", () => {
   it("starts with a concise severity list, not raw code", () => {
     render(<HomeVisualPreview />);
-    expect(screen.getByText("Missing input validation")).toBeTruthy();
-    expect(screen.getByText("Duplicate request in a loop")).toBeTruthy();
-    expect(screen.getByText("Error path needs handling")).toBeTruthy();
+    expect(screen.getByText("ML-DSA payment authorization")).toBeTruthy();
+    expect(screen.getByText("Independent monetary history")).toBeTruthy();
+    expect(screen.getByText("Open proof-of-work participation")).toBeTruthy();
     expect(
       screen
-        .getByRole("button", { name: "Findings" })
+        .getByRole("button", { name: "Ownership" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
-    expect(screen.queryByText("Initial review")).toBeNull();
+    expect(screen.queryByText("Genesis")).toBeNull();
   });
 
   it("switches the meaningful product examples with real buttons", () => {
     render(<HomeVisualPreview />);
-    fireEvent.click(screen.getByRole("button", { name: "Commits" }));
-    expect(screen.getByText("Initial review")).toBeTruthy();
-    expect(screen.getByText("Add regression tests")).toBeTruthy();
-    expect(screen.queryByText("Missing input validation")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Lifecycle" }));
+    expect(screen.getByText("Genesis")).toBeTruthy();
+    expect(screen.getByText("Pay")).toBeTruthy();
+    expect(screen.queryByText("ML-DSA payment authorization")).toBeNull();
     expect(
       screen
-        .getByRole("button", { name: "Commits" })
+        .getByRole("button", { name: "Lifecycle" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
 
-    fireEvent.click(screen.getByRole("button", { name: "Insights" }));
-    expect(screen.getByText("Known costs")).toBeTruthy();
-    expect(screen.getByText("Unknown costs are labelled")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Architecture" }));
+    expect(screen.getByText("Your keys")).toBeTruthy();
+    expect(screen.getByText("Owner-controlled recovery")).toBeTruthy();
     expect(
       screen
-        .getByRole("button", { name: "Insights" })
+        .getByRole("button", { name: "Architecture" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
   });

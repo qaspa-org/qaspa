@@ -16,6 +16,7 @@ vi.mock("@mux/mux-player-react", () => ({
 
 afterEach(() => {
   cleanup();
+  homeHeroVideo.muxPlaybackId = null;
   playerProps.current = null;
   vi.restoreAllMocks();
 });
@@ -36,18 +37,20 @@ describe("hero video", () => {
     try {
       const { container } = render(<HomeHeroVideo />);
 
-      expect(container.textContent).toContain("Video coming soon");
+      expect(container.querySelector("img")?.getAttribute("src")).toBe("/architecture/genesis.svg");
+      expect(screen.queryByTestId("mux-player")).toBeNull();
       expect(screen.queryByRole("button")).toBeNull();
     } finally {
       homeHeroVideo.muxPlaybackId = original;
     }
   });
 
-  it("is wired to a real Mux playback id", () => {
-    expect(homeHeroVideo.muxPlaybackId).toMatch(/^[A-Za-z0-9]{20,}$/);
+  it("keeps the production playback id disabled", () => {
+    expect(homeHeroVideo.muxPlaybackId).toBeNull();
   });
 
-  it("loads no player until play is pressed", () => {
+  it("loads no player until play is pressed when a future video is configured", () => {
+    homeHeroVideo.muxPlaybackId = "test-future-video";
     render(<HomeHeroVideo />);
 
     expect(screen.getByRole("button", { name: /play video/i })).toBeTruthy();
@@ -55,6 +58,7 @@ describe("hero video", () => {
   });
 
   it("goes fullscreen on play and starts a player without an on-screen title", async () => {
+    homeHeroVideo.muxPlaybackId = "test-future-video";
     const fullscreen = vi.fn().mockResolvedValue(undefined);
     HTMLElement.prototype.requestFullscreen = fullscreen;
     const { container } = render(<HomeHeroVideo />);
