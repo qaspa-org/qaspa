@@ -18,7 +18,7 @@ The strong version of this thesis — that incumbents cannot survive and their t
 
 ## 2. Scope, evidence hierarchy and selection
 
-Top five by market capitalization **among native, non-stablecoin L1 assets**, not the top five of every token type: BTC, ETH, BNB, XRP, SOL. The 11 Dec 2026 [CoinGecko listing][M1] showed these at overall positions 1, 2, 5, 6 and 7 respectively, with USDT and USDC excluded. Rounded market capitalization at the retrieved snapshot was approximately USD 957B, 180B, 58B, 51B and 35B. Dynamic rankings are a selection method, not an exposure calculation. The five span UTXO PoW, programmable PoS/EVM and account-based validator systems. NEAR is an additional production migration example because it motivated this investigation; Kaspa is a Qaspa-specific comparison, not a sixth ranked case.
+Top five by market capitalization **among native, non-stablecoin L1 assets**, not the top five of every token type: BTC, ETH, BNB, XRP, SOL. The 11 Dec 2026 [CoinGecko listing][M1] showed these at overall positions 1, 2, 5, 6 and 7 respectively, with USDT and USDC excluded. The ranking is intraday and the linked market page is mutable; omit unpinned price/capitalization amounts. It is a selection method, not an exposure calculation. The five span UTXO PoW, programmable PoS/EVM and account-based validator systems. NEAR is an additional production migration example because it motivated this investigation; Kaspa is a Qaspa-specific comparison, not a sixth ranked case.
 
 Evidence labels used below:
 - **Specification / current behavior:** protocol rule or official documentation. A proposed specification describes its proposed behavior only.
@@ -96,7 +96,7 @@ The strongest concern for the Qaspa thesis is not a number of allegedly lost BTC
 
 ### 5.1 Recovery and freeze design
 
-EIP-8425, created 27 Sep 2026, is a **Draft** emergency-response design. It contemplates migration to successor wallet code at the same address under EIP-8298, followed if activated by a cutoff for protocol-validated secp256k1 signatures. Existing state is retained. A qualifying owner can submit a proof of the original BIP-32 seed and derivation path to recover authorization. The draft also removes the ecRecover precompile.
+EIP-8425, created 27 Sep 2026, is a **Draft** emergency-response design. It contemplates migration to successor wallet code at the same address under EIP-8298, followed if activated by a cutoff for protocol-validated secp256k1 signatures. Existing state is retained. A qualifying owner can submit a proof of the original BIP-32 seed and derivation path to recover authorization. The draft also removes the ecRecover precompile. The activation timestamp remains TBD, and its Motivation explicitly leaves the choice of whether to activate, the timing and alternative responses to a separate decision.
 
 | Historical evidence | Under this particular draft |
 |---|---|
@@ -121,11 +121,13 @@ An address-preserving route is significant progress; a holder need not move ever
 | RECOVER calldata floor | 14,256,640 gas |
 | Zero-value VERIFY + RECOVER floor, before sponsor data/signatures | 14,269,590 gas |
 
-Source: the draft's Rationale and Reference Implementation [E1]. The gas floor is not a gas-price prediction; the benchmark is not a phone benchmark or a final multi-client measurement. A full proof generation time for the long 255-step guest case is not published. Hardware wallet support and seed isolation matter: external proving can introduce custody risk. The draft explicitly leaves full quantum knowledge soundness and independent review of the proving stack unresolved.
+Source: the draft's Rationale and Reference Implementation [E1]. The gas floor is not a gas-price prediction; the benchmark is not a phone benchmark or a final multi-client measurement. A full proof generation time for the long 255-step guest case is not published. Hardware wallet support and seed isolation matter: external proving can introduce custody risk. The draft explicitly leaves full quantum knowledge soundness and independent review of the proving stack unresolved. It identifies two distinct security limitations: the 160-bit address permits an idealized generic quantum preimage cost of about 2^80 queries, while the current FRI profile has a conjectured 97-bit target, not a proven full-protocol quantum bound. These are different security games, not hardware cost estimates or a prediction of compromise. Actual seed entropy also matters. As of November 2026 the proposal notes that Ethereum has no active native verifier for this recovery statement [E1].
 
 ### 5.3 Community criticism
 
 In the Ethereum Magicians thread [E2], participant TrentwilliamH (28 Sep 2026) argues that an unresolved owner should not be treated as ownerless or have value reassigned, and objects that disabling the only original spending condition changes practical ownership. This is a direct normative objection; it is not a court decision. The competing argument is that leaving a broken signing condition active exposes assets to forgeries. Preserving balances while allowing future recovery is different from either burning them or guaranteeing that every person can recover.
+
+In the same thread (25–26 Sep), SergeevDmitry and chugarchugarr point out that a recovery commitment made before a public cutoff does not necessarily establish that its registration preceded a private compromise. The disagreement is not only over whether to freeze; it is also over what constitutes trustworthy authorization evidence when the first public proof of a break can lag its actual availability [E2]. This is a design concern, not evidence of an existing quantum compromise.
 
 The concern extends to long-lived delegated accounts, retained contract storage and wallets whose authorization/recovery rules differ. The required economic denominator is **affected value and ability to recover**, not the number of addresses or an assumption that every dormant EOA is lost.
 
@@ -133,9 +135,13 @@ The concern extends to long-lived delegated accounts, retained contract storage 
 
 EF's transition inventory [E3][E5] separates ECDSA-based account authorization, BLS validator votes and KZG data commitments. Each needs a matching replacement. Applications may independently verify classical signatures; modifying one native precompile neither automatically upgrades these applications nor ensures that every withdrawal path remains usable.
 
-Ethereum's live roadmap [E4] reports consensus PQ devnets from 27 Nov and 8 Dec 2026 and an execution devnet from September. Its current target is H1 2027, with review in January. Targets, scoped upgrades and a complete retirement of legacy authority are different states. The roadmap also gives a much lower estimate, around **0.1% of ETH supply**, for long-dormant likely abandoned ETH than broad claims of mass stranded supply might suggest. That estimate is not all exposed ETH, not an independently verified freeze-eligibility count, and not directly comparable to BTC's exposed-key fraction.
+Ethereum's live roadmap [E4] reports consensus PQ devnets from 27 Nov and 8 Dec 2026 and an execution devnet from September. Its current target is H1 2027, with review in January. The plan's proposed PQ Gasper route would exit validators without registered successor keys; the alternative PQ Orbit route trades aggregation dependency for a limited attester set and explicitly acknowledges temporarily reduced economic security. Neither is a completed validator migration or the final chosen fork [E4]. Targets, scoped upgrades and a complete retirement of legacy authority are different states. The roadmap also gives a much lower estimate, around **0.1% of ETH supply**, for long-dormant likely abandoned ETH than broad claims of mass stranded supply might suggest. That estimate is not all exposed ETH, not an independently verified freeze-eligibility count, and not directly comparable to BTC's exposed-key fraction.
 
 Economic concerns include DeFi collateral/withdrawals, bridge and oracle authorization, staking/validator security, sponsor and recovery fees, and changes in liquidity across L1/L2. A protocol that preserves account identity and contract state could mitigate much of the direct migration cost. Whether it achieves that at scale remains an empirical question.
+
+### 5.5 Historical governance analogues (not PQ incidents)
+
+Ethereum has already experienced two distinct choices about historical asset access. Its official fork history [E6] dates the DAO-related corrective fork to 20 July 2016: the intervention was adopted on Ethereum, while dissenting miners continued on Ethereum Classic. This is a real precedent for network fragmentation over a disputed state remedy, not a forecast that a PQ freeze will create the same outcome. EIP-999 [E7], created April 2018 and now Withdrawn, proposed restoring shared wallet code so owners of dependent multisignature wallets could regain access to otherwise inaccessible funds. The proposal's withdrawal establishes that this particular remedy did not become an adopted EIP, not that all future recovery is impossible. Together these cases demonstrate that preserving balances and preserving a usable spending path are distinct, and that an economically material remedy can require controversial governance even without a quantum computer.
 
 **What would weaken the thesis:** audited recovery covering high-value account classes and contract dependencies; cheap device-safe proving; actual opt-in adoption followed by a legitimate and minimally disruptive cutover; qualified consensus and data-commitment replacements; retained application liquidity.
 
@@ -158,9 +164,10 @@ The May BSC report tests ML-DSA-44 transactions and a pqSTARK-based vote aggrega
 | Mixed workload TPS | about 35% lower |
 | Mixed workload million gas/s | about 22% lower |
 | Median finality | 2 slots in both cases |
+| Native transfer cross-region finality P99 | 2 slots / 11 slots |
 | Vote-proof aggregation | reported compression about 43:1 |
 
-These are author-reported measurements under the tested configuration, not general limits of ML-DSA or Qaspa measurements. The report identifies block data/propagation rather than nominal gas limits as a bottleneck. Approximate byte figures and its workload-specific multipliers are not all directly comparable. Efficient proof aggregation is a positive result; it does not remove the transaction data cost.
+These are author-reported measurements under the tested configuration, not general limits of ML-DSA or Qaspa measurements. The report identifies block data/propagation rather than nominal gas limits as a bottleneck. The unchanged median must not hide the measured 5.5× P99 increase for native transfers; the report attributes that tail effect to cross-region propagation. This does not establish a permanent increase on a subsequently optimized network. Approximate byte figures and its workload-specific multipliers are not all directly comparable. Efficient proof aggregation is a positive result; it does not remove the transaction data cost.
 
 ### 6.2 Live roadmap and critical points
 
@@ -172,7 +179,15 @@ A higher per-operation data burden can increase infrastructure cost, alter resou
 
 The 10 Dec separate New L1 Devnet-3 notice calls for migration of **test tokens** before the 14 Dec reset. It demonstrates explicit state-transition logistics on a disposable devnet, but is **not** evidence of a mainnet BNB freeze or lost real assets.
 
-**Community evidence limit:** the public BEP proposal/review surface is available, but this review did not establish a broad, independently documented anti-freeze consensus comparable to Bitcoin/Ethereum. Do not attribute our resource/economic critique to the BNB community as a whole.
+In the BEP-713 thread, MuncleUscles (8 Dec 2026) identifies unfinished or research-dependent work and offers formal verification of account key binding, classical retirement, verifier conformance and consensus/data commitments [N2]. This is direct engineering discussion of open assurance work, not opposition to the roadmap. The review still found no evidence of a representative anti-freeze consensus in BNB.
+
+### 6.3 Historical evidence: BNB already had a real legacy-chain sunset
+
+This is the closest directly documented operational analogy in the five-chain cohort, but it was **not** a post-quantum transition. BNB's own Fusion history [N6] records the Beacon Chain final sunset on 19 Nov 2024 and shutdown/recovery arrangements in December. The official post-fusion FAQ [N7] explicitly states that unbound BEP2/BEP8 assets and certain small residual staking amounts cannot be recovered after the final cutoff. Eligible bound assets had a recovery path; the original native asset ecosystem continued. This is evidence of a real eligibility boundary, not an estimate of the total lost value or a claim that all BNB became worthless.
+
+The recovery channel itself changed over time. The 4 Mar 2026 sunset announcement [N8] restricts recovery to previously mirrored assets, extends service times from seven days to one month during May–June and announces a move to manual recovery from July. The 1 Jul 2026 self-service guide [N9] documents retirement of the hosted tool and requirements for local software, compatible wallets and gas. Thus a legacy migration can retain an asset's intended 1:1 continuity while leaving some classes permanently inaccessible, imposing new tooling costs on late users, and requiring recovery support years after a cutover.
+
+Do not transplant the Beacon Chain eligibility rules or recovery infrastructure into a future BSC PQ design. The value of this precedent is that the exclusion and long-tail support questions are documented operational realities, not solely theoretical consequences of Shor's algorithm.
 
 **What would weaken the thesis:** a final account migration and residual-wallet policy, independent production-scale throughput/latency/cost measurements, tested compatibility for contracts and bridges, an actual mainnet migration without material user exclusion.
 
@@ -196,7 +211,13 @@ The XRPL Standards Next-Generation Cryptography discussion began in 2022 [X3]. I
 
 Preserving account identity could retain trust lines, issuer relationships and other state without costly reconstruction. Account reserves, escrow, issued assets, DEX/AMM positions, payment channels and custody agreements make account counts a weak measure of exposure. Recovery coverage must track which balances and control rights remain exercisable, including across issuer dependencies. An inaccessible issuer or admin authority can affect assets owned by other people.
 
-**Community evidence limit:** the standards discussion documents technical weaknesses and alternatives, not a community vote for or against a freeze. The April contingency is Ripple's published plan, not proof of an adopted XRPL amendment or a prediction of XRP supply loss. No representative dormant-account or unsupported-recovery value estimate was located.
+### 7.4 Direct developer criticism of the PQ-signature draft
+
+XRPL Standards discussion #295, authored by Denis Angell, was created in July 2025 and its draft metadata was updated on 20 May 2026 [X6]. Its own sections 8.9–8.11 document an unresolved reference-tool key-derivation disagreement, continued exposure of accounts that do not rotate, and larger transaction/storage demands without a corresponding fee-schedule change. These are draft-level acknowledgments, not an activated amendment.
+
+In November 2026, douglasborthwick-crypto questioned whether internal test-vector agreement establishes actual FIPS 204 conformance; quantova-inc reported incomplete enforcement of PQ-only policy and a mismatch between pre-standard Dilithium and FIPS 204 in an experimental fork. A later inventory comment distinguishes the older experimental fork from the newer XRPL quantum branch and reports missing end-user/validator tooling at inspected revisions. These are participant-reported findings in an evolving draft; this dossier did not reproduce them or establish that they remain present on current code, and makes no production vulnerability claim. They show why independent interoperability vectors, end-to-end policy checks and wallet/device readiness are necessary beyond adding an algorithm [X6].
+
+**Community evidence limit:** these are direct technical objections, not a community vote for or against a freeze. The April contingency is Ripple's published plan, not proof of an adopted XRPL amendment or a prediction of XRP supply loss. No representative dormant-account or unsupported-recovery value estimate was located.
 
 **What would weaken the thesis:** PQ regular-key/validator migration adopted on mainnet, classical fallback safely retired, independent evidence of recovery eligibility and issuer/application continuity, acceptable reserve/fee costs.
 
@@ -291,6 +312,18 @@ Potential reinforcing channels to investigate (not observed causal outcomes):
 
 A network may instead preserve trust by acting early, providing easy migration, independently auditing recovery and keeping asset identity and application state intact. That is a plausible competing scenario.
 
+### 11.4 Evidence ladder: real precedents vs prospective PQ consequences
+
+| Observation | Evidence strength | What it supports | What it does not establish |
+|---|---|---|---|
+| BNB Beacon Chain sunset and restricted residual recovery (2024–26) [N6]–[N9] | Official implemented transition documentation | Some historical asset classes can lose spendability and late recovery can impose long-lived costs | Amount of future PQ losses or failure of BSC |
+| Ethereum DAO fork (2016) and EIP-999 (2018) [E6][E7] | Historical fork and withdrawn proposal | A contested remedy can split governance; ledger balances do not guarantee access | A necessary fork or identical outcome under EIP-8425 |
+| Bitcoin BIP-361 and Ethereum EIP-8425 [B2][E1] | Primary proposed specifications | Real proposals to alter legacy authorization and known limitations of recovery | An enacted cutoff or observed PQ asset loss |
+| BSC migration report [N1] | Project-measured experiment | Nonzero bandwidth, throughput and tail-latency costs | Permanent network degradation or a Qaspa throughput advantage |
+| Q-Day XRP/Solana plans [X1][S2] | Official roadmaps | Projects recognize the legacy migration/recovery problem | Recovery coverage for all users or adoption dates guaranteed |
+
+The historical cases provide stronger evidence that exclusion and governance costs can occur in live networks than hypothetical supply tables alone. They also provide a counterexample to inevitable failure: Ethereum and the BNB ecosystem continued operating after those earlier disruptions. Neither history nor the theoretical ownership argument is a calibrated probability of future survival.
+
 ## 12. What to measure before calling legacy tokenomics broken
 
 A reproducible future dataset should pin chain height/time and document classification rules. Publish aggregate data and uncertainty rather than targetable wallet inventories.
@@ -352,7 +385,7 @@ Use the present tense only for verified implementation facts and state the publi
 
 ## 14. Source register and limitations
 
-The sources are direct public links; primary proposals and discussion pages are mutable. The date below is the publication/creation date where observed, not an activation date. This is a structured literature/source review, not a chain-wide empirical wallet census, community survey, legal opinion, independent implementation benchmark or investment thesis validation. It found especially strong direct dissent for Bitcoin and Ethereum, an explicit individual Solana design discussion, and technical self-criticism/standards discussions for BSC and XRPL. It does not fabricate a comparable level of anti-freeze sentiment where the evidence is weaker.
+The sources are direct public links; primary proposals and discussion pages are mutable. The date below is the publication/creation date where observed, not an activation date. This is a structured literature/source review, not a chain-wide empirical wallet census, community survey, legal opinion, independent implementation benchmark or investment thesis validation. It found especially strong direct dissent for Bitcoin and Ethereum, explicit individual Solana and BSC design/assurance discussions, and direct XRPL conformance and readiness criticism. The BNB historical sunset and Ethereum historical fork/recovery cases are non-PQ precedents, not observations of a quantum-driven market loss. It does not fabricate a comparable level of anti-freeze sentiment where the evidence is weaker.
 
 | ID | Source | Evidence kind |
 |---|---|---|
@@ -370,16 +403,23 @@ The sources are direct public links; primary proposals and discussion pages are 
 | E3 | [EF transition inventory][E3] | Technical component inventory |
 | E4 | [EF plan][E4] (Dec 2026 snapshot) | Targets and devnet progress |
 | E5 | [EF PQ FAQ][E5] (Dec 2026) | Foundation view and remaining risks |
+| E6 | [Ethereum fork history][E6] (DAO fork, 20 Jul 2016) | Historical intervention and split |
+| E7 | [EIP-999][E7] (4 Apr 2018; Withdrawn) | Historical recovery proposal |
 | N1 | [BNB migration report][N1] (14 May 2026) | Project-measured prototype costs |
 | N2 | [BEP-713 PR][N2] (10 Sep 2026) | Draft, component inventory and discussion |
 | N3 | [BEP-736][N3] | Proposed native verification tools; publication not activation |
 | N4 | [BNB next steps][N4] (3 Dec 2026) | Official rollout target |
 | N5 | [BNB New L1 devnet notice][N5] (10 Dec 2026) | Testnet migration only |
+| N6 | [BNB Chain Fusion chronology][N6] (2024) | Actual non-PQ legacy chain sunset |
+| N7 | [Post-fusion FAQ][N7] | Explicit recovery exclusions |
+| N8 | [Recovery tool sunset plan][N8] (4 Mar 2026) | Eligibility and phased service changes |
+| N9 | [Recovery self-service guide][N9] (1 Jul 2026) | Actual late-recovery tooling requirements |
 | X1 | [Ripple XRPL roadmap][X1] (20 Apr 2026) | Official target/contingency |
 | X2 | [XRPL cryptographic keys][X2] | Native authority and seed documentation |
 | X3 | [XRPL next-generation crypto discussion][X3] (2022 onward) | Technical community evidence |
 | X4 | [Confidential MPT proposal][X4] | Explicit non-PQ caveat |
 | X5 | [XRPL reserve rules][X5] | Account economics context |
+| X6 | [XRPL Standards discussion #295][X6] (draft updated May 2026; November comments) | Direct technical critique and draft limitations |
 | S1 | [Jump Quantum Migration Paths for Solana][S1] (Apr 2026) | Primary research and counterargument |
 | S2 | [Solana roadmap][S2] (3 Dec 2026) | Foundation-reported milestones |
 | S3 | [Solana PQ working group][S3] (9 Dec 2026) | Coordination and targets |
@@ -401,16 +441,23 @@ The sources are direct public links; primary proposals and discussion pages are 
 [E3]: https://pq.ethereum.org/transition/
 [E4]: https://pq.ethereum.org/plan/
 [E5]: https://pq.ethereum.org/faq/
+[E6]: https://ethereum.org/ethereum-forks/
+[E7]: https://eips.ethereum.org/EIPS/eip-999
 [N1]: https://www.bnbchain.org/en/blog/bsc-post-quantum-cryptography-migration-report
 [N2]: https://github.com/bnb-chain/BEPs/pull/713
 [N3]: https://github.com/bnb-chain/BEPs/blob/master/BEPs/BEP-736.md
 [N4]: https://www.bnbchain.org/en/blog/bnb-chains-next-steps-in-post-quantum-security
 [N5]: https://www.bnbchain.org/en/blog/new-l1-devnet-3-is-coming-whats-new-and-migration-guidance
+[N6]: https://www.bnbchain.org/en/bnb-chain-fusion
+[N7]: https://docs.bnbchain.org/bc-fusion/post-fusion/faq/
+[N8]: https://www.bnbchain.org/en/blog/bnb-beacon-chain-token-recovery-tool-sunset-plan
+[N9]: https://www.bnbchain.org/en/blog/bnb-beacon-chain-token-recovery-tool-self-service-user-guide
 [X1]: https://ripple.com/insights/post-quantum-readiness-on-the-xrp-ledger/
 [X2]: https://xrpl.org/docs/concepts/accounts/cryptographic-keys
 [X3]: https://github.com/XRPLF/XRPL-Standards/discussions/79
 [X4]: https://github.com/XRPLF/XRPL-Standards/blob/master/XLS-0096-confidential-mpt/README.md
 [X5]: https://xrpl.org/docs/concepts/accounts/reserves
+[X6]: https://github.com/XRPLF/XRPL-Standards/discussions/295
 [S1]: https://jumpcrypto.com/resources/quantum-migration-paths-for-solana
 [S2]: https://solana.com/news/solana-is-going-post-quantum
 [S3]: https://solana.com/news/announcing-solanas-post-quantum-working-group
