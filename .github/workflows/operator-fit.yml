@@ -90,6 +90,16 @@ jobs:
           printf 'qaspa-admin:%s\nqaspa-viewer:%s\n' "$admin_pw" "$viewer_pw" | sudo chpasswd
           { echo "FIT_ADMIN_PASSWORD=$admin_pw"; echo "FIT_VIEWER_PASSWORD=$viewer_pw"; } >> "$GITHUB_ENV"
           { id qaspa-admin; id qaspa-viewer; sudo -l -U qaspa-admin | tail -n 3 || true; sudo -l -U qaspa-viewer 2>&1 | tail -n 1 || true; } | tee "$EVIDENCE/accounts.txt"
+      - name: Probe Cockpit PAM login over HTTPS
+        shell: bash
+        run: |
+          set -uo pipefail
+          for user in qaspa-admin qaspa-viewer; do
+            var=FIT_ADMIN_PASSWORD; [ "$user" = qaspa-viewer ] && var=FIT_VIEWER_PASSWORD
+            code=$(curl -sk -o /dev/null -w '%{http_code}' -u "$user:${!var}" https://localhost:9090/cockpit/login)
+            echo "cockpit login $user: HTTP $code" | tee -a "$EVIDENCE/login-probe.txt"
+          done
+          sudo journalctl -b --no-pager | grep -iE 'pam|cockpit-session|authentication|cockpit-ws' | tail -n 60 | tee -a "$EVIDENCE/login-probe.txt"
       - name: Install the fit slice (node-bin, helper, unit, Cockpit page)
         shell: bash
         run: |
@@ -127,6 +137,7 @@ jobs:
           sudo journalctl -u qaspa-node.service --no-pager -n 400 > "$EVIDENCE/journal-qaspa-node.txt"
           sudo journalctl -u qaspa-fit-miner.service --no-pager -n 100 > "$EVIDENCE/journal-fit-miner.txt"
           sudo journalctl -u cockpit.service -u 'qaspa-operator-op-*' --no-pager -n 400 > "$EVIDENCE/journal-cockpit-and-ops.txt"
+          sudo journalctl -b --no-pager | grep -iE 'pam|cockpit-session|authentication|polkit|sudo' | tail -n 200 > "$EVIDENCE/journal-auth.txt"
           systemctl cat qaspa-node.service > "$EVIDENCE/unit-qaspa-node.txt"
           ls -la /opt/qaspa/node-bin/* /usr/local/share/cockpit/qaspa /var/lib/qaspa-operator > "$EVIDENCE/installed-paths.txt" 2>&1
           printf -- '- Operator fit: %s\n' "$(cat "$EVIDENCE/environment.txt" | tail -n 1)" >> "$GITHUB_STEP_SUMMARY"
