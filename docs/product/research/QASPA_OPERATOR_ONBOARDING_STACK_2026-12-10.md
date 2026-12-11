@@ -108,6 +108,10 @@ The existing CLI RPC module already invokes GetServerInfo, GetSyncStatus, GetMet
 
 Cockpit is the preferred host-console candidate because native service/session/log functions already exist. A small extension supplies Qaspa-specific behavior; the CLI calls the shared executable directly, not an assumed Cockpit REST API. Existing Admin is not already a native controller: its actions/logs target Docker, and its software-miner DTO differs from Bridge workers. [E18](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e18-ready-web-host-management)
 
+The [teammate E2E plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md#testing-without-a-linux-workstation) requires no personal Linux machine: use a disposable hosted Linux VM for installed browser/service checks and a separate guest with an external controller for real reboot. On a shared server, all tested system changes stay inside that guest; resource capacity and ownership-checked cleanup are explicit. This workflow is proposed, not already implemented. [E19](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e19-ci-isolation-and-teammate-e2e)
+
+The public wallet remains a separate delivery using the existing Rust core and Flutter workspace. Flutter native/web bindings are incomplete; current compact-PQ generation/signing supports Linux x86_64 only, and browser storage/locking/backup need their own work. Cockpit consumes only a public payout; no second wallet or signer is introduced. See the [shared-foundation boundary](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md#wallet-boundary-and-shared-foundation) and [E20](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e20-wallet-foundation-and-platform-boundaries).
+
 The [reuse map](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md#4-reuse-and-reference-map-for-implementers) includes kHOST, Kaspa NG and KDX with exact applicability/license limits. NG is a conceptual reference, not a source port; KDX is deprecated. Do not replace permitted ready components merely to build a Qaspa-branded framework.
 
 ## 5. Reuse ownership and dependency direction
@@ -301,7 +305,9 @@ The 14.5–27 engineering days equal approximately 87–162 productive hours. Fo
 
 The [delivery plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md) defines the single selected implementation, non-duplication rules and test observations. The older 900–1,900 implementation / 670–1,400 test baseline is already included; do not add it again.
 
-Excluded: building the missing public identity/bootstrap contract, consensus/cryptography changes, a new wallet/pool, hardware acquisition, additional host OS/architectures, desktop and remote fleet products. Public inputs and physical/non-author evidence keep their existing owners. Preparation can proceed against controlled fixtures while those inputs progress.
+Excluded: building the missing public identity/bootstrap contract, consensus/cryptography changes, graphical/multi-platform wallet delivery or a new pool, hardware acquisition, additional host OS/architectures, desktop operator and remote fleet products. Public inputs and physical/non-author evidence keep their existing owners. Preparation can proceed against controlled fixtures while those inputs progress.
+
+The estimate includes the installed browser/reboot/recovery cases when an existing disposable-VM execution path is available. If one bounded provisioning/access/cleanup adapter still needs preparation, the conditional extra is 100–250 orchestration/config plus 150–300 test lines and 1–3 days; see the [explicit allowance](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md#5-scope-and-estimate). Do not double-count the existing E2E work or include a general VM platform.
 
 ## 12. Decisions still requiring evidence
 

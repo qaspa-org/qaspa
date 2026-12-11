@@ -20,7 +20,7 @@ The initial host scope is **one declared Linux x86_64/systemd target, one host, 
 
 External ASIC users are not given a Cockpit host-administration session; a new public miner dashboard is not required by this path.
 
-A fresh machine needs one verified bootstrap/install step before its web console exists. After that step, routine configuration and management are available in the browser. The package must not require an on-host source checkout or compiler. A new wallet owner uses the existing Wallet receive/backup procedure; the operator UI accepts only the public payout.
+A fresh machine needs one verified bootstrap/install step before its web console exists. After that step, routine configuration and management are available in the browser. The package must not require an on-host source checkout or compiler. A new wallet owner uses the existing Wallet receive/backup procedure on its supported native target; the operator UI accepts only the public payout. Graphical/mobile/web wallet readiness is a separate Wallet scope described below.
 
 The estimate assumes that C/N provide the approved profile/identity/bootstrap contract and that the relevant release/Wallet/Bridge handoffs are available. Existing controlled profiles can qualify local mechanics while public inputs are being completed.
 
@@ -147,6 +147,8 @@ The former 900–1,900 implementation/config and 670–1,400 test estimate cover
 
 One engineering day means six productive hours of analysis, implementation, meaningful checks and review. Machine execution, chain sync, waiting for hardware or participants, and stochastic reward waiting are separate. Figures assume the approved inputs, host and device are available.
 
+**Conditional test-infrastructure allowance:** the table already includes installed browser/reboot/recovery cases and a thin integration with an available disposable-VM runner/provider. If no suitable target/provisioning path exists, preparing one bounded create/access/collect/destroy adapter adds approximately **100–250 orchestration/config lines + 150–300 test lines and 1–3 engineering days**. That conditional total is **3,750–7,400 lines and 15.5–30 days**. It is not a second E2E suite or a general VM platform; validate the actual target before including or removing this allowance. Machine rental/runtime costs and waiting time are separate.
+
 A one- or two-day compatibility check reduces the largest uncertainty. It does not turn this forecast into a measured delivery rate. Normal dependency updates affect only the selected operator/runtime path; a whole-workspace major upgrade is separate.
 
 ## 6. Integrated sequence and evidence
@@ -159,12 +161,46 @@ A one- or two-day compatibility check reduces the largest uncertainty. It does n
 
 These map to existing P3-06/07/08, D02/D13/D18 and G5/G9. Existing successful subsystem runs remain evidence for their exact source/profile; they do not replace the new installed web journey. Do not rerun unrelated deep consensus tests for this Markdown change.
 
+### Testing without a Linux workstation
+
+A teammate may use a Windows/macOS browser to start CI or open a prepared test host. The Linux deployment target is provided by CI or an isolated VM; it is not the teammate's personal computer. The following is the proposed test delivery, **not an existing Qaspa/Cockpit workflow or a runtime PASS**. Sources and reuse limits are in [E19](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e19-ci-isolation-and-teammate-e2e).
+
+| Environment | Intended coverage | Evidence limit |
+|---|---|---|
+| Standard GitHub-hosted `ubuntu-24.04` job, running directly in its VM | Installed package, real Cockpit/PAM session, systemd units, logs, config, ordinary update, browser interruption and console fallback | Do not reboot the runner containing its own test controller; not whole-machine reboot evidence |
+| Disposable supported Linux VM, with test controller/browser outside the guest | The same installed journey plus actual guest reboot, startup after reboot and interrupted-update recovery | Requires an available, qualified VM target and controlled profile; record exact image/resources |
+| Isolated guest on an already prepared Linux virtualization server | Automated full journey and a time-bounded manual browser rehearsal | Host processes/services are outside test ownership; reserve CPU/RAM/disk capacity before starting |
+| Ordinary container job or frontend mocks | Component/UI checks that their actual environment supports | Does not qualify the native systemd/PAM install path; a Cockpit SSH-container login is a different auth path |
+
+Use the ordinary VM runner, not `ubuntu-slim` or a `container:` job as the claimed native host. GitHub documents nested virtualization as technically possible but officially unsupported, so a nested guest on a standard hosted runner is not a promised foundation for the reboot suite. Prefer an existing disposable-VM provider/runner for that case.
+
+A prepared server needs no intentional stop or reboot of unrelated host services. All install, PAM/systemd changes and reboot under test occur inside the guest. Enforce resource limits and check spare capacity; a VM still consumes resources and is not a promise of zero host impact. If virtualization/capacity/access is unavailable, use hosted CI or another disposable target and report the missing scenario explicitly. Do not install/reconfigure a hypervisor or stop other workloads as a test fallback.
+
+### Teammate run and report
+
+Extend the existing release verification and Playwright patterns rather than importing the whole Cockpit test platform or adding another installer harness. Proposed handoff:
+
+1. Select the exact candidate commit, independently trusted bundle seal, compatible installed version A and target version B for update cases, approved/controlled profile and supported test image in the existing CI/runbook path. Keep test tools outside the installed product; the guest uses verified release artifacts without an on-host source checkout.
+2. Allocate a disposable target, unique run ID, test accounts, data roots, owned units and port allocation. Record owned resource IDs in the run receipt; reject collisions or ownership mismatches instead of removing the existing owner. For reboot scenarios the controller and browser run outside the guest. A full local recovery fixture may use test funding; it does not mine a public network.
+3. Exercise real stock login and the intended account's permission/elevation behavior. A runner account with unconditional sudo alone does not qualify operator permissions. Test rejection for an account without the relevant authority.
+4. Use the actual browser page to start/stop/restart the owned node/Bridge, validate settings, inspect status/logs and update. Confirm results independently from actual service/node state; loading widgets and HTTP 200 are insufficient.
+5. Cover wrong identity, stale/unavailable observations, rejected config/artifact, lost connection, repeated action, retained operation result, console recovery with Cockpit unavailable, and guest reboot where declared. Initial sync remains progress.
+6. Reuse/adapt the existing Stratum wire-test client against the installed Bridge endpoint for software evidence. A direct node-API software miner is not the same journey; physical firmware persistence, fallback and reward/maturity/spend still require the named device.
+7. Publish one sanitized HTML/JSON report with exact SHA/seal/profile/image, versions, explicit passed/failed/skipped/not-run cases, screenshots/trace where safe, bounded service/node/Bridge logs, operation results and cleanup outcome. Credentials, session material, private keys and wallet backups stay out of artifacts.
+8. For a manual rehearsal, give the teammate a private access URL through the existing protected route and a short role checklist. Retaining a guest is explicit and time-bounded; CI/job cancellation and expiration must still clean up only that run's VM/resources. Record assistance rather than treating author rescue as independent success.
+
+Use an existing ownership check/receipt pattern from `testnet/pilot` where applicable; systemd alone owns the product units. Do not run pilot and systemd supervisors on the same node. Existing broad `testnet/Makefile` process-kill commands and the closed rehearsal harness are not a safe shared-host launcher. Teardown identifies the owned VM/units/resources, never all processes with a matching binary name.
+
+The UI test job, browser report and one-click/manual handoff still need implementation. Existing Services browser and installed-bundle receipts are reusable evidence for their own scopes, not this Cockpit journey.
+
 ### Practical completion observations
 
 | Observation | Required meaning |
 |---|---|
 | Node-only install | Does not require PostgreSQL, Services, a wallet or Bridge |
 | Browser lifecycle | Changes the intended real service and displays its actual state |
+| Operator permission | Real login/elevation works for the intended account; unauthorized action is rejected |
+| Update A to B | Two identified compatible releases preserve real data/profile; reinstalling the same file is insufficient |
 | Console fallback | Uses the same operations and can diagnose/recover with web unavailable |
 | Invalid config/update | Previous usable state is preserved; reason is clear |
 | Browser interruption | No duplicate mutation or invisible completed/failed update |
@@ -172,6 +208,7 @@ These map to existing P3-06/07/08, D02/D13/D18 and G5/G9. Existing successful su
 | ASIC setup | Full payout/optional worker survives save/reboot/fallback/manager reapply |
 | Physical device | Named tuple completes the applicable reward/maturity/spend path |
 | Non-author use | Operator follows published steps; assistance and failure are recorded |
+| Isolation and cleanup | Owned resources only; an unrelated test sentinel survives; concurrent run resources remain intact |
 
 Proposed UX targets, to measure rather than advertise as achieved: node setup within 10–15 minutes of active work after package acquisition/verification; ASIC settings within 5–10 minutes with an existing covered payout. Measure download, sync and reward waits separately. Start with a small exploratory cohort; it does not establish population-wide success rates.
 
@@ -181,10 +218,33 @@ Later priorities are desktop packaging, additional host OS/architectures, public
 
 Public identity/genesis/seeds, protocol/cryptography changes, independent cryptographic review, hardware acquisition and public deployment retain their existing owners. None of these Markdown changes authorizes a public release.
 
+### Wallet boundary and shared foundation
+
+**The public wallet is a separate Wallet delivery, not an extra wallet inside Cockpit.** The operator page manages node/Bridge services and accepts only a public payout. A node-only user needs no wallet. A miner obtains a backup-covered payout through the existing Wallet flow; key creation, backup, spending and authorization remain with Wallet.
+
+There is a real separate `wallet/flutter/` workspace, not just the Flutter Admin. Its current state at master `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` is recorded in [E20](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e20-wallet-foundation-and-platform-boundaries):
+
+| Surface | What exists | What cannot yet be claimed |
+|---|---|---|
+| Rust wallet/payment core and native PQ CLI | Common inventory, covered receive/payout, payment/recovery and backup logic; exact native Linux x86_64 qualification in merged #58 | A public-network wallet or qualification of all platforms |
+| Flutter wallet workspace | Shared domain/data/UI/features, bridge interfaces and a mobile launcher | A functioning connected PQ graphical wallet; native/web bridge methods still contain TODO/`UnimplementedError` |
+| Desktop/web/extension app directories | Each currently contains only a `pubspec.yaml` declaration | Built and usable applications |
+| Existing Rust WASM/SDK and native FFI surfaces | Reusable types/client/export infrastructure | Complete exported Stage B PQ operations for Flutter/web |
+| Core compact-PQ key generation/signing | Explicitly supported on Linux x86_64 | ARM, Android/iOS, macOS/Windows or browser signing; unsupported targets are rejected |
+| Platform persistence and backup | Qualified native local-filesystem path | Equivalent browser multi-tab locking, durable writes and PQ export/restore; WASM branches differ |
+
+Future clients should call the **same Rust wallet operations and Core signer/codec/fee rules** through thin native or WASM bindings. Reuse the Flutter feature/UI packages where useful. Adapt storage, one-writer/locking, atomic updates, backup/import/export, secure credential handling and app lifecycle per platform. Do not reimplement signing, transaction construction, payment journals or backup coverage in Dart/JavaScript. Shared code does not itself provide safe concurrent wallet use across devices or browser tabs.
+
+This requires more than wiring FFI or changing logos: the Flutter repository currently exposes mnemonic-oriented creation, while Stage B uses Core-defined independent covered PQ keys. Follow the existing key/profile/backup contract; do not introduce new derivation or classical fallback. The Linux signing restriction is an implementation/support boundary, not evidence that ML-DSA is inherently impossible on another platform. Removing the guard alone is not qualification.
+
+Existing authority remains [Phase 1](../phases/PHASE_1_PQ_WALLET.md), [Wallet execution](../execution/WALLET.md), [Wallet goal](../execution/WALLET_GOAL.md), [recovery contract](../details/WALLET_RECOVERY.md) and [MVP scope](../QASPA_MVP.md). The roadmap separates one selected native Flutter target from later multi-platform/app-store delivery. Merged #58's recovery continuation does not become a new Flutter assignment. The public-wallet backlog and estimate must be reconciled there; do not create a second wallet plan here.
+
+Wallet client delivery and additional-platform qualification are **excluded from the operator LOC/time totals**. Operator testing may reuse the existing native Wallet as a fixture and payout provider; it does not close public-wallet acceptance.
+
 For ordinary compatible releases, reserve roughly 0.5–2 engineering days for the affected artifact/UI/install/update checks and documentation. Major RPC/profile/storage changes or a new device tuple require a separate affected-scope estimate.
 
 ## 8. Evidence and maintenance of this plan
 
 Source inspection: master `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7`, Services candidate `7161a5bf74d863b4aaea858edcbf3150c4cc5916`, Admin candidate `942bcc1719a673ab041b2ca564d1a139885c9a5f`. These are not one integrated release.
 
-This revision records the owner's web priority and a source-backed reuse recommendation. No new Qaspa/Cockpit installation, physical-device test or independent human run was executed here. Later results update the relevant evidence and estimate directly; do not append another contradictory final round.
+This revision records the owner's web priority, isolated teammate E2E delivery and the boundary with the existing shared Wallet foundation. No new Qaspa/Cockpit installation, physical-device test or independent human run was executed here. Later results update the relevant evidence and estimate directly; do not append another contradictory final round.

@@ -198,9 +198,9 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 
 ### Operator onboarding and release experience
 
-- [Web-first delivery and reuse plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md) — owner priority: browser setup and real management, console recovery, stock host-console reuse, existing Bridge, licensed/reference project map and one nonduplicated implementation estimate.
+- [Web-first delivery and reuse plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md) — owner priority: browser setup and real management, console recovery, stock host-console reuse, existing Bridge, isolated CI/teammate E2E without a personal Linux PC, shared-wallet boundary and one nonduplicated implementation estimate.
 - [Operator onboarding decision study, updated 11 December](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md) — roles, runtime alternatives, storage-aware updates, honest status and hardware qualification; current scope follows the web-first plan.
-- [Evidence and proposed experiments](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md) — source ledger, external reuse boundaries, exact execution receipts and missing installed-web/device/user observations under existing acceptance.
+- [Evidence and proposed experiments](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md) — source ledger, external reuse boundaries, exact execution receipts, CI isolation and actual Flutter/SDK/platform gaps; missing installed-web/device/user observations remain under existing acceptance.
 - [Historical research rounds](QASPA_OPERATOR_ONBOARDING_HISTORY_2026-12-10.md) — preserved original observations; superseded present-tense claims are not current readiness evidence.
 
 This records the owner's interface priority and research within existing release/operator scope. It is not a new protocol, RQ, CI gate, implemented installer or public launch authorization.
