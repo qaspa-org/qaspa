@@ -12,7 +12,7 @@
 
 This preserves open mining, no hidden premine, no privileged allocation, no forced developer fee and B-before-A scope. Founder income can come from transparent salary/contract compensation in a genuine funded entity and lawfully realized proceeds of assets acquired under the same open rules as everyone else. Neither automatic treasury rights nor concealed founder holdings are proposed.
 
-The primary market evidence supports the *category*: Project Eleven's $20m A, Q.security's $11.5m seed, QIZ's disclosed financing, and live procurement/grant programs. It does not establish Qaspa's own product-market fit, investor willingness or coin value. Ravencoin sponsor history, Monero milestone funding, Grin donations and Bitcoin public-good funds show alternative funding structures; Quantus illustrates rapid independent market integrations but its genesis allocation and hardware differ materially.
+The primary market evidence supports the *category*: Project Eleven's $20m A, Q.security's $11.5m seed, QIZ's disclosed financing, and published funding programs. It does not establish Qaspa's own product-market fit, investor willingness or coin value. Ravencoin sponsor history, Monero milestone funding, Grin donations and Bitcoin public-good funds show alternative funding structures; Quantus illustrates rapid independent market integrations but its genesis allocation and hardware differ materially.
 
 ## 2. Ranked hypotheses
 
