@@ -228,17 +228,44 @@ jobs:
         run: cargo install cargo-fuzz --version 0.13.2 --locked
 
       # cargo-fuzz 0.13.2 does not forward --locked to its internal Cargo build.
-      # Resolve this independent fuzz workspace explicitly and preserve the exact
-      # generated lockfile after seeding from the root workspace lock. This
-      # bootstrap resolution must be committed before the final locked gate.
-      - name: Resolve fuzz workspace lockfile
-        run: cargo metadata --manifest-path wallet/core/fuzz/Cargo.toml --format-version 1 > /dev/null
+      # Validate the committed graph first and reject any later lockfile mutation.
+      - name: Validate locked fuzz workspace
+        run: cargo metadata --locked --manifest-path wallet/core/fuzz/Cargo.toml --format-version 1 > /dev/null
+
+      - name: Check shared package versions against production
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          def packages(path):
+              return tomllib.loads(Path(path).read_text())["package"]
+
+          def identity(package):
+              return package["name"], package["version"], package.get("source")
+
+          root = {identity(p): p.get("checksum") for p in packages("Cargo.lock")}
+          root_names = {key[0] for key in root}
+          mismatch = [
+              f'{p["name"]} {p["version"]}'
+              for p in packages("wallet/core/fuzz/Cargo.lock")
+              if p["name"] in root_names
+              and (identity(p) not in root or root[identity(p)] != p.get("checksum"))
+          ]
+          if mismatch:
+              raise SystemExit("Fuzz packages differ from production lock: " + ", ".join(mismatch))
+          print("All shared package versions and checksums match the production lock")
+          PY
 
       - name: Run wallet_mldsa_delegation fuzz target
         run: cargo fuzz run wallet_mldsa_delegation --fuzz-dir wallet/core/fuzz -- -max_total_time=600
 
       - name: Run wallet_mldsa_master_state fuzz target
         run: cargo fuzz run wallet_mldsa_master_state --fuzz-dir wallet/core/fuzz -- -max_total_time=300
+
+      - name: Reject fuzz lockfile mutation
+        if: always()
+        run: git diff --exit-code -- wallet/core/fuzz/Cargo.lock
 
       - name: Preserve resolved fuzz lockfile
         if: always()
