@@ -14,6 +14,10 @@
 6. [Remaining Work & Acceptance Ledger](../REMAINING_WORK_LEDGER.md) — residual implementation and release gates, including D19's G0/P0-15 Public Testnet claim boundary.
 7. [MVP plan](../QASPA_MVP.md) and the [Core PQ Payment v1 candidate in master](https://github.com/qaspa-org/qaspa/blob/cc6c26cdac4b94893aa173c37cde4cf9a4d49e56/docs/protocol/PQ_PAYMENT_V1.md) — product scope and candidate bytes. Research documents are not normative protocol sources.
 
+## Strategic research — legacy-chain PQ migration and monetary continuity
+
+- [Legacy L1 post-quantum transition debt and monetary continuity (11 Dec 2026)](LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md) — owner thesis, comparative evidence from BTC, ETH, BNB, XRP and SOL, with NEAR as an additional production comparator. Covers legacy ownership/rescue, freeze and recirculation, community dissent, measured migration costs, monetary/security-budget scenarios, counterarguments and Qaspa's clean-genesis differentiation. This is a strategic evidence dossier, not a prediction of incumbent failure, an empirical exposure census, a new RQ/D-item, a protocol decision or a release gate.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |
