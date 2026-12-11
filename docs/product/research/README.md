@@ -198,11 +198,12 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 
 ### Operator onboarding and release experience
 
-- [Operator onboarding decision study, updated 11 December](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md) — node/Bridge/ASIC roles, native and container alternatives, current-source corrections, artifact trust, storage-aware upgrades, honest status, hardware failover and scoped LOC estimates.
-- [Evidence and proposed experiments](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md) — immutable source ledger, primary references, clean-host/lifecycle/recovery/resource/device observations and non-author rehearsal mapped to existing P3-06/07/08, D02/D13/D18 and G5/G9.
+- [Web-first delivery and reuse plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md) — owner priority: browser setup and real management, console recovery, stock host-console reuse, existing Bridge, licensed/reference project map and one nonduplicated implementation estimate.
+- [Operator onboarding decision study, updated 11 December](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md) — roles, runtime alternatives, storage-aware updates, honest status and hardware qualification; current scope follows the web-first plan.
+- [Evidence and proposed experiments](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md) — source ledger, external reuse boundaries, exact execution receipts and missing installed-web/device/user observations under existing acceptance.
 - [Historical research rounds](QASPA_OPERATOR_ONBOARDING_HISTORY_2026-12-10.md) — preserved original observations; superseded present-tense claims are not current readiness evidence.
 
-This is research within the existing release/operator scope, not a new RQ, protocol contract, installer, CI gate or public launch authorization.
+This records the owner's interface priority and research within existing release/operator scope. It is not a new protocol, RQ, CI gate, implemented installer or public launch authorization.
 
 ### Process and branch integrity
 

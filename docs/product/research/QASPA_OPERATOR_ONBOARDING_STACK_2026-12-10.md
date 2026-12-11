@@ -1,14 +1,16 @@
 # Qaspa operator onboarding: decision study and implementation handoff
 
 **Updated:** 11 December 2026. **Status:** research proposal for PR #81; no runtime implementation or public deployment is delivered here.
-**Scope:** make independent full-node operation and existing ASIC participation practical using the current Qaspa components.
+**Scope:** web-first independent full-node operation and existing ASIC participation, reusing Qaspa and suitable ready-made components. Console commands support diagnostics and recovery; desktop/extra host platforms/fleet are later priorities.
 **Authority:** the [Decision Register](../DECISION_REGISTER.md), [Phase 3 release plan](../phases/PHASE_3_SERVICES_RELEASE.md) and [launch checklist](../LAUNCH_READINESS_CHECKLIST.md) remain normative.
 
 This version consolidates the earlier 1,493-line sequence of research rounds. The original text is retained in the [historical archive](QASPA_OPERATOR_ONBOARDING_HISTORY_2026-12-10.md), including its dated observations, corrections and placeholder systemd experiment. Use this report for the current recommendation and the [evidence and experiment companion](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md) for exact sources, limits and proposed measurements. The older report's repeated “final” conclusions do not override this version.
 
 ## 1. Recommendation and what changed
 
-Qualify **one small Linux node deployment path first: a node-only release artifact, systemd directly owning the node, and a short install/status/upgrade/recovery runbook**. Reuse the release verification and rehearsal patterns already present in Services #55; produce a separate role output without making Services its runtime dependency. Use the existing Qaspa Rust Stratum Bridge for the miner boundary.
+**Owner clarification, 11 December: web is the primary interface, including actual configuration, start/stop/restart, logs, update and recovery.** Console commands use the same operations for support. The [web-first delivery plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md) records the complete scope, ready-project map and revised estimate.
+
+The preferred first implementation to qualify is **stock Cockpit on one Linux target + a small Qaspa extension page + the existing Bridge mining view**. Systemd owns the node/Bridge processes. Reuse Services #55's release verification and rehearsal machinery for separate role outputs. This avoids building a second host authentication/control system; it is a source-backed recommendation pending a bounded 1–2 day installed check, not a claimed Qaspa/Cockpit runtime result. Existing Admin remains the team/pilot surface, with a narrow native mode as an alternative only if the preferred path fails the fit check.
 
 For an ASIC owner who already has a backup-covered PQ payout address and uses an existing qualified bridge, the device-side work is a setup card in the vendor UI. A new wallet user still needs the existing wallet and backup flow on a trusted machine. A self-hosting miner additionally operates a node and Bridge as separate services.
 
@@ -40,7 +42,7 @@ The source inspection used these immutable snapshots, not an assumption that all
 | Services #55 | `7161a5bf74d863b4aaea858edcbf3150c4cc5916` | Tracked controlled release-bundle candidate; still Draft at inspection |
 | Admin #73 | `942bcc1719a673ab041b2ca564d1a139885c9a5f` | Watch-only candidate; still Draft at inspection |
 
-At inspection, all 21 #55 inline threads were resolved; several workflows for that SHA were still running. This corrects the archive's unresolved-race statement without claiming complete qualification of the newer candidate. Branch status is a dated observation and must be rechecked before implementation.
+At the original inspection, all 21 #55 inline threads were resolved and some workflows were still running. A later check of the same 7161a5bf source found integrated 85/85 tests, browser 10/10, clean-install and closed-pilot rehearsal PASS; [E17](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e17-current-reuse-and-qualification) records exact receipts. Follow-up master 7afa8c5c adds the getBlockViewTags DAA correction without changing the operator integration findings. These candidate-specific results are not an installed web-first release or a physical ASIC receipt.
 
 The existing plan permits P3-06 packaging and controlled-profile preparation to proceed independently. Public P0-03/G1 identity and bootstrap remain necessary for a public-node claim. #55 is the release reuse/handoff dependency; #73 is an independent optional Admin workstream, not a technical prerequisite for a standalone node. Respect existing owner sequencing without manufacturing an Admin dependency. [E1–E3]
 
@@ -66,11 +68,11 @@ The existing plan permits P3-06 packaging and controlled-profile preparation to 
 
 ### Three entry choices
 
-1. **Run a node.** Select a supported target, authenticate the artifact, inspect paths/ports, start the service, observe identity/peers/sync, then follow maintenance guidance.
-2. **Connect my ASIC.** Prepare a covered payout if needed; apply the tested vendor setup card for the selected Bridge; verify effective settings after save/reboot/failover.
-3. **Run my node and Bridge.** Complete the node path, add a compatible Bridge with private node RPC, and use the same ASIC card.
+1. **Run a node.** Authenticate the initial host package, open the web entry, select the approved profile and manage the installed service there.
+2. **Connect my ASIC.** Prepare a covered payout if needed; copy the web setup card for a qualified Bridge; verify device persistence/fallback and observed work. No Cockpit or node installation is required on the ASIC owner's computer for this role.
+3. **Run my node and Bridge.** Add a compatible Bridge from the same web entry, keep node RPC private, and use the existing mining view.
 
-One download/documentation entry point is sufficient. No permanent Qaspa management agent, second supervisor, ASIC firmware fork, mandatory registration or new portal is justified.
+One verified host bootstrap is necessary before the web console exists. Reuse a standard host web service rather than inventing another authentication or fleet platform. Systemd remains the single supervisor. The console fallback shares Qaspa operation implementations with the page.
 
 ### Validation versus public reachability
 
@@ -81,6 +83,8 @@ The existing controlled `--pq-devnet` explicitly restricts listeners/peers. It i
 ## 4. Compare viable approaches
 
 ### Runtime alternatives
+
+The table below compares runtime/packaging foundations. Its legacy packaging LOC excludes the complete web scope; use section 11 and the linked web plan for the current delivery total. Native runtime and primary web interface are compatible choices.
 
 Scores below are **planning judgments for this Qaspa delivery scope**, not measured availability, security certifications or probabilities. Reliability means anticipated operational dependability after qualification (10 better); confidence means strength of Qaspa-specific evidence (10 stronger); complexity means implementation/support difficulty (10 harder). Equal reliability estimates deliberately avoid asserting that containers are intrinsically inferior. LOC excludes reused code, generated/vendor files and operator documentation.
 
@@ -98,11 +102,13 @@ Docker documents production Compose deployment. The evidence against the current
 
 **What would change the recommendation:** run the same clean-host, reboot, update, recovery and support-friction observations for a minimal container alternative if real operators already have that environment. Prefer it for that cohort if it reduces setup/maintenance burden while preserving the same acceptance. Do not qualify two production paths merely to keep a comparison table symmetric.
 
-### Thin tooling: avoid both a framework and an unrealistic no-dependency promise
+### Shared tooling and ready web management
 
-Start with documented service-manager commands and existing clients. Verify whether an already shipped client can produce bounded, machine-readable identity/sync/peer observations without interactive wallet setup. The inspected CLI metrics module alone does not prove this experience exists. [E4]
+The existing CLI RPC module already invokes GetServerInfo, GetSyncStatus, GetMetrics and peer operations, but prints Debug-style output. Reuse the client/types in one structured operation adapter. Web and console must not acquire separate config/update/recovery implementations. [E17](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e17-current-reuse-and-qualification)
 
-If there is a real gap, choose one small adapter in an existing component. Prefer reuse of the current RPC client and data types. A Python helper can be acceptable if its runtime/dependencies are explicitly packaged and supported; a Rust subcommand can be acceptable if it avoids a second client implementation. Do not promise “no Python” while planning a Python verifier, and do not make source checkout, Cargo builds or a virtualenv tutorial the operator journey. Choose the helper only after the command-surface experiment, not from language preference.
+Cockpit is the preferred host-console candidate because native service/session/log functions already exist. A small extension supplies Qaspa-specific behavior; the CLI calls the shared executable directly, not an assumed Cockpit REST API. Existing Admin is not already a native controller: its actions/logs target Docker, and its software-miner DTO differs from Bridge workers. [E18](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#e18-ready-web-host-management)
+
+The [reuse map](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md#4-reuse-and-reference-map-for-implementers) includes kHOST, Kaspa NG and KDX with exact applicability/license limits. NG is a conceptual reference, not a source port; KDX is deprecated. Do not replace permitted ready components merely to build a Qaspa-branded framework.
 
 ## 5. Reuse ownership and dependency direction
 
@@ -112,6 +118,7 @@ If there is a real gap, choose one small adapter in an existing component. Prefe
 | Artifact assembly, integrity and runbook tests | Release/Services, P3-06, #55 | Add role outputs or a narrow target in the existing workflow | Node role does not inherit application runtime dependencies |
 | Node persistence, RPC and sync | Node/consensus owners | Existing binary and RPC fields | No operator-side schema migration engine |
 | Service lifecycle | systemd for proposed native path | Directly owns each daemon | Pilot remains the controlled rehearsal manager |
+| Host web session and service/log interaction | Stock Cockpit, subject to target qualification | Small Qaspa extension and shared operation command | No second auth database, supervisor or mandatory pilot Admin |
 | Stratum adaptation and node submission | Existing Rust Bridge | Compatible artifact/config and existing qualification harness | No new pool or wallet custody |
 | Payout and backup coverage | Existing Wallet/W owner | Existing receive/backup/recovery flow | No keys in Bridge or installer |
 | Pilot visibility | Admin #73 owner | Optional private observation | No public control plane or dependency on Admin completion |
@@ -205,7 +212,7 @@ Use existing observations, with their source and timestamp. Identity and state f
 | Is Bridge usable? | Identity-checked node connection, sync, listener and job/worker observations | Its HTTP health response is only liveness |
 | Did mining pay? | Node/consensus reward eligibility, wallet maturity and spend evidence | Accepted shares are not spendable balance |
 
-For a small operator, local status and journal/Bridge diagnostics should suffice. Optional Prometheus/host telemetry can consume the same observations; a Grafana stack is not required. A dashboard capability must be mapped to an actually available field—if job freshness is unavailable, mark it unmeasured rather than inventing a metric.
+The primary web page should present the existing node observations and journal/Bridge diagnostics, with the same operations available for console support. Optional Prometheus/host telemetry can consume those observations; no mandatory Grafana stack is needed. A dashboard capability must be mapped to an actually available field—if job freshness is unavailable, mark it unmeasured rather than inventing a metric.
 
 Keep default node RPC private; expose only the intended P2P/Stratum service according to the approved role. Bridge management binds need explicit loopback/private values: current port-only bind parsing may choose all interfaces. Admin #73's CORS/origin guard is useful browser policy, not internet authentication. [E3, E7]
 
@@ -268,40 +275,40 @@ Node operators provide validation, network service and self-verification; they d
 
 These are observations for RQ-18/RQ-19 and existing release decisions, not a registry, identity check or telemetry requirement. Unknown coverage remains unknown.
 
-## 11. Proposed work slices and realistic estimate
+## 11. Complete web-first estimate
 
-All figures are forward estimates for a later authorized implementation, **not code delivered by this research**. They assume stable node/Bridge contracts, reuse of #55, one initial Linux target and existing test harnesses. Documentation and human/hardware operations are excluded; tests are shown separately. The old 150–350 LOC whole-path figure applied at most to a thin prototype and is superseded.
+The owner's web-first scope supersedes the earlier CLI-oriented packaging subtotal as the current delivery estimate. It includes real browser controls, config/update/recovery, existing Bridge view integration and installed-browser qualification.
 
-| Proposed slice | Implementation/config LOC | Focused tests/fixtures LOC | Complexity /10 | Confidence /10 | Existing owner / acceptance |
-|---|---:|---:|---:|---:|---|
-| Role artifact output and authenticated verification integration | 180–350 | 100–200 | 5 | 6 | Release, P3-06 / D13 / G9 |
-| Native service/install/remove mechanics | 120–250 | 120–250 | 4 | 7 | Node + release, P3-06/07 |
-| Read-only identity/sync/resource status | 200–450 | 150–300 | 6 | 5 | Node/RPC, D02 / P3-06 |
-| Upgrade refusal and recovery integration | 250–550 | 200–450 | 7 | 5 | Node + release, P3-06/07 / G9 |
-| Bridge role/config and device receipt support | 150–300 | 100–200 | 5 | 6 | Mining/Bridge, existing P2 / G5 |
-| **Total** | **900–1,900** | **670–1,400** | — | **5/10 overall** | **1,570–3,300 changed code/config/test lines** |
+The forecast covers the complete web-first path, including real browser management, installed browser tests and the console recovery path. It is not a new application written from scratch.
 
-Do not count the same identity/status/verification helper in several rows. Deduct existing coverage after the bounded spike. Additional persistent OCI support is a separate optional increment: approximately 300–700 implementation/config plus 150–350 tests, sharing the above contracts. A complete alternative OCI route and this incremental route are not additive.
+| Work slice | Implementation/config LOC | Focused tests/fixtures LOC | Engineering days |
+|---|---:|---:|---:|
+| Role artifacts, authenticated bootstrap and systemd units | 250–550 | 200–400 | 1.5–3 |
+| Cockpit package, stock session/permissions and services/logs integration, including compatibility check | 250–500 | 200–400 | 2–4 |
+| Shared executable operations: identity/status, config, update and recovery | 450–850 | 350–650 | 3–5 |
+| Three web journeys and reuse of existing UI behavior | 600–1,000 | 300–650 | 2–4 |
+| Existing Bridge view, ASIC card and private host-channel adaptation | 150–350 | 100–250 | 1–2 |
+| Qaspa-facing assets, selected dependencies and release entry points | 100–250 | 100–200 | 1–2 |
+| Installed browser E2E, interruption/reboot/recovery and resulting fixes | 150–300 | 300–500 | 3–5 |
+| Operator documentation and support material | Excluded from code LOC | — | 1–2 |
+| **Total** | **1,950–3,800** | **1,550–3,050** | **14.5–27** |
 
-**Excluded dependencies:** public genesis/Chain ID/seeds implementation; consensus changes; independent crypto review; new pool; Admin/Explorer changes; broad support for other OS/architectures; hardware acquisition; signing-key operational policy; human rehearsal and public deployment. Their absence cannot be concealed by the LOC estimate.
+**Planning allowance: about 3,000 implementation/config lines plus 2,300 test lines, or about 5,300 in total.** The full range is **3,500–6,850**. This allowance is a planning choice within the range, not a measured result or statistically derived expectation. Confidence is **5/10** until the installed compatibility check.
 
-**Small first slice:** inspect reuse and run actual node service/status mechanics on one explicitly controlled disposable target; roughly 150–350 implementation/config plus 150–300 focused test lines if existing components suffice. This is a spike, not the full operator delivery. If it exposes an absent RPC command surface or unsupported DB recovery contract, revise the estimate before creating a framework.
+Qaspa-specific adaptation is a cross-cutting subset: roughly **450–950 implementation/config plus 250–600 test lines**, around 3–6 days already in the table. Pure cosmetic branding is about 100–250 lines. Do not add these figures to the total or count the same profile/status/helper change in multiple rows.
 
-### Sequence without artificial blocking
+The 14.5–27 engineering days equal approximately 87–162 productive hours. For one experienced implementer this is roughly 3–6 working weeks; two complementary workstreams can target approximately 2–4 calendar weeks when inputs are available. These are conditional forecasts, not a public-launch date.
 
-- Packaging, status-contract inspection, local systemd mechanics and documentation can proceed against qualified controlled fixtures.
-- #55's relevant release mechanisms must be reviewed/reused at the actual handoff SHA; do not duplicate its work in a competing Services PR.
-- Public configuration and public node join require C/N's approved P0-03/G1 inputs.
-- Hardware qualification can use the permitted controlled environment; public device claims still need the appropriate profile/physical receipt.
-- Admin completion does not gate node-only mechanics. Public launch remains the existing P3-08 decision.
-- The [experiment plan](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md#proposed-experiments) maps observations to existing acceptance rather than creating “Gate 0–5” or new CI requirements.
+The [delivery plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md) defines the single selected implementation, non-duplication rules and test observations. The older 900–1,900 implementation / 670–1,400 test baseline is already included; do not add it again.
+
+Excluded: building the missing public identity/bootstrap contract, consensus/cryptography changes, a new wallet/pool, hardware acquisition, additional host OS/architectures, desktop and remote fleet products. Public inputs and physical/non-author evidence keep their existing owners. Preparation can proceed against controlled fixtures while those inputs progress.
 
 ## 12. Decisions still requiring evidence
 
 | Question | Current recommendation / hypothesis | What resolves it | What would change the plan |
 |---|---|---|---|
-| Initial supported runtime | Native Linux/systemd on one declared target | Real node clean-host/reboot/update/recovery receipt | A container cohort demonstrates lower burden with equivalent behavior |
-| Status adapter | Reuse existing RPC/client and minimal read-only wrapper only if needed | Actual headless command/output experiment | Existing client already provides the full required output |
+| Initial web/runtime path | Stock Cockpit + Qaspa page on one Linux/systemd target | Bounded installed fit, followed by real browser install/reboot/update/recovery | Native Admin extension or a container route proves better fit without duplicating control paths |
+| Shared operations | Reuse existing RPC/client and release logic through one structured executable | Same behavior from web and console, including web-unavailable recovery | Existing command surface already provides some required operations |
 | Public artifact authenticity | Select existing signed-manifest or policy-bound attestation tooling under D13 | Verified first-download and offline/failure behavior; named release owner | Existing release trust mechanism already meets the contract |
 | Safe node downgrade | Unsupported unless exact DB compatibility or tested restore exists | Before/after DB versions and refusal/recovery receipts | Node owner supplies a qualified reversible format path |
 | Hardware/firmware support | No new support claim from this report | Complete tuple-specific configuration and physical reward evidence | Measured incompatibility narrows the supported tuple |

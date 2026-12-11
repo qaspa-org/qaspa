@@ -1,7 +1,7 @@
 # Qaspa operator onboarding: evidence and experiment plan
 
 **Updated:** 11 December 2026. **Companion to:** [current decision report](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md).
-**Evidence boundary:** source inspection, primary documentation review and elementary model calculations. This pass does not report a new Qaspa runtime, installation, physical-device or public-network test.
+**Evidence boundary:** source inspection, primary documentation review, existing executed receipt verification and elementary model calculations. This research does not execute a new Qaspa/Cockpit installation, physical-device or public-network test. The owner's web-first direction is specified in the [delivery plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md).
 
 E-labels below are local citation labels, not new research questions, D-items, work packages or release gates. Proposed experiments map to the existing plans. Normative product/protocol documents remain authoritative.
 
@@ -22,7 +22,7 @@ The [Decision Register at inspected master](https://github.com/qaspa-org/qaspa/b
 
 [Phase 3 at the same revision](https://github.com/qaspa-org/qaspa/blob/24ea601edfbb8ffe67015f600ad6d09850d8ca1e/docs/product/phases/PHASE_3_SERVICES_RELEASE.md) permits P3-06 preparation against the existing candidate before physical/public release qualification. P3-07 owns operational rehearsal; P3-08 owns public release. [Launch readiness](https://github.com/qaspa-org/qaspa/blob/24ea601edfbb8ffe67015f600ad6d09850d8ca1e/docs/product/LAUNCH_READINESS_CHECKLIST.md) retains public identity, independent operators, applicable physical ASIC evidence and a non-author runbook.
 
-**Observed PR state:** #55 and #73 were open/Draft. #55 had 21 resolved inline threads and no unresolved thread; release/live-chain/general checks for `7161a5bf` included in-progress runs. This source inspection therefore does not mark that head fully PASS. #73 had no inline review threads. Recheck moving state before acting.
+**Original observed PR state:** #55 and #73 were open/Draft; #55 had 21 resolved inline threads and some in-progress runs. Follow-up receipts on the same source are recorded in E17 and supersede that transient status for the listed checks. Both candidates remain distinct from a shipped operator release. Recheck moving state before acting.
 
 **Next evidence:** consume the exact approved implementation handoff and its receipts; do not reopen stale findings from the archive or infer that a source file proves public qualification.
 
@@ -51,7 +51,7 @@ Sources:
 
 | Source | Observation |
 |---|---|
-| [`config.rs`](https://github.com/qaspa-org/qaspa/blob/942bcc1719a673ab041b2ca564d1a139885c9a5f/testnet/controller/src/config.rs), 69–101 and 173–177 | Local bind, `ALLOW_MUTATIONS=false`; mutations additionally require Docker source; empty default CORS list |
+| [`config.rs`](https://github.com/qaspa-org/qaspa/blob/942bcc1719a673ab041b2ca564d1a139885c9a5f/testnet/controller/src/config.rs) | Local bind, `ALLOW_MUTATIONS=false`; mutations additionally require Docker source; empty default CORS list |
 | [`main.rs`](https://github.com/qaspa-org/qaspa/blob/942bcc1719a673ab041b2ca564d1a139885c9a5f/testnet/controller/src/main.rs), 34–54, 71–73 | Pilot source uses detached Docker manager without container/network lifecycle; database is still initialized |
 | [`api/routes.rs`](https://github.com/qaspa-org/qaspa/blob/942bcc1719a673ab041b2ca564d1a139885c9a5f/testnet/controller/src/api/routes.rs), 74–157 | Watch-only method guard, explicit browser-origin/CORS policy |
 
@@ -75,7 +75,7 @@ Sources: [RPC service](https://github.com/qaspa-org/qaspa/blob/24ea601edfbb8ffe6
 | `getMetrics` includes RSS, CPU, file descriptors, I/O, transport counters and active peers | Existing telemetry is useful without a new metrics platform |
 | `cli/src/modules/metrics.rs` 82–105 has an empty `open` branch and hides help outside NW | This module alone is not proof of a working headless operator-status command |
 
-**Inference:** a read-only adapter should bind observations to the checked backend, timestamp them, and distinguish unavailable from false/zero. Collect filesystem free/used capacity, covering external WAL paths, separately. First inspect the complete existing CLI before deciding that a new subcommand/helper is required.
+**Inference:** a read-only adapter should bind observations to the checked backend, timestamp them, and distinguish unavailable from false/zero. Collect filesystem free/used capacity, covering external WAL paths, separately. The follow-up in E17 confirms existing RPC command coverage; the remaining question is a suitable noninteractive structured operation interface.
 
 **Next evidence:** an actual noninteractive command/output walkthrough, plus the status truth table below. These source differences are not a new RPC protocol requirement.
 
@@ -232,6 +232,59 @@ Calculated with JavaScript `Math.exp` / `Math.log` in this research pass:
 
 **Next evidence:** the bounded resource and non-author experiments below, on the actual chosen role/profile.
 
+## E16 External project reuse and reference boundaries
+
+**Type:** primary project source, inspected 11 December 2026. The owner requested reusable-project references for implementers; a link does not change licensing or prove Qaspa compatibility.
+
+| Project | Inspected source | Supported observation |
+|---|---|---|
+| Kaspa NG | [LICENSE at 58d65f21](https://github.com/aspectron/kaspa-ng/blob/58d65f21af939402b36882bde7ab0d4c6ddee212/LICENSE) | Proprietary text explicitly restricts use/adaptation for cryptocurrency networks other than Kaspa |
+| KDX | [README at c9bf9166](https://github.com/aspectron/kdx/blob/c9bf9166a912373c68123466402074dcf0bce739/README.md) | Declared deprecated and no longer compatible; a general project reuse grant is not established by this study |
+| kHOST | [Cargo.toml at 265eab7b](https://github.com/aspectron/khost/blob/265eab7bab585cc1efac3111e90f97da637046f3/Cargo.toml), [README](https://github.com/aspectron/khost/blob/265eab7bab585cc1efac3111e90f97da637046f3/README.md) | Manifest declares MIT OR Apache-2.0; deployment has its own source/config/runtime assumptions |
+
+**Use:** NG and KDX can inform independently designed operator outcomes through public documentation and observable behavior. Do not copy/translate/port restricted NG code or assets, or assume that a reference/rename authorizes it. Evaluate narrow kHOST reuse at the selected file/dependency level with attribution. Keep research links in documentation, without upstream contact or notifying issue/PR conversation references.
+
+**Next evidence:** a reused-file/source/license inventory for the chosen implementation. The research is not a blanket legal audit of Qaspa's inherited dependency tree.
+
+## E17 Current reuse and qualification
+
+**Type:** follow-up source inspection and reading of existing execution logs, not new runtime execution by this research.
+
+Follow-up master is `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7`; the delta from E1 master corrects getBlockViewTags DAA plus a regression. Services and Admin candidate SHAs are unchanged.
+
+| Reuse surface | Exact source / receipt | Finding and limit |
+|---|---|---|
+| CLI node operations | [rpc.rs](https://github.com/qaspa-org/qaspa/blob/7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7/cli/src/modules/rpc.rs) | GetServerInfo/GetSyncStatus/GetMetrics/peer calls exist; pretty Debug output is not a machine-output contract |
+| Bridge UI | [index.html](https://github.com/qaspa-org/qaspa/blob/7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7/bridge/static/index.html), [dashboard.js](https://github.com/qaspa-org/qaspa/blob/7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7/bridge/static/js/dashboard.js) | Reuse workers/shares/filter/copy/CSV; current branding, external assets and Online-after-HTTP-success need targeted adaptation |
+| Admin lifecycle/logs | [nodes.rs](https://github.com/qaspa-org/qaspa/blob/942bcc1719a673ab041b2ca564d1a139885c9a5f/testnet/controller/src/api/handlers/nodes.rs), [logs.rs](https://github.com/qaspa-org/qaspa/blob/942bcc1719a673ab041b2ca564d1a139885c9a5f/testnet/controller/src/api/ws/logs.rs) | Native lifecycle is absent; handlers use Docker and pilot logs return a console notice |
+| Admin persistence/monitoring | [main.rs](https://github.com/qaspa-org/qaspa/blob/942bcc1719a673ab041b2ca564d1a139885c9a5f/testnet/controller/src/main.rs), [aggregator.rs](https://github.com/qaspa-org/qaspa/blob/942bcc1719a673ab041b2ca564d1a139885c9a5f/testnet/controller/src/monitoring/aggregator.rs) | Writer is optional in aggregator, but startup initializes PostgreSQL. Software miner /stats and Bridge /api/stats are different DTOs |
+| Integrated #55 | [job 150123638716](https://github.com/qaspa-org/qaspa/actions/runs/48824981853/job/150123638716) | Exact 7161a5bf: 47 steps; 85 tests passed, no skipped/failed; browser 10/10 |
+| Bundle comparison | [job 150151717099](https://github.com/qaspa-org/qaspa/actions/runs/48824981730/job/150151717099) | 205/205 identical for the two qualified build environments |
+| Installed bundle | [job 150151619609](https://github.com/qaspa-org/qaspa/actions/runs/48824981730/job/150151619609) | Verified 7161a5bf controlled profile; REHEARSAL PASS |
+| Closed pilot | [job 150151623619](https://github.com/qaspa-org/qaspa/actions/runs/48824981730/job/150151623619) | Same source/profile; PILOT REHEARSAL PASS |
+| Current Admin browser | [author receipt on 942bcc17](https://github.com/qaspa-org/qaspa/pull/73#issuecomment-7626468946) | Actual controller-loss/reconnect UI on arm64/OrbStack; Services source build, not sealed bundle or physical ASIC |
+
+**Inference:** reuse the implementation and the exact qualified portions. Do not estimate the entire release/Bridge/client from zero. Also do not label these results the future installed native web product: fresh host/systemd, new package, operation interruption, chosen physical ASIC and non-author use still need their stated observations.
+
+## E18 Ready web host management
+
+**Type:** official Cockpit documentation; inspected 11 December 2026. The current preference is a standard host console plus a Qaspa extension, not a fork.
+
+Sources:
+
+- [Packages](https://docs.cockpit-project.org/cockpit-guide/main/guide/packages.html): extension manifest and documented in-session APIs; no general external REST API.
+- [Process API](https://docs.cockpit-project.org/cockpit-guide/main/guide/cockpit-spawn.html): executable/argument invocation, output and failure reporting under session permissions.
+- [Systemd integration](https://docs.cockpit-project.org/cockpit-guide/main/guide/feature-systemd.html): existing service interaction.
+- [Authentication](https://docs.cockpit-project.org/cockpit-guide/main/guide/authentication.html) and [privileges](https://docs.cockpit-project.org/cockpit-guide/main/guide/privileges.html): host session/PAM and system permission mechanisms.
+- [Running/browser support](https://cockpit-project.org/running.html): available distribution packages and browser qualification boundaries.
+- [Repository licensing overview](https://github.com/cockpit-project/cockpit/blob/8278fa5194fcc788cac65a63acb9b9c6d833b1eb/README.md): several applicable licenses; inspect actual files/scaffolds and retain their obligations.
+
+**Inference:** the selected path can reuse host login, system service and journal capabilities. Build only the Qaspa-specific page/adapter. This avoids adding native-control and auth implementations to the current pilot Admin. It does not prove that Cockpit's packaged version, policy, browser/CSP or Qaspa integration already works on the selected target.
+
+Keep remote browser and host-local addresses distinct. A stock host-admin session is not a restricted public miner account; hiding controls does not change OS authority. Share local operations with CLI without making CLI depend on a web API.
+
+**Next evidence:** the included 1–2 day fit check in the [web-first plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md#bounded-compatibility-check), then the installed browser/config/update/recovery and device/user observations. If the fit is unsuitable, choose a single alternative and revise the estimate; do not implement both control stacks.
+
 ## Proposed experiments
 
 These are proposed observations for later authorized work, **not new CI or release gates**. The defaults below are candidate methods to refine with the existing owners. No runtime experiment in this section is reported as executed by this research.
@@ -245,6 +298,7 @@ These are proposed observations for later authorized work, **not new CI or relea
 | Role capacity | D18, P3-06 | What host envelope is supported under the declared workload? | Cold/steady/catch-up/maintenance measurements and limits |
 | ASIC tuple | Existing P2/G5 | Does this physical device retain correct settings and produce a spendable reward? | Full field, restart/failover/manager evidence plus existing reward receipt |
 | Independent runbook | P3-07/08 | Can someone other than the author complete it? | Per-attempt result, interventions, failures and support time |
+| Primary web operations | P3-06/07, D13/G9 | Do real lifecycle/config/update/log actions work on the installed host? | Chosen console package, OS session, actual unit/operation result, browser disconnect/reconnect and CLI recovery |
 
 ### Artifact and clean-host method
 
