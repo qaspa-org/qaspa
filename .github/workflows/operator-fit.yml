@@ -85,6 +85,11 @@ jobs:
           viewer_pw=$(openssl rand -base64 18 | tr -d '/+=')
           echo "::add-mask::$admin_pw"
           echo "::add-mask::$viewer_pw"
+          # The hosted-runner image exports the runner user's XDG_CONFIG_HOME for every PAM session via
+          # /etc/environment; a stock host does not. Without this the Cockpit bridge of any other user
+          # tries to read /home/runner/.config and the login fails with 401.
+          grep -n '^XDG_' /etc/environment | tee "$EVIDENCE/runner-image-environment-adjustment.txt" || true
+          sudo sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment
           sudo useradd --create-home --shell /bin/bash --groups sudo qaspa-admin
           sudo useradd --create-home --shell /bin/bash qaspa-viewer
           printf 'qaspa-admin:%s\nqaspa-viewer:%s\n' "$admin_pw" "$viewer_pw" | sudo chpasswd
