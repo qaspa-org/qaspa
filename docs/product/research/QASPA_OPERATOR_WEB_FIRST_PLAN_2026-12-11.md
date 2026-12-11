@@ -2,7 +2,7 @@
 
 **Owner clarification:** 11 December 2026. Web is the primary interface; console commands support automation, diagnostics and recovery. Desktop applications, additional host platforms and remote fleet management are later priorities.
 
-**Status:** implementation proposal and estimate within PR #81. This document records the requested product direction; the chosen integration remains subject to a bounded compatibility check. It does not add a new protocol decision, CI gate, public profile or deployment authorization.
+**Status:** delivery scope and estimate within PR #81. The owner-requested [end-to-end operator Goal](../execution/OPERATOR_ONBOARDING_GOAL.md) is the executable assignment for the receiving teammate; this plan remains its architecture and estimate reference. The chosen integration remains subject to the included bounded compatibility check. No new protocol decision, CI gate, public profile or deployment authorization is added.
 
 **Read with:** [bounded agent handoff](QASPA_OPERATOR_AGENT_HANDOFF_2026-12-11.md), [decision study](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md), [source evidence](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md), [Phase 3](../phases/PHASE_3_SERVICES_RELEASE.md) and [launch acceptance](../LAUNCH_READINESS_CHECKLIST.md).
 

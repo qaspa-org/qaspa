@@ -2,7 +2,9 @@
 
 **Updated:** 11 December 2026. **Purpose:** bounded instructions for an assigned implementation of the [web-first operator plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md). This elaborates the same accepted operator scope and estimate; it adds no protocol decision, work-package ID, release gate or public deployment.
 
-**Current state:** research only. Cockpit integration, the shared one-shot helper and the operator workflow are proposed. Do not represent them as existing commands or start implementing from this research branch without a selected implementation base and assignment. The public wallet remains a separate workstream; its [client comparison](QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md) does not enlarge this task.
+**Execution assignment:** the owner-requested [operator Goal](../execution/OPERATOR_ONBOARDING_GOAL.md) supplies the mission, detailed sequence, acceptance matrix, Claude Code role recommendations and final receipt for the receiving teammate. Use this handoff as its supporting technical contract; do not stop at another research report.
+
+**Current implementation state:** Cockpit integration, the shared one-shot helper and the operator workflow are still proposed. Select and record the actual implementation base before coding; this research branch is not an installed product. The public wallet remains a separate workstream; its [client comparison](QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md) does not enlarge this task.
 
 ## 1. Fixed result and exclusions
 

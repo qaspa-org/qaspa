@@ -202,6 +202,7 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 
 ### Operator onboarding and release experience
 
+- [Executable operator Goal for the teammate](../execution/OPERATOR_ONBOARDING_GOAL.md) — owner-requested node/ASIC implementation, ordered steps, installed web/CLI E2E, update ownership/recovery, isolated Linux qualification, Claude Code roles/model/effort and completion receipts. Wallet is separate; the existing plan remains the estimate source.
 - [Bounded operator agent handoff](QASPA_OPERATOR_AGENT_HANDOFF_2026-12-11.md) — implementation intake, exact source/artifact handoffs, one writer and shared operation contract, dependency order, bounded outputs and verification; no scope or estimate expansion.
 - [Web-first delivery and reuse plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md) — owner priority: browser setup and real management, console recovery, stock host-console reuse, existing Bridge, isolated CI/teammate E2E without a personal Linux PC, shared-wallet boundary and one nonduplicated implementation estimate.
 - [Operator onboarding decision study, updated 11 December](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md) — roles, runtime alternatives, storage-aware updates, honest status and hardware qualification; current scope follows the web-first plan.
