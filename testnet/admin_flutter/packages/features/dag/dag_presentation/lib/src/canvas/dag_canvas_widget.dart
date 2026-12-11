@@ -387,9 +387,9 @@ class _StatusBar extends StatelessWidget {
 
           const SizedBox(width: 24),
 
-          // Tips count
+          // Tips count: the node's tips from its last DAG info, not only those already in the block window
           Text(
-            'Tips: ${store.tipBlocks.length}',
+            'Tips: ${store.dagState?.tipHashes.length ?? 0}',
             style: const TextStyle(
               color: Colors.white,
               fontSize: 12,
