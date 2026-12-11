@@ -17,44 +17,44 @@ import {
   DialogPortal,
   DialogRoot,
   DialogTitle,
-} from "@reviewrouter/ui";
+} from "../../../../../ui/dialog/dialog";
 
 const slides = [
   {
-    src: "/landing/usage.webp",
-    width: 2270,
-    height: 1474,
-    label: "Usage",
-    alt: "ReviewRouter Usage page: known tokens, provider requests and review runs with a daily token chart and a breakdown by requested model",
+    "src": "/architecture/authorization.svg",
+    "width": 1200,
+    "height": 780,
+    "label": "Post-quantum authorization",
+    "alt": "Conceptual flow from an owner-held key to ML-DSA signature verification and an authorized payment"
   },
   {
-    src: "/landing/statistics.webp",
-    width: 2270,
-    height: 1474,
-    label: "Statistics",
-    alt: "ReviewRouter Statistics page: pull requests reviewed, total reviews and issues caught with review activity and issues-by-severity charts",
+    "src": "/architecture/blockdag.svg",
+    "width": 1200,
+    "height": 780,
+    "label": "Parallel blockDAG",
+    "alt": "Conceptual parallel blocks and GHOSTDAG ordering, not a throughput measurement"
   },
   {
-    src: "/landing/providers.webp",
-    width: 2290,
-    height: 1474,
-    label: "Providers",
-    alt: "ReviewRouter provider accounts: Grok, Codex, MiMo, OpenRouter and Kimi Code accounts with limits, status and workspace access",
+    "src": "/architecture/custody.svg",
+    "width": 1200,
+    "height": 780,
+    "label": "Self-custody",
+    "alt": "Conceptual owner-controlled keys, offline backup and recovery"
   },
   {
-    src: "/landing/review-comment.webp",
-    width: 1442,
-    height: 1260,
-    label: "Review comment",
-    alt: "A ReviewRouter review comment on a GitHub pull request with a review summary, minor findings and file references",
+    "src": "/architecture/mining.svg",
+    "width": 1200,
+    "height": 780,
+    "label": "Proof of work",
+    "alt": "Conceptual proof-of-work participation, validation and post-quantum mining rewards"
   },
   {
-    src: "/landing/repositories.webp",
-    width: 2272,
-    height: 1362,
-    label: "Repositories",
-    alt: "ReviewRouter repositories page: searchable repository list with setup status and bulk selection",
-  },
+    "src": "/architecture/privacy.svg",
+    "width": 1200,
+    "height": 780,
+    "label": "Privacy by choice",
+    "alt": "Conceptual transparent payment foundation and later optional one-time receiver invoices with public amounts"
+  }
 ] as const;
 
 const lightboxButtonClass =
@@ -187,7 +187,7 @@ export function HomeScreenshotCarousel(): React.ReactElement {
       className="rr-home-carousel"
       role="region"
       aria-roledescription="carousel"
-      aria-label="ReviewRouter dashboard screenshots"
+      aria-label="Qaspa architecture illustrations"
     >
       <div className="rr-home-carousel__stage">
         <div className="rr-home-carousel__viewport" ref={attachViewport}>
@@ -207,7 +207,7 @@ export function HomeScreenshotCarousel(): React.ReactElement {
                   onClick={() => activate(index)}
                   aria-label={
                     index === selected
-                      ? `Open ${slide.label} screenshot fullscreen`
+                      ? `Open ${slide.label} diagram fullscreen`
                       : `Show ${slide.label}`
                   }
                 >
@@ -232,7 +232,7 @@ export function HomeScreenshotCarousel(): React.ReactElement {
           type="button"
           className="rr-home-carousel__arrow rr-home-carousel__arrow--prev"
           onClick={() => navigate("prev")}
-          aria-label="Previous screenshot"
+          aria-label="Previous diagram"
         >
           <ChevronLeft size={20} aria-hidden="true" />
         </button>
@@ -240,7 +240,7 @@ export function HomeScreenshotCarousel(): React.ReactElement {
           type="button"
           className="rr-home-carousel__arrow rr-home-carousel__arrow--next"
           onClick={() => navigate("next")}
-          aria-label="Next screenshot"
+          aria-label="Next diagram"
         >
           <ChevronRight size={20} aria-hidden="true" />
         </button>
@@ -252,7 +252,7 @@ export function HomeScreenshotCarousel(): React.ReactElement {
             className="rr-home-carousel__toggle"
             onClick={toggleAutoplay}
             aria-label={
-              playing ? "Pause screenshot rotation" : "Play screenshot rotation"
+              playing ? "Pause diagram rotation" : "Play diagram rotation"
             }
           >
             {playing ? (
@@ -289,7 +289,7 @@ export function HomeScreenshotCarousel(): React.ReactElement {
           >
             <DialogTitle className="sr-only">{current.label}</DialogTitle>
             <DialogCloseButton
-              label="Close fullscreen screenshot"
+              label="Close fullscreen diagram"
               className="border-white/20 bg-black/60 text-[#e8fbff] hover:border-white/40 hover:bg-white/10 hover:text-white"
             />
             <img
@@ -306,7 +306,7 @@ export function HomeScreenshotCarousel(): React.ReactElement {
                 type="button"
                 className={lightboxButtonClass}
                 onClick={() => navigate("prev")}
-                aria-label="Previous screenshot"
+                aria-label="Previous diagram"
               >
                 <ChevronLeft size={20} aria-hidden="true" />
               </button>
@@ -317,7 +317,7 @@ export function HomeScreenshotCarousel(): React.ReactElement {
                 type="button"
                 className={lightboxButtonClass}
                 onClick={() => navigate("next")}
-                aria-label="Next screenshot"
+                aria-label="Next diagram"
               >
                 <ChevronRight size={20} aria-hidden="true" />
               </button>

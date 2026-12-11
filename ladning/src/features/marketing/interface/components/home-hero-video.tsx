@@ -7,14 +7,14 @@ import { Play } from "lucide-react";
 /**
  * Single place to plug in the hero product video: set `muxPlaybackId` to the
  * Mux playback id (the `<id>` in https://stream.mux.com/<id>.m3u8). While it
- * is null the slot renders an honest placeholder instead of an empty player.
+ * is null the slot renders an honest placeholder instead of an empty player or play button.
  */
 export const homeHeroVideo: {
   muxPlaybackId: string | null;
   title: string;
 } = {
-  muxPlaybackId: "tOiEMS00iLuVtkCfCSgmtjYw00NCQYXh3QmdHJdnVuV3w",
-  title: "ReviewRouter product walkthrough",
+  muxPlaybackId: null,
+  title: "Qaspa genesis architecture",
 };
 
 const playerColors = {
@@ -65,13 +65,7 @@ export function HomeHeroVideo(): React.ReactElement {
         <VideoFrame playbackId={muxPlaybackId} title={title} />
       ) : (
         <div className="rr-home-video__frame">
-          <div className="rr-home-video__placeholder">
-            <span className="rr-home-video__play" aria-hidden="true">
-              <Play size={30} fill="currentColor" />
-            </span>
-            <strong>Product walkthrough</strong>
-            <small>Video coming soon</small>
-          </div>
+          <img className="qaspa-genesis-visual" src="/architecture/genesis.svg" alt="Conceptual Qaspa blockDAG with post-quantum ownership originating at genesis" width={1200} height={675} />
         </div>
       )}
     </figure>

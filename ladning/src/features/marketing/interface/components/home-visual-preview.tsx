@@ -8,26 +8,26 @@ import {
   Radio,
   ShieldAlert,
 } from "lucide-react";
-import { LogoMark } from "../../../site-identity/ui";
+import { LogoMark } from "../../../site-identity/interface/components/logo-mark";
 
 type PreviewView = "findings" | "commits" | "usage";
 
 const findings = [
-  { severity: "Critical", tone: "critical", title: "Missing input validation" },
-  { severity: "Major", tone: "major", title: "Duplicate request in a loop" },
-  { severity: "Minor", tone: "minor", title: "Error path needs handling" },
+  { severity: "01", tone: "minor", title: "ML-DSA payment authorization" },
+  { severity: "02", tone: "minor", title: "Independent monetary history" },
+  { severity: "03", tone: "minor", title: "Open proof-of-work participation" },
 ] as const;
 
 const commits = [
-  { label: "Initial review", detail: "Finding reported", hash: "a37f12" },
-  { label: "Add validation guard", detail: "Fix committed", hash: "b82a61" },
-  { label: "Add regression tests", detail: "Checks updated", hash: "c61e94" },
+  { label: "Genesis", detail: "Fresh monetary history", hash: "01" },
+  { label: "Mine", detail: "Proof-of-work reward", hash: "02" },
+  { label: "Pay", detail: "PQ-authorized payment", hash: "03" },
 ] as const;
 
 const views: { id: PreviewView; label: string }[] = [
-  { id: "findings", label: "Findings" },
-  { id: "commits", label: "Commits" },
-  { id: "usage", label: "Insights" },
+  { id: "findings", label: "Ownership" },
+  { id: "commits", label: "Lifecycle" },
+  { id: "usage", label: "Architecture" },
 ];
 
 export function HomeVisualPreview(): React.ReactElement {
@@ -36,19 +36,19 @@ export function HomeVisualPreview(): React.ReactElement {
   return (
     <div
       className="rr-home-window"
-      aria-label="Interactive example of ReviewRouter's review output"
+      aria-label="Illustrative Qaspa architecture"
     >
       <div className="rr-home-window__header">
         <span className="rr-home-window__identity">
           <LogoMark size="xs" />
           <span>
-            <strong>ReviewRouter</strong>
-            <small>pull request / #482</small>
+            <strong>Qaspa</strong>
+            <small>conceptual protocol</small>
           </span>
         </span>
         <span className="rr-home-window__state">
           <CheckCircle2 aria-hidden="true" size={14} />
-          Review complete
+          Design overview
         </span>
       </div>
 
@@ -79,7 +79,7 @@ export function HomeVisualPreview(): React.ReactElement {
           <div className="rr-home-window__scene" key="findings">
             <div className="rr-home-window__scene-title">
               <span>
-                <ShieldAlert size={16} aria-hidden="true" /> Actionable findings
+                <ShieldAlert size={16} aria-hidden="true" /> Ownership principles
               </span>
               <strong>03</strong>
             </div>
@@ -105,16 +105,14 @@ export function HomeVisualPreview(): React.ReactElement {
               ))}
             </ol>
             <div className="rr-home-window__foot">
-              <Radio size={13} aria-hidden="true" /> Severity · context · useful
-              next step
+              <Radio size={13} aria-hidden="true" /> Post-quantum · independent · open
             </div>
           </div>
         ) : view === "commits" ? (
           <div className="rr-home-window__scene" key="commits">
             <div className="rr-home-window__scene-title">
               <span>
-                <GitCommitHorizontal size={16} aria-hidden="true" /> Review
-                history
+                <GitCommitHorizontal size={16} aria-hidden="true" /> Monetary lifecycle
               </span>
               <strong>03</strong>
             </div>
@@ -135,43 +133,42 @@ export function HomeVisualPreview(): React.ReactElement {
               ))}
             </ol>
             <div className="rr-home-window__foot">
-              Illustrative commit sequence · not a live repository
+              Illustrative sequence · not live transactions
             </div>
           </div>
         ) : (
           <div className="rr-home-window__scene" key="usage">
             <div className="rr-home-window__scene-title">
               <span>
-                <AlertCircle size={16} aria-hidden="true" /> Usage visibility
+                <AlertCircle size={16} aria-hidden="true" /> Architecture
               </span>
               <strong>03</strong>
             </div>
             <div className="rr-home-usage">
               <div>
-                <small>YOUR AI</small>
-                <strong>Model choice</strong>
-                <span>Subscription or API key</span>
+                <small>OWNERSHIP</small>
+                <strong>ML-DSA</strong>
+                <span>Post-quantum signatures</span>
               </div>
               <div>
-                <small>YOUR RUNS</small>
-                <strong>Token totals</strong>
-                <span>When provider-reported</span>
+                <small>NETWORK</small>
+                <strong>BlockDAG</strong>
+                <span>Parallel blocks</span>
               </div>
               <div>
-                <small>YOUR VIEW</small>
-                <strong>Known costs</strong>
-                <span>Unknown costs are labelled</span>
+                <small>CUSTODY</small>
+                <strong>Your keys</strong>
+                <span>Owner-controlled recovery</span>
               </div>
             </div>
             <div className="rr-home-window__foot">
-              No fabricated account usage or live billing data
+              Concept only · no live telemetry
             </div>
           </div>
         )}
       </div>
       <p className="rr-home-window__disclaimer">
-        Illustrative product interaction · sample findings, not an actual
-        customer PR
+        Architecture illustration · not a live network
       </p>
     </div>
   );

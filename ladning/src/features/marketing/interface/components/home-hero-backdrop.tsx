@@ -17,20 +17,25 @@ function readLightTheme(): boolean {
 
 export function HomeHeroBackdrop(): React.ReactElement {
   const [lightMode, setLightMode] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(true);
 
   useEffect(() => {
     setLightMode(readLightTheme());
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const syncMotion = () => setReducedMotion(media.matches);
+    syncMotion();
+    media.addEventListener("change", syncMotion);
     const observer = new MutationObserver(() => setLightMode(readLightTheme()));
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); media.removeEventListener("change", syncMotion); };
   }, []);
 
   return (
     <div aria-hidden="true" className="rr-home-hero__squares">
-      <AcidSquares
+      {!reducedMotion && <AcidSquares
         color={lightMode ? "#e6f3f7" : "#08121c"}
         accentColor={lightMode ? "#12a3c9" : "#4fd8f5"}
         secondaryColor={lightMode ? "#8fbf3f" : "#c9ff7d"}
@@ -43,7 +48,7 @@ export function HomeHeroBackdrop(): React.ReactElement {
         grain={0.08}
         fade={0}
         pulseOnClick={false}
-      />
+      />}
     </div>
   );
 }
