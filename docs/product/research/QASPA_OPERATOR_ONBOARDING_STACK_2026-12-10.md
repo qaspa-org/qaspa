@@ -13,7 +13,7 @@ Build a **thin, native-Linux-first Qaspa Operator Kit around the existing Qaspa 
 - `stratum-bridge` already in this repository as the ASIC compatibility boundary; keep its node connection local/private and expose only the Stratum listener required by the miner.
 - `miner-agent` for software mining/bootstrap/diagnostics, not as an ASIC miner replacement.
 - `kaspa-cli` and the existing PQ wallet flow for payout-address creation and covered-key/backup custody.
-- Existing `services/` development stack is not a release-bundle implementation. The pilot README refers to an Artem-provided compatible release bundle and its `RUNBOOK.md`, but the canonical path/source for that bundle was not located in this repository during this audit. Treat it as an external/handoff artifact until its owner and source are verified. Build a node-only artifact only by extending a verified existing release pipeline once that source is located; do not assume `services/` already provides one.
+- The existing `services/` development stack is not a public release pipeline. The tracked controlled Services bundle has now been located on active #55 (`services/release-bundle/`, `.github/workflows/services-release-bundle.yml`); see the final follow-up verification below. Reuse its build, integrity and preflight patterns after #55 qualifies. The public node-only artifact remains a separate proposed output/profile of the same release family, pending the approved public manifest and authenticated publication decision. Do not treat the controlled bundle or an external handoff archive as a qualified public installer.
 - `testnet/admin_flutter` only as an optional private team/devnet controller. Its current API is mutating and Docker-backed, not read-only or suitable for public operator access; do not make it a prerequisite.
 - Existing Docker Compose only as a **local/demo/quick evaluation profile**, not the recommended production full-node/ASIC host runtime.
 
@@ -183,7 +183,7 @@ No new PR should compete with current #55/#73 work. First close the current owne
 
 ### Phase 1 — smallest useful operator install (Full Node)
 
-**Proposed scope:** first locate and verify the release pipeline/bundle referenced by `testnet/pilot/README.md` (the current repository audit did not locate a canonical `services/release-bundle` path); then, if it is genuinely reusable, add a node-only artifact to that pipeline. Otherwise create the smallest artifact target in the existing repo CI, not a second release framework. Add a small native Linux install/preflight path or documented commands + systemd unit + approved profile manifest. Do not install the Services development stack.
+**Proposed scope:** after #55 qualifies, verify the tracked controlled bundle at `services/release-bundle/` and its workflow `.github/workflows/services-release-bundle.yml` for reuse. Add the smallest node-only artifact output to that existing release path if suitable; otherwise use the existing Qaspa CI without creating a second release framework. Add a small native Linux install/preflight path or documented commands + systemd unit + approved profile manifest. Do not install the Services development stack.
 
 Minimum behavior:
 - `install/check/status/start/stop/logs/upgrade` for the node role;
@@ -1280,9 +1280,9 @@ A further repository-path audit found an important overstatement in earlier draf
 - The actual `services/` tree contains Explorer, Go API, Python Indexer, Socket.IO, pool, faucet, Docker Compose and development scripts. `services/Makefile` wraps local Compose operations; it is not an artifact release/install manager.
 - `services/docker-compose.yml` is a development stack. It hardcodes PostgreSQL credentials, maps node gRPC/P2P/wallet Borsh to host ports, and runs Indexer/API/Socket/Explorer against a local dev node. It is not the public node operator deployment.
 
-**Corrected conclusion:** do not claim that Qaspa already has a reusable `services/release-bundle` implementation. The pilot README proves that a release bundle/runbook is part of the current operational handoff, but the exact source path and owner need to be located and verified. Before implementation, inspect Artem's actual bundle and runbook from its canonical source. If it is not a tracked/reusable release pipeline, add a node-only artifact target to the existing Qaspa CI/release workflow, not a second generic release framework. Keep `services/` as the optional app-services stack.
+**Historical conclusion (master-only audit; superseded by the final follow-up verification):** do not claim that baseline master already has a reusable `services/release-bundle` implementation. The pilot README proves that a release bundle/runbook is part of the current operational handoff, but at this point the exact source path and owner had not been located. The tracked controlled bundle was subsequently located on #55. Keep `services/` as the optional app-services stack.
 
-This is a material correction to the previous reuse map and should supersede earlier references that called `services/release-bundle` an existing Qaspa path.
+This records the earlier master-only search limitation; it is not a current assertion that the bundle is absent from the repository's active PRs.
 
 
 ## Mining-pool alternative — source-level assessment, not selected for first onboarding
@@ -1378,7 +1378,7 @@ For a public single-node Linux operator, prototype **systemd directly executing 
 
 ### Release source boundary: final
 
-A canonical tracked `services/release-bundle/` implementation exists on active PR #55 head; it is a controlled full Services/demo bundle, not a node-only public installer. The pilot README's reference to an external Artem bundle/RUNBOOK is not enough to assert its provenance or reuse its contents. Locate and verify that exact artifact/source and its owner before relying on it. If unavailable or unsuitable, extend the existing Qaspa repository's trusted CI/release workflow with the smallest node-only artifact target. Do not create a second release framework and do not turn the Services development Compose stack into a public installer.
+A canonical tracked `services/release-bundle/` implementation exists on active PR #55 head; it is a controlled full Services/demo bundle, not a node-only public installer. The pilot README's reference to an external Artem bundle/RUNBOOK is not enough to assert provenance of an independently supplied archive. Verify the exact artifact against the tracked #55 source and trusted seal before relying on it. If unsuitable for the public node-only role, extend the existing Qaspa repository's trusted CI/release workflow with the smallest node-only artifact target. Do not create a second release framework and do not turn the Services development Compose stack into a public installer.
 
 ### Public network boundary: final
 
@@ -1434,7 +1434,7 @@ Estimates below are planning ranges for a later implementation PR, not measured 
 
 | Slice | Deliverable | Indicative scope | Complexity | Reliability risk | Confidence | Dependency / owner |
 |---|---|---:|---:|---:|---:|---|
-| A. Release provenance | Locate Artem bundle + RUNBOOK, record source/revision/digests/trust root, or confirm absent | 0 code; audit only | 2 | 5 | 8 | Artifact owner / release maintainer |
+| A. Release provenance | Tracked controlled #55 bundle located; after #55 qualification verify exact artifact/source/digests and public trust root | 0 code; audit only | 2 | 5 | 8 | Artifact owner / release maintainer |
 | B. Public profile contract | Immutable manifest schema and approved instance, generated from P0-03 decision | 100–250 LOC if schema is absent | 5 | 10 | 6 | C/N owns identity/genesis/seeds; no inference by installer |
 | C. Node-only artifact | Existing CI produces pinned Linux x86_64 kaspad artifact + digest/provenance + compatibility metadata | 100–250 LOC workflow/scripts, only if not already supported | 4 | 7 | 7 | Release maintainer; after A |
 | D. systemd package | One unit, service user/state/log directories, install/uninstall/check commands | 150–350 LOC | 5 | 8 | 7 | Node/runtime owner; after B/C |
@@ -1489,3 +1489,5 @@ Confirmed details:
 - `test_runbook_steps.py` tests the exact runbook extraction and safety; recent PR #55 comments additionally document the trust-ordering issue around unlisted Python modules, requiring rejection before any verifier code runs and isolated Python invocation.
 
 **Corrected reuse recommendation:** reuse this existing release bundle's artifact integrity, provenance, preflight and runbook test patterns after #55 qualifies. Keep the full Services bundle for the shared controlled pilot. Add node-only package as a distinct output/profile inside the same release workflow, only after the public manifest exists. The research must no longer say that the bundle path is absent; it is absent from baseline master but exists on active #55 head.
+
+**11 Dec exact-head follow-up:** #55 `3adbc686f8bc3d76a17cda35f40c4457358cd043` still contains the tracked bundle README (`62a4eebb0e11e84228b997a3cc98c6a5c91754e3`), `release.py` (`63d453c63581141326c8f6162db81eff94c974f7`) and CI workflow (`de98fc46e4cb664ded3deeec0456d641d8bec1a4`). GitHub reports successful controlled bundle run [48743849673](https://github.com/qaspa-org/qaspa/actions/runs/48743849673). The source explicitly sets `RELEASE_CLASS = "development"`, uses locked builds, and binds a closed artifact SHA-256 set. The CI seal is a controlled-artifact integrity anchor, not evidence of an independently distributed public signing root. #55 remains Draft with an unresolved RPC identity race; the public P0-03/G1 manifest and authenticated publication remain open. No new operator implementation or public release authorization follows from this source audit.
