@@ -36,6 +36,8 @@
 
 - [Native payment adoption and independent merchant economics (11 Dec 2026)](NATIVE_PAYMENT_ADOPTION_AND_MERCHANT_ECONOMICS_2026-12-11.md) — payment-market primary data, independent gateway precedents, merchant settlement preference, fee/subscription economics, PQ invoice and recovery boundaries, evidence-led adoption. No merchant, integration or production payment established.
 
+- [Independent exchange build-versus-integrate (11 Dec 2026)](INDEPENDENT_EXCHANGE_BUILD_VERSUS_INTEGRATE_2026-12-11.md) — pinned source maintenance/license screen, hosted vendor limitations, custody and PQ settlement boundaries, conditional operator break-even and venue route selection. No deployment, vendor quote or operator commitment.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |

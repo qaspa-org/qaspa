@@ -6,6 +6,8 @@
 
 **Pass 9 evidence update:** [native merchant economics](NATIVE_PAYMENT_ADOPTION_AND_MERCHANT_ECONOMICS_2026-12-11.md) adds processor demand, fiat-versus-native settlement evidence and independent gateway scenarios. Merchant integrations remain an adoption subchannel, not a fifteenth immediate funding route. No revision of scores without validated buyer/merchant evidence. Preserve zero payment revenue in the cash downside case.
 
+**Pass 10 evidence update:** [independent exchange build-versus-integrate](INDEPENDENT_EXCHANGE_BUILD_VERSUS_INTEGRATE_2026-12-11.md) verifies current source maintenance and license metadata for exchange candidates, excludes archived/unmaintained defaults, and separates hosted vendor economics from genuinely independent operations. Existing multi-asset operator integration remains higher priority than a standalone venue; no score or protocol change.
+
 ## 1. Recommendation: three engines, independently valid
 
 **Funding engine:** milestone sponsorship, grants and eventually equity in a legitimate commercial business. Fund specific public-good R&D and existing roadmap work. Restricted grant capital is not profit; equity entails dilution and obligations.

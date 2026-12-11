@@ -1,6 +1,6 @@
 # Qaspa: fair-launch funding and the post-quantum market
 
-**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2 with passes 3–9 cross-references; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
+**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2 with passes 3–10 cross-references; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
 
 ## 1. Executive decision surface
 
@@ -172,5 +172,7 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 - [x] Pass 8: primary-source grant refresh, negative eligibility screen and procurement/sponsor models; no applications or eligibility determination.
 
 - [x] Pass 9: [native payment and merchant economics](NATIVE_PAYMENT_ADOPTION_AND_MERCHANT_ECONOMICS_2026-12-11.md); comparable products, settlement demand, independent gateway and fee arithmetic. No merchant validation or production integration.
+
+- [x] Pass 10: [independent exchange build-versus-integrate](INDEPENDENT_EXCHANGE_BUILD_VERSUS_INTEGRATE_2026-12-11.md); current OSS default-branch evidence, vendor limits, route comparison and break-even arithmetic. No deployment or operator validation.
 
 This report records research, not approvals, forecasts, investment solicitation, production claims or a new implementation requirement.
