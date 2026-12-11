@@ -49,8 +49,9 @@ export function HomeFeatures(): React.ReactElement {
               <em>No inherited migration debt</em>
             </h2>
             <p>
-              Existing networks must address historical classical authorization. Qaspa is designed to begin with post-quantum ownership instead of migrating an old monetary history.
+              A balance you cannot spend is not financial sovereignty. Qaspa is designed to begin with post-quantum ownership, without inherited classical balances or an initial wallet migration deadline.
             </p>
+            <a className="rr-home-hosting__link" href={`${docsUrl}/research/LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md`}>Read the ownership thesis <ArrowUpRight size={15} aria-hidden="true" /></a>
           </div>
         </div>
         <HomeBenchmark />
