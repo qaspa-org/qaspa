@@ -30,6 +30,8 @@
 
 - [Miner economics and evidence-led user adoption (11 Dec 2026)](MINER_AND_USER_ADOPTION_ECONOMICS_2026-12-11.md) — dated hardware, operator-fee and launch-adoption evidence, mining cost and pool revenue sensitivity, independent operator and user acquisition/retention measures. RQ-18/19 remain authoritative; no mining, pool or launch decision.
 
+- **Decision-facing synthesis:** [Monetization strategy and evidence-led roadmap (11 Dec 2026)](QASPA_MONETIZATION_STRATEGY_AND_ROADMAP_2026-12-11.md) — ranked 14 funding/revenue/adoption hypotheses, low-capital validation experiments, cash/runway sensitivities, conditional 3/6/12/24-month horizons and stop criteria. No owner-approved spending, partner, release or implementation decision.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |
