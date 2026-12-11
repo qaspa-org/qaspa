@@ -93,6 +93,10 @@ pub struct Args {
     pub disable_grpc: bool,
     pub ram_scale: f64,
     pub retention_period_days: Option<f64>,
+    /// Test-only per-node override; never accepted from CLI/config files.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub disable_stealth_policy_for_tests: bool,
 
     pub override_params_file: Option<String>,
 
@@ -151,6 +155,7 @@ impl Default for Args {
             disable_grpc: false,
             ram_scale: 1.0,
             retention_period_days: None,
+            disable_stealth_policy_for_tests: false,
             override_params_file: None,
             rocksdb_preset: None,
             rocksdb_wal_dir: None,
@@ -601,6 +606,7 @@ impl Args {
             disable_grpc: arg_match_unwrap_or::<bool>(&m, "nogrpc", defaults.disable_grpc),
             ram_scale: arg_match_unwrap_or::<f64>(&m, "ram-scale", defaults.ram_scale),
             retention_period_days: m.get_one::<f64>("retention-period-days").cloned().or(defaults.retention_period_days),
+            disable_stealth_policy_for_tests: false,
 
             #[cfg(feature = "devnet-prealloc")]
             num_prealloc_utxos: m.get_one::<u64>("num-prealloc-utxos").cloned(),
@@ -638,6 +644,13 @@ fn arg_match_many_unwrap_or<T: Clone + Send + Sync + 'static>(m: &clap::ArgMatch
 #[cfg(test)]
 mod pq_network_tests {
     use super::*;
+
+    #[test]
+    fn stealth_policy_override_is_not_available_to_cli_or_config() {
+        assert!(!Args::parse(["kaspad"]).unwrap().disable_stealth_policy_for_tests);
+        assert!(Args::parse(["kaspad", "--disable-stealth-policy-for-tests"]).is_err());
+        assert!(from_str::<Args>("disable-stealth-policy-for-tests = true").is_err());
+    }
 
     #[test]
     fn pq_defaults_disable_discovery_without_mutating_caller_args() {

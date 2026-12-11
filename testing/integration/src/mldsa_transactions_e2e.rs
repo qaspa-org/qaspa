@@ -1,9 +1,9 @@
 //! End-to-end ML-DSA and mixed Schnorr/ML-DSA transaction tests.
 //!
-//! These legacy-signature compatibility tests launch real kaspad processes on
+//! These legacy-signature compatibility tests launch real daemon-core processes on
 //! isolated simnet (its normal simulated PoW), using gRPC and exact block/UTXO
 //! evidence. They do not qualify the strict compact PQ-only network or its PoW.
-//! Build: cargo build --locked --release -p kaspad
+//! Build: cargo build --locked --release -p kaspa-testing-integration --example legacy_simnet_node
 //! Run: cargo test --locked -p kaspa-testing-integration --release --lib mldsa_transactions_e2e -- --ignored --nocapture --test-threads=1
 
 use kaspa_addresses::{Address, Prefix, Version};
@@ -43,13 +43,14 @@ const RPC_START_TIMEOUT_ATTEMPTS: usize = 120;
 const CONDITION_TIMEOUT_ATTEMPTS: usize = 120;
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-fn kaspad_bin() -> PathBuf {
+fn legacy_simnet_node_bin() -> PathBuf {
     std::env::current_exe()
         .expect("current test executable path")
         .parent()
         .and_then(Path::parent)
         .expect("integration test executable must be under target/<profile>/deps")
-        .join("kaspad")
+        .join("examples")
+        .join(format!("legacy_simnet_node{}", std::env::consts::EXE_SUFFIX))
 }
 
 fn free_port() -> u16 {
@@ -100,7 +101,7 @@ impl TestNode {
         let log_file = File::create(&log_path)?;
         let stderr_file = log_file.try_clone()?;
 
-        let mut command = Command::new(kaspad_bin());
+        let mut command = Command::new(legacy_simnet_node_bin());
         command
             .arg("--simnet")
             .arg("--enable-unsynced-mining")
@@ -113,8 +114,6 @@ impl TestNode {
             .arg(format!("--rpclisten=127.0.0.1:{rpc_port}"))
             .arg("--appdir")
             .arg(&data_dir)
-            // Retain the existing legacy simnet test policy; never use it on the PQ-only profile.
-            .env("KASPA_DISABLE_STEALTH_POLICY", "1")
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(stderr_file));
 
@@ -293,8 +292,8 @@ struct TestNetwork {
 
 impl TestNetwork {
     fn new() -> Self {
-        let binary = kaspad_bin();
-        assert!(binary.is_file(), "kaspad binary is required for Docker E2E: {}", binary.display());
+        let binary = legacy_simnet_node_bin();
+        assert!(binary.is_file(), "legacy simnet node binary is required for Docker E2E: {}", binary.display());
         Self { nodes: Vec::new(), _temp_dir: TempDir::new().expect("create isolated test network directory"), completed: false }
     }
 

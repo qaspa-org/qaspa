@@ -199,7 +199,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # macOS 15 Intel is the declared native TLS qualification baseline.
+        os: [windows-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
       - name: Install Protoc

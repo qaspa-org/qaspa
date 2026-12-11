@@ -695,12 +695,13 @@ Do you confirm? (y/n)";
 
     let (address_manager, port_mapping_extender_svc) = AddressManager::new(config.clone(), meta_db, tick_service.clone());
 
-    let mining_manager = MiningManagerProxy::new(Arc::new(MiningManager::new_with_extended_config(
+    let mining_manager = MiningManagerProxy::new(Arc::new(MiningManager::new_with_extended_config_and_stealth_policy(
         config.target_time_per_block(),
         false,
         config.max_block_mass,
         config.ram_scale,
         config.pq_chain_id.is_some(),
+        args.disable_stealth_policy_for_tests,
         config.block_template_cache_lifetime,
         mining_counters.clone(),
     )));

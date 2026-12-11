@@ -23,6 +23,11 @@ RUN echo "Building kaspad..." && \
     cargo build --locked --release -p kaspad && \
     ls -lh target/release/kaspad
 
+# Legacy simnet compatibility needs an explicit per-daemon test policy.
+# The separate test-package example links the real daemon core; kaspad itself
+# remains unchanged and cannot be switched to the legacy policy via env/CLI.
+RUN cargo build --locked --release -p kaspa-testing-integration --example legacy_simnet_node
+
 RUN cargo test --locked -p kaspa-txscript --release --test e2e_comprehensive --no-run && \
     cargo test --locked -p kaspa-testing-integration --release --lib --no-run
 

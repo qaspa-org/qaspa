@@ -271,11 +271,6 @@ async fn daemon_utxos_propagation_test() {
     kaspa_core::log::try_init_logger(
         "INFO,kaspa_testing_integration=trace,kaspa_notify=debug,kaspa_rpc_core=debug,kaspa_grpc_client=debug",
     );
-    // Disable stealth-only mempool policy for legacy UTXO propagation test
-    unsafe {
-        std::env::set_var("KASPA_DISABLE_STEALTH_POLICY", "1");
-    }
-
     let args = Args {
         simnet: true,
         unsafe_rpc: true,
@@ -287,10 +282,17 @@ async fn daemon_utxos_propagation_test() {
     let total_fd_limit = 10;
 
     let coinbase_maturity = SIMNET_PARAMS.coinbase_maturity();
-    let mut kaspad1 = Daemon::new_random_with_args(args.clone(), total_fd_limit);
-    let mut kaspad2 = Daemon::new_random_with_args(args, total_fd_limit);
+    // Disable stealth-only policy only for the two legacy propagation daemons.
+    let legacy_args = Args { disable_stealth_policy_for_tests: true, ..args.clone() };
+    let mut kaspad1 = Daemon::new_random_with_args(legacy_args.clone(), total_fd_limit);
+    let mut kaspad2 = Daemon::new_random_with_args(legacy_args, total_fd_limit);
     let rpc_client1 = kaspad1.start().await;
     let rpc_client2 = kaspad2.start().await;
+
+    // Construct another daemon while both overrides are live in this process.
+    // Its unchanged default must be proven through transaction admission.
+    let mut default_policy_daemon = Daemon::new_random_with_args(args, total_fd_limit);
+    let default_policy_client = default_policy_daemon.start().await;
 
     // Let rpc_client1 receive virtual DAA score changed notifications
     let (sender1, event_receiver1) = async_channel::unbounded();
@@ -312,6 +314,7 @@ async fn daemon_utxos_propagation_test() {
         "the nodes did not connect to each other",
     )
     .await;
+    default_policy_client.add_peer(format!("127.0.0.1:{}", kaspad1.p2p_port).try_into().unwrap(), false).await.unwrap();
 
     // Mining key and address
     let (miner_sk, miner_pk) = secp256k1::generate_keypair(&mut thread_rng());
@@ -463,7 +466,46 @@ async fn daemon_utxos_propagation_test() {
     const NUMBER_OUTPUTS: u64 = 2;
     const TX_AMOUNT: u64 = SIMNET_PARAMS.pre_deflationary_phase_base_subsidy * (NUMBER_INPUTS * 5 - 1) / 5;
     let transaction = generate_tx(miner_schnorr_key, &utxos[0..NUMBER_INPUTS as usize], TX_AMOUNT, NUMBER_OUTPUTS, &user_address);
+
+    // Establish identical confirmed funding before comparing admission policy.
+    // The index is asynchronous, so matching the tip alone is not sufficient.
+    let funding_sink = rpc_client1.get_sink().await.unwrap().sink;
+    let funding_daa_score = rpc_client1.get_server_info().await.unwrap().virtual_daa_score;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if default_policy_client.get_sink().await.unwrap().sink == funding_sink
+                && default_policy_client.get_server_info().await.unwrap().virtual_daa_score == funding_daa_score
+                && let Ok(indexed) = default_policy_client.get_utxos_by_addresses(vec![miner_address.clone()]).await
+                && utxos[..NUMBER_INPUTS as usize].iter().all(|(outpoint, entry)| {
+                    indexed.iter().any(|actual| {
+                        actual.outpoint.transaction_id == outpoint.transaction_id
+                            && actual.outpoint.index == outpoint.index
+                            && actual.utxo_entry.amount == entry.amount
+                            && actual.utxo_entry.script_public_key == entry.script_public_key
+                            && actual.utxo_entry.block_daa_score == entry.block_daa_score
+                            && actual.utxo_entry.is_coinbase == entry.is_coinbase
+                    })
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("default-policy daemon did not synchronize the exact mature funding outputs");
+
+    let rejection = default_policy_client.submit_transaction((&transaction).into(), false).await.unwrap_err();
+    assert!(
+        rejection.to_string().contains("non-stealth outputs are not allowed under current policy"),
+        "default daemon must reject this valid legacy transaction for its stealth-only policy: {rejection}"
+    );
+    assert!(default_policy_client.get_mempool_entries(true, false).await.unwrap().is_empty());
+    // The same signed transaction is admitted by the explicitly overridden daemon.
     rpc_client1.submit_transaction((&transaction).into(), false).await.unwrap();
+    default_policy_client.disconnect().await.unwrap();
+    drop(default_policy_client);
+    default_policy_daemon.shutdown();
 
     let check_client = rpc_client1.clone();
     let transaction_id = transaction.id();

@@ -67,8 +67,36 @@ impl MiningManager {
         cache_lifetime: Option<u64>,
         counters: Arc<MiningCounters>,
     ) -> Self {
-        let mut config =
-            Config::build_default(target_time_per_block, relay_non_std_transactions, max_block_mass).apply_ram_scale(ram_scale);
+        Self::new_with_extended_config_and_stealth_policy(
+            target_time_per_block,
+            relay_non_std_transactions,
+            max_block_mass,
+            ram_scale,
+            pq_only,
+            false,
+            cache_lifetime,
+            counters,
+        )
+    }
+
+    /// Extended constructor with an explicit per-node stealth-only policy override.
+    pub fn new_with_extended_config_and_stealth_policy(
+        target_time_per_block: u64,
+        relay_non_std_transactions: bool,
+        max_block_mass: u64,
+        ram_scale: f64,
+        pq_only: bool,
+        disable_stealth_policy: bool,
+        cache_lifetime: Option<u64>,
+        counters: Arc<MiningCounters>,
+    ) -> Self {
+        let mut config = Config::build_default_with_stealth_policy(
+            target_time_per_block,
+            relay_non_std_transactions,
+            max_block_mass,
+            !disable_stealth_policy,
+        )
+        .apply_ram_scale(ram_scale);
         config.pq_only = pq_only;
         if pq_only {
             config.stealth_only_inputs = false;
