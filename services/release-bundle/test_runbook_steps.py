@@ -366,6 +366,55 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertIsNone(node.poll(), "the update stopped the node")
         self.assertEqual(os.path.realpath(f"/proc/{node.pid}/exe"), str(binary.resolve()))
 
+    def test_pilot_harness_runs_the_miner_only_from_a_verified_node_bin(self):
+        """The CI stand-in for the C/N launcher follows PILOT.md: binary_dir is the node-bin directory, never the bundle."""
+        harness = self.home / "bundle/services/release-bundle/pilot_harness.sh"
+        shutil.copy(HERE / "pilot_harness.sh", harness)
+        (self.home / "bundle/source.txt").write_text(f"{self.COMMIT}\n")
+        (self.home / "pilot.env").write_text(f"PILOT_LOGS={self.home}/logs\nPILOT_NODE1_RPC=127.0.0.1:1\n"
+                                             "PILOT_MINER_NODE=1\nPILOT_MINER_THREADS=1\nPILOT_MINER_TARGET_BPS=0.1\n")
+        ran = self.home / "miner-ran"
+
+        def miner_start(**env):
+            return subprocess.run(["bash", str(harness), "miner-start", "payout"], env={**self.env, **env},
+                                  capture_output=True, text=True, timeout=60)
+
+        r = miner_start()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("run the PILOT.md node-bin step", r.stderr)
+        r = miner_start(PILOT_BINARY_DIR=str(self.home / "bundle/built-cli"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is inside the Services bundle", r.stderr)
+        placed = self.home / "node-bin" / self.COMMIT
+        placed.mkdir(parents=True)
+        script = f'#!/bin/sh\necho "$0 $*" >{ran}\n'.encode()
+        (placed / "miner-agent").write_bytes(script)
+        (placed / "miner-agent").chmod(0o755)
+        (placed / "SHA256SUMS").write_text(f"{hashlib.sha256(b'other').hexdigest()}  miner-agent\n")
+        r = miner_start()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("does not match its SHA256SUMS", r.stderr)
+        self.assertFalse((self.home / "run/miner.pid").exists())
+        self.assertFalse(ran.exists())
+        (placed / "SHA256SUMS").write_text(f"{hashlib.sha256(script).hexdigest()}  miner-agent\n")
+        r = miner_start()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for _ in range(100):
+            if ran.exists() and ran.read_text().endswith("\n"):
+                break
+            time.sleep(0.05)
+        self.assertTrue(ran.read_text().startswith(f"{placed.resolve()}/miner-agent --node-url grpc://127.0.0.1:1 "))
+
+    def test_pilot_rehearsal_runs_nodes_from_node_bin_and_updates_under_them(self):
+        rehearsal = (HERE / "pilot_rehearse.sh").read_text()
+        for script in ("pilot_harness.sh", "pilot_rehearse.sh"):
+            self.assertNotIn("built-cli", (HERE / script).read_text(), script)
+        self.assertIn('step node-bin "$here/PILOT.md"', rehearsal)
+        self.assertIn('step update "$here/PILOT.md"', rehearsal)
+        self.assertIn("node_ids | diff", rehearsal)
+        self.assertIn("'from inside the Services bundle'", rehearsal)
+        self.assertIn("from inside the Services bundle", (HERE / "pilot.sh").read_text())
+
     def test_node_bin_places_verified_read_only_binaries_outside_the_bundle(self):
         files, seal = sealed({f"built-cli/{n}": n.encode() * 3 for n in ("kaspad", "miner-agent", "kaspa-cli")}
                              | {"source.txt": f"{self.COMMIT}\n".encode(), "other": b"x"})

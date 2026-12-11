@@ -475,9 +475,10 @@ jobs:
 
   pilot-rehearsal:
     # Closed shared pilot (services/release-bundle/PILOT.md): no checkout; the verified bundle's pilot_rehearse.sh
-    # installs it per RUNBOOK.md, starts three nodes and a paced miner with the TEST HARNESS (pilot_harness.sh, to be
-    # replaced by the C/N launcher) and runs the services with pilot.sh through payments, restarts, wallet restore
-    # and an instance-scoped reset.
+    # installs it per RUNBOOK.md, places the node binaries outside the bundle (PILOT.md node-bin), starts three nodes
+    # and a paced miner from there with the TEST HARNESS (pilot_harness.sh, to be replaced by the C/N launcher) and runs
+    # the services with pilot.sh through payments, restarts, wallet restore, a compatible bundle update with the nodes
+    # running, and an instance-scoped reset.
     name: Closed pilot rehearsal (pilot.sh, 3 nodes, paced miner, restarts, reset)
     needs: build
     runs-on: ubuntu-24.04
