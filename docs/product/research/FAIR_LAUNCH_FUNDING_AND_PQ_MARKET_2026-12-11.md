@@ -1,6 +1,6 @@
 # Qaspa: fair-launch funding and the post-quantum market
 
-**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2 with passes 3–6 cross-references; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
+**Evidence cut-off:** 2026-12-11. **Repository baseline:** `7afa8c5c8f7bec8201404f5bb869c6c1e68d3bb7` (master). **Status:** non-normative strategic research, pass 2 with passes 3–7 cross-references; no spending, fundraising, outreach, company formation, listing, protocol or launch decision is authorized by this report. No funding has been awarded or applied for on the basis of this report. USD/EUR amounts are kept in their original currencies. All illustrative budgets are hypotheses, not offers or revenue forecasts.
 
 ## 1. Executive decision surface
 
@@ -154,7 +154,7 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 | F: B2B product validation | [Pass 4](PQ_COMMERCIAL_PRODUCT_VALIDATION_2026-12-11.md): competitive products and price anchors, reuse inventory, ranked product hypotheses, pilot economics and demand validation | No buyer interviews or willingness-to-pay evidence; owner-authorized discovery and cost validation before building |
 | G: Mining and adoption | [Pass 6](MINER_AND_USER_ADOPTION_ECONOMICS_2026-12-11.md): hardware cost and public fee anchors, operator economics, acquisition and retention metrics; RQ-18 remains authoritative | Verify independent demand and actual measured usage; no profitability or partner claims, do not reopen PoW/pool decisions |
 | H: Entity and legal design | [Pass 5](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md): EU primary law/Q&A, Moldovan regulator and secondary law text, MITP examples, separated roles | Official consolidated Moldovan law and qualified entity-specific counsel before any actual regulated/commercial activity |
-| I: Consolidated roadmap | In progress | Ranked 3/6/12/24-month options with evidence, scenario model, measurable gates and stop criteria |
+| I: Consolidated roadmap | [Pass 7](QASPA_MONETIZATION_STRATEGY_AND_ROADMAP_2026-12-11.md): ranked hypotheses, sensitivity and conditional 3/6/12/24-month roadmap | Independent source/consistency review; owner decisions for spending, outreach or further scope |
 
 ### Review checklist
 
@@ -168,6 +168,6 @@ For every model keep separate ledgers for restricted project grants, sponsorship
 - [x] Initial B2B competitive analysis, reuse map and paid-pilot hypotheses (F); actual buyer validation not performed.
 - [x] Initial investor routes and legal/entity evidence (A/C/H); exact eligibility, legal opinion and actual contact remain unverified.
 - [x] Initial mining and user adoption evidence and arithmetic scenarios (G); no mining profitability or partner claims.
-- [ ] Consolidated recommendation and downside operating model (I).
+- [x] Initial consolidated recommendation, downside operating model and conditional roadmap (I); independent review remains open.
 
 This report records research, not approvals, forecasts, investment solicitation, production claims or a new implementation requirement.
