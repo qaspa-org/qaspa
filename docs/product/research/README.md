@@ -22,6 +22,8 @@
 
 - [Fair-launch funding and the post-quantum market (11 Dec 2026)](FAIR_LAUNCH_FUNDING_AND_PQ_MARKET_2026-12-11.md) — dated non-normative research on grant eligibility, disclosed PQ investment, historical fair-launch funding mechanisms, potential paid open-source deliverables, financial boundaries and remaining market/adoption research. No funding award, partnership, listing, launch or protocol change is implied.
 
+- [Market access, liquidity and independent trading (11 Dec 2026)](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md) — historical native listings and market-depth evidence, candidate venue risk screen, wallet swap commissions, independent operator economics, strict PQ settlement/bridge limitations and integration acceptance hypotheses. No listing, funds movement, agreement or protocol change.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |
