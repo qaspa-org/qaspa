@@ -1,14 +1,7 @@
 import { LockKeyhole } from "lucide-react";
-import { HomeCtaCluster, type HomeCtaClusterProps } from "./home-cta-cluster";
+import { HomeCtaCluster } from "./home-cta-cluster";
 
-type HomeFinalCtaProps = Omit<HomeCtaClusterProps, "size" | "className">;
-
-export function HomeFinalCta({
-  appInstallUrl,
-  hasConnectedApp,
-  githubHref,
-  githubLabel,
-}: HomeFinalCtaProps): React.ReactElement {
+export function HomeFinalCta(): React.ReactElement {
   return (
     <section
       aria-labelledby="home-final-title"
@@ -21,34 +14,26 @@ export function HomeFinalCta({
         />
 
         <p className="inline-flex items-center gap-3 font-mono text-xs font-semibold uppercase tracking-[0.22em] text-cyan-300">
-          Start ///
+          BUILD ///
         </p>
         <h2
           id="home-final-title"
           className="mx-auto mt-4 max-w-2xl text-3xl font-semibold leading-tight tracking-tight text-cyan-50 sm:text-4xl"
         >
-          Open source. Your AI.{" "}
-          <span className="text-lime-300">Your review platform</span>
+          Build the <span className="text-lime-300">future of money</span>
         </h2>
         <p className="mx-auto mt-4 max-w-xl text-base leading-7 text-slate-300">
-          Start free in your CI with your own model and settings. The platform
-          is hosted or self-hosted — your choice.
+          Explore the protocol, run controlled pilots and help build the next generation of digital cash.
         </p>
 
-        <HomeCtaCluster
-          appInstallUrl={appInstallUrl}
-          hasConnectedApp={hasConnectedApp}
-          githubHref={githubHref}
-          githubLabel={githubLabel}
-          className="mt-7 justify-center"
-        />
+        <HomeCtaCluster className="mt-7 justify-center" primaryHref="https://github.com/qaspa-org/qaspa" primaryLabel="Explore source" secondaryHref="https://github.com/qaspa-org/qaspa/tree/master/docs/product/research" secondaryLabel="Research library" />
 
         <p className="mx-auto mt-6 inline-flex max-w-full items-center gap-2 text-xs leading-5 text-slate-400">
           <LockKeyhole
             aria-hidden="true"
             className="size-4 shrink-0 text-lime-300"
           />
-          Free under fair use · provider and CI usage are separate
+          Open source · Independent monetary history · Ownership first
         </p>
       </div>
     </section>

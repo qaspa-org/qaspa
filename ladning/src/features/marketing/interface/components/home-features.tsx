@@ -1,35 +1,35 @@
 import {
   ArrowRight,
   ArrowUpRight,
-  BarChart3,
-  Cloud,
-  Cpu,
-  GitBranch,
-  Server,
+  Wallet,
+  Eye,
+  Pickaxe,
+  Send,
+  Shield,
+  Github,
 } from "lucide-react";
-import { SourceProviderLogo } from "../../../provider-catalog/ui";
 import { HomeScreenshotCarousel } from "./home-screenshot-carousel";
 import { HomeBenchmark } from "./home-benchmark";
-import { reviewRouterSourceCodeUrl } from "../../../site-identity/public";
+import { repoUrl, docsUrl } from "../../../site-identity/public";
 
 const workflow = [
   {
-    icon: GitBranch,
+    icon: Pickaxe,
     number: "01",
-    title: "Connect GitHub",
-    description: "Install the app. Approve the setup PR.",
+    title: "Mine",
+    description: "Open proof-of-work participation is the basis of the intended fair launch.",
   },
   {
-    icon: Cpu,
+    icon: Wallet,
     number: "02",
-    title: "Review in your CI",
-    description: "OpenCodeReview uses your chosen AI provider.",
+    title: "Own",
+    description: "Post-quantum spending and owner-controlled wallet recovery are designed into the payment lifecycle.",
   },
   {
-    icon: BarChart3,
+    icon: Send,
     number: "03",
-    title: "See the results",
-    description: "Findings, token usage and known cost data.",
+    title: "Pay",
+    description: "Parallel blocks form a ledger designed for fast everyday payments.",
   },
 ] as const;
 
@@ -38,18 +38,18 @@ export function HomeFeatures(): React.ReactElement {
     <>
       <section
         className="rr-home-section rr-home-engine rr-home-motion"
-        id="efficiency"
+        id="ownership"
         aria-labelledby="rr-engine-title"
       >
         <div className="rr-home-engine__intro">
           <div className="rr-home-engine__copy">
             <h2 id="rr-engine-title">
-              Purpose-built for code review
+              Ownership is the foundation
               <br />
-              <em>Not general agent loops</em>
+              <em>No inherited migration debt</em>
             </h2>
             <p>
-              Powered by the open-source <strong>OpenCodeReview</strong> engine.
+              Existing networks must address historical classical authorization. Qaspa is designed to begin with post-quantum ownership instead of migrating an old monetary history.
             </p>
           </div>
         </div>
@@ -58,19 +58,17 @@ export function HomeFeatures(): React.ReactElement {
 
       <section
         className="rr-home-section rr-home-insights rr-home-motion"
-        id="insights"
+        id="protocol"
         aria-labelledby="rr-insights-title"
       >
         <header className="rr-home-insights__heading">
           <h2 id="rr-insights-title">
-            Your models
+            A monetary architecture
             <br />
-            <em>Your usage</em>
+            <em>Built to last</em>
           </h2>
           <p>
-            Keep your subscription or API key. See what your review runs
-            actually report. Costs are shown when reported — unknown is not
-            zero.
+            A Rust blockDAG foundation, standardized post-quantum signatures, owner-controlled custody and an explicit path to optional receiver privacy.
           </p>
         </header>
         <HomeScreenshotCarousel />
@@ -83,9 +81,9 @@ export function HomeFeatures(): React.ReactElement {
       >
         <header className="rr-home-workflow__heading">
           <h2 id="rr-workflow-title">
-            Connect. Review. <em>Understand</em>
+            From genesis to <em>everyday payments</em>
           </h2>
-          <p>One familiar flow, not another tool you have to babysit.</p>
+          <p>One monetary lifecycle, designed around the owner.</p>
         </header>
         <ol className="rr-home-workflow__steps">
           {workflow.map(({ icon: Icon, number, title, description }) => (
@@ -100,51 +98,48 @@ export function HomeFeatures(): React.ReactElement {
           ))}
         </ol>
         <p className="rr-home-section-note">
-          Reviews execute in your GitHub Actions by default. The AI provider you
-          choose receives the review context sent by the workflow.
+          The public network and final release parameters are undergoing qualification. Controlled test-network evidence is available in the roadmap.
         </p>
       </section>
 
       <section
         className="rr-home-section rr-home-hosting rr-home-motion"
-        id="hosting"
+        id="roadmap"
         aria-labelledby="rr-hosting-title"
       >
         <header className="rr-home-hosting__heading">
           <h2 id="rr-hosting-title">
-            Hosted or self-hosted
+            Transparent by default
             <br />
-            <em>Always your choice</em>
+            <em>Private by choice</em>
           </h2>
         </header>
         <div className="rr-home-hosting__grid">
           <article className="rr-home-hosting__card rr-home-hosting__card--hosted">
             <div className="rr-home-hosting__card-head">
               <span className="rr-home-hosting__card-icon">
-                <Cloud size={24} aria-hidden="true" />
+                <Shield size={24} aria-hidden="true" />
               </span>
-              <h3>Hosted</h3>
-              <small>AVAILABLE</small>
+              <h3>Transparent PQ payments</h3>
+              <small>STAGE B · FIRST</small>
             </div>
             <p>
-              Start with ReviewRouter's free control plane, subject to fair-use
-              limits. Provider and CI costs are separate.
+              A fresh monetary history with a shared post-quantum payment, change and mining-reward contract. Self-custody and recoverability come first.
             </p>
-            <a href="/getting-started" className="rr-home-hosting__link">
-              Get started <ArrowRight size={17} aria-hidden="true" />
+            <a href={`${docsUrl}/QASPA_MVP.md`} className="rr-home-hosting__link">
+              Explore Stage B <ArrowRight size={17} aria-hidden="true" />
             </a>
           </article>
           <article className="rr-home-hosting__card rr-home-hosting__card--self">
             <div className="rr-home-hosting__card-head">
               <span className="rr-home-hosting__card-icon">
-                <Server size={24} aria-hidden="true" />
+                <Eye size={24} aria-hidden="true" />
               </span>
-              <h3>Self-hosted</h3>
-              <small>OPEN SOURCE</small>
+              <h3>Optional receiver privacy</h3>
+              <small>STAGE A · LATER</small>
             </div>
             <p>
-              Deploy the platform in your own infrastructure using the guided
-              setup.
+              One-time post-quantum receiving invoices on the same chain, designed to work with the released Stage B rules. Amounts remain public.
             </p>
             <a
               href={`${reviewRouterSourceCodeUrl}/tree/main/deploy/self-hosted`}
@@ -152,13 +147,13 @@ export function HomeFeatures(): React.ReactElement {
               rel="noopener noreferrer"
               className="rr-home-hosting__link"
             >
-              Deployment guide <ArrowUpRight size={17} aria-hidden="true" />
+              Explore Stage A <ArrowUpRight size={17} aria-hidden="true" />
             </a>
           </article>
         </div>
         <div className="rr-home-hosting__source">
-          <SourceProviderLogo provider="github" className="h-[18px] w-[18px]" />
-          <span>Open source, inspectable, extensible.</span>
+          <Github size={18} aria-hidden="true" />
+          <span>Open source, independently verifiable rules.</span>
           <a
             href={reviewRouterSourceCodeUrl}
             target="_blank"

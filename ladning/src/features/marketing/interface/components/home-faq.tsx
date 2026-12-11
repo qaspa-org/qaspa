@@ -5,24 +5,28 @@ import { useId, useState } from "react";
 
 const faqItems = [
   {
-    question: "Can I use my own AI subscription?",
-    answer:
-      "Yes. Connect a supported Codex or Claude subscription, or use a compatible provider API key.",
+    question: "What makes Qaspa different?",
+    answer: "Qaspa is designed to start a new monetary history with post-quantum authorization for payments and rewards, rather than importing classical balances and asking holders to migrate them later.",
   },
   {
-    question: "Is the platform really free?",
-    answer:
-      "The control plane is free to start under fair-use limits. Your AI provider or subscription and CI runners can have separate costs.",
+    question: "Does quantum-resistant mean unbreakable?",
+    answer: "No. Qaspa uses standardized ML-DSA for post-quantum signature work. State commitments, wallets, implementations and the full network still require their own security review and release qualification.",
   },
   {
-    question: "Where does my code go?",
-    answer:
-      "Review execution runs in your GitHub Actions by default. The selected AI provider receives the review context your workflow sends; ReviewRouter's control plane does not download your repository source by default.",
+    question: "How does Qaspa scale?",
+    answer: "The Rusty Kaspa blockDAG foundation and GHOSTDAG ordering allow parallel block processing. Qaspa-specific throughput, resource limits and fees need to be measured with post-quantum transactions.",
   },
   {
-    question: "Can I self-host?",
-    answer:
-      "Yes. ReviewRouter has a guided self-hosted deployment. You retain control of your infrastructure and settings.",
+    question: "Is Qaspa private?",
+    answer: "The first release targets transparent post-quantum payments. A later compatible wallet update is designed to add optional one-time receiver invoices. Amounts remain public; this is not full transaction anonymity.",
+  },
+  {
+    question: "Can I mine or use Qaspa today?",
+    answer: "The open-source code and controlled pilot tooling are available for development and testing. Public Testnet and Mainnet remain separate release milestones; do not use development builds to custody real assets.",
+  },
+  {
+    question: "What does a fair launch mean?",
+    answer: "The intended launch starts an independent monetary history, with open proof-of-work participation and no hidden premine or inherited privileged allocation. Actual decentralization must be measured.",
   },
 ] as const;
 
@@ -33,17 +37,17 @@ export function HomeFaq(): React.ReactElement {
   return (
     <section
       aria-labelledby="home-faq-title"
-      className="mx-auto w-[calc(100%-2rem)] max-w-4xl sm:w-[calc(100%-3rem)]"
+      id="faq" className="mx-auto w-[calc(100%-2rem)] max-w-4xl sm:w-[calc(100%-3rem)]"
     >
       <div className="rr-reveal text-center">
         <p className="font-mono text-xs font-semibold uppercase tracking-[0.22em] text-cyan-300">
-          Answers ///
+          QASPA ///
         </p>
         <h2
           id="home-faq-title"
           className="mt-3 text-3xl font-semibold tracking-tight text-cyan-50 sm:text-4xl"
         >
-          Short answers, clear control
+          Frequently asked questions
         </h2>
       </div>
 
