@@ -394,12 +394,35 @@ for fault in publish-cockpit link-helper; do
 done
 [ "$(readlink -f /usr/local/bin/qaspa-operator)" = "$NODE_BINS/$A_COMMIT/qaspa-operator" ] || fail "6) helper link moved despite the fault"
 pass "6) publication faults (Cockpit page, then helper link) each give final/failed with the record on A at stage finalizing; B keeps running"
+# Review 4900754771: while the update is unfinished, a same-A reinstall is refused and changes nothing.
+a_dest=$(mktemp -d)/a
+sudo -n bash "$NODE_BINS/$A_COMMIT/verify-node-role.sh" "$A_TAR" "$a_dest" "$A_SEAL" "$A_COMMIT" pq-devnet >/dev/null \
+    || fail "6) A's verifier rejected A for the reinstall attempt"
+unit_before=$(sudo -n sha256sum "$UNIT_FILE" | cut -d' ' -f1)
+inst_before=$(sudo -n sha256sum "$INSTANCE" | cut -d' ' -f1)
+inv_re=$(inv)
+run sudo -n "$H" install --from "$a_dest" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" --op-id "$(new_id)"
+obs reinstall-during-update exit "$code" result "$(tail -n 1 <<<"$out")"
+msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
+[ "$code" = 3 ] && [[ "$msg" == *"unfinished"* ]] && [ "$(sudo -n sha256sum "$UNIT_FILE" | cut -d' ' -f1)" = "$unit_before" ] \
+    && [ "$(sudo -n sha256sum "$INSTANCE" | cut -d' ' -f1)" = "$inst_before" ] && [ "$(inv)" = "$inv_re" ] \
+    || fail "6) same-A reinstall during an unfinished update: $code $out"
+sudo -n rm -rf "$(dirname "$a_dest")"
+pass "6) a same-A reinstall while the update is at stage finalizing is refused ('unfinished'); unit, record and invocation unchanged"
+# SIMULATED drift (labelled): the installed unit points back at A, as an older helper's same-A reinstall left it. The
+# finalize-only retry must restore B's unit from the sealed B, so record, unit and executable agree after a restart.
+sudo -n sed -i "s|$NODE_BINS/$B_COMMIT/|$NODE_BINS/$A_COMMIT/|g" "$UNIT_FILE"
+sudo -n systemctl daemon-reload
+[[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] || fail "6) simulated drift did not take effect"
+obs simulated-unit-drift unit_exec "$(exec_path)"
 inv_fin=$(inv)
 update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
 obs recovery step update exit "$code" result "$(tail -n 1 <<<"$out")"
 [ "$code" = 0 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] \
     && [[ "$(field operation.message <<<"$out")" == *"without a restart"* ]] && [ "$(inv)" = "$inv_fin" ] \
     || fail "6) finishing the publication: $code $out"
+[[ "$(exec_path)" == "$NODE_BINS/$B_COMMIT/"* ]] || fail "6) the finalize-only retry left the installed unit on $(exec_path)"
+pass "6) the finalize-only retry restored B's installed unit from the sealed B (no restart); record, unit and running executable agree"
 wait_identity recovery B
 after=$(fingerprint)
 daa6=$(field chain.virtual_daa_score <<<"$status")
@@ -423,6 +446,8 @@ s6=$("$H" status || true)
 [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(inv)" != "$inv6" ] \
     && [ "$(field service.status <<<"$s6")" = ok ] || fail "6) lifecycle after the update: $code $out"
 wait_identity recovery-restart B
+[ "$(sudo -n readlink "/proc/$(systemctl show "$UNIT" -p MainPID --value)/exe")" = "$NODE_BINS/$B_COMMIT/kaspad" ] \
+    || fail "6) after restart the unit does not run B's kaspad"
 rev=$("$H" config show | field revision)
 run sudo -n "$H" config set maxinpeers=16 --base-revision "$rev" --restart --op-id "$(new_id)"
 [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "6) reset maxinpeers=16: $code $out"
