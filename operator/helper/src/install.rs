@@ -45,7 +45,7 @@ pub struct Artifact {
     pub sums: BTreeMap<String, String>,
 }
 
-fn hex(s: &str, len: usize) -> bool {
+pub(crate) fn hex(s: &str, len: usize) -> bool {
     s.len() == len && s.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
@@ -358,11 +358,22 @@ pub fn publish_cockpit(art: &Artifact) -> Result<(), String> {
         fs::set_permissions(stage.join(&name), fs::Permissions::from_mode(0o644)).map_err(io("cockpit mode"))?;
     }
     fs::set_permissions(&stage, fs::Permissions::from_mode(0o755)).map_err(io("cockpit dir"))?;
-    if Path::new(COCKPIT_DIR).exists() {
-        fs::rename(COCKPIT_DIR, &old).map_err(io(COCKPIT_DIR))?;
+    swap_dir(&stage, Path::new(COCKPIT_DIR), &old)
+}
+
+/// Replace `dst` by `stage`, keeping the previous `dst` as `old` until the new one is in place. If the second rename
+/// fails the previous directory is put back, so `dst` is never left missing.
+pub fn swap_dir(stage: &Path, dst: &Path, old: &Path) -> Result<(), String> {
+    let had = dst.exists();
+    if had {
+        fs::rename(dst, old).map_err(io(dst.display()))?;
     }
-    fs::rename(&stage, COCKPIT_DIR).map_err(io(COCKPIT_DIR))?;
-    let _ = fs::remove_dir_all(&old);
+    if let Err(e) = fs::rename(stage, dst) {
+        let restored =
+            if had { fs::rename(old, dst).map(|_| "previous page restored").unwrap_or("previous page NOT restored") } else { "" };
+        return Err(format!("{}: {e}; {restored}", dst.display()));
+    }
+    let _ = fs::remove_dir_all(old);
     Ok(())
 }
 
@@ -615,6 +626,26 @@ mod tests {
         wrong["profile"]["chain_id"] = "00".repeat(32).into();
         let seal = write(&wrong);
         assert!(check_artifact(&dir, &seal, &commit, "pq-devnet").unwrap_err().contains("wrong profile"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review of ddad64ba, P2-5: a failed swap must not leave the page directory missing.
+    #[test]
+    fn failed_swap_restores_the_previous_directory() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (stage, dst, old) = (dir.join("stage"), dir.join("dst"), dir.join("old"));
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("index.html"), b"A").unwrap();
+        // The stage does not exist: the second rename fails and A's page must come back.
+        let err = swap_dir(&stage, &dst, &old).unwrap_err();
+        assert!(err.contains("previous page restored"), "{err}");
+        assert_eq!(fs::read(dst.join("index.html")).unwrap(), b"A");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("index.html"), b"B").unwrap();
+        swap_dir(&stage, &dst, &old).unwrap();
+        assert_eq!(fs::read(dst.join("index.html")).unwrap(), b"B");
+        assert!(!old.exists() && !stage.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -56,9 +56,24 @@ import tarfile
 archive, destination = sys.argv[1:]
 root = Path(destination).resolve()
 seen = set()
+# Bounds before any byte is written: the sealer writes a plain (uncompressed) tar, so no decompression is accepted,
+# and the declared sizes must fit a fixed cap and leave a reserve free on DEST's filesystem (a running node may share it).
+MAX_BYTES, MAX_MEMBERS, RESERVE = 512 << 20, 4096, 512 << 20
+override = os.environ.get("QASPA_VERIFY_MAX_BYTES", "")  # tests may only lower the cap
+if override.isdigit():
+    MAX_BYTES = min(MAX_BYTES, int(override))
 try:
-    with tarfile.open(archive, "r:*") as bundle:
-        for member in bundle.getmembers():
+    with tarfile.open(archive, "r:") as bundle:
+        members = bundle.getmembers()
+        if len(members) > MAX_MEMBERS:
+            raise SystemExit(f"artifact has {len(members)} entries, more than {MAX_MEMBERS}")
+        declared = sum(m.size for m in members if m.isfile())
+        if declared > MAX_BYTES:
+            raise SystemExit(f"artifact declares {declared} bytes, more than the {MAX_BYTES}-byte limit")
+        fs = os.statvfs(root)
+        if fs.f_bavail * fs.f_frsize < declared + RESERVE:
+            raise SystemExit(f"not enough space for {declared} bytes plus a {RESERVE}-byte reserve under {root}")
+        for member in members:
             name = PurePosixPath(member.name)
             if name.is_absolute() or ".." in name.parts:
                 raise SystemExit(f"unsafe artifact path: {member.name}")

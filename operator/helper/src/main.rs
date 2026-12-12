@@ -327,8 +327,14 @@ fn worker_active(paths: &Paths) -> Option<bool> {
 }
 
 fn worker_unit_alive(unit: &str) -> bool {
-    observe::unit_properties(unit)
-        .is_ok_and(|p| matches!(p.get("ActiveState").map(String::as_str), Some("active" | "activating" | "reloading")))
+    observe::unit_properties(unit).is_ok_and(|p| reservation_alive(&p))
+}
+
+/// A dispatched worker is alive while its unit runs or still has its start job queued (`systemd-run --no-block`
+/// returns with the job queued and the unit possibly still inactive).
+fn reservation_alive(p: &BTreeMap<String, String>) -> bool {
+    let queued = p.get("Job").is_some_and(|j| !j.is_empty() && j != "0");
+    queued || matches!(p.get("ActiveState").map(String::as_str), Some("active" | "activating" | "reloading"))
 }
 
 /// A pending record whose worker is gone (or from an earlier boot) is uncertain: the unit's actual
@@ -469,6 +475,36 @@ fn verified(action: UnitAction, before: &Value, after: &Value) -> bool {
         UnitAction::Start => active,
         UnitAction::Restart => active && after["invocation_id"] != before["invocation_id"],
         UnitAction::Stop => matches!(after["active_state"].as_str(), Some("inactive" | "failed")),
+    }
+}
+
+/// Start and restart succeed only when the same new invocation is still active after the readiness wait and the node
+/// verified the expected identity. A unit that crashed into an automatic restart, or a node that never answered with
+/// its identity, is a failed start, not a success with a note.
+fn started_outcome(after: &Value, later: &Value, rpc_ready_after_ms: Option<u64>) -> (&'static str, Option<&'static str>, String) {
+    if !settled_unit(later) {
+        let message = format!(
+            "the unit is not settled after the readiness wait: {} ({}), job {}; re-observe the unit and its journal",
+            later["active_state"], later["sub_state"], later["job_active"]
+        );
+        return ("uncertain", None, message);
+    }
+    if later["active_state"] != "active" || later["invocation_id"] != after["invocation_id"] {
+        let message = format!(
+            "the unit did not stay running: now {} ({}), invocation {} -> {} (see status and journal)",
+            later["active_state"], later["sub_state"], after["invocation_id"], later["invocation_id"]
+        );
+        return ("final", Some("failed"), message);
+    }
+    match rpc_ready_after_ms {
+        None => (
+            "final",
+            Some("failed"),
+            "lifecycle: running with a new invocation; node RPC identity: not verified within 60s (see status and journal)".into(),
+        ),
+        Some(ms) => {
+            ("final", Some("succeeded"), format!("unit running with a new invocation; node RPC identity verified after {ms} ms"))
+        }
     }
 }
 
@@ -619,15 +655,10 @@ async fn transition(config: &Config, run: &mut Running, action: UnitAction) -> (
         Ok(()) if !verified(action, &before, &after) => {
             ("final", Some("failed"), format!("systemctl {verb} returned, but the unit is {}", after["state"]))
         }
+        Ok(()) if action == UnitAction::Stop => ("final", Some("succeeded"), "unit stopped".into()),
         Ok(()) => {
-            let mut message = format!("unit {}", if action == UnitAction::Stop { "stopped" } else { "running with a new invocation" });
-            if action != UnitAction::Stop {
-                run.op.rpc_ready_after_ms = wait_rpc(config).await;
-                if run.op.rpc_ready_after_ms.is_none() {
-                    message.push_str("; expected node RPC identity was not verified within 60s (see status and journal)");
-                }
-            }
-            ("final", Some("succeeded"), message)
+            run.op.rpc_ready_after_ms = wait_rpc(config).await;
+            started_outcome(&after, &unit_snapshot(&config.unit), run.op.rpc_ready_after_ms)
         }
     };
     run.op.after = unit_snapshot(&config.unit);
@@ -729,8 +760,9 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
     if let Err(e) = run.persist() {
         return (response("failed", e, json!({})), 1);
     }
+    // The lock is held until systemd-run has returned: by then the worker unit exists with its start job queued, so
+    // no other operation can find the reservation without a live worker and mark it uncertain in between.
     let Running { _lock, paths: _, store: _, op: reserved } = *run;
-    drop(_lock);
     let exe = std::env::current_exe().map_err(|e| e.to_string());
     let dispatched = match exe {
         Err(e) => Err(e),
@@ -748,9 +780,8 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
             .and_then(|out| if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }),
     };
     if let Err(e) = dispatched {
-        // Nothing ran: close the reservation as failed if it is still ours to close.
-        if let Ok(Some(_lock)) = lock_waiting(&paths, Duration::from_secs(5)).await
-            && let Ok(mut current) = load_store(&paths)
+        // Nothing ran: close the reservation as failed; we still hold the lock.
+        if let Ok(mut current) = load_store(&paths)
             && let Some(r) = current.recent.iter_mut().find(|o| o.id == id && o.submitted)
         {
             r.state = "final".into();
@@ -760,8 +791,10 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
             r.updated_at = timestamp(now_ms());
             let _ = save_store(&paths, &mut current);
         }
+        drop(_lock);
         return (response("failed", e, json!({ "operation_id": id })), 1);
     }
+    drop(_lock);
     for _ in 0..50 {
         if let Some(op) = load_store(&paths).ok().and_then(|s| s.recent.into_iter().find(|o| o.id == id))
             && !op.submitted
@@ -863,6 +896,10 @@ async fn run(cli: &Cli) -> (Value, u8) {
         Cmd::Op { id } => operation_view(&config, id.as_deref()),
         Cmd::Config { command: ConfigCmd::Show } => (config_view(&config, &observe::service_view(&config.unit)), 0),
         Cmd::Act { .. } | Cmd::Config { .. } | Cmd::Update { .. } if !is_root() => refused_not_root(),
+        Cmd::Update { to, .. } if update::valid_inputs(&to.expect_seal, &to.expect_commit).is_err() => {
+            let e = update::valid_inputs(&to.expect_seal, &to.expect_commit).unwrap_err();
+            (response("invalid", e, json!({})), 2)
+        }
         Cmd::Update { to, op } if op.detach => {
             let params = update::params(&to.artifact, &to.expect_seal, &to.expect_commit);
             let args = vec![
@@ -1062,6 +1099,40 @@ mod tests {
         let store: Store = serde_json::from_str(old).unwrap();
         assert_eq!(store.recent[0].params, Value::Null);
         assert!(!store.recent[0].submitted);
+    }
+
+    /// Review of ddad64ba, P2-3: a reservation whose worker unit has only a queued start job is alive.
+    #[test]
+    fn reservation_with_a_queued_start_job_is_alive() {
+        let p = |s: &str| observe::parse_unit_show(s);
+        assert!(reservation_alive(&p("LoadState=loaded\nActiveState=inactive\nJob=17\n")));
+        assert!(reservation_alive(&p("ActiveState=activating\nJob=\n")));
+        assert!(!reservation_alive(&p("LoadState=loaded\nActiveState=inactive\nJob=\n")));
+        assert!(!reservation_alive(&p("LoadState=not-found\nActiveState=inactive\n")));
+        let mut reserved = op("op-00000005", "boot-a");
+        reserved.submitted = true;
+        reserved.worker_unit = Some("qaspa-operator-op-op-00000005.service".into());
+        let mut store = Store { schema: String::new(), recent: vec![reserved] };
+        let queued = |_: &str| reservation_alive(&p("LoadState=loaded\nActiveState=inactive\nJob=17\n"));
+        assert!(!reconcile(&mut store, Some(false), "boot-a", queued));
+        assert_eq!(store.recent[0].state, "pending");
+    }
+
+    /// Review of ddad64ba, P2-4: start/restart is not `succeeded` when the unit crashed or identity was never verified.
+    #[test]
+    fn start_succeeds_only_when_running_and_verified() {
+        let after = json!({ "active_state": "active", "invocation_id": "b", "job_active": false });
+        assert_eq!(started_outcome(&after, &after, Some(900)).1, Some("succeeded"));
+        assert_eq!(started_outcome(&after, &after, None).1, Some("failed"), "identity never verified");
+        let crashed = json!({ "active_state": "activating", "sub_state": "auto-restart", "invocation_id": "c", "job_active": false });
+        assert_eq!(started_outcome(&after, &crashed, Some(900)).0, "uncertain", "late failure into an automatic restart");
+        let transition = json!({ "active_state": "active", "invocation_id": "b", "job_active": true });
+        assert_eq!(started_outcome(&after, &transition, Some(900)).0, "uncertain", "a manager job is still active");
+        let failed = json!({ "active_state": "failed", "invocation_id": "b", "job_active": false });
+        assert_eq!(started_outcome(&after, &failed, Some(900)).1, Some("failed"), "settled late failure");
+        let replaced = json!({ "active_state": "active", "invocation_id": "c", "job_active": false });
+        assert_eq!(started_outcome(&after, &replaced, Some(900)).1, Some("failed"), "restarted by systemd meanwhile");
+        assert_eq!(started_outcome(&after, &json!({ "status": "unavailable" }), Some(900)).0, "uncertain");
     }
 
     #[test]

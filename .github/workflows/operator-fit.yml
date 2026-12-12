@@ -47,8 +47,10 @@ jobs:
         with:
           key: operator-fit
       - name: Helper unit tests
+        shell: bash  # explicit bash runs with -o pipefail: a failing test fails the step through tee
         run: cargo test --release --locked -p qaspa-operator 2>&1 | tee "$OUT/evidence/helper-unit-tests.log"
       - name: Node-role release tooling tests
+        shell: bash  # explicit bash runs with -o pipefail: a failing test fails the step through tee
         run: python3 operator/release/test_node_role.py -v 2>&1 | tee "$OUT/evidence/release-tooling-tests.log"
       - name: Build the node role and the fixture miner from this commit
         shell: bash

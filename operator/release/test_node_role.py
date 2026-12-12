@@ -285,6 +285,26 @@ class NodeRoleTest(unittest.TestCase):
         self.assertFalse((dest.parent / escape).exists())
 
     @linux_only
+    def test_compressed_tar_is_rejected_before_extraction(self):
+        """Review of ddad64ba, P2-6: only the sealer's plain tar is read; no decompression."""
+        import gzip
+        path = self.fresh("compressed").with_suffix(".tar.gz")
+        path.write_bytes(gzip.compress(self.tar.read_bytes()))
+        proc, dest = self.verify(path)
+        self.assert_rejected(proc, dest, "extraction failed: ReadError")
+
+    @linux_only
+    def test_oversized_artifact_is_rejected_before_extraction(self):
+        """Review P2-6: declared sizes are bounded before any byte is written (cap lowered for the test)."""
+        dest = self.fresh("dest")
+        args = (self.tar, dest, self.seal, self.commit, "pq-devnet")
+        proc = run("bash", VERIFY, *args, env={**os.environ, "QASPA_VERIFY_MAX_BYTES": "1024"})
+        self.assert_rejected(proc, dest, "more than the 1024-byte limit")
+        proc = run("bash", VERIFY, *args[:1], self.fresh("dest"), *args[2:],
+                   env={**os.environ, "QASPA_VERIFY_MAX_BYTES": str(1 << 40)})
+        self.assertEqual(proc.returncode, 0, "a larger value must not raise the cap above the default: " + proc.stderr)
+
+    @linux_only
     def test_wrong_commit_is_rejected(self):
         proc, dest = self.verify(self.tar, None, "0" * 40)
         self.assert_rejected(proc, dest, "is not the expected " + "0" * 40)

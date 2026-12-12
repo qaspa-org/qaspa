@@ -304,31 +304,49 @@ function refreshJournal() {
     });
 }
 
+/* A structured helper error (for example invalid_config, exit 2) is a JSON result, not a status: it never replaces
+ * the last valid snapshot, whose request time keeps ageing so its values turn stale. */
+function statusError(message) {
+    $("load-error").hidden = false;
+    $("load-error").textContent = "Status unavailable: " + message;
+    renderFreshness();
+}
+
+function validStatus(s) {
+    return Boolean(s) && s.schema === "qaspa.operator.status.v1" && typeof s.stale_after_ms === "number" &&
+        Boolean(s.target && s.service && s.chain && s.disk);
+}
+
 function refresh() {
     const startedAt = performance.now();
     return helper(["status"], "try").then(s => {
         if (lastStatusRequestStartedAt !== null && startedAt < lastStatusRequestStartedAt)
             return;
-        lastStatus = s;
-        lastStatusRequestStartedAt = startedAt;
-        $("load-error").hidden = true;
-        setText("target-unit", s.target.unit);
-        setText("target-profile", s.target.profile);
-        renderService(s.service);
-        renderRestartChoice(s.service);
-        renderChain(s.chain);
-        renderDisk(s.disk);
-        renderConfig(s.config);
-        renderInstall(s.install);
-        if (!pollingOp && !holdLocal)
-            renderOperation(s.operation);
-        renderFreshness();
+        if (!validStatus(s)) {
+            statusError(s ? `${s.result || s.schema || "unexpected result"}: ${s.message || "no message"}` : "no JSON result");
+            return;
+        }
+        try {
+            lastStatus = s;
+            lastStatusRequestStartedAt = startedAt;
+            setText("target-unit", s.target.unit);
+            setText("target-profile", s.target.profile);
+            renderService(s.service);
+            renderRestartChoice(s.service);
+            renderChain(s.chain);
+            renderDisk(s.disk);
+            renderConfig(s.config);
+            renderInstall(s.install);
+            if (!pollingOp && !holdLocal)
+                renderOperation(s.operation);
+            $("load-error").hidden = true;
+            renderFreshness();
+        } catch (e) {
+            statusError("status could not be rendered: " + e.message);
+            return;
+        }
         return refreshJournal();
-    }, ex => {
-        $("load-error").hidden = false;
-        $("load-error").textContent = "Status unavailable: " + (ex.message || ex.problem);
-        renderFreshness();
-    });
+    }, ex => statusError(ex.message || ex.problem));
 }
 
 function trackOperation(id) {
