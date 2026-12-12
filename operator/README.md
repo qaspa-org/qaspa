@@ -1,7 +1,7 @@
-# Qaspa operator: node role (contract v1)
+# Qaspa operator: node and node + Bridge roles (contract v1)
 
 Execution order and scope: `docs/product/execution/OPERATOR_ONBOARDING_GOAL.md`. This file is the contract
-and install runbook for the node-only role. Bridge and the full runbook follow in later steps.
+and install runbook for the node-only role and the node + Bridge role (section 6). The full runbook follows later.
 
 ## 1. Artifact and trust (decision)
 
@@ -17,8 +17,10 @@ in the same format as the Services release bundle (#55, `services/release-bundle
 - the same extraction rules as `verify_bundle` (regular files and directories only, no links, no absolute or `..`
   paths, no duplicates, destination must not exist and is removed on rejection).
 
-Payload: `built-cli/{kaspad,kaspa-cli,qaspa-operator}`, `operator/cockpit/qaspa/*`, `operator/systemd/qaspa-node.service`,
-`operator/config/{operator.json,node.env}`, `operator/release/verify-node-role.sh`. Manifest schema
+Payload: `built-cli/{kaspad,kaspa-cli,qaspa-operator,stratum-bridge}`, `operator/cockpit/qaspa/*`,
+`operator/systemd/{qaspa-node,qaspa-bridge}.service`, `operator/config/{operator.json,node.env}`,
+`operator/release/verify-node-role.sh`. `stratum-bridge` is the existing Bridge (`bridge/`, unchanged, default features)
+as one more closed-set component; it stays inert (no unit, settings or port) unless the node + Bridge role is chosen. Manifest schema
 `qaspa.operator.node-role.v1` (role `node`, profile, `node_db_version`, components, limitations).
 
 Why a separate role artifact in the same format instead of a subset sealed by `release.py`:
@@ -80,12 +82,13 @@ adopted or cleaned up. systemd is the only lifecycle owner; never run the same d
 
 | Command | Privilege | Result |
 |---|---|---|
-| `qaspa-operator status` | none | `qaspa.operator.status.v1`: target, service, chain, disk, `config`, `install`, latest operation |
-| `qaspa-operator config show` | none | `qaspa.operator.config-view.v1`: revision, saved and effective values, `restart_required` |
-| `qaspa-operator journal [--lines N≤500]` | none (journal access) | bounded journal tail |
+| `qaspa-operator status` | none | `qaspa.operator.status.v1`: target, service, chain, disk, `config`, `install`, latest operation, `bridge` |
+| `qaspa-operator config show [--service node\|bridge]` | none | `qaspa.operator.config-view.v1`: revision, saved and effective values, `restart_required` |
+| `qaspa-operator journal [--lines N≤500] [--service node\|bridge]` | none (journal access) | bounded journal tail |
+| `sudo qaspa-operator bridge setup [--op-id ID] [--detach]` | root | own the Bridge unit for the installed artifact (section 6); never starts it |
 | `qaspa-operator op [--id ID]` | none | a retained operation; an unknown or expired ID executes nothing (exit 6) |
-| `sudo qaspa-operator act start\|stop\|restart [--op-id ID] [--detach]` | root | lifecycle under the host lock; restart never starts a stopped unit; start/restart succeed only if the new invocation is still active after the readiness wait and the node verified its identity |
-| `sudo qaspa-operator config set K=V… --base-revision REV [--restart] [--op-id ID] [--detach]` | root | validate, save atomically, optionally restart a running unit |
+| `sudo qaspa-operator act start\|stop\|restart [--service node\|bridge] [--op-id ID] [--detach]` | root | lifecycle under the host lock; restart never starts a stopped unit; start/restart succeed only if the new invocation is still active after the readiness wait and the node verified its identity |
+| `sudo qaspa-operator config set K=V… --base-revision REV [--restart] [--service node\|bridge] [--op-id ID] [--detach]` | root | validate, save atomically, optionally restart a running unit |
 | `sudo …/qaspa-operator install --from DIR --expect-seal S --expect-commit C [--op-id ID]` | root | install or resume from a verified extraction |
 | `sudo qaspa-operator update --artifact TAR --expect-seal S --expect-commit C [--op-id ID] [--detach]` | root | update the owned instance to another sealed artifact (section 5) |
 
@@ -148,3 +151,49 @@ A started; the outcome is still `failed`. With different DB versions A is not re
 the data and the journal are kept for the existing restore path; nothing is reset or deleted. An interrupted
 update leaves its operation `uncertain`; the same ID never runs again, and a new `update` with a new ID resumes
 from the recorded stage and the actual unit (B's verified node-bin is reused, not rewritten).
+
+## 6. Node + Bridge role
+
+The existing Stratum Bridge (`bridge/` crate, unchanged) runs as the second unit of the same installation,
+`qaspa-bridge.service`, in external node mode against the owned node's loopback gRPC. Same contract as the node:
+
+- **Setup.** `bridge setup` (or "Set up Bridge" on the page) requires a completed owned node installation and
+  `stratum-bridge` in its node-bin with a matching `SHA256SUMS` entry. It renders the unit from the template embedded
+  in the helper (`operator/systemd/qaspa-bridge.service`, `DynamicUser`, `ProtectSystem=strict`), with this
+  installation's marker, writes default settings if there are none, and enables it at boot. It never starts the Bridge.
+- **Ownership.** The Bridge unit is ours only with this installation's marker; a `qaspa-bridge.service` without it,
+  or loaded from another path, is foreign: setup, start, stop, restart and settings are refused, nothing is adopted. An
+  existing `/etc/qaspa/bridge.yaml` that is not the canonical form is not overwritten. A Stratum or dashboard port held
+  by another process refuses setup. Starting the Bridge never starts a stopped node (`After=` only).
+- **Lifecycle.** `act start|stop|restart --service bridge`, under the same host lock and operation records. A start
+  succeeds only when the new invocation stays active and the Bridge's own `/api/stats` answers: its web listener opens
+  only after the Bridge connected to the node and verified the expected identity. The Stratum listener opens after
+  the node reports synced; `status` shows whether it is listening.
+- **Observation.** `status.bridge.stats` is the Bridge's `/api/stats` DTO from `127.0.0.1:3030`, unchanged, with source and
+  time. It is not the software miner's `/stats`. The page shows payout addresses in full. Accepted shares are the
+  Bridge's share accounting, never a received or spendable reward (that needs block acceptance, coinbase maturity
+  and the Wallet).
+
+Bridge settings table (`config show|set --service bridge`), saved in `/etc/qaspa/bridge.yaml` in the Bridge's own
+`config.yaml` format, rendered by the helper in one canonical form. Any other content is `invalid` for the operator.
+At start the unit copies the file to `/run/qaspa-bridge/bridge.yaml` and the Bridge reads that copy, so effective
+values are what the running process read; `restart_required` compares them. The Bridge's own config-write endpoint
+is not used (no per-instance metrics listener, `RKSTRATUM_ALLOW_CONFIG_WRITE` unset).
+
+| Key | Kind | Allowed | Apply |
+|---|---|---|---|
+| profile | bootstrap-only | pq-devnet: `expected_pq_identity` from the helper's trusted chain and genesis (PQ payouts only) | install |
+| node_rpc | read-only | the owned node's loopback gRPC (`kaspad_address`) | — |
+| dashboard_listen | read-only | `127.0.0.1:3030` (the Bridge web listener has no authentication) | — |
+| stratum_listen | editable | `127.0.0.1:PORT` (this host) or `0.0.0.0:PORT` (miners on the network), PORT 1024–65535, not 3030/9090/16610/16611/17610; default `127.0.0.1:5555` | restart |
+| min_share_diff | editable | integer 1–1048576, default 4096 | restart |
+| var_diff | editable | true, false; default true | restart |
+| shares_per_min | editable | integer 1–120, default 20 | restart |
+
+Refusals and conflicts follow section 4: unknown keys and invalid values (exit 2) and fixed keys (exit 3) before any
+write; a stale `--base-revision` is a recorded conflict (exit 4); `bridge.yaml.prev` keeps the previous working file.
+
+Update: `update` moves the node to B; the Bridge unit keeps the node-bin it was rendered for (node-bin A is kept)
+and `status.bridge.binary.matches_installed` turns false. `bridge setup` re-renders it for the installed artifact; it
+runs B's Bridge after its next restart. An installation updated from an artifact without the Bridge has no
+`stratum-bridge` in node-bin; setup is refused until an artifact with the Bridge is installed or updated to.
