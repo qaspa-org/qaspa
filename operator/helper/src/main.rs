@@ -239,10 +239,14 @@ fn unit_snapshot(unit: &str) -> Value {
     observe::service_view(unit)
 }
 
+fn rpc_identity_ready(chain: &Value) -> bool {
+    chain["status"] == "ok" && chain["identity"]["match"] == true
+}
+
 async fn wait_rpc(config: &Config) -> Option<u64> {
     let started = std::time::Instant::now();
     while started.elapsed() < RPC_READY_WAIT {
-        if observe::chain_view(&config.rpc_url, &config.profile).await["status"] == "ok" {
+        if rpc_identity_ready(&observe::chain_view(&config.rpc_url, &config.profile).await) {
             return Some(started.elapsed().as_millis() as u64);
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -250,15 +254,30 @@ async fn wait_rpc(config: &Config) -> Option<u64> {
     None
 }
 
-async fn systemctl(action: Action, unit: &str) -> Result<(), String> {
+enum ActionError {
+    Failed(String),
+    Uncertain(String),
+}
+
+async fn systemctl(action: Action, unit: &str) -> Result<(), ActionError> {
     let mut command = tokio::process::Command::new("systemctl");
-    command.args([action.verb(), unit]).kill_on_drop(true);
+    command.args(["--job-mode=fail", action.verb(), unit]).kill_on_drop(true);
     match tokio::time::timeout(ACTION_TIMEOUT, command.output()).await {
-        Err(_) => Err(format!("systemctl {} did not finish within {}s", action.verb(), ACTION_TIMEOUT.as_secs())),
-        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err(ActionError::Uncertain(format!(
+            "systemctl {} did not finish within {}s; re-observe the unit and its pending job",
+            action.verb(),
+            ACTION_TIMEOUT.as_secs()
+        ))),
+        Ok(Err(e)) => Err(ActionError::Uncertain(e.to_string())),
         Ok(Ok(out)) if out.status.success() => Ok(()),
-        Ok(Ok(out)) => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+        Ok(Ok(out)) => Err(ActionError::Failed(String::from_utf8_lossy(&out.stderr).trim().to_owned())),
     }
+}
+
+/// A new operation may only act on an observed, settled unit. A timed-out
+/// systemctl client can leave a manager job behind after the host lock is released.
+fn settled_unit(view: &Value) -> bool {
+    view["job_active"] == false && matches!(view["active_state"].as_str(), Some("active" | "inactive" | "failed"))
 }
 
 /// Precondition on the actual unit state. `systemctl restart` would start a stopped unit,
@@ -267,6 +286,9 @@ fn precondition(action: Action, before: &Value) -> Option<(&'static str, &'stati
     let state = before["state"].as_str().unwrap_or("unknown");
     match (action, state) {
         (_, "not_installed") => Some(("refused", "the unit is not installed")),
+        _ if !settled_unit(before) => {
+            Some(("refused", "unit state is unavailable or a systemd job is in progress; re-observe before acting"))
+        }
         (Action::Restart, s) if s != "running" => {
             Some(("refused", "the unit is not running; restart would start it, use start explicitly"))
         }
@@ -349,9 +371,21 @@ async fn act(config: &Config, action: Action, op_id: Option<String>) -> (Value, 
         let after = unit_snapshot(&config.unit);
         op.state = "final".into();
         match result {
-            Err(e) => {
+            Err(ActionError::Uncertain(e)) => {
+                op.state = "uncertain".into();
+                op.message = e;
+            }
+            Err(ActionError::Failed(e)) if !settled_unit(&after) => {
+                op.state = "uncertain".into();
+                op.message = format!("{e}; re-observe the unit and its pending job");
+            }
+            Err(ActionError::Failed(e)) => {
                 op.outcome = Some("failed".into());
                 op.message = e;
+            }
+            Ok(()) if !settled_unit(&after) => {
+                op.state = "uncertain".into();
+                op.message = "systemctl returned, but unit state is unavailable or a systemd job is in progress".into();
             }
             Ok(()) if !verified(action, &before, &after) => {
                 op.outcome = Some("failed".into());
@@ -363,7 +397,7 @@ async fn act(config: &Config, action: Action, op_id: Option<String>) -> (Value, 
                 if action != Action::Stop {
                     op.rpc_ready_after_ms = wait_rpc(config).await;
                     if op.rpc_ready_after_ms.is_none() {
-                        op.message.push_str("; node RPC did not answer within 60s (see status and journal)");
+                        op.message.push_str("; expected node RPC identity was not verified within 60s (see status and journal)");
                     }
                 }
             }
@@ -553,13 +587,36 @@ mod tests {
 
     #[test]
     fn restart_never_starts_a_stopped_unit() {
-        let stopped = json!({ "state": "stopped" });
+        let stopped = json!({ "state": "stopped", "active_state": "inactive", "job_active": false });
         assert_eq!(precondition(Action::Restart, &stopped).unwrap().0, "refused");
         assert_eq!(precondition(Action::Stop, &stopped).unwrap().0, "succeeded");
         assert!(precondition(Action::Start, &stopped).is_none());
-        let running = json!({ "state": "running" });
+        let running = json!({ "state": "running", "active_state": "active", "job_active": false });
         assert!(precondition(Action::Restart, &running).is_none());
         assert_eq!(precondition(Action::Start, &running).unwrap().0, "succeeded");
+    }
+
+    #[test]
+    fn rpc_readiness_requires_verified_identity() {
+        assert!(!rpc_identity_ready(&json!({ "status": "ok", "identity": { "match": false } })));
+        assert!(!rpc_identity_ready(&json!({ "status": "ok" })));
+        assert!(!rpc_identity_ready(&json!({ "status": "unavailable", "identity": { "match": true } })));
+        assert!(rpc_identity_ready(&json!({ "status": "ok", "state": "syncing", "identity": { "match": true } })));
+    }
+
+    #[test]
+    fn conflicting_manager_job_or_unknown_state_refuses_new_action() {
+        for snapshot in [
+            json!({ "state": "running", "active_state": "active", "job_active": true }),
+            json!({ "state": "starting", "active_state": "activating", "job_active": false }),
+            json!({ "state": "stopping", "active_state": "deactivating", "job_active": false }),
+            json!({ "state": "running", "active_state": "active" }),
+            json!({ "status": "unavailable" }),
+        ] {
+            for action in [Action::Start, Action::Stop, Action::Restart] {
+                assert_eq!(precondition(action, &snapshot).unwrap().0, "refused", "{snapshot}");
+            }
+        }
     }
 
     #[test]

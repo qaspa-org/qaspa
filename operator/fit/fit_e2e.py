@@ -179,6 +179,31 @@ class Fit:
                    self.invocation())
         self.check("disk is a filesystem measurement", "bytes" in self.text(frame, "disk-available"), self.text(frame, "disk-available"))
         self.receipt["status_sample"] = status
+        # Exercise the installed page's actual freshness renderer, independently of the
+        # server/browser wall-clock offset. Restore the live state before returning.
+        freshness = page.frame(name=FRAME).evaluate("""() => {
+            const savedStatus = lastStatus;
+            const savedStartedAt = lastStatusRequestStartedAt;
+            try {
+                const badges = [];
+                for (const offset of [-3600000, 3600000]) {
+                    lastStatus = { ...savedStatus, observed_at_ms: Date.now() + offset };
+                    lastStatusRequestStartedAt = performance.now();
+                    renderFreshness();
+                    badges.push($("freshness").textContent);
+                    lastStatusRequestStartedAt = performance.now() - savedStatus.stale_after_ms - 1000;
+                    renderFreshness();
+                    badges.push($("freshness").textContent);
+                }
+                return badges;
+            } finally {
+                lastStatus = savedStatus;
+                lastStatusRequestStartedAt = savedStartedAt;
+                renderFreshness();
+            }
+        }""")
+        self.check("freshness uses elapsed request time, not server wall clock",
+                   freshness == ["fresh", "stale", "fresh", "stale"], freshness)
         self.screenshot(page, "status")
         daa2 = int(self.wait_text(frame, "chain-daa", lambda v: v.isdigit() and int(v) > daa1, timeout=60, what="DAA advance"))
         self.check("DAA advances on the page", daa2 > daa1, [daa1, daa2])

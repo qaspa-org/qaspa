@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(5);
 const UNIT_PROPERTIES: &str =
-    "LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,InvocationID,NRestarts,ExecMainStatus,ActiveEnterTimestamp";
+    "LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,InvocationID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,Job";
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()
@@ -53,7 +53,7 @@ pub fn parse_unit_show(text: &str) -> BTreeMap<String, String> {
 /// Raw systemd properties of the unit, read without privilege.
 pub fn unit_properties(unit: &str) -> Result<BTreeMap<String, String>, String> {
     let output = Command::new("systemctl")
-        .args(["show", unit, "--property", UNIT_PROPERTIES])
+        .args(["show", unit, "--all", "--property", UNIT_PROPERTIES])
         .output()
         .map_err(|e| format!("systemctl unavailable: {e}"))?;
     if !output.status.success() {
@@ -76,6 +76,12 @@ pub fn service_state(props: &BTreeMap<String, String>) -> &'static str {
         "failed" => "fault",
         _ => "unknown",
     }
+}
+
+/// systemctl show --all prints an empty Job value when no job is attached.
+fn job_active(props: &BTreeMap<String, String>) -> Option<bool> {
+    let value = props.get("Job")?;
+    if value.is_empty() { Some(false) } else { value.parse::<u32>().ok().map(|id| id != 0) }
 }
 
 pub fn service_view(unit: &str) -> Value {
@@ -105,6 +111,7 @@ pub fn service_view(unit: &str) -> Value {
         "main_pid": main_pid,
         "invocation_id": text("InvocationID"),
         "restarts": number("NRestarts"),
+        "job_active": job_active(&props),
         "active_since": text("ActiveEnterTimestamp"),
     })
 }
@@ -261,6 +268,15 @@ mod tests {
         assert_eq!(service_state(&props("loaded", "inactive")), "stopped");
         assert_eq!(service_state(&props("loaded", "failed")), "fault");
         assert_eq!(service_state(&props("not-found", "inactive")), "not_installed");
+    }
+
+    #[test]
+    fn unit_job_distinguishes_idle_pending_and_unknown() {
+        assert_eq!(job_active(&parse_unit_show("Job=\n")), Some(false));
+        assert_eq!(job_active(&parse_unit_show("Job=0\n")), Some(false));
+        assert_eq!(job_active(&parse_unit_show("Job=42\n")), Some(true));
+        assert_eq!(job_active(&parse_unit_show("Job=invalid\n")), None);
+        assert_eq!(job_active(&parse_unit_show("ActiveState=active\n")), None);
     }
 
     #[test]

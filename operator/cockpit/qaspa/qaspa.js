@@ -7,6 +7,7 @@ const POLL_MS = 5000;
 const OP_KEY = "qaspa-operator-pending-op";
 
 let lastStatus = null;
+let lastStatusRequestStartedAt = null;
 let pollingOp = null;
 let holdLocal = false; /* keep a local rejection visible until the next action */
 let superuser = null; /* Cockpit's session access: "none", "init" or the active superuser bridge */
@@ -69,8 +70,9 @@ function bytes(n) {
 function renderFreshness() {
     if (!lastStatus)
         return;
-    const age = Date.now() - lastStatus.observed_at_ms;
-    setText("observed-at", `${lastStatus.observed_at} (${Math.max(0, Math.round(age / 1000))}s ago)`);
+    // Server wall time is useful for display, not for measuring local elapsed time.
+    const age = performance.now() - lastStatusRequestStartedAt;
+    setText("observed-at", `${lastStatus.observed_at} (request age ${Math.max(0, Math.round(age / 1000))}s)`);
     if (age > lastStatus.stale_after_ms)
         setBadge("freshness", "stale", "bad");
     else
@@ -145,8 +147,12 @@ function refreshJournal() {
 }
 
 function refresh() {
+    const startedAt = performance.now();
     return helper(["status"], "try").then(s => {
+        if (lastStatusRequestStartedAt !== null && startedAt < lastStatusRequestStartedAt)
+            return;
         lastStatus = s;
+        lastStatusRequestStartedAt = startedAt;
         $("load-error").hidden = true;
         setText("target-unit", s.target.unit);
         setText("target-profile", s.target.profile);

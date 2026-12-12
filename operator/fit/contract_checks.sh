@@ -49,6 +49,45 @@ wait "$holder"
 [ "$code" = 4 ] && [ "$(field result <<<"$out")" = conflict ] && [ "$(inv)" = "$first" ] || fail "lock conflict: $out"
 pass "a held operation lock makes a concurrent action conflict without touching the unit"
 
+# A disposable unit in this installed VM, not the Qaspa node. Its start job
+# outlives the helper's 150s client deadline. Check the durable uncertain receipt
+# and refusal to replace the manager job, then clean up only this fixture.
+(
+    fixture=$(mktemp -d)
+    slow="qaspa-fit-pending-$(cat /proc/sys/kernel/random/uuid).service"
+    unit_file="/run/systemd/system/$slow"
+    cleanup() {
+        sudo -n systemctl stop "$slow" >/dev/null 2>&1 || true
+        sudo -n rm -f "$unit_file"
+        sudo -n systemctl daemon-reload
+        sudo -n rm -rf "$fixture"
+    }
+    trap cleanup EXIT
+    printf '[Service]\nType=simple\nExecStartPre=/bin/sleep 240\nExecStart=/bin/sleep infinity\nTimeoutStartSec=300s\n' \
+        | sudo -n tee "$unit_file" >/dev/null
+    sudo -n systemctl daemon-reload
+    python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c.update(unit=sys.argv[1], state_dir=sys.argv[2]); json.dump(c, open(sys.argv[3],"w"))' \
+        "$slow" "$fixture/state" "$fixture/config.json"
+    slow_id=$(cat /proc/sys/kernel/random/uuid)
+    run sudo -n "$H" --config "$fixture/config.json" act start --op-id "$slow_id"
+    [ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] \
+        && [ -z "$(field operation.outcome <<<"$out")" ] || fail "slow action timeout: $code $out"
+    job=$(systemctl show "$slow" -p Job --value)
+    [ -n "$job" ] && [ "$job" != 0 ] || fail "manager job did not outlive the timed-out client"
+    run sudo -n "$H" --config "$fixture/config.json" op --id "$slow_id"
+    [ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] || fail "durable uncertain result: $out"
+    pass "timed-out systemctl leaves a durable uncertain receipt, not a final failure"
+    run sudo -n "$H" --config "$fixture/config.json" act stop
+    [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] \
+        && [ "$(systemctl show "$slow" -p Job --value)" = "$job" ] || fail "pending manager job was not protected: $out"
+    pass "a new conflicting action is refused while the actual systemd job is pending"
+    run sudo -n "$H" --config "$fixture/config.json" act start --op-id "$slow_id"
+    [ "$code" = 5 ] && [ "$(field result <<<"$out")" = existing ] \
+        && [ "$(systemctl show "$slow" -p Job --value)" = "$job" ] || fail "uncertain operation replay: $out"
+    pass "repeating the uncertain operation ID does not submit another job"
+)
+
+
 bad=$(mktemp)
 python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c["extra"]=1; json.dump(c, open(sys.argv[1],"w"))' "$bad"
 run "$H" --config "$bad" status
