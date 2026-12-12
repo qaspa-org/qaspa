@@ -8,7 +8,7 @@
 # in $EVIDENCE/artifact-checks.log; the first failure stops the script. Only fixtures this script created
 # are removed, and only while they are still exactly what it created.
 set -euo pipefail
-MODE=${1:?usage: artifact_checks.sh pre|post EVIDENCE TAR SEAL COMMIT}
+MODE=${1:?usage: artifact_checks.sh pre|interrupt|post EVIDENCE TAR SEAL COMMIT}
 EVIDENCE=${2:?evidence dir}
 TAR=${3:?node-role tar}
 SEAL=${4:?expected seal}
@@ -32,7 +32,7 @@ JSONL=$EVIDENCE/artifact-checks.jsonl
 log() { echo "$*" | tee -a "$EVIDENCE/artifact-checks.log"; }
 pass() { log "PASS [$MODE] $*"; }
 fail() { log "FAIL [$MODE] $*"; exit 1; }
-[[ "$MODE" == pre || "$MODE" == post ]] || fail "mode must be pre or post"
+[[ "$MODE" == pre || "$MODE" == interrupt || "$MODE" == post ]] || fail "mode must be pre, interrupt or post"
 [[ "$SEAL" =~ ^[0-9a-f]{64}$ ]] || fail "seal must be 64 lowercase hex"
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "commit must be a full 40-hex SHA"
 [ -f "$TAR" ] && [ -f "$VERIFY" ] || fail "missing tar $TAR or verifier $VERIFY"
@@ -515,6 +515,112 @@ same_except() { # LABEL BEFORE AFTER KEY...: fail if any key other than the list
     diffs=$(diff <(grep -v -E "^($(IFS='|'; echo "${*:-^}"))=" <<<"$before") <(grep -v -E "^($(IFS='|'; echo "${*:-^}"))=" <<<"$after") || true)
     [ -z "$diffs" ] || fail "$label changed the owned instance: $diffs"
 }
+
+# ------------------------------------------------------------------------------------------------
+# interrupt: on the host left clean by `pre`, an install of A is interrupted after each stage (test-only fault
+# injection, QASPA_OPERATOR_FAULT) and a different artifact B, and a B with a lower node DB version, are refused at
+# every stage without changing anything; B paused between its read-only checks and the lock is refused under the
+# lock once A has reserved; the same A then resumes to completion without a second daemon (P1 review 6312814054).
+if [ "$MODE" = interrupt ]; then
+    stage() { sudo -n cat "$INSTANCE" 2>/dev/null | field stage; }
+    make_b() { # NAME FAKE_COMMIT DB|-: B fixture = the same payload as another commit (optionally another DB version)
+        local name=$1 fake=$2 db=$3 report
+        report=$(tool extract "$TAR" "$SCR/x-$name" && tool fake-commit "$SCR/x-$name" "$COMMIT" "$fake") || fail "$name: fixture edit failed"
+        if [ "$db" != - ]; then
+            python3 -I -c 'import json,sys; p=sys.argv[1]+"/release-manifest.json"; m=json.load(open(p)); m["node_db_version"]=int(sys.argv[2])
+open(p,"w").write(json.dumps(m, indent=2, sort_keys=True)+"\n")' "$SCR/x-$name" "$db"
+        fi
+        mkdir "$SCR/out-$name"
+        (cd "$SCR" && python3 "$BUILD" reseal --dir "$SCR/x-$name" --out "$SCR/out-$name" >/dev/null 2>&1) || fail "$name: reseal failed"
+        local t; t=$(find "$SCR/out-$name" -maxdepth 1 -name '*.tar' -print)
+        local sl; sl=$(tool seal "$t") || fail "$name: no seal"
+        verify "$name" "$t" "$SCR/dest-$name" "$sl" "$fake" "$PROFILE"
+        expect_verified "$name" "$SCR/dest-$name" "$sl" "$fake"
+        obs "$name" step fixture report "$report" fake_commit "$fake" db "$db" seal "$sl"
+        eval "B_${name//-/_}_SEAL=$sl"
+    }
+    fake1=$(printf 'qaspa-fit-interrupt-b' | sha1sum | cut -c1-40)
+    fake2=$(printf 'qaspa-fit-interrupt-b-lower-db' | sha1sum | cut -c1-40)
+    make_b b "$fake1" -
+    make_b b-low "$fake2" 5
+    verify interrupt-a "$TAR" "$SCR/dest-a" "$SEAL" "$COMMIT" "$PROFILE"
+    expect_verified interrupt-a "$SCR/dest-a" "$SEAL" "$COMMIT"
+
+    a_fault() { # STAGE: install A with an injected crash right after STAGE
+        set +e
+        out=$(sudo -n env QASPA_OPERATOR_FAULT="$1" "$SCR/dest-a/built-cli/qaspa-operator" install --from "$SCR/dest-a" \
+            --expect-seal "$SEAL" --expect-commit "$COMMIT" --op-id "$(new_id)" 2>"$SCR/install.err")
+        code=$?
+        set -e
+        obs "fault-$1" step install exit "$code" stderr "$(cat "$SCR/install.err")" stage "$(stage)"
+        [ "$code" = 70 ] && grep -q "injected fault after stage $1" "$SCR/install.err" || fail "A with fault at $1: exit $code $out $(cat "$SCR/install.err")"
+        [ "$(sudo -n cat "$INSTANCE" | field artifact.commit)" = "$COMMIT" ] && [ "$(sudo -n cat "$INSTANCE" | field artifact.seal)" = "$SEAL" ] \
+            || fail "after fault at $1 the record does not bind A's commit and seal: $(sudo -n cat "$INSTANCE")"
+    }
+    b_refused() { # LABEL: B and lower-DB B are refused and the host is byte-for-byte unchanged
+        local label=$1 before after name fake seal
+        for name in b b-low; do
+            fake=$fake1; [ "$name" = b-low ] && fake=$fake2
+            seal_var="B_${name//-/_}_SEAL"; seal=${!seal_var}
+            before=$(fingerprint)
+            helper_install "$label-$name" "$SCR/dest-$name" "$seal" "$fake" --op-id "$(new_id)"
+            [ "$code" = 3 ] && refusal_kind && grep -q 'bound to artifact' <<<"$out" || fail "$label: $name not refused as bound to A: $code $out"
+            after=$(fingerprint)
+            same_except "$label: refused $name" "$before" "$after"
+            ! present "/opt/qaspa/node-bin/$fake" || fail "$label: refused $name created node-bin/$fake"
+            obs "$label-$name" step refused fingerprint "$after"
+        done
+    }
+
+    # Race: B passes its read-only checks on a clean host and pauses; A reserves; B is then refused under the lock.
+    pause=$SCR/pause-before-lock
+    sudo -n env QASPA_OPERATOR_PAUSE_BEFORE_LOCK="$pause" "$SCR/dest-b/built-cli/qaspa-operator" install --from "$SCR/dest-b" \
+        --expect-seal "$B_b_SEAL" --expect-commit "$fake1" --op-id "$(new_id)" > "$SCR/race.out" 2>"$SCR/race.err" &
+    race_pid=$!
+    for _ in $(seq 1 300); do sudo -n test -e "$pause" && break; sleep 0.2; done   # the root-owned sudo child cannot be probed with kill -0
+    sudo -n test -e "$pause" || fail "race: B did not reach the pause before the lock: $(cat "$SCR/race.out" "$SCR/race.err")"
+    a_fault reserved
+    before=$(fingerprint)
+    sudo -n rm -f "$pause"
+    set +e; wait "$race_pid"; code=$?; set -e
+    out=$(cat "$SCR/race.out")
+    obs race step b-under-lock exit "$code" result "$out"
+    [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] && grep -q 'bound to artifact' <<<"$out" \
+        || fail "race: B was not refused under the lock after A reserved: $code $out $(cat "$SCR/race.err")"
+    same_except "race: B refused under the lock" "$before" "$(fingerprint)"
+    pass "race: B passed its checks on a clean host, A reserved before B took the lock, B refused under the lock; A's record unchanged"
+
+    [ "$(stage)" = reserved ] || fail "stage after fault reserved: $(stage)"
+    b_refused reserved
+    pass "interrupted A at stage reserved (record binds A's commit and seal): different B and lower-DB B refused, host unchanged"
+    a_fault placed
+    [ "$(stage)" = placed ] && present "$NODE_BIN/kaspad" && [ "$(sudo -n cat "$APPDIR/.qaspa-instance")" = "$(sudo -n cat "$INSTANCE" | field id)" ] \
+        || fail "after fault placed: stage $(stage)"
+    b_refused placed
+    pass "same-A resume reached stage placed (node-bin and data marker); different B and lower-DB B refused, host unchanged"
+    a_fault published
+    present "$UNIT_FILE" && [ "$(systemctl is-enabled "$UNIT")" = enabled ] && [ "$(active)" = inactive ] \
+        && [ "$(readlink /usr/local/bin/qaspa-operator)" = "$NODE_BIN/qaspa-operator" ] || fail "after fault published: unit/link state"
+    b_refused published
+    pass "same-A resume published unit, helper link and Cockpit page (enabled, not started); B refused, host unchanged"
+    a_fault started
+    [ "$(active)" = active ] && [ "$(stage)" != final ] || fail "after fault started: $(active) stage $(stage)"
+    wait_identity after-start-fault
+    inv_started=$(inv)
+    b_refused started
+    [ "$(inv)" = "$inv_started" ] || fail "a refused B changed the running invocation"
+    pass "same-A resume started the node, then crashed before the final record; B refused with the running invocation unchanged"
+
+    helper_install resume-a "$SCR/dest-a" "$SEAL" "$COMMIT" --op-id "$(new_id)"
+    [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(stage)" = final ] || fail "resume A: $code $out"
+    [ "$(inv)" = "$inv_started" ] || fail "resume started a second daemon or restarted: $(inv) != $inv_started"
+    [ "$(pgrep -u qaspa -x kaspad | wc -l)" = 1 ] || fail "resume: not exactly one kaspad"
+    wait_identity resumed
+    pass "same-A resume completed to stage final without restarting (invocation $inv_started kept, one kaspad, identity match)"
+    for d in "$SCR"/dest-*; do rm_dest "$d"; done
+    pass "interruption and binding checks complete; A installed, final and running"
+    exit 0
+fi
 
 wait_identity precondition
 fp0=$(fingerprint)

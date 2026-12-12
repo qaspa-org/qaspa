@@ -186,7 +186,9 @@ jobs:
           done
       - name: Rejected artifacts and foreign installations install nothing
         run: bash operator/fit/artifact_checks.sh pre "$EVIDENCE" "$QASPA_NODE_ROLE_TAR" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
-      - name: First trusted step, then install from the verified artifact
+      - name: Interrupted install of A, a different B refused at every stage and under the lock, same-A resume
+        run: bash operator/fit/artifact_checks.sh interrupt "$EVIDENCE" "$QASPA_NODE_ROLE_TAR" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
+      - name: First trusted step, then install from the verified artifact (a same-commit reinstall after the resume above)
         shell: bash
         run: |
           set -euo pipefail

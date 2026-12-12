@@ -41,8 +41,12 @@ sudo /var/tmp/qaspa-node-role-$QASPA_EXPECT_COMMIT/built-cli/qaspa-operator inst
 Nothing from the artifact runs before `verify-node-role.sh` has accepted it (last line `NODE_ROLE=VERIFIED …`).
 `install` re-checks seal, every hash and the profile against the helper's trusted identity, refuses a foreign
 installation, checks ports 16610/16611/17610 and free space, then places the payload in stages under the operation
-lock. Re-running the same install resumes an interrupted one; it never resets data or settings. A different commit
-on an installed instance is refused (that is an update). Then open `https://<host>:9090`, log in, enable
+lock. Re-running the same install resumes an interrupted one; it never resets data or settings. The first
+record (`stage: reserved`) already binds the artifact's commit, seal, profile and node DB version; any other
+artifact is refused at every stage, before and again under the lock (that is an update, after a completed install).
+Test-only fault injection, inert unless set: `QASPA_OPERATOR_FAULT=reserved|placed|published|started` ends the
+install like a crash after that stage, and `QASPA_OPERATOR_PAUSE_BEFORE_LOCK=<file>` pauses between the read-only
+checks and the lock until the file is removed. Then open `https://<host>:9090`, log in, enable
 Administrative access once, and open "Qaspa node".
 
 | Path | Content | Reinstall |

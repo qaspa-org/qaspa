@@ -403,6 +403,65 @@ pub fn save_record(config: &Config, record: &mut Value, stage: &str) -> Result<(
     write_atomic(&record_path(&config.state_dir), bytes.as_bytes(), 0o644).map_err(io("instance record"))
 }
 
+/// Bind an install to exactly one artifact. An existing record, at any stage, must carry the same profile,
+/// commit and seal, and the data must not have seen a newer node DB. A different artifact is an update (or a
+/// foreign state) and is never installed, resumed or published over the instance here.
+pub fn admit(existing: Option<&Value>, art: &Artifact, profile: &str) -> Result<(), String> {
+    let Some(r) = existing else { return Ok(()) };
+    if r["profile"] != profile {
+        return Err(format!("the instance has profile {}, not {profile}", r["profile"]));
+    }
+    let bound = &r["artifact"];
+    if bound["commit"] != art.commit.as_str() || bound["seal"] != art.seal.as_str() {
+        return Err(format!(
+            "the instance (stage {}) is bound to artifact {} with seal {}; artifact {} is not installed over it \
+             (finish or resume the same install, then use update)",
+            r["stage"], bound["commit"], bound["seal"], art.commit
+        ));
+    }
+    if let Some(max) = r["max_node_db_version"].as_u64()
+        && art.db_version < max
+    {
+        return Err(format!("unsupported DB transition: the artifact supports node DB v{} but the data is v{max}", art.db_version));
+    }
+    Ok(())
+}
+
+/// A fresh instance record. The reservation already binds the artifact (commit, seal, DB version) and profile, so
+/// an interrupted install can only be resumed with the same artifact.
+fn new_record(config: &Config, art: &Artifact) -> Value {
+    json!({
+        "schema": "qaspa.operator.instance.v1", "id": uuid::Uuid::new_v4().to_string(), "instance": config.instance,
+        "role": "node", "profile": config.profile, "unit": config.unit, "appdir": config.appdir,
+        "created_at": timestamp(now_ms()),
+        "artifact": artifact_json(art, &Path::new(NODE_BIN_ROOT).join(&art.commit)), "previous_artifact": Value::Null,
+        "max_node_db_version": art.db_version,
+    })
+}
+
+/// Test-only fault injection (deterministic interruption and race regressions). Inert unless the variable is set.
+/// `QASPA_OPERATOR_FAULT=<stage>` ends the process right after that stage, like a crash;
+/// `QASPA_OPERATOR_PAUSE_BEFORE_LOCK=<file>` creates FILE after the read-only checks and waits until it is removed.
+fn fault(stage: &str) {
+    if std::env::var("QASPA_OPERATOR_FAULT").is_ok_and(|v| v == stage) {
+        eprintln!("qaspa-operator: injected fault after stage {stage}");
+        std::process::exit(70);
+    }
+}
+
+async fn pause_before_lock() {
+    let Ok(path) = std::env::var("QASPA_OPERATOR_PAUSE_BEFORE_LOCK") else { return };
+    if fs::write(&path, b"paused\n").is_err() {
+        return;
+    }
+    for _ in 0..3000 {
+        if !Path::new(&path).exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
 pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id: Option<String>) -> (Value, u8) {
     let config = match load_config(&from.join("operator/config/operator.json")) {
         Ok(config) => config,
@@ -420,25 +479,17 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
             return (response("refused", message, json!({ "foreign": foreign })), 3);
         }
     };
-    if let Some(r) = &existing {
-        if r["profile"] != config.profile.as_str() {
-            return (
-                response("refused", format!("the installed instance has profile {}; nothing changed", r["profile"]), json!({})),
-                3,
-            );
-        }
-        if r["artifact"]["commit"].as_str().is_some_and(|c| c != art.commit) && r["stage"] == "final" {
-            let message = format!("instance runs artifact {}; changing it is an update, not a reinstall", r["artifact"]["commit"]);
-            return (response("refused", message, json!({})), 3);
-        }
+    if let Err(e) = admit(existing.as_ref(), &art, &config.profile) {
+        return (response("refused", format!("{e}; nothing changed"), json!({})), 3);
     }
     let running = observe::service_view(&config.unit)["state"] == "running";
     let problems = preflight(&config, &art, existing.is_some() && running);
     if !problems.is_empty() {
         return (response("refused", "host preflight failed; nothing changed", json!({ "problems": problems })), 3);
     }
+    pause_before_lock().await;
     let op = OpArgs { op_id, detach: false, worker: false };
-    let params = json!({ "commit": art.commit, "seal": art.seal });
+    let params = json!({ "commit": art.commit, "seal": art.seal, "profile": config.profile, "node_db_version": art.db_version });
     let mut run: Box<Running> = match begin(&config, Action::Install, params, &op).await {
         Begin::Done(value, code) => return (value, code),
         Begin::Run(run) => run,
@@ -448,22 +499,20 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
         Ok(existing) => existing,
         Err(foreign) => return run.finish("final", Some("refused"), format!("foreign installation appeared: {foreign:?}")),
     };
+    // Authoritative re-check under the lock: the record may have been created or completed since the read above.
+    if let Err(e) = admit(existing.as_ref(), &art, &config.profile) {
+        return run.finish("final", Some("refused"), format!("{e}; nothing changed"));
+    }
     if let Err(e) = run.persist() {
         return run.finish("final", Some("failed"), e);
     }
     let first = existing.as_ref().is_none_or(|r| r["stage"] != "final");
-    let mut record = existing.unwrap_or_else(|| {
-        json!({
-            "schema": "qaspa.operator.instance.v1", "id": uuid::Uuid::new_v4().to_string(), "instance": config.instance,
-            "role": "node", "profile": config.profile, "unit": config.unit, "appdir": config.appdir,
-            "created_at": timestamp(now_ms()), "artifact": Value::Null, "previous_artifact": Value::Null,
-            "max_node_db_version": art.db_version,
-        })
-    });
+    let mut record = existing.unwrap_or_else(|| new_record(&config, &art));
     let id = record["id"].as_str().unwrap_or_default().to_owned();
     let steps = async {
-        if first {
+        if record["stage"].is_null() {
             save_record(&config, &mut record, "reserved")?;
+            fault("reserved");
         }
         let node_bin = place_node_bin(&art)?;
         prepare_appdir(&config, &id)?;
@@ -472,9 +521,11 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
         record["max_node_db_version"] = max.into();
         if first {
             save_record(&config, &mut record, "placed")?;
+            fault("placed");
         }
         publish(&config, &art, &node_bin, &id)?;
         run_cmd("systemctl", &["enable", &config.unit])?;
+        fault("published");
         Ok::<PathBuf, String>(node_bin)
     };
     let node_bin = match steps.await {
@@ -487,7 +538,9 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
     };
     run.op.target["artifact_commit"] = art.commit.clone().into();
     let (state, outcome, mut message) = if first {
-        crate::transition(&config, &mut run, UnitAction::Start).await
+        let started = crate::transition(&config, &mut run, UnitAction::Start).await;
+        fault("started");
+        started
     } else {
         let s = observe::service_view(&config.unit)["state"].as_str().unwrap_or("unknown").to_owned();
         ("final", Some("succeeded"), format!("existing owned instance kept; unit {s} left as it was"))
@@ -562,6 +615,80 @@ mod tests {
         wrong["profile"]["chain_id"] = "00".repeat(32).into();
         let seal = write(&wrong);
         assert!(check_artifact(&dir, &seal, &commit, "pq-devnet").unwrap_err().contains("wrong profile"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn art(commit: char, seal: char, db: u64) -> Artifact {
+        Artifact {
+            dir: PathBuf::new(),
+            commit: commit.to_string().repeat(40),
+            seal: seal.to_string().repeat(64),
+            db_version: db,
+            sums: BTreeMap::new(),
+        }
+    }
+
+    fn test_config(state_dir: &Path) -> Config {
+        let mut c: Config = serde_json::from_str(include_str!("../../config/operator.json")).unwrap();
+        c.state_dir = state_dir.to_owned();
+        c
+    }
+
+    #[test]
+    fn reservation_binds_the_artifact_and_profile() {
+        let config = test_config(Path::new("/var/lib/qaspa-operator"));
+        let r = new_record(&config, &art('a', '1', 6));
+        assert_eq!(r["artifact"]["commit"], "a".repeat(40));
+        assert_eq!(r["artifact"]["seal"], "1".repeat(64));
+        assert_eq!(r["artifact"]["node_db_version"], 6);
+        assert_eq!(r["profile"], "pq-devnet");
+        assert!(r["stage"].is_null());
+    }
+
+    #[test]
+    fn a_bound_instance_admits_only_its_own_artifact_at_every_stage() {
+        let config = test_config(Path::new("/var/lib/qaspa-operator"));
+        let a = art('a', '1', 6);
+        assert!(admit(None, &a, "pq-devnet").is_ok());
+        for stage in ["reserved", "placed", "published", "enabled", "final"] {
+            let mut r = new_record(&config, &a);
+            r["stage"] = stage.into();
+            assert!(admit(Some(&r), &a, "pq-devnet").is_ok(), "same-A resume at {stage}");
+            let other_commit = admit(Some(&r), &art('b', '2', 6), "pq-devnet").unwrap_err();
+            assert!(other_commit.contains("bound to artifact"), "{stage}: {other_commit}");
+            assert!(admit(Some(&r), &art('a', '2', 6), "pq-devnet").is_err(), "{stage}: same commit, other seal");
+            assert!(admit(Some(&r), &art('b', '2', 5), "pq-devnet").is_err(), "{stage}: lower DB B");
+            assert!(admit(Some(&r), &a, "pq-testnet").unwrap_err().contains("profile"), "{stage}");
+        }
+        let mut legacy = new_record(&config, &a);
+        legacy["artifact"] = Value::Null;
+        assert!(admit(Some(&legacy), &a, "pq-devnet").is_err(), "a record without a bound artifact is never resumed");
+        let mut migrated = new_record(&config, &a);
+        migrated["max_node_db_version"] = 7.into();
+        assert!(admit(Some(&migrated), &a, "pq-devnet").unwrap_err().contains("unsupported DB transition"));
+    }
+
+    #[test]
+    fn a_completes_between_preflight_and_lock_then_b_is_refused_under_the_lock() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let config = test_config(&dir);
+        let (a, b) = (art('a', '1', 6), art('b', '2', 6));
+        // B's preflight: no record yet.
+        let preflight = read_record(&dir).ok();
+        assert!(admit(preflight.as_ref(), &b, "pq-devnet").is_ok());
+        // A reserves and completes before B takes the lock.
+        let mut record = new_record(&config, &a);
+        save_record(&config, &mut record, "reserved").unwrap();
+        save_record(&config, &mut record, "final").unwrap();
+        let before = fs::read(record_path(&dir)).unwrap();
+        // B under the lock: the authoritative re-read refuses it and leaves A's record untouched.
+        let authoritative = read_record(&dir).ok();
+        assert!(admit(authoritative.as_ref(), &b, "pq-devnet").unwrap_err().contains("bound to artifact"));
+        assert_eq!(fs::read(record_path(&dir)).unwrap(), before);
+        // The same A resumes or reinstalls.
+        assert!(admit(authoritative.as_ref(), &a, "pq-devnet").is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 }
