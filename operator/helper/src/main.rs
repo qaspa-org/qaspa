@@ -1,15 +1,19 @@
 //! `qaspa-operator`: the one local operations layer shared by the Cockpit page and the console.
 //!
-//! It reads a fixed instance config, reports structured status and performs bounded
-//! start/stop/restart actions on that one systemd unit under a host lock, retaining a
-//! small record of recent operations. It never opens a wallet, prompts or signs.
+//! It reads a fixed instance config, reports structured status, applies the finite node settings
+//! table, performs bounded start/stop/restart actions on that one systemd unit and installs the
+//! verified node-role artifact, all under one host lock with a small retained record of recent
+//! operations. It never opens a wallet, prompts or signs.
 
+mod install;
 mod observe;
+mod settings;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use observe::{boot_id, now_ms, timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -24,9 +28,11 @@ const STALE_AFTER_MS: u64 = 30_000;
 const RETAINED_OPERATIONS: usize = 16;
 const ACTION_TIMEOUT: Duration = Duration::from_secs(150);
 const RPC_READY_WAIT: Duration = Duration::from_secs(60);
+/// A dispatched worker waits this long for the lock its own reservation is queued behind.
+const WORKER_LOCK_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Parser)]
-#[command(name = "qaspa-operator", version, about = "Qaspa node status and bounded unit operations (no wallet access)")]
+#[command(name = "qaspa-operator", version, about = "Qaspa node status, settings and bounded operations (no wallet access)")]
 struct Cli {
     /// Instance configuration (JSON, schema qaspa.operator.config.v1)
     #[arg(long, default_value = DEFAULT_CONFIG)]
@@ -37,17 +43,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// One-shot structured status: target, service, chain, disk and latest operation
+    /// One-shot structured status: target, service, chain, disk, settings, installation and latest operation
     Status,
     /// Start, stop or restart the configured unit under the operation lock
     Act {
-        action: Action,
-        /// Logical operation ID; repeating it returns the original result instead of acting again
-        #[arg(long)]
-        op_id: Option<String>,
-        /// Run the action in a transient systemd unit so it survives a closed browser or console
-        #[arg(long)]
-        detach: bool,
+        action: UnitAction,
+        #[command(flatten)]
+        op: OpArgs,
     },
     /// Show a retained operation (default: the latest)
     Op {
@@ -59,14 +61,76 @@ enum Cmd {
         #[arg(long, default_value_t = 50)]
         lines: u32,
     },
+    /// The finite node settings table: show saved and effective values, or apply a change
+    Config {
+        #[command(subcommand)]
+        command: ConfigCmd,
+    },
+    /// Install the node role from a verified extraction of the sealed node-role artifact
+    Install {
+        /// Directory produced by verify-node-role.sh (read-only, verified)
+        #[arg(long)]
+        from: PathBuf,
+        /// SHA-256 of the artifact's artifact-inputs.sha256, obtained out of band
+        #[arg(long)]
+        expect_seal: String,
+        /// The qualified source commit, obtained out of band
+        #[arg(long)]
+        expect_commit: String,
+        #[arg(long)]
+        op_id: Option<String>,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[derive(clap::Args, Clone)]
+struct OpArgs {
+    /// Logical operation ID; repeating it returns the original result instead of acting again
+    #[arg(long)]
+    op_id: Option<String>,
+    /// Reserve the operation, then run it in a transient systemd unit that survives a closed browser or console
+    #[arg(long)]
+    detach: bool,
+    /// Internal: this process is the dispatched worker of a reserved operation
+    #[arg(long, hide = true)]
+    worker: bool,
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Saved (requested) and effective (running) values of every field, with the file revision
+    Show,
+    /// Validate and save editable settings; with --restart also restart a running unit to apply them
+    Set {
+        /// KEY=VALUE pairs of editable fields (see `config show`)
+        #[arg(required = true)]
+        values: Vec<String>,
+        /// The revision the change was based on; a different current revision is a conflict
+        #[arg(long)]
+        base_revision: String,
+        /// Restart the unit if it is running (a stopped unit is never started)
+        #[arg(long)]
+        restart: bool,
+        #[command(flatten)]
+        op: OpArgs,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum UnitAction {
+    Start,
+    Stop,
+    Restart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Action {
     Start,
     Stop,
     Restart,
+    Config,
+    Install,
+    Update,
 }
 
 impl Action {
@@ -75,6 +139,19 @@ impl Action {
             Action::Start => "start",
             Action::Stop => "stop",
             Action::Restart => "restart",
+            Action::Config => "config",
+            Action::Install => "install",
+            Action::Update => "update",
+        }
+    }
+}
+
+impl From<UnitAction> for Action {
+    fn from(a: UnitAction) -> Self {
+        match a {
+            UnitAction::Start => Action::Start,
+            UnitAction::Stop => Action::Stop,
+            UnitAction::Restart => Action::Restart,
         }
     }
 }
@@ -130,16 +207,27 @@ fn load_config(path: &Path) -> Result<Config, String> {
 struct Operation {
     id: String,
     action: Action,
+    /// The validated request; reusing the ID with other parameters is a conflict
+    #[serde(default)]
+    params: Value,
+    /// What the operation is bound to: instance, profile, unit, settings revision and installed artifact
+    #[serde(default)]
+    target: Value,
     instance: String,
     unit: String,
     /// pending | final | uncertain
     state: String,
-    /// succeeded | failed | refused, once final
+    /// succeeded | failed | refused | conflict, once final
     outcome: Option<String>,
     message: String,
     requested_at: String,
     updated_at: String,
     boot_id: String,
+    /// Reserved by `--detach` and not yet taken over by its worker unit
+    #[serde(default)]
+    submitted: bool,
+    #[serde(default)]
+    worker_unit: Option<String>,
     before: Value,
     after: Value,
     rpc_ready_after_ms: Option<u64>,
@@ -170,18 +258,26 @@ fn load_store(paths: &Paths) -> Result<Store, String> {
     }
 }
 
+/// Atomic replace with fsync: a reader sees the old or the new file, never a partial one.
+fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("new")));
+    let mut file = File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+    fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent() {
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
 fn save_store(paths: &Paths, store: &mut Store) -> Result<(), String> {
     store.schema = "qaspa.operator.operations.v1".into();
     store.recent.truncate(RETAINED_OPERATIONS);
-    let tmp = paths.store.with_extension("json.tmp");
-    let write = || -> std::io::Result<()> {
-        let mut file = File::create(&tmp)?;
-        file.write_all(serde_json::to_string_pretty(store).expect("serializable store").as_bytes())?;
-        file.sync_all()?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))?;
-        fs::rename(&tmp, &paths.store)
-    };
-    write().map_err(|e| format!("cannot record operation result in {}: {e}", paths.store.display()))
+    let bytes = serde_json::to_string_pretty(store).expect("serializable store");
+    write_atomic(&paths.store, bytes.as_bytes(), 0o644)
+        .map_err(|e| format!("cannot record operation result in {}: {e}", paths.store.display()))
 }
 
 /// Exclusive host lock for mutations. `None` means another Qaspa operation holds it.
@@ -191,6 +287,17 @@ fn try_lock(paths: &Paths) -> Result<Option<File>, String> {
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 { Ok(Some(file)) } else { Ok(None) }
 }
 
+async fn lock_waiting(paths: &Paths, wait: Duration) -> Result<Option<File>, String> {
+    let started = std::time::Instant::now();
+    loop {
+        match try_lock(paths)? {
+            Some(lock) => return Ok(Some(lock)),
+            None if started.elapsed() >= wait => return Ok(None),
+            None => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    }
+}
+
 /// Whether an operation worker currently holds the lock, testable without write access.
 fn worker_active(paths: &Paths) -> Option<bool> {
     let file = File::open(&paths.lock).ok()?;
@@ -198,14 +305,30 @@ fn worker_active(paths: &Paths) -> Option<bool> {
     Some(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0)
 }
 
-/// A pending record whose worker is gone (or from an earlier boot) is uncertain:
-/// the unit's actual state, not the record, is then the authority.
-fn reconcile(store: &mut Store, worker_active: Option<bool>, boot: &str) -> bool {
+fn worker_unit_alive(unit: &str) -> bool {
+    observe::unit_properties(unit)
+        .is_ok_and(|p| matches!(p.get("ActiveState").map(String::as_str), Some("active" | "activating" | "reloading")))
+}
+
+/// A pending record whose worker is gone (or from an earlier boot) is uncertain: the unit's actual
+/// state, not the record, is then the authority. A reservation stays pending while its worker unit lives.
+fn reconcile(store: &mut Store, worker_active: Option<bool>, boot: &str, unit_alive: impl Fn(&str) -> bool) -> bool {
     let mut changed = false;
     for op in store.recent.iter_mut().filter(|op| op.state == "pending") {
-        if worker_active == Some(false) || op.boot_id != boot {
+        let gone = if op.boot_id != boot {
+            true
+        } else if op.submitted {
+            !op.worker_unit.as_deref().is_some_and(&unit_alive)
+        } else {
+            worker_active == Some(false)
+        };
+        if gone {
             op.state = "uncertain".into();
-            op.message = "the operation worker ended before recording a final result; re-observe the unit state".into();
+            op.message = if op.submitted {
+                "the submitted worker ended or never started before taking the operation; re-observe the unit state".into()
+            } else {
+                "the operation worker ended before recording a final result; re-observe the unit state".into()
+            };
             op.updated_at = timestamp(now_ms());
             changed = true;
         }
@@ -221,6 +344,7 @@ fn exit_for(op: &Operation) -> u8 {
     match (op.state.as_str(), op.outcome.as_deref()) {
         ("final", Some("succeeded")) | ("pending", _) => 0,
         ("final", Some("refused")) => 3,
+        ("final", Some("conflict")) => 4,
         ("uncertain", _) => 5,
         _ => 1,
     }
@@ -237,6 +361,26 @@ fn response(kind: &str, message: impl Into<String>, extra: Value) -> Value {
 
 fn unit_snapshot(unit: &str) -> Value {
     observe::service_view(unit)
+}
+
+fn node_env(_config: &Config) -> PathBuf {
+    PathBuf::from(settings::NODE_ENV)
+}
+
+fn current_revision(config: &Config) -> Value {
+    settings::sha256_file(&node_env(config)).map(Value::from).unwrap_or(Value::Null)
+}
+
+fn target(config: &Config) -> Value {
+    let artifact = install::read_record(&config.state_dir).ok().map(|r| r["artifact"]["commit"].clone()).unwrap_or(Value::Null);
+    json!({
+        "instance": config.instance,
+        "profile": config.profile,
+        "unit": config.unit,
+        "appdir": config.appdir,
+        "config_revision": current_revision(config),
+        "artifact_commit": artifact,
+    })
 }
 
 fn rpc_identity_ready(chain: &Value) -> bool {
@@ -259,13 +403,13 @@ enum ActionError {
     Uncertain(String),
 }
 
-async fn systemctl(action: Action, unit: &str) -> Result<(), ActionError> {
+async fn systemctl(action: UnitAction, unit: &str) -> Result<(), ActionError> {
+    let verb = Action::from(action).verb();
     let mut command = tokio::process::Command::new("systemctl");
-    command.args(["--job-mode=fail", action.verb(), unit]).kill_on_drop(true);
+    command.args(["--job-mode=fail", verb, unit]).kill_on_drop(true);
     match tokio::time::timeout(ACTION_TIMEOUT, command.output()).await {
         Err(_) => Err(ActionError::Uncertain(format!(
-            "systemctl {} did not finish within {}s; re-observe the unit and its pending job",
-            action.verb(),
+            "systemctl {verb} did not finish within {}s; re-observe the unit and its pending job",
             ACTION_TIMEOUT.as_secs()
         ))),
         Ok(Err(e)) => Err(ActionError::Uncertain(e.to_string())),
@@ -282,186 +426,336 @@ fn settled_unit(view: &Value) -> bool {
 
 /// Precondition on the actual unit state. `systemctl restart` would start a stopped unit,
 /// so restart is refused unless the unit is running.
-fn precondition(action: Action, before: &Value) -> Option<(&'static str, &'static str)> {
+fn precondition(action: UnitAction, before: &Value) -> Option<(&'static str, &'static str)> {
     let state = before["state"].as_str().unwrap_or("unknown");
     match (action, state) {
         (_, "not_installed") => Some(("refused", "the unit is not installed")),
         _ if !settled_unit(before) => {
             Some(("refused", "unit state is unavailable or a systemd job is in progress; re-observe before acting"))
         }
-        (Action::Restart, s) if s != "running" => {
+        (UnitAction::Restart, s) if s != "running" => {
             Some(("refused", "the unit is not running; restart would start it, use start explicitly"))
         }
-        (Action::Start, "running") => Some(("succeeded", "already running; nothing changed")),
-        (Action::Stop, "stopped") | (Action::Stop, "fault") => Some(("succeeded", "already stopped; nothing changed")),
+        (UnitAction::Start, "running") => Some(("succeeded", "already running; nothing changed")),
+        (UnitAction::Stop, "stopped") | (UnitAction::Stop, "fault") => Some(("succeeded", "already stopped; nothing changed")),
         _ => None,
     }
 }
 
-fn verified(action: Action, before: &Value, after: &Value) -> bool {
+fn verified(action: UnitAction, before: &Value, after: &Value) -> bool {
     let active = after["active_state"] == "active";
     match action {
-        Action::Start => active,
-        Action::Restart => active && after["invocation_id"] != before["invocation_id"],
-        Action::Stop => matches!(after["active_state"].as_str(), Some("inactive" | "failed")),
+        UnitAction::Start => active,
+        UnitAction::Restart => active && after["invocation_id"] != before["invocation_id"],
+        UnitAction::Stop => matches!(after["active_state"].as_str(), Some("inactive" | "failed")),
     }
 }
 
-async fn act(config: &Config, action: Action, op_id: Option<String>) -> (Value, u8) {
+/// An operation that holds the host lock and is not yet final.
+struct Running {
+    _lock: File,
+    paths: Paths,
+    store: Store,
+    op: Operation,
+}
+
+impl Running {
+    /// Make the pending record durable before the first change to the host.
+    fn persist(&mut self) -> Result<(), String> {
+        self.op.state = "pending".into();
+        self.op.updated_at = timestamp(now_ms());
+        self.store.recent.retain(|o| o.id != self.op.id);
+        self.store.recent.insert(0, self.op.clone());
+        save_store(&self.paths, &mut self.store)
+    }
+
+    fn finish(mut self, state: &str, outcome: Option<&str>, message: impl Into<String>) -> (Value, u8) {
+        self.op.state = state.into();
+        self.op.outcome = outcome.map(str::to_owned);
+        self.op.message = message.into();
+        self.op.updated_at = timestamp(now_ms());
+        self.op.submitted = false;
+        self.store.recent.retain(|o| o.id != self.op.id);
+        self.store.recent.insert(0, self.op.clone());
+        if let Err(e) = save_store(&self.paths, &mut self.store) {
+            // The host may have changed but the result could not be recorded: say so explicitly.
+            return (response("uncertain", e, json!({ "operation": self.op })), 5);
+        }
+        let code = exit_for(&self.op);
+        (response("recorded", self.op.message.clone(), json!({ "operation": self.op })), code)
+    }
+}
+
+enum Begin {
+    Run(Box<Running>),
+    Done(Value, u8),
+}
+
+/// Take the host lock and resolve the logical operation ID: a retained ID returns its original
+/// result (or a conflict for other parameters) and never acts again; a reservation is taken over
+/// only by its own dispatched worker.
+async fn begin(config: &Config, action: Action, params: Value, op: &OpArgs) -> Begin {
     let paths = Paths::new(config);
-    if let Some(id) = &op_id
+    if let Some(id) = &op.op_id
         && !valid_op_id(id)
     {
-        return (response("invalid", "op-id must be 8-64 characters of [A-Za-z0-9-]", json!({})), 2);
+        return Begin::Done(response("invalid", "op-id must be 8-64 characters of [A-Za-z0-9-]", json!({})), 2);
     }
     if let Err(e) = fs::create_dir_all(&config.state_dir) {
-        return (response("failed", format!("state directory: {e}"), json!({})), 1);
+        return Begin::Done(response("failed", format!("state directory: {e}"), json!({})), 1);
     }
-    let _lock = match try_lock(&paths) {
+    let wait = if op.worker { WORKER_LOCK_WAIT } else { Duration::ZERO };
+    let lock = match lock_waiting(&paths, wait).await {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             let current = load_store(&paths).ok().and_then(|s| s.recent.into_iter().find(|op| op.state == "pending"));
-            return (response("conflict", "another Qaspa operation is running", json!({ "active_operation": current })), 4);
+            return Begin::Done(response("conflict", "another Qaspa operation is running", json!({ "active_operation": current })), 4);
         }
-        Err(e) => return (response("failed", format!("operation lock: {e}"), json!({})), 1),
+        Err(e) => return Begin::Done(response("failed", format!("operation lock: {e}"), json!({})), 1),
     };
     let mut store = match load_store(&paths) {
         Ok(store) => store,
-        Err(e) => return (response("failed", e, json!({})), 1),
+        Err(e) => return Begin::Done(response("failed", e, json!({})), 1),
     };
-    // We hold the lock, so any pending record has no live worker.
-    reconcile(&mut store, Some(false), &boot_id());
-    if let Some(id) = &op_id
-        && let Some(existing) = store.recent.iter().find(|op| &op.id == id)
+    // We hold the lock, so a pending record that is not a live reservation has no worker.
+    reconcile(&mut store, Some(false), &boot_id(), worker_unit_alive);
+    let mut taken = None;
+    if let Some(id) = &op.op_id
+        && let Some(existing) = store.recent.iter().find(|o| &o.id == id)
     {
-        if existing.action == action {
+        if existing.action != action || existing.params != params {
+            let message = "operation id already used for a different action or parameters";
+            return Begin::Done(response("conflict", message, json!({ "operation": existing })), 4);
+        }
+        if !(op.worker && existing.submitted && existing.state == "pending") {
             let code = exit_for(existing);
-            return (response("existing", "operation already recorded; not executed again", json!({ "operation": existing })), code);
+            return Begin::Done(
+                response("existing", "operation already recorded; not executed again", json!({ "operation": existing })),
+                code,
+            );
         }
-        return (response("conflict", "operation id already used for a different action", json!({ "operation": existing })), 4);
+        taken = Some(existing.clone());
     }
-    let before = unit_snapshot(&config.unit);
+    if let Some(other) = store.recent.iter().find(|o| o.state == "pending" && Some(&o.id) != op.op_id.as_ref()) {
+        let message = "another Qaspa operation was submitted and has not finished";
+        return Begin::Done(response("conflict", message, json!({ "active_operation": other })), 4);
+    }
     let now = timestamp(now_ms());
-    let mut op = Operation {
-        id: op_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-        action,
-        instance: config.instance.clone(),
-        unit: config.unit.clone(),
-        state: "pending".into(),
-        outcome: None,
-        message: String::new(),
-        requested_at: now.clone(),
-        updated_at: now,
-        boot_id: boot_id(),
-        before: before.clone(),
-        after: Value::Null,
-        rpc_ready_after_ms: None,
+    let op = match taken {
+        Some(mut reserved) => {
+            reserved.submitted = false;
+            reserved.message = "running".into();
+            reserved.target = target(config);
+            reserved
+        }
+        None => Operation {
+            id: op.op_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            action,
+            params,
+            target: target(config),
+            instance: config.instance.clone(),
+            unit: config.unit.clone(),
+            state: "pending".into(),
+            outcome: None,
+            message: "running".into(),
+            requested_at: now.clone(),
+            updated_at: now,
+            boot_id: boot_id(),
+            submitted: false,
+            worker_unit: None,
+            before: unit_snapshot(&config.unit),
+            after: Value::Null,
+            rpc_ready_after_ms: None,
+        },
     };
-    if let Some((outcome, message)) = precondition(action, &before) {
-        op.state = "final".into();
-        op.outcome = Some(outcome.into());
-        op.message = message.into();
-        op.after = before;
-    } else {
-        store.recent.insert(0, op.clone());
-        if let Err(e) = save_store(&paths, &mut store) {
-            return (response("failed", e, json!({})), 1);
-        }
-        let result = systemctl(action, &config.unit).await;
-        let after = unit_snapshot(&config.unit);
-        op.state = "final".into();
-        match result {
-            Err(ActionError::Uncertain(e)) => {
-                op.state = "uncertain".into();
-                op.message = e;
-            }
-            Err(ActionError::Failed(e)) if !settled_unit(&after) => {
-                op.state = "uncertain".into();
-                op.message = format!("{e}; re-observe the unit and its pending job");
-            }
-            Err(ActionError::Failed(e)) => {
-                op.outcome = Some("failed".into());
-                op.message = e;
-            }
-            Ok(()) if !settled_unit(&after) => {
-                op.state = "uncertain".into();
-                op.message = "systemctl returned, but unit state is unavailable or a systemd job is in progress".into();
-            }
-            Ok(()) if !verified(action, &before, &after) => {
-                op.outcome = Some("failed".into());
-                op.message = format!("systemctl {} returned, but the unit is {}", action.verb(), after["state"]);
-            }
-            Ok(()) => {
-                op.outcome = Some("succeeded".into());
-                op.message = format!("unit {}", if action == Action::Stop { "stopped" } else { "running with a new invocation" });
-                if action != Action::Stop {
-                    op.rpc_ready_after_ms = wait_rpc(config).await;
-                    if op.rpc_ready_after_ms.is_none() {
-                        op.message.push_str("; expected node RPC identity was not verified within 60s (see status and journal)");
-                    }
-                }
-            }
-        }
-        op.after = unit_snapshot(&config.unit);
-        store.recent.retain(|o| o.id != op.id);
-    }
-    op.updated_at = timestamp(now_ms());
-    store.recent.insert(0, op.clone());
-    if let Err(e) = save_store(&paths, &mut store) {
-        // The unit changed but the result could not be recorded: say so explicitly.
-        return (response("uncertain", e, json!({ "operation": op })), 5);
-    }
-    let code = exit_for(&op);
-    (response("recorded", op.message.clone(), json!({ "operation": op })), code)
+    Begin::Run(Box::new(Running { _lock: lock, paths, store, op }))
 }
 
-/// Submit the same `act` as a transient systemd unit and return the first recorded state.
-async fn detach(cli: &Cli, config: &Config, action: Action, op_id: Option<String>) -> (Value, u8) {
-    let paths = Paths::new(config);
-    let id = op_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    if !valid_op_id(&id) {
-        return (response("invalid", "op-id must be 8-64 characters of [A-Za-z0-9-]", json!({})), 2);
+/// Run one unit transition on a locked operation and verify it against the observed unit.
+/// Returns (state, outcome, message); the caller records it.
+async fn transition(config: &Config, run: &mut Running, action: UnitAction) -> (&'static str, Option<&'static str>, String) {
+    let before = unit_snapshot(&config.unit);
+    run.op.before = before.clone();
+    if let Some((outcome, message)) = precondition(action, &before) {
+        run.op.after = before;
+        return ("final", Some(outcome), message.into());
     }
-    if let Ok(store) = load_store(&paths)
-        && let Some(existing) = store.recent.into_iter().find(|op| op.id == id)
-    {
-        let (kind, code) = if existing.action == action { ("existing", exit_for(&existing)) } else { ("conflict", 4) };
-        return (response(kind, "operation id already recorded; not executed again", json!({ "operation": existing })), code);
+    if let Err(e) = run.persist() {
+        return ("final", Some("failed"), e);
     }
-    if worker_active(&paths) == Some(true) {
-        return (response("conflict", "another Qaspa operation is running", json!({})), 4);
-    }
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => return (response("failed", e.to_string(), json!({})), 1),
+    let result = systemctl(action, &config.unit).await;
+    let after = unit_snapshot(&config.unit);
+    let verb = Action::from(action).verb();
+    let outcome = match result {
+        Err(ActionError::Uncertain(e)) => ("uncertain", None, e),
+        Err(ActionError::Failed(e)) if !settled_unit(&after) => {
+            ("uncertain", None, format!("{e}; re-observe the unit and its pending job"))
+        }
+        Err(ActionError::Failed(e)) => ("final", Some("failed"), e),
+        Ok(()) if !settled_unit(&after) => {
+            ("uncertain", None, "systemctl returned, but unit state is unavailable or a systemd job is in progress".into())
+        }
+        Ok(()) if !verified(action, &before, &after) => {
+            ("final", Some("failed"), format!("systemctl {verb} returned, but the unit is {}", after["state"]))
+        }
+        Ok(()) => {
+            let mut message = format!("unit {}", if action == UnitAction::Stop { "stopped" } else { "running with a new invocation" });
+            if action != UnitAction::Stop {
+                run.op.rpc_ready_after_ms = wait_rpc(config).await;
+                if run.op.rpc_ready_after_ms.is_none() {
+                    message.push_str("; expected node RPC identity was not verified within 60s (see status and journal)");
+                }
+            }
+            ("final", Some("succeeded"), message)
+        }
     };
-    let status = tokio::process::Command::new("systemd-run")
-        .arg(format!("--unit=qaspa-operator-op-{id}"))
-        .args(["--collect", "--quiet", "--no-block", "--description=Qaspa operator action"])
-        .arg(exe)
-        .arg("--config")
-        .arg(&cli.config)
-        .args(["act", action.verb(), "--op-id", &id])
-        .output()
-        .await;
-    match status {
-        Ok(out) if out.status.success() => {}
-        Ok(out) => return (response("failed", String::from_utf8_lossy(&out.stderr).trim().to_owned(), json!({})), 1),
-        Err(e) => return (response("failed", e.to_string(), json!({})), 1),
+    run.op.after = unit_snapshot(&config.unit);
+    outcome
+}
+
+async fn act(config: &Config, action: UnitAction, op: &OpArgs) -> (Value, u8) {
+    let mut run = match begin(config, action.into(), json!({}), op).await {
+        Begin::Done(value, code) => return (value, code),
+        Begin::Run(run) => run,
+    };
+    let (state, outcome, message) = transition(config, &mut run, action).await;
+    run.finish(state, outcome, message)
+}
+
+async fn config_set(config: &Config, values: &[String], base_revision: &str, restart: bool, op: &OpArgs) -> (Value, u8) {
+    let changes = match settings::parse_changes(values) {
+        Ok(changes) => changes,
+        Err((code, kind, message)) => return (response(kind, message, json!({})), code),
+    };
+    let params = json!({ "set": changes, "base_revision": base_revision, "restart": restart });
+    let mut run = match begin(config, Action::Config, params, op).await {
+        Begin::Done(value, code) => return (value, code),
+        Begin::Run(run) => run,
+    };
+    let path = node_env(config);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) => return run.finish("final", Some("refused"), format!("{}: {e}", path.display())),
+    };
+    let current = settings::revision(&bytes);
+    if current != base_revision {
+        // Recorded as a conflict that changed nothing; apply again with a new ID and the current revision.
+        let message =
+            format!("stale config: the current revision is {current}, not the base revision {base_revision}; nothing changed");
+        return run.finish("final", Some("conflict"), message);
+    }
+    let saved = match settings::parse(&String::from_utf8_lossy(&bytes)) {
+        Ok(saved) => saved,
+        Err(e) => return run.finish("final", Some("refused"), format!("the saved settings file is invalid ({e}); nothing changed")),
+    };
+    let mut next: BTreeMap<&'static str, String> = saved.clone();
+    next.extend(changes);
+    if next == saved {
+        return run.finish("final", Some("succeeded"), "no change; the saved settings already have these values");
+    }
+    if let Err(e) = run.persist() {
+        return run.finish("final", Some("failed"), e);
+    }
+    let text = settings::render(&next);
+    let prev = path.with_extension("env.prev");
+    if let Err(e) = write_atomic(&prev, &bytes, 0o644).and_then(|_| write_atomic(&path, text.as_bytes(), 0o644)) {
+        let still = settings::sha256_file(&path).ok();
+        let message = format!("could not save settings: {e}; current revision {}", still.as_deref().unwrap_or("unavailable"));
+        return if still.as_deref() == Some(current.as_str()) {
+            run.finish("final", Some("failed"), message)
+        } else {
+            run.finish("uncertain", None, message)
+        };
+    }
+    let revision = settings::revision(text.as_bytes());
+    run.op.target["config_revision"] = revision.clone().into();
+    let state = unit_snapshot(&config.unit)["state"].as_str().unwrap_or("unknown").to_owned();
+    if !restart {
+        return run.finish("final", Some("succeeded"), format!("saved revision {revision}; restart required to apply (unit {state})"));
+    }
+    if state != "running" {
+        let message = format!("saved revision {revision}; the unit is {state} and keeps the new settings for its next start");
+        return run.finish("final", Some("succeeded"), message);
+    }
+    let (state, outcome, message) = transition(config, &mut run, UnitAction::Restart).await;
+    if outcome != Some("succeeded") {
+        let message =
+            format!("saved revision {revision} but restart did not succeed: {message}; previous settings in {}", prev.display());
+        return run.finish(state, outcome, message);
+    }
+    let view = settings::view(&path, &config.profile, &config.appdir, &config.unit, &unit_snapshot(&config.unit));
+    if view["restart_required"] != false {
+        let message = format!("saved revision {revision} and restarted, but the running settings differ ({})", view["effective"]);
+        return run.finish("final", Some("failed"), message);
+    }
+    run.finish("final", Some("succeeded"), format!("saved revision {revision} and {message}"))
+}
+
+/// Reserve the operation under the lock, then run the same request in a transient systemd unit.
+/// The reservation makes the ID durable before dispatch: a lookup never reports it unknown.
+async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &OpArgs, worker_args: Vec<String>) -> (Value, u8) {
+    let paths = Paths::new(config);
+    let id = op.op_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let worker_unit = format!("qaspa-operator-op-{id}.service");
+    let reserve = OpArgs { op_id: Some(id.clone()), detach: false, worker: false };
+    let mut run = match begin(config, action, params, &reserve).await {
+        Begin::Done(value, code) => return (value, code),
+        Begin::Run(run) => run,
+    };
+    run.op.submitted = true;
+    run.op.message = "submitted".into();
+    run.op.worker_unit = Some(worker_unit.clone());
+    if let Err(e) = run.persist() {
+        return (response("failed", e, json!({})), 1);
+    }
+    let Running { _lock, paths: _, store: _, op: reserved } = *run;
+    drop(_lock);
+    let exe = std::env::current_exe().map_err(|e| e.to_string());
+    let dispatched = match exe {
+        Err(e) => Err(e),
+        Ok(exe) => tokio::process::Command::new("systemd-run")
+            .arg(format!("--unit={worker_unit}"))
+            .args(["--collect", "--quiet", "--no-block", "--description=Qaspa operator action"])
+            .arg(exe)
+            .arg("--config")
+            .arg(&cli.config)
+            .args(&worker_args)
+            .args(["--op-id", &id, "--worker"])
+            .output()
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|out| if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }),
+    };
+    if let Err(e) = dispatched {
+        // Nothing ran: close the reservation as failed if it is still ours to close.
+        if let Ok(Some(_lock)) = lock_waiting(&paths, Duration::from_secs(5)).await
+            && let Ok(mut current) = load_store(&paths)
+            && let Some(r) = current.recent.iter_mut().find(|o| o.id == id && o.submitted)
+        {
+            r.state = "final".into();
+            r.outcome = Some("failed".into());
+            r.submitted = false;
+            r.message = format!("the worker could not be dispatched ({e}); nothing was executed");
+            r.updated_at = timestamp(now_ms());
+            let _ = save_store(&paths, &mut current);
+        }
+        return (response("failed", e, json!({ "operation_id": id })), 1);
     }
     for _ in 0..50 {
-        if let Some(op) = load_store(&paths).ok().and_then(|s| s.recent.into_iter().find(|op| op.id == id)) {
+        if let Some(op) = load_store(&paths).ok().and_then(|s| s.recent.into_iter().find(|o| o.id == id))
+            && !op.submitted
+        {
             return (response("submitted", "operation recorded", json!({ "operation": op })), 0);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    (response("submitted", "submitted; inspect with `op --id`", json!({ "operation_id": id })), 0)
+    (response("submitted", "reserved and dispatched; inspect with `op --id`", json!({ "operation": reserved })), 0)
 }
 
 fn view_store(config: &Config) -> Result<Store, String> {
     let paths = Paths::new(config);
     let mut store = load_store(&paths)?;
-    reconcile(&mut store, worker_active(&paths), &boot_id());
+    reconcile(&mut store, worker_active(&paths), &boot_id(), worker_unit_alive);
     Ok(store)
 }
 
@@ -489,10 +783,15 @@ fn operation_view(config: &Config, id: Option<&str>) -> (Value, u8) {
     }
 }
 
+fn config_view(config: &Config, service: &Value) -> Value {
+    settings::view(&node_env(config), &config.profile, &config.appdir, &config.unit, service)
+}
+
 async fn status(config: &Config) -> Value {
     let (chain_id, genesis) = observe::expected_identity(&config.profile).expect("validated profile");
     let observed = now_ms();
     let latest = view_store(config).map(|s| json!(s.recent.first())).unwrap_or_else(observe::unavailable);
+    let service = observe::service_view(&config.unit);
     json!({
         "schema": "qaspa.operator.status.v1",
         "helper_version": env!("CARGO_PKG_VERSION"),
@@ -507,7 +806,9 @@ async fn status(config: &Config) -> Value {
             "appdir": config.appdir,
             "expected_identity": { "network_id": "devnet", "pq_chain_id": chain_id.to_string(), "genesis_hash": genesis.to_string(), "pq_payment_version": 1 },
         },
-        "service": observe::service_view(&config.unit),
+        "config": config_view(config, &service),
+        "install": install::status_view(&config.state_dir),
+        "service": service,
         "chain": observe::chain_view(&config.rpc_url, &config.profile).await,
         "disk": observe::disk_view(&config.appdir),
         "operation": latest,
@@ -519,26 +820,63 @@ fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let cli = Cli::parse();
+fn refused_not_root() -> (Value, u8) {
+    (response("refused", "administrative access is required (Cockpit administrative access or sudo)", json!({})), 3)
+}
+
+async fn run(cli: &Cli) -> (Value, u8) {
+    if let Cmd::Install { from, expect_seal, expect_commit, op_id } = &cli.command {
+        if !is_root() {
+            return refused_not_root();
+        }
+        return install::install(from, expect_seal, expect_commit, op_id.clone()).await;
+    }
     let config = match load_config(&cli.config) {
         Ok(config) => config,
-        Err(e) => {
-            println!("{}", response("invalid_config", e, json!({})));
-            return ExitCode::from(2);
-        }
+        Err(e) => return (response("invalid_config", e, json!({})), 2),
     };
-    let (value, code) = match &cli.command {
+    match &cli.command {
+        Cmd::Install { .. } => unreachable!("handled above"),
         Cmd::Status => (status(&config).await, 0),
         Cmd::Journal { lines } => (observe::journal_view(&config.unit, *lines), 0),
         Cmd::Op { id } => operation_view(&config, id.as_deref()),
-        Cmd::Act { .. } if !is_root() => {
-            (response("refused", "administrative access is required (Cockpit administrative access or sudo)", json!({})), 3)
+        Cmd::Config { command: ConfigCmd::Show } => (config_view(&config, &observe::service_view(&config.unit)), 0),
+        Cmd::Act { .. } | Cmd::Config { .. } if !is_root() => refused_not_root(),
+        Cmd::Act { action, op } if op.detach => {
+            let args = vec!["act".into(), Action::from(*action).verb().into()];
+            detach(cli, &config, (*action).into(), json!({}), op, args).await
         }
-        Cmd::Act { action, op_id, detach: true } => detach(&cli, &config, *action, op_id.clone()).await,
-        Cmd::Act { action, op_id, detach: false } => act(&config, *action, op_id.clone()).await,
-    };
+        Cmd::Act { action, op } => act(&config, *action, op).await,
+        Cmd::Config { command: ConfigCmd::Set { values, base_revision, restart, op } } if op.detach => {
+            let changes = match settings::parse_changes(values) {
+                Ok(changes) => changes,
+                Err((code, kind, message)) => return (response(kind, message, json!({})), code),
+            };
+            let current = settings::sha256_file(&node_env(&config)).unwrap_or_default();
+            if &current != base_revision {
+                let message =
+                    format!("stale config: the current revision is {current}, not the base revision {base_revision}; nothing changed");
+                return (response("conflict", message, json!({ "revision": current })), 4);
+            }
+            let params = json!({ "set": changes, "base_revision": base_revision, "restart": restart });
+            let mut args = vec!["config".into(), "set".into()];
+            args.extend(values.iter().cloned());
+            args.extend(["--base-revision".into(), base_revision.clone()]);
+            if *restart {
+                args.push("--restart".into());
+            }
+            detach(cli, &config, Action::Config, params, op, args).await
+        }
+        Cmd::Config { command: ConfigCmd::Set { values, base_revision, restart, op } } => {
+            config_set(&config, values, base_revision, *restart, op).await
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let (value, code) = run(&cli).await;
     println!("{value}");
     ExitCode::from(code)
 }
@@ -557,6 +895,34 @@ mod tests {
             appdir: "/var/lib/qaspa/node".into(),
             state_dir: "/var/lib/qaspa-operator".into(),
         }
+    }
+
+    fn op(id: &str, boot: &str) -> Operation {
+        Operation {
+            id: id.into(),
+            action: Action::Restart,
+            params: json!({}),
+            target: Value::Null,
+            instance: "node".into(),
+            unit: "qaspa-node.service".into(),
+            state: "pending".into(),
+            outcome: None,
+            message: String::new(),
+            requested_at: String::new(),
+            updated_at: String::new(),
+            boot_id: boot.into(),
+            submitted: false,
+            worker_unit: None,
+            before: Value::Null,
+            after: Value::Null,
+            rpc_ready_after_ms: None,
+        }
+    }
+
+    #[test]
+    fn shipped_config_is_valid() {
+        let c: Config = serde_json::from_str(include_str!("../../config/operator.json")).unwrap();
+        assert!(validate_config(&c).is_ok());
     }
 
     #[test]
@@ -588,12 +954,12 @@ mod tests {
     #[test]
     fn restart_never_starts_a_stopped_unit() {
         let stopped = json!({ "state": "stopped", "active_state": "inactive", "job_active": false });
-        assert_eq!(precondition(Action::Restart, &stopped).unwrap().0, "refused");
-        assert_eq!(precondition(Action::Stop, &stopped).unwrap().0, "succeeded");
-        assert!(precondition(Action::Start, &stopped).is_none());
+        assert_eq!(precondition(UnitAction::Restart, &stopped).unwrap().0, "refused");
+        assert_eq!(precondition(UnitAction::Stop, &stopped).unwrap().0, "succeeded");
+        assert!(precondition(UnitAction::Start, &stopped).is_none());
         let running = json!({ "state": "running", "active_state": "active", "job_active": false });
-        assert!(precondition(Action::Restart, &running).is_none());
-        assert_eq!(precondition(Action::Start, &running).unwrap().0, "succeeded");
+        assert!(precondition(UnitAction::Restart, &running).is_none());
+        assert_eq!(precondition(UnitAction::Start, &running).unwrap().0, "succeeded");
     }
 
     #[test]
@@ -613,7 +979,7 @@ mod tests {
             json!({ "state": "running", "active_state": "active" }),
             json!({ "status": "unavailable" }),
         ] {
-            for action in [Action::Start, Action::Stop, Action::Restart] {
+            for action in [UnitAction::Start, UnitAction::Stop, UnitAction::Restart] {
                 assert_eq!(precondition(action, &snapshot).unwrap().0, "refused", "{snapshot}");
             }
         }
@@ -622,36 +988,53 @@ mod tests {
     #[test]
     fn restart_requires_a_new_invocation() {
         let before = json!({ "active_state": "active", "invocation_id": "a" });
-        assert!(!verified(Action::Restart, &before, &json!({ "active_state": "active", "invocation_id": "a" })));
-        assert!(verified(Action::Restart, &before, &json!({ "active_state": "active", "invocation_id": "b" })));
-        assert!(verified(Action::Stop, &before, &json!({ "active_state": "inactive" })));
+        assert!(!verified(UnitAction::Restart, &before, &json!({ "active_state": "active", "invocation_id": "a" })));
+        assert!(verified(UnitAction::Restart, &before, &json!({ "active_state": "active", "invocation_id": "b" })));
+        assert!(verified(UnitAction::Stop, &before, &json!({ "active_state": "inactive" })));
     }
 
     #[test]
     fn orphaned_pending_becomes_uncertain() {
-        let op = Operation {
-            id: "op-00000001".into(),
-            action: Action::Restart,
-            instance: "node".into(),
-            unit: "qaspa-node.service".into(),
-            state: "pending".into(),
-            outcome: None,
-            message: String::new(),
-            requested_at: String::new(),
-            updated_at: String::new(),
-            boot_id: "boot-a".into(),
-            before: Value::Null,
-            after: Value::Null,
-            rpc_ready_after_ms: None,
-        };
-        let mut store = Store { schema: String::new(), recent: vec![op.clone()] };
-        assert!(!reconcile(&mut store, Some(true), "boot-a"));
+        let mut store = Store { schema: String::new(), recent: vec![op("op-00000001", "boot-a")] };
+        assert!(!reconcile(&mut store, Some(true), "boot-a", |_| false));
         assert_eq!(store.recent[0].state, "pending");
-        assert!(reconcile(&mut store, Some(true), "boot-b"));
+        assert!(reconcile(&mut store, Some(true), "boot-b", |_| true));
         assert_eq!(store.recent[0].state, "uncertain");
-        let mut store = Store { schema: String::new(), recent: vec![op] };
-        assert!(reconcile(&mut store, Some(false), "boot-a"));
+        let mut store = Store { schema: String::new(), recent: vec![op("op-00000001", "boot-a")] };
+        assert!(reconcile(&mut store, Some(false), "boot-a", |_| true));
         assert_eq!(exit_for(&store.recent[0]), 5);
+    }
+
+    #[test]
+    fn reservation_stays_pending_only_while_its_worker_unit_lives() {
+        let mut reserved = op("op-00000002", "boot-a");
+        reserved.submitted = true;
+        reserved.worker_unit = Some("qaspa-operator-op-op-00000002.service".into());
+        let mut store = Store { schema: String::new(), recent: vec![reserved.clone()] };
+        // The lock is free before the worker takes it: the live worker unit keeps the reservation.
+        assert!(!reconcile(&mut store, Some(false), "boot-a", |_| true));
+        assert_eq!(store.recent[0].state, "pending");
+        assert!(reconcile(&mut store, Some(false), "boot-a", |_| false));
+        assert_eq!(store.recent[0].state, "uncertain");
+        assert!(store.recent[0].message.contains("submitted worker"));
+    }
+
+    #[test]
+    fn records_from_the_fit_slice_still_load() {
+        let old = r#"{"schema":"qaspa.operator.operations.v1","recent":[{"id":"op-00000003","action":"restart","instance":"node",
+            "unit":"qaspa-node.service","state":"final","outcome":"succeeded","message":"","requested_at":"","updated_at":"",
+            "boot_id":"b","before":null,"after":null,"rpc_ready_after_ms":null}]}"#;
+        let store: Store = serde_json::from_str(old).unwrap();
+        assert_eq!(store.recent[0].params, Value::Null);
+        assert!(!store.recent[0].submitted);
+    }
+
+    #[test]
+    fn conflict_outcome_maps_to_exit_four() {
+        let mut o = op("op-00000004", "b");
+        o.state = "final".into();
+        o.outcome = Some("conflict".into());
+        assert_eq!(exit_for(&o), 4);
     }
 
     #[test]

@@ -14,8 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(5);
-const UNIT_PROPERTIES: &str =
-    "LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,InvocationID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,Job";
+const UNIT_PROPERTIES: &str = "LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,InvocationID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,Job,FragmentPath";
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()

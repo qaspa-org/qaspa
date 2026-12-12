@@ -18,3 +18,7 @@ pre { max-height: 24rem; overflow: auto; background: #212427; color: #e0e0e0; pa
 .badge.bad { background: #f9c4c4; }
 button { font-size: 1rem; padding: .4rem 1rem; cursor: pointer; }
 button:disabled { cursor: progress; }
+table.settings { border-collapse: collapse; width: 100%; margin: .5rem 0; }
+table.settings th, table.settings td { text-align: left; padding: .25rem .5rem; border-bottom: 1px solid #e0e0e0; vertical-align: middle; }
+table.settings th { color: #6a6e73; font-weight: normal; }
+table.settings input[type="number"], table.settings input[type="text"] { width: 6rem; }

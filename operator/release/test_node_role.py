@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Hermetic tests for build-node-role.py and verify-node-role.sh; no cargo, standard library only.
+
+  python3 operator/release/test_node_role.py        (from anywhere; `python3 -m unittest` with this path would
+                                                    import the directory `operator` and clash with the stdlib module)
+
+The artifact is built from a temporary git repository holding copies of the genesis/profile sources plus synthetic
+operator files, with fake x86_64 ELF binaries and fake rustc/cargo on PATH. The verifier cases need GNU find
+(-printf), coreutils sha256sum and an x86_64 host, so they are skipped elsewhere (they run in CI on Ubuntu 24.04).
+"""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+BUILD, VERIFY = HERE / "build-node-role.py", HERE / "verify-node-role.sh"
+PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
+                   "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
+COPIED = ("Cargo.lock", "consensus/src/consensus/factory.rs", "crypto/muhash/src/lib.rs") + PROFILE_SOURCES
+SYNTHETIC = {
+    "operator/cockpit/qaspa/index.html": "<!doctype html><title>qaspa</title>\n",
+    "operator/cockpit/qaspa/manifest.json": '{"version": 0}\n',
+    "operator/cockpit/qaspa/qaspa.css": "body {}\n",
+    "operator/cockpit/qaspa/qaspa.js": "\"use strict\";\n",
+    "operator/systemd/qaspa-node.service": "[Service]\nExecStart=@NODE_BIN@/kaspad --pq-devnet\n# @INSTANCE_ID@\n",
+    "operator/config/operator.json": '{"profile": "pq-devnet"}\n',
+    "operator/config/node.env": "QASPA_OUTPEERS=8\nQASPA_MAXINPEERS=16\nQASPA_RAM_SCALE=0.3\nQASPA_LOG_LEVEL=info\n",
+}
+FAKE_TOOLS = {
+    "rustc": "rustc 1.93.0 (000000000 2026-01-01)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\nrelease: 1.93.0\n",
+    "cargo": "cargo 1.93.0 (000000000 2026-01-01)\n",
+}
+EPOCH = 1796515200
+CAN_VERIFY = sys.platform.startswith("linux") and platform.machine() == "x86_64" and shutil.which("sha256sum")
+linux_only = unittest.skipUnless(CAN_VERIFY, "verifier needs GNU find/sha256sum on an x86_64 Linux host")
+
+
+def fake_elf(tag):
+    head = bytearray(64)
+    head[:7] = b"\x7fELF\x02\x01\x01"
+    head[18:20] = (0x3E).to_bytes(2, "little")
+    return bytes(head) + tag.encode()
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def run(*cmd, **kw):
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, **kw)
+
+
+def read_tar(path):
+    with tarfile.open(path) as tar:
+        return [(m, tar.extractfile(m).read() if m.isfile() else None) for m in tar.getmembers()]
+
+
+def write_tar(path, members):
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tar:
+        for info, data in members:
+            tar.addfile(info, io.BytesIO(data) if data is not None else None)
+
+
+class NodeRoleTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmpdir = tempfile.TemporaryDirectory(prefix="node-role-test-")
+        cls.tmp = Path(cls.tmpdir.name)
+        cls.repo, tools, cls.bins = cls.tmp / "repo", cls.tmp / "tools", cls.tmp / "bin"
+        for rel in COPIED:
+            (cls.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / rel, cls.repo / rel)
+        for rel, text in SYNTHETIC.items():
+            (cls.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (cls.repo / rel).write_text(text)
+        (cls.repo / "operator/release").mkdir(parents=True)
+        shutil.copyfile(VERIFY, cls.repo / "operator/release/verify-node-role.sh")
+        os.chmod(cls.repo / "operator/release/verify-node-role.sh", 0o755)
+        env = {**os.environ, "GIT_AUTHOR_DATE": f"@{EPOCH} +0000", "GIT_COMMITTER_DATE": f"@{EPOCH} +0000"}
+        git = ("git", "-C", cls.repo, "-c", "user.name=test", "-c", "user.email=test@invalid",
+               "-c", "commit.gpgsign=false")
+        for args in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "fixture")):
+            subprocess.run([str(a) for a in git + args], check=True, env=env, capture_output=True)
+        tools.mkdir()
+        for name, text in FAKE_TOOLS.items():
+            (tools / name).write_text(f"#!/bin/sh\ncat <<'EOF'\n{text}EOF\n")
+            os.chmod(tools / name, 0o755)
+        cls.env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+        cls.bins.mkdir()
+        for name in ("kaspad", "kaspa-cli", "qaspa-operator"):
+            (cls.bins / name).write_bytes(fake_elf(name))
+        cls.counter = 0
+        cls.commit, cls.seal, cls.tar = cls.build(cls.tmp / "out")
+
+    @classmethod
+    def tearDownClass(cls):
+        for root, dirs, _ in os.walk(cls.tmp):  # verified extractions are read-only
+            for d in dirs:
+                os.chmod(Path(root) / d, 0o755)
+        cls.tmpdir.cleanup()
+
+    @classmethod
+    def build(cls, out):
+        proc = run(sys.executable, "-B", BUILD, "--repo", cls.repo, "--bin-dir", cls.bins, "--out", out, env=cls.env)
+        assert proc.returncode == 0, proc.stderr
+        return cls.parse_env(out, proc)
+
+    @staticmethod
+    def parse_env(out, proc):
+        values = dict(line.split("=", 1) for line in (Path(out) / "node-role.env").read_text().splitlines())
+        assert proc.stdout.startswith(f"NODE_ROLE=BUILT {values['QASPA_EXPECT_COMMIT']} seal "), proc.stdout
+        return values["QASPA_EXPECT_COMMIT"], values["QASPA_EXPECT_SEAL"], Path(values["QASPA_NODE_ROLE_TAR"])
+
+    def fresh(self, name):
+        type(self).counter += 1
+        return self.tmp / f"{name}-{self.counter}"
+
+    def verify(self, tar, seal=None, commit=None, *extra, dest=None):
+        dest = dest or self.fresh("dest")
+        args = (tar, dest, seal or self.seal, commit or self.commit) + (extra or ("pq-devnet",))
+        return run("bash", VERIFY, *args), dest
+
+    def assert_rejected(self, proc, dest, reason):
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        last = proc.stderr.strip().splitlines()[-1]
+        self.assertTrue(last.startswith("NODE_ROLE=REJECTED "), last)
+        self.assertIn(reason, last)
+        self.assertFalse(dest.exists() or dest.is_symlink(), "DEST must be removed on rejection")
+        self.assertNotIn("NODE_ROLE=VERIFIED", proc.stdout)
+
+    def tampered(self, edit):
+        """Rewrite the tar through edit(members) while keeping the original artifact-inputs.sha256."""
+        path = self.fresh("tampered").with_suffix(".tar")
+        write_tar(path, edit(read_tar(self.tar)))
+        return path
+
+    def resealed(self, edit):
+        """Extract (trusted, our own tar), edit the tree, reseal it with `reseal`; returns (tar, new seal)."""
+        tree, out = self.fresh("tree"), self.fresh("reseal-out")
+        with tarfile.open(self.tar) as tar:
+            tar.extractall(tree, filter="data")
+        edit(tree)
+        proc = run(sys.executable, "-B", BUILD, "reseal", "--dir", tree, "--out", out)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        _, seal, tar = self.parse_env(out, proc)
+        return tar, seal
+
+    # ---- generator (runs everywhere) ----
+
+    def test_tar_is_deterministic_and_normalised(self):
+        _, seal, tar = self.build(self.fresh("out"))
+        self.assertEqual((seal, tar.read_bytes()), (self.seal, self.tar.read_bytes()))
+        self.assertEqual(self.tar.name, f"qaspa-node-role-{self.commit}.tar")
+        members = read_tar(self.tar)
+        names = [m.name for m, _ in members]
+        self.assertEqual(names, sorted(names))
+        for m, _ in members:
+            self.assertFalse(m.name.startswith(("./", "/")), m.name)
+            self.assertEqual((m.uid, m.gid, m.uname, m.gname, m.mtime), (0, 0, "", "", EPOCH), m.name)
+            self.assertTrue(m.isdir() or m.isfile(), m.name)
+            executable = m.name.startswith("built-cli/") or m.name == "operator/release/verify-node-role.sh"
+            self.assertEqual(m.mode, 0o755 if m.isdir() or executable else 0o644, m.name)
+        files = {m.name: data for m, data in members if m.isfile()}
+        seal_text = files.pop("artifact-inputs.sha256")
+        self.assertEqual(sha256(seal_text), self.seal)
+        self.assertEqual(seal_text.decode(), "".join(f"{sha256(files[n])}  {n}\n" for n in sorted(files)))
+
+    def test_manifest_binds_sources(self):
+        files = {m.name: data for m, data in read_tar(self.tar) if m.isfile()}
+        manifest, genesis = json.loads(files["release-manifest.json"]), json.loads(files["genesis.json"])
+        inputs = {line[66:]: line[:64] for line in files["source-inputs.sha256"].decode().splitlines()}
+        self.assertEqual(set(inputs), set(COPIED) - {"crypto/muhash/src/lib.rs"})
+        material = {"genesis": genesis, "sources": {p: inputs[p] for p in PROFILE_SOURCES}}
+        digest = sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode())
+        self.assertEqual(manifest["profile"], {
+            "name": "pq-devnet-1", "operator_profile": "pq-devnet", "chain_id": genesis["chain_id"],
+            "genesis_hash": genesis["genesis_hash"], "node_flag": "--pq-devnet", "digest": digest})
+        self.assertEqual(manifest["source"]["commit"], self.commit)
+        self.assertEqual(manifest["build"]["source_date_epoch"], EPOCH)
+        self.assertEqual(manifest["toolchain"], {"rustc": "1.93.0", "rust_host": "x86_64-unknown-linux-gnu",
+                                                 "cargo": "1.93.0"})
+        self.assertIsInstance(manifest["node_db_version"], int)
+        self.assertEqual([c["name"] for c in manifest["components"]],
+                         ["kaspad", "kaspa-cli", "qaspa-operator", "cockpit", "systemd", "config", "verifier"])
+        self.assertEqual(manifest["components"][3]["files"], sorted(f for f in SYNTHETIC if "cockpit" in f))
+
+    def test_dirty_checkout_is_refused(self):
+        stray = self.repo / "stray.txt"
+        stray.write_text("dirty\n")
+        try:
+            proc = run(sys.executable, "-B", BUILD, "--repo", self.repo, "--bin-dir", self.bins,
+                       "--out", self.fresh("out"), env=self.env)
+        finally:
+            stray.unlink()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("NODE_ROLE=BUILD_FAILED source checkout is not clean", proc.stderr)
+
+    def test_malformed_arguments_are_usage_errors(self):
+        dest = self.fresh("dest")
+        for args in ((self.tar, dest, self.seal.upper(), self.commit), (self.tar, dest, self.seal, self.commit[:39]),
+                     (self.tar, dest, self.seal), (self.tar, dest, self.seal, self.commit, "")):
+            proc = run("bash", VERIFY, *args)
+            self.assertEqual(proc.returncode, 2, args)
+            self.assertFalse(dest.exists())
+
+    # ---- verifier (x86_64 Linux) ----
+
+    @linux_only
+    def test_valid_artifact_is_verified_read_only(self):
+        proc, dest = self.verify(self.tar)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        db = json.loads((dest / "release-manifest.json").read_text())["node_db_version"]
+        self.assertEqual(proc.stdout.strip().splitlines()[-1],
+                         f"NODE_ROLE=VERIFIED {self.commit} profile pq-devnet-1 operator_profile pq-devnet "
+                         f"seal {self.seal} db {db}")
+        for path in [dest, *dest.rglob("*")]:
+            self.assertEqual(path.stat().st_mode & 0o222, 0, path)
+        self.assertTrue(os.stat(dest / "built-cli/kaspad").st_mode & stat.S_IXUSR)
+
+    @linux_only
+    def test_existing_destination_is_left_alone(self):
+        dest = self.fresh("dest")
+        dest.mkdir()
+        (dest / "keep").write_text("x")
+        proc, _ = self.verify(self.tar, dest=dest)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("already exists", proc.stderr)
+        self.assertTrue((dest / "keep").exists())
+
+    @linux_only
+    def test_wrong_seal_is_rejected(self):
+        proc, dest = self.verify(self.tar, seal=sha256(b"other"))
+        self.assert_rejected(proc, dest, "trust-anchor mismatch")
+
+    @linux_only
+    def test_flipped_byte_is_rejected(self):
+        def flip(members):
+            out = []
+            for m, data in members:
+                if m.name == "built-cli/kaspad":
+                    data = data[:-1] + bytes([data[-1] ^ 1])
+                out.append((m, data))
+            return out
+        proc, dest = self.verify(self.tampered(flip))
+        self.assert_rejected(proc, dest, "differ from artifact-inputs.sha256")
+
+    @linux_only
+    def test_unlisted_file_is_rejected(self):
+        def extra(members):
+            info = tarfile.TarInfo("operator/release/sitecustomize.py")
+            info.size, info.mode = 6, 0o644
+            return members + [(info, b"pass\n\n")]
+        proc, dest = self.verify(self.tampered(extra))
+        self.assert_rejected(proc, dest, "unlisted artifact file(s): operator/release/sitecustomize.py")
+
+    @linux_only
+    def test_symlink_entry_is_rejected(self):
+        def link(members):
+            info = tarfile.TarInfo("built-cli/kaspad-link")
+            info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            return members + [(info, None)]
+        proc, dest = self.verify(self.tampered(link))
+        self.assert_rejected(proc, dest, "unsupported artifact entry: built-cli/kaspad-link")
+
+    @linux_only
+    def test_parent_path_is_rejected(self):
+        escape = f"../escape-{os.getpid()}"
+        def climb(members):
+            info = tarfile.TarInfo(escape)
+            info.size, info.mode = 1, 0o644
+            return [(info, b"x")] + members
+        proc, dest = self.verify(self.tampered(climb))
+        self.assert_rejected(proc, dest, "unsafe artifact path")
+        self.assertFalse((dest.parent / escape).exists())
+
+    @linux_only
+    def test_wrong_commit_is_rejected(self):
+        proc, dest = self.verify(self.tar, None, "0" * 40)
+        self.assert_rejected(proc, dest, "is not the expected " + "0" * 40)
+
+    @linux_only
+    def test_wrong_profile_is_rejected(self):
+        proc, dest = self.verify(self.tar, None, None, "mainnet")
+        self.assert_rejected(proc, dest, "is not the expected 'mainnet'")
+
+    @linux_only
+    def test_reseal_of_unchanged_tree_still_verifies(self):
+        tar, seal = self.resealed(lambda tree: None)  # guards the negative reseal cases below
+        proc, _ = self.verify(tar, seal)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    @linux_only
+    def test_resealed_wrong_chain_id_is_rejected(self):
+        def mutate(tree):
+            path = tree / "release-manifest.json"
+            manifest = json.loads(path.read_text())
+            manifest["profile"]["chain_id"] = "00" * 32
+            path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        tar, seal = self.resealed(mutate)
+        self.assertNotEqual(seal, self.seal)
+        proc, dest = self.verify(tar, seal)
+        self.assert_rejected(proc, dest, "Genesis/Chain ID disagrees with manifest")
+
+    @linux_only
+    def test_resealed_non_elf_kaspad_is_rejected(self):
+        tar, seal = self.resealed(lambda tree: (tree / "built-cli/kaspad").write_text("#!/bin/sh\necho hi\n"))
+        proc, dest = self.verify(tar, seal)
+        self.assert_rejected(proc, dest, "kaspad is not an ELF executable")
+
+
+if __name__ == "__main__":
+    unittest.main()

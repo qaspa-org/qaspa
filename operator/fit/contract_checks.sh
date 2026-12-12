@@ -49,6 +49,37 @@ wait "$holder"
 [ "$code" = 4 ] && [ "$(field result <<<"$out")" = conflict ] && [ "$(inv)" = "$first" ] || fail "lock conflict: $out"
 pass "a held operation lock makes a concurrent action conflict without touching the unit"
 
+# Detached submission reserves its record under the lock before dispatching the worker (contract §D):
+# an immediate lookup is never `unknown`, and a second detached action while it is pending conflicts.
+x_id=$(cat /proc/sys/kernel/random/uuid)
+y_id=$(cat /proc/sys/kernel/random/uuid)
+before=$(inv)
+run sudo -n "$H" act restart --op-id "$x_id" --detach
+[ "$code" = 0 ] || fail "detached restart submission: $code $out"
+run sudo -n "$H" op --id "$x_id"
+x_state=$(field operation.state <<<"$out")
+[ "$code" != 6 ] && [ "$(field result <<<"$out")" != unknown ] && [ "$(field operation.id <<<"$out")" = "$x_id" ] \
+    && { [ "$x_state" = pending ] || [ "$x_state" = final ]; } || fail "immediate lookup of a detached operation: $code $out"
+pass "an immediate lookup of a detached operation finds its reserved record ($x_state), never unknown"
+[ "$x_state" = pending ] || fail "detached restart was already final before the conflict probe; reservation conflict not exercised: $out"
+run sudo -n "$H" act restart --op-id "$y_id" --detach
+y_code=$code
+y_out=$out
+run sudo -n "$H" op --id "$y_id"
+[ "$y_code" = 4 ] && [ "$(field result <<<"$y_out")" = conflict ] && [ "$code" = 6 ] && [ "$(field result <<<"$out")" = unknown ] \
+    || fail "second detached action while one is pending: $y_code $y_out / lookup $code $out"
+pass "a second detached action while another is pending conflicts and records nothing"
+deadline=$((SECONDS + 300))
+while :; do
+    run sudo -n "$H" op --id "$x_id"
+    [ "$(field operation.state <<<"$out")" = pending ] || break
+    [ "$SECONDS" -lt "$deadline" ] || fail "detached restart still pending after 300s: $out"
+    sleep 1
+done
+[ "$code" = 0 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] \
+    && [ "$(inv)" != "$before" ] && [ "$(systemctl is-active $UNIT)" = active ] || fail "detached restart outcome: $code $out"
+pass "the reserved detached restart reaches final/succeeded exactly once with a new invocation"
+
 # A disposable unit in this installed VM, not the Qaspa node. Its start job
 # outlives the helper's 150s client deadline. Check the durable uncertain receipt
 # and refusal to replace the manager job, then clean up only this fixture.
@@ -94,7 +125,12 @@ pass "a held operation lock makes a concurrent action conflict without touching 
     fixture=$(mktemp -d)
     wrong="qaspa-fit-identity-$(cat /proc/sys/kernel/random/uuid).service"
     unit_file="/run/systemd/system/$wrong"
-    node_bin="/opt/qaspa/node-bin/$(git rev-parse HEAD)/kaspad"
+    # The installed node-bin comes from the helper's install record, not from the test checkout.
+    run "$H" status
+    installed_bin=$(field install.artifact.node_bin <<<"$out")
+    [ "$code" = 0 ] && [ "$(field install.status <<<"$out")" = ok ] && [[ "$installed_bin" == /opt/qaspa/node-bin/* ]] \
+        || fail "installed node-bin not reported by status: $out"
+    node_bin="$installed_bin/kaspad"
     pilot_inv=$(inv)
     cleanup() {
         sudo -n journalctl -u "$wrong" --no-pager > "$EVIDENCE/wrong-network-journal.txt" || true

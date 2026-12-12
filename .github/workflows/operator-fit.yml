@@ -1,8 +1,10 @@
 name: Operator fit
 
-# Installed fit slice on a disposable GitHub-hosted Ubuntu 24.04 x86_64 VM: stock Cockpit with a
-# real PAM login, the Qaspa page, a real PQ devnet node under systemd, a browser restart with its
-# journal, CLI recovery and a non-admin refusal. Scoped to this slice; no shared CI is changed.
+# Installed operator slice on disposable GitHub-hosted Ubuntu 24.04 x86_64 VMs.
+# Job `build` compiles the node role once and seals it in the Services release-bundle format (closed
+# sha256sum set + seal). Job `fit` runs on a fresh VM, has no build step, and installs only from that sealed
+# artifact through the documented first trusted step (verify-node-role.sh, then the helper's `install`).
+# The checkout in `fit` is the test controller only; nothing on the host is installed from it.
 on:
   workflow_dispatch:
   push:
@@ -19,36 +21,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fit:
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       CARGO_PROFILE_RELEASE_DEBUG: 0
       CARGO_INCREMENTAL: '0'
-      EVIDENCE: ${{ github.workspace }}/fit-evidence
+    outputs:
+      commit: ${{ steps.seal.outputs.commit }}
+      seal: ${{ steps.seal.outputs.seal }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Record source and VM
-        shell: bash
+      - name: Output directory outside the checkout
         run: |
-          set -euo pipefail
-          mkdir -p "$EVIDENCE"
-          {
-            echo "source=$(git rev-parse HEAD)"
-            echo "tree=$(git rev-parse 'HEAD^{tree}')"
-            echo "image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
-            echo "virt=$(systemd-detect-virt || true)"
-            echo "kernel=$(uname -srm)"
-            echo "systemd=$(systemctl --version | head -1)"
-            echo "pid1=$(ps -p 1 -o comm=)"
-            echo "cpus=$(nproc) mem_mb=$(free -m | awk '/Mem:/{print $2}')"
-            grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
-          } | tee "$EVIDENCE/environment.txt"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+          echo "OUT=$RUNNER_TEMP/node-role-out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/node-role-out/evidence" "$RUNNER_TEMP/node-role-out/fixture"
       - uses: arduino/setup-protoc@v3
         with:
           version: '27.1'
@@ -58,17 +47,108 @@ jobs:
         with:
           key: operator-fit
       - name: Helper unit tests
-        run: cargo test --release --locked -p qaspa-operator 2>&1 | tee "$EVIDENCE/helper-unit-tests.log"
-      - name: Build node, fixture miner and helper from this commit
+        run: cargo test --release --locked -p qaspa-operator 2>&1 | tee "$OUT/evidence/helper-unit-tests.log"
+      - name: Node-role release tooling tests
+        run: python3 operator/release/test_node_role.py -v 2>&1 | tee "$OUT/evidence/release-tooling-tests.log"
+      - name: Build the node role and the fixture miner from this commit
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked -p kaspad -p miner-agent -p qaspa-operator --bin kaspad --bin miner-agent --bin qaspa-operator
-          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
-          mkdir -p "$RUNNER_TEMP/fit-bin"
-          install -m 0755 "$target_dir"/release/{kaspad,miner-agent,qaspa-operator} "$RUNNER_TEMP/fit-bin/"
-          (cd "$RUNNER_TEMP/fit-bin" && sha256sum kaspad miner-agent qaspa-operator) | tee "$EVIDENCE/binaries.sha256"
-          "$RUNNER_TEMP/fit-bin/kaspad" --version | tee "$EVIDENCE/kaspad-version.txt"
+          cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator -p miner-agent \
+            --bin kaspad --bin kaspa-cli --bin qaspa-operator --bin miner-agent
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          mkdir -p "$RUNNER_TEMP/role-bin"
+          install -m 0755 "$target_dir"/release/{kaspad,kaspa-cli,qaspa-operator} "$RUNNER_TEMP/role-bin/"
+          # Test fixture only, not part of the node role: a paced software miner for the fit.
+          install -m 0755 "$target_dir/release/miner-agent" "$OUT/fixture/"
+          (cd "$OUT/fixture" && sha256sum miner-agent > SHA256SUMS)
+      - name: Seal the node-role artifact
+        id: seal
+        shell: bash
+        run: |
+          set -euo pipefail
+          git status --porcelain | tee "$OUT/evidence/source-status.txt"
+          python3 operator/release/build-node-role.py --repo "$PWD" --bin-dir "$RUNNER_TEMP/role-bin" --out "$OUT/artifact" \
+            | tee "$OUT/evidence/build-node-role.log"
+          . "$OUT/artifact/node-role.env"
+          echo "commit=$QASPA_EXPECT_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "seal=$QASPA_EXPECT_SEAL" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Node-role artifact"
+            echo "- commit: \`$QASPA_EXPECT_COMMIT\`"
+            echo "- seal (SHA-256 of artifact-inputs.sha256): \`$QASPA_EXPECT_SEAL\`"
+            echo "- tar: \`$(basename "$QASPA_NODE_ROLE_TAR")\` sha256 \`$(sha256sum "$QASPA_NODE_ROLE_TAR" | cut -d' ' -f1)\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY" "$OUT/evidence/artifact.md"
+          # The fit job receives seal and commit as job outputs (out of band), not from inside the artifact upload.
+          rm "$OUT/artifact/node-role.env"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-role-${{ github.sha }}
+          path: ${{ runner.temp }}/node-role-out/artifact
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fit-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/node-role-out/fixture
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: operator-build-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/node-role-out/evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  fit:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      EVIDENCE: ${{ github.workspace }}/fit-evidence
+      QASPA_EXPECT_COMMIT: ${{ needs.build.outputs.commit }}
+      QASPA_EXPECT_SEAL: ${{ needs.build.outputs.seal }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record source, controller and VM
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          {
+            echo "controller_source=$(git rev-parse HEAD)"
+            echo "controller_tree=$(git rev-parse 'HEAD^{tree}')"
+            echo "artifact_commit=$QASPA_EXPECT_COMMIT"
+            echo "artifact_seal=$QASPA_EXPECT_SEAL"
+            echo "image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "virt=$(systemd-detect-virt || true)"
+            echo "kernel=$(uname -srm)"
+            echo "systemd=$(systemctl --version | head -1)"
+            echo "pid1=$(ps -p 1 -o comm=)"
+            echo "python3=$(python3 --version)"
+            echo "cpus=$(nproc) mem_mb=$(free -m | awk '/Mem:/{print $2}')"
+            grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
+          } | tee "$EVIDENCE/environment.txt"
+          [ "$(git rev-parse HEAD)" = "$QASPA_EXPECT_COMMIT" ]
+      - uses: actions/download-artifact@v4
+        with:
+          name: node-role-${{ github.sha }}
+          path: ${{ runner.temp }}/download
+      - uses: actions/download-artifact@v4
+        with:
+          name: fit-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/fixture
+      - name: Locate the sealed tar
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar_path="$RUNNER_TEMP/download/qaspa-node-role-$QASPA_EXPECT_COMMIT.tar"
+          test -f "$tar_path"
+          echo "QASPA_NODE_ROLE_TAR=$tar_path" >> "$GITHUB_ENV"
+          sha256sum "$tar_path" | tee "$EVIDENCE/artifact-tar.sha256"
       - name: Install stock Cockpit from Ubuntu
         shell: bash
         run: |
@@ -104,22 +184,61 @@ jobs:
             code=$(curl -sk -o /dev/null -w '%{http_code}' -u "$user:${!var}" https://localhost:9090/cockpit/login)
             echo "cockpit login $user: HTTP $code" | tee -a "$EVIDENCE/login-probe.txt"
           done
-          sudo journalctl -b --no-pager | grep -iE 'pam|cockpit-session|authentication|cockpit-ws' | tail -n 60 | tee -a "$EVIDENCE/login-probe.txt"
-      - name: Install the fit slice (node-bin, helper, unit, Cockpit page)
+      - name: Rejected artifacts and foreign installations install nothing
+        run: bash operator/fit/artifact_checks.sh pre "$EVIDENCE" "$QASPA_NODE_ROLE_TAR" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
+      - name: First trusted step, then install from the verified artifact
         shell: bash
         run: |
           set -euo pipefail
-          sudo operator/fit/install-fit.sh --bin-dir "$RUNNER_TEMP/fit-bin" --commit "$(git rev-parse HEAD)" --repo "$PWD" | tee "$EVIDENCE/install.log"
+          dest=/var/tmp/qaspa-node-role-$QASPA_EXPECT_COMMIT
+          # verify-node-role.sh is taken from the qualified commit (here: this checkout at that commit), as documented.
+          sudo bash operator/release/verify-node-role.sh "$QASPA_NODE_ROLE_TAR" "$dest" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT" pq-devnet \
+            | tee "$EVIDENCE/bootstrap-verify.log"
+          cmp operator/release/verify-node-role.sh "$dest/operator/release/verify-node-role.sh"
+          set +e
+          sudo "$dest/built-cli/qaspa-operator" install --from "$dest" --expect-seal "$QASPA_EXPECT_SEAL" \
+            --expect-commit "$QASPA_EXPECT_COMMIT" > "$EVIDENCE/install-result.json"
+          code=$?
+          set -e
+          cat "$EVIDENCE/install-result.json"
+          [ "$code" = 0 ]
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); o=r["operation"]; assert (o["action"], o["state"], o["outcome"]) == ("install", "final", "succeeded"), r' "$EVIDENCE/install-result.json"
           for i in $(seq 1 120); do
-            if qaspa-operator status > "$EVIDENCE/status-initial.json" && python -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s["chain"]["status"]=="ok" else 1)' "$EVIDENCE/status-initial.json"; then
+            if qaspa-operator status > "$EVIDENCE/status-initial.json" && python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s["chain"]["status"]=="ok" else 1)' "$EVIDENCE/status-initial.json"; then
               break
             fi
             sleep 1
           done
           cat "$EVIDENCE/status-initial.json"
-          python -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["chain"]["identity"]["match"], s' "$EVIDENCE/status-initial.json"
+          python3 - "$EVIDENCE/status-initial.json" <<'PY'
+          import json, sys
+          s = json.load(open(sys.argv[1]))
+          assert s["chain"]["identity"]["match"], s["chain"]
+          assert s["install"]["status"] == "ok" and s["install"]["stage"] == "final", s["install"]
+          assert s["service"]["boot_enablement"] == "enabled", s["service"]
+          assert s["config"]["status"] == "ok" and s["config"]["restart_required"] is False, s["config"]
+          PY
+          { readlink -f /usr/local/bin/qaspa-operator; ls -la /opt/qaspa/node-bin/*/; cat /opt/qaspa/node-bin/*/SHA256SUMS
+            ls -la /etc/qaspa /var/lib/qaspa /var/lib/qaspa-operator /usr/local/share/cockpit/qaspa
+            echo "toolchains on the runner image (not used by this job):"; command -v cargo rustc cc gcc || true; } > "$EVIDENCE/installed-paths.txt" 2>&1
+      - name: Fixture miner (test fixture, outside the node role)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/fixture" && sha256sum --strict --quiet -c SHA256SUMS)
+          sudo install -d -m 0755 /opt/qaspa-fit/bin
+          sudo install -m 0555 "$RUNNER_TEMP/fixture/miner-agent" /opt/qaspa-fit/bin/miner-agent
+          payout=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout_address"])' testing/fixtures/pq_mining_h2_payout.json)
+          sed -e "s|@MINER_BIN@|/opt/qaspa-fit/bin|g" -e "s|@PAYOUT@|$payout|g" operator/fit/qaspa-fit-miner.service \
+            | sudo tee /etc/systemd/system/qaspa-fit-miner.service > /dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now qaspa-fit-miner.service
       - name: Shared helper contract checks
         run: bash operator/fit/contract_checks.sh "$EVIDENCE"
+      - name: Settings contract checks
+        run: bash operator/fit/config_checks.sh "$EVIDENCE"
+      - name: Reinstall keeps data and installed files equal the seal
+        run: bash operator/fit/artifact_checks.sh post "$EVIDENCE" "$QASPA_NODE_ROLE_TAR" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
       - name: Browser fit (Playwright through the host IP)
         shell: bash
         run: |
@@ -129,7 +248,7 @@ jobs:
           ip=$(hostname -I | awk '{print $1}')
           echo "cockpit_url=https://$ip:9090" | tee -a "$EVIDENCE/environment.txt"
           python operator/fit/fit_e2e.py --url "https://$ip:9090" --admin-user qaspa-admin --viewer-user qaspa-viewer \
-            --evidence "$EVIDENCE/browser" 2>&1 | tee "$EVIDENCE/browser-fit.log"
+            --expect-commit "$QASPA_EXPECT_COMMIT" --evidence "$EVIDENCE/browser" 2>&1 | tee "$EVIDENCE/browser-fit.log"
           python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["result"], r["browser"], r.get("admin_access_path")); sys.exit(r["result"]!="PASS")' "$EVIDENCE/browser/fit-receipt.json" \
             | tee -a "$EVIDENCE/environment.txt"
       - name: Collect host logs
@@ -138,14 +257,17 @@ jobs:
         run: |
           set +e
           qaspa-operator status > "$EVIDENCE/status-final.json"
+          qaspa-operator config show > "$EVIDENCE/config-final.json"
           sudo cat /var/lib/qaspa-operator/operations.json > "$EVIDENCE/operations.json"
+          sudo cat /var/lib/qaspa-operator/instance.json > "$EVIDENCE/instance.json"
+          sudo cat /etc/qaspa/node.env > "$EVIDENCE/node.env"
           sudo journalctl -u qaspa-node.service --no-pager -n 400 > "$EVIDENCE/journal-qaspa-node.txt"
           sudo journalctl -u qaspa-fit-miner.service --no-pager -n 100 > "$EVIDENCE/journal-fit-miner.txt"
           sudo journalctl -u cockpit.service -u 'qaspa-operator-op-*' --no-pager -n 400 > "$EVIDENCE/journal-cockpit-and-ops.txt"
           sudo journalctl -b --no-pager | grep -iE 'pam|cockpit-session|authentication|polkit|sudo' | tail -n 200 > "$EVIDENCE/journal-auth.txt"
           systemctl cat qaspa-node.service > "$EVIDENCE/unit-qaspa-node.txt"
-          ls -la /opt/qaspa/node-bin/* /usr/local/share/cockpit/qaspa /var/lib/qaspa-operator > "$EVIDENCE/installed-paths.txt" 2>&1
-          printf -- '- Operator fit: %s\n' "$(cat "$EVIDENCE/environment.txt" | tail -n 1)" >> "$GITHUB_STEP_SUMMARY"
+          pid=$(systemctl show qaspa-node.service -p MainPID --value); [ "$pid" != 0 ] && tr '\0' ' ' < "/proc/$pid/cmdline" > "$EVIDENCE/effective-argv.txt"
+          printf -- '- Operator fit: %s\n' "$(tail -n 1 "$EVIDENCE/environment.txt")" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload fit evidence
         if: always()
         uses: actions/upload-artifact@v4

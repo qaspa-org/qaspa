@@ -54,6 +54,46 @@
     </section>
 
     <section>
+        <h2>Settings</h2>
+        <p class="muted">
+            Editable settings take effect only after a controlled restart of the node; there is no hot reload.
+            Profile and data directory are fixed at install. Applying to a stopped node only saves the settings:
+            the node stays stopped and uses them at its next start.
+        </p>
+        <p data-qa="settings-status" class="error" hidden></p>
+        <dl class="wide">
+            <dt>Saved revision</dt><dd data-qa="settings-revision" class="mono">-</dd>
+            <dt>Effective values</dt><dd data-qa="settings-effective-status">-</dd>
+            <dt>Restart required</dt><dd data-qa="settings-restart-required">-</dd>
+        </dl>
+        <table class="settings">
+            <thead>
+                <tr><th>Setting</th><th>Kind</th><th>Allowed</th><th>Saved</th><th>Effective</th><th></th><th>New value</th></tr>
+            </thead>
+            <tbody data-qa="settings-rows"></tbody>
+        </table>
+        <p>
+            <label><input type="checkbox" data-qa="settings-restart-now"> Restart the node to apply</label>
+            <span data-qa="settings-restart-note" class="muted"></span>
+        </p>
+        <p>
+            <button type="button" data-qa="settings-apply">Apply settings</button>
+            <span data-qa="settings-message">-</span>
+        </p>
+    </section>
+
+    <section>
+        <h2>Installation</h2>
+        <dl class="wide">
+            <dt>Artifact commit</dt><dd data-qa="install-commit" class="mono">-</dd>
+            <dt>Artifact seal</dt><dd data-qa="install-seal" class="mono">-</dd>
+            <dt>Node binaries</dt><dd data-qa="install-node-bin" class="mono">-</dd>
+            <dt>Install stage</dt><dd data-qa="install-stage">-</dd>
+            <dt>Previous artifact</dt><dd data-qa="install-previous" class="mono">-</dd>
+        </dl>
+    </section>
+
+    <section>
         <h2>Operation</h2>
         <p>
             <button type="button" data-qa="restart">Restart node</button>

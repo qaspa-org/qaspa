@@ -1,0 +1,567 @@
+//! Install the node role from a verified extraction of the sealed node-role artifact.
+//!
+//! Trust is established before this code runs: `verify-node-role.sh` checks the out-of-band seal,
+//! every file and the closed set (the Services release-bundle format). Here the same seal and hashes are
+//! re-checked against tampering in between, the profile is matched to this helper's trusted identity, the
+//! host is inspected for a foreign installation, and the payload is placed in stages under the shared
+//! operation lock. Data and settings of an owned instance are never reset; nothing foreign is adopted.
+
+use crate::observe::{self, now_ms, timestamp, unavailable};
+use crate::settings::{self, revision};
+use crate::{Action, Begin, Config, OpArgs, Running, UnitAction, begin, load_config, response, write_atomic};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const MANIFEST_SCHEMA: &str = "qaspa.operator.node-role.v1";
+const SEAL: &str = "artifact-inputs.sha256";
+const NODE_BIN_ROOT: &str = "/opt/qaspa/node-bin";
+const HELPER_LINK: &str = "/usr/local/bin/qaspa-operator";
+const COCKPIT_DIR: &str = "/usr/local/share/cockpit/qaspa";
+const OPERATOR_CONFIG: &str = "/etc/qaspa/operator.json";
+const UNIT_DIR: &str = "/etc/systemd/system";
+const MARKER: &str = ".qaspa-instance";
+const UNIT_MARKER: &str = "# qaspa-operator: owned instance ";
+/// Placed in node-bin: name there -> path in the artifact.
+const NODE_BIN_FILES: [(&str, &str); 5] = [
+    ("kaspa-cli", "built-cli/kaspa-cli"),
+    ("kaspad", "built-cli/kaspad"),
+    ("qaspa-operator", "built-cli/qaspa-operator"),
+    ("release-manifest.json", "release-manifest.json"),
+    ("verify-node-role.sh", "operator/release/verify-node-role.sh"),
+];
+const NODE_PORTS: [u16; 3] = [16610, 16611, 17610];
+const MIN_DATA_BYTES: u64 = 2 << 30;
+
+#[derive(Debug)]
+pub struct Artifact {
+    pub dir: PathBuf,
+    pub commit: String,
+    pub seal: String,
+    pub db_version: u64,
+    pub sums: BTreeMap<String, String>,
+}
+
+fn hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+fn files_under(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let rel = path.strip_prefix(root).expect("under root").to_string_lossy().into_owned();
+        if meta.is_dir() {
+            files_under(root, &path, out)?;
+        } else if meta.is_file() {
+            out.push(rel);
+        } else {
+            return Err(format!("not a regular file: {rel}"));
+        }
+    }
+    Ok(())
+}
+
+/// Re-check the verified extraction: seal, closed set, every hash, manifest and profile identity.
+pub fn check_artifact(dir: &Path, expect_seal: &str, expect_commit: &str, profile: &str) -> Result<Artifact, String> {
+    if !hex(expect_seal, 64) || !hex(expect_commit, 40) {
+        return Err("expected seal must be 64 and commit 40 lowercase hex characters".into());
+    }
+    let seal_bytes = fs::read(dir.join(SEAL)).map_err(|e| format!("{SEAL}: {e}"))?;
+    if revision(&seal_bytes) != expect_seal {
+        return Err(format!("seal mismatch: {SEAL} does not have the expected SHA-256 {expect_seal}"));
+    }
+    let mut sums = BTreeMap::new();
+    for line in String::from_utf8_lossy(&seal_bytes).lines() {
+        let (digest, name) =
+            line.split_once("  ").filter(|(d, n)| hex(d, 64) && !n.is_empty()).ok_or(format!("malformed seal line {line:?}"))?;
+        if name.starts_with('/')
+            || name.split('/').any(|p| p == ".." || p == ".")
+            || sums.insert(name.to_owned(), digest.to_owned()).is_some()
+        {
+            return Err(format!("unsafe or duplicate seal entry {name}"));
+        }
+    }
+    let mut files = Vec::new();
+    files_under(dir, dir, &mut files)?;
+    files.retain(|f| f != SEAL);
+    files.sort();
+    let listed: Vec<&String> = sums.keys().collect();
+    if files.iter().collect::<Vec<_>>() != listed {
+        return Err("the artifact's files are not exactly the sealed set".into());
+    }
+    for (name, digest) in &sums {
+        if settings::sha256_file(&dir.join(name)).map_err(|e| format!("{name}: {e}"))? != *digest {
+            return Err(format!("SHA-256 mismatch: {name}"));
+        }
+    }
+    let manifest: Value = serde_json::from_slice(&fs::read(dir.join("release-manifest.json")).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("release-manifest.json: {e}"))?;
+    let source = fs::read_to_string(dir.join("source.txt")).map_err(|e| e.to_string())?;
+    if manifest["schema"] != MANIFEST_SCHEMA || manifest["role"] != "node" {
+        return Err(format!("not a node-role artifact (schema {})", manifest["schema"]));
+    }
+    if manifest["source"]["commit"] != expect_commit || source.trim() != expect_commit {
+        return Err(format!("artifact source commit {} is not the expected {expect_commit}", manifest["source"]["commit"]));
+    }
+    let p = &manifest["profile"];
+    let (chain, genesis) = observe::expected_identity(profile).ok_or(format!("unsupported profile {profile}"))?;
+    if p["operator_profile"] != profile || p["chain_id"] != chain.to_string() || p["genesis_hash"] != genesis.to_string() {
+        return Err(format!(
+            "wrong profile: artifact {} (chain {}) is not the trusted {profile} identity (chain {chain})",
+            p["operator_profile"], p["chain_id"]
+        ));
+    }
+    if manifest["platform"] != json!({ "os": "linux", "arch": "x86_64" }) || std::env::consts::ARCH != "x86_64" {
+        return Err(format!("unsupported platform {} on {}", manifest["platform"], std::env::consts::ARCH));
+    }
+    let db_version = manifest["node_db_version"].as_u64().ok_or("manifest lacks node_db_version")?;
+    for (_, path) in NODE_BIN_FILES {
+        if !sums.contains_key(path) {
+            return Err(format!("the seal does not list {path}"));
+        }
+    }
+    Ok(Artifact { dir: dir.to_owned(), commit: expect_commit.into(), seal: expect_seal.into(), db_version, sums })
+}
+
+pub fn record_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("instance.json")
+}
+
+pub fn read_record(state_dir: &Path) -> Result<Value, String> {
+    let path = record_path(state_dir);
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn status_view(state_dir: &Path) -> Value {
+    match read_record(state_dir) {
+        Err(e) => unavailable(e),
+        Ok(r) => json!({
+            "status": "ok", "source": record_path(state_dir), "id": r["id"], "stage": r["stage"], "profile": r["profile"],
+            "artifact": r["artifact"], "previous_artifact": r["previous_artifact"], "max_node_db_version": r["max_node_db_version"],
+            "updated_at": r["updated_at"],
+        }),
+    }
+}
+
+pub fn unit_path(config: &Config) -> PathBuf {
+    Path::new(UNIT_DIR).join(&config.unit)
+}
+
+fn unit_marker(config: &Config) -> Option<Option<String>> {
+    let text = fs::read_to_string(unit_path(config)).ok()?;
+    Some(text.lines().find_map(|l| l.strip_prefix(UNIT_MARKER)).map(|s| s.trim().to_owned()))
+}
+
+fn dir_has_entries(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut d| d.next().is_some())
+}
+
+/// What already exists on the host: `Ok(Some(record))` for our instance, `Ok(None)` for a clean host,
+/// `Err(list)` for anything foreign. Same owner or same path does not make an installation ours.
+pub fn inspect_host(config: &Config) -> Result<Option<Value>, Vec<String>> {
+    let mut foreign = Vec::new();
+    let record = read_record(&config.state_dir).ok();
+    let id = record.as_ref().and_then(|r| r["id"].as_str().map(str::to_owned));
+    let marker = fs::read_to_string(config.appdir.join(MARKER)).ok().map(|s| s.trim().to_owned());
+    let loaded = observe::unit_properties(&config.unit).ok().filter(|p| p.get("LoadState").is_some_and(|s| s == "loaded"));
+    if let Some(props) = &loaded
+        && props.get("FragmentPath").is_some_and(|p| Path::new(p) != unit_path(config))
+    {
+        foreign.push(format!("unit {} is loaded from {}", config.unit, props["FragmentPath"]));
+    }
+    match (&id, unit_marker(config)) {
+        (_, None) => {}
+        (Some(id), Some(Some(m))) if &m == id => {}
+        (_, found) => foreign.push(format!("{} exists without this installation's marker ({found:?})", unit_path(config).display())),
+    }
+    match (&id, &marker) {
+        (Some(id), Some(m)) if m == id => {}
+        (_, None) if !dir_has_entries(&config.appdir) => {}
+        _ => foreign.push(format!("data directory {} is not owned by this installation", config.appdir.display())),
+    }
+    if id.is_none() {
+        for path in [OPERATOR_CONFIG, settings::NODE_ENV, HELPER_LINK, COCKPIT_DIR] {
+            if fs::symlink_metadata(path).is_ok() {
+                foreign.push(format!("{path} exists without an installation record"));
+            }
+        }
+    }
+    if foreign.is_empty() { Ok(record) } else { Err(foreign) }
+}
+
+fn listening_ports() -> Vec<u16> {
+    let mut ports = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for line in fs::read_to_string(table).unwrap_or_default().lines().skip(1) {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.get(3) == Some(&"0A")
+                && let Some(port) = cols.get(1).and_then(|a| a.rsplit(':').next()).and_then(|p| u16::from_str_radix(p, 16).ok())
+            {
+                ports.push(port);
+            }
+        }
+    }
+    ports
+}
+
+fn available_bytes(mut path: &Path) -> Option<u64> {
+    while !path.exists() {
+        path = path.parent()?;
+    }
+    observe::disk_view(path)["available_bytes"].as_u64()
+}
+
+/// Host checks before any change: ports, space for the data and the payload.
+fn preflight(config: &Config, art: &Artifact, unit_running: bool) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !unit_running {
+        for port in listening_ports().into_iter().filter(|p| NODE_PORTS.contains(p)) {
+            problems.push(format!("port {port} is already in use by another process"));
+        }
+    }
+    if available_bytes(&config.appdir).is_none_or(|b| b < MIN_DATA_BYTES) {
+        problems.push(format!("less than {} GiB free for {}", MIN_DATA_BYTES >> 30, config.appdir.display()));
+    }
+    let payload: u64 = art.sums.keys().filter_map(|f| fs::metadata(art.dir.join(f)).ok()).map(|m| m.len()).sum();
+    if available_bytes(Path::new(NODE_BIN_ROOT)).is_none_or(|b| b < payload * 3) {
+        problems.push(format!("less than {} MiB free for {NODE_BIN_ROOT}", (payload * 3) >> 20));
+    }
+    if !Path::new("/run/systemd/system").is_dir() {
+        problems.push("systemd is not the running service manager".into());
+    }
+    problems
+}
+
+pub fn run_cmd(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    } else {
+        Err(format!("{program} {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+fn io(context: impl std::fmt::Display) -> impl FnOnce(std::io::Error) -> String {
+    move |e| format!("{context}: {e}")
+}
+
+fn node_bin_sums(art: &Artifact) -> String {
+    NODE_BIN_FILES.iter().map(|(name, path)| format!("{}  {name}\n", art.sums[*path])).collect()
+}
+
+/// Place the versioned read-only node-bin directory; an existing one is verified, never rewritten.
+pub fn place_node_bin(art: &Artifact) -> Result<PathBuf, String> {
+    let dst = Path::new(NODE_BIN_ROOT).join(&art.commit);
+    let sums = node_bin_sums(art);
+    let check = |dir: &Path| -> Result<(), String> {
+        for (name, path) in NODE_BIN_FILES {
+            if settings::sha256_file(&dir.join(name)).map_err(io(name))? != art.sums[path] {
+                return Err(format!("{} differs from the sealed {path}", dir.join(name).display()));
+            }
+        }
+        Ok(())
+    };
+    if dst.exists() {
+        if fs::read_to_string(dst.join("SHA256SUMS")).ok().as_deref() != Some(sums.as_str()) {
+            return Err(format!("{} exists with other content; placed binaries are never rewritten", dst.display()));
+        }
+        check(&dst)?;
+        return Ok(dst);
+    }
+    fs::create_dir_all(NODE_BIN_ROOT).map_err(io(NODE_BIN_ROOT))?;
+    let tmp = Path::new(NODE_BIN_ROOT).join(format!(".{}.partial", art.commit));
+    if tmp.exists() {
+        // Our own staging from an interrupted run: nothing outside it was changed.
+        let _ = run_cmd("chmod", &["-R", "u+w", &tmp.to_string_lossy()]);
+        fs::remove_dir_all(&tmp).map_err(io(tmp.display()))?;
+    }
+    fs::create_dir(&tmp).map_err(io(tmp.display()))?;
+    for (name, path) in NODE_BIN_FILES {
+        fs::copy(art.dir.join(path), tmp.join(name)).map_err(io(path))?;
+        let mode = if name.ends_with(".json") { 0o444 } else { 0o555 };
+        fs::set_permissions(tmp.join(name), fs::Permissions::from_mode(mode)).map_err(io(name))?;
+    }
+    write_atomic(&tmp.join("SHA256SUMS"), sums.as_bytes(), 0o444).map_err(io("SHA256SUMS"))?;
+    check(&tmp)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o555)).map_err(io(tmp.display()))?;
+    fs::rename(&tmp, &dst).map_err(io(dst.display()))?;
+    Ok(dst)
+}
+
+fn ensure_user() -> Result<(u32, u32), String> {
+    if run_cmd("id", &["-u", "qaspa"]).is_err() {
+        run_cmd(
+            "useradd",
+            &["--system", "--home-dir", "/var/lib/qaspa", "--no-create-home", "--shell", "/usr/sbin/nologin", "qaspa"],
+        )?;
+    }
+    let uid = run_cmd("id", &["-u", "qaspa"])?.parse().map_err(|e| format!("uid: {e}"))?;
+    let gid = run_cmd("id", &["-g", "qaspa"])?.parse().map_err(|e| format!("gid: {e}"))?;
+    Ok((uid, gid))
+}
+
+fn prepare_appdir(config: &Config, id: &str) -> Result<(), String> {
+    let (uid, gid) = ensure_user()?;
+    if let Some(parent) = config.appdir.parent() {
+        fs::create_dir_all(parent).map_err(io(parent.display()))?;
+    }
+    if !config.appdir.exists() {
+        fs::create_dir(&config.appdir).map_err(io(config.appdir.display()))?;
+        std::os::unix::fs::chown(&config.appdir, Some(uid), Some(gid)).map_err(io("chown appdir"))?;
+        fs::set_permissions(&config.appdir, fs::Permissions::from_mode(0o750)).map_err(io("appdir mode"))?;
+    }
+    let marker = config.appdir.join(MARKER);
+    if !marker.exists() {
+        write_atomic(&marker, format!("{id}\n").as_bytes(), 0o444).map_err(io(marker.display()))?;
+    }
+    Ok(())
+}
+
+fn same_tree(a: &Path, b: &Path) -> bool {
+    let list = |d: &Path| {
+        fs::read_dir(d).ok().map(|r| r.filter_map(|e| e.ok().map(|e| e.file_name())).collect::<std::collections::BTreeSet<_>>())
+    };
+    match (list(a), list(b)) {
+        (Some(x), Some(y)) if x == y => x.iter().all(|n| fs::read(a.join(n)).ok() == fs::read(b.join(n)).ok()),
+        _ => false,
+    }
+}
+
+pub fn link_helper(node_bin: &Path) -> Result<(), String> {
+    let link_tmp = Path::new(HELPER_LINK).with_extension("partial");
+    let _ = fs::remove_file(&link_tmp);
+    symlink(node_bin.join("qaspa-operator"), &link_tmp).map_err(io(link_tmp.display()))?;
+    fs::rename(&link_tmp, HELPER_LINK).map_err(io(HELPER_LINK))
+}
+
+pub fn publish_cockpit(art: &Artifact) -> Result<(), String> {
+    let src = art.dir.join("operator/cockpit/qaspa");
+    if same_tree(&src, Path::new(COCKPIT_DIR)) {
+        return Ok(());
+    }
+    let stage = Path::new(COCKPIT_DIR).with_file_name(".qaspa.partial");
+    let old = Path::new(COCKPIT_DIR).with_file_name(".qaspa.old");
+    for d in [&stage, &old] {
+        if d.exists() {
+            fs::remove_dir_all(d).map_err(io(d.display()))?;
+        }
+    }
+    fs::create_dir_all(&stage).map_err(io(stage.display()))?;
+    for entry in fs::read_dir(&src).map_err(io(src.display()))? {
+        let name = entry.map_err(|e| e.to_string())?.file_name();
+        fs::copy(src.join(&name), stage.join(&name)).map_err(io(stage.display()))?;
+        fs::set_permissions(stage.join(&name), fs::Permissions::from_mode(0o644)).map_err(io("cockpit mode"))?;
+    }
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o755)).map_err(io("cockpit dir"))?;
+    if Path::new(COCKPIT_DIR).exists() {
+        fs::rename(COCKPIT_DIR, &old).map_err(io(COCKPIT_DIR))?;
+    }
+    fs::rename(&stage, COCKPIT_DIR).map_err(io(COCKPIT_DIR))?;
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// Render the artifact's unit template for this node-bin and instance; unchanged content is not rewritten.
+pub fn render_unit(config: &Config, art: &Artifact, node_bin: &Path, id: &str) -> Result<(), String> {
+    let template = fs::read_to_string(art.dir.join("operator/systemd/qaspa-node.service")).map_err(io("unit template"))?;
+    let unit = template.replace("@NODE_BIN@", &node_bin.to_string_lossy()).replace("@INSTANCE_ID@", id);
+    if fs::read_to_string(unit_path(config)).ok().as_deref() != Some(unit.as_str()) {
+        write_atomic(&unit_path(config), unit.as_bytes(), 0o644).map_err(io(unit_path(config).display()))?;
+    }
+    Ok(())
+}
+
+/// Helper link, Cockpit package, unit and default configs. Existing settings are never replaced.
+fn publish(config: &Config, art: &Artifact, node_bin: &Path, id: &str) -> Result<(), String> {
+    link_helper(node_bin)?;
+    publish_cockpit(art)?;
+    render_unit(config, art, node_bin, id)?;
+    fs::create_dir_all("/etc/qaspa").map_err(io("/etc/qaspa"))?;
+    for (target, source) in [(OPERATOR_CONFIG, "operator/config/operator.json"), (settings::NODE_ENV, "operator/config/node.env")] {
+        if !Path::new(target).exists() {
+            let bytes = fs::read(art.dir.join(source)).map_err(io(source))?;
+            write_atomic(Path::new(target), &bytes, 0o644).map_err(io(target))?;
+        }
+    }
+    run_cmd("systemctl", &["daemon-reload"])?;
+    Ok(())
+}
+
+fn artifact_json(art: &Artifact, node_bin: &Path) -> Value {
+    json!({ "commit": art.commit, "seal": art.seal, "node_bin": node_bin, "node_db_version": art.db_version })
+}
+
+pub fn save_record(config: &Config, record: &mut Value, stage: &str) -> Result<(), String> {
+    record["stage"] = stage.into();
+    record["updated_at"] = timestamp(now_ms()).into();
+    let bytes = serde_json::to_string_pretty(record).expect("serializable record");
+    write_atomic(&record_path(&config.state_dir), bytes.as_bytes(), 0o644).map_err(io("instance record"))
+}
+
+pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id: Option<String>) -> (Value, u8) {
+    let config = match load_config(&from.join("operator/config/operator.json")) {
+        Ok(config) => config,
+        Err(e) => return (response("invalid", format!("artifact helper config: {e}"), json!({})), 2),
+    };
+    // Everything up to `begin` only reads: a refused install leaves the host as it was.
+    let art = match check_artifact(from, expect_seal, expect_commit, &config.profile) {
+        Ok(art) => art,
+        Err(e) => return (response("refused", format!("artifact rejected: {e}; nothing installed"), json!({})), 3),
+    };
+    let existing = match inspect_host(&config) {
+        Ok(existing) => existing,
+        Err(foreign) => {
+            let message = "a foreign or unrecognised installation is present; it is not adopted or changed";
+            return (response("refused", message, json!({ "foreign": foreign })), 3);
+        }
+    };
+    if let Some(r) = &existing {
+        if r["profile"] != config.profile.as_str() {
+            return (
+                response("refused", format!("the installed instance has profile {}; nothing changed", r["profile"]), json!({})),
+                3,
+            );
+        }
+        if r["artifact"]["commit"].as_str().is_some_and(|c| c != art.commit) && r["stage"] == "final" {
+            let message = format!("instance runs artifact {}; changing it is an update, not a reinstall", r["artifact"]["commit"]);
+            return (response("refused", message, json!({})), 3);
+        }
+    }
+    let running = observe::service_view(&config.unit)["state"] == "running";
+    let problems = preflight(&config, &art, existing.is_some() && running);
+    if !problems.is_empty() {
+        return (response("refused", "host preflight failed; nothing changed", json!({ "problems": problems })), 3);
+    }
+    let op = OpArgs { op_id, detach: false, worker: false };
+    let params = json!({ "commit": art.commit, "seal": art.seal });
+    let mut run: Box<Running> = match begin(&config, Action::Install, params, &op).await {
+        Begin::Done(value, code) => return (value, code),
+        Begin::Run(run) => run,
+    };
+    // Re-inspect under the lock: another installer may have run in between.
+    let existing = match inspect_host(&config) {
+        Ok(existing) => existing,
+        Err(foreign) => return run.finish("final", Some("refused"), format!("foreign installation appeared: {foreign:?}")),
+    };
+    if let Err(e) = run.persist() {
+        return run.finish("final", Some("failed"), e);
+    }
+    let first = existing.as_ref().is_none_or(|r| r["stage"] != "final");
+    let mut record = existing.unwrap_or_else(|| {
+        json!({
+            "schema": "qaspa.operator.instance.v1", "id": uuid::Uuid::new_v4().to_string(), "instance": config.instance,
+            "role": "node", "profile": config.profile, "unit": config.unit, "appdir": config.appdir,
+            "created_at": timestamp(now_ms()), "artifact": Value::Null, "previous_artifact": Value::Null,
+            "max_node_db_version": art.db_version,
+        })
+    });
+    let id = record["id"].as_str().unwrap_or_default().to_owned();
+    let steps = async {
+        if first {
+            save_record(&config, &mut record, "reserved")?;
+        }
+        let node_bin = place_node_bin(&art)?;
+        prepare_appdir(&config, &id)?;
+        record["artifact"] = artifact_json(&art, &node_bin);
+        let max = record["max_node_db_version"].as_u64().unwrap_or(0).max(art.db_version);
+        record["max_node_db_version"] = max.into();
+        if first {
+            save_record(&config, &mut record, "placed")?;
+        }
+        publish(&config, &art, &node_bin, &id)?;
+        run_cmd("systemctl", &["enable", &config.unit])?;
+        Ok::<PathBuf, String>(node_bin)
+    };
+    let node_bin = match steps.await {
+        Ok(node_bin) => node_bin,
+        Err(e) => {
+            let stage = record["stage"].as_str().unwrap_or("none").to_owned();
+            let message = format!("install stopped at stage {stage}: {e}; data kept; rerun the same install to resume");
+            return run.finish("final", Some("failed"), message);
+        }
+    };
+    run.op.target["artifact_commit"] = art.commit.clone().into();
+    let (state, outcome, mut message) = if first {
+        crate::transition(&config, &mut run, UnitAction::Start).await
+    } else {
+        let s = observe::service_view(&config.unit)["state"].as_str().unwrap_or("unknown").to_owned();
+        ("final", Some("succeeded"), format!("existing owned instance kept; unit {s} left as it was"))
+    };
+    if outcome == Some("succeeded")
+        && let Err(e) = save_record(&config, &mut record, "final")
+    {
+        return run.finish("uncertain", None, format!("installed, but the instance record could not be written: {e}"));
+    }
+    message =
+        format!("{} artifact {} at {}: {message}", if first { "installed" } else { "reinstalled" }, art.commit, node_bin.display());
+    run.finish(state, outcome, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_bin_sums_use_the_pilot_format() {
+        let sums = NODE_BIN_FILES.iter().map(|(_, p)| (p.to_string(), "a".repeat(64))).collect();
+        let art = Artifact { dir: PathBuf::new(), commit: "c".repeat(40), seal: "s".into(), db_version: 6, sums };
+        let text = node_bin_sums(&art);
+        assert_eq!(text.lines().count(), 5);
+        assert!(text.lines().all(|l| l.len() > 66 && &l[64..66] == "  " && !l[66..].contains('/')));
+    }
+
+    #[test]
+    fn artifact_check_rejects_bad_inputs_before_reading() {
+        let dir = std::env::temp_dir().join("qaspa-operator-no-artifact");
+        assert!(check_artifact(&dir, "ABC", &"a".repeat(40), "pq-devnet").unwrap_err().contains("lowercase hex"));
+        assert!(check_artifact(&dir, &"a".repeat(64), &"a".repeat(40), "pq-devnet").unwrap_err().contains(SEAL));
+    }
+
+    #[test]
+    fn artifact_check_enforces_seal_closed_set_and_profile() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-art-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("built-cli")).unwrap();
+        let (chain, genesis) = observe::expected_identity("pq-devnet").unwrap();
+        let commit = "c".repeat(40);
+        let manifest = json!({"schema": MANIFEST_SCHEMA, "role": "node", "source": {"commit": commit},
+            "profile": {"operator_profile": "pq-devnet", "chain_id": chain.to_string(), "genesis_hash": genesis.to_string()},
+            "platform": {"os": "linux", "arch": "x86_64"}, "node_db_version": 6});
+        let write = |manifest: &Value| {
+            fs::create_dir_all(dir.join("operator/release")).unwrap();
+            fs::write(dir.join("release-manifest.json"), manifest.to_string()).unwrap();
+            fs::write(dir.join("source.txt"), format!("{commit}\n")).unwrap();
+            for (_, p) in NODE_BIN_FILES.iter().filter(|(n, _)| *n != "release-manifest.json") {
+                fs::write(dir.join(p), p.as_bytes()).unwrap();
+            }
+            let mut names = Vec::new();
+            files_under(&dir, &dir, &mut names).unwrap();
+            names.retain(|n| n != SEAL);
+            names.sort();
+            let seal: String = names.iter().map(|n| format!("{}  {n}\n", settings::sha256_file(&dir.join(n)).unwrap())).collect();
+            fs::write(dir.join(SEAL), &seal).unwrap();
+            revision(seal.as_bytes())
+        };
+        let seal = write(&manifest);
+        let arch_ok = std::env::consts::ARCH == "x86_64";
+        let result = check_artifact(&dir, &seal, &commit, "pq-devnet");
+        assert_eq!(result.is_ok(), arch_ok, "{:?}", result.err());
+        assert!(check_artifact(&dir, &"0".repeat(64), &commit, "pq-devnet").unwrap_err().contains("seal mismatch"));
+        assert!(check_artifact(&dir, &seal, &"d".repeat(40), "pq-devnet").unwrap_err().contains("not the expected"));
+        fs::write(dir.join("extra"), b"x").unwrap();
+        assert!(check_artifact(&dir, &seal, &commit, "pq-devnet").unwrap_err().contains("sealed set"));
+        fs::remove_file(dir.join("extra")).unwrap();
+        fs::write(dir.join("built-cli/kaspad"), b"tampered").unwrap();
+        assert!(check_artifact(&dir, &seal, &commit, "pq-devnet").unwrap_err().contains("SHA-256 mismatch"));
+        let mut wrong = manifest.clone();
+        wrong["profile"]["chain_id"] = "00".repeat(32).into();
+        let seal = write(&wrong);
+        assert!(check_artifact(&dir, &seal, &commit, "pq-devnet").unwrap_err().contains("wrong profile"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
