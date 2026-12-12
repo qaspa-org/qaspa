@@ -13,7 +13,7 @@
 
 use crate::install::{self, Artifact, check_artifact, hex, inspect_host, place_node_bin, publish_cockpit, render_unit, run_cmd};
 use crate::observe;
-use crate::{Action, Begin, Config, OpArgs, Running, UnitAction, begin, response, settled_unit, transition, write_atomic};
+use crate::{Action, Begin, Config, OpArgs, Running, Service, UnitAction, begin, response, settled_unit, transition, write_atomic};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -207,7 +207,7 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
     run.op.before = before;
     run.op.target["artifact_commit"] = art.commit.clone().into();
     let (state, outcome, message) = if was_running {
-        let (s, o, m) = transition(config, &mut run, UnitAction::Restart).await;
+        let (s, o, m) = transition(config, &mut run, UnitAction::Restart, Service::Node).await;
         let chain = observe::chain_view(&config.rpc_url, &config.profile).await;
         let service = observe::service_view(&config.unit);
         if o == Some("succeeded") && !runs_sealed(&chain, &service, &art.sums["built-cli/kaspad"]) {
@@ -251,7 +251,7 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
             // Stop B's restart loop first, then start A: a plain restart could race systemd's auto-restart job.
             Ok(()) => match run_cmd("systemctl", &["stop", &config.unit]) {
                 Ok(_) => {
-                    let (_, o, m) = transition(config, &mut run, UnitAction::Start).await;
+                    let (_, o, m) = transition(config, &mut run, UnitAction::Start, Service::Node).await;
                     format!("A restored ({}: {m})", o.unwrap_or("uncertain"))
                 }
                 Err(e) => format!("A's unit restored but stopping B failed: {e}"),

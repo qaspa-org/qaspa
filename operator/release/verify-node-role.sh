@@ -137,8 +137,8 @@ PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/s
                    "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
 METADATA = {"source.txt", "source-tree.txt", "toolchain.txt", "genesis.json", "source-inputs.sha256",
             "artifact-scope.txt", "release-manifest.json"}
-COMPONENTS = {"kaspad": "elf", "kaspa-cli": "elf", "qaspa-operator": "elf", "cockpit": "tree", "systemd": "tree",
-              "config": "tree", "verifier": "script"}
+COMPONENTS = {"kaspad": "elf", "kaspa-cli": "elf", "qaspa-operator": "elf", "stratum-bridge": "elf", "cockpit": "tree",
+              "systemd": "tree", "config": "tree", "verifier": "script"}
 LINE = re.compile(r"([0-9a-f]{64})  (\S.*)")
 
 

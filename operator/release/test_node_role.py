@@ -34,6 +34,7 @@ SYNTHETIC = {
     "operator/cockpit/qaspa/qaspa.css": "body {}\n",
     "operator/cockpit/qaspa/qaspa.js": "\"use strict\";\n",
     "operator/systemd/qaspa-node.service": "[Service]\nExecStart=@NODE_BIN@/kaspad --pq-devnet\n# @INSTANCE_ID@\n",
+    "operator/systemd/qaspa-bridge.service": "[Service]\nExecStart=@NODE_BIN@/stratum-bridge\n# @INSTANCE_ID@\n",
     "operator/config/operator.json": '{"profile": "pq-devnet"}\n',
     "operator/config/node.env": "QASPA_OUTPEERS=8\nQASPA_MAXINPEERS=16\nQASPA_RAM_SCALE=0.3\nQASPA_LOG_LEVEL=info\n",
 }
@@ -98,7 +99,7 @@ class NodeRoleTest(unittest.TestCase):
             os.chmod(tools / name, 0o755)
         cls.env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
         cls.bins.mkdir()
-        for name in ("kaspad", "kaspa-cli", "qaspa-operator"):
+        for name in ("kaspad", "kaspa-cli", "qaspa-operator", "stratum-bridge"):
             (cls.bins / name).write_bytes(fake_elf(name))
         cls.counter = 0
         cls.commit, cls.seal, cls.tar = cls.build(cls.tmp / "out")
@@ -192,8 +193,9 @@ class NodeRoleTest(unittest.TestCase):
                                                  "cargo": "1.93.0"})
         self.assertIsInstance(manifest["node_db_version"], int)
         self.assertEqual([c["name"] for c in manifest["components"]],
-                         ["kaspad", "kaspa-cli", "qaspa-operator", "cockpit", "systemd", "config", "verifier"])
-        self.assertEqual(manifest["components"][3]["files"], sorted(f for f in SYNTHETIC if "cockpit" in f))
+                         ["kaspad", "kaspa-cli", "qaspa-operator", "stratum-bridge", "cockpit", "systemd", "config",
+                          "verifier"])
+        self.assertEqual(manifest["components"][4]["files"], sorted(f for f in SYNTHETIC if "cockpit" in f))
 
     def test_dirty_checkout_is_refused(self):
         stray = self.repo / "stray.txt"

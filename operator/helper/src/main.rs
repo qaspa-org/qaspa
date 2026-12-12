@@ -5,6 +5,7 @@
 //! verified node-role artifact, all under one host lock with a small retained record of recent
 //! operations. It never opens a wallet, prompts or signs.
 
+mod bridge;
 mod install;
 mod observe;
 mod settings;
@@ -49,6 +50,9 @@ enum Cmd {
     /// Start, stop or restart the configured unit under the operation lock
     Act {
         action: UnitAction,
+        /// The owned unit: the node, or the Bridge set up with `bridge setup`
+        #[arg(long, value_enum, default_value = "node")]
+        service: Service,
         #[command(flatten)]
         op: OpArgs,
     },
@@ -61,6 +65,13 @@ enum Cmd {
     Journal {
         #[arg(long, default_value_t = 50)]
         lines: u32,
+        #[arg(long, value_enum, default_value = "node")]
+        service: Service,
+    },
+    /// The node+Bridge role: own the existing stratum-bridge as a second unit of this installation
+    Bridge {
+        #[command(subcommand)]
+        command: BridgeCmd,
     },
     /// The finite node settings table: show saved and effective values, or apply a change
     Config {
@@ -119,7 +130,10 @@ struct OpArgs {
 #[derive(Subcommand)]
 enum ConfigCmd {
     /// Saved (requested) and effective (running) values of every field, with the file revision
-    Show,
+    Show {
+        #[arg(long, value_enum, default_value = "node")]
+        service: Service,
+    },
     /// Validate and save editable settings; with --restart also restart a running unit to apply them
     Set {
         /// KEY=VALUE pairs of editable fields (see `config show`)
@@ -131,9 +145,109 @@ enum ConfigCmd {
         /// Restart the unit if it is running (a stopped unit is never started)
         #[arg(long)]
         restart: bool,
+        #[arg(long, value_enum, default_value = "node")]
+        service: Service,
         #[command(flatten)]
         op: OpArgs,
     },
+}
+
+#[derive(Subcommand)]
+enum BridgeCmd {
+    /// Render the owned Bridge unit from the installed artifact, write default settings if none, enable it at boot
+    /// (never starts it; use `act start --service bridge`)
+    Setup {
+        #[command(flatten)]
+        op: OpArgs,
+    },
+}
+
+/// The owned unit an action, a settings view or a journal refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Service {
+    Node,
+    Bridge,
+}
+
+impl Service {
+    fn unit(self, config: &Config) -> String {
+        match self {
+            Service::Node => config.unit.clone(),
+            Service::Bridge => bridge::UNIT.into(),
+        }
+    }
+
+    /// Operation parameters: node requests keep their v1 shape, Bridge requests name the service.
+    fn params(self, mut params: Value) -> Value {
+        if self == Service::Bridge {
+            params["service"] = "bridge".into();
+        }
+        params
+    }
+
+    fn worker_args(self) -> Vec<String> {
+        if self == Service::Bridge { vec!["--service".into(), "bridge".into()] } else { vec![] }
+    }
+
+    fn settings_path(self) -> PathBuf {
+        match self {
+            Service::Node => PathBuf::from(settings::NODE_ENV),
+            Service::Bridge => PathBuf::from(bridge::SETTINGS_FILE),
+        }
+    }
+
+    fn previous_path(self) -> PathBuf {
+        let path = self.settings_path();
+        match self {
+            Service::Node => path.with_extension("env.prev"),
+            Service::Bridge => path.with_extension("yaml.prev"),
+        }
+    }
+
+    fn parse_changes(self, values: &[String]) -> Result<BTreeMap<&'static str, String>, (u8, &'static str, String)> {
+        match self {
+            Service::Node => settings::parse_changes(values),
+            Service::Bridge => bridge::parse_changes(values),
+        }
+    }
+
+    fn parse(self, config: &Config, text: &str) -> Result<settings::Saved, String> {
+        match self {
+            Service::Node => settings::parse(text),
+            Service::Bridge => bridge::parse(text, &bridge::fixed(config)?),
+        }
+    }
+
+    fn render(self, config: &Config, saved: &settings::Saved) -> Result<String, String> {
+        match self {
+            Service::Node => Ok(settings::render(saved)),
+            Service::Bridge => Ok(bridge::render(saved, &bridge::fixed(config)?)),
+        }
+    }
+
+    fn view(self, config: &Config, service: &Value) -> Value {
+        match self {
+            Service::Node => settings::view(&self.settings_path(), &config.profile, &config.appdir, &config.unit, service),
+            Service::Bridge => bridge::view(config, service),
+        }
+    }
+
+    /// What a start must observe besides the unit: the node's identity, or the Bridge's own stats endpoint (its web
+    /// listener starts only after the Bridge connected to the node and verified the expected identity).
+    fn readiness(self) -> &'static str {
+        match self {
+            Service::Node => "node RPC identity",
+            Service::Bridge => "Bridge /api/stats (connected to the node with the expected identity)",
+        }
+    }
+
+    /// Bridge actions and settings act only on the Bridge this installation set up.
+    fn owned(self, config: &Config) -> Result<(), String> {
+        match self {
+            Service::Node => Ok(()),
+            Service::Bridge => bridge::owned(config),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -152,6 +266,8 @@ enum Action {
     Config,
     Install,
     Update,
+    #[serde(rename = "bridge_setup")]
+    BridgeSetup,
 }
 
 impl Action {
@@ -163,6 +279,7 @@ impl Action {
             Action::Config => "config",
             Action::Install => "install",
             Action::Update => "update",
+            Action::BridgeSetup => "bridge_setup",
         }
     }
 }
@@ -406,6 +523,7 @@ fn target(config: &Config) -> Value {
         "unit": config.unit,
         "appdir": config.appdir,
         "config_revision": current_revision(config),
+        "bridge_config_revision": settings::sha256_file(Path::new(bridge::SETTINGS_FILE)).map(Value::from).unwrap_or(Value::Null),
         "artifact_commit": artifact,
     })
 }
@@ -418,6 +536,17 @@ async fn wait_rpc(config: &Config) -> Option<u64> {
     let started = std::time::Instant::now();
     while started.elapsed() < RPC_READY_WAIT {
         if rpc_identity_ready(&observe::chain_view(&config.rpc_url, &config.profile).await) {
+            return Some(started.elapsed().as_millis() as u64);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    None
+}
+
+async fn wait_bridge() -> Option<u64> {
+    let started = std::time::Instant::now();
+    while started.elapsed() < RPC_READY_WAIT {
+        if bridge::stats()["status"] == "ok" {
             return Some(started.elapsed().as_millis() as u64);
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -481,7 +610,12 @@ fn verified(action: UnitAction, before: &Value, after: &Value) -> bool {
 /// Start and restart succeed only when the same new invocation is still active after the readiness wait and the node
 /// verified the expected identity. A unit that crashed into an automatic restart, or a node that never answered with
 /// its identity, is a failed start, not a success with a note.
-fn started_outcome(after: &Value, later: &Value, rpc_ready_after_ms: Option<u64>) -> (&'static str, Option<&'static str>, String) {
+fn started_outcome(
+    after: &Value,
+    later: &Value,
+    rpc_ready_after_ms: Option<u64>,
+    what: &str,
+) -> (&'static str, Option<&'static str>, String) {
     if !settled_unit(later) {
         let message = format!(
             "the unit is not settled after the readiness wait: {} ({}), job {}; re-observe the unit and its journal",
@@ -500,11 +634,9 @@ fn started_outcome(after: &Value, later: &Value, rpc_ready_after_ms: Option<u64>
         None => (
             "final",
             Some("failed"),
-            "lifecycle: running with a new invocation; node RPC identity: not verified within 60s (see status and journal)".into(),
+            format!("lifecycle: running with a new invocation; {what}: not verified within 60s (see status and journal)"),
         ),
-        Some(ms) => {
-            ("final", Some("succeeded"), format!("unit running with a new invocation; node RPC identity verified after {ms} ms"))
-        }
+        Some(ms) => ("final", Some("succeeded"), format!("unit running with a new invocation; {what} verified after {ms} ms")),
     }
 }
 
@@ -630,8 +762,14 @@ async fn begin(config: &Config, action: Action, params: Value, op: &OpArgs) -> B
 
 /// Run one unit transition on a locked operation and verify it against the observed unit.
 /// Returns (state, outcome, message); the caller records it.
-async fn transition(config: &Config, run: &mut Running, action: UnitAction) -> (&'static str, Option<&'static str>, String) {
-    let before = unit_snapshot(&config.unit);
+async fn transition(
+    config: &Config,
+    run: &mut Running,
+    action: UnitAction,
+    svc: Service,
+) -> (&'static str, Option<&'static str>, String) {
+    let unit = svc.unit(config);
+    let before = unit_snapshot(&unit);
     run.op.before = before.clone();
     if let Some((outcome, message)) = precondition(action, &before) {
         run.op.after = before;
@@ -640,8 +778,8 @@ async fn transition(config: &Config, run: &mut Running, action: UnitAction) -> (
     if let Err(e) = run.persist() {
         return ("final", Some("failed"), e);
     }
-    let result = systemctl(action, &config.unit).await;
-    let after = unit_snapshot(&config.unit);
+    let result = systemctl(action, &unit).await;
+    let after = unit_snapshot(&unit);
     let verb = Action::from(action).verb();
     let outcome = match result {
         Err(ActionError::Uncertain(e)) => ("uncertain", None, e),
@@ -657,34 +795,50 @@ async fn transition(config: &Config, run: &mut Running, action: UnitAction) -> (
         }
         Ok(()) if action == UnitAction::Stop => ("final", Some("succeeded"), "unit stopped".into()),
         Ok(()) => {
-            run.op.rpc_ready_after_ms = wait_rpc(config).await;
-            started_outcome(&after, &unit_snapshot(&config.unit), run.op.rpc_ready_after_ms)
+            run.op.rpc_ready_after_ms = match svc {
+                Service::Node => wait_rpc(config).await,
+                Service::Bridge => wait_bridge().await,
+            };
+            started_outcome(&after, &unit_snapshot(&unit), run.op.rpc_ready_after_ms, svc.readiness())
         }
     };
-    run.op.after = unit_snapshot(&config.unit);
+    run.op.after = unit_snapshot(&unit);
     outcome
 }
 
-async fn act(config: &Config, action: UnitAction, op: &OpArgs) -> (Value, u8) {
-    let mut run = match begin(config, action.into(), json!({}), op).await {
+async fn act(config: &Config, action: UnitAction, svc: Service, op: &OpArgs) -> (Value, u8) {
+    let mut run = match begin(config, action.into(), svc.params(json!({})), op).await {
         Begin::Done(value, code) => return (value, code),
         Begin::Run(run) => run,
     };
-    let (state, outcome, message) = transition(config, &mut run, action).await;
+    run.op.unit = svc.unit(config);
+    if let Err(e) = svc.owned(config) {
+        run.op.before = unit_snapshot(&run.op.unit);
+        return run.finish("final", Some("refused"), e);
+    }
+    let (state, outcome, message) = transition(config, &mut run, action, svc).await;
     run.finish(state, outcome, message)
 }
 
-async fn config_set(config: &Config, values: &[String], base_revision: &str, restart: bool, op: &OpArgs) -> (Value, u8) {
-    let changes = match settings::parse_changes(values) {
+fn config_params(svc: Service, changes: &BTreeMap<&'static str, String>, base_revision: &str, restart: bool) -> Value {
+    svc.params(json!({ "set": changes, "base_revision": base_revision, "restart": restart }))
+}
+
+async fn config_set(config: &Config, svc: Service, values: &[String], base_revision: &str, restart: bool, op: &OpArgs) -> (Value, u8) {
+    let changes = match svc.parse_changes(values) {
         Ok(changes) => changes,
         Err((code, kind, message)) => return (response(kind, message, json!({})), code),
     };
-    let params = json!({ "set": changes, "base_revision": base_revision, "restart": restart });
+    let params = config_params(svc, &changes, base_revision, restart);
     let mut run = match begin(config, Action::Config, params, op).await {
         Begin::Done(value, code) => return (value, code),
         Begin::Run(run) => run,
     };
-    let path = node_env(config);
+    run.op.unit = svc.unit(config);
+    if let Err(e) = svc.owned(config) {
+        return run.finish("final", Some("refused"), e);
+    }
+    let path = svc.settings_path();
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) => return run.finish("final", Some("refused"), format!("{}: {e}", path.display())),
@@ -696,7 +850,7 @@ async fn config_set(config: &Config, values: &[String], base_revision: &str, res
             format!("stale config: the current revision is {current}, not the base revision {base_revision}; nothing changed");
         return run.finish("final", Some("conflict"), message);
     }
-    let saved = match settings::parse(&String::from_utf8_lossy(&bytes)) {
+    let saved = match svc.parse(config, &String::from_utf8_lossy(&bytes)) {
         Ok(saved) => saved,
         Err(e) => return run.finish("final", Some("refused"), format!("the saved settings file is invalid ({e}); nothing changed")),
     };
@@ -708,8 +862,11 @@ async fn config_set(config: &Config, values: &[String], base_revision: &str, res
     if let Err(e) = run.persist() {
         return run.finish("final", Some("failed"), e);
     }
-    let text = settings::render(&next);
-    let prev = path.with_extension("env.prev");
+    let text = match svc.render(config, &next) {
+        Ok(text) => text,
+        Err(e) => return run.finish("final", Some("refused"), format!("{e}; nothing changed")),
+    };
+    let prev = svc.previous_path();
     if let Err(e) = write_atomic(&prev, &bytes, 0o644).and_then(|_| write_atomic(&path, text.as_bytes(), 0o644)) {
         let still = settings::sha256_file(&path).ok();
         let message = format!("could not save settings: {e}; current revision {}", still.as_deref().unwrap_or("unavailable"));
@@ -720,8 +877,9 @@ async fn config_set(config: &Config, values: &[String], base_revision: &str, res
         };
     }
     let revision = settings::revision(text.as_bytes());
-    run.op.target["config_revision"] = revision.clone().into();
-    let state = unit_snapshot(&config.unit)["state"].as_str().unwrap_or("unknown").to_owned();
+    let key = if svc == Service::Bridge { "bridge_config_revision" } else { "config_revision" };
+    run.op.target[key] = revision.clone().into();
+    let state = unit_snapshot(&svc.unit(config))["state"].as_str().unwrap_or("unknown").to_owned();
     if !restart {
         return run.finish("final", Some("succeeded"), format!("saved revision {revision}; restart required to apply (unit {state})"));
     }
@@ -729,13 +887,13 @@ async fn config_set(config: &Config, values: &[String], base_revision: &str, res
         let message = format!("saved revision {revision}; the unit is {state} and keeps the new settings for its next start");
         return run.finish("final", Some("succeeded"), message);
     }
-    let (state, outcome, message) = transition(config, &mut run, UnitAction::Restart).await;
+    let (state, outcome, message) = transition(config, &mut run, UnitAction::Restart, svc).await;
     if outcome != Some("succeeded") {
         let message =
             format!("saved revision {revision} but restart did not succeed: {message}; previous settings in {}", prev.display());
         return run.finish(state, outcome, message);
     }
-    let view = settings::view(&path, &config.profile, &config.appdir, &config.unit, &unit_snapshot(&config.unit));
+    let view = svc.view(config, &unit_snapshot(&svc.unit(config)));
     if view["restart_required"] != false {
         let message = format!("saved revision {revision} and restarted, but the running settings differ ({})", view["effective"]);
         return run.finish("final", Some("failed"), message);
@@ -838,7 +996,7 @@ fn operation_view(config: &Config, id: Option<&str>) -> (Value, u8) {
 }
 
 fn config_view(config: &Config, service: &Value) -> Value {
-    settings::view(&node_env(config), &config.profile, &config.appdir, &config.unit, service)
+    Service::Node.view(config, service)
 }
 
 async fn status(config: &Config) -> Value {
@@ -866,6 +1024,7 @@ async fn status(config: &Config) -> Value {
         "chain": observe::chain_view(&config.rpc_url, &config.profile).await,
         "disk": observe::disk_view(&config.appdir),
         "operation": latest,
+        "bridge": bridge::status_view(config),
     })
 }
 
@@ -892,10 +1051,16 @@ async fn run(cli: &Cli) -> (Value, u8) {
     match &cli.command {
         Cmd::Install { .. } => unreachable!("handled above"),
         Cmd::Status => (status(&config).await, 0),
-        Cmd::Journal { lines } => (observe::journal_view(&config.unit, *lines), 0),
+        Cmd::Journal { lines, service } => (observe::journal_view(&service.unit(&config), *lines), 0),
         Cmd::Op { id } => operation_view(&config, id.as_deref()),
-        Cmd::Config { command: ConfigCmd::Show } => (config_view(&config, &observe::service_view(&config.unit)), 0),
-        Cmd::Act { .. } | Cmd::Config { .. } | Cmd::Update { .. } if !is_root() => refused_not_root(),
+        Cmd::Config { command: ConfigCmd::Show { service } } => {
+            (service.view(&config, &observe::service_view(&service.unit(&config))), 0)
+        }
+        Cmd::Act { .. } | Cmd::Config { .. } | Cmd::Update { .. } | Cmd::Bridge { .. } if !is_root() => refused_not_root(),
+        Cmd::Bridge { command: BridgeCmd::Setup { op } } if op.detach => {
+            detach(cli, &config, Action::BridgeSetup, json!({ "service": "bridge" }), op, vec!["bridge".into(), "setup".into()]).await
+        }
+        Cmd::Bridge { command: BridgeCmd::Setup { op } } => bridge::setup(&config, op).await,
         Cmd::Update { to, .. } if update::valid_inputs(&to.expect_seal, &to.expect_commit).is_err() => {
             let e = update::valid_inputs(&to.expect_seal, &to.expect_commit).unwrap_err();
             (response("invalid", e, json!({})), 2)
@@ -914,33 +1079,35 @@ async fn run(cli: &Cli) -> (Value, u8) {
             detach(cli, &config, Action::Update, params, op, args).await
         }
         Cmd::Update { to, op } => update::update(&config, &to.artifact, &to.expect_seal, &to.expect_commit, op).await,
-        Cmd::Act { action, op } if op.detach => {
-            let args = vec!["act".into(), Action::from(*action).verb().into()];
-            detach(cli, &config, (*action).into(), json!({}), op, args).await
+        Cmd::Act { action, service, op } if op.detach => {
+            let mut args = vec!["act".into(), Action::from(*action).verb().into()];
+            args.extend(service.worker_args());
+            detach(cli, &config, (*action).into(), service.params(json!({})), op, args).await
         }
-        Cmd::Act { action, op } => act(&config, *action, op).await,
-        Cmd::Config { command: ConfigCmd::Set { values, base_revision, restart, op } } if op.detach => {
-            let changes = match settings::parse_changes(values) {
+        Cmd::Act { action, service, op } => act(&config, *action, *service, op).await,
+        Cmd::Config { command: ConfigCmd::Set { values, base_revision, restart, service, op } } if op.detach => {
+            let changes = match service.parse_changes(values) {
                 Ok(changes) => changes,
                 Err((code, kind, message)) => return (response(kind, message, json!({})), code),
             };
-            let current = settings::sha256_file(&node_env(&config)).unwrap_or_default();
+            let current = settings::sha256_file(&service.settings_path()).unwrap_or_default();
             if &current != base_revision {
                 let message =
                     format!("stale config: the current revision is {current}, not the base revision {base_revision}; nothing changed");
                 return (response("conflict", message, json!({ "revision": current })), 4);
             }
-            let params = json!({ "set": changes, "base_revision": base_revision, "restart": restart });
+            let params = config_params(*service, &changes, base_revision, *restart);
             let mut args = vec!["config".into(), "set".into()];
             args.extend(values.iter().cloned());
             args.extend(["--base-revision".into(), base_revision.clone()]);
             if *restart {
                 args.push("--restart".into());
             }
+            args.extend(service.worker_args());
             detach(cli, &config, Action::Config, params, op, args).await
         }
-        Cmd::Config { command: ConfigCmd::Set { values, base_revision, restart, op } } => {
-            config_set(&config, values, base_revision, *restart, op).await
+        Cmd::Config { command: ConfigCmd::Set { values, base_revision, restart, service, op } } => {
+            config_set(&config, *service, values, base_revision, *restart, op).await
         }
     }
 }
@@ -1122,17 +1289,29 @@ mod tests {
     #[test]
     fn start_succeeds_only_when_running_and_verified() {
         let after = json!({ "active_state": "active", "invocation_id": "b", "job_active": false });
-        assert_eq!(started_outcome(&after, &after, Some(900)).1, Some("succeeded"));
-        assert_eq!(started_outcome(&after, &after, None).1, Some("failed"), "identity never verified");
+        assert_eq!(started_outcome(&after, &after, Some(900), "node RPC identity").1, Some("succeeded"));
+        assert_eq!(started_outcome(&after, &after, None, "node RPC identity").1, Some("failed"), "identity never verified");
         let crashed = json!({ "active_state": "activating", "sub_state": "auto-restart", "invocation_id": "c", "job_active": false });
-        assert_eq!(started_outcome(&after, &crashed, Some(900)).0, "uncertain", "late failure into an automatic restart");
+        assert_eq!(
+            started_outcome(&after, &crashed, Some(900), "node RPC identity").0,
+            "uncertain",
+            "late failure into an automatic restart"
+        );
         let transition = json!({ "active_state": "active", "invocation_id": "b", "job_active": true });
-        assert_eq!(started_outcome(&after, &transition, Some(900)).0, "uncertain", "a manager job is still active");
+        assert_eq!(
+            started_outcome(&after, &transition, Some(900), "node RPC identity").0,
+            "uncertain",
+            "a manager job is still active"
+        );
         let failed = json!({ "active_state": "failed", "invocation_id": "b", "job_active": false });
-        assert_eq!(started_outcome(&after, &failed, Some(900)).1, Some("failed"), "settled late failure");
+        assert_eq!(started_outcome(&after, &failed, Some(900), "node RPC identity").1, Some("failed"), "settled late failure");
         let replaced = json!({ "active_state": "active", "invocation_id": "c", "job_active": false });
-        assert_eq!(started_outcome(&after, &replaced, Some(900)).1, Some("failed"), "restarted by systemd meanwhile");
-        assert_eq!(started_outcome(&after, &json!({ "status": "unavailable" }), Some(900)).0, "uncertain");
+        assert_eq!(
+            started_outcome(&after, &replaced, Some(900), "node RPC identity").1,
+            Some("failed"),
+            "restarted by systemd meanwhile"
+        );
+        assert_eq!(started_outcome(&after, &json!({ "status": "unavailable" }), Some(900), "node RPC identity").0, "uncertain");
     }
 
     #[test]

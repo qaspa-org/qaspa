@@ -25,12 +25,14 @@ const OPERATOR_CONFIG: &str = "/etc/qaspa/operator.json";
 const UNIT_DIR: &str = "/etc/systemd/system";
 const MARKER: &str = ".qaspa-instance";
 const UNIT_MARKER: &str = "# qaspa-operator: owned instance ";
-/// Placed in node-bin: name there -> path in the artifact.
-const NODE_BIN_FILES: [(&str, &str); 5] = [
+/// Placed in node-bin: name there -> path in the artifact. `stratum-bridge` (the existing Bridge, unchanged) is inert
+/// until `bridge setup` renders its unit; the node-only role never configures, enables or starts it.
+const NODE_BIN_FILES: [(&str, &str); 6] = [
     ("kaspa-cli", "built-cli/kaspa-cli"),
     ("kaspad", "built-cli/kaspad"),
     ("qaspa-operator", "built-cli/qaspa-operator"),
     ("release-manifest.json", "release-manifest.json"),
+    ("stratum-bridge", "built-cli/stratum-bridge"),
     ("verify-node-role.sh", "operator/release/verify-node-role.sh"),
 ];
 const NODE_PORTS: [u16; 3] = [16610, 16611, 17610];
@@ -194,7 +196,7 @@ pub fn inspect_host(config: &Config) -> Result<Option<Value>, Vec<String>> {
     if foreign.is_empty() { Ok(record) } else { Err(foreign) }
 }
 
-fn listening_ports() -> Vec<u16> {
+pub(crate) fn listening_ports() -> Vec<u16> {
     let mut ports = Vec::new();
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
         for line in fs::read_to_string(table).unwrap_or_default().lines().skip(1) {
@@ -549,7 +551,7 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
     };
     run.op.target["artifact_commit"] = art.commit.clone().into();
     let (state, outcome, mut message) = if first {
-        let started = crate::transition(&config, &mut run, UnitAction::Start).await;
+        let started = crate::transition(&config, &mut run, UnitAction::Start, crate::Service::Node).await;
         fault("started");
         started
     } else {
@@ -575,7 +577,7 @@ mod tests {
         let sums = NODE_BIN_FILES.iter().map(|(_, p)| (p.to_string(), "a".repeat(64))).collect();
         let art = Artifact { dir: PathBuf::new(), commit: "c".repeat(40), seal: "s".into(), db_version: 6, sums };
         let text = node_bin_sums(&art);
-        assert_eq!(text.lines().count(), 5);
+        assert_eq!(text.lines().count(), 6);
         assert!(text.lines().all(|l| l.len() > 66 && &l[64..66] == "  " && !l[66..].contains('/')));
     }
 

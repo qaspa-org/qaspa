@@ -93,6 +93,74 @@
         </dl>
     </section>
 
+    <section data-qa="bridge-section">
+        <h2>Mining: Stratum Bridge <span class="muted">(node + Bridge role)</span></h2>
+        <p class="muted">
+            The existing Qaspa Stratum Bridge connects miners to this node. It is a second unit of this installation,
+            set up and started only on request. <strong>Accepted shares are the Bridge's accounting of submitted work;
+            they are not a received or spendable reward.</strong> A reward exists only for a block the network
+            accepts, becomes spendable after coinbase maturity, and is spent with the Wallet.
+        </p>
+        <dl class="wide">
+            <dt>Bridge</dt><dd><span data-qa="bridge-state" class="badge">-</span> <span data-qa="bridge-ownership">-</span></dd>
+            <dt>systemd</dt><dd data-qa="bridge-detail">-</dd>
+            <dt>Start at boot</dt><dd data-qa="bridge-boot">-</dd>
+            <dt>Invocation</dt><dd data-qa="bridge-invocation" class="mono">-</dd>
+            <dt>Binary</dt><dd data-qa="bridge-binary" class="mono">-</dd>
+            <dt>Miner endpoint</dt><dd data-qa="bridge-endpoint" class="mono">-</dd>
+            <dt>Stratum listener</dt><dd data-qa="bridge-listening">-</dd>
+        </dl>
+        <p>
+            <button type="button" data-qa="bridge-setup">Set up Bridge</button>
+            <button type="button" data-qa="bridge-start">Start Bridge</button>
+            <button type="button" data-qa="bridge-stop">Stop Bridge</button>
+            <button type="button" data-qa="bridge-restart">Restart Bridge</button>
+        </p>
+        <h3>Bridge statistics <span class="muted">(the Bridge's own /api/stats; not a software miner's /stats)</span></h3>
+        <dl class="wide">
+            <dt>Observed</dt><dd data-qa="bridge-stats-observed">-</dd>
+            <dt>Accepted shares</dt><dd><span data-qa="bridge-total-shares">-</span> <span class="muted">share accounting, not reward</span></dd>
+            <dt>Blocks via Bridge</dt><dd><span data-qa="bridge-total-blocks">-</span> <span class="muted">found by miners; not matured, not spendable</span></dd>
+            <dt>Active workers</dt><dd data-qa="bridge-active-workers">-</dd>
+            <dt>Network</dt><dd data-qa="bridge-network">-</dd>
+            <dt>Bridge uptime</dt><dd data-qa="bridge-uptime">-</dd>
+        </dl>
+        <table class="settings workers">
+            <thead>
+                <tr><th>Worker</th><th>Payout address (full)</th><th>Status</th><th>Accepted shares</th><th>Stale</th>
+                    <th>Invalid</th><th>Blocks</th><th>Difficulty</th><th>Last seen</th></tr>
+            </thead>
+            <tbody data-qa="bridge-workers"></tbody>
+        </table>
+        <h3>Bridge settings</h3>
+        <p class="muted">
+            Saved in /etc/qaspa/bridge.yaml (the Bridge's own config format); they take effect only after a controlled
+            restart of the Bridge. The Bridge web listener stays on loopback: it has no authentication.
+        </p>
+        <p data-qa="bridge-settings-status" class="error" hidden></p>
+        <dl class="wide">
+            <dt>Saved revision</dt><dd data-qa="bridge-settings-revision" class="mono">-</dd>
+            <dt>Effective values</dt><dd data-qa="bridge-settings-effective-status">-</dd>
+            <dt>Restart required</dt><dd data-qa="bridge-settings-restart-required">-</dd>
+        </dl>
+        <table class="settings">
+            <thead>
+                <tr><th>Setting</th><th>Kind</th><th>Allowed</th><th>Saved</th><th>Effective</th><th></th><th>New value</th></tr>
+            </thead>
+            <tbody data-qa="bridge-settings-rows"></tbody>
+        </table>
+        <p>
+            <label><input type="checkbox" data-qa="bridge-settings-restart-now"> Restart the Bridge to apply</label>
+            <span data-qa="bridge-settings-restart-note" class="muted"></span>
+        </p>
+        <p>
+            <button type="button" data-qa="bridge-settings-apply">Apply Bridge settings</button>
+            <span data-qa="bridge-settings-message">-</span>
+        </p>
+        <h3>Bridge journal <span class="muted">(last 40 lines)</span></h3>
+        <pre data-qa="bridge-journal">-</pre>
+    </section>
+
     <section>
         <h2>Operation</h2>
         <p>

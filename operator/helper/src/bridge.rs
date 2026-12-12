@@ -1,0 +1,551 @@
+//! The node+Bridge role: the existing `stratum-bridge` (bridge/ crate, unchanged) as one more owned systemd unit.
+//!
+//! Settings are a finite table in the Bridge's own config.yaml format, rendered by this helper in one canonical form
+//! (`/etc/qaspa/bridge.yaml`); any other content is invalid for the operator and never overwritten. The unit copies
+//! that file into its runtime directory at start, so the effective settings are the copy the running process read.
+//! Observation is the Bridge's own `/api/stats` DTO from its loopback web listener, passed through unchanged.
+//! The unit is owned only if it carries this installation's marker; anything else is foreign and refused.
+
+use crate::install::{self, inspect_host, listening_ports, run_cmd};
+use crate::observe::{self, now_ms, timestamp, unavailable};
+use crate::settings::{self, Field, Kind, Saved, revision};
+use crate::{Action, Begin, Config, OpArgs, begin, write_atomic};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const UNIT: &str = "qaspa-bridge.service";
+pub const SETTINGS_FILE: &str = "/etc/qaspa/bridge.yaml";
+pub const EFFECTIVE_FILE: &str = "/run/qaspa-bridge/bridge.yaml";
+pub const DASHBOARD: &str = "127.0.0.1:3030";
+pub const BINARY: &str = "stratum-bridge";
+const SCHEMA: &str = "qaspa.operator.bridge-settings.v1";
+const TEMPLATE: &str = include_str!("../../systemd/qaspa-bridge.service");
+const UNIT_MARKER: &str = "# qaspa-operator: owned instance ";
+/// Ports the Stratum listener may not take: node RPC/P2P, the Bridge dashboard and Cockpit.
+const RESERVED_PORTS: [u16; 5] = [16610, 16611, 17610, 3030, 9090];
+const STATS_LIMIT: u64 = 4 << 20;
+
+pub const FIELDS: [Field; 7] = [
+    Field {
+        key: "profile",
+        kind: Kind::BootstrapOnly,
+        env: "",
+        flag: "",
+        allowed: "pq-devnet: expected chain and genesis come from the helper's trusted identity",
+        default: "pq-devnet",
+    },
+    Field {
+        key: "node_rpc",
+        kind: Kind::ReadOnly,
+        env: "",
+        flag: "",
+        allowed: "the owned node's loopback gRPC listener",
+        default: "127.0.0.1:16610",
+    },
+    Field {
+        key: "dashboard_listen",
+        kind: Kind::ReadOnly,
+        env: "",
+        flag: "",
+        allowed: "loopback 127.0.0.1:3030 only (the Bridge web listener has no authentication)",
+        default: DASHBOARD,
+    },
+    Field {
+        key: "stratum_listen",
+        kind: Kind::Editable,
+        env: "",
+        flag: "",
+        allowed: "127.0.0.1:PORT (this host only) or 0.0.0.0:PORT (miners on the network); PORT 1024-65535, not 3030, 9090, 16610, 16611, 17610",
+        default: "127.0.0.1:5555",
+    },
+    Field { key: "min_share_diff", kind: Kind::Editable, env: "", flag: "", allowed: "integer 1-1048576", default: "4096" },
+    Field { key: "var_diff", kind: Kind::Editable, env: "", flag: "", allowed: "true or false", default: "true" },
+    Field { key: "shares_per_min", kind: Kind::Editable, env: "", flag: "", allowed: "integer 1-120", default: "20" },
+];
+
+fn field(key: &str) -> Option<&'static Field> {
+    FIELDS.iter().find(|f| f.key == key)
+}
+
+fn canonical_int(value: &str, lo: u64, hi: u64) -> bool {
+    let canonical = value == "0" || (!value.is_empty() && !value.starts_with('0') && value.chars().all(|c| c.is_ascii_digit()));
+    canonical && value.len() <= 7 && value.parse::<u64>().is_ok_and(|v| (lo..=hi).contains(&v))
+}
+
+fn listen_port(value: &str) -> Option<u16> {
+    let (host, port) = value.rsplit_once(':')?;
+    let ok = matches!(host, "127.0.0.1" | "0.0.0.0") && canonical_int(port, 1024, 65535);
+    port.parse::<u16>().ok().filter(|p| ok && !RESERVED_PORTS.contains(p))
+}
+
+/// One rule set for `config set`, the saved file and the effective copy.
+pub fn validate(key: &str, value: &str) -> Result<(), String> {
+    let ok = match key {
+        "stratum_listen" => listen_port(value).is_some(),
+        "min_share_diff" => canonical_int(value, 1, 1_048_576),
+        "var_diff" => matches!(value, "true" | "false"),
+        "shares_per_min" => canonical_int(value, 1, 120),
+        _ => return Err(format!("unknown Bridge setting {key}")),
+    };
+    if ok { Ok(()) } else { Err(format!("{key}={value} is not allowed ({})", field(key).map(|f| f.allowed).unwrap_or_default())) }
+}
+
+/// The fixed inputs of the rendered file: trusted identity and the owned node's loopback RPC.
+pub struct Fixed {
+    chain_id: String,
+    genesis_hash: String,
+    node_rpc: String,
+}
+
+pub fn fixed(config: &Config) -> Result<Fixed, String> {
+    let (chain, genesis) = observe::expected_identity(&config.profile).ok_or(format!("unsupported profile {}", config.profile))?;
+    let node_rpc = config.rpc_url.strip_prefix("grpc://").ok_or("rpc_url is not grpc://")?.to_owned();
+    Ok(Fixed { chain_id: chain.to_string(), genesis_hash: genesis.to_string(), node_rpc })
+}
+
+pub fn defaults() -> Saved {
+    FIELDS.iter().filter(|f| f.kind == Kind::Editable).map(|f| (f.key, f.default.to_owned())).collect()
+}
+
+/// The canonical Bridge config.yaml: every global field explicit, one Stratum instance, no per-instance metrics
+/// listener (its /api/config endpoint is not used), no file logging (journald), no stats table on stdout.
+pub fn render(saved: &Saved, fixed: &Fixed) -> String {
+    format!(
+        "# Qaspa Bridge settings ({SCHEMA}), rendered by qaspa-operator: the only source of these values.\n\
+         # Change them with `qaspa-operator config set --service bridge` or the Cockpit page; they take effect at the next\n\
+         # controlled restart of {UNIT}. Any other edit makes this file invalid for the operator.\n\
+         kaspad_address: \"{node_rpc}\"\n\
+         expected_pq_identity:\n  chain_id: \"{chain}\"\n  genesis_hash: \"{genesis}\"\n\
+         block_wait_time: 1000\n\
+         print_stats: false\n\
+         log_to_file: false\n\
+         health_check_port: \"\"\n\
+         web_dashboard_port: \"{DASHBOARD}\"\n\
+         var_diff: {var_diff}\n\
+         shares_per_min: {spm}\n\
+         var_diff_stats: false\n\
+         extranonce_size: 0\n\
+         pow2_clamp: false\n\
+         coinbase_tag_suffix: \"\"\n\
+         instances:\n  - stratum_port: \"{stratum}\"\n    min_share_diff: {diff}\n",
+        node_rpc = fixed.node_rpc,
+        chain = fixed.chain_id,
+        genesis = fixed.genesis_hash,
+        var_diff = saved["var_diff"],
+        spm = saved["shares_per_min"],
+        stratum = saved["stratum_listen"],
+        diff = saved["min_share_diff"],
+    )
+}
+
+/// Read the editable values back; the file must be exactly what `render` writes for them.
+pub fn parse(text: &str, fixed: &Fixed) -> Result<Saved, String> {
+    let grab = |prefix: &str, suffix: &str| -> Result<String, String> {
+        let found: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix(prefix)).collect();
+        match found.as_slice() {
+            [one] => one.strip_suffix(suffix).map(str::to_owned).ok_or(format!("malformed line {prefix}{one}")),
+            _ => Err(format!("expected exactly one line starting with {:?}", prefix.trim())),
+        }
+    };
+    let mut saved = Saved::new();
+    saved.insert("stratum_listen", grab("  - stratum_port: \"", "\"")?);
+    saved.insert("min_share_diff", grab("    min_share_diff: ", "")?);
+    saved.insert("var_diff", grab("var_diff: ", "")?);
+    saved.insert("shares_per_min", grab("shares_per_min: ", "")?);
+    for (key, value) in &saved {
+        validate(key, value)?;
+    }
+    if render(&saved, fixed) != text {
+        return Err("not the operator's canonical form (edited outside qaspa-operator, or another identity or node RPC)".into());
+    }
+    Ok(saved)
+}
+
+/// Parse `KEY=VALUE` arguments of `config set --service bridge`: (editable changes) or (exit code, kind, message).
+pub fn parse_changes(args: &[String]) -> Result<BTreeMap<&'static str, String>, (u8, &'static str, String)> {
+    let mut changes = BTreeMap::new();
+    if args.is_empty() {
+        return Err((2, "invalid", "no KEY=VALUE given".into()));
+    }
+    for arg in args {
+        let (key, value) = arg.split_once('=').ok_or_else(|| (2, "invalid", format!("not KEY=VALUE: {arg}")))?;
+        let f = field(key).ok_or_else(|| (2, "invalid", format!("unknown Bridge setting {key}")))?;
+        if f.kind != Kind::Editable {
+            return Err((3, "refused", format!("{key} is {}; it is not changed through the settings table", f.kind.name())));
+        }
+        validate(key, value).map_err(|e| (2, "invalid", e))?;
+        if changes.insert(f.key, value.to_owned()).is_some() {
+            return Err((2, "invalid", format!("{key} given twice")));
+        }
+    }
+    Ok(changes)
+}
+
+/// `config show --service bridge`: saved values from the file, effective values from the copy the running
+/// process started with, and whether a restart is required to apply the saved ones.
+pub fn view(config: &Config, service: &Value) -> Value {
+    let path = Path::new(SETTINGS_FILE);
+    let fixed = fixed(config);
+    let prev = fs::read(path.with_extension("yaml.prev")).ok().map(|b| revision(&b));
+    let (status, reason, rev, saved) = match (fs::read(path), &fixed) {
+        (Err(e), _) => ("unavailable", Some(format!("{SETTINGS_FILE}: {e} (run `bridge setup`)")), Value::Null, None),
+        (_, Err(e)) => ("invalid", Some(e.clone()), Value::Null, None),
+        (Ok(bytes), Ok(fixed)) => match parse(&String::from_utf8_lossy(&bytes), fixed) {
+            Ok(saved) => ("ok", None, revision(&bytes).into(), Some(saved)),
+            Err(e) => ("invalid", Some(e), revision(&bytes).into(), None),
+        },
+    };
+    let (effective, running) = match (service["main_pid"].as_u64().filter(|_| service["state"] == "running"), &fixed) {
+        (None, _) => (unavailable("the Bridge unit is not running"), None),
+        (_, Err(e)) => (unavailable(e.clone()), None),
+        (Some(pid), Ok(fixed)) => match fs::read(EFFECTIVE_FILE) {
+            Err(e) => (unavailable(format!("{EFFECTIVE_FILE}: {e}")), None),
+            Ok(bytes) => {
+                let mut view = json!({ "status": "ok", "source": EFFECTIVE_FILE, "main_pid": pid,
+                                       "invocation_id": service["invocation_id"], "revision": revision(&bytes) });
+                match parse(&String::from_utf8_lossy(&bytes), fixed) {
+                    Ok(values) => (view, Some(values)),
+                    Err(e) => {
+                        view["status"] = "conflict".into();
+                        view["reason"] = format!("the running copy is not canonical: {e}").into();
+                        (view, None)
+                    }
+                }
+            }
+        },
+    };
+    let restart_required = match (&saved, &running) {
+        (Some(s), Some(r)) => Value::from(s != r),
+        _ => Value::Null,
+    };
+    let fixed_value = |key: &str| -> Option<String> {
+        match key {
+            "profile" => Some(config.profile.clone()),
+            "node_rpc" => fixed.as_ref().ok().map(|f| f.node_rpc.clone()),
+            _ => Some(DASHBOARD.to_owned()),
+        }
+    };
+    let fields: Vec<Value> = FIELDS
+        .iter()
+        .map(|f| {
+            let (saved_value, effective_value) = match f.kind {
+                Kind::Editable => {
+                    (saved.as_ref().and_then(|s| s.get(f.key).cloned()), running.as_ref().and_then(|r| r.get(f.key).cloned()))
+                }
+                _ => (saved.as_ref().and_then(|_| fixed_value(f.key)), running.as_ref().and_then(|_| fixed_value(f.key))),
+            };
+            json!({
+                "key": f.key, "kind": f.kind.name(), "allowed": f.allowed, "default": f.default,
+                "apply": match f.kind { Kind::Editable => "restart", Kind::BootstrapOnly => "install", Kind::ReadOnly => "none" },
+                "saved": saved_value, "effective": effective_value,
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "schema": "qaspa.operator.config-view.v1",
+        "service": "bridge",
+        "observed_at": timestamp(now_ms()),
+        "file": SETTINGS_FILE,
+        "status": status,
+        "revision": rev,
+        "previous_revision": prev,
+        "effective": effective,
+        "restart_required": restart_required,
+        "fields": fields,
+    });
+    if let Some(reason) = reason {
+        out["reason"] = reason.into();
+    }
+    out
+}
+
+pub fn unit_file() -> PathBuf {
+    Path::new("/etc/systemd/system").join(UNIT)
+}
+
+/// `Ok(true)`: our owned Bridge unit; `Ok(false)`: no Bridge unit; `Err`: a foreign or unmarked one.
+pub fn ownership(instance_id: Option<&str>) -> Result<bool, String> {
+    let props = observe::unit_properties(UNIT).ok();
+    if let Some(p) = props.as_ref().filter(|p| p.get("LoadState").is_some_and(|s| s == "loaded"))
+        && p.get("FragmentPath").is_some_and(|f| Path::new(f) != unit_file())
+    {
+        return Err(format!("{UNIT} is loaded from {}", p["FragmentPath"]));
+    }
+    match fs::read_to_string(unit_file()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", unit_file().display())),
+        Ok(text) => {
+            let marker = text.lines().find_map(|l| l.strip_prefix(UNIT_MARKER)).map(str::trim);
+            match (marker, instance_id) {
+                (Some(m), Some(id)) if m == id => Ok(true),
+                _ => Err(format!("{} exists without this installation's marker ({marker:?})", unit_file().display())),
+            }
+        }
+    }
+}
+
+fn instance_id(config: &Config) -> Option<String> {
+    install::read_record(&config.state_dir).ok().and_then(|r| r["id"].as_str().map(str::to_owned))
+}
+
+/// A Bridge action or settings change acts only on our own set-up Bridge.
+pub fn owned(config: &Config) -> Result<(), String> {
+    match ownership(instance_id(config).as_deref()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("the Bridge is not set up (run `bridge setup`)".into()),
+        Err(e) => Err(format!("foreign Bridge unit: {e}; it is not adopted or changed")),
+    }
+}
+
+/// `stratum-bridge` in the installed node-bin, checked against that directory's SHA256SUMS.
+fn verified_binary(node_bin: &Path) -> Result<PathBuf, String> {
+    let sums = fs::read_to_string(node_bin.join("SHA256SUMS")).map_err(|e| format!("{}/SHA256SUMS: {e}", node_bin.display()))?;
+    let listed = sums.lines().find_map(|l| l.strip_suffix(&format!("  {BINARY}"))).ok_or(format!(
+        "the installed node-bin {} has no {BINARY} (installed by a helper without Bridge support); update to an artifact with Bridge",
+        node_bin.display()
+    ))?;
+    let path = node_bin.join(BINARY);
+    let actual = settings::sha256_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if actual != listed {
+        return Err(format!("{} differs from its SHA256SUMS entry", path.display()));
+    }
+    Ok(path)
+}
+
+/// Render the owned unit, write default settings if there are none, enable at boot. Never starts the Bridge.
+pub async fn setup(config: &Config, op: &OpArgs) -> (Value, u8) {
+    let mut run = match begin(config, Action::BridgeSetup, json!({ "service": "bridge" }), op).await {
+        Begin::Done(value, code) => return (value, code),
+        Begin::Run(run) => run,
+    };
+    run.op.unit = UNIT.into();
+    run.op.before = observe::service_view(UNIT);
+    let record = match inspect_host(config) {
+        Ok(Some(r)) if r["stage"] == "final" => r,
+        Ok(_) => return run.finish("final", Some("refused"), "no completed owned node installation; install the node first"),
+        Err(foreign) => {
+            return run.finish("final", Some("refused"), format!("foreign installation present ({foreign:?}); nothing changed"));
+        }
+    };
+    let id = record["id"].as_str().unwrap_or_default().to_owned();
+    if let Err(e) = ownership(Some(&id)) {
+        return run.finish("final", Some("refused"), format!("foreign Bridge unit: {e}; it is not adopted or changed"));
+    }
+    let fixed = match fixed(config) {
+        Ok(fixed) => fixed,
+        Err(e) => return run.finish("final", Some("refused"), e),
+    };
+    let existing = match fs::read(SETTINGS_FILE) {
+        Ok(bytes) => match parse(&String::from_utf8_lossy(&bytes), &fixed) {
+            Ok(saved) => Some(saved),
+            Err(e) => {
+                return run.finish(
+                    "final",
+                    Some("refused"),
+                    format!("{SETTINGS_FILE} exists but is not ours ({e}); it is not overwritten"),
+                );
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return run.finish("final", Some("failed"), format!("{SETTINGS_FILE}: {e}")),
+    };
+    let node_bin = PathBuf::from(record["artifact"]["node_bin"].as_str().unwrap_or_default());
+    if let Err(e) = verified_binary(&node_bin) {
+        return run.finish("final", Some("refused"), e);
+    }
+    let saved = existing.clone().unwrap_or_else(defaults);
+    if run.op.before["state"] != "running" {
+        let wanted = [listen_port(&saved["stratum_listen"]).unwrap_or(0), 3030];
+        let busy: Vec<u16> = listening_ports().into_iter().filter(|p| wanted.contains(p)).collect();
+        if !busy.is_empty() {
+            return run.finish(
+                "final",
+                Some("refused"),
+                format!("port(s) {busy:?} already in use by another process; nothing changed"),
+            );
+        }
+    }
+    if let Err(e) = run.persist() {
+        return run.finish("final", Some("failed"), e);
+    }
+    let steps = || -> Result<String, String> {
+        if existing.is_none() {
+            write_atomic(Path::new(SETTINGS_FILE), render(&saved, &fixed).as_bytes(), 0o644)
+                .map_err(|e| format!("{SETTINGS_FILE}: {e}"))?;
+        }
+        let unit = TEMPLATE.replace("@NODE_BIN@", &node_bin.to_string_lossy()).replace("@INSTANCE_ID@", &id);
+        if fs::read_to_string(unit_file()).ok().as_deref() != Some(unit.as_str()) {
+            write_atomic(&unit_file(), unit.as_bytes(), 0o644).map_err(|e| format!("{}: {e}", unit_file().display()))?;
+        }
+        run_cmd("systemctl", &["daemon-reload"])?;
+        run_cmd("systemctl", &["enable", UNIT])?;
+        Ok(settings::sha256_file(Path::new(SETTINGS_FILE)).unwrap_or_default())
+    };
+    match steps() {
+        Err(e) => run.finish("final", Some("failed"), format!("Bridge setup stopped: {e}; rerun `bridge setup` to resume")),
+        Ok(rev) => {
+            run.op.after = observe::service_view(UNIT);
+            let running = run.op.before["state"] == "running";
+            let message = format!(
+                "Bridge unit owned and enabled at boot for artifact {} ({}); settings revision {rev}{}",
+                record["artifact"]["commit"].as_str().unwrap_or("unknown"),
+                node_bin.join(BINARY).display(),
+                if running { "; the running Bridge uses its binary until its next restart" } else { "; not started" }
+            );
+            run.finish("final", Some("succeeded"), message)
+        }
+    }
+}
+
+/// GET /api/stats from the Bridge's loopback web listener: its own DTO, unchanged, with source and time.
+pub fn stats() -> Value {
+    let observed = now_ms();
+    let result = (|| -> Result<Value, String> {
+        let addr: SocketAddr = DASHBOARD.parse().map_err(|e| format!("{e}"))?;
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| format!("connect {DASHBOARD}: {e}"))?;
+        stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
+        stream
+            .write_all(format!("GET /api/stats HTTP/1.1\r\nHost: {DASHBOARD}\r\nConnection: close\r\n\r\n").as_bytes())
+            .map_err(|e| e.to_string())?;
+        let mut body = Vec::new();
+        stream.take(STATS_LIMIT).read_to_end(&mut body).map_err(|e| format!("read: {e}"))?;
+        let text = String::from_utf8_lossy(&body);
+        let (head, payload) = text.split_once("\r\n\r\n").ok_or("no HTTP header")?;
+        if !head.lines().next().is_some_and(|l| l.split_whitespace().nth(1) == Some("200")) {
+            return Err(format!("HTTP status {}", head.lines().next().unwrap_or("")));
+        }
+        serde_json::from_str(payload).map_err(|e| format!("not JSON: {e}"))
+    })();
+    match result {
+        Ok(dto) => json!({
+            "status": "ok", "source": format!("http://{DASHBOARD}/api/stats"), "observed_at": timestamp(observed),
+            "observed_at_ms": observed, "dto": dto,
+        }),
+        Err(e) => unavailable(e),
+    }
+}
+
+/// The Bridge section of `status`: ownership, unit, settings, binary, Stratum listener and the Bridge's own stats.
+pub fn status_view(config: &Config) -> Value {
+    let id = instance_id(config);
+    let ownership = match ownership(id.as_deref()) {
+        Ok(true) => json!("owned"),
+        Ok(false) => json!("not_set_up"),
+        Err(e) => json!({ "foreign": e }),
+    };
+    let service = observe::service_view(UNIT);
+    let config_view = view(config, &service);
+    let binary = fs::read_to_string(unit_file()).ok().and_then(|t| {
+        t.lines().find_map(|l| l.strip_prefix("ExecStart=")).and_then(|l| l.split_whitespace().next()).map(str::to_owned)
+    });
+    let installed = install::read_record(&config.state_dir).ok().and_then(|r| r["artifact"]["node_bin"].as_str().map(str::to_owned));
+    let listen = config_view["fields"]
+        .as_array()
+        .and_then(|f| f.iter().find(|f| f["key"] == "stratum_listen"))
+        .and_then(|f| f["effective"].as_str().or(f["saved"].as_str()).map(str::to_owned));
+    let running = service["state"] == "running";
+    let listening = match (&listen, running) {
+        (Some(l), true) => listen_port(l).map(|p| Value::from(listening_ports().contains(&p))).unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    json!({
+        "unit": UNIT,
+        "ownership": ownership,
+        "service": service,
+        "config": config_view,
+        "binary": { "path": binary, "installed_node_bin": installed,
+                    "matches_installed": match (&binary, &installed) {
+                        (Some(b), Some(i)) => Value::from(Path::new(b).parent() == Some(Path::new(i))),
+                        _ => Value::Null } },
+        "stratum": { "listen": listen, "listening": listening,
+                     "note": "Bridge starts its Stratum listener only after the node reports synced" },
+        "stats": if running { stats() } else { unavailable("the Bridge unit is not running") },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixed_for_test() -> Fixed {
+        let config: Config = serde_json::from_str(include_str!("../../config/operator.json")).unwrap();
+        fixed(&config).unwrap()
+    }
+
+    #[test]
+    fn values_are_validated_by_one_rule_set() {
+        for (k, v) in [
+            ("stratum_listen", "127.0.0.1:5555"),
+            ("stratum_listen", "0.0.0.0:3333"),
+            ("min_share_diff", "1"),
+            ("min_share_diff", "1048576"),
+            ("var_diff", "false"),
+            ("shares_per_min", "120"),
+        ] {
+            assert!(validate(k, v).is_ok(), "{k}={v}");
+        }
+        for (k, v) in [
+            ("stratum_listen", "10.0.0.1:5555"),
+            ("stratum_listen", ":5555"),
+            ("stratum_listen", "0.0.0.0:3030"),
+            ("stratum_listen", "127.0.0.1:16610"),
+            ("stratum_listen", "127.0.0.1:80"),
+            ("stratum_listen", "127.0.0.1:05555"),
+            ("min_share_diff", "0"),
+            ("min_share_diff", "1048577"),
+            ("var_diff", "yes"),
+            ("shares_per_min", "0"),
+            ("node_rpc", "127.0.0.1:16610"),
+        ] {
+            assert!(validate(k, v).is_err(), "{k}={v}");
+        }
+    }
+
+    #[test]
+    fn canonical_file_round_trips_and_any_edit_is_invalid() {
+        let fixed = fixed_for_test();
+        let text = render(&defaults(), &fixed);
+        assert_eq!(parse(&text, &fixed).unwrap(), defaults());
+        assert!(text.contains("web_dashboard_port: \"127.0.0.1:3030\"") && text.contains("kaspad_address: \"127.0.0.1:16610\""));
+        for edited in [
+            text.replace("print_stats: false", "print_stats: true"),
+            text.replace("127.0.0.1:3030", "0.0.0.0:3030"),
+            format!("{text}extra: 1\n"),
+            text.replace("min_share_diff: 4096", "min_share_diff: 0"),
+            text.replace(&fixed.chain_id, &"0".repeat(64)),
+            text.replace(
+                "    min_share_diff: 4096\n",
+                "    min_share_diff: 4096\n  - stratum_port: \":5556\"\n    min_share_diff: 8\n",
+            ),
+        ] {
+            assert!(parse(&edited, &fixed).is_err(), "accepted {edited}");
+        }
+    }
+
+    #[test]
+    fn changes_reject_unknown_and_fixed_keys_before_any_write() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_changes(&args(&["min_share_diff=2048", "var_diff=false"])).unwrap().len(), 2);
+        assert_eq!(parse_changes(&args(&["payout=x"])).unwrap_err().0, 2);
+        assert_eq!(parse_changes(&args(&["dashboard_listen=0.0.0.0:3030"])).unwrap_err().0, 3);
+        assert_eq!(parse_changes(&args(&["profile=pq-testnet"])).unwrap_err().0, 3);
+        assert_eq!(parse_changes(&args(&["min_share_diff=0"])).unwrap_err().0, 2);
+        assert_eq!(parse_changes(&args(&["var_diff=true", "var_diff=false"])).unwrap_err().0, 2);
+    }
+
+    #[test]
+    fn unit_template_is_owned_and_has_one_settings_source() {
+        let unit = TEMPLATE.replace("@NODE_BIN@", "/opt/qaspa/node-bin/c").replace("@INSTANCE_ID@", "id-1");
+        assert!(unit.lines().any(|l| l == "# qaspa-operator: owned instance id-1"));
+        let exec = unit.lines().find(|l| l.starts_with("ExecStart=")).unwrap();
+        assert_eq!(exec, "ExecStart=/opt/qaspa/node-bin/c/stratum-bridge --node-mode external --config /run/qaspa-bridge/bridge.yaml");
+        assert!(unit.contains("ExecStartPre=/usr/bin/install -m 0444 /etc/qaspa/bridge.yaml /run/qaspa-bridge/bridge.yaml"));
+        assert!(!unit.contains("Wants=qaspa-node") && !unit.contains("Requires="), "starting the Bridge never starts a stopped node");
+        assert!(!unit.contains("RKSTRATUM_ALLOW_CONFIG_WRITE"), "the Bridge never writes its own config");
+    }
+}

@@ -12,16 +12,30 @@ let pollingOp = null;
 let holdLocal = false; /* keep a local rejection visible until the next action */
 let superuser = null; /* Cockpit's session access: "none", "init" or the active superuser bridge */
 
-/* The only keys the page can ever send; the helper rejects everything else as well. */
-const EDITABLE = {
-    outpeers: { min: 0, max: 32, step: 1 },
-    maxinpeers: { min: 0, max: 128, step: 1 },
-    ram_scale: { min: 0.1, max: 4, step: 0.01 },
-    log_level: { options: ["off", "error", "warn", "info", "debug", "trace"] },
+/* The only keys the page can ever send, per settings table; the helper rejects everything else as well.
+ * `shown` is the config view whose saved values prefill the inputs; its revision is the base of a change. */
+const TABLES = {
+    node: {
+        prefix: "settings", row: "setting", label: "node", argv: [], shown: null, rows: {}, lastState: null,
+        editable: {
+            outpeers: { min: 0, max: 32, step: 1 },
+            maxinpeers: { min: 0, max: 128, step: 1 },
+            ram_scale: { min: 0.1, max: 4, step: 0.01 },
+            log_level: { options: ["off", "error", "warn", "info", "debug", "trace"] },
+        },
+    },
+    bridge: {
+        prefix: "bridge-settings", row: "bridge-setting", label: "Bridge", argv: ["--service", "bridge"], shown: null, rows: {},
+        lastState: null,
+        editable: {
+            stratum_listen: { pattern: "(127\\.0\\.0\\.1|0\\.0\\.0\\.0):[1-9][0-9]{3,4}" },
+            min_share_diff: { min: 1, max: 1048576, step: 1 },
+            var_diff: { options: ["true", "false"] },
+            shares_per_min: { min: 1, max: 120, step: 1 },
+        },
+    },
 };
-let shownConfig = null; /* the config view whose saved values prefill the inputs; its revision is the base */
-let settingsRows = {};
-let lastServiceState = null;
+let lastBridge = null;
 
 function adminSession() {
     return Boolean(superuser) && superuser !== "none" && superuser !== "init";
@@ -158,13 +172,20 @@ function actionText(op) {
     }
     if (op.action === "install" || op.action === "update")
         return `${op.action}: artifact ${p.commit || op.target?.artifact_commit || "unknown"}`;
-    return op.action;
+    if (op.action === "bridge_setup")
+        return "Bridge setup: owned unit and settings";
+    return p.service === "bridge" ? `Bridge ${op.action}` : op.action;
 }
 
-function sameValue(key, a, b) {
+function tableFor(op) {
+    return op?.params?.service === "bridge" ? TABLES.bridge : TABLES.node;
+}
+
+function sameValue(t, key, a, b) {
     if (a === null || a === undefined || b === null || b === undefined)
         return a === b;
-    const numeric = EDITABLE[key] && !EDITABLE[key].options;
+    const spec = t.editable[key];
+    const numeric = spec && !spec.options && !spec.pattern;
     return numeric && String(a).trim() !== "" && String(b).trim() !== "" ? Number(a) === Number(b) : String(a) === String(b);
 }
 
@@ -174,7 +195,7 @@ function effectiveText(cfg, f) {
         return "unavailable" + (eff.status && eff.status !== "unavailable" ? ` (${eff.status})` : "") +
             ": " + (eff.reason || "not reported");
     if (f.effective === null || f.effective === undefined || f.effective === "")
-        return "unavailable: not in the running command line";
+        return cfg.service === "bridge" ? "unavailable: not in the running copy" : "unavailable: not in the running command line";
     return String(f.effective);
 }
 
@@ -187,8 +208,8 @@ function cell(row, text, qa) {
     return td;
 }
 
-function settingInput(f) {
-    const spec = EDITABLE[f.key];
+function settingInput(t, f) {
+    const spec = t.editable[f.key];
     let input;
     if (spec.options) {
         input = document.createElement("select");
@@ -198,6 +219,11 @@ function settingInput(f) {
             o.textContent = v;
             input.appendChild(o);
         });
+    } else if (spec.pattern) {
+        input = document.createElement("input");
+        input.type = "text";
+        input.pattern = spec.pattern;
+        input.required = true;
     } else {
         input = document.createElement("input");
         input.type = "number";
@@ -206,80 +232,165 @@ function settingInput(f) {
         input.step = String(spec.step);
     }
     input.value = f.saved ?? "";
-    input.setAttribute("data-qa", `setting-${f.key}-input`);
+    input.setAttribute("data-qa", `${t.row}-${f.key}-input`);
     return input;
 }
 
 /* Rows are rebuilt (inputs prefilled from saved) only when the saved revision changes, so polling
  * never discards an operator's unsent edits; effective values and markers update on every poll. */
-function renderConfig(cfg) {
+function renderConfig(t, cfg) {
+    const q = name => `${t.prefix}-${name}`;
     const ok = cfg && Array.isArray(cfg.fields);
-    $("settings-status").hidden = ok && cfg.status === "ok";
+    $(q("status")).hidden = ok && cfg.status === "ok";
     if (!ok) {
-        $("settings-status").textContent = "Settings " + (cfg ? unavailableText(cfg) : "unavailable: not reported by the helper");
-        ["settings-revision", "settings-effective-status", "settings-restart-required"].forEach(n => setText(n, "unavailable"));
-        $("settings-rows").textContent = "";
-        shownConfig = null;
-        settingsRows = {};
+        $(q("status")).textContent = `${t.label} settings ` + (cfg ? unavailableText(cfg) : "unavailable: not reported by the helper");
+        ["revision", "effective-status", "restart-required"].forEach(n => setText(q(n), "unavailable"));
+        $(q("rows")).textContent = "";
+        t.shown = null;
+        t.rows = {};
         updateButtons();
         return;
     }
     if (cfg.status !== "ok")
-        $("settings-status").textContent = `Settings file ${cfg.file || ""} is invalid: ${cfg.reason || "no reason given"}. Fix it from the console; Apply is disabled.`;
-    setText("settings-revision", cfg.revision ? cfg.revision.slice(0, 12) : "unavailable");
-    $("settings-revision").title = cfg.revision || "";
+        $(q("status")).textContent = `${t.label} settings file ${cfg.file || ""} is ${cfg.status}: ${cfg.reason || "no reason given"}. Apply is disabled.`;
+    setText(q("revision"), cfg.revision ? cfg.revision.slice(0, 12) : "unavailable");
+    $(q("revision")).title = cfg.revision || "";
     const eff = cfg.effective || {};
-    setText("settings-effective-status", eff.status === "ok" ? "ok" : `${eff.status || "unavailable"}: ${eff.reason || "not reported"}`);
-    setText("settings-restart-required", { true: "yes — restart to apply", false: "no" }[cfg.restart_required] || "unknown");
+    setText(q("effective-status"), eff.status === "ok" ? "ok" : `${eff.status || "unavailable"}: ${eff.reason || "not reported"}`);
+    setText(q("restart-required"), { true: "yes — restart to apply", false: "no" }[cfg.restart_required] || "unknown");
     const keys = cfg.fields.map(f => f.key).join(",");
-    if (!shownConfig || shownConfig.revision !== cfg.revision || shownConfig.status !== cfg.status ||
-        shownConfig.fields.map(f => f.key).join(",") !== keys) {
-        const body = $("settings-rows");
+    if (!t.shown || t.shown.revision !== cfg.revision || t.shown.status !== cfg.status ||
+        t.shown.fields.map(f => f.key).join(",") !== keys) {
+        const body = $(q("rows"));
         body.textContent = "";
-        settingsRows = {};
+        t.rows = {};
         cfg.fields.forEach(f => {
             const tr = document.createElement("tr");
             cell(tr, f.key);
             cell(tr, f.kind);
             cell(tr, f.allowed);
-            cell(tr, f.saved, `setting-${f.key}-saved`);
+            cell(tr, f.saved, `${t.row}-${f.key}-saved`);
             const row = { field: f };
-            row.effective = cell(tr, "", `setting-${f.key}-effective`);
-            row.pending = cell(tr, "", `setting-${f.key}-pending`);
+            row.effective = cell(tr, "", `${t.row}-${f.key}-effective`);
+            row.pending = cell(tr, "", `${t.row}-${f.key}-pending`);
             const td = document.createElement("td");
-            if (f.kind === "editable" && EDITABLE[f.key])
-                td.appendChild(row.input = settingInput(f));
+            if (f.kind === "editable" && t.editable[f.key])
+                td.appendChild(row.input = settingInput(t, f));
             else
                 td.textContent = f.kind === "bootstrap-only" ? "fixed at install" : "not editable";
             tr.appendChild(td);
             body.appendChild(tr);
-            settingsRows[f.key] = row;
+            t.rows[f.key] = row;
         });
     }
-    shownConfig = cfg;
+    t.shown = cfg;
     cfg.fields.forEach(f => {
-        const row = settingsRows[f.key];
+        const row = t.rows[f.key];
         row.field = f;
         row.effective.textContent = effectiveText(cfg, f);
-        const pending = eff.status === "ok" && f.effective !== null && f.effective !== undefined && !sameValue(f.key, f.saved, f.effective);
+        const pending = eff.status === "ok" && f.effective !== null && f.effective !== undefined && !sameValue(t, f.key, f.saved, f.effective);
         row.pending.textContent = pending ? "pending restart" : "";
         row.pending.className = pending ? "badge warn" : "";
     });
     updateButtons();
 }
 
-function renderRestartChoice(svc) {
-    const state = svc.status === "ok" ? svc.state : "unavailable";
-    if (state === lastServiceState)
+function renderRestartChoice(t, svc) {
+    const state = svc && svc.status === "ok" ? svc.state : "unavailable";
+    if (state === t.lastState)
         return; // keep the operator's own choice between polls
-    lastServiceState = state;
-    const box = $("settings-restart-now");
+    t.lastState = state;
+    const box = $(`${t.prefix}-restart-now`);
     box.disabled = state === "stopped";
     box.checked = state === "running";
-    setText("settings-restart-note", {
-        running: "the node restarts once so the new settings take effect",
-        stopped: "the node is stopped: Apply only saves the settings; it stays stopped and uses them at its next start",
+    setText(`${t.prefix}-restart-note`, {
+        running: `the ${t.label} restarts once so the new settings take effect`,
+        stopped: `the ${t.label} is stopped: Apply only saves the settings; it stays stopped and uses them at its next start`,
     }[state] || `service is ${state}; without restart the settings are saved and apply at the next restart`);
+}
+
+function count(v) {
+    return typeof v === "number" ? String(v) : "unavailable";
+}
+
+/* The Bridge section: ownership and unit from systemd, settings from the helper, statistics from the Bridge's own
+ * /api/stats DTO. Payout addresses are shown in full; accepted shares are share accounting, never reward. */
+function renderBridge(b) {
+    lastBridge = b || null;
+    if (!b) {
+        setBadge("bridge-state", "unavailable: this helper reports no Bridge", "bad");
+        updateButtons();
+        return;
+    }
+    const own = b.ownership;
+    const foreign = own && typeof own === "object" ? own.foreign : null;
+    setText("bridge-ownership", own === "owned" ? "owned by this installation" : own === "not_set_up" ? "not set up" : `FOREIGN: ${foreign}`);
+    const svc = b.service || {};
+    if (own === "not_set_up")
+        setBadge("bridge-state", "not set up", "warn");
+    else if (svc.status !== "ok")
+        setBadge("bridge-state", unavailableText(svc), "bad");
+    else
+        setBadge("bridge-state", svc.state, { running: "good", starting: "warn", stopping: "warn", stopped: "warn" }[svc.state] || "bad");
+    setText("bridge-detail", svc.status === "ok" ? `${svc.active_state} (${svc.sub_state}), result ${svc.result}, pid ${svc.main_pid ?? "none"}` : "-");
+    setText("bridge-boot", svc.boot_enablement ?? "-");
+    setText("bridge-invocation", svc.invocation_id ?? "none");
+    const bin = b.binary || {};
+    setText("bridge-binary", bin.path ? `${bin.path}${bin.matches_installed === false ? " (NOT the installed artifact; set up again to re-render)" : ""}` : "-");
+    const listen = b.stratum?.listen;
+    if (!listen)
+        setText("bridge-endpoint", "unavailable");
+    else {
+        const [host, port] = [listen.slice(0, listen.lastIndexOf(":")), listen.slice(listen.lastIndexOf(":") + 1)];
+        setText("bridge-endpoint", host === "0.0.0.0"
+            ? `stratum+tcp://${window.location.hostname}:${port} (all interfaces of this host)`
+            : `stratum+tcp://${host}:${port} (this host only; set stratum_listen to 0.0.0.0:${port} for miners on the network)`);
+    }
+    const listening = b.stratum?.listening;
+    setText("bridge-listening", listening === true ? "listening" : listening === false
+        ? "not listening yet (the Bridge opens it after the node reports synced)" : "unavailable: the Bridge is not running");
+    renderBridgeStats(b.stats);
+    renderRestartChoice(TABLES.bridge, svc);
+    renderConfig(TABLES.bridge, b.config);
+    updateButtons();
+}
+
+function renderBridgeStats(st) {
+    const names = ["bridge-total-shares", "bridge-total-blocks", "bridge-active-workers", "bridge-network", "bridge-uptime"];
+    const body = $("bridge-workers");
+    if (!st || st.status !== "ok") {
+        setText("bridge-stats-observed", st ? unavailableText(st) : "unavailable");
+        names.forEach(n => setText(n, "unavailable"));
+        body.textContent = "";
+        return;
+    }
+    const d = st.dto || {};
+    setText("bridge-stats-observed", `${st.observed_at} from ${st.source}`);
+    setText("bridge-total-shares", count(d.totalShares));
+    setText("bridge-total-blocks", count(d.totalBlocks));
+    setText("bridge-active-workers", count(d.activeWorkers));
+    setText("bridge-network", `difficulty ${d.networkDifficulty ?? "unavailable"}, ${count(d.networkBlockCount)} blocks`);
+    setText("bridge-uptime", typeof d.bridgeUptime === "number" ? `${d.bridgeUptime} s` : "unavailable");
+    body.textContent = "";
+    (Array.isArray(d.workers) ? d.workers : []).forEach(w => {
+        const tr = document.createElement("tr");
+        cell(tr, w.worker, "bridge-worker-name");
+        cell(tr, w.wallet, "bridge-worker-wallet").className = "mono payout";
+        cell(tr, w.status ?? "unavailable", "bridge-worker-status");
+        cell(tr, count(w.shares), "bridge-worker-shares");
+        cell(tr, count(w.stale));
+        cell(tr, count(w.invalid));
+        cell(tr, count(w.blocks), "bridge-worker-blocks");
+        cell(tr, w.currentDifficulty ?? "unavailable");
+        cell(tr, typeof w.lastSeen === "number" ? new Date(w.lastSeen * 1000).toISOString() : "unavailable");
+        body.appendChild(tr);
+    });
+    if (!body.children.length) {
+        const tr = document.createElement("tr");
+        const td = cell(tr, "no worker has authorized with the Bridge");
+        td.colSpan = 9;
+        body.appendChild(tr);
+    }
 }
 
 function renderInstall(inst) {
@@ -296,12 +407,17 @@ function renderInstall(inst) {
     setText("install-previous", inst.previous_artifact?.commit ?? "none");
 }
 
-function refreshJournal() {
-    return helper(["journal", "--lines", "40"], "try").then(j => {
-        $("journal").textContent = j.status === "ok" ? (j.lines.join("\n") || "(no entries)") : unavailableText(j);
+function journalInto(name, argv) {
+    return helper(["journal", "--lines", "40", ...argv], "try").then(j => {
+        $(name).textContent = j.status === "ok" ? (j.lines.join("\n") || "(no entries)") : unavailableText(j);
     }, ex => {
-        $("journal").textContent = "unavailable: " + (ex.message || ex.problem);
+        $(name).textContent = "unavailable: " + (ex.message || ex.problem);
     });
+}
+
+function refreshJournal() {
+    const bridge = lastBridge?.ownership === "owned" ? journalInto("bridge-journal", TABLES.bridge.argv) : Promise.resolve();
+    return Promise.all([journalInto("journal", []), bridge]);
 }
 
 /* A structured helper error (for example invalid_config, exit 2) is a JSON result, not a status: it never replaces
@@ -332,11 +448,12 @@ function refresh() {
             setText("target-unit", s.target.unit);
             setText("target-profile", s.target.profile);
             renderService(s.service);
-            renderRestartChoice(s.service);
+            renderRestartChoice(TABLES.node, s.service);
             renderChain(s.chain);
             renderDisk(s.disk);
-            renderConfig(s.config);
+            renderConfig(TABLES.node, s.config);
             renderInstall(s.install);
+            renderBridge(s.bridge);
             if (!pollingOp && !holdLocal)
                 renderOperation(s.operation);
             $("load-error").hidden = true;
@@ -355,10 +472,17 @@ function trackOperation(id) {
     updateButtons();
 }
 
-/* Restart and Apply stay disabled while this tab tracks any operation; Apply also needs a valid settings view. */
+/* Actions stay disabled while this tab tracks any operation; Apply also needs a valid settings view, and Bridge
+ * lifecycle needs a Bridge this installation owns. Hiding or disabling is convenience: the helper decides. */
 function updateButtons() {
-    $("restart").disabled = Boolean(pollingOp);
-    $("settings-apply").disabled = Boolean(pollingOp) || !shownConfig || shownConfig.status !== "ok";
+    const busy = Boolean(pollingOp);
+    $("restart").disabled = busy;
+    for (const t of Object.values(TABLES))
+        $(`${t.prefix}-apply`).disabled = busy || !t.shown || t.shown.status !== "ok";
+    const owned = lastBridge?.ownership === "owned";
+    $("bridge-setup").disabled = busy || !lastBridge || (lastBridge.ownership !== "owned" && lastBridge.ownership !== "not_set_up");
+    $("bridge-setup").textContent = owned ? "Re-render Bridge unit" : "Set up Bridge";
+    ["bridge-start", "bridge-stop", "bridge-restart"].forEach(n => { $(n).disabled = busy || !owned });
 }
 
 function finishTracking() {
@@ -368,20 +492,20 @@ function finishTracking() {
 }
 
 /* Settings outcome, from an immediate helper result or from the followed receipt. */
-function settingsOutcome(r) {
+function settingsOutcome(t, r) {
     const op = r.operation;
     const message = op?.message || r.message || "";
     // An immediate conflict is a stale base revision unless it names another pending operation.
     const stale = r.result === "conflict" ? !/pending/i.test(message)
         : Boolean(op) && (op.outcome === "conflict" || /stale config|base revision/i.test(message));
     if (stale) {
-        setText("settings-message", "settings changed elsewhere; reloaded, review and apply again");
-        shownConfig = null; // rebuild the inputs from the newly saved values
+        setText(`${t.prefix}-message`, "settings changed elsewhere; reloaded, review and apply again");
+        t.shown = null; // rebuild the inputs from the newly saved values
         refresh();
         return;
     }
     const outcome = op ? (op.state === "final" ? op.outcome : op.state) : r.result;
-    setText("settings-message", `${outcome}: ${message}`);
+    setText(`${t.prefix}-message`, `${outcome}: ${message}`);
 }
 
 /* A missing receipt is not a terminal result: the detached worker may not have
@@ -414,7 +538,7 @@ function followOperation(id) {
             }
             finishTracking();
             if (op.action === "config")
-                settingsOutcome({ operation: op });
+                settingsOutcome(tableFor(op), { operation: op });
             refresh();
         }, ex => {
             if (pollingOp === id)
@@ -460,60 +584,77 @@ function submitOperation(action, argv, settled) {
 
 const LIMITED = "administrative access is required; this session has limited access";
 
+function rejectLimited() {
+    /* The helper, Cockpit and polkit refuse this server side as well; this only avoids waiting on a
+     * superuser channel that a limited session can never open. */
+    holdLocal = true;
+    setBadge("op-state", "rejected", "bad");
+    setText("op-message", LIMITED);
+}
+
 function restart() {
     if (pollingOp)
         return;
-    if (!adminSession()) {
-        /* The helper, Cockpit and polkit refuse this server side as well; this only avoids waiting on a
-         * superuser channel that a limited session can never open. */
-        holdLocal = true;
-        setBadge("op-state", "rejected", "bad");
-        setText("op-message", LIMITED);
-        return;
-    }
+    if (!adminSession())
+        return rejectLimited();
     submitOperation("restart", ["act", "restart"]);
 }
 
-/* Only changed values of the fixed EDITABLE keys are sent, against the revision the inputs were filled from. */
-function applySettings() {
+function bridgeAction(argv, label) {
+    if (pollingOp)
+        return;
+    if (!adminSession())
+        return rejectLimited();
+    submitOperation(label, argv);
+}
+
+/* Only changed values of the table's fixed editable keys are sent, against the revision the inputs were filled from. */
+function applySettings(t) {
+    const say = text => setText(`${t.prefix}-message`, text);
     if (pollingOp)
         return;
     if (!adminSession()) {
-        setText("settings-message", "rejected: " + LIMITED);
+        say("rejected: " + LIMITED);
         return;
     }
-    const cfg = shownConfig;
+    const cfg = t.shown;
     if (!cfg || cfg.status !== "ok" || !cfg.revision) {
-        setText("settings-message", "settings unavailable; nothing was sent");
+        say("settings unavailable; nothing was sent");
         return;
     }
     const changes = [];
     for (const f of cfg.fields) {
-        const input = settingsRows[f.key]?.input;
-        if (!input || f.kind !== "editable" || !Object.prototype.hasOwnProperty.call(EDITABLE, f.key))
+        const input = t.rows[f.key]?.input;
+        if (!input || f.kind !== "editable" || !Object.prototype.hasOwnProperty.call(t.editable, f.key))
             continue;
         const value = String(input.value).trim();
         if (value === "" || !input.checkValidity()) {
-            setText("settings-message", `invalid value for ${f.key}: allowed ${f.allowed}; nothing was sent`);
+            say(`invalid value for ${f.key}: allowed ${f.allowed}; nothing was sent`);
             return;
         }
-        if (!sameValue(f.key, value, f.saved))
+        if (!sameValue(t, f.key, value, f.saved))
             changes.push(`${f.key}=${value}`);
     }
     if (!changes.length) {
-        setText("settings-message", "no change");
+        say("no change");
         return;
     }
-    const box = $("settings-restart-now");
+    const box = $(`${t.prefix}-restart-now`);
     const restartNow = box.checked && !box.disabled;
-    setText("settings-message", `submitting ${changes.join(" ")}${restartNow ? " with restart" : ""}`);
-    submitOperation("config", ["config", "set", ...changes, "--base-revision", cfg.revision, ...(restartNow ? ["--restart"] : [])],
-                    settingsOutcome);
+    say(`submitting ${changes.join(" ")}${restartNow ? " with restart" : ""}`);
+    submitOperation(t === TABLES.bridge ? "Bridge config" : "config",
+                    ["config", "set", ...changes, "--base-revision", cfg.revision, ...(restartNow ? ["--restart"] : []), ...t.argv],
+                    r => settingsOutcome(t, r));
 }
 
 document.addEventListener("DOMContentLoaded", () => {
     $("restart").addEventListener("click", restart);
-    $("settings-apply").addEventListener("click", applySettings);
+    $("settings-apply").addEventListener("click", () => applySettings(TABLES.node));
+    $("bridge-settings-apply").addEventListener("click", () => applySettings(TABLES.bridge));
+    $("bridge-setup").addEventListener("click", () => bridgeAction(["bridge", "setup"], "Bridge setup"));
+    $("bridge-start").addEventListener("click", () => bridgeAction(["act", "start", ...TABLES.bridge.argv], "Bridge start"));
+    $("bridge-stop").addEventListener("click", () => bridgeAction(["act", "stop", ...TABLES.bridge.argv], "Bridge stop"));
+    $("bridge-restart").addEventListener("click", () => bridgeAction(["act", "restart", ...TABLES.bridge.argv], "Bridge restart"));
     updateButtons();
     const su = cockpit.dbus(null, { bus: "internal" }).proxy("cockpit.Superuser", "/superuser");
     const access = () => {

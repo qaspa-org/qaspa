@@ -30,17 +30,18 @@ PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/s
                    "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
 FACTORY = "consensus/src/consensus/factory.rs"
 SOURCE_INPUTS = ("Cargo.lock",) + PROFILE_SOURCES + (FACTORY,)
-BINARIES = ("kaspad", "kaspa-cli", "qaspa-operator")
-CARGO = "cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator " \
-        "--bin kaspad --bin kaspa-cli --bin qaspa-operator"
+BINARIES = ("kaspad", "kaspa-cli", "qaspa-operator", "stratum-bridge")
+CARGO = "cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator -p kaspa-stratum-bridge " \
+        "--bin kaspad --bin kaspa-cli --bin qaspa-operator --bin stratum-bridge"
 COCKPIT, VERIFIER = "operator/cockpit/qaspa", "operator/release/verify-node-role.sh"
 COCKPIT_REQUIRED = ("index.html", "manifest.json", "qaspa.css", "qaspa.js")
-REPO_FILES = ("operator/systemd/qaspa-node.service", "operator/config/operator.json", "operator/config/node.env",
-              VERIFIER)
+REPO_FILES = ("operator/systemd/qaspa-node.service", "operator/systemd/qaspa-bridge.service", "operator/config/operator.json",
+              "operator/config/node.env", VERIFIER)
 TREES = (("cockpit", COCKPIT), ("systemd", "operator/systemd"), ("config", "operator/config"))
 LIMITATIONS = (
     "Controlled pq-devnet-1 development candidate only; no public Testnet/Mainnet claim",
-    "Node role only: no Services, Bridge, miner or wallet components",
+    "Node role plus the existing stratum-bridge (default features, inert until `bridge setup`); no Services, miner or "
+    "wallet components",
     "Native Linux x86_64 (glibc) with default Cargo features only",
     "Byte-for-byte rebuild reproducibility is not demonstrated",
 )
