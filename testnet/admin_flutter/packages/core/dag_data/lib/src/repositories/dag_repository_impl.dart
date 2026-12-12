@@ -23,13 +23,23 @@ class DagRepositoryImpl implements DagRepository {
   StreamSubscription<VirtualChainChanged>? _chainChangedSub;
   bool _isDisposed = false;
 
+  /// Minimum time between two GETs of the node's DAG info while blocks and chain changes arrive.
+  static const defaultDagInfoRefreshInterval = Duration(seconds: 2);
+  final Duration _dagInfoRefreshInterval;
+  Timer? _dagInfoRefreshTimer;
+  bool _dagInfoRefreshInFlight = false;
+  bool _dagInfoRefreshPending = false;
+  DateTime? _lastDagInfoRefresh;
+
   DagRepositoryImpl(
     DagApiClient apiClient,
     DagWebSocketClient wsClient,
-    DagBlockCache cache,
-  )   : _apiClient = apiClient,
+    DagBlockCache cache, {
+    Duration dagInfoRefreshInterval = defaultDagInfoRefreshInterval,
+  })  : _apiClient = apiClient,
         _wsClient = wsClient,
-        _cache = cache;
+        _cache = cache,
+        _dagInfoRefreshInterval = dagInfoRefreshInterval;
 
   // === DagConnectionManager ===
 
@@ -64,6 +74,7 @@ class DagRepositoryImpl implements DagRepository {
 
   @override
   Future<void> disconnect() async {
+    _cancelDagInfoRefresh();
     _blockAddedSub?.cancel();
     _chainChangedSub?.cancel();
     _blockAddedSub = null;
@@ -183,6 +194,7 @@ class DagRepositoryImpl implements DagRepository {
   @override
   void dispose() {
     _isDisposed = true;
+    _cancelDagInfoRefresh();
     // Use try-finally for each operation to ensure all resources are cleaned up
     // even if one throws
     try {
@@ -215,28 +227,16 @@ class DagRepositoryImpl implements DagRepository {
         _cache.addChild(parentHash, block.hash);
       }
 
-      final updatedBlocks = _cache.allAsMap;
-
-      final updatedTips = List<BlockHash>.from(_currentState.tipHashes);
-      for (final parentHash in block.parentHashes) {
-        updatedTips.remove(parentHash);
-      }
-      if (!updatedTips.contains(block.hash)) {
-        updatedTips.add(block.hash);
-      }
-
-      _currentState = _currentState.copyWith(
-        blocks: updatedBlocks,
-        tipHashes: updatedTips,
-        blockCount: _currentState.blockCount + 1,
-      );
-
+      // Tips, virtual DAA score and block count are the node's: they come from [_refreshDagInfo], never from
+      // the block itself.
+      _currentState = _currentState.copyWith(blocks: _cache.allAsMap);
 
       if (!_dagStateController.isClosed) {
         _dagStateController.add(_currentState);
       }
     } catch (e, stackTrace) {
     }
+    _requestDagInfoRefresh();
   }
 
   void _onChainChanged(VirtualChainChanged event) {
@@ -259,6 +259,60 @@ class DagRepositoryImpl implements DagRepository {
       }
     } catch (e, stackTrace) {
     }
+    _requestDagInfoRefresh();
+  }
+
+  /// Asks for the node's DAG info (tips, virtual DAA score, sink, block count) after a block or chain event. At
+  /// most one GET is in flight and at most one starts per [_dagInfoRefreshInterval]; events in between are folded
+  /// into one trailing refresh.
+  void _requestDagInfoRefresh() {
+    if (_isDisposed || _currentNodeId == null) return;
+    _dagInfoRefreshPending = true;
+    if (_dagInfoRefreshInFlight || _dagInfoRefreshTimer != null) return;
+    final last = _lastDagInfoRefresh;
+    final elapsed = last == null ? null : DateTime.now().difference(last);
+    final wait = elapsed == null || elapsed >= _dagInfoRefreshInterval
+        ? Duration.zero
+        : _dagInfoRefreshInterval - elapsed;
+    _dagInfoRefreshTimer = Timer(wait, _refreshDagInfo);
+  }
+
+  Future<void> _refreshDagInfo() async {
+    _dagInfoRefreshTimer = null;
+    final nodeId = _currentNodeId;
+    if (_isDisposed || nodeId == null || !_dagInfoRefreshPending) return;
+    _dagInfoRefreshPending = false;
+    _dagInfoRefreshInFlight = true;
+    try {
+      final info = await _apiClient.getDagInfo(nodeId);
+      if (_isDisposed ||
+          nodeId != _currentNodeId ||
+          _dagStateController.isClosed) {
+        return;
+      }
+      _currentState = _currentState.copyWith(
+        tipHashes: info.tipHashes,
+        sinkHash: info.sinkHash,
+        pruningPointHash: info.pruningPointHash,
+        virtualDaaScore: info.virtualDaaScore,
+        blockCount: info.blockCount,
+        difficulty: info.difficulty,
+      );
+      _dagStateController.add(_currentState);
+    } catch (e) {
+      // Keep the last values the node reported; the next event retries.
+      debugPrint('DagRepository: DAG info refresh failed: $e');
+    } finally {
+      _dagInfoRefreshInFlight = false;
+      _lastDagInfoRefresh = DateTime.now();
+      if (_dagInfoRefreshPending) _requestDagInfoRefresh();
+    }
+  }
+
+  void _cancelDagInfoRefresh() {
+    _dagInfoRefreshTimer?.cancel();
+    _dagInfoRefreshTimer = null;
+    _dagInfoRefreshPending = false;
   }
 
   void _updateChildrenRelations(List<DagBlock> blocks) {

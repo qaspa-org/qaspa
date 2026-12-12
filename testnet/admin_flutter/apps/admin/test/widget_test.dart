@@ -423,7 +423,7 @@ void main() {
       expect(stopCalled, isTrue);
 
       await tester.binding.setSurfaceSize(null);
-    });
+    }, skip: kAdminWatchOnly); // actions exist only with ADMIN_ALLOW_MUTATIONS=true
 
     testWidgets('NodeCard popup menu works for stopped node', (tester) async {
       await tester.binding.setSurfaceSize(const Size(600, 400));
@@ -460,7 +460,25 @@ void main() {
       expect(startCalled, isTrue);
 
       await tester.binding.setSurfaceSize(null);
-    });
+    }, skip: kAdminWatchOnly); // actions exist only with ADMIN_ALLOW_MUTATIONS=true
+
+    testWidgets('NodeCard has no actions in watch-only mode', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AdminTheme.dark,
+          home: Scaffold(
+            body: NodeCard(
+              node: testNode,
+              onStart: () {},
+              onStop: () {},
+              onRestart: () {},
+              onRemove: () {},
+            ),
+          ),
+        ),
+      );
+      expect(find.byIcon(Icons.more_vert), findsNothing);
+    }, skip: !kAdminWatchOnly);
   });
 
   group('MinerCard Widget Tests', () {
@@ -572,7 +590,7 @@ void main() {
       expect(stopCalled, isTrue);
 
       await tester.binding.setSurfaceSize(null);
-    });
+    }, skip: kAdminWatchOnly); // actions exist only with ADMIN_ALLOW_MUTATIONS=true
 
     testWidgets('MinerCard handles zero hashrate gracefully', (tester) async {
       await tester.binding.setSurfaceSize(const Size(600, 400));

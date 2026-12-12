@@ -1,4 +1,5 @@
 import 'package:admin_design_system/admin_design_system.dart';
+import 'package:admin_domain/admin_domain.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:get_it/get_it.dart';
@@ -237,11 +238,17 @@ class _MinersContentState extends State<_MinersContent> {
                           ),
                         ],
                       ),
-                      ElevatedButton.icon(
-                        onPressed: () => _showAddMinerDialog(context),
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('Add Miner'),
-                      ),
+                      if (kAdminWatchOnly)
+                        const Chip(
+                          avatar: Icon(Icons.visibility_outlined, size: 16),
+                          label: Text('Watch-only'),
+                        )
+                      else
+                        ElevatedButton.icon(
+                          onPressed: () => _showAddMinerDialog(context),
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('Add Miner'),
+                        ),
                     ],
                   ),
                 ),
@@ -250,13 +257,17 @@ class _MinersContentState extends State<_MinersContent> {
                 SliverFillRemaining(
                   child: EmptyState(
                     title: 'No miners yet',
-                    message: 'Add a miner to start mining on your testnet',
+                    message: kAdminWatchOnly
+                        ? 'The controller reports no miners'
+                        : 'Add a miner to start mining on your testnet',
                     icon: Icons.memory_outlined,
-                    action: ElevatedButton.icon(
-                      onPressed: () => _showAddMinerDialog(context),
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text('Add Miner'),
-                    ),
+                    action: kAdminWatchOnly
+                        ? null
+                        : ElevatedButton.icon(
+                          onPressed: () => _showAddMinerDialog(context),
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('Add Miner'),
+                        ),
                   ),
                 )
               else

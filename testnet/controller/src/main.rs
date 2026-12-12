@@ -4,10 +4,10 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use testnet_controller::api::{AppState, create_router};
-use testnet_controller::config::Config;
+use testnet_controller::config::{ClusterSourceKind, Config};
 use testnet_controller::db::{self, MetricsWriter};
 use testnet_controller::docker::DockerManager;
-use testnet_controller::monitoring::{MonitoringAggregator, WsEvent};
+use testnet_controller::monitoring::{ClusterSource, MonitoringAggregator, PilotEndpoints, WsEvent};
 use testnet_controller::ports::PortAllocator;
 use testnet_controller::state::new_shared_state;
 
@@ -22,20 +22,42 @@ async fn main() -> anyhow::Result<()> {
     let config = Arc::new(Config::load());
     info!("HTTP bind: {}", config.http_bind);
     info!("Static dir: {:?}", config.static_dir);
+    info!("Cluster source: {:?}", config.cluster_source);
+    info!("Watch-only: {} (ALLOW_MUTATIONS={})", !config.mutations_enabled(), config.allow_mutations);
+    if config.allow_mutations && !config.mutations_enabled() {
+        tracing::warn!("ALLOW_MUTATIONS is ignored with CLUSTER_SOURCE=pilot: the pilot launcher owns node/miner lifecycle");
+    }
     if config.local_mode {
         info!("Local mode: enabled (using localhost for monitoring)");
     }
 
-    // Initialize Docker manager
-    let docker = Arc::new(DockerManager::new(config.clone()).await?);
-    docker.ensure_network().await?;
-    info!("Docker connection established");
+    let (docker, source, containers) = match config.cluster_source {
+        ClusterSourceKind::Docker => {
+            // Initialize Docker manager
+            let docker = Arc::new(DockerManager::new(config.clone()).await?);
+            docker.ensure_network().await?;
+            info!("Docker connection established");
+            let containers = docker.list_containers().await?;
+            (docker.clone(), ClusterSource::Docker(docker), containers)
+        }
+        ClusterSourceKind::Pilot => {
+            // Read-only observation of testnet/pilot: no Docker network, no containers, no lifecycle.
+            let pilot = PilotEndpoints::from_env(config.pilot_nodes.as_deref(), config.pilot_miners.as_deref())?;
+            for n in &pilot.nodes {
+                info!("Pilot node {} gRPC {}:{}", n.name, n.host, n.grpc_port);
+            }
+            for m in &pilot.miners {
+                info!("Pilot miner {} stats http://{}:{}/stats (node {})", m.name, m.host, m.stats_port, m.node);
+            }
+            let containers = pilot.probe().await;
+            (Arc::new(DockerManager::detached(config.clone())?), ClusterSource::Pilot(pilot), containers)
+        }
+    };
 
     // Initialize port allocator
     let port_allocator = Arc::new(PortAllocator::new(config.grpc_port_start, config.p2p_port_start)?);
 
     // Restore allocated ports from existing containers
-    let containers = docker.list_containers().await?;
     port_allocator.restore_from_containers(&containers);
     info!("Found {} existing containers, {} port pairs allocated", containers.len(), port_allocator.allocated_count());
 
@@ -79,14 +101,13 @@ async fn main() -> anyhow::Result<()> {
     metrics_writer.clone().start_flush_task(flush_shutdown_rx);
 
     // Spawn monitoring task
-    let monitoring_docker = docker.clone();
     let monitoring_state = cluster_state.clone();
     let monitoring_tx = event_tx.clone();
     let monitoring_config = config.clone();
     let monitoring_writer = metrics_writer.clone();
     let monitoring_handle = tokio::spawn(async move {
         let mut aggregator = MonitoringAggregator::new(
-            monitoring_docker,
+            source,
             monitoring_state,
             monitoring_config.poll_interval_ms,
             monitoring_config.grpc_timeout_ms,

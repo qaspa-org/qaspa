@@ -1,6 +1,6 @@
 use parking_lot::RwLock;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::docker::ContainerInfo;
@@ -9,8 +9,9 @@ use crate::docker::ContainerInfo;
 #[derive(Debug, Clone, Serialize)]
 pub struct ClusterState {
     pub status: ClusterStatus,
-    pub nodes: HashMap<String, NodeState>,
-    pub miners: HashMap<String, MinerState>,
+    /// Ordered by id, so the API and the events list nodes and miners in a stable order.
+    pub nodes: BTreeMap<String, NodeState>,
+    pub miners: BTreeMap<String, MinerState>,
     pub txgen_running: bool,
 }
 
@@ -60,7 +61,7 @@ pub struct MinerState {
 
 impl ClusterState {
     pub fn new() -> Self {
-        Self { status: ClusterStatus::Stopped, nodes: HashMap::new(), miners: HashMap::new(), txgen_running: false }
+        Self { status: ClusterStatus::Stopped, nodes: BTreeMap::new(), miners: BTreeMap::new(), txgen_running: false }
     }
 
     pub fn update_from_containers(&mut self, containers: &[ContainerInfo]) {
@@ -90,7 +91,10 @@ impl ClusterState {
                         existing.status = container.status.clone();
                         existing.p2p_port = container.p2p_port;
                         existing.grpc_port = container.grpc_port;
-                        // Preserve existing metrics
+                        // Unavailable nodes have no current metrics. Historical samples remain in the database.
+                        if container.status != "running" {
+                            existing.metrics = None;
+                        }
                     } else {
                         self.nodes.insert(
                             container.id.clone(),
@@ -117,7 +121,10 @@ impl ClusterState {
                         existing.status = container.status.clone();
                         existing.target_node = container.target_node.clone();
                         existing.stats_port = container.stats_port;
-                        // Preserve existing hashrate and blocks_found
+                        // Preserve existing hashrate and blocks_found; a miner that is not running has no hashrate
+                        if container.status != "running" {
+                            existing.hashrate = 0.0;
+                        }
                     } else {
                         self.miners.insert(
                             container.id.clone(),
@@ -160,6 +167,13 @@ impl ClusterState {
     pub fn update_node_metrics(&mut self, node_id: &str, metrics: NodeMetrics) {
         if let Some(node) = self.nodes.get_mut(node_id) {
             node.metrics = Some(metrics);
+        }
+    }
+
+    /// A failed RPC poll invalidates the previous live sample, even if TCP still accepts connections.
+    pub fn clear_node_metrics(&mut self, node_id: &str) {
+        if let Some(node) = self.nodes.get_mut(node_id) {
+            node.metrics = None;
         }
     }
 
@@ -227,4 +241,90 @@ pub type SharedClusterState = Arc<RwLock<ClusterState>>;
 
 pub fn new_shared_state() -> SharedClusterState {
     Arc::new(RwLock::new(ClusterState::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn miner(status: &str) -> ContainerInfo {
+        ContainerInfo {
+            id: "miner-1".into(),
+            name: "miner-1".into(),
+            container_name: "127.0.0.1".into(),
+            role: "miner".into(),
+            status: status.into(),
+            p2p_port: 0,
+            grpc_port: 0,
+            stats_port: 19090,
+            target_node: "node-a".into(),
+        }
+    }
+
+    fn node(status: &str) -> ContainerInfo {
+        ContainerInfo {
+            id: "node-a".into(),
+            name: "node-a".into(),
+            container_name: "127.0.0.1".into(),
+            role: "peer".into(),
+            status: status.into(),
+            p2p_port: 16611,
+            grpc_port: 16610,
+            stats_port: 0,
+            target_node: String::new(),
+        }
+    }
+
+    fn sample() -> NodeMetrics {
+        NodeMetrics { block_count: 20, header_count: 20, virtual_daa_score: 19, peer_count: 2, mempool_size: 3, is_synced: true }
+    }
+
+    #[test]
+    fn unreachable_node_loses_live_metrics_until_a_new_sample() {
+        let mut state = ClusterState::new();
+        state.update_from_containers(&[node("running")]);
+        state.update_node_metrics("node-a", sample());
+        state.update_from_containers(&[node("running")]);
+        assert_eq!(state.get_aggregate_metrics().synced_nodes, 1);
+        state.update_from_containers(&[node("unreachable")]);
+        assert!(state.nodes["node-a"].metrics.is_none());
+        let aggregate = state.get_aggregate_metrics();
+        assert_eq!(aggregate.running_nodes, 0);
+        assert_eq!(aggregate.synced_nodes, 0);
+        assert_eq!(aggregate.total_block_count, 0);
+        assert_eq!(aggregate.virtual_daa_score, 0);
+        assert_eq!(aggregate.total_peers, 0);
+        assert_eq!(aggregate.total_mempool_size, 0);
+        state.update_from_containers(&[node("running")]);
+        assert_eq!(state.get_aggregate_metrics().synced_nodes, 0);
+        state.update_node_metrics("node-a", sample());
+        assert_eq!(state.get_aggregate_metrics().synced_nodes, 1);
+    }
+
+    #[test]
+    fn failed_rpc_poll_invalidates_metrics_even_while_tcp_is_running() {
+        let mut state = ClusterState::new();
+        state.update_from_containers(&[node("running")]);
+        state.update_node_metrics("node-a", sample());
+        state.clear_node_metrics("node-a");
+        assert!(state.nodes["node-a"].metrics.is_none());
+        let aggregate = state.get_aggregate_metrics();
+        assert_eq!(aggregate.running_nodes, 1);
+        assert_eq!(aggregate.synced_nodes, 0);
+        assert_eq!(aggregate.total_peers, 0);
+        state.update_node_metrics("node-a", sample());
+        assert_eq!(state.get_aggregate_metrics().synced_nodes, 1);
+    }
+
+    #[test]
+    fn a_miner_that_stops_reports_no_hashrate() {
+        let mut state = ClusterState::new();
+        state.update_from_containers(&[miner("running")]);
+        state.miners.get_mut("miner-1").unwrap().hashrate = 2.5;
+        state.update_from_containers(&[miner("running")]);
+        assert_eq!(state.get_aggregate_metrics().total_hashrate, 2.5);
+        state.update_from_containers(&[miner("unreachable")]);
+        assert_eq!(state.get_aggregate_metrics().total_hashrate, 0.0);
+        assert_eq!(state.get_aggregate_metrics().running_miners, 0);
+    }
 }

@@ -142,6 +142,8 @@ runbook instead of introducing another endpoint configuration scheme.
 | Node C | 127.0.0.1:16630 | 127.0.0.1:16631 | 127.0.0.1:17630 |
 
 Miners 1/2/3 use nodes A/B/C respectively and loopback stats ports 19090/19091/19092.
+`status --json` also reports them per component (`nodes.*.ports`, `miners.*.ports`, `miners.*.stats_endpoint`,
+`miners.*.node_grpc`) for read-only tools such as the testnet admin controller.
 Status labels `blocks_found` as successful node submissions, not selected-chain
 rewards. Solo hash counters count completed PoW checks; hashrate is the average
 since that miner process started. An unavailable measurement stays unavailable.

@@ -6,11 +6,11 @@ use tokio::time::interval;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::db::MetricsWriter;
-use crate::docker::DockerManager;
 use crate::error::Result;
 use crate::state::{NodeMetrics, SharedClusterState};
 
 use super::node_client::NodeMonitor;
+use super::source::ClusterSource;
 
 /// Miner stats response from miner-agent HTTP API
 #[derive(Debug, serde::Deserialize)]
@@ -32,7 +32,7 @@ pub enum WsEvent {
 
 /// Monitoring aggregator that polls nodes and broadcasts updates
 pub struct MonitoringAggregator {
-    docker: Arc<DockerManager>,
+    source: ClusterSource,
     state: SharedClusterState,
     monitors: HashMap<String, NodeMonitor>,
     poll_interval: Duration,
@@ -45,7 +45,7 @@ pub struct MonitoringAggregator {
 
 impl MonitoringAggregator {
     pub fn new(
-        docker: Arc<DockerManager>,
+        source: ClusterSource,
         state: SharedClusterState,
         poll_interval_ms: u64,
         grpc_timeout_ms: u64,
@@ -55,7 +55,7 @@ impl MonitoringAggregator {
         local_mode: bool,
     ) -> Self {
         Self {
-            docker,
+            source,
             state,
             monitors: HashMap::new(),
             poll_interval: Duration::from_millis(poll_interval_ms),
@@ -105,7 +105,7 @@ impl MonitoringAggregator {
     /// Single poll iteration
     async fn poll_once(&mut self) -> Result<()> {
         // Get current containers
-        let containers = self.docker.list_containers().await?;
+        let containers = self.source.list_containers().await?;
 
         // Update cluster state
         {
@@ -157,6 +157,9 @@ impl MonitoringAggregator {
                 }
                 Err(e) => {
                     warn!("Failed to get metrics for node {}: {}", node_id, e);
+                    self.state.write().clear_node_metrics(node_id);
+                    // Drop the client: the next poll reconnects (e.g. after a node restart between two polls).
+                    monitor.disconnect().await;
                 }
             }
         }

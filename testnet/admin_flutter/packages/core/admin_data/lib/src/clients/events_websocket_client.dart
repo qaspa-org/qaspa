@@ -10,6 +10,8 @@ class EventsWebSocketClient {
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _subscription;
   StreamController<Map<String, dynamic>>? _controller;
+  final _connectionController = StreamController<bool>.broadcast();
+  bool? _isConnected;
   Timer? _reconnectTimer;
   bool _isDisposed = false;
   int _reconnectAttempts = 0;
@@ -39,6 +41,20 @@ class EventsWebSocketClient {
     return controller.stream;
   }
 
+  /// Whether the controller socket is open: null until the first attempt settles, then false from a failed attempt
+  /// or a lost socket until a reconnect opens it again. [events] itself never errors or closes on a lost socket (it
+  /// is shared and reconnects on its own), so a consumer that must not show old data as current reads this.
+  bool? get isConnected => _isConnected;
+
+  /// Emits each change of [isConnected] (no repeats).
+  Stream<bool> get connectionState => _connectionController.stream;
+
+  void _setConnected(bool connected) {
+    if (_isDisposed || _isConnected == connected) return;
+    _isConnected = connected;
+    _connectionController.add(connected);
+  }
+
   void _ensureConnected() {
     if (_channel != null) return;
 
@@ -60,7 +76,8 @@ class EventsWebSocketClient {
     _subscription = null;
 
     try {
-      _channel = WebSocketChannel.connect(Uri.parse(_wsUrl));
+      final channel = WebSocketChannel.connect(Uri.parse(_wsUrl));
+      _channel = channel;
 
       // Check for race condition: if disposed during channel creation
       if (_isDisposed) {
@@ -68,6 +85,16 @@ class EventsWebSocketClient {
         _channel = null;
         return;
       }
+
+      channel.ready.then(
+        (_) {
+          if (identical(_channel, channel)) _setConnected(true);
+        },
+        // A failed handshake also reaches the stream's onError below, which reconnects.
+        onError: (Object _) {
+          if (identical(_channel, channel)) _setConnected(false);
+        },
+      );
 
       _subscription = _channel!.stream.listen(
         (data) {
@@ -98,11 +125,13 @@ class EventsWebSocketClient {
         onError: (error) {
           // ignore: avoid_print
           print('EventsWebSocket: Stream error: $error');
+          _setConnected(false);
           _scheduleReconnect();
         },
         onDone: () {
           // Reset attempts on clean connection close
           _reconnectAttempts = 0;
+          _setConnected(false);
           _scheduleReconnect();
         },
       );
@@ -110,6 +139,7 @@ class EventsWebSocketClient {
       // Reset reconnect attempts on successful connection
       _reconnectAttempts = 0;
     } catch (e) {
+      _setConnected(false);
       _scheduleReconnect();
     }
   }
@@ -136,5 +166,6 @@ class EventsWebSocketClient {
     _subscription?.cancel();
     _channel?.sink.close();
     _controller?.close();
+    _connectionController.close();
   }
 }

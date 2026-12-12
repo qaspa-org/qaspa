@@ -12,11 +12,23 @@ class AdminApiClient {
   /// Default timeout for HTTP requests to prevent hanging connections
   static const Duration _defaultTimeout = Duration(seconds: 30);
 
+  /// When true (the default, see [kAdminWatchOnly]) [post] and [delete] fail before any request is sent.
+  /// A field rather than a constructor parameter so the generated injectable config stays unchanged.
+  bool watchOnly = kAdminWatchOnly;
+
   AdminApiClient({
     http.Client? client,
     @Named('adminApiBaseUrl') required String baseUrl,
   })  : _client = client ?? http.Client(),
         _baseUrl = baseUrl;
+
+  void _ensureMutationsAllowed() {
+    if (watchOnly) {
+      throw const OperationException(
+        'Watch-only admin: changes to nodes and miners are disabled',
+      );
+    }
+  }
 
   Future<Map<String, dynamic>> get(String path) async {
     final response = await _client.get(
@@ -40,6 +52,7 @@ class AdminApiClient {
     String path, {
     Map<String, dynamic>? body,
   }) async {
+    _ensureMutationsAllowed();
     final response = await _client.post(
       Uri.parse('$_baseUrl$path'),
       headers: {'Content-Type': 'application/json'},
@@ -67,6 +80,7 @@ class AdminApiClient {
   }
 
   Future<void> delete(String path) async {
+    _ensureMutationsAllowed();
     final response = await _client.delete(
       Uri.parse('$_baseUrl$path'),
       headers: {'Content-Type': 'application/json'},

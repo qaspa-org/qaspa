@@ -8,6 +8,7 @@ export 'src/entities/miner_instance.dart';
 export 'src/entities/cluster_stats.dart';
 export 'src/entities/log_entry.dart';
 export 'src/entities/metrics_history.dart';
+export 'src/entities/services_ready.dart';
 
 // Repositories
 export 'src/repositories/cluster_repository.dart';
@@ -23,3 +24,6 @@ export 'src/value_objects/network_info.dart';
 
 // Errors
 export 'src/errors/admin_exception.dart';
+
+// Watch-only mode
+export 'src/watch_only.dart';

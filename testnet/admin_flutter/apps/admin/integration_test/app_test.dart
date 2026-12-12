@@ -1,3 +1,4 @@
+import 'package:admin_domain/admin_domain.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -72,27 +73,30 @@ void main() {
     await tester.tap(find.text('Nodes').first);
     await tester.pumpAndSettle(const Duration(seconds: 5));
 
-    // Verify Nodes page
-    expect(find.text('Add Node'), findsOneWidget);
+    // Verify Nodes page: watch-only by default (no Add Node)
+    expect(find.text('Watch-only'), kAdminWatchOnly ? findsOneWidget : findsNothing);
+    expect(find.text('Add Node'), kAdminWatchOnly ? findsNothing : findsOneWidget);
 
     // Check for node cards with actions
     expect(find.byType(Card), findsWidgets);
 
     debugPrint('TEST: Nodes page verified');
 
-    // ========== 3. Open Add Node dialog ==========
-    debugPrint('TEST: Opening Add Node dialog...');
-    await tester.tap(find.text('Add Node'));
-    await tester.pumpAndSettle(const Duration(seconds: 2));
+    // ========== 3. Open Add Node dialog (only with ADMIN_ALLOW_MUTATIONS=true) ==========
+    if (!kAdminWatchOnly) {
+      debugPrint('TEST: Opening Add Node dialog...');
+      await tester.tap(find.text('Add Node'));
+      await tester.pumpAndSettle(const Duration(seconds: 2));
 
-    // Verify dialog opened
-    expect(find.byType(AlertDialog), findsOneWidget);
+      // Verify dialog opened
+      expect(find.byType(AlertDialog), findsOneWidget);
 
-    // Close dialog
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
+      // Close dialog
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
 
-    debugPrint('TEST: Add Node dialog tested');
+      debugPrint('TEST: Add Node dialog tested');
+    }
 
     // ========== 4. Navigate to Miners page ==========
     debugPrint('TEST: Navigating to Miners page...');
@@ -100,23 +104,25 @@ void main() {
     await tester.pumpAndSettle(const Duration(seconds: 5));
 
     // Verify Miners page (may have Add Miner button in header and empty state)
-    expect(find.text('Add Miner'), findsWidgets);
+    expect(find.text('Add Miner'), kAdminWatchOnly ? findsNothing : findsWidgets);
 
     debugPrint('TEST: Miners page verified');
 
-    // ========== 5. Open Add Miner dialog ==========
-    debugPrint('TEST: Opening Add Miner dialog...');
-    await tester.tap(find.text('Add Miner').first);
-    await tester.pumpAndSettle(const Duration(seconds: 2));
+    // ========== 5. Open Add Miner dialog (only with ADMIN_ALLOW_MUTATIONS=true) ==========
+    if (!kAdminWatchOnly) {
+      debugPrint('TEST: Opening Add Miner dialog...');
+      await tester.tap(find.text('Add Miner').first);
+      await tester.pumpAndSettle(const Duration(seconds: 2));
 
-    // Verify dialog opened
-    expect(find.byType(AlertDialog), findsOneWidget);
+      // Verify dialog opened
+      expect(find.byType(AlertDialog), findsOneWidget);
 
-    // Close dialog
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
+      // Close dialog
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
 
-    debugPrint('TEST: Add Miner dialog tested');
+      debugPrint('TEST: Add Miner dialog tested');
+    }
 
     // ========== 6. Navigate back to Dashboard ==========
     debugPrint('TEST: Navigating back to Dashboard...');

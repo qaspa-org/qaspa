@@ -53,6 +53,6 @@ COPY --from=builder /app/testnet-controller .
 RUN mkdir -p /static && chown -R app:app /app /static
 
 USER app
-EXPOSE 8080
+EXPOSE 8090
 ENTRYPOINT [ "/sbin/tini", "--" ]
 CMD [ "/app/testnet-controller" ]

@@ -21,20 +21,20 @@ abstract class AdminDataModule {
   @lazySingleton
   String get adminApiBaseUrl => const String.fromEnvironment(
         'ADMIN_API_URL',
-        defaultValue: 'http://localhost:8081',
+        defaultValue: 'http://127.0.0.1:8090',
       );
 
   @Named('eventsWsUrl')
   @lazySingleton
   String get eventsWsUrl => const String.fromEnvironment(
         'EVENTS_WS_URL',
-        defaultValue: 'ws://localhost:8081/ws/events',
+        defaultValue: 'ws://127.0.0.1:8090/ws/events',
       );
 
   @Named('logsWsUrl')
   @lazySingleton
   String get logsWsUrl => const String.fromEnvironment(
         'LOGS_WS_URL',
-        defaultValue: 'ws://localhost:8081/ws/logs',
+        defaultValue: 'ws://127.0.0.1:8090/ws/logs',
       );
 }
