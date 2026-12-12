@@ -52,6 +52,23 @@ impl<T> CachedDbItem<T> {
         Ok(())
     }
 
+    /// Writes serialized data without changing the shared cache. A batch caller must keep its
+    /// external write lock and call `cache_committed` only after the database commit succeeds.
+    /// Discarding or failing the write leaves readers on the previously cached value.
+    pub fn write_without_cache(&self, mut writer: impl DbWriter, item: &T) -> Result<(), StoreError>
+    where
+        T: Serialize,
+    {
+        let bin_data = bincode::serialize(item)?;
+        writer.put(&self.key, bin_data)?;
+        Ok(())
+    }
+
+    /// Publishes an already committed value. This does not write to the database.
+    pub fn cache_committed(&mut self, item: T) {
+        *self.cached_item.write() = Some(item);
+    }
+
     pub fn remove(&mut self, mut writer: impl DbWriter) -> Result<(), StoreError>
 where {
         *self.cached_item.write() = None;

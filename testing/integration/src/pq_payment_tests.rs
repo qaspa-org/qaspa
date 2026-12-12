@@ -2,6 +2,9 @@
 //! mempool relay and accepted UTXOs. Mining also checks a third node's
 //! persisted payment state. No wallet storage/H3 claim.
 
+#[path = "../../fixtures/pq_profile.rs"]
+mod profile_evidence;
+
 use crate::common::daemon::{ClientManager, Daemon};
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
@@ -432,6 +435,7 @@ async fn run_payment_policy_workload() {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
     let params = pq_devnet_params();
+    eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
     let chain = params.pq_chain_id.unwrap();
     assert!(!params.skip_proof_of_work);
     let args = Args {
@@ -591,6 +595,8 @@ async fn run_payment_policy_workload() {
     let workload_started = Instant::now();
     let mut payments = Vec::new();
     let mut ids = Vec::new();
+    let mut submission_instants = Vec::new();
+    let mut assessed_shapes = Vec::new();
     for entry in &funding[1..] {
         let amount = entry.utxo_entry.amount;
         let signed = signer
@@ -617,8 +623,19 @@ async fn run_payment_policy_workload() {
         assert_eq!(storage, 681);
         assert_eq!(assessment.contextual_masses.storage_mass, storage);
         assert_eq!(assessment.fee, WORKLOAD_FEE);
+        assessed_shapes.push(serde_json::json!({
+            "transaction_id": signed.tx.id().to_string(), "inputs": signed.tx.inputs.len(), "outputs": signed.tx.outputs.len(),
+            "witness_bytes": signed.tx.inputs.iter().map(|input| input.signature_script.len()).sum::<usize>(),
+            "estimated_serialized_bytes": assessment.estimated_serialized_size,
+            "compute_mass": assessment.non_contextual_masses.compute_mass,
+            "transient_mass": assessment.non_contextual_masses.transient_mass,
+            "storage_mass": assessment.contextual_masses.storage_mass,
+            "fee_atoms": assessment.fee.to_string(), "minimum_relay_fee_atoms": assessment.minimum_relay_fee.to_string()
+        }));
         tokio::time::sleep(Duration::from_millis(600)).await;
+        let submission_started = Instant::now();
         assert_eq!(client.submit_transaction((&signed.tx).into(), false).await.unwrap(), signed.tx.id());
+        submission_instants.push(submission_started);
         ids.push(signed.tx.id());
         payments.push(signed.tx);
         wait_for_mempool_ids(&[&client, &peer_client], &ids).await;
@@ -646,6 +663,10 @@ async fn run_payment_policy_workload() {
         }
     }
     let queue_drained_ms = workload_started.elapsed().as_millis();
+    let accepted_observation = Instant::now();
+    let submit_to_observed_acceptance_ms =
+        submission_instants.iter().map(|submitted| accepted_observation.duration_since(*submitted).as_millis()).collect::<Vec<_>>();
+    let workload_checkpoint = sink;
     let directory = peer.args.read().appdir.clone();
     peer_client.disconnect().await.unwrap();
     drop(peer_client);
@@ -698,6 +719,26 @@ async fn run_payment_policy_workload() {
     node.shutdown();
     peer.shutdown();
     eprintln!(
+        "PQ_PAYMENT_RESOURCE_REPORT {}",
+        serde_json::json!({
+            "schema": "qaspa.pq-node-workload.v1",
+            "producer": "direct PqPaymentSigner with real mined funding; no durable wallet inventory",
+            "durable_wallet_qualification": false, "sustained_capacity_qualification": false,
+            "topology": {"nodes": 2, "placement": "one integration process, loopback", "peer_connections_per_node": 1},
+            "logical_cpus_available": std::thread::available_parallelism().map(|n| n.get()).ok(),
+            "arrival": {"kind": "finite queue before mining", "payments": PAYMENTS, "pacing_delay_ms": 600},
+            "submitted": ids.len(), "accepted": payments.len(), "observed_queue_peak": PAYMENTS, "queue_final": 0,
+            "arrival_and_drain_elapsed_ms": queue_drained_ms,
+            "submit_to_observed_acceptance_ms": submit_to_observed_acceptance_ms,
+            "latency_scope": "RPC submission start to both-node accepted checkpoint verification; own preparation excluded; includes waiting through remaining arrivals and mining to the shared observed checkpoint; no finality claim",
+            "workload_checkpoint": workload_checkpoint.to_string(), "workload_checkpoint_daa_score": expected.0.to_string(),
+            "shapes": assessed_shapes, "transport_bytes": serde_json::Value::Null,
+            "transport_scope": "not measured by transaction size; process counters are recorded separately by the existing workflow",
+            "reopened": true, "recovery_transaction": resumed_id.to_string(), "recovery_checkpoint": sink.to_string(),
+            "elapsed_ms": workload_started.elapsed().as_millis()
+        })
+    );
+    eprintln!(
         "PQ_PAYMENT_BOUNDED_WORKLOAD PASS: submitted={PAYMENTS} accepted={PAYMENTS} queue_peak={PAYMENTS} queue_final=0 queue_drained_ms={queue_drained_ms} reopened=true recovery_payment={resumed_id} elapsed_ms={}; paced finite fixture, no sustained capacity claim",
         workload_started.elapsed().as_millis()
     );
@@ -705,7 +746,7 @@ async fn run_payment_policy_workload() {
 
 /// Real storage pruning with a compact PQ reward, but shortened test-only
 /// depths and synthetic block hashes. This does not qualify live devnet PoW
-/// or its immutable 1,080,000-DAA-block pruning depth.
+/// or its immutable 1,080,000-blue-score pruning depth.
 #[tokio::test]
 async fn pq_pruned_history_preserves_compact_reward() {
     use kaspa_consensus::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};

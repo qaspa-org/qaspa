@@ -14,6 +14,8 @@
 
 **7 December 2026 architecture research update:** [First-pass Kaspa PQ comparison and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) plus the [second-pass security/practicality analysis with RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). They analyze authenticated UTXO history vs snapshots, hash queue vs canonical Merkle/Utreexo, full script costs, NIST parameter limitations, unsafe legacy ZK verifiers, address hash security, wallet random batches vs deterministic keys and real throughput. **Research is not protocol approval**, is not additional MVP packages, and does not alter Stage B→A. The [RQ-01–RQ-18 criticality and C/W/N/S handoff matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes the actual decision deadline from a universal PR/CI gate.
 
+**13 December 2026 — implementation follow-through:** [Six prelaunch priorities: detailed implementation and qualification](PRELAUNCH_IMPLEMENTATION_PLAN.md) gives the bounded steps, invariants, consumer ownership, test/resource criteria, concrete public-parameter proposals and review corrections requested by the owner. It refines the existing packages and records implementation separately from qualification and launch.
+
 ## 1. Where each decision and step lives
 
 | Document | Responsibility |

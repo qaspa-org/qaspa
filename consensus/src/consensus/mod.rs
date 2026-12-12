@@ -508,7 +508,6 @@ impl Consensus {
             ghostdag_data: self.services.ghostdag_manager.ghostdag(&virtual_parents),
             ..VirtualState::default()
         });
-        self.virtual_stores.write().state.set_batch(&mut batch, virtual_state).unwrap();
         // Remove old body tips and insert pruning point as the current tip
         self.body_tips_store.write().delete_all_tips(&mut batch).unwrap();
         self.body_tips_store.write().init_batch(&mut batch, &virtual_parents).unwrap();
@@ -521,7 +520,8 @@ impl Consensus {
         // Add the pruning point itself which is also missing a body
         anticone.push(new_pruning_point);
         self.pruning_meta_stores.write().set_body_missing_anticone(&mut batch, anticone).unwrap();
-        self.db.write(batch).unwrap();
+        // The placeholder becomes visible only with the new position and its unready flag.
+        self.virtual_stores.write().state.commit_batch(batch, virtual_state).unwrap();
         drop(pruning_point_write);
         Ok(())
     }

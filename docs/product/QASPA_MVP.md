@@ -50,6 +50,8 @@ The stage letters refer to the privacy alternatives in decision 9; they are not 
 
 The priority labels P0/P1/P2 below describe product scope. They are separate from the numbered implementation Phases 0–4 in the execution map; the implementation phases may overlap where their dependencies permit.
 
+**13 December 2026 owner-directed implementation:** the [six-priority plan](PRELAUNCH_IMPLEMENTATION_PLAN.md) refines existing obligations and selects T32 for controlled implementation/review under D19. The preceding research-status paragraph records the historical/current MuHash baseline; it does not prohibit the newly requested implementation. Public activation, exact monetary values and release qualification retain their explicit decision boundaries.
+
 ### P0 — required before the Stage B public Genesis v1 launch
 
 | Workstream | Included | Completion evidence |

@@ -150,6 +150,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cargo test --release --locked -p kaspa-consensus --lib model::stores::virtual_state::tests -- --nocapture 2>&1 | tee mining-network-logs/virtual-state-publication.log
+          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/virtual-state-publication.log
           cargo test --release --locked -p kaspa-consensus --lib pruning_point_utxo_import_tests -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-import.log
           grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored;' mining-network-logs/pruning-utxo-import.log
           cargo test --release --locked -p kaspa-consensus --lib pruning_utxo_multiset_tests -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-multiset.log

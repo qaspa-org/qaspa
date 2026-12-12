@@ -1457,6 +1457,203 @@ mod tests {
             Ok(artifact)
         }
 
+        fn originals_digest(inventory: &PaymentKeyInventory) -> [u8; 32] {
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            for operation in inventory.operations() {
+                hash.update(operation.id.as_bytes());
+                hash.update(borsh::to_vec(&operation.transaction).unwrap());
+            }
+            hash.finalize().into()
+        }
+
+        /// Optional artifact for capacity.sh. The password and every seed are public test material. Only the normal
+        /// CLI spends actual mined funds; all 1024 retained originals here are explicitly synthetic and Cancelled.
+        async fn emit_capacity_fixture(store: &LocalStore, secret: &Secret, covering_artifact: &[u8]) -> Result<()> {
+            use std::io::Write;
+            let Some(folder) = std::env::var_os("QASPA_CAPACITY_FIXTURE_DIR") else { return Ok(()) };
+            let folder = PathBuf::from(folder);
+            std::fs::create_dir_all(&folder)?;
+            super::super::super::wallet::durable::publish_new(&folder.join("coverage.wallet"), |file| {
+                Ok(file.write_all(covering_artifact)?)
+            })?;
+            let sha = store.verify_payment_key_backup(secret, 0, covering_artifact).await?;
+            store
+                .acknowledge_payment_key_custody(secret, 0, sha, "disposable fixture: coverage.wallet in a separate test directory")
+                .await?;
+            let payout = store.reserve_payment_key(secret, KeyRole::Payout, "payout").await?;
+            let receive = store.reserve_payment_key(secret, KeyRole::Receive, "receive:legacy").await?;
+            let artifact = store.wallet_export(secret, WalletExportOptions { include_transactions: false }).await?;
+            super::super::super::wallet::durable::publish_new(&folder.join("capacity.wallet"), |file| Ok(file.write_all(&artifact)?))?;
+            let inventory = store.payment_keys(secret).await?;
+            let manifest = serde_json::json!({
+                "profile": payment_keys::pq_profile().network_name(),
+                "synthetic_cancelled_records": 1024,
+                "key_count": inventory.keys().len(),
+                "password": "a",
+                "payout": payout.to_string(),
+                "old_receive": receive.to_string(),
+                "originals_sha256": originals_digest(&inventory).as_slice().to_hex(),
+                "format": WalletStorage::format(),
+                "scope": "public disposable keys; synthetic cancelled history; real mined payments required separately"
+            });
+            let bytes = serde_json::to_vec_pretty(&manifest)?;
+            super::super::super::wallet::durable::publish_new(&folder.join("capacity.json"), |file| Ok(file.write_all(&bytes)?))?;
+            Ok(())
+        }
+
+        /// Measures the ordinary encrypted outer file, durable writer, reopening, export and import. Larger journals
+        /// are test fixtures, not newly admitted runtime capacity. This selects no production hardware/latency promise.
+        #[test]
+        fn h2_native_capacity_snapshot_measurements() -> Result<()> {
+            futures::executor::block_on(async {
+                for (keys, payments) in [(5, 1024), (1024, 1024), (1024, 2048)] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let store = create_a(dir.path()).await?;
+                    let secret = pw("a");
+                    let inventory = payment_keys::capacity_fixture(keys, payments);
+                    let commitments = inventory.keys().iter().map(|key| key.commitment).collect::<Vec<_>>();
+                    let originals = originals_digest(&inventory);
+                    let start = Instant::now();
+                    store
+                        .inner()?
+                        .update_payment_keys(&secret, |current| {
+                            *current = inventory;
+                            Ok(())
+                        })
+                        .await?;
+                    let populate_ms = start.elapsed().as_millis();
+                    let file_bytes = std::fs::metadata(wallet_path(dir.path()))?.len();
+                    let start = Instant::now();
+                    store
+                        .inner()?
+                        .update_payment_keys(&secret, |current| {
+                            current.operations.last_mut().unwrap().attempts += 1;
+                            Ok(())
+                        })
+                        .await?;
+                    let update_ms = start.elapsed().as_millis();
+                    assert!(temp_paths(&wallet_path(dir.path())).is_empty());
+                    store.close().await?;
+                    let start = Instant::now();
+                    let store = open(dir.path(), &secret).await?;
+                    let reopen_ms = start.elapsed().as_millis();
+                    let reopened = store.payment_keys(&secret).await?;
+                    assert_eq!(reopened.keys().iter().map(|key| key.commitment).collect::<Vec<_>>(), commitments);
+                    assert_eq!(originals_digest(&reopened), originals);
+                    drop(reopened);
+                    let start = Instant::now();
+                    let artifact = store.wallet_export(&secret, WalletExportOptions { include_transactions: false }).await?;
+                    let export_ms = start.elapsed().as_millis();
+                    let restore_dir = tempfile::tempdir().unwrap();
+                    let restored = store_at(restore_dir.path());
+                    let start = Instant::now();
+                    let descriptor = restored.wallet_import(&secret, &artifact).await?;
+                    restored.open(&secret, OpenArgs::new(Some(descriptor.filename))).await?;
+                    let import_open_ms = start.elapsed().as_millis();
+                    let recovered = restored.payment_keys(&secret).await?;
+                    assert_eq!(recovered.keys().iter().map(|key| key.commitment).collect::<Vec<_>>(), commitments);
+                    assert_eq!(originals_digest(&recovered), originals);
+                    assert!(recovered.keys().iter().all(|key| key.state == KeyState::Retired));
+                    assert!(
+                        recovered.operations().iter().all(|op| op.restored && op.state == payment_keys::OperationState::Cancelled)
+                    );
+                    assert_eq!(recovered.capacity().remaining_payments(), payment_keys::MAX_OPERATIONS.saturating_sub(payments));
+                    drop(recovered);
+                    restored.close().await?;
+                    let peak_rss_kib = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
+                        status
+                            .lines()
+                            .find(|line| line.starts_with("VmHWM:"))
+                            .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
+                    });
+                    println!(
+                        "WALLET_CAPACITY_MEASUREMENT {}",
+                        serde_json::json!({
+                            "keys": keys, "synthetic_cancelled_records": payments, "full_wallet_bytes": file_bytes,
+                            "export_bytes": artifact.len(), "replacement_two_file_bytes": file_bytes * 2,
+                            "populate_ms": populate_ms, "update_ms": update_ms, "reopen_ms": reopen_ms,
+                            "export_ms": export_ms, "import_open_ms": import_open_ms,
+                            "process_peak_rss_kib": peak_rss_kib, "format": WalletStorage::format()
+                        })
+                    );
+                    if keys == 5 {
+                        emit_capacity_fixture(&store, &secret, &artifact).await?;
+                    }
+                    store.close().await?;
+                }
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn unsupported_wallet_formats_leave_existing_file_unchanged() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let secret = pw("a");
+                let original = std::fs::read(wallet_path(dir.path()))?;
+                let mut future_outer = original.clone();
+                future_outer[4..8].copy_from_slice(&(WalletStorage::STORAGE_VERSION + 1).to_le_bytes());
+                let mut future_payload = WalletStorage::try_from_slice(&original)?;
+                let mut bytes = borsh::to_vec(&future_payload.payload(&secret)?.unwrap())?;
+                bytes[4..8].copy_from_slice(&(Payload::STORAGE_VERSION + 1).to_le_bytes());
+                future_payload.payload =
+                    Encrypted::new(EncryptionKind::XChaCha20Poly1305, crate::encryption::encrypt_xchacha20poly1305(&bytes, &secret)?);
+                for artifact in [future_outer, borsh::to_vec(&future_payload)?] {
+                    let importer = store_at(dir.path());
+                    assert!(importer.wallet_import(&secret, &artifact).await.is_err());
+                    assert_eq!(std::fs::read(wallet_path(dir.path()))?, original);
+                }
+                store.close().await?;
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn h2_last_payment_slot_is_atomic_and_failed_admission_keeps_retry_scope() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let secret = pw("a");
+                store
+                    .inner()?
+                    .update_payment_keys(&secret, |inventory| {
+                        *inventory = payment_keys::capacity_fixture(5, payment_keys::MAX_OPERATIONS - 1);
+                        Ok(())
+                    })
+                    .await?;
+                let inner = store.inner()?;
+                let admit = || {
+                    inner.update_payment_keys(&secret, |inventory| {
+                        let id = inventory.new_operation_id();
+                        inventory.begin_sweep(&id, &devnet(), "qaspa-dev1x", 10, 1)?;
+                        Ok(id)
+                    })
+                };
+                let (first, second) = futures::join!(admit(), admit());
+                assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
+                let winner = first.or(second).unwrap();
+                let before = std::fs::read(wallet_path(dir.path()))?;
+                let inventory = store.payment_keys(&secret).await?;
+                assert_eq!(inventory.operations().len(), payment_keys::MAX_OPERATIONS);
+                assert_eq!(inventory.next_operation, payment_keys::MAX_OPERATIONS as u64);
+                assert_eq!(inventory.operation(&winner)?.state, payment_keys::OperationState::Preparing);
+                let before_keys = summary(&inventory);
+                let error = admit().await.unwrap_err();
+                assert!(error.to_string().contains("retained payment records"), "{error}");
+                assert_eq!(std::fs::read(wallet_path(dir.path()))?, before);
+                let inventory = store.payment_keys(&secret).await?;
+                assert_eq!(inventory.next_operation, payment_keys::MAX_OPERATIONS as u64);
+                assert_eq!(summary(&inventory), before_keys);
+                let artifact = store.wallet_export(&secret, WalletExportOptions { include_transactions: false }).await?;
+                assert!(!artifact.is_empty(), "capacity does not block backup export");
+                drop(inner);
+                store.close().await?;
+                Ok(())
+            })
+        }
+
         #[cfg_attr(
             not(all(target_os = "linux", target_arch = "x86_64")),
             ignore = "Core's PaymentKey::generate supports Linux x86_64 only"

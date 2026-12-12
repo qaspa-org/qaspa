@@ -1,6 +1,8 @@
 # Qaspa Research Library
 
-**Updated:** 12 December 2026. **Source rechecked:** master `a89cbc6c9017d2319d3a18241ba0ea15ce845e49`. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
+**Updated:** 13 December 2026. **Source rechecked:** master `615b8f4b2c99a018d71ed58b8f44a187b6f525a5`. Earlier source audits and runtime receipts retain their exact cited revisions; this source inspection does not extend their qualification to later code. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
+
+**Owner-requested implementation follow-through:** the [six-priority implementation plan](../PRELAUNCH_IMPLEMENTATION_PLAN.md) refines existing D/P/G obligations and records the implementation, review and qualification sequence. It does not create another release programme or treat a planned public profile as deployed.
 
 **Current decision front door:** [Priorities, full-PQ assurance and evolution](../PRIORITIES_AND_EVOLUTION.md) orders B/MVP, D19 state security, public launch, optional A and future ZK without duplicating the normative plans. Review follows the [owner-assigned internal cryptographic-review mode](../DECISION_REGISTER.md#1b-owner-assigned-cryptographic-review); external-auditor availability is not a dependency, and unsupported security premises remain explicit.
 
@@ -49,6 +51,10 @@
 - [First capital and investor qualification (11 Dec 2026)](FIRST_CAPITAL_AND_INVESTOR_QUALIFICATION_2026-12-11.md) — regional investor mandates and actual check ranges, accelerator token-rights compatibility, funding concentration and $1k/$10k/$100k conditional capital ladder. No outreach, funding or agreement.
 
 - [Early user growth and market quality (11 Dec 2026)](EARLY_USER_GROWTH_AND_MARKET_QUALITY_2026-12-11.md) — contemporary PQ competitor metrics, cohort conversion/support sensitivity, eligible swap receipts, independent liquidity economics and market-integrity boundaries. No user count, market or actual growth established.
+
+## Strategic research — token compatibility and PQ upgrade timing
+
+- [Tokens, Kaspa ecosystem compatibility and PQ prelaunch timing (12 Dec 2026)](TOKEN_COMPATIBILITY_AND_PQ_PRELAUNCH_RESEARCH_2026-12-12.md) — pinned KRC20/KRC721/KCC20 source inventory and reuse licenses; current strict-PQ payload/script limits; existing V2 RPC surfaces; Testnet/Mainnet timing; first-A compatibility; optional existing-token migration and source/bridge PQ dependencies. **Recommendation: defer token runtime work unless it is a concrete launch requirement.** Payload fields already exist; later newly accepted payload/covenant semantics need a separately qualified consensus upgrade. No token-specific launch gate, copied native balances, new D/RQ item, implementation or bridge is approved.
 
 ## Current research register
 

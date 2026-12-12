@@ -34,6 +34,31 @@ pub const MAX_INVENTORY_KEYS: usize = 1024;
 /// and cancelled). Measured by `snapshot_bounds_are_measured`.
 pub const MAX_OPERATIONS: usize = 1024;
 
+/// Admission capacity derived from the retained inventory, never separately persisted. These are finite product
+/// limits, not deserialization bounds: an older reader may parse a larger inventory written by a newer release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PaymentCapacity {
+    pub keys: usize,
+    pub key_limit: usize,
+    pub payments: usize,
+    pub payment_limit: usize,
+    pub covered_fresh_receive: usize,
+    pub covered_fresh_change: usize,
+    pub covered_fresh_payout: usize,
+    pub unresolved_payments: usize,
+    pub restored_payments: usize,
+}
+
+impl PaymentCapacity {
+    pub fn remaining_keys(&self) -> usize {
+        self.key_limit.saturating_sub(self.keys)
+    }
+
+    pub fn remaining_payments(&self) -> usize {
+        self.payment_limit.saturating_sub(self.payments)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeyRole {
@@ -249,6 +274,42 @@ impl Zeroize for PaymentKeyInventory {
 }
 
 impl PaymentKeyInventory {
+    /// Reports retained records and currently covered fresh keys without exposing key material or changing state.
+    /// Accepted is a cached chain observation, not irreversible finality; reconciliation can reopen it later.
+    pub fn capacity(&self) -> PaymentCapacity {
+        let mut capacity = PaymentCapacity {
+            keys: self.keys.len(),
+            key_limit: MAX_INVENTORY_KEYS,
+            payments: self.operations.len(),
+            payment_limit: MAX_OPERATIONS,
+            covered_fresh_receive: 0,
+            covered_fresh_change: 0,
+            covered_fresh_payout: 0,
+            unresolved_payments: 0,
+            restored_payments: 0,
+        };
+        for key in &self.keys {
+            if key.state != KeyState::Fresh || !self.batches.iter().any(|batch| batch.id == key.batch && batch.is_covered()) {
+                continue;
+            }
+            match key.role {
+                KeyRole::Receive => capacity.covered_fresh_receive += 1,
+                KeyRole::Change => capacity.covered_fresh_change += 1,
+                KeyRole::Payout => capacity.covered_fresh_payout += 1,
+            }
+        }
+        for operation in &self.operations {
+            if matches!(
+                operation.state,
+                OperationState::Preparing | OperationState::Signed | OperationState::Submitting | OperationState::Submitted
+            ) {
+                capacity.unresolved_payments += 1;
+            }
+            capacity.restored_payments += usize::from(operation.restored);
+        }
+        capacity
+    }
+
     pub fn batches(&self) -> &[KeyBatch] {
         &self.batches
     }
@@ -444,6 +505,72 @@ impl PaymentKeyInventory {
     }
 }
 
+/// Public disposable test material and cancelled synthetic originals for storage/capacity calibration only.
+/// These records are not a claim of accepted history and can never be resumed. Production admission is not bypassed.
+#[cfg(test)]
+pub(crate) fn capacity_fixture(key_count: usize, payment_count: usize) -> PaymentKeyInventory {
+    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+    let chain = pq_profile().pq_chain_id.unwrap();
+    let mut inventory = PaymentKeyInventory { retry_scope: 1, next_operation: payment_count as u64, ..Default::default() };
+    for index in 0..key_count {
+        let mut seed = [0u8; PAYMENT_SEED_LEN];
+        seed[..8].copy_from_slice(&(index as u64 + 1).to_le_bytes());
+        let role = match index {
+            0 => KeyRole::Payout,
+            1 => KeyRole::Receive,
+            _ => KeyRole::Change,
+        };
+        let key = PaymentKey::from_seed(&seed).unwrap();
+        inventory.keys.push(PaymentKeyRecord::new(&key, role, (index / MAX_BATCH_KEYS) as u32).unwrap());
+    }
+    for id in 0..key_count.div_ceil(MAX_BATCH_KEYS) as u32 {
+        let digest = inventory.batch_digest(id, &chain);
+        inventory.batches.push(KeyBatch { id, chain, digest, coverage: None });
+    }
+    let destination = Address::new(pq_profile().prefix(), Version::PubKeyMLDSAHash, &[0x55; 32]).to_string();
+    for index in 0..payment_count {
+        let inputs = (0..6u8)
+            .map(|i| ReservedInput { transaction_id: [i; 32], index: 0, amount: 1, commitment: [0x55; 32] })
+            .collect::<Vec<_>>();
+        let transaction = Transaction::new(
+            0,
+            inputs
+                .iter()
+                .map(|input| {
+                    TransactionInput::new(
+                        TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes(input.transaction_id), 0),
+                        vec![0; 3739],
+                        0,
+                        1,
+                    )
+                })
+                .collect(),
+            vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(1, vec![0x55; 32])); 2],
+            index as u64,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        );
+        inventory.operations.push(PaymentOperation {
+            id: format!("{:016x}-{}", 1u64, index + 1),
+            chain,
+            destination: destination.clone(),
+            amount: 1,
+            sweep: false,
+            from: vec![],
+            max_fee: 1,
+            state: OperationState::Cancelled,
+            inputs,
+            change: Some(([0x55; 32], 1)),
+            fee: 1,
+            transaction: Some(transaction),
+            attempts: 0,
+            restored: false,
+        });
+    }
+    inventory
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,6 +600,45 @@ mod tests {
         let digest = inv.batch(id).unwrap().digest;
         inv.record_coverage(id, &digest, [id as u8; 32], 1).unwrap();
         inv.acknowledge_custody(id, &[id as u8; 32], "kept offline", 2).unwrap();
+    }
+
+    #[test]
+    fn capacity_distinguishes_coverage_allocation_and_restored_records() {
+        let mut inv = inventory(&[(KeyRole::Receive, 2), (KeyRole::Change, 2), (KeyRole::Payout, 1)]);
+        assert_eq!(inv.capacity().covered_fresh_receive, 0);
+        let digest = *inv.batch(0).unwrap().digest();
+        inv.record_coverage(0, &digest, [0; 32], 1).unwrap();
+        assert_eq!(inv.capacity().covered_fresh_receive, 0, "verification without custody is not coverage");
+        cover(&mut inv, 0);
+        inv.reserve(KeyRole::Receive, "receive:old").unwrap();
+        inv.reserve(KeyRole::Payout, "payout").unwrap();
+        inv.begin_operation("pending", &devnet(), "qaspa-dev1x", 1, 1).unwrap();
+        let before = borsh::to_vec(&inv).unwrap();
+        let capacity = inv.capacity();
+        assert_eq!((capacity.keys, capacity.payments, capacity.unresolved_payments), (5, 1, 1));
+        assert_eq!((capacity.covered_fresh_receive, capacity.covered_fresh_change, capacity.covered_fresh_payout), (1, 1, 0));
+        assert_eq!(borsh::to_vec(&inv).unwrap(), before, "reporting must be read-only");
+        inv.retire_fresh_keys();
+        inv.restore_operations(2);
+        let restored = inv.capacity();
+        assert_eq!((restored.keys, restored.payments, restored.restored_payments), (5, 1, 1));
+        assert_eq!((restored.covered_fresh_receive, restored.covered_fresh_change, restored.unresolved_payments), (0, 0, 0));
+    }
+
+    #[test]
+    fn capacity_reports_above_limit_inventory_without_underflow() {
+        let mut inv = capacity_fixture(1, MAX_OPERATIONS + 1);
+        inv.validate().unwrap();
+        let capacity = inv.capacity();
+        assert_eq!(capacity.payments, MAX_OPERATIONS + 1);
+        assert_eq!(capacity.remaining_payments(), 0);
+        let before = borsh::to_vec(&inv).unwrap();
+        let error = inv.begin_sweep("new", &devnet(), "qaspa-dev1x", 10, 1).unwrap_err();
+        assert!(error.to_string().contains("retained payment records"), "{error}");
+        assert_eq!(borsh::to_vec(&inv).unwrap(), before);
+        let mut report = capacity;
+        report.keys = report.key_limit + 1;
+        assert_eq!(report.remaining_keys(), 0);
     }
 
     #[test]
@@ -1435,7 +1601,8 @@ impl PaymentKeyInventory {
     fn check_operation_capacity(&self) -> Result<()> {
         if self.operations.len() >= MAX_OPERATIONS {
             return Err(Error::custom(format!(
-                "the wallet holds its maximum of {MAX_OPERATIONS} payment records; new payments are stopped (existing ones stay available)"
+                "the wallet holds {} retained payment records (limit {MAX_OPERATIONS}); new payments, including spending late funds, are stopped; existing original retries, reconciliation and backup export remain available",
+                self.operations.len()
             )));
         }
         Ok(())

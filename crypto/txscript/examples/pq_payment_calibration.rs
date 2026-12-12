@@ -3,6 +3,8 @@
 
 #[path = "../../../testing/fixtures/pq_payment.rs"]
 mod fixture;
+#[path = "../../../testing/fixtures/pq_profile.rs"]
+mod profile_evidence;
 
 use kaspa_consensus_core::{
     config::{genesis::PQ_DEVNET_CHAIN_ID, params::pq_devnet_params},
@@ -23,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("iterations must be in 1..=10000".into());
     }
     let corpus = fixture::corpus();
+    let params = pq_devnet_params();
     assert_eq!(fixture::bytes(&corpus["chain_id_hex"]), PQ_DEVNET_CHAIN_ID);
     let rustc = Command::new("rustc").arg("--version").output()?;
     if !rustc.status.success() {
@@ -37,10 +40,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "corpus_sha256": format!("{:x}", Sha256::digest(fixture::JSON.as_bytes())),
             "build_mode": "release", "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
             "cpu": cpu, "toolchain": String::from_utf8(rustc.stdout)?.trim(),
-            "ml_dsa": "0.1.2", "pq_signature_cache": false
+            "ml_dsa": "0.1.2", "pq_signature_cache": false,
+            "effective_profile": profile_evidence::effective_profile(&params),
+            "logical_cpus_available": std::thread::available_parallelism().map(|n| n.get()).ok(),
+            "measurement_scope": "single-process uncached VM corpus; no relay, durable wallet or sustained TPS claim",
+            "warmup_iterations": 0, "requested_iterations_per_scenario": iterations
         })
     );
-    let calculator = MassCalculator::new_with_consensus_params(&pq_devnet_params());
+    let calculator = MassCalculator::new_with_consensus_params(&params);
     for case in corpus["cases"].as_array().unwrap() {
         for scenario in ["valid", "invalid_signature", "malformed_length"] {
             let mut transaction = fixture::transaction(case);
@@ -88,6 +95,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 json!({
                     "kind": "vm_measurement", "case": case["name"], "scenario": scenario, "iterations": iterations,
                     "inputs": transaction.tx.inputs.len(), "outputs": transaction.tx.outputs.len(),
+                    "witness_bytes": transaction.tx.inputs.iter().map(|input| input.signature_script.len()).sum::<usize>(),
+                    "elapsed_scope": "all VM input attempts in this scenario; includes parsing and verification",
+                    "transport_bytes": serde_json::Value::Null,
                     "vm_input_attempts": attempts,
                     "signature_verification_attempts": if scenario == "malformed_length" { 0 } else { attempts },
                     "elapsed_ns": elapsed.as_nanos(), "estimated_serialized_size": transaction_estimated_serialized_size(&transaction.tx),

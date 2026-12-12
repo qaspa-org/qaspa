@@ -109,7 +109,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --release --locked -p kaspa-wallet-core --lib -- --test-threads=1 2>&1 | tee wallet-evidence/unit.log
+          export QASPA_CAPACITY_FIXTURE_DIR="$PWD/wallet-evidence/capacity"
+          cargo test --release --locked -p kaspa-wallet-core --lib -- --nocapture --test-threads=1 2>&1 | tee wallet-evidence/unit.log
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          marker = 'WALLET_CAPACITY_MEASUREMENT '
+          rows = [json.loads(line.split(marker, 1)[1]) for line in Path('wallet-evidence/unit.log').read_text().splitlines() if marker in line]
+          assert {(row['keys'], row['synthetic_cancelled_records']) for row in rows} >= {(5, 1024), (1024, 1024), (1024, 2048)}
+          Path('wallet-evidence/capacity-measurements.jsonl').write_text(''.join(json.dumps(row, sort_keys=True) + '\n' for row in rows))
+          PY
           grep -F 'reconciliation_follows_the_node_through_a_reorg_and_distrusts_restored_records ... ok' wallet-evidence/unit.log
           grep -F 'descendants_follow_exact_signed_inputs_not_local_reservations ... ok' wallet-evidence/unit.log
           grep -F 'h2_payout_fixture_restores_its_payout_key ... ok' wallet-evidence/unit.log

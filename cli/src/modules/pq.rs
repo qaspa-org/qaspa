@@ -4,7 +4,8 @@
 //!
 
 use crate::imports::*;
-use kaspa_wallet_core::storage::payment_keys::{KeyState, OperationState, PaymentOperation};
+use kaspa_wallet_core::storage::local::WalletStorage;
+use kaspa_wallet_core::storage::payment_keys::{KeyState, OperationState, PaymentKeyInventory, PaymentOperation};
 use std::path::PathBuf;
 
 #[derive(Default, Handler)]
@@ -16,7 +17,7 @@ pq create <name>                      create an empty wallet (asks the password 
 pq open <name>                        open a wallet
 pq restore <backup-file>              import a verified backup into this wallet folder, then open it
 pq keys generate <receive> <change> <payout>
-pq keys list
+pq keys list                          capacity, supported formats, batches and retained addresses
 pq backup export <file>               write the wallet export (never overwrites)
 pq backup verify <batch> <file>       restore the file in isolation and record it as the batch's backup
 pq backup custody <batch> <sha256> <statement...>
@@ -99,6 +100,26 @@ impl Pq {
                 "list" => {
                     let secret = self.secret(&ctx).await?;
                     let inventory = wallet.pq_inventory(&secret).await?;
+                    self.print_capacity(&ctx, &inventory);
+                    let format = WalletStorage::format();
+                    tprintln!(
+                        ctx,
+                        "supported formats: container read=0..{} write={}; payload read=0..{} write={}; PQ payload={}..{} (older payloads have no PQ keys)",
+                        format.container_read_max,
+                        format.container_write,
+                        format.payload_read_max,
+                        format.payload_write,
+                        format.pq_payload_read_min,
+                        format.payload_read_max
+                    );
+                    tprintln!(
+                        ctx,
+                        "payment key material: kind={} version={} suite={} seed_bytes={}",
+                        format.payment_material_kind,
+                        format.payment_material_version,
+                        format.payment_suite,
+                        format.payment_seed_bytes
+                    );
                     for batch in inventory.batches() {
                         let coverage = match batch.coverage() {
                             Some(c) if c.custody.is_some() => format!("covered by {}", c.artifact_sha256.as_slice().to_hex()),
@@ -277,7 +298,9 @@ impl Pq {
                         self.print(&ctx, &op);
                     }
                     None => {
-                        for op in wallet.pq_inventory(&secret).await?.operations() {
+                        let inventory = wallet.pq_inventory(&secret).await?;
+                        self.print_capacity(&ctx, &inventory);
+                        for op in inventory.operations() {
                             self.print(&ctx, op);
                         }
                     }
@@ -290,6 +313,35 @@ impl Pq {
 
     async fn secret(&self, ctx: &Arc<KaspaCli>) -> Result<Secret> {
         Ok(ctx.ask_wallet_secret(None).await?.0)
+    }
+
+    fn print_capacity(&self, ctx: &Arc<KaspaCli>, inventory: &PaymentKeyInventory) {
+        let capacity = inventory.capacity();
+        tprintln!(
+            ctx,
+            "capacity keys={}/{} payments={}/{} remaining_keys={} remaining_payments={} unresolved={} restored={}",
+            capacity.keys,
+            capacity.key_limit,
+            capacity.payments,
+            capacity.payment_limit,
+            capacity.remaining_keys(),
+            capacity.remaining_payments(),
+            capacity.unresolved_payments,
+            capacity.restored_payments
+        );
+        tprintln!(
+            ctx,
+            "covered fresh keys receive={} change={} payout={}; exposed and retired keys remain retained",
+            capacity.covered_fresh_receive,
+            capacity.covered_fresh_change,
+            capacity.covered_fresh_payout
+        );
+        if capacity.remaining_payments() == 0 {
+            tprintln!(
+                ctx,
+                "new payments are stopped at this finite capacity, including spending late funds; original retries and backup export remain available"
+            );
+        }
     }
 
     fn print(&self, ctx: &Arc<KaspaCli>, op: &PaymentOperation) {

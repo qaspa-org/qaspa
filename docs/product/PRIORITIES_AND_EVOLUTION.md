@@ -15,6 +15,8 @@ This is the front door for deciding **what matters next, why, and what can wait*
 **Review responsibility:** the owner assigned cryptographic review to the assistant/internal reviewers on 12 December 2026. External-auditor availability is not a release dependency. The canonical [owner-assigned review mode](DECISION_REGISTER.md#1b-owner-assigned-cryptographic-review) preserves substantive review obligations and the distinction between review, tests and a security argument; it does not claim external certification.
 
 
+**Detailed implementation:** follow the [six-priority implementation plan](PRELAUNCH_IMPLEMENTATION_PLAN.md) for source paths, sequencing, scope limits, concrete decision proposals and closure evidence. The owner requested implementation and repeated internal review on 13 December 2026; T32 is the controlled state-commitment candidate, with public activation still dependent on actual qualification.
+
 ### Launch decisions to keep in view
 
 The deeper [prelaunch design research](research/PRELAUNCH_DESIGN_DECISIONS_2026-12-12.md) checks current Qaspa code against concrete lessons from Bitcoin, Ethereum, Cardano, Zcash, Monero and release-security practice. It distinguishes irreversible disclosure/lost secrets, expensive protocol migrations and ordinary later features. These six rows summarize existing decisions; they are not new gates.
