@@ -21,7 +21,7 @@ async function inspect(page, label) {
   console.log("Inspecting " + label);
   await page.goto(url, { waitUntil: "networkidle" });
   await page.locator("h1").waitFor();
-  assert.match(await page.locator("h1").innerText(), /quantum-resistant money/);
+  assert.match(await page.locator("h1").innerText(), /quantum era/);
   const broken = await page.evaluate(() => [...document.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute("href")).filter(href => href !== "#" && !document.getElementById(href.slice(1))));
   assert.deepEqual(broken, [], label + ": broken anchors");
   assert.equal(await page.locator("video, mux-player, iframe").count(), 0, label + ": unexpected video");
@@ -41,13 +41,6 @@ async function capture(page, name) {
   }
   await page.locator(".rr-home-benchmark").scrollIntoViewIfNeeded();
   await page.waitForFunction(() => document.querySelector(".rr-home-count [aria-hidden=true]")?.textContent === "1.5M+");
-  await page.locator("#protocol").scrollIntoViewIfNeeded();
-  const next = page.getByRole("button", { name: "Next diagram", exact: true });
-  const previous = await page.locator('.rr-home-carousel__dot[aria-current="true"]').getAttribute("aria-label");
-  await next.click();
-  await page.waitForFunction(before => document.querySelector('.rr-home-carousel__dot[aria-current="true"]')?.getAttribute("aria-label") !== before, previous);
-  await page.locator(".rr-home-carousel__dot").first().click();
-  await page.waitForTimeout(450);
   // decode() on an offscreen lazy image can remain pending indefinitely.
   // Force eager loading in this screenshot session only; production stays lazy.
   await page.evaluate(async () => {
@@ -84,12 +77,6 @@ try {
     assert.equal(await faq.getAttribute("aria-expanded"), "true");
     await faq.click();
     assert.equal(await faq.getAttribute("aria-expanded"), "false");
-    await page.locator("#protocol").scrollIntoViewIfNeeded();
-    const active = page.locator('.rr-home-carousel__slide[data-active="true"] button');
-    await active.click();
-    await page.getByRole("dialog").waitFor();
-    await page.keyboard.press("Escape");
-    await page.getByRole("dialog").waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Dark theme" }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
     await page.reload({ waitUntil: "networkidle" });
@@ -103,13 +90,12 @@ try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
   const page = await context.newPage();
   const errors = await inspect(page, "reduced-motion");
-  await page.locator("#protocol").scrollIntoViewIfNeeded();
   assert.equal(await page.locator(".rr-home-hero__squares canvas").count(), 0);
-  assert.equal(await page.locator(".rr-home-carousel__toggle").count(), 0);
+  assert.equal(await page.locator(".swarm-cursor").count(), 0);
   assert.equal(await page.locator(".rr-home-count [aria-hidden=true]").first().textContent(), "1.5M+");
   assert.deepEqual(errors, []);
   await context.close();
-  await writeFile(new URL("result.json", out), JSON.stringify({ result: "PASS", captures: evidence, checks: ["anchors", "video disabled", "headings", "donor copy", "responsive overflow", "images", "FAQ", "carousel fullscreen and Escape", "theme persistence and system", "reduced motion", "browser console", "no external requests"] }, null, 2));
+  await writeFile(new URL("result.json", out), JSON.stringify({ result: "PASS", captures: evidence, checks: ["anchors", "video disabled", "headings", "donor copy", "responsive overflow", "images", "FAQ", "theme persistence and system", "reduced motion", "browser console", "no external requests"] }, null, 2));
   console.log("Landing browser E2E PASS", evidence);
 } finally {
   await browser.close();

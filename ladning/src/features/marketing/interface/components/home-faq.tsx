@@ -1,32 +1,29 @@
 "use client";
 
 import { ChevronDown } from "lucide-react";
+import AnimatedContent from "../../../../../vendor/react-bits/animated-content";
 import { useId, useState } from "react";
 
 const faqItems = [
   {
     question: "What makes Qaspa different?",
-    answer: "Qaspa is designed to start a new monetary history with post-quantum authorization for payments and rewards, rather than importing classical balances and asking holders to migrate them later.",
+    answer: "Qaspa starts a new money history that is quantum-ready from the first block. Other networks carry old coins with older locks and plan to move them later.",
   },
   {
-    question: "Does quantum-resistant mean unbreakable?",
-    answer: "No. Qaspa uses standardized ML-DSA for post-quantum signature work. State commitments, wallets, implementations and the full network still require their own security review and release qualification.",
-  },
-  {
-    question: "How does Qaspa scale?",
-    answer: "The Rusty Kaspa blockDAG foundation and GHOSTDAG ordering allow parallel block processing. Qaspa-specific throughput, resource limits and fees need to be measured with post-quantum transactions.",
+    question: "Does quantum-ready mean unbreakable?",
+    answer: "No. Qaspa uses standardized post-quantum signatures, but wallets, software and the full network still need independent security review before launch.",
   },
   {
     question: "Is Qaspa private?",
-    answer: "The first release targets transparent post-quantum payments. A later compatible wallet update is designed to add optional one-time receiver invoices. Amounts remain public; this is not full transaction anonymity.",
+    answer: "The first release has transparent payments. A later update is designed to add optional private receiving. Amounts stay public, so this is not full anonymity.",
   },
   {
-    question: "Can I mine or use Qaspa today?",
-    answer: "The open-source code and controlled pilot tooling are available for development and testing. Public Testnet and Mainnet remain separate release milestones; do not use development builds to custody real assets.",
+    question: "Can I use or mine Qaspa today?",
+    answer: "Not yet on a public network. The code and test tools are open source for developers. Do not use test builds to hold real money.",
   },
   {
-    question: "What does a fair launch mean?",
-    answer: "The intended launch starts an independent monetary history, with open proof-of-work participation and no hidden premine or inherited privileged allocation. Actual decentralization must be measured.",
+    question: "What does fair launch mean?",
+    answer: "Everyone starts equal: open mining, no hidden premine and no special allocation. How decentralized the network really is will be measured, not promised.",
   },
 ] as const;
 
@@ -40,18 +37,15 @@ export function HomeFaq(): React.ReactElement {
       id="faq" className="mx-auto w-[calc(100%-2rem)] max-w-4xl sm:w-[calc(100%-3rem)]"
     >
       <div className="rr-reveal text-center">
-        <p className="font-mono text-xs font-semibold uppercase tracking-[0.22em] text-cyan-300">
-          QASPA ///
-        </p>
         <h2
           id="home-faq-title"
-          className="mt-3 text-3xl font-semibold tracking-tight text-cyan-50 sm:text-4xl"
+          className="text-3xl font-semibold tracking-tight text-cyan-50 sm:text-4xl"
         >
-          Frequently asked questions
+          Questions
         </h2>
       </div>
 
-      <div className="mt-8 grid gap-3">
+      <AnimatedContent className="mt-8 grid gap-3" distance={40} stagger={0.08} duration={0.7} threshold={0.1}>
         {faqItems.map((item, index) => {
           const open = openIndex === index;
           const triggerId = `${baseId}-faq-trigger-${index}`;
@@ -60,7 +54,7 @@ export function HomeFaq(): React.ReactElement {
           return (
             <div
               key={item.question}
-              className={`home-faq-item rr-reveal rounded-2xl border bg-[var(--rr-surface-panel)] transition-colors duration-300 ${
+              className={`home-faq-item rounded-2xl border bg-[var(--rr-surface-panel)] transition-colors duration-300 ${
                 open
                   ? "border-cyan-200/30"
                   : "border-cyan-200/14 hover:border-cyan-200/26"
@@ -115,7 +109,7 @@ export function HomeFaq(): React.ReactElement {
             </div>
           );
         })}
-      </div>
+      </AnimatedContent>
     </section>
   );
 }

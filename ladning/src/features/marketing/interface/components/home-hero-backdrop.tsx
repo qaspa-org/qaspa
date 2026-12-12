@@ -4,8 +4,8 @@ import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 
 // WebGL background: keep it out of the server render and the critical bundle.
-const AcidSquares = dynamic(
-  () => import("../../../../../vendor/react-bits/acid-squares"),
+const GhostFibers = dynamic(
+  () => import("../../../../../vendor/react-bits/ghost-fibers"),
   {
     ssr: false,
   },
@@ -35,18 +35,15 @@ export function HomeHeroBackdrop(): React.ReactElement {
 
   return (
     <div aria-hidden="true" className="rr-home-hero__squares">
-      {!reducedMotion && <AcidSquares
-        color={lightMode ? "#e6f3f7" : "#08121c"}
-        accentColor={lightMode ? "#12a3c9" : "#4fd8f5"}
-        secondaryColor={lightMode ? "#8fbf3f" : "#c9ff7d"}
+      {!reducedMotion && <GhostFibers
+        glowColor={lightMode ? "#12a3c9" : "#4fd8f5"}
+        lineColor={lightMode ? "#12a3c9" : "#4fd8f5"}
+        secondaryColor={lightMode ? "#6a9a1f" : "#c9ff7d"}
         lightMode={lightMode}
-        tileSize={1.4}
-        zoom={1.7}
-        tilt={0.55}
-        speed={0.45}
-        opacity={lightMode ? 0.5 : 0.6}
-        grain={0.08}
-        fade={0}
+        vignette={0}
+        spread={1.8}
+        scale={1.35}
+        mouseInteraction={false}
         pulseOnClick={false}
       />}
     </div>

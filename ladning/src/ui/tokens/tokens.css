@@ -29,7 +29,7 @@
   --rr-page-scanline: rgba(0, 240, 255, 0.008);
   --rr-page-glow-cyan: rgba(0, 240, 255, 0.13);
   --rr-page-glow-lime: rgba(57, 255, 20, 0.05);
-  --rr-header-bg: rgba(4, 7, 13, 0.9);
+  --rr-header-bg: rgba(4, 7, 13, 0.72);
   --rr-footer-bg: #05070d;
   --rr-surface-card: rgba(255, 255, 255, 0.05);
   --rr-surface-card-strong: rgba(2, 6, 23, 0.78);
@@ -80,7 +80,7 @@
   --rr-page-scanline: rgba(8, 145, 178, 0.022);
   --rr-page-glow-cyan: rgba(8, 145, 178, 0.13);
   --rr-page-glow-lime: rgba(101, 163, 13, 0.09);
-  --rr-header-bg: rgba(255, 255, 255, 0.88);
+  --rr-header-bg: rgba(255, 255, 255, 0.74);
   --rr-footer-bg: #edf7fb;
   --rr-surface-card: rgba(255, 255, 255, 0.72);
   --rr-surface-card-strong: rgba(255, 255, 255, 0.84);

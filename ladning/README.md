@@ -1,6 +1,6 @@
 # Qaspa landing
 
-An independent static Next application based on the complete ReviewRouter homepage source at `1a2548ead3fb00d7b5f23428fe29ae80ceec8558`. The original landing layout, CSS, theme system, AcidSquares, count-up, carousel/dialog, FAQ and future video integration are retained. This app does not run Qaspa nodes or services, use credentials, or require a database.
+An independent static Next application based on the complete ReviewRouter homepage source at `1a2548ead3fb00d7b5f23428fe29ae80ceec8558`. The original landing layout, CSS, theme system, GhostFibers, count-up, carousel/dialog, FAQ and future video integration are retained. This app does not run Qaspa nodes or services, use credentials, or require a database.
 
 ## Run locally
 

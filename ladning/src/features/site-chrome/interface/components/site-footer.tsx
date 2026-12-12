@@ -1,11 +1,12 @@
-import { GitBranch, ArrowUpRight, BookOpen, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, BookOpen } from "lucide-react";
+import { GithubMark } from "../../../site-identity/interface/components/github-mark";
 import { repoUrl, docsUrl, researchUrl } from "../../../site-identity/public";
 import { LogoMark } from "../../../site-identity/interface/components/logo-mark";
 
 const footerResourceLinks = [
   { href: "#protocol", label: "Protocol" },
   { href: "#ownership", label: "Ownership" },
-  { href: "#roadmap", label: "Roadmap" },
+  { href: "#evidence", label: "Evidence" },
   { href: "#faq", label: "FAQ" },
 ] as const;
 
@@ -35,13 +36,10 @@ export function SiteFooter(): React.ReactElement {
                 <span className="block font-mono text-sm font-semibold tracking-[0.18em] text-cyan-100">
                   Qaspa
                 </span>
-                <span className="block text-xs text-slate-500">
-                  Ownership from genesis
-                </span>
               </span>
             </a>
             <p className="mt-5 max-w-xl text-base leading-7 text-slate-300">
-              Independent proof-of-work digital cash, designed for post-quantum ownership, financial sovereignty and privacy by choice.
+              Digital cash built for the quantum era.
             </p>
             <div className="mt-6 grid gap-3 sm:grid-cols-2">
               <a
@@ -50,10 +48,7 @@ export function SiteFooter(): React.ReactElement {
                 rel="noreferrer noopener"
                 target="_blank"
               >
-                <GitBranch
-                  aria-hidden="true"
-                  className="size-4 shrink-0 text-cyan-200"
-                />
+                <GithubMark size={16} className="shrink-0 text-cyan-200" />
                 <span className="truncate">GitHub repository</span>
               </a>
               <a
@@ -70,7 +65,7 @@ export function SiteFooter(): React.ReactElement {
           </div>
           <div className="grid gap-6 sm:grid-cols-2 lg:justify-self-end">
             <nav aria-label="Footer resources">
-              <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
+              <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
                 Product
               </h2>
               <ul className="mt-3 grid gap-1">
@@ -87,7 +82,7 @@ export function SiteFooter(): React.ReactElement {
               </ul>
             </nav>
             <nav aria-label="Footer legal">
-              <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
+              <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
                 Trust
               </h2>
               <ul className="mt-3 grid gap-1">
@@ -103,23 +98,9 @@ export function SiteFooter(): React.ReactElement {
                 ))}
               </ul>
             </nav>
-            <div className="border-t border-cyan-200/10 pt-5 sm:col-span-2">
-              <div className="inline-flex min-w-0 items-start gap-3 rounded-lg bg-cyan-300/[0.05] px-4 py-3 text-slate-300">
-                <ShieldCheck
-                  aria-hidden="true"
-                  className="mt-0.5 size-4 shrink-0 text-lime-300"
-                />
-                <p className="min-w-0 leading-6">
-                  <span className="font-medium text-cyan-50">
-                    Your money, your keys
-                  </span>{" "}
-                  Ownership and recoverability guide the intended monetary design.
-                </p>
-              </div>
-            </div>
           </div>
         </div>
-        <div className="site-footer__bottom mx-auto flex w-full max-w-6xl flex-col gap-3 border-t border-cyan-200/10 px-4 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="site-footer__bottom mx-auto flex w-full max-w-6xl flex-col gap-3 border-t border-cyan-200/10 px-4 py-5 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p>© 2026 Qaspa contributors · Open-source project</p>
           <a
             className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-cyan-100 transition hover:bg-cyan-300/[0.07] hover:text-white"

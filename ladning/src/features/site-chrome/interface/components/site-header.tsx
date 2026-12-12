@@ -1,7 +1,7 @@
 import { LogoMark } from "../../../site-identity/interface/components/logo-mark";
 import { CompactPrimaryNav, PrimaryNav } from "./primary-nav";
 import { repoUrl } from "../../../site-identity/public";
-import { GitBranch } from "lucide-react";
+import { GithubMark } from "../../../site-identity/interface/components/github-mark";
 import { ThemeToggle } from "./theme-toggle";
 
 export function SiteHeader(): React.ReactElement {
@@ -27,21 +27,17 @@ export function SiteHeader(): React.ReactElement {
             <span className="block truncate font-mono text-sm font-semibold tracking-[0.12em] text-cyan-50 sm:text-[0.95rem] sm:tracking-[0.14em]">
               Qaspa
             </span>
-            <span className="hidden text-[0.68rem] leading-4 text-slate-500 sm:block">
+            <span className="hidden text-[0.72rem] leading-4 text-slate-400 sm:block">
               Money for the quantum era
             </span>
           </span>
         </a>
         <div className="relative hidden min-w-0 lg:block lg:justify-self-center">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute left-1/2 top-1/2 hidden h-px w-[min(38rem,52vw)] -translate-x-1/2 bg-gradient-to-r from-transparent via-cyan-300/15 to-transparent lg:block"
-          />
           <PrimaryNav />
         </div>
         <div className="flex min-w-0 items-center justify-end gap-2 lg:justify-end">
           <ThemeToggle />
-          <a href={repoUrl} aria-label="Qaspa on GitHub" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-cyan-200/15 px-3 text-cyan-100 transition hover:border-cyan-200/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"><GitBranch size={17} aria-hidden="true" /><span className="hidden sm:inline text-xs font-semibold">GitHub</span></a>
+          <a href={repoUrl} aria-label="Qaspa on GitHub" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-cyan-200/15 px-3 text-cyan-100 transition hover:border-cyan-200/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"><GithubMark size={17} /><span className="hidden sm:inline text-xs font-semibold">GitHub</span></a>
         </div>
       </div>
       <CompactPrimaryNav />

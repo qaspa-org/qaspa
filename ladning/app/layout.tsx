@@ -16,9 +16,9 @@ export const metadata: Metadata = {
   icons: { icon: "/icon.svg" },
 };
 export const viewport: Viewport = { width: "device-width", initialScale: 1 };
-const spaceGrotesk = localFont({
-  src: "../src/features/site-identity/interface/fonts/space-grotesk-latin-variable.woff2",
-  weight: "400 700", style: "normal", variable: "--font-sans", display: "swap",
+const bricolage = localFont({
+  src: "../src/features/site-identity/interface/fonts/bricolage-grotesque-latin-variable.woff2",
+  weight: "200 800", style: "normal", variable: "--font-sans", display: "swap",
 });
 const jetBrainsMono = localFont({
   src: "../src/features/site-identity/interface/fonts/jetbrains-mono-latin-variable.woff2",
@@ -27,7 +27,7 @@ const jetBrainsMono = localFont({
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>): React.ReactElement {
   return (
-    <html lang="en" data-theme="dark" className={`${spaceGrotesk.variable} ${jetBrainsMono.variable}`} suppressHydrationWarning>
+    <html lang="en" data-theme="dark" className={`${bricolage.variable} ${jetBrainsMono.variable}`} suppressHydrationWarning>
       <head><script dangerouslySetInnerHTML={{ __html: themeInitScript }} /></head>
       <body>
         <a href="#content" className="sr-only rounded-lg border border-cyan-300/40 bg-slate-950 px-3 py-2 text-cyan-50 focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50">Skip to content</a>

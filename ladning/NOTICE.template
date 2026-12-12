@@ -11,11 +11,11 @@ https://github.com/alibaba/open-code-review
 
 This notice does not relicense third-party or vendored components. Their
 existing license and attribution notices remain applicable. In particular,
-the bundled Space Grotesk and JetBrains Mono fonts have their own SIL Open
+the bundled Bricolage Grotesque and JetBrains Mono fonts have their own SIL Open
 Font License terms in apps/web/src/features/site-identity/interface/fonts/OFL.txt, and bundled action
 third-party licenses are kept in scripts/codex-rotating-action-third-party-licenses.txt.
 
-The AcidSquares component in apps/web/vendor/react-bits is from React Bits
+The GhostFibers, LetterGlitch, SwarmCursor, AnimatedContent, RubberSegment and FoldText components in apps/web/vendor/react-bits are from React Bits
 (https://github.com/DavidHDev/react-bits) by David Haz, licensed under MIT +
 Commons Clause. It is used as part of the ReviewRouter web application and is
 not offered for sale or standalone redistribution. The upstream license text,
