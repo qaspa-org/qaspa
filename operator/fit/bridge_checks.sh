@@ -36,6 +36,9 @@ run() { set +e; out=$("$@" 2>>"$EVIDENCE/bridge-checks.stderr"); code=$?; set -e
 new_id() { cat /proc/sys/kernel/random/uuid; }
 present() { sudo -n test -e "$1" || sudo -n test -L "$1"; }
 rsha() { sudo -n cat "$1" | sha256sum | cut -c1-64; }
+# Run manifest (Goal §5): every resource this script creates is recorded while QASPA_FIT_RUN_DIR is set.
+rec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" add "$QASPA_FIT_RUN_DIR" "$@"; }
+unrec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" release "$QASPA_FIT_RUN_DIR" "$@"; }
 refused() { # CASE SUBSTRING: exit 3, refused (immediate or recorded), message mentions SUBSTRING
     local msg
     msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
@@ -68,9 +71,10 @@ if [ "$MODE" = pre ]; then
     printf '# fit fixture: a foreign Bridge unit without the qaspa-operator marker\n[Service]\nType=oneshot\nExecStart=/bin/true\n' \
         | sudo -n tee "$UNIT_FILE" >/dev/null
     sudo -n systemctl daemon-reload
+    rec file "$UNIT_FILE"
     fsha=$(rsha "$UNIT_FILE")
     remove_foreign_unit() {
-        if [ "$(rsha "$UNIT_FILE" 2>/dev/null)" = "$fsha" ]; then sudo -n rm -f -- "$UNIT_FILE"; sudo -n systemctl daemon-reload
+        if [ "$(rsha "$UNIT_FILE" 2>/dev/null)" = "$fsha" ]; then sudo -n rm -f -- "$UNIT_FILE" && unrec file "$UNIT_FILE"; sudo -n systemctl daemon-reload
         else log "foreign Bridge unit fixture changed; left in place for inspection"; fi
     }
     CLEANUPS+=(remove_foreign_unit)
@@ -88,9 +92,10 @@ if [ "$MODE" = pre ]; then
 
     # b) a settings file that is not the operator's canonical form: the Bridge's own example config.yaml
     sudo -n install -m 0644 "$REPO/bridge/config.yaml" "$YAML"
+    rec file "$YAML"
     ysha=$(rsha "$YAML")
     remove_foreign_yaml() {
-        if [ "$(rsha "$YAML" 2>/dev/null)" = "$ysha" ]; then sudo -n rm -f -- "$YAML"
+        if [ "$(rsha "$YAML" 2>/dev/null)" = "$ysha" ]; then sudo -n rm -f -- "$YAML" && unrec file "$YAML"
         else log "foreign settings fixture changed; left in place for inspection"; fi
     }
     CLEANUPS+=(remove_foreign_yaml)
@@ -104,7 +109,8 @@ if [ "$MODE" = pre ]; then
     # c) the Stratum port is already in use by another process (our own listener fixture)
     python3 -I -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 5555)); s.listen(); time.sleep(600)' &
     lpid=$!
-    stop_listener() { kill "$lpid" 2>/dev/null || true; wait "$lpid" 2>/dev/null || true; }
+    rec process "$lpid"
+    stop_listener() { kill "$lpid" 2>/dev/null || true; wait "$lpid" 2>/dev/null || true; unrec process "$lpid"; }
     CLEANUPS+=(stop_listener)
     for _ in $(seq 1 50); do grep -q ':15B3 00000000:0000 0A' /proc/net/tcp && break; sleep 0.1; done
     run sudo -n "$H" bridge setup --op-id "$(new_id)"

@@ -59,16 +59,20 @@ active() { systemctl show "$UNIT" -p ActiveState --value; }
 new_id() { cat /proc/sys/kernel/random/uuid; }
 present() { sudo -n test -e "$1" || sudo -n test -L "$1"; }
 rsha() { sudo -n cat "$1" | sha256sum | cut -c1-64; }
+# Run manifest (Goal §5): every resource this script creates is recorded while QASPA_FIT_RUN_DIR is set.
+rec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" add "$QASPA_FIT_RUN_DIR" "$@"; }
+unrec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" release "$QASPA_FIT_RUN_DIR" "$@"; }
 
 # Scratch root for every DEST, extraction and re-sealed tar of this run; removed on exit.
 SCR=$(mktemp -d /var/tmp/qaspa-fit-artifact.XXXXXXXX)
 chmod 0755 "$SCR"
+rec dir "$SCR"
 CLEANUPS=()
 cleanup() {
     local i
     for ((i = ${#CLEANUPS[@]} - 1; i >= 0; i--)); do eval "${CLEANUPS[$i]}" || log "cleanup step failed: ${CLEANUPS[$i]}"; done
     if [[ "$SCR" == /var/tmp/qaspa-fit-artifact.* ]] && [ -d "$SCR" ]; then
-        sudo -n chmod -R u+w "$SCR" && sudo -n rm -rf -- "$SCR"
+        sudo -n chmod -R u+w "$SCR" && sudo -n rm -rf -- "$SCR" && unrec dir "$SCR"
     fi
 }
 trap cleanup EXIT
@@ -422,12 +426,15 @@ if [ "$MODE" = pre ]; then
     sudo -n install -d -o root -g root -m 0750 "$APPDIR"
     sentinel=$APPDIR/fit-foreign-sentinel
     new_id | sudo -n tee "$sentinel" >/dev/null
+    if [ "$varlib_created" = 1 ]; then rec dir /var/lib/qaspa; fi
+    rec dir "$APPDIR"
+    rec file "$sentinel"
     sentinel_sha=$(rsha "$sentinel")
     listing=$(sudo -n ls -A "$APPDIR")
     remove_foreign_data() {
         if [ "$(rsha "$sentinel" 2>/dev/null)" = "$sentinel_sha" ] && [ "$(sudo -n ls -A "$APPDIR")" = fit-foreign-sentinel ]; then
-            sudo -n rm -f -- "$sentinel" && sudo -n rmdir -- "$APPDIR"
-            if [ "$varlib_created" = 1 ]; then sudo -n rmdir -- /var/lib/qaspa; fi
+            sudo -n rm -f -- "$sentinel" && sudo -n rmdir -- "$APPDIR" && unrec file "$sentinel" && unrec dir "$APPDIR"
+            if [ "$varlib_created" = 1 ]; then sudo -n rmdir -- /var/lib/qaspa && unrec dir /var/lib/qaspa; fi
         else
             log "foreign data fixture changed; left in place for inspection"
         fi
@@ -449,10 +456,11 @@ if [ "$MODE" = pre ]; then
     printf '# fit fixture: a foreign unit without the qaspa-operator ownership marker\n[Service]\nType=oneshot\nExecStart=/bin/true\n' \
         | sudo -n tee "$UNIT_FILE" >/dev/null
     sudo -n systemctl daemon-reload
+    rec file "$UNIT_FILE"
     unit_sha=$(rsha "$UNIT_FILE")
     remove_foreign_unit() {
         if [ "$(rsha "$UNIT_FILE" 2>/dev/null)" = "$unit_sha" ]; then
-            sudo -n rm -f -- "$UNIT_FILE"
+            sudo -n rm -f -- "$UNIT_FILE" && unrec file "$UNIT_FILE"
             sudo -n systemctl daemon-reload
         else
             log "foreign unit fixture changed; left in place for inspection"
@@ -474,7 +482,8 @@ if [ "$MODE" = pre ]; then
     # h) a node port already in use by another process (our own listener fixture on 127.0.0.1:16610)
     python3 -I -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 16610)); s.listen(); time.sleep(600)' &
     lpid=$!
-    stop_listener() { kill "$lpid" 2>/dev/null || true; wait "$lpid" 2>/dev/null || true; }
+    rec process "$lpid"
+    stop_listener() { kill "$lpid" 2>/dev/null || true; wait "$lpid" 2>/dev/null || true; unrec process "$lpid"; }
     CLEANUPS+=(stop_listener)
     for _ in $(seq 1 50); do grep -q ':40E2 00000000:0000 0A' /proc/net/tcp && break; sleep 0.1; done
     grep -q ':40E2 00000000:0000 0A' /proc/net/tcp || fail "h) fixture: the listener on 16610 did not start"
@@ -489,16 +498,24 @@ if [ "$MODE" = pre ]; then
     unset 'CLEANUPS[${#CLEANUPS[@]}-1]'
     pass "h) install with 127.0.0.1:16610 held by another process is refused in preflight (exit 3, '$problems'); the listener was untouched; nothing installed"
 
-    # i) insufficient space: a small tmpfs at /var/lib/qaspa (data) and then at /opt/qaspa (node-bin), mounted by this
-    #    script on paths it created and unmounted afterwards. Everything else on the host is untouched.
+    # i) insufficient space: a small tmpfs at /var/lib/qaspa (data) and then at /opt/qaspa/node-bin, mounted by this
+    #    script on paths it created (and their parent, if it created that too) and unmounted afterwards. Everything else
+    #    on the host, including a foreign /opt/qaspa sentinel, is untouched.
     space_case() { # CASE MOUNTPOINT SIZE EXPECTED-PROBLEM
-        local case=$1 mnt=$2 size=$3 want=$4 created=0
-        present "$mnt" || created=1
-        [ "$created" = 1 ] || fail "$case: $mnt already exists; the fixture only mounts on a path it creates"
+        local case=$1 mnt=$2 size=$3 want=$4
+        ! present "$mnt" || fail "$case: $mnt already exists; the fixture only mounts on a path it creates"
+        SPACE_MNT=$mnt SPACE_PARENT=""  # global: the EXIT cleanup runs after this function's locals are gone
+        present "$(dirname "$mnt")" || SPACE_PARENT=$(dirname "$mnt")
         sudo -n install -d -m 0755 "$mnt"
+        if [ -n "$SPACE_PARENT" ]; then rec dir "$SPACE_PARENT"; fi
+        rec dir "$mnt"
         sudo -n mount -t tmpfs -o "size=$size,mode=0755" "qaspa-fit-$case" "$mnt"
-        SPACE_MNT=$mnt  # global: the EXIT cleanup runs after this function's locals are gone
-        unmount_space() { sudo -n umount "$SPACE_MNT" 2>/dev/null; sudo -n rmdir -- "$SPACE_MNT" 2>/dev/null || true; }
+        rec mount "$mnt"
+        unmount_space() {
+            if sudo -n umount "$SPACE_MNT" 2>/dev/null; then unrec mount "$SPACE_MNT"; fi
+            if sudo -n rmdir -- "$SPACE_MNT" 2>/dev/null; then unrec dir "$SPACE_MNT"; fi
+            if [ -n "$SPACE_PARENT" ] && sudo -n rmdir -- "$SPACE_PARENT" 2>/dev/null; then unrec dir "$SPACE_PARENT"; fi
+        }
         CLEANUPS+=(unmount_space)
         helper_install "$case" "$GEN" "$SEAL" "$COMMIT" --op-id "$(new_id)"
         problems=$(field problems <<<"$out")
@@ -508,11 +525,11 @@ if [ "$MODE" = pre ]; then
         nothing_installed "$case"
         unmount_space
         unset 'CLEANUPS[${#CLEANUPS[@]}-1]'
-        ! present "$mnt" || fail "$case: fixture $mnt could not be removed"
+        ! present "$mnt" && { [ -z "$SPACE_PARENT" ] || ! present "$SPACE_PARENT"; } || fail "$case: fixture $mnt could not be removed"
     }
     space_case low-data-space /var/lib/qaspa 64m "less than 2 GiB free for $APPDIR"
     pass "i) with 64 MiB free for the data directory the install is refused in preflight ('$problems'); nothing written; fixture unmounted"
-    space_case low-node-bin-space /opt/qaspa 4m "MiB free for /opt/qaspa/node-bin"
+    space_case low-node-bin-space /opt/qaspa/node-bin 4m "MiB free for /opt/qaspa/node-bin"
     pass "i) with 4 MiB free for /opt/qaspa/node-bin the install is refused in preflight ('$problems'); nothing written; fixture unmounted"
 
     rm_dest "$GEN"

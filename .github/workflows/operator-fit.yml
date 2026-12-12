@@ -135,6 +135,13 @@ jobs:
             grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
           } | tee "$EVIDENCE/environment.txt"
           [ "$(git rev-parse HEAD)" = "$QASPA_EXPECT_COMMIT" ]
+      - name: Foreign sentinels and this run's manifest (before the run creates anything)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash operator/fit/cleanup_checks.sh plant "$EVIDENCE"
+          run_dir=$(python3 -I operator/fit/run_manifest.py init "fit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
+          echo "QASPA_FIT_RUN_DIR=$run_dir" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: node-role-${{ github.sha }}
@@ -172,17 +179,18 @@ jobs:
           # tries to read /home/runner/.config and the login fails with 401.
           grep -n '^XDG_' /etc/environment | tee "$EVIDENCE/runner-image-environment-adjustment.txt" || true
           sudo sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment
-          sudo useradd --create-home --shell /bin/bash --groups sudo qaspa-admin
-          sudo useradd --create-home --shell /bin/bash qaspa-viewer
-          printf 'qaspa-admin:%s\nqaspa-viewer:%s\n' "$admin_pw" "$viewer_pw" | sudo chpasswd
+          sudo useradd --create-home --shell /bin/bash --groups sudo qaspa-fit-admin
+          sudo useradd --create-home --shell /bin/bash qaspa-fit-viewer
+          for u in qaspa-fit-admin qaspa-fit-viewer; do python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" user "$u"; done
+          printf 'qaspa-fit-admin:%s\nqaspa-fit-viewer:%s\n' "$admin_pw" "$viewer_pw" | sudo chpasswd
           { echo "FIT_ADMIN_PASSWORD=$admin_pw"; echo "FIT_VIEWER_PASSWORD=$viewer_pw"; } >> "$GITHUB_ENV"
-          { id qaspa-admin; id qaspa-viewer; sudo -l -U qaspa-admin | tail -n 3 || true; sudo -l -U qaspa-viewer 2>&1 | tail -n 1 || true; } | tee "$EVIDENCE/accounts.txt"
+          { id qaspa-fit-admin; id qaspa-fit-viewer; sudo -l -U qaspa-fit-admin | tail -n 3 || true; sudo -l -U qaspa-fit-viewer 2>&1 | tail -n 1 || true; } | tee "$EVIDENCE/accounts.txt"
       - name: Probe Cockpit PAM login over HTTPS
         shell: bash
         run: |
           set -uo pipefail
-          for user in qaspa-admin qaspa-viewer; do
-            var=FIT_ADMIN_PASSWORD; [ "$user" = qaspa-viewer ] && var=FIT_VIEWER_PASSWORD
+          for user in qaspa-fit-admin qaspa-fit-viewer; do
+            var=FIT_ADMIN_PASSWORD; [ "$user" = qaspa-fit-viewer ] && var=FIT_VIEWER_PASSWORD
             code=$(curl -sk -o /dev/null -w '%{http_code}' -u "$user:${!var}" https://localhost:9090/cockpit/login)
             echo "cockpit login $user: HTTP $code" | tee -a "$EVIDENCE/login-probe.txt"
           done
@@ -198,6 +206,7 @@ jobs:
           # verify-node-role.sh is taken from the qualified commit (here: this checkout at that commit), as documented.
           sudo bash operator/release/verify-node-role.sh "$QASPA_NODE_ROLE_TAR" "$dest" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT" pq-devnet \
             | tee "$EVIDENCE/bootstrap-verify.log"
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" dir "$dest"
           cmp operator/release/verify-node-role.sh "$dest/operator/release/verify-node-role.sh"
           set +e
           sudo "$dest/built-cli/qaspa-operator" install --from "$dest" --expect-seal "$QASPA_EXPECT_SEAL" \
@@ -230,13 +239,16 @@ jobs:
         run: |
           set -euo pipefail
           (cd "$RUNNER_TEMP/fixture" && sha256sum --strict --quiet -c SHA256SUMS)
+          test ! -e /opt/qaspa-fit
           sudo install -d -m 0755 /opt/qaspa-fit/bin
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" dir /opt/qaspa-fit
           sudo install -m 0555 "$RUNNER_TEMP/fixture/miner-agent" /opt/qaspa-fit/bin/miner-agent
           payout=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout_address"])' testing/fixtures/pq_mining_h2_payout.json)
           sed -e "s|@MINER_BIN@|/opt/qaspa-fit/bin|g" -e "s|@PAYOUT@|$payout|g" operator/fit/qaspa-fit-miner.service \
             | sudo tee /etc/systemd/system/qaspa-fit-miner.service > /dev/null
           sudo systemctl daemon-reload
           sudo systemctl enable --now qaspa-fit-miner.service
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" unit qaspa-fit-miner.service
       - name: Shared helper contract checks
         run: bash operator/fit/contract_checks.sh "$EVIDENCE"
       - name: Settings contract checks
@@ -254,7 +266,7 @@ jobs:
           ip=$(hostname -I | awk '{print $1}')
           echo "cockpit_url=https://$ip:9090" | tee -a "$EVIDENCE/environment.txt"
           payout=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout_address"])' testing/fixtures/pq_mining_h2_payout.json)
-          python operator/fit/fit_e2e.py --url "https://$ip:9090" --admin-user qaspa-admin --viewer-user qaspa-viewer \
+          python operator/fit/fit_e2e.py --url "https://$ip:9090" --admin-user qaspa-fit-admin --viewer-user qaspa-fit-viewer \
             --expect-commit "$QASPA_EXPECT_COMMIT" --payout "$payout" --evidence "$EVIDENCE/browser" 2>&1 | tee "$EVIDENCE/browser-fit.log"
           python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["result"], r["browser"], r.get("admin_access_path")); sys.exit(r["result"]!="PASS")' "$EVIDENCE/browser/fit-receipt.json" \
             | tee -a "$EVIDENCE/environment.txt"
@@ -282,6 +294,8 @@ jobs:
           systemctl cat qaspa-node.service > "$EVIDENCE/unit-qaspa-node.txt"
           pid=$(systemctl show qaspa-node.service -p MainPID --value); [ "$pid" != 0 ] && tr '\0' ' ' < "/proc/$pid/cmdline" > "$EVIDENCE/effective-argv.txt"
           printf -- '- Operator fit: %s\n' "$(tail -n 1 "$EVIDENCE/environment.txt")" >> "$GITHUB_STEP_SUMMARY"
+      - name: Cleanup by this run's manifest (foreign sentinels, a concurrent run and a tampered manifest)
+        run: bash operator/fit/cleanup_checks.sh run "$EVIDENCE" "$QASPA_FIT_RUN_DIR"
       - name: Upload fit evidence
         if: always()
         uses: actions/upload-artifact@v4

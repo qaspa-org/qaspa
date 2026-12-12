@@ -5,7 +5,11 @@ set -euo pipefail
 EVIDENCE=${1:?evidence dir}
 H=/usr/local/bin/qaspa-operator
 UNIT=qaspa-node.service
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 mkdir -p "$EVIDENCE"
+# Run manifest (Goal §5): every resource this script creates is recorded while QASPA_FIT_RUN_DIR is set.
+rec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" add "$QASPA_FIT_RUN_DIR" "$@"; }
+unrec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" release "$QASPA_FIT_RUN_DIR" "$@"; }
 log() { echo "$*" | tee -a "$EVIDENCE/contract-checks.log"; }
 pass() { log "PASS $*"; }
 fail() { log "FAIL $*"; exit 1; }
@@ -84,19 +88,22 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
 # outlives the helper's 150s client deadline. Check the durable uncertain receipt
 # and refusal to replace the manager job, then clean up only this fixture.
 (
-    fixture=$(mktemp -d)
+    fixture=$(mktemp -d /var/tmp/qaspa-fit-contract.XXXXXXXX)
+    rec dir "$fixture"
     slow="qaspa-fit-pending-$(cat /proc/sys/kernel/random/uuid).service"
     unit_file="/run/systemd/system/$slow"
     cleanup() {
         sudo -n systemctl stop "$slow" >/dev/null 2>&1 || true
         sudo -n rm -f "$unit_file"
         sudo -n systemctl daemon-reload
-        sudo -n rm -rf "$fixture"
+        unrec unit "$slow"
+        sudo -n rm -rf "$fixture" && unrec dir "$fixture"
     }
     trap cleanup EXIT
     printf '[Service]\nType=simple\nExecStartPre=/bin/sleep 240\nExecStart=/bin/sleep infinity\nTimeoutStartSec=300s\n' \
         | sudo -n tee "$unit_file" >/dev/null
     sudo -n systemctl daemon-reload
+    rec unit "$slow"
     python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c.update(unit=sys.argv[1], state_dir=sys.argv[2]); json.dump(c, open(sys.argv[3],"w"))' \
         "$slow" "$fixture/state" "$fixture/config.json"
     slow_id=$(cat /proc/sys/kernel/random/uuid)
@@ -122,7 +129,8 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
 # Exercise the real gRPC identity check with a separate local simnet node.
 # The configured expected profile stays pq-devnet; never touch the pilot data.
 (
-    fixture=$(mktemp -d)
+    fixture=$(mktemp -d /var/tmp/qaspa-fit-contract.XXXXXXXX)
+    rec dir "$fixture"
     wrong="qaspa-fit-identity-$(cat /proc/sys/kernel/random/uuid).service"
     unit_file="/run/systemd/system/$wrong"
     # The installed node-bin comes from the helper's install record, not from the test checkout.
@@ -137,7 +145,8 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
         sudo -n systemctl stop "$wrong" >/dev/null 2>&1 || true
         sudo -n rm -f "$unit_file"
         sudo -n systemctl daemon-reload
-        sudo -n rm -rf "$fixture"
+        unrec unit "$wrong"
+        sudo -n rm -rf "$fixture" && unrec dir "$fixture"
     }
     trap cleanup EXIT
     [ -x "$node_bin" ] || fail "wrong-network fixture node binary missing"
@@ -147,6 +156,7 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
         | sudo -n tee "$unit_file" >/dev/null
     python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c.update(unit=sys.argv[1], appdir=sys.argv[2]+"/node", state_dir=sys.argv[2]+"/state", rpc_url="grpc://127.0.0.1:19610"); json.dump(c, open(sys.argv[2]+"/config.json","w"))' "$wrong" "$fixture"
     sudo -n systemctl daemon-reload
+    rec unit "$wrong"
     sudo -n systemctl start "$wrong"
     observe_wrong() {
         local attempt
@@ -179,14 +189,15 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
 )
 
 
-bad=$(mktemp)
+bad=$(mktemp /var/tmp/qaspa-fit-config.XXXXXXXX)
+rec file "$bad"
 python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c["extra"]=1; json.dump(c, open(sys.argv[1],"w"))' "$bad"
 run "$H" --config "$bad" status
 [ "$code" = 2 ] && [ "$(field result <<<"$out")" = invalid_config ] || fail "unknown config field: $out"
 python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c["unit"]="ssh.service"; json.dump(c, open(sys.argv[1],"w"))' "$bad"
 run sudo -n "$H" --config "$bad" act stop
 [ "$code" = 2 ] && [ "$(field result <<<"$out")" = invalid_config ] || fail "foreign unit config: $out"
-rm -f "$bad"
+rm -f "$bad" && unrec file "$bad"
 pass "unknown config fields and non-Qaspa units are rejected before any action"
 
 ip=$(hostname -I | awk '{print $1}')
