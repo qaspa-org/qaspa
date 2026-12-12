@@ -8,6 +8,7 @@
 mod install;
 mod observe;
 mod settings;
+mod update;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use observe::{boot_id, now_ms, timestamp};
@@ -66,6 +67,13 @@ enum Cmd {
         #[command(subcommand)]
         command: ConfigCmd,
     },
+    /// Update the installed instance to another verified node-role artifact (data and settings kept)
+    Update {
+        #[command(flatten)]
+        to: UpdateArgs,
+        #[command(flatten)]
+        op: OpArgs,
+    },
     /// Install the node role from a verified extraction of the sealed node-role artifact
     Install {
         /// Directory produced by verify-node-role.sh (read-only, verified)
@@ -80,6 +88,19 @@ enum Cmd {
         #[arg(long)]
         op_id: Option<String>,
     },
+}
+
+#[derive(clap::Args, Clone)]
+struct UpdateArgs {
+    /// The sealed node-role tar of B; verified by the installed artifact's own verifier before use
+    #[arg(long)]
+    artifact: PathBuf,
+    /// SHA-256 of B's artifact-inputs.sha256, obtained out of band
+    #[arg(long)]
+    expect_seal: String,
+    /// B's qualified source commit, obtained out of band
+    #[arg(long)]
+    expect_commit: String,
 }
 
 #[derive(clap::Args, Clone)]
@@ -841,7 +862,21 @@ async fn run(cli: &Cli) -> (Value, u8) {
         Cmd::Journal { lines } => (observe::journal_view(&config.unit, *lines), 0),
         Cmd::Op { id } => operation_view(&config, id.as_deref()),
         Cmd::Config { command: ConfigCmd::Show } => (config_view(&config, &observe::service_view(&config.unit)), 0),
-        Cmd::Act { .. } | Cmd::Config { .. } if !is_root() => refused_not_root(),
+        Cmd::Act { .. } | Cmd::Config { .. } | Cmd::Update { .. } if !is_root() => refused_not_root(),
+        Cmd::Update { to, op } if op.detach => {
+            let params = update::params(&to.artifact, &to.expect_seal, &to.expect_commit);
+            let args = vec![
+                "update".into(),
+                "--artifact".into(),
+                to.artifact.to_string_lossy().into_owned(),
+                "--expect-seal".into(),
+                to.expect_seal.clone(),
+                "--expect-commit".into(),
+                to.expect_commit.clone(),
+            ];
+            detach(cli, &config, Action::Update, params, op, args).await
+        }
+        Cmd::Update { to, op } => update::update(&config, &to.artifact, &to.expect_seal, &to.expect_commit, op).await,
         Cmd::Act { action, op } if op.detach => {
             let args = vec!["act".into(), Action::from(*action).verb().into()];
             detach(cli, &config, (*action).into(), json!({}), op, args).await

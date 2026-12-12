@@ -276,3 +276,158 @@ jobs:
           path: fit-evidence
           if-no-files-found: warn
           retention-days: 14
+
+  # Artifact A for the update A -> B: the parent commit, built and sealed with its own tooling.
+  build-a:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_INCREMENTAL: '0'
+    outputs:
+      ready: ${{ steps.a.outputs.ready }}
+      commit: ${{ steps.seal.outputs.commit }}
+      seal: ${{ steps.seal.outputs.seal }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Select A = parent commit
+        id: a
+        shell: bash
+        run: |
+          set -euo pipefail
+          a=$(git rev-parse HEAD^)
+          git worktree add --detach "$RUNNER_TEMP/a" "$a"
+          echo "A_DIR=$RUNNER_TEMP/a" >> "$GITHUB_ENV"
+          # A must itself be able to perform the update (A's installed helper verifies and switches to B).
+          if [ -f "$RUNNER_TEMP/a/operator/release/build-node-role.py" ] && grep -q 'mod update;' "$RUNNER_TEMP/a/operator/helper/src/main.rs"; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "### Update A -> B: NOT RUN (A = $a has no node-role update support)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: arduino/setup-protoc@v3
+        if: steps.a.outputs.ready == 'true'
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+        if: steps.a.outputs.ready == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.a.outputs.ready == 'true'
+        with:
+          key: operator-fit-a
+          workspaces: ${{ runner.temp }}/a
+      - name: Build and seal A
+        id: seal
+        if: steps.a.outputs.ready == 'true'
+        shell: bash
+        working-directory: ${{ runner.temp }}/a
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator --bin kaspad --bin kaspa-cli --bin qaspa-operator
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          mkdir -p "$RUNNER_TEMP/a-bin"
+          install -m 0755 "$target_dir"/release/{kaspad,kaspa-cli,qaspa-operator} "$RUNNER_TEMP/a-bin/"
+          python3 operator/release/build-node-role.py --repo "$PWD" --bin-dir "$RUNNER_TEMP/a-bin" --out "$RUNNER_TEMP/a-out"
+          . "$RUNNER_TEMP/a-out/node-role.env"
+          echo "commit=$QASPA_EXPECT_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "seal=$QASPA_EXPECT_SEAL" >> "$GITHUB_OUTPUT"
+          echo "- artifact A: commit \`$QASPA_EXPECT_COMMIT\` seal \`$QASPA_EXPECT_SEAL\`" >> "$GITHUB_STEP_SUMMARY"
+          rm "$RUNNER_TEMP/a-out/node-role.env"
+      - uses: actions/upload-artifact@v4
+        if: steps.a.outputs.ready == 'true'
+        with:
+          name: node-role-a-${{ github.sha }}
+          path: ${{ runner.temp }}/a-out
+          if-no-files-found: error
+          retention-days: 14
+
+  # Update A -> B on a fresh VM, both from sealed artifacts; A's installed helper performs the update.
+  update:
+    needs: [build, build-a]
+    if: needs.build-a.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      EVIDENCE: ${{ github.workspace }}/update-evidence
+      A_COMMIT: ${{ needs.build-a.outputs.commit }}
+      A_SEAL: ${{ needs.build-a.outputs.seal }}
+      B_COMMIT: ${{ needs.build.outputs.commit }}
+      B_SEAL: ${{ needs.build.outputs.seal }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        with:
+          name: node-role-a-${{ github.sha }}
+          path: ${{ runner.temp }}/a
+      - uses: actions/download-artifact@v4
+        with:
+          name: node-role-${{ github.sha }}
+          path: ${{ runner.temp }}/b
+      - uses: actions/download-artifact@v4
+        with:
+          name: fit-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/fixture
+      - name: Install A through the first trusted step (A's own verifier and helper)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          { echo "A=$A_COMMIT seal $A_SEAL"; echo "B=$B_COMMIT seal $B_SEAL"; echo "controller=$(git rev-parse HEAD)"
+            echo "image=${ImageOS:-unknown} ${ImageVersion:-unknown}"; uname -srm; systemctl --version | head -1; } | tee "$EVIDENCE/environment.txt"
+          [ "$A_COMMIT" != "$B_COMMIT" ]
+          a_tar="$RUNNER_TEMP/a/qaspa-node-role-$A_COMMIT.tar"
+          sha256sum "$a_tar" "$RUNNER_TEMP/b/qaspa-node-role-$B_COMMIT.tar" | tee "$EVIDENCE/artifact-tars.sha256"
+          # The first trusted step for A uses A's verifier from A's commit, as an operator installing A would.
+          git show "$A_COMMIT:operator/release/verify-node-role.sh" > "$RUNNER_TEMP/verify-a.sh"
+          dest=/var/tmp/qaspa-node-role-$A_COMMIT
+          sudo bash "$RUNNER_TEMP/verify-a.sh" "$a_tar" "$dest" "$A_SEAL" "$A_COMMIT" pq-devnet | tee "$EVIDENCE/verify-a.log"
+          sudo "$dest/built-cli/qaspa-operator" install --from "$dest" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" | tee "$EVIDENCE/install-a.json"
+          for i in $(seq 1 120); do
+            qaspa-operator status > "$EVIDENCE/status-a.json" && python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s["chain"].get("identity",{}).get("match") else 1)' "$EVIDENCE/status-a.json" && break
+            sleep 1
+          done
+          python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s["chain"]["identity"]["match"] and s["install"]["artifact"]["commit"]==sys.argv[2], s' "$EVIDENCE/status-a.json" "$A_COMMIT"
+      - name: Fixture miner (test fixture, outside the node role)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/fixture" && sha256sum --strict --quiet -c SHA256SUMS)
+          sudo install -d -m 0755 /opt/qaspa-fit/bin
+          sudo install -m 0555 "$RUNNER_TEMP/fixture/miner-agent" /opt/qaspa-fit/bin/miner-agent
+          payout=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout_address"])' testing/fixtures/pq_mining_h2_payout.json)
+          sed -e "s|@MINER_BIN@|/opt/qaspa-fit/bin|g" -e "s|@PAYOUT@|$payout|g" operator/fit/qaspa-fit-miner.service \
+            | sudo tee /etc/systemd/system/qaspa-fit-miner.service > /dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now qaspa-fit-miner.service
+      - name: Update A -> B, rejected updates, failed B and interruption
+        run: |
+          bash operator/fit/update_checks.sh "$EVIDENCE" \
+            "$RUNNER_TEMP/a/qaspa-node-role-$A_COMMIT.tar" "$A_SEAL" "$A_COMMIT" \
+            "$RUNNER_TEMP/b/qaspa-node-role-$B_COMMIT.tar" "$B_SEAL" "$B_COMMIT"
+      - name: Collect host logs
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          qaspa-operator status > "$EVIDENCE/status-final.json"
+          sudo cat /var/lib/qaspa-operator/operations.json > "$EVIDENCE/operations.json"
+          sudo cat /var/lib/qaspa-operator/instance.json > "$EVIDENCE/instance.json"
+          sudo journalctl -u qaspa-node.service --no-pager -n 600 > "$EVIDENCE/journal-qaspa-node.txt"
+          sudo journalctl -u 'qaspa-operator-op-*' --no-pager -n 400 > "$EVIDENCE/journal-ops.txt"
+          systemctl cat qaspa-node.service > "$EVIDENCE/unit-qaspa-node.txt"
+          ls -la /opt/qaspa/node-bin/ /opt/qaspa/node-bin/* > "$EVIDENCE/node-bin.txt" 2>&1
+      - name: Upload update evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: operator-update-${{ github.sha }}
+          path: update-evidence
+          if-no-files-found: warn
+          retention-days: 14

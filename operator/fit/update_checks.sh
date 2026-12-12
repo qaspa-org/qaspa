@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+# Installed update A -> B of the owned node instance (operator contract v1 §B/§D/§E, Goal §4 failure matrix).
+# Run as the test controller (runner user) with sudo -n, after the normal bootstrap of A with the node and the
+# fixture miner running:
+#   update_checks.sh EVIDENCE A_TAR A_SEAL A_COMMIT B_TAR B_SEAL B_COMMIT
+# A and B are different real commits (A = B's parent). Negative cases use artifacts re-sealed from a B extraction
+# with operator/release/build-node-role.py reseal (NEGATIVE TESTS ONLY); case 4 is a SYNTHETIC failing B whose
+# kaspad is a copy of /usr/bin/false. Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
+# line in $EVIDENCE/update-checks.log; the first failure stops the script. Only this run's scratch dir is removed;
+# nothing under /opt/qaspa is deleted.
+set -euo pipefail
+EVIDENCE=${1:?usage: update_checks.sh EVIDENCE A_TAR A_SEAL A_COMMIT B_TAR B_SEAL B_COMMIT}
+A_TAR=${2:?A tar}
+A_SEAL=${3:?A seal}
+A_COMMIT=${4:?A commit}
+B_TAR=${5:?B tar}
+B_SEAL=${6:?B seal}
+B_COMMIT=${7:?B commit}
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+BUILD=$REPO/operator/release/build-node-role.py
+H=/usr/local/bin/qaspa-operator
+UNIT=qaspa-node.service
+UNIT_FILE=/etc/systemd/system/$UNIT
+APPDIR=/var/lib/qaspa/node
+STATE=/var/lib/qaspa-operator
+INSTANCE=$STATE/instance.json
+NODE_ENV=/etc/qaspa/node.env
+NODE_BINS=/opt/qaspa/node-bin
+A_SHORT=${A_COMMIT:0:7}
+B_SHORT=${B_COMMIT:0:7}
+
+mkdir -p "$EVIDENCE"
+JSONL=$EVIDENCE/update-checks.jsonl
+log() { echo "$*" | tee -a "$EVIDENCE/update-checks.log"; }
+pass() { log "PASS $*"; }
+fail() { log "FAIL $*"; exit 1; }
+for s in "$A_SEAL" "$B_SEAL"; do [[ "$s" =~ ^[0-9a-f]{64}$ ]] || fail "seal must be 64 lowercase hex: $s"; done
+for c in "$A_COMMIT" "$B_COMMIT"; do [[ "$c" =~ ^[0-9a-f]{40}$ ]] || fail "commit must be 40 lowercase hex: $c"; done
+[ "$A_COMMIT" != "$B_COMMIT" ] && [ "$A_SHORT" != "$B_SHORT" ] || fail "A and B must be different commits with different short hashes"
+[ -f "$A_TAR" ] && [ -f "$B_TAR" ] && [ -f "$BUILD" ] || fail "missing A tar, B tar or $BUILD"
+B_TAR=$(cd "$(dirname "$B_TAR")" && pwd)/$(basename "$B_TAR")
+
+# obs CASE KEY VALUE [KEY VALUE ...]: one JSON line; a VALUE that is a JSON object/array is embedded as JSON.
+obs() {
+    python3 -I -c 'import json,sys
+a=sys.argv[1:]; rec={"case":a[0]}
+for k,v in zip(a[1::2],a[2::2]):
+    try: rec[k]=json.loads(v) if v[:1] in "{[" and v else v
+    except ValueError: rec[k]=v
+print(json.dumps(rec, sort_keys=True))' "$@" >> "$JSONL"
+}
+# field PATH: a dotted path in a JSON document on stdin (a whole file, or the last line of helper output).
+field() { python3 -I -c 'import json,sys
+t=sys.stdin.read().strip()
+try: v=json.loads(t) if t else {}
+except ValueError: v=json.loads(t.splitlines()[-1])
+for k in sys.argv[1].split("."): v = v.get(k) if isinstance(v, dict) else None
+print("" if v is None else (json.dumps(v) if isinstance(v, (bool, list, dict)) else v))' "$1"; }
+inv() { systemctl show "$UNIT" -p InvocationID --value; }
+active() { systemctl show "$UNIT" -p ActiveState --value; }
+new_id() { cat /proc/sys/kernel/random/uuid; }
+present() { sudo -n test -e "$1" || sudo -n test -L "$1"; }
+rsha() { sudo -n cat "$1" | sha256sum | cut -c1-64; }
+exec_path() { systemctl show "$UNIT" -p ExecStart --value | grep -o 'path=[^ ;]*' | head -n 1 | cut -d= -f2; }
+# run CMD...: code/out, the result line recorded under the current case
+run() { set +e; out=$("$@" 2>>"$EVIDENCE/update-checks.stderr"); code=$?; set -e; }
+update() { run sudo -n "$H" update "$@"; }
+
+SCR=$(mktemp -d /var/tmp/qaspa-fit-update.XXXXXXXX)
+chmod 0755 "$SCR"
+cleanup() {
+    if [[ "$SCR" == /var/tmp/qaspa-fit-update.* ]] && [ -d "$SCR" ]; then
+        sudo -n chmod -R u+w "$SCR" && sudo -n rm -rf -- "$SCR"
+    fi
+}
+trap cleanup EXIT
+mkdir "$SCR/tool"
+cat > "$SCR/tool/fixture.py" <<'PY'
+"""Edits of an extracted B for negative update fixtures (stdlib only, never imports from the artifact)."""
+import hashlib, json, os, shutil, sys, tarfile
+
+
+def norm(name):
+    while name.startswith("./"):
+        name = name[2:]
+    return name
+
+
+def extract(src, dest):
+    os.makedirs(dest)
+    with tarfile.open(src, "r:") as t:
+        for m in t.getmembers():
+            name = norm(m.name)
+            if not name or name.startswith("/") or ".." in name.split("/") or not (m.isreg() or m.isdir()):
+                raise SystemExit(f"unexpected member {m.name!r}")
+            path = os.path.join(dest, name)
+            if m.isdir():
+                os.makedirs(path, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(t.extractfile(m).read())
+            os.chmod(path, 0o755 if m.mode & 0o111 else 0o644)
+
+
+def seal(src):
+    with tarfile.open(src, "r:") as t:
+        for m in t.getmembers():
+            if norm(m.name) == "artifact-inputs.sha256":
+                return hashlib.sha256(t.extractfile(m).read()).hexdigest()
+    raise SystemExit("no artifact-inputs.sha256")
+
+
+def manifest(root, edit):
+    path = os.path.join(root, "release-manifest.json")
+    with open(path) as f:
+        value = json.load(f)
+    report = edit(value)
+    with open(path, "w") as f:
+        f.write(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    return report
+
+
+def set_commit(root, commit):
+    old = open(os.path.join(root, "source.txt")).read().strip()
+    with open(os.path.join(root, "source.txt"), "w") as f:
+        f.write(commit + "\n")
+    def edit(m):
+        m["source"]["commit"] = commit
+    manifest(root, edit)
+    return {"source_commit": [old, commit]}
+
+
+if __name__ == "__main__":
+    cmd, args = sys.argv[1], sys.argv[2:]
+    if cmd == "extract":
+        extract(*args)
+        print(json.dumps({"extracted": args[0], "dest": args[1]}))
+    elif cmd == "seal":
+        print(seal(*args))
+    elif cmd == "operator-profile":
+        def edit(m):
+            before = m["profile"]["operator_profile"]
+            m["profile"]["operator_profile"] = args[1]
+            return {"operator_profile": [before, args[1]]}
+        print(json.dumps(manifest(args[0], edit)))
+    elif cmd == "db-version":
+        def edit(m):
+            before = m["node_db_version"]
+            m["node_db_version"] = int(args[1])
+            return {"node_db_version": [before, int(args[1])]}
+        print(json.dumps(manifest(args[0], edit)))
+    elif cmd == "failing-kaspad":
+        root, commit = args
+        target = os.path.join(root, "built-cli", "kaspad")
+        shutil.copyfile("/usr/bin/false", target)
+        os.chmod(target, 0o755)
+        print(json.dumps({"synthetic": "built-cli/kaspad is a copy of /usr/bin/false", **set_commit(root, commit)}))
+    else:
+        raise SystemExit(f"unknown command {cmd}")
+PY
+fx() { python3 -I "$SCR/tool/fixture.py" "$@"; }
+# resealed NAME EDIT-ARGS...: extract B, apply one fixture edit, reseal; sets fix_tar/fix_seal
+resealed() {
+    local name=$1 report
+    shift
+    report=$(fx extract "$B_TAR" "$SCR/x-$name" && fx "$1" "$SCR/x-$name" "${@:2}") || fail "$name: fixture edit failed"
+    mkdir "$SCR/out-$name"
+    reseal_out=$(cd "$SCR" && python3 "$BUILD" reseal --dir "$SCR/x-$name" --out "$SCR/out-$name" 2>&1) || fail "$name: reseal failed: $reseal_out"
+    fix_tar=$(find "$SCR/out-$name" -maxdepth 1 -name '*.tar' -print)
+    [ "$(wc -l <<<"$fix_tar")" = 1 ] && [ -f "$fix_tar" ] || fail "$name: reseal did not produce exactly one tar"
+    fix_seal=$(fx seal "$fix_tar") || fail "$name: no seal in the re-sealed tar"
+    sudo -n rm -rf -- "$SCR/x-$name"
+    obs "$name" step fixture edit "$report" reseal "$reseal_out" tar "$fix_tar" seal "$fix_seal"
+}
+
+wait_identity() { # CASE SHORT: identity match and server_version ending in SHORT within 240s; sets status
+    local s
+    for _ in $(seq 1 240); do
+        s=$("$H" status) || true
+        if [ "$(field chain.status <<<"$s")" = ok ] && [ "$(field chain.identity.match <<<"$s")" = true ] \
+            && [[ "$(field chain.identity.server_version <<<"$s")" == *"$2" ]]; then
+            status=$s
+            return 0
+        fi
+        sleep 1
+    done
+    fail "$1: node did not report identity match with server_version *$2 within 240s: $(field chain <<<"$s")"
+}
+settle() { # CASE: no systemd job pending and a settled ActiveState, within 300s
+    local job state
+    for _ in $(seq 1 300); do
+        job=$(systemctl show "$UNIT" -p Job --value)
+        state=$(active)
+        if { [ -z "$job" ] || [ "$job" = 0 ]; } && [[ "$state" == active || "$state" == inactive || "$state" == failed ]]; then
+            return 0
+        fi
+        sleep 1
+    done
+    fail "$1: unit not settled after 300s (job $job, state $state)"
+}
+# Fingerprint of A's installation that a refused update must leave unchanged.
+fingerprint() {
+    echo "instance_sha=$(rsha "$INSTANCE")"
+    echo "unit_sha=$(rsha "$UNIT_FILE")"
+    echo "env_sha=$(rsha "$NODE_ENV")"
+    echo "link=$(readlink /usr/local/bin/qaspa-operator)"
+    echo "appdir_inode=$(sudo -n stat -c %i "$APPDIR")"
+    echo "marker=$(sudo -n cat "$APPDIR/.qaspa-instance")"
+    echo "invocation=$(inv)"
+    echo "active=$(active)"
+    echo "exec=$(exec_path)"
+}
+expect_refused_unchanged() { # CASE TARGET-COMMIT MESSAGE-SUBSTRING BEFORE-FINGERPRINT
+    local after msg
+    msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
+    after=$(fingerprint)
+    obs "$1" step result exit "$code" result "$(tail -n 1 <<<"$out")" fingerprint_after "$after"
+    [ "$code" = 3 ] && { [ "$(field result <<<"$out")" = refused ] || [ "$(field operation.outcome <<<"$out")" = refused ]; } \
+        && [[ "$msg" == *"$3"* ]] || fail "$1: expected refusal mentioning '$3': $code $out"
+    [ "$after" = "$4" ] || fail "$1: A changed: $(diff <(echo "$4") <(echo "$after") || true)"
+    ! present "$NODE_BINS/$2" || fail "$1: $NODE_BINS/$2 was created"
+    ! present "$STATE/staging/$2" || fail "$1: $STATE/staging/$2 was left behind"
+}
+
+# --- 0. baseline ----------------------------------------------------------------------------------
+wait_identity baseline "$A_SHORT"
+[ "$(sudo -n cat "$INSTANCE" | field artifact.commit)" = "$A_COMMIT" ] && [[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] \
+    && [ "$(active)" = active ] || fail "baseline: A is not the running owned instance: $(exec_path)"
+rev=$("$H" config show | field revision)
+run sudo -n "$H" config set maxinpeers=17 --base-revision "$rev" --restart --op-id "$(new_id)"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "baseline: config set maxinpeers=17: $code $out"
+wait_identity baseline "$A_SHORT"
+base=$(fingerprint)
+base_id=$(sudo -n cat "$INSTANCE" | field id)
+base_marker=$(sed -n 's/^marker=//p' <<<"$base")
+base_inode=$(sed -n 's/^appdir_inode=//p' <<<"$base")
+base_env=$(sed -n 's/^env_sha=//p' <<<"$base")
+base_daa=$(field chain.virtual_daa_score <<<"$status")
+obs baseline fingerprint "$base" instance_id "$base_id" daa "$base_daa" \
+    server_version "$(field chain.identity.server_version <<<"$status")" miner "$(systemctl is-active qaspa-fit-miner.service || true)"
+[ "$base_marker" = "$base_id" ] || fail "baseline: appdir marker $base_marker is not instance $base_id"
+pass "0) baseline: A $A_SHORT running from node-bin/A with identity match, maxinpeers=17 applied, DAA $base_daa"
+
+# --- 1. invalid seal --------------------------------------------------------------------------------
+bad_seal=${B_SEAL%?}$([ "${B_SEAL: -1}" = 0 ] && echo 1 || echo 0)
+before=$(fingerprint)
+update --artifact "$B_TAR" --expect-seal "$bad_seal" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+expect_refused_unchanged invalid-seal "$B_COMMIT" "artifact rejected" "$before"
+pass "1) update with an invalid seal is refused ('$(field operation.message <<<"$out")'); A unchanged, no node-bin/B or staging/B"
+
+# --- 2. wrong profile -------------------------------------------------------------------------------
+resealed wrong-profile operator-profile pq-testnet
+before=$(fingerprint)
+update --artifact "$fix_tar" --expect-seal "$fix_seal" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+expect_refused_unchanged wrong-profile "$B_COMMIT" "artifact rejected" "$before"
+pass "2) a re-sealed B for operator_profile pq-testnet is refused ('$(field operation.message <<<"$out")'); A unchanged"
+
+# --- 3. unsupported DB transition ---------------------------------------------------------------------
+a_db=$(sudo -n cat "$INSTANCE" | field artifact.node_db_version)
+[[ "$a_db" =~ ^[0-9]+$ ]] && [ "$a_db" -gt 1 ] || fail "3) A's node_db_version $a_db cannot be lowered"
+resealed lower-db db-version "$((a_db - 1))"
+before=$(fingerprint)
+update --artifact "$fix_tar" --expect-seal "$fix_seal" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+expect_refused_unchanged lower-db "$B_COMMIT" "unsupported DB transition" "$before"
+pass "3) a B declaring node DB v$((a_db - 1)) over data v$a_db is refused as an unsupported DB transition; A unchanged"
+
+# --- 4. SYNTHETIC failing B (kaspad = /usr/bin/false), same node DB: A restored -------------------------
+synthetic=$(printf 'qaspa-fit-failing-b' | sha1sum | cut -c1-40)
+resealed synthetic-failing-b failing-kaspad "$synthetic"
+inv4=$(inv)
+update --artifact "$fix_tar" --expect-seal "$fix_seal" --expect-commit "$synthetic" --op-id "$(new_id)"
+msg=$(field operation.message <<<"$out")
+obs synthetic-failing-b step result synthetic true exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 1 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = failed ] \
+    && [[ "$msg" == *"same node DB"* ]] && [[ "$msg" == *"A restored (succeeded"* ]] || fail "4) synthetic failing B: $code $out"
+settle synthetic-failing-b
+wait_identity synthetic-failing-b "$A_SHORT"
+after=$(fingerprint)
+daa4=$(field chain.virtual_daa_score <<<"$status")
+obs synthetic-failing-b fingerprint_after "$after" daa "$daa4" node_bin "$(sudo -n ls -ld "$NODE_BINS/$synthetic" "$NODE_BINS/$synthetic"/* 2>&1)"
+[[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] && [ "$(active)" = active ] && [ "$(inv)" != "$inv4" ] \
+    && [ "$(sed -n 's/^marker=//p' <<<"$after")" = "$base_marker" ] && [ "$(sed -n 's/^appdir_inode=//p' <<<"$after")" = "$base_inode" ] \
+    && [ "$(sed -n 's/^env_sha=//p' <<<"$after")" = "$base_env" ] && [ "$(sudo -n cat "$INSTANCE" | field artifact.commit)" = "$A_COMMIT" ] \
+    && [ "$daa4" -ge "$base_daa" ] || fail "4) A not restored intact: $(exec_path) $(active) $after"
+sudo -n test -d "$NODE_BINS/$synthetic" && [ -z "$(sudo -n find "$NODE_BINS/$synthetic" -perm /0222 -print -quit)" ] \
+    || fail "4) synthetic node-bin $NODE_BINS/$synthetic missing or writable"
+pass "4) SYNTHETIC failing B: final/failed, A restored from node-bin/A with a new invocation and identity $A_SHORT; data, marker, settings kept; synthetic node-bin kept read-only"
+
+# --- 5. interrupted update to the real B ---------------------------------------------------------------
+x_id=$(new_id)
+update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$x_id" --detach
+[ "$code" = 0 ] || fail "5) detached update submission: $code $out"
+switching=""
+deadline=$((SECONDS + 300))
+polls=0
+while [ "$SECONDS" -lt "$deadline" ]; do
+    if [ "$(sudo -n cat "$INSTANCE" | field update.stage)" = switching ]; then switching=yes; break; fi
+    polls=$((polls + 1))
+    if [ $((polls % 25)) = 0 ]; then
+        run "$H" op --id "$x_id"
+        [ "$(field operation.state <<<"$out")" != final ] || fail "5) interruption not exercised: X final before switching was observed: $out"
+    fi
+    sleep 0.2
+done
+[ -n "$switching" ] || fail "5) instance.json never showed update.stage=switching within 300s"
+run "$H" op --id "$x_id"
+pre_kill=$out
+[ "$(field operation.state <<<"$pre_kill")" = pending ] || fail "5) interruption not exercised: X is $(field operation.state <<<"$pre_kill") before the kill"
+sudo -n systemctl kill --signal=SIGKILL "qaspa-operator-op-$x_id.service" || fail "5) could not kill the worker unit (already gone?)"
+obs interrupted step kill pre_kill "$(tail -n 1 <<<"$pre_kill")" instance "$(sudo -n cat "$INSTANCE")"
+deadline=$((SECONDS + 60))
+while :; do
+    run "$H" op --id "$x_id"
+    [ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] && break
+    [ "$(field operation.state <<<"$out")" != final ] || fail "5) killed update recorded as final: $out"
+    [ "$SECONDS" -lt "$deadline" ] || fail "5) killed update not uncertain within 60s: $code $out"
+    sleep 1
+done
+pass "5) a worker killed at update.stage=switching leaves operation $x_id uncertain (exit 5)"
+settle interrupted
+inv5=$(inv)
+restarts5=$(systemctl show "$UNIT" -p NRestarts --value)
+run sudo -n "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$x_id"
+[ "$(field result <<<"$out")" = existing ] && [ "$(inv)" = "$inv5" ] && [ "$(systemctl show "$UNIT" -p NRestarts --value)" = "$restarts5" ] \
+    || fail "5) rerun of the interrupted operation ID: $code $out"
+s5=$("$H" status || true)
+obs interrupted step after exit "$code" result "$(tail -n 1 <<<"$out")" active "$(active)" exec "$(exec_path)" \
+    server_version "$(field chain.identity.server_version <<<"$s5")" instance "$(sudo -n cat "$INSTANCE")"
+pass "5) rerunning the same operation ID returns 'existing' and starts nothing; observed unit $(active) from $(exec_path), server_version $(field chain.identity.server_version <<<"$s5")"
+
+# --- 6. recovery: compatible update to B with a new operation ID -----------------------------------------
+if [ "$(active)" != active ]; then
+    run sudo -n "$H" act start --op-id "$(new_id)"
+    obs recovery step start-before-update exit "$code" result "$(tail -n 1 <<<"$out")"
+    [ "$code" = 0 ] && [ "$(active)" = active ] || fail "6) CLI start after the interruption: $code $out"
+fi
+update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+obs recovery step update exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 0 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] \
+    || fail "6) compatible update to B: $code $out"
+wait_identity recovery "$B_SHORT"
+after=$(fingerprint)
+daa6=$(field chain.virtual_daa_score <<<"$status")
+pids=$(pgrep -u qaspa -x kaspad || true)
+[ "$(wc -w <<<"$pids")" = 1 ] || fail "6) expected exactly one kaspad under qaspa, found: $pids"
+exe=$(sudo -n readlink "/proc/$pids/exe")
+obs recovery fingerprint_after "$after" daa "$daa6" kaspad_pid "$pids" kaspad_exe "$exe" instance "$(sudo -n cat "$INSTANCE")"
+[ "$(sed -n 's/^marker=//p' <<<"$after")" = "$base_marker" ] && [ "$(sed -n 's/^appdir_inode=//p' <<<"$after")" = "$base_inode" ] \
+    && [ "$(sudo -n cat "$INSTANCE" | field id)" = "$base_id" ] && [ "$(sed -n 's/^env_sha=//p' <<<"$after")" = "$base_env" ] \
+    && [ "$daa6" -ge "$base_daa" ] || fail "6) data, identity or settings changed by the update: $after"
+[ "$(readlink -f /usr/local/bin/qaspa-operator)" = "$NODE_BINS/$B_COMMIT/qaspa-operator" ] \
+    && [ "$(sudo -n cat "$INSTANCE" | field artifact.commit)" = "$B_COMMIT" ] \
+    && [ "$(sudo -n cat "$INSTANCE" | field previous_artifact.commit)" = "$A_COMMIT" ] \
+    && [ -z "$(sudo -n cat "$INSTANCE" | field update)" ] || fail "6) helper link or install record not switched to B"
+[ "$exe" = "$NODE_BINS/$B_COMMIT/kaspad" ] && [[ "$(exec_path)" == "$NODE_BINS/$B_COMMIT/"* ]] || fail "6) kaspad runs from $exe"
+sudo -n test -x "$NODE_BINS/$A_COMMIT/kaspad" || fail "6) node-bin/A was removed"
+pass "6) update A -> B succeeded after the interruption: server_version *$B_SHORT, identity match, one kaspad from node-bin/B; same data/marker/id, maxinpeers=17 kept, DAA $base_daa -> $daa6; node-bin/A kept"
+inv6=$(inv)
+run sudo -n "$H" act restart --op-id "$(new_id)"
+s6=$("$H" status || true)
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(inv)" != "$inv6" ] \
+    && [ "$(field service.status <<<"$s6")" = ok ] || fail "6) lifecycle after the update: $code $out"
+wait_identity recovery-restart "$B_SHORT"
+rev=$("$H" config show | field revision)
+run sudo -n "$H" config set maxinpeers=16 --base-revision "$rev" --restart --op-id "$(new_id)"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "6) reset maxinpeers=16: $code $out"
+wait_identity recovery-reset "$B_SHORT"
+pass "6) B's lifecycle works (act restart: new invocation, service ok); maxinpeers reset to 16"
+
+# --- 7. same commit again ------------------------------------------------------------------------------
+before=$(fingerprint)
+update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
+obs same-commit exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 3 ] && [[ "$msg" == *"already installed"* ]] && [ "$(fingerprint)" = "$before" ] || fail "7) update to the installed B: $code $out"
+pass "7) updating to the already installed B is refused ('already installed'); nothing changed"
