@@ -260,6 +260,20 @@ update --artifact "$B_TAR" --expect-seal "$bad_seal" --expect-commit "$B_COMMIT"
 expect_refused_unchanged invalid-seal "$B_COMMIT" "artifact rejected" "$before"
 pass "1) update with an invalid seal is refused ('$(field operation.message <<<"$out")'); A unchanged, no node-bin/B or staging/B"
 
+# --- 1b. path-like commit (review of ddad64ba, P1-1): invalid before it becomes a path --------------------
+before=$(fingerprint)
+listing=$(sudo -n ls -A "$STATE")
+for bad in .. ../../../.. "$(tr a-f A-F <<<"$B_COMMIT")"; do
+    update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$bad" --op-id "$(new_id)"
+    obs path-like-commit commit "$bad" exit "$code" result "$(tail -n 1 <<<"$out")"
+    [ "$code" = 2 ] && [ "$(field result <<<"$out")" = invalid ] || fail "1b) --expect-commit '$bad': $code $out"
+    update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$bad" --op-id "$(new_id)" --detach
+    [ "$code" = 2 ] && [ "$(field result <<<"$out")" = invalid ] || fail "1b) detached --expect-commit '$bad': $code $out"
+done
+[ "$(fingerprint)" = "$before" ] && [ "$(sudo -n ls -A "$STATE")" = "$listing" ] \
+    || fail "1b) a path-like commit changed the host: $(sudo -n ls -A "$STATE")"
+pass "1b) --expect-commit '..', '../../../..' and upper-case hex are invalid (exit 2), also detached; state dir and A unchanged"
+
 # --- 2. wrong profile -------------------------------------------------------------------------------
 resealed wrong-profile operator-profile pq-testnet
 before=$(fingerprint)
@@ -296,6 +310,7 @@ obs synthetic-failing-b fingerprint_after "$after" daa "$daa4" node_bin "$(sudo 
     && [ "$daa4" -ge "$base_daa" ] || fail "4) A not restored intact: $(exec_path) $(active) $after"
 sudo -n test -d "$NODE_BINS/$synthetic" && [ -z "$(sudo -n find "$NODE_BINS/$synthetic" -perm /0222 -print -quit)" ] \
     || fail "4) synthetic node-bin $NODE_BINS/$synthetic missing or writable"
+syn_tar=$fix_tar syn_seal=$fix_seal
 pass "4) SYNTHETIC failing B: final/failed, A restored from node-bin/A with a new invocation and identity $A_SHORT; data, marker, settings kept; synthetic node-bin kept read-only"
 
 # --- 5. interrupted update to the real B ---------------------------------------------------------------
@@ -340,16 +355,51 @@ obs interrupted step after exit "$code" result "$(tail -n 1 <<<"$out")" active "
     server_version "$(field chain.identity.server_version <<<"$s5")" instance "$(sudo -n cat "$INSTANCE")"
 pass "5) rerunning the same operation ID returns 'existing' and starts nothing; observed unit $(active) from $(exec_path), server_version $(field chain.identity.server_version <<<"$s5")"
 
+# --- 5b. interrupted switch, then a retry that fails (review of ddad64ba, P1-3): actual A is restored ---------
+if [ "$(active)" != active ]; then
+    run sudo -n "$H" act start --op-id "$(new_id)"
+    obs retry-fails step start-before-retry exit "$code" result "$(tail -n 1 <<<"$out")"
+    [ "$code" = 0 ] && [ "$(active)" = active ] || fail "5b) CLI start after the interruption: $code $out"
+fi
+unit_points=$(grep -o "$NODE_BINS/[0-9a-f]*/kaspad" "$UNIT_FILE" | head -n 1)
+prev_points=$(sudo -n grep -o "$NODE_BINS/[0-9a-f]*/kaspad" "$STATE/unit.prev" | head -n 1 || true)
+max5=$(sudo -n cat "$INSTANCE" | field max_node_db_version)
+update --artifact "$syn_tar" --expect-seal "$syn_seal" --expect-commit "$synthetic" --op-id "$(new_id)"
+msg=$(field operation.message <<<"$out")
+obs retry-fails step result exit "$code" result "$(tail -n 1 <<<"$out")" unit_before "$unit_points" unit_prev_before "$prev_points" \
+    max_db_before "$max5"
+[ "$code" = 1 ] && [ "$(field operation.outcome <<<"$out")" = failed ] && [[ "$msg" == *"A restored (succeeded"* ]] \
+    || fail "5b) failing retry after the interruption: $code $out"
+settle retry-fails
+wait_identity retry-fails A
+[[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] && [ "$(active)" = active ] \
+    && [ "$(sudo -n grep -o "$NODE_BINS/[0-9a-f]*/kaspad" "$STATE/unit.prev" | head -n 1)" = "$NODE_BINS/$A_COMMIT/kaspad" ] \
+    && [ "$(sudo -n cat "$INSTANCE" | field artifact.commit)" = "$A_COMMIT" ] || fail "5b) actual A not restored: $(exec_path) $(active)"
+pass "5b) after the interrupted switch (unit then pointed at $unit_points), a failing retry restores actual A from node-bin/A; unit.prev still A's"
+
 # --- 6. recovery: compatible update to B with a new operation ID -----------------------------------------
 if [ "$(active)" != active ]; then
     run sudo -n "$H" act start --op-id "$(new_id)"
     obs recovery step start-before-update exit "$code" result "$(tail -n 1 <<<"$out")"
     [ "$code" = 0 ] && [ "$(active)" = active ] || fail "6) CLI start after the interruption: $code $out"
 fi
+# Publication faults (review of ddad64ba, P2-5): B runs verified but the page or the helper link cannot move. Each is a
+# failed update that keeps the record on A (stage finalizing); the next retry publishes without restarting B.
+for fault in publish-cockpit link-helper; do
+    run sudo -n env QASPA_OPERATOR_FAULT=$fault "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+    obs publication-fault fault "$fault" exit "$code" result "$(tail -n 1 <<<"$out")" instance "$(sudo -n cat "$INSTANCE")"
+    [ "$code" = 1 ] && [ "$(field operation.outcome <<<"$out")" = failed ] && [[ "$(field operation.message <<<"$out")" == *"injected fault at $fault"* ]] \
+        && [ "$(sudo -n cat "$INSTANCE" | field update.stage)" = finalizing ] && [ "$(sudo -n cat "$INSTANCE" | field artifact.commit)" = "$A_COMMIT" ] \
+        && [[ "$(exec_path)" == "$NODE_BINS/$B_COMMIT/"* ]] || fail "6) publication fault $fault: $code $out"
+done
+[ "$(readlink -f /usr/local/bin/qaspa-operator)" = "$NODE_BINS/$A_COMMIT/qaspa-operator" ] || fail "6) helper link moved despite the fault"
+pass "6) publication faults (Cockpit page, then helper link) each give final/failed with the record on A at stage finalizing; B keeps running"
+inv_fin=$(inv)
 update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
 obs recovery step update exit "$code" result "$(tail -n 1 <<<"$out")"
 [ "$code" = 0 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] \
-    || fail "6) compatible update to B: $code $out"
+    && [[ "$(field operation.message <<<"$out")" == *"without a restart"* ]] && [ "$(inv)" = "$inv_fin" ] \
+    || fail "6) finishing the publication: $code $out"
 wait_identity recovery B
 after=$(fingerprint)
 daa6=$(field chain.virtual_daa_score <<<"$status")

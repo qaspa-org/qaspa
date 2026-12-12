@@ -30,6 +30,16 @@ branching most of `generate` and `verify`; `verify_bundle` ends by running the b
 
 ## 2. Install (first trusted step, then the helper)
 
+Host preparation (once, before the first trusted step; the qualification VM does exactly this): stock Cockpit from
+the distribution and one administrator account that may use sudo, which Cockpit's "Administrative access" relies on.
+The helper does not install packages.
+
+```sh
+sudo apt-get update && sudo apt-get install -y --no-install-recommends cockpit-ws cockpit-system cockpit-bridge
+sudo systemctl enable --now cockpit.socket          # https://<host>:9090
+sudo adduser <admin> && sudo usermod -aG sudo <admin>   # skip if an admin account with sudo already exists
+```
+
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/qaspa-org/qaspa/$QASPA_EXPECT_COMMIT/operator/release/verify-node-role.sh
 sudo bash verify-node-role.sh qaspa-node-role-$QASPA_EXPECT_COMMIT.tar /var/tmp/qaspa-node-role-$QASPA_EXPECT_COMMIT \
@@ -39,6 +49,8 @@ sudo /var/tmp/qaspa-node-role-$QASPA_EXPECT_COMMIT/built-cli/qaspa-operator inst
 ```
 
 Nothing from the artifact runs before `verify-node-role.sh` has accepted it (last line `NODE_ROLE=VERIFIED …`).
+The verifier reads only a plain (uncompressed) tar and, before writing any byte, refuses more than 4096 entries,
+more than 512 MiB of declared file sizes, or less free space at DEST than those sizes plus a 512 MiB reserve.
 `install` re-checks seal, every hash and the profile against the helper's trusted identity, refuses a foreign
 installation, checks ports 16610/16611/17610 and free space, then places the payload in stages under the operation
 lock. Re-running the same install resumes an interrupted one; it never resets data or settings. The first
@@ -72,7 +84,7 @@ adopted or cleaned up. systemd is the only lifecycle owner; never run the same d
 | `qaspa-operator config show` | none | `qaspa.operator.config-view.v1`: revision, saved and effective values, `restart_required` |
 | `qaspa-operator journal [--lines N≤500]` | none (journal access) | bounded journal tail |
 | `qaspa-operator op [--id ID]` | none | a retained operation; an unknown or expired ID executes nothing (exit 6) |
-| `sudo qaspa-operator act start\|stop\|restart [--op-id ID] [--detach]` | root | lifecycle under the host lock; restart never starts a stopped unit |
+| `sudo qaspa-operator act start\|stop\|restart [--op-id ID] [--detach]` | root | lifecycle under the host lock; restart never starts a stopped unit; start/restart succeed only if the new invocation is still active after the readiness wait and the node verified its identity |
 | `sudo qaspa-operator config set K=V… --base-revision REV [--restart] [--op-id ID] [--detach]` | root | validate, save atomically, optionally restart a running unit |
 | `sudo …/qaspa-operator install --from DIR --expect-seal S --expect-commit C [--op-id ID]` | root | install or resume from a verified extraction |
 | `sudo qaspa-operator update --artifact TAR --expect-seal S --expect-commit C [--op-id ID] [--detach]` | root | update the owned instance to another sealed artifact (section 5) |
@@ -115,7 +127,15 @@ sudo qaspa-operator update --artifact qaspa-node-role-$B.tar --expect-seal "$B_S
 The installed A performs the update. A's own sealed `verify-node-role.sh` (in A's node-bin) verifies B into
 `/var/lib/qaspa-operator/staging/<B>` before anything from B is used; A's helper then requires B's profile to equal
 its trusted identity and refuses a lower `node_db_version` than the data has seen ("unsupported DB transition").
-Any refusal leaves A, its unit, data and settings unchanged and removes only the staging directory.
+Seal and commit are checked as 64/40 lowercase hex before they are used as paths (`invalid`, exit 2). The operation
+ID is resolved and the host lock taken before the installation record is read, so a repeated ID returns its
+original result and every refusal is recorded under its ID. A unit that is not settled (an automatic restart or a
+queued job) is refused. Any refusal leaves A, its unit, data and settings unchanged and removes only the staging
+directory. Before the switch the record raises `max_node_db_version` to B's, so a later downgrade is refused even
+if B fails or the update is interrupted. `unit.prev` is A's unit: it is written only while the current unit still
+starts A's node-bin, and a rollback restores it only if it does. If B runs verified but moving the Cockpit page or
+the helper link fails, the update is `failed`, the record keeps A with `update.stage=finalizing`, and the same
+update with a new ID finishes it.
 
 B is placed in its own read-only `/opt/qaspa/node-bin/<B>`, the previous unit is kept in
 `/var/lib/qaspa-operator/unit.prev`, the unit is re-rendered to B and a running unit is restarted; a stopped unit

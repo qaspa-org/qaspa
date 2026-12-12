@@ -239,6 +239,26 @@ class Fit:
         }""")
         self.check("freshness uses elapsed request time, not server wall clock",
                    freshness == ["fresh", "stale", "fresh", "stale"], freshness)
+        # A structured helper error after a valid status (review of ddad64ba, qaspa.js:315) must not replace the
+        # last valid snapshot or its request time; the banner shows the error. Only the status read is replaced.
+        structured = page.frame(name=FRAME).evaluate("""async () => {
+            const realHelper = helper;
+            const keep = { status: lastStatus, startedAt: lastStatusRequestStartedAt };
+            helper = (args, privilege) => args[0] === "status"
+                ? Promise.resolve({ schema: "qaspa.operator.result.v1", result: "invalid_config", message: "injected: operator.json unreadable" })
+                : realHelper(args, privilege);
+            try {
+                await refresh();
+                return { kept: lastStatus === keep.status && lastStatusRequestStartedAt === keep.startedAt,
+                         banner: $("load-error").hidden ? null : $("load-error").textContent };
+            } finally {
+                helper = realHelper;
+                await refresh();
+            }
+        }""")
+        self.check("a structured helper error keeps the last valid snapshot and shows the error",
+                   structured["kept"] and "invalid_config" in (structured["banner"] or ""), structured)
+        self.wait_text(frame, "chain-identity", lambda v: v.startswith("matches expected"), timeout=30, what="status after the injected error")
         self.screenshot(page, "status")
         daa2 = int(self.wait_text(frame, "chain-daa", lambda v: v.isdigit() and int(v) > daa1, timeout=60, what="DAA advance"))
         self.check("DAA advances on the page", daa2 > daa1, [daa1, daa2])
