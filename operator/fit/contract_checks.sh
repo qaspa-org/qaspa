@@ -88,6 +88,61 @@ pass "a held operation lock makes a concurrent action conflict without touching 
 )
 
 
+# Exercise the real gRPC identity check with a separate local simnet node.
+# The configured expected profile stays pq-devnet; never touch the pilot data.
+(
+    fixture=$(mktemp -d)
+    wrong="qaspa-fit-identity-$(cat /proc/sys/kernel/random/uuid).service"
+    unit_file="/run/systemd/system/$wrong"
+    node_bin="/opt/qaspa/node-bin/$(git rev-parse HEAD)/kaspad"
+    pilot_inv=$(inv)
+    cleanup() {
+        sudo -n journalctl -u "$wrong" --no-pager > "$EVIDENCE/wrong-network-journal.txt" || true
+        sudo -n systemctl stop "$wrong" >/dev/null 2>&1 || true
+        sudo -n rm -f "$unit_file"
+        sudo -n systemctl daemon-reload
+        sudo -n rm -rf "$fixture"
+    }
+    trap cleanup EXIT
+    [ -x "$node_bin" ] || fail "wrong-network fixture node binary missing"
+    chmod 0755 "$fixture"
+    sudo -n install -d -o qaspa -g qaspa -m 0750 "$fixture/node"
+    printf '[Service]\nType=simple\nUser=qaspa\nGroup=qaspa\nExecStart=%s --simnet --nodnsseed --disable-upnp --appdir=%s/node --rpclisten=127.0.0.1:19610 --listen=127.0.0.1:19611 --connect=127.0.0.1:19612 --ram-scale=0.1 --async-threads=2\nTimeoutStopSec=120s\n' "$node_bin" "$fixture" \
+        | sudo -n tee "$unit_file" >/dev/null
+    python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c.update(unit=sys.argv[1], appdir=sys.argv[2]+"/node", state_dir=sys.argv[2]+"/state", rpc_url="grpc://127.0.0.1:19610"); json.dump(c, open(sys.argv[2]+"/config.json","w"))' "$wrong" "$fixture"
+    sudo -n systemctl daemon-reload
+    sudo -n systemctl start "$wrong"
+    observe_wrong() {
+        local attempt
+        for attempt in $(seq 1 60); do
+            run "$H" --config "$fixture/config.json" status
+            if [ "$code" = 0 ] && [ "$(field chain.status <<<"$out")" = ok ] \
+                && [ "$(field chain.state <<<"$out")" = identity_mismatch ] \
+                && [ "$(field chain.identity.match <<<"$out")" = False ] \
+                && [ "$(field target.profile <<<"$out")" = pq-devnet ]; then
+                return 0
+            fi
+            sleep 1
+        done
+        fail "real wrong-network RPC did not report identity mismatch: $out"
+    }
+    observe_wrong
+    pass "a responding real simnet node is rejected against the expected PQ devnet identity"
+    wrong_before=$(systemctl show "$wrong" -p InvocationID --value)
+    wrong_id=$(cat /proc/sys/kernel/random/uuid)
+    run sudo -n "$H" --config "$fixture/config.json" act restart --op-id "$wrong_id"
+    [ "$code" = 0 ] && [ "$(field operation.state <<<"$out")" = final ] \
+        && [ "$(field operation.outcome <<<"$out")" = succeeded ] \
+        && [ -z "$(field operation.rpc_ready_after_ms <<<"$out")" ] \
+        && [ "$(field operation.after.invocation_id <<<"$out")" != "$wrong_before" ] \
+        && [[ "$(field operation.message <<<"$out")" == *"expected node RPC identity was not verified"* ]] \
+        || fail "wrong-network restart incorrectly qualified RPC readiness: $code $out"
+    observe_wrong
+    [ "$(inv)" = "$pilot_inv" ] || fail "wrong-network fixture changed the pilot invocation"
+    pass "real wrong-network restart succeeds only at lifecycle level; RPC readiness remains unverified"
+)
+
+
 bad=$(mktemp)
 python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c["extra"]=1; json.dump(c, open(sys.argv[1],"w"))' "$bad"
 run "$H" --config "$bad" status
