@@ -56,11 +56,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator -p miner-agent \
-            --bin kaspad --bin kaspa-cli --bin qaspa-operator --bin miner-agent
+          cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator -p kaspa-stratum-bridge -p miner-agent \
+            --bin kaspad --bin kaspa-cli --bin qaspa-operator --bin stratum-bridge --bin miner-agent
           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
           mkdir -p "$RUNNER_TEMP/role-bin"
-          install -m 0755 "$target_dir"/release/{kaspad,kaspa-cli,qaspa-operator} "$RUNNER_TEMP/role-bin/"
+          install -m 0755 "$target_dir"/release/{kaspad,kaspa-cli,qaspa-operator,stratum-bridge} "$RUNNER_TEMP/role-bin/"
           # Test fixture only, not part of the node role: a paced software miner for the fit.
           install -m 0755 "$target_dir/release/miner-agent" "$OUT/fixture/"
           (cd "$OUT/fixture" && sha256sum miner-agent > SHA256SUMS)
@@ -243,6 +243,8 @@ jobs:
         run: bash operator/fit/config_checks.sh "$EVIDENCE"
       - name: Reinstall keeps data and installed files equal the seal
         run: bash operator/fit/artifact_checks.sh post "$EVIDENCE" "$QASPA_NODE_ROLE_TAR" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
+      - name: Bridge ownership refusals before setup (foreign unit, foreign settings, busy Stratum port)
+        run: bash operator/fit/bridge_checks.sh pre "$EVIDENCE"
       - name: Browser fit (Playwright through the host IP)
         shell: bash
         run: |
@@ -251,10 +253,13 @@ jobs:
           python -m playwright install --with-deps chromium > "$EVIDENCE/playwright-install.log" 2>&1
           ip=$(hostname -I | awk '{print $1}')
           echo "cockpit_url=https://$ip:9090" | tee -a "$EVIDENCE/environment.txt"
+          payout=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout_address"])' testing/fixtures/pq_mining_h2_payout.json)
           python operator/fit/fit_e2e.py --url "https://$ip:9090" --admin-user qaspa-admin --viewer-user qaspa-viewer \
-            --expect-commit "$QASPA_EXPECT_COMMIT" --evidence "$EVIDENCE/browser" 2>&1 | tee "$EVIDENCE/browser-fit.log"
+            --expect-commit "$QASPA_EXPECT_COMMIT" --payout "$payout" --evidence "$EVIDENCE/browser" 2>&1 | tee "$EVIDENCE/browser-fit.log"
           python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["result"], r["browser"], r.get("admin_access_path")); sys.exit(r["result"]!="PASS")' "$EVIDENCE/browser/fit-receipt.json" \
             | tee -a "$EVIDENCE/environment.txt"
+      - name: Bridge settings refusals and the sealed running Bridge (after the browser journey)
+        run: bash operator/fit/bridge_checks.sh post "$EVIDENCE"
       - name: Collect host logs
         if: always()
         shell: bash
@@ -262,6 +267,11 @@ jobs:
           set +e
           qaspa-operator status > "$EVIDENCE/status-final.json"
           qaspa-operator config show > "$EVIDENCE/config-final.json"
+          qaspa-operator config show --service bridge > "$EVIDENCE/bridge-config-final.json"
+          sudo cat /etc/qaspa/bridge.yaml > "$EVIDENCE/bridge.yaml"
+          systemctl cat qaspa-bridge.service > "$EVIDENCE/unit-qaspa-bridge.txt"
+          sudo journalctl -u qaspa-bridge.service --no-pager -n 400 > "$EVIDENCE/journal-qaspa-bridge.txt"
+          curl -s --max-time 3 http://127.0.0.1:3030/api/stats > "$EVIDENCE/bridge-api-stats-final.json"
           sudo cat /var/lib/qaspa-operator/operations.json > "$EVIDENCE/operations.json"
           sudo cat /var/lib/qaspa-operator/instance.json > "$EVIDENCE/instance.json"
           sudo cat /etc/qaspa/node.env > "$EVIDENCE/node.env"
@@ -331,10 +341,12 @@ jobs:
         working-directory: ${{ runner.temp }}/a
         run: |
           set -euo pipefail
-          cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator --bin kaspad --bin kaspa-cli --bin qaspa-operator
+          # stratum-bridge is built too: A's builder takes it when A's role artifact carries the Bridge, and ignores it otherwise.
+          cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator -p kaspa-stratum-bridge \
+            --bin kaspad --bin kaspa-cli --bin qaspa-operator --bin stratum-bridge
           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
           mkdir -p "$RUNNER_TEMP/a-bin"
-          install -m 0755 "$target_dir"/release/{kaspad,kaspa-cli,qaspa-operator} "$RUNNER_TEMP/a-bin/"
+          install -m 0755 "$target_dir"/release/{kaspad,kaspa-cli,qaspa-operator,stratum-bridge} "$RUNNER_TEMP/a-bin/"
           python3 operator/release/build-node-role.py --repo "$PWD" --bin-dir "$RUNNER_TEMP/a-bin" --out "$RUNNER_TEMP/a-out"
           . "$RUNNER_TEMP/a-out/node-role.env"
           echo "commit=$QASPA_EXPECT_COMMIT" >> "$GITHUB_OUTPUT"

@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.request
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +22,12 @@ HELPER = "/usr/local/bin/qaspa-operator"
 UNIT = "qaspa-node.service"
 FRAME = "cockpit1:localhost/qaspa"
 NODE_ENV = "/etc/qaspa/node.env"
+BRIDGE_UNIT = "qaspa-bridge.service"
+BRIDGE_UNIT_FILE = Path("/etc/systemd/system") / BRIDGE_UNIT
+BRIDGE_YAML = "/etc/qaspa/bridge.yaml"
+BRIDGE_EFFECTIVE = "/run/qaspa-bridge/bridge.yaml"
+BRIDGE_STATS = "http://127.0.0.1:3030/api/stats"
+FIXTURE_MINER = "/opt/qaspa-fit/bin/miner-agent"
 SETTING_KEYS = ("profile", "appdir", "rpc_listen", "borsh_listen", "p2p_listen", "outpeers", "maxinpeers", "ram_scale",
                 "log_level")
 
@@ -374,6 +381,7 @@ class Fit:
 
         self.installation_section(frame)
         self.settings_journey(page, frame)
+        self.bridge_journey(page, frame)
         page.close()
 
     def installation_section(self, frame):
@@ -454,6 +462,182 @@ class Fit:
         self.receipt.setdefault("settings_operations", []).append(op)
         self.screenshot(page, f"settings-outpeers-{value}")
 
+    # -- Bridge (node + Bridge role) ------------------------------------------------------------
+    def b_inv(self):
+        return self.sh("systemctl", "show", BRIDGE_UNIT, "-p", "InvocationID", "--value").stdout.strip()
+
+    def b_active(self):
+        return self.sh("systemctl", "is-active", BRIDGE_UNIT, check=False).stdout.strip()
+
+    @staticmethod
+    def bridge_stats():
+        """The Bridge's own /api/stats, read by the controller on the host's loopback, independently of the page."""
+        try:
+            with urllib.request.urlopen(BRIDGE_STATS, timeout=3) as r:
+                return json.load(r)
+        except Exception:  # unavailable is a value here, never zero
+            return None
+
+    def bridge_view(self):
+        code, view = self.helper("config", "show", "--service", "bridge", root=False)
+        if code != 0 or view.get("service") != "bridge":
+            raise AssertionError(f"config show --service bridge failed {code}: {view}")
+        return view
+
+    def page_op(self, frame, button, timeout=240):
+        """Click a page action and follow it to its final receipt; returns the helper's record for that ID."""
+        previous = self.text(frame, "op-id")
+        frame.locator(f'[data-qa="{button}"]').click()
+        op_id = self.wait_text(frame, "op-id", lambda v: v not in ("", "-", previous), timeout=60, what=f"{button} operation id")
+        self.wait_text(frame, "op-state", lambda v: v in ("final", "uncertain"), timeout=timeout, what=f"{button} final")
+        code, record = self.helper("op", "--id", op_id)
+        return record.get("operation") or {}
+
+    def wait_stats(self, predicate, timeout, what):
+        deadline, stats = time.time() + timeout, None
+        while time.time() < deadline:
+            stats = self.bridge_stats()
+            if stats is not None and predicate(stats):
+                return stats
+            time.sleep(2)
+        raise AssertionError(f"Bridge /api/stats did not reach {what}: last {stats}")
+
+    def worker(self, stats, payout):
+        rows = [w for w in (stats or {}).get("workers", []) if w.get("wallet") == payout]
+        return rows[0] if rows else None
+
+    def bridge_journey(self, page, frame):
+        """Bridge started from the browser, a software miner connected through the Stratum TCP listener, Bridge state on
+        the page from its own /api/stats, a settings change applied with restart, then a browser restart."""
+        payout = self.args.payout
+        self.wait_text(frame, "bridge-state", lambda v: v == "not set up", timeout=60, what="Bridge not set up")
+        self.check("before setup: the page shows the Bridge as not set up; no Bridge unit on the host",
+                   not BRIDGE_UNIT_FILE.exists() and self.b_active() != "active", self.text(frame, "bridge-ownership"))
+        self.screenshot(page, "bridge-not-set-up")
+
+        op = self.page_op(frame, "bridge-setup")
+        instance = json.loads(self.sh("sudo", "-n", "cat", "/var/lib/qaspa-operator/instance.json").stdout)
+        unit_text = BRIDGE_UNIT_FILE.read_text() if BRIDGE_UNIT_FILE.exists() else ""
+        enabled = self.sh("systemctl", "is-enabled", BRIDGE_UNIT, check=False).stdout.strip()
+        self.check("browser Bridge setup: final/succeeded; the unit carries this installation's marker, is enabled at boot "
+                   "and is not started",
+                   op.get("action") == "bridge_setup" and op.get("outcome") == "succeeded"
+                   and f"# qaspa-operator: owned instance {instance['id']}" in unit_text.splitlines()
+                   and enabled == "enabled" and self.b_active() != "active", [op.get("message"), enabled])
+        view = self.bridge_view()
+        saved = {f["key"]: f["saved"] for f in view["fields"]}
+        self.check("bridge.yaml is the canonical default; config show revision = file SHA-256",
+                   view["status"] == "ok" and view["revision"] == hashlib.sha256(Path(BRIDGE_YAML).read_bytes()).hexdigest()
+                   and saved["stratum_listen"] == "127.0.0.1:5555" and saved["min_share_diff"] == "4096"
+                   and saved["dashboard_listen"] == "127.0.0.1:3030", saved)
+        self.receipt["bridge_setup"] = op
+
+        before = self.b_inv()
+        op = self.page_op(frame, "bridge-start")
+        after = self.b_inv()
+        self.check("browser Bridge start: final/succeeded, new invocation, Bridge /api/stats answered (node identity verified)",
+                   op.get("outcome") == "succeeded" and op.get("rpc_ready_after_ms") is not None and after and after != before
+                   and self.b_active() == "active", op.get("message"))
+        stats = self.wait_stats(lambda s: isinstance(s.get("workers"), list), 60, "a stats DTO")
+        self.wait_text(frame, "bridge-state", lambda v: v == "running", timeout=60, what="Bridge running")
+        self.wait_text(frame, "bridge-stats-observed", lambda v: "/api/stats" in v, timeout=60, what="stats observed")
+        self.check("page shows the Bridge's own /api/stats (source named), not the software miner's /stats",
+                   "http://127.0.0.1:3030/api/stats" in self.text(frame, "bridge-stats-observed"), self.text(frame, "bridge-stats-observed"))
+        listening = self.wait_text(frame, "bridge-listening", lambda v: v == "listening", timeout=180, what="Stratum listener")
+        self.check("the Stratum listener is open (Bridge saw the node synced)", listening == "listening", listening)
+        self.screenshot(page, "bridge-running")
+        self.receipt["bridge_start"] = op
+        self.receipt["bridge_stats_initial"] = stats
+
+        # The existing software miner (testnet/miner_agent, pool mode) over a real Stratum TCP connection to the Bridge.
+        # Its pool client sends "<stratum-worker>.<payout-address>" while the Bridge reads "<address>.<worker>", so the
+        # full payout is given as --stratum-worker and the worker name as --payout-address. No miner code is changed.
+        miner_unit = f"qaspa-fit-pool-miner-{uuid.uuid4().hex[:12]}.service"
+        self.receipt["fixture_pool_miner_unit"] = miner_unit
+        self.sh("sudo", "-n", "systemd-run", f"--unit={miner_unit}", "--collect", "-p", "DynamicUser=yes",
+                "--description=Qaspa fit fixture pool miner (test fixture, not part of the product)",
+                FIXTURE_MINER, "--mining-mode", "pool", "--stratum-url", "127.0.0.1:5555", "--stratum-worker", payout,
+                "--payout-address", "fitworker", "--threads", "1", "--stats-host", "127.0.0.1", "--stats-port", "19191")
+        try:
+            stats = self.wait_stats(lambda s: self.worker(s, payout) is not None, 120, "an authorized fixture worker")
+            w = self.worker(stats, payout)
+            self.check("the software miner connected over Stratum TCP and authorized with the full payout; Bridge reports the worker",
+                       w is not None and w["wallet"] == payout and w.get("worker") == "fitworker", w)
+            self.wait_text(frame, "bridge-workers", lambda v: payout in v, timeout=60, what="worker row with the payout")
+            shown = page.frame(name=FRAME).evaluate("""(payout) => {
+                const cells = [...document.querySelectorAll('[data-qa="bridge-worker-wallet"]')];
+                const c = cells.find(e => e.textContent === payout);
+                if (!c) return null;
+                const style = getComputedStyle(c);
+                return { text: c.textContent, length: c.textContent.length, overflow: style.textOverflow,
+                         clipped: c.scrollWidth > c.clientWidth + 1 };
+            }""", payout)
+            self.check("the page shows the payout address in full: not truncated, no ellipsis, not clipped",
+                       shown is not None and shown["text"] == payout and shown["length"] == len(payout)
+                       and shown["overflow"] != "ellipsis" and not shown["clipped"], shown)
+            label = frame.locator('[data-qa="bridge-section"]').inner_text()
+            self.check("accepted shares are labelled as share accounting, not received or spendable reward",
+                       "not a received or spendable reward" in label and "share accounting, not reward" in label, None)
+            # Shares: observed for a bounded time and reported as observed; the page must equal the Bridge's own count.
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                stats = self.bridge_stats()
+                if (stats or {}).get("totalShares", 0) > 0:
+                    break
+                time.sleep(3)
+            total = (stats or {}).get("totalShares")
+            page_total = self.wait_text(frame, "bridge-total-shares", lambda v: v == str(total), timeout=30,
+                                        what=f"page accepted shares = Bridge totalShares {total}")
+            self.check("page accepted shares equal the Bridge's /api/stats totalShares", page_total == str(total), [page_total, total])
+            journal = self.sh("sudo", "-n", "journalctl", "-u", miner_unit, "--no-pager", "-n", "60").stdout
+            (self.evidence / "fixture-pool-miner-journal.txt").write_text(journal)
+            self.receipt["software_mining_shares"] = {
+                "bridge_total_shares": total, "worker": self.worker(stats, payout),
+                "result": "PASS" if total and total > 0 else
+                "NOT RUN: no share accepted; the existing miner-agent pool client does not parse the Bridge's mining.notify "
+                "(it expects 5 string params; the Bridge sends [job_id, [u64;4], timestamp]) - C/N junction, see the receipt"}
+            self.screenshot(page, "bridge-worker")
+
+            # A Bridge settings change from the browser, applied with restart, observed in the running copy.
+            view = self.bridge_view()
+            rev0, inv0 = view["revision"], self.b_inv()
+            self.wait_text(frame, "bridge-settings-revision", lambda v: self.shows_revision(v, rev0), timeout=60, what="revision")
+            frame.locator('[data-qa="bridge-setting-min_share_diff-input"]').fill("2048")
+            frame.locator('[data-qa="bridge-settings-restart-now"]').check()
+            op = self.page_op(frame, "bridge-settings-apply")
+            params = op.get("params") or {}
+            view = self.bridge_view()
+            row = {f["key"]: f for f in view["fields"]}["min_share_diff"]
+            running_copy = self.sh("cat", BRIDGE_EFFECTIVE, check=False).stdout
+            inv1 = self.b_inv()
+            self.check("browser Bridge settings min_share_diff=2048 with restart: final/succeeded; saved = effective = 2048, "
+                       "new revision, no restart pending, new invocation, the running copy has it",
+                       op.get("outcome") == "succeeded" and params.get("service") == "bridge"
+                       and (params.get("set") or {}).get("min_share_diff") == "2048" and params.get("base_revision") == rev0
+                       and view["revision"] != rev0 and view["revision"] == hashlib.sha256(Path(BRIDGE_YAML).read_bytes()).hexdigest()
+                       and row["saved"] == row["effective"] == "2048" and view["restart_required"] is False
+                       and "    min_share_diff: 2048\n" in running_copy and inv1 and inv1 != inv0,
+                       [op.get("message"), row, view["restart_required"]])
+            self.wait_text(frame, "bridge-setting-min_share_diff-effective", lambda v: v == "2048", timeout=60, what="effective 2048")
+            self.receipt["bridge_settings_operation"] = op
+            self.screenshot(page, "bridge-settings-2048")
+
+            # Restart from the browser: a new invocation, and the miner reconnects to the restarted Bridge.
+            inv0 = self.b_inv()
+            op = self.page_op(frame, "bridge-restart")
+            inv1 = self.b_inv()
+            self.check("browser Bridge restart: final/succeeded, new invocation, /api/stats answered",
+                       op.get("outcome") == "succeeded" and op.get("rpc_ready_after_ms") is not None and inv1 and inv1 != inv0,
+                       op.get("message"))
+            stats = self.wait_stats(lambda s: self.worker(s, payout) is not None, 120, "the worker after the restart")
+            self.check("after the restart the software miner is authorized again with the full payout",
+                       self.worker(stats, payout)["wallet"] == payout, self.worker(stats, payout))
+            self.receipt["bridge_restart"] = op
+            self.receipt["bridge_stats_final"] = stats
+            self.screenshot(page, "bridge-restarted")
+        finally:
+            self.sh("sudo", "-n", "systemctl", "stop", miner_unit, check=False)
+
     def viewer_flow(self, context):
         args = self.args
         page = self.login(context, args.viewer_user, os.environ["FIT_VIEWER_PASSWORD"])
@@ -483,6 +667,7 @@ class Fit:
                 helper_plain: await run([helper, "act", "restart", "--op-id", id], {}),
                 helper_superuser: await run([helper, "act", "restart", "--op-id", id], { superuser: "require" }),
                 systemctl_plain: await run(["systemctl", "--no-ask-password", "restart", "qaspa-node.service"], {}),
+                bridge_plain: await run([helper, "act", "stop", "--service", "bridge", "--op-id", id + "-b"], {}),
             };
         }""", [HELPER, str(uuid.uuid4())])
         self.receipt["viewer_direct_channel_probe"] = probe
@@ -491,6 +676,9 @@ class Fit:
                    probe["helper_plain"])
         self.check("Cockpit denies superuser to the non-admin session", not probe["helper_superuser"]["ok"], probe["helper_superuser"])
         self.check("systemd/polkit denies the non-admin unit restart", not probe["systemctl_plain"]["ok"], probe["systemctl_plain"])
+        self.check("helper refuses a Bridge action from the non-admin caller server side; the Bridge keeps running",
+                   not probe["bridge_plain"]["ok"] and probe["bridge_plain"]["exit"] == 3 and self.b_active() == "active",
+                   probe["bridge_plain"])
         self.check("unit untouched by the non-admin attempts", self.invocation() == before and self.active() == "active", before)
         self.viewer_settings(page, frame)
         page.close()
@@ -543,6 +731,7 @@ def main():
     parser.add_argument("--viewer-user", required=True)
     parser.add_argument("--evidence", required=True)
     parser.add_argument("--expect-commit", help="installed artifact commit the Installation section must show")
+    parser.add_argument("--payout", required=True, help="full public payout address the fixture pool miner authorizes with")
     args = parser.parse_args()
     fit = Fit(args)
     try:

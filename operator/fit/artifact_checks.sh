@@ -471,6 +471,50 @@ if [ "$MODE" = pre ]; then
     present "$UNIT_FILE" && fail "f) foreign unit fixture could not be removed"
     pass "f) install over a unit without the ownership marker is refused (exit 3, foreign $foreign); unit untouched, not started; fixture removed"
 
+    # h) a node port already in use by another process (our own listener fixture on 127.0.0.1:16610)
+    python3 -I -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 16610)); s.listen(); time.sleep(600)' &
+    lpid=$!
+    stop_listener() { kill "$lpid" 2>/dev/null || true; wait "$lpid" 2>/dev/null || true; }
+    CLEANUPS+=(stop_listener)
+    for _ in $(seq 1 50); do grep -q ':40E2 00000000:0000 0A' /proc/net/tcp && break; sleep 0.1; done
+    grep -q ':40E2 00000000:0000 0A' /proc/net/tcp || fail "h) fixture: the listener on 16610 did not start"
+    helper_install busy-port "$GEN" "$SEAL" "$COMMIT" --op-id "$(new_id)"
+    problems=$(field problems <<<"$out")
+    obs busy-port problems "$problems" listener_pid "$lpid"
+    [ "$code" = 3 ] && refusal_kind && grep -q 'port 16610 is already in use' <<<"$problems" || fail "h) install with port 16610 in use: $code $out"
+    nothing_installed busy-port
+    present "$APPDIR" && fail "h) install created $APPDIR while refusing"
+    kill -0 "$lpid" 2>/dev/null || fail "h) the foreign listener was disturbed"
+    stop_listener
+    unset 'CLEANUPS[${#CLEANUPS[@]}-1]'
+    pass "h) install with 127.0.0.1:16610 held by another process is refused in preflight (exit 3, '$problems'); the listener was untouched; nothing installed"
+
+    # i) insufficient space: a small tmpfs at /var/lib/qaspa (data) and then at /opt/qaspa (node-bin), mounted by this
+    #    script on paths it created and unmounted afterwards. Everything else on the host is untouched.
+    space_case() { # CASE MOUNTPOINT SIZE EXPECTED-PROBLEM
+        local case=$1 mnt=$2 size=$3 want=$4 created=0
+        present "$mnt" || created=1
+        [ "$created" = 1 ] || fail "$case: $mnt already exists; the fixture only mounts on a path it creates"
+        sudo -n install -d -m 0755 "$mnt"
+        sudo -n mount -t tmpfs -o "size=$size,mode=0755" "qaspa-fit-$case" "$mnt"
+        SPACE_MNT=$mnt  # global: the EXIT cleanup runs after this function's locals are gone
+        unmount_space() { sudo -n umount "$SPACE_MNT" 2>/dev/null; sudo -n rmdir -- "$SPACE_MNT" 2>/dev/null || true; }
+        CLEANUPS+=(unmount_space)
+        helper_install "$case" "$GEN" "$SEAL" "$COMMIT" --op-id "$(new_id)"
+        problems=$(field problems <<<"$out")
+        obs "$case" mount "$mnt" size "$size" problems "$problems" df "$(df -B1 --output=avail "$mnt" | tail -n 1)"
+        [ "$code" = 3 ] && refusal_kind && grep -q -- "$want" <<<"$problems" || fail "$case: expected '$want': $code $out"
+        [ -z "$(sudo -n find "$mnt" -mindepth 1 -print -quit)" ] || fail "$case: the refused install wrote into $mnt"
+        nothing_installed "$case"
+        unmount_space
+        unset 'CLEANUPS[${#CLEANUPS[@]}-1]'
+        ! present "$mnt" || fail "$case: fixture $mnt could not be removed"
+    }
+    space_case low-data-space /var/lib/qaspa 64m "less than 2 GiB free for $APPDIR"
+    pass "i) with 64 MiB free for the data directory the install is refused in preflight ('$problems'); nothing written; fixture unmounted"
+    space_case low-node-bin-space /opt/qaspa 4m "MiB free for /opt/qaspa/node-bin"
+    pass "i) with 4 MiB free for /opt/qaspa/node-bin the install is refused in preflight ('$problems'); nothing written; fixture unmounted"
+
     rm_dest "$GEN"
     nothing_installed final
     pass "pre-install artifact checks complete; host left without any product path or fixture"
@@ -670,7 +714,7 @@ pass "same-commit reinstall: succeeded ('$(field operation.message <<<"$inst_out
 # Installed files equal the sealed hashes of the artifact.
 sums=$last_dest/artifact-inputs.sha256
 [ "$(sha256sum < "$sums" | cut -c1-64)" = "$SEAL" ] || fail "DEST seal file does not hash to the expected seal"
-for b in kaspad kaspa-cli qaspa-operator; do
+for b in kaspad kaspa-cli qaspa-operator stratum-bridge; do
     want=$(awk -v p="built-cli/$b" '$2 == p { print $1 }' "$sums")
     got=$(sudo -n sha256sum "$NODE_BIN/$b" | cut -c1-64)
     [ -n "$want" ] && [ "$want" = "$got" ] || fail "$NODE_BIN/$b sha256 $got differs from sealed $want"
@@ -678,7 +722,7 @@ done
 sealed_cockpit=$(awk '$2 ~ /^operator\/cockpit\/qaspa\// { sub(/^operator\/cockpit\/qaspa\//, "", $2); print $1 "  " $2 }' "$sums" | sort -k2)
 installed_cockpit=$(cd "$COCKPIT" && sudo -n find . -type f -printf '%P\n' | while read -r f; do echo "$(sudo -n sha256sum "$f" | cut -c1-64)  $f"; done | sort -k2)
 [ -n "$sealed_cockpit" ] && [ "$sealed_cockpit" = "$installed_cockpit" ] || fail "Cockpit files differ from the sealed set: $installed_cockpit"
-obs sealed-hashes node_bin "$(sudo -n sha256sum "$NODE_BIN"/kaspad "$NODE_BIN"/kaspa-cli "$NODE_BIN"/qaspa-operator)" cockpit "$installed_cockpit"
+obs sealed-hashes node_bin "$(sudo -n sha256sum "$NODE_BIN"/kaspad "$NODE_BIN"/kaspa-cli "$NODE_BIN"/qaspa-operator "$NODE_BIN"/stratum-bridge)" cockpit "$installed_cockpit"
 rm_dest "$last_dest"
 pass "installed node-bin binaries and the Cockpit package (closed set) equal the sealed artifact hashes"
 
