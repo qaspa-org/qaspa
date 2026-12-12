@@ -9,6 +9,11 @@ const OP_KEY = "qaspa-operator-pending-op";
 let lastStatus = null;
 let pollingOp = null;
 let holdLocal = false; /* keep a local rejection visible until the next action */
+let superuser = null; /* Cockpit's session access: "none", "init" or the active superuser bridge */
+
+function adminSession() {
+    return Boolean(superuser) && superuser !== "none" && superuser !== "init";
+}
 
 function $(name) {
     return document.querySelector(`[data-qa="${name}"]`);
@@ -188,6 +193,14 @@ function followOperation(id) {
 }
 
 function restart() {
+    if (!adminSession()) {
+        /* The helper, Cockpit and polkit refuse this server side as well; this only avoids waiting on a
+         * superuser channel that a limited session can never open. */
+        holdLocal = true;
+        setBadge("op-state", "rejected", "bad");
+        setText("op-message", "administrative access is required; this session has limited access");
+        return;
+    }
     const id = window.crypto.randomUUID();
     holdLocal = false;
     $("restart").disabled = true;
@@ -219,6 +232,13 @@ function restart() {
 
 document.addEventListener("DOMContentLoaded", () => {
     $("restart").addEventListener("click", restart);
+    const su = cockpit.dbus(null, { bus: "internal" }).proxy("cockpit.Superuser", "/superuser");
+    const access = () => {
+        superuser = su.Current;
+        setText("access", adminSession() ? "administrative" : "limited (" + (superuser || "unknown") + ")");
+    };
+    su.wait(access);
+    su.addEventListener("changed", access);
     const pending = sessionStorage.getItem(OP_KEY);
     refresh().then(() => {
         if (pending)

@@ -75,7 +75,7 @@ class Fit:
 
         def console(msg):
             text = msg.text
-            if "Content Security Policy" in text or "Refused to" in text:
+            if "Content Security Policy" in text:
                 self.receipt["csp_violations"].append(text)
             elif msg.type == "error":
                 self.receipt["console_errors"].append(text)
@@ -159,6 +159,8 @@ class Fit:
         self.check("real PAM login as the intended admin account", True, args.admin_user)
         self.ensure_admin(page, os.environ["FIT_ADMIN_PASSWORD"])
         frame = self.open_qaspa(page)
+        access = self.wait_text(frame, "access", lambda v: v != "-", timeout=30, what="access")
+        self.check("the admin session has administrative access on the page", access == "administrative", access)
 
         # Status on the page equals the node's real identity and the unit's real invocation.
         self.wait_text(frame, "chain-identity", lambda v: v.startswith("matches expected"), what="identity match")
@@ -255,6 +257,9 @@ class Fit:
         frame = self.open_qaspa(page)
         self.wait_text(frame, "chain-identity", lambda v: v.startswith("matches expected"), what="viewer status")
         before = self.invocation()
+        self.receipt["viewer_page_access"] = self.wait_text(frame, "access", lambda v: v != "-", timeout=30, what="access")
+        self.check("the viewer session reports limited access", self.receipt["viewer_page_access"].startswith("limited"),
+                   self.receipt["viewer_page_access"])
         frame.locator('[data-qa="restart"]').click()
         self.wait_text(frame, "op-state", lambda v: v == "rejected", timeout=30, what="rejection")
         self.check("non-admin restart from the page is rejected", self.invocation() == before, self.text(frame, "op-message"))
@@ -264,6 +269,7 @@ class Fit:
         probe = cockpit_frame.evaluate("""async ([helper, id]) => {
             const run = (argv, opts) => new Promise(resolve => {
                 let out = "";
+                window.setTimeout(() => resolve({ ok: false, out, problem: "no result within 20s", exit: null }), 20000);
                 const p = cockpit.spawn(argv, Object.assign({ err: "message" }, opts));
                 p.stream(d => { out += d });
                 p.then(() => resolve({ ok: true, out }), ex => resolve({ ok: false, out, problem: ex.problem || null,
