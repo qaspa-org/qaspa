@@ -1348,7 +1348,7 @@ mod tests {
             mldsa_master_activation_daa: None,
             pq_chain_id: Some(chain),
             genesis_hash: Some(genesis),
-            pq_payment_version: Some(1),
+            pq_payment_version: Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
         };
         let proto: protowire::GetServerInfoResponseMessage = RpcResult::Ok(&response).into();
         let bytes = proto.encode_to_vec();

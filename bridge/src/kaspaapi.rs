@@ -1034,7 +1034,7 @@ mod identity_tests {
             mldsa_master_activation_daa: None,
             pq_chain_id: Some(RpcHash::from(1)),
             genesis_hash: Some(RpcHash::from(2)),
-            pq_payment_version: Some(1),
+            pq_payment_version: Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
         }
     }
 
@@ -1057,10 +1057,11 @@ mod identity_tests {
     fn trusted_pq_binding_uses_the_core_identity_contract() {
         let info = pq_info();
         assert!(verify_node_identity(&info, Some(expected())).is_ok());
-        let invalid: [fn(&mut GetServerInfoResponse); 5] = [
+        let invalid: [fn(&mut GetServerInfoResponse); 6] = [
             |info| info.pq_chain_id = Some(RpcHash::from(3)),
             |info| info.genesis_hash = Some(RpcHash::from(3)),
             |info| info.pq_payment_version = None,
+            |info| info.pq_payment_version = Some(1),
             |info| info.network_id = NetworkId::new(NetworkType::Simnet),
             |info| info.has_mldsa_master = true,
         ];

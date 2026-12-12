@@ -1237,7 +1237,7 @@ mod mockery {
                 mldsa_master_activation_daa: None,
                 pq_chain_id: Some(mock()),
                 genesis_hash: Some(mock()),
-                pq_payment_version: Some(1),
+                pq_payment_version: Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
             }
         }
     }
@@ -1253,7 +1253,7 @@ mod mockery {
         response.mldsa_master_activation_daa = None;
         response.pq_chain_id = Some(Hash::from_bytes([0x42; 32]));
         response.genesis_hash = Some(Hash::from_bytes([0x43; 32]));
-        response.pq_payment_version = Some(1);
+        response.pq_payment_version = Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION);
         response
     }
 
@@ -1278,16 +1278,17 @@ mod mockery {
         let response = pq_server_info();
         let chain = response.pq_chain_id.unwrap();
         let genesis = response.genesis_hash.unwrap();
-        for mutation in 0..8 {
+        for mutation in 0..9 {
             let mut changed = response.clone();
             match mutation {
                 0 => changed.pq_chain_id = None,
                 1 => changed.genesis_hash = None,
                 2 => changed.pq_payment_version = None,
-                3 => changed.pq_payment_version = Some(2),
-                4 => changed.network_id = kaspa_consensus_core::network::NetworkId::new(NetworkType::Mainnet),
-                5 => changed.has_stealth_support = true,
-                6 => changed.has_mldsa_master = true,
+                3 => changed.pq_payment_version = Some(1), // Old empty-payload admission contract.
+                4 => changed.pq_payment_version = Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION + 1),
+                5 => changed.network_id = kaspa_consensus_core::network::NetworkId::new(NetworkType::Mainnet),
+                6 => changed.has_stealth_support = true,
+                7 => changed.has_mldsa_master = true,
                 _ => changed.mldsa_master_activation_daa = Some(0),
             }
             assert!(changed.verify_pq_identity(chain, genesis).is_err());

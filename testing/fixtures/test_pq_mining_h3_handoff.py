@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pq_mining_h3_handoff import endpoint, validate, verify_snapshot
+from pq_mining_h3_handoff import PQ_PAYMENT_CONTRACT_VERSION, endpoint, validate, verify_snapshot
 from pq_payment_v1 import bech32m, decode_address
 
 
@@ -70,13 +70,13 @@ class HandoffTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reward script does not match H2 payout"):
             validate(receipt, h2, self.genesis, "12" * 20)
 
-    def snapshot(self, root):
+    def snapshot(self, root, payment_version=PQ_PAYMENT_CONTRACT_VERSION):
         h3 = Path(root)
         data = json.dumps(self.receipt).encode()
         (h3 / "h3-receipt.json").write_bytes(data)
         datadir = h3 / "node-data" / "qaspa-pq-devnet-1" / "datadir"
         (datadir / "consensus").mkdir(parents=True)
-        marker = f"chain-id={'01' * 32}\ngenesis-hash={'02' * 32}\npayment-version=1\n"
+        marker = f"chain-id={'01' * 32}\ngenesis-hash={'02' * 32}\npayment-version={payment_version}\n"
         (datadir / "pq-profile").write_text(marker)
         (datadir / "consensus" / "000001.sst").write_bytes(b"rows")
         files = sorted(p for p in (h3 / "node-data").rglob("*") if p.is_file())
@@ -116,6 +116,17 @@ class HandoffTest(unittest.TestCase):
                                  ("ws://user@localhost:1", True), ("localhost:0", False), ("localhost:1/path", False)]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 endpoint(value, websocket)
+
+    def test_old_admission_snapshot_is_rejected_without_modification(self):
+        with tempfile.TemporaryDirectory() as root:
+            h3, data, datadir = self.snapshot(root, payment_version=1)
+            # Hashes are valid: rejection must come from the old admission
+            # marker, not from accidental corruption of the artifact.
+            before = {p: p.read_bytes() for p in h3.rglob("*") if p.is_file()}
+            with self.assertRaisesRegex(ValueError, "current admission contract"):
+                verify_snapshot(h3, data, self.receipt)
+            self.assertEqual({p: p.read_bytes() for p in h3.rglob("*") if p.is_file()}, before)
+            self.assertIn(b"payment-version=1\n", (datadir / "pq-profile").read_bytes())
 
 
 if __name__ == "__main__":

@@ -4,6 +4,18 @@
 **Inspected Qaspa baseline:** `64032f937d4bf467aea561afb1b565902d087b78` (`master`).
 **Question:** what must be done before Testnet/Mainnet to keep future KRC20, KRC721 or KCC20 support practical, and can existing Kaspa communities migrate without weakening post-quantum ownership?
 
+**Owner update, 13 December 2026:** the owner has now selected the bounded signed
+native payload carrier before public B freeze and full genesis-history retention
+on project launch/archive nodes. See the [MVP](../QASPA_MVP.md),
+[implementation increment](../execution/CORE_FOUNDATION.md#owner-approved-payload-increment--13-december-2026)
+and current [protocol contract](../../protocol/PQ_PAYMENT_V1.md). This supersedes
+only this report's recommendation to defer the carrier; token engines, covenants
+and bridges remain deferred. The inspected baseline and empty-payload source
+findings below are historical, not the updated candidate's acceptance rules.
+Admission revision 2 is distinct from unchanged signing format v1; old binaries
+must not be mixed with the new candidate. This decision is not deployment or
+release qualification.
+
 This report records the token research and the owner's preference to postpone work that is not needed before launch. It recommends a bounded future path; it does not approve a new protocol, deployment, bridge, allocation, token standard, D-item, work package or release gate. The MVP, Decision Register and B-to-A compatibility contract remain normative. No runtime code, consensus rule or release requirement is changed by this document.
 
 ## 1. Recommendation

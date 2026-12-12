@@ -80,7 +80,8 @@ def compact(output):
 def message(case, index, chain=CHAIN):
     tx, prevouts = case["transaction"], case["prevouts"]
     assert len(chain) == 32 and any(chain)
-    assert tx["version"] == 0 and tx["subnetwork_hex"] == "00" * 20 and tx["gas"] == "0" and tx["payload_hex"] == ""
+    assert tx["version"] == 0 and tx["subnetwork_hex"] == "00" * 20 and tx["gas"] == "0"
+    payload = raw(tx["payload_hex"])
     assert 1 <= len(tx["inputs"]) <= 6 and 1 <= len(tx["outputs"]) <= 2
     assert len(prevouts) == len(tx["inputs"]) and 0 <= index < len(prevouts)
     data = DOMAIN + chain + bytes([1, 1, 1]) + little(index, 4) + little(tx["version"], 2) + little(len(prevouts), 4)
@@ -92,7 +93,7 @@ def message(case, index, chain=CHAIN):
     data += little(len(tx["outputs"]), 4)
     for output in tx["outputs"]:
         data += little(output["value"], 8) + little(1, 2) + little(32, 4) + compact(output)
-    return data + little(tx["lock_time"], 8) + raw(tx["subnetwork_hex"], 20) + little(tx["gas"], 8) + little(0, 4)
+    return data + little(tx["lock_time"], 8) + raw(tx["subnetwork_hex"], 20) + little(tx["gas"], 8) + little(len(payload), 4) + payload
 
 
 def transaction_encoding(tx, with_witness):
@@ -106,7 +107,8 @@ def transaction_encoding(tx, with_witness):
     data += little(len(tx["outputs"]), 8)
     for output in tx["outputs"]:
         data += little(output["value"], 8) + little(1, 2) + little(32, 8) + compact(output)
-    data += little(tx["lock_time"], 8) + raw(tx["subnetwork_hex"], 20) + little(tx["gas"], 8) + little(0, 8)
+    payload = raw(tx["payload_hex"])
+    data += little(tx["lock_time"], 8) + raw(tx["subnetwork_hex"], 20) + little(tx["gas"], 8) + little(len(payload), 8) + payload
     if with_witness and int(tx["mass_commitment"]):
         data += little(tx["mass_commitment"], 8)
     return data
@@ -118,7 +120,7 @@ def resource_values(case):
     amounts = [int(entry["amount"]) for entry in case["prevouts"]]
     values = [int(output["value"]) for output in tx["outputs"]]
     assert all(amount > 0 for amount in amounts) and all(value >= 11523 for value in values)
-    size = 94 + 3791 * inputs + 50 * outputs
+    size = 94 + 3791 * inputs + 50 * outputs + len(raw(tx["payload_hex"]))
     compute = size + 68 * outputs + 800 * inputs
     harmonic_out = sum(10**12 // value for value in values)
     deduct = sum(10**12 // amount for amount in amounts) if outputs == 1 or inputs <= 2 else inputs * (10**12 // (sum(amounts) // inputs))
@@ -239,6 +241,24 @@ def check():
     altered = copy.deepcopy(corpus["cases"][2])
     altered["prevouts"][1]["amount"] = "100000001"
     assert message(altered, 0) != raw(corpus["cases"][2]["signing"][0]["message_hex"])
+    # Admission revision 2 preserves every stored empty-payload vector. Check
+    # nonempty framing and byte-dependent costs without replacing its witnesses
+    # or claiming that these deliberately unchanged signatures authorize it.
+    payload_case = copy.deepcopy(corpus["cases"][0])
+    payload = b"Qaspa signed application data\x00\xff"
+    payload_case["transaction"]["payload_hex"] = payload.hex()
+    base_message = message(corpus["cases"][0], 0)
+    assert message(payload_case, 0) == base_message[:-4] + little(len(payload), 4) + payload
+    base_resources = resource_values(corpus["cases"][0])
+    payload_resources = resource_values(payload_case)
+    for name, factor in [("estimated_serialized_size", 1), ("compute_mass", 1), ("transient_mass", 4)]:
+        assert int(payload_resources[name]) == int(base_resources[name]) + factor * len(payload)
+    assert payload_resources["storage_mass"] == base_resources["storage_mass"]
+    for with_witness in (False, True):
+        before = transaction_encoding(corpus["cases"][0]["transaction"], with_witness)
+        after = transaction_encoding(payload_case["transaction"], with_witness)
+        assert len(after) == len(before) + len(payload) and after != before
+    print("Nonempty payload framing, transaction encoding and resource accounting: PASS")
     print(f"Encoding/commitment/resource checks passed: 6 keys, 5 shapes, 16 witnesses. SHA-256 {hashlib.sha256(blob).hexdigest()}")
     print("ML-DSA verification is performed by the Rust corpus consumers, not this Python checker.")
 
