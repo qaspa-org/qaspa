@@ -112,7 +112,7 @@ fn decimal(value: &str) -> bool {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     let whole_ok = whole == "0" || (!whole.is_empty() && !whole.starts_with('0') && whole.chars().all(|c| c.is_ascii_digit()));
     let fraction_ok =
-        value.contains('.') == !fraction.is_empty() && fraction.len() <= 2 && fraction.chars().all(|c| c.is_ascii_digit());
+        value.contains('.') != fraction.is_empty() && fraction.len() <= 2 && fraction.chars().all(|c| c.is_ascii_digit());
     whole_ok && fraction_ok && whole.len() <= 1 && value.parse::<f64>().is_ok_and(|v| (0.1..=4.0).contains(&v))
 }
 
