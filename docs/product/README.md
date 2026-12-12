@@ -2,9 +2,11 @@
 
 **Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md); the residual LOC and acceptance ledger is [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md).
 
+**Current priority map — 12 December 2026:** [Priorities, full-PQ assurance and evolution](PRIORITIES_AND_EVOLUTION.md) collects the next B/MVP, state-security, Mainnet and optional-privacy decisions in one place, with urgency, conditional LOC and the changes that become expensive after funds exist. It links the existing authorities below and does not create new packages or release gates. Cryptographic review follows the [owner-assigned internal review mode](DECISION_REGISTER.md#1b-owner-assigned-cryptographic-review).
+
 **Accepted direction:** Stage B first; Stage A later on the same chain. B includes the common compact PQ payment, change and reward format. The first A release adds invoice behavior over the unchanged released B consensus and relay rules.
 
-**Current result:** Detailed planning and source review. Implementation, runtime qualification and launch remain separate completion states.
+**Historical planning result:** Detailed planning and source review. Substantial B implementation and qualified runtime evidence have since landed; see the current priority map and exact-source receipts. Implementation, runtime qualification and public launch remain separate completion states.
 
 **Execution start, 6 December 2026:** use the [selected foundation and parallel assignments](execution/README.md) for the actual sync → MVP → contribution bases, current source intake, first Linux x86_64 profile and precise start/wait boundaries. The owner keeps core/mining/integration; wallet and services have separate task briefs. Earlier inspection SHAs below remain historical evidence.
 
@@ -16,6 +18,7 @@
 
 | Document | Responsibility |
 |---|---|
+| [Priorities and evolution](PRIORITIES_AND_EVOLUTION.md) | One current priority view: B completion, full-PQ claim, pre-genesis contracts, Mainnet, later A and conditional future features |
 | [Current status](STATUS.md) | Exact PR heads/checks, accepted directions and open research snapshot |
 | [Remaining work & acceptance ledger](REMAINING_WORK_LEDGER.md) | Residual LOC by existing package, exact acceptance order, Testnet/Mainnet split, current evidence and conditional scope |
 | [Launch readiness checklist](LAUNCH_READINESS_CHECKLIST.md) | Agent-facing checklist for Public Testnet and Mainnet, mapped to existing G0–G9 and D-items |

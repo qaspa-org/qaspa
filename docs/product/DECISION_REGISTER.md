@@ -30,7 +30,7 @@ Phase files and task briefs cite packages, not D-items. Use this map to find whi
 | D02 | P0-03, P0-09, P2-01, P2-02 | C, N review | E0 candidate |
 | D03 | P0-06, P0-09 | C | E0 candidate |
 | D04 | P0-04, P0-07, P1-01 | C | E0 candidate |
-| D05 | P0-05, P0-08, P1-02 | C, W for signer | E0 candidate; external review before final G0 |
+| D05 | P0-05, P0-08, P1-02 | C, W for signer | E0 candidate; documented cryptographic review under §1b before final G0 |
 | D06 | P0-10, P1-03, P2-04, P0-15 | C formulas, N measurements | Formulas at E0; values at final G0 |
 | D07 | P0-03, P2-02, P2-03, P2-07 | N with product owner | Parameters before G1 genesis |
 | D08 | P0-11, P1-04, P1-05 | W | Before P1-04 implementation |
@@ -45,6 +45,16 @@ Phase files and task briefs cite packages, not D-items. Use this map to find whi
 | D17 | P1-05, P3-01, P3-08 | N with product owner | Policy before final G0; display/publication at B11/B16 |
 | D18 | P0-10, P1-03, P1-05, P2-04 | C formulas, N measurements, product owner target | Target before E0; measured release values at final G0 |
 | D19 | P0-07, P0-14 | C | Allocation rules at E0; future-upgrade procedure at final G0 |
+
+## 1b. Owner-assigned cryptographic review
+
+**Owner instruction, 12 December 2026:** the assistant/internal reviewers perform the project's cryptographic review. An external cryptographic reviewer or audit firm is not a prerequisite. This applies to older references to “external” or “independent” cryptographic review in the MVP, phase files, research and release ledgers; it does not remove the review work or establish a positive security result by instruction.
+
+For the affected D03–D05/D08–D10/D19 properties, record the exact source, threat model, construction and parameters, primary-source argument, dependency/errata disposition, key lifecycle, findings and limitations. Use separate critical passes for the mathematical/property argument, implementation and end-to-end composition; another agent may challenge the analysis. Label the result **internal/AI-assisted cryptographic review**, not an independent external audit or certification. Functional E2E, cross-implementation vectors and negative validation evidence do not prove the underlying cryptographic assumption or every deployment property.
+
+If a property remains unsubstantiated, either finish the applicable analysis or state the narrower supported claim and bring any material product/security tradeoff to the owner. Do not invent a full-PQ result, a release sign-off or a future algorithm choice. External-auditor availability alone is not a blocker.
+
+This clarification changes the review-provider requirement only. Existing acceptance, branch protections, ordinary PR review rules, independent node/operator measurements, reproducible genesis/supply checks, non-author runbook rehearsal and public-launch authorization remain applicable in their own scope. The [priority map](PRIORITIES_AND_EVOLUTION.md) shows the current ordering; no new gate or D-item is introduced.
 
 ## 2. What closes a decision
 
@@ -173,7 +183,7 @@ Freeze witness element lengths, full witness length, canonical pushes, transacti
 
 Keep actual transport serialization and the protocol's deterministic size meter as distinct quantities. The inspected core computes compute/transient/storage components; wallet and generator helpers need agreement with the selected core formula, including actual script storage plurality and the final signed shape. A scalar fee-selection convenience must not replace independent consensus dimensions. The [protocol detail](details/PROTOCOL_BOUNDARIES.md) maps these consumers and measurement obligations.
 
-The current 3,739-byte witness and 4,000/2,500 policy are candidates, not timeless constants. If the format changes during P0, regenerate estimates and boundaries from the final bytes. A requirement to reject legacy B monetary paths is separate from preserving bounded legacy policy for profiles/tests that still support them.
+Source check on 12 December 2026 at `a89cbc6c9017d2319d3a18241ba0ea15ce845e49`: the implemented compact PQ witness and its PQ-specific standardness cap are **3,739 bytes** (`PQ_SIGNATURE_SCRIPT_SIZE`); the earlier 4,000-byte proposal is not the current cap. Non-PQ profiles retain separate legacy bounds. Public-profile qualification still owns the final contract: if the format changes, regenerate estimates and boundaries from the final bytes. A requirement to reject legacy B monetary paths is separate from preserving bounded legacy policy for profiles/tests that still support them.
 
 Wallet preflight, node admission and miner selection must agree. Explain an over-limit send and provide a bounded, explicitly priced plan; do not split payments or consolidate privacy-sensitive inputs invisibly.
 
