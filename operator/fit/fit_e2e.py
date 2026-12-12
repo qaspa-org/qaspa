@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -203,7 +204,8 @@ class Fit:
         # Close the tab mid-operation: the detached operation still completes exactly once.
         before = self.invocation()
         frame.locator('[data-qa="restart"]').click()
-        time.sleep(1.5)
+        self.wait_text(frame, "op-state", lambda v: v == "pending", timeout=30, what="pending")
+        closed_ms = int(time.time() * 1000)
         page.close()
         page = context.new_page()
         page.goto(self.args.url.rstrip("/") + "/qaspa")
@@ -211,6 +213,13 @@ class Fit:
         code, latest = self.helper("op")
         lost_id = latest["operation"]["id"]
         self.check("operation survived the closed tab", lost_id != op_id and latest["operation"]["action"] == "restart", latest)
+        code, final = self.helper("op", "--id", lost_id)
+        while final["operation"]["state"] == "pending":
+            time.sleep(1)
+            code, final = self.helper("op", "--id", lost_id)
+        finished_ms = int(datetime.fromisoformat(final["operation"]["updated_at"]).timestamp() * 1000)
+        self.check("the tab closed while the operation was pending; it finished afterwards",
+                   finished_ms > closed_ms and final["operation"]["outcome"] == "succeeded", {"closed_ms": closed_ms, "updated_at": final["operation"]["updated_at"]})
         self.wait_text(frame, "op-id", lambda v: v == lost_id, timeout=60, what="same op id after reconnect")
         self.wait_text(frame, "op-state", lambda v: v == "final", timeout=180, what="final after reconnect")
         code, op = self.helper("op", "--id", lost_id)
@@ -247,8 +256,8 @@ class Fit:
         self.wait_text(frame, "chain-identity", lambda v: v.startswith("matches expected"), what="viewer status")
         before = self.invocation()
         frame.locator('[data-qa="restart"]').click()
-        state = self.wait_text(frame, "op-state", lambda v: v in ("rejected", "refused", "final"), timeout=30, what="rejection")
-        self.check("non-admin restart from the page is rejected", state == "rejected", self.text(frame, "op-message"))
+        self.wait_text(frame, "op-state", lambda v: v == "rejected", timeout=30, what="rejection")
+        self.check("non-admin restart from the page is rejected", self.invocation() == before, self.text(frame, "op-message"))
         self.screenshot(page, "viewer-rejected")
         # Bypass the page: call the host channel directly as the non-admin session.
         cockpit_frame = page.frame(name=FRAME)
