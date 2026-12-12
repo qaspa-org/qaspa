@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { chromium } from "playwright-core";
+import { startServer } from "./serve-export.mjs";
+
+const { url, close } = await startServer();
+const out = new URL("../visual-qa/", import.meta.url);
+await mkdir(out, { recursive: true });
+const evidence = [];
+const browser = await chromium.launch({ headless: true, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+
+async function inspect(page, label) {
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  page.on("response", response => { if (response.status() >= 400) errors.push(response.status() + " " + response.url()); });
+  page.on("request", request => {
+    if (/^https?:/.test(request.url()) && !request.url().startsWith(url + "/")) errors.push("External request: " + request.url());
+  });
+  page.setDefaultTimeout(20_000);
+  console.log("Inspecting " + label);
+  await page.goto(url, { waitUntil: "networkidle" });
+  await page.locator("h1").waitFor();
+  assert.match(await page.locator("h1").innerText(), /quantum era/);
+  const broken = await page.evaluate(() => [...document.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute("href")).filter(href => href !== "#" && !document.getElementById(href.slice(1))));
+  assert.deepEqual(broken, [], label + ": broken anchors");
+  assert.equal(await page.locator("video, mux-player, iframe").count(), 0, label + ": unexpected video");
+  assert.equal(await page.getByRole("button", { name: /play.*video/i }).count(), 0);
+  const headings = await page.locator("h1,h2,h3").allTextContents();
+  assert(headings.every(h => !h.trim().endsWith(".")), label + ": heading with period");
+  assert(!/ReviewRouter|OpenCodeReview|AI code review/i.test(await page.locator("body").innerText()), label + ": donor copy leaked");
+  return errors;
+}
+
+async function capture(page, name) {
+  console.log("Capturing " + name);
+  // Trigger the original intersection-driven entrance and number animations.
+  for (const section of await page.locator("main section").all()) {
+    await section.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(180);
+  }
+  await page.locator(".rr-home-benchmark").scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => document.querySelector(".rr-home-count [aria-hidden=true]")?.textContent === "1.5M+");
+  // decode() on an offscreen lazy image can remain pending indefinitely.
+  // Force eager loading in this screenshot session only; production stays lazy.
+  await page.evaluate(async () => {
+    const images = [...document.images];
+    for (const image of images) image.loading = "eager";
+    let timer;
+    try {
+      await Promise.race([
+        Promise.all([document.fonts.ready, ...images.map(image => image.decode())]),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Visual assets did not decode within 15 seconds")), 15_000); }),
+      ]);
+    } finally { clearTimeout(timer); }
+    window.scrollTo({ top: 0, behavior: "instant" });
+  });
+  await page.waitForTimeout(450);
+  const dimensions = await page.evaluate(() => ({ width: innerWidth, document: document.documentElement.scrollWidth }));
+  assert(dimensions.document <= dimensions.width + 1, name + ": horizontal overflow " + JSON.stringify(dimensions));
+  const failedImages = await page.evaluate(() => [...document.images].filter(i => !i.complete || !i.naturalWidth).map(i => i.src));
+  assert.deepEqual(failedImages, []);
+  await page.screenshot({ path: new URL(name + "-hero.png", out).pathname, animations: "disabled" });
+  await page.screenshot({ path: new URL(name + "-full.png", out).pathname, fullPage: true, animations: "disabled" });
+  evidence.push({ name, ...dimensions });
+  console.log("Captured " + name, dimensions);
+}
+
+try {
+  for (const [device, viewport] of [["desktop", { width: 1440, height: 1000 }], ["mobile", { width: 390, height: 844 }]]) {
+    const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme: "dark" });
+    const page = await context.newPage();
+    const errors = await inspect(page, device);
+    await capture(page, device + "-dark");
+    const faq = page.getByRole("button", { name: "What makes Qaspa different?" });
+    await faq.click();
+    assert.equal(await faq.getAttribute("aria-expanded"), "true");
+    await faq.click();
+    assert.equal(await faq.getAttribute("aria-expanded"), "false");
+    await page.getByRole("button", { name: "Dark theme" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+    await capture(page, device + "-light");
+    await page.getByRole("button", { name: "Light theme" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.themePreference === "system");
+    assert.deepEqual(errors, [], device + ": browser errors");
+    await context.close();
+  }
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  const errors = await inspect(page, "reduced-motion");
+  assert.equal(await page.locator(".rr-home-hero__squares canvas").count(), 0);
+  assert.equal(await page.locator(".swarm-cursor").count(), 0);
+  assert.equal(await page.locator(".rr-home-count [aria-hidden=true]").first().textContent(), "1.5M+");
+  assert.deepEqual(errors, []);
+  await context.close();
+  await writeFile(new URL("result.json", out), JSON.stringify({ result: "PASS", captures: evidence, checks: ["anchors", "video disabled", "headings", "donor copy", "responsive overflow", "images", "FAQ", "theme persistence and system", "reduced motion", "browser console", "no external requests"] }, null, 2));
+  console.log("Landing browser E2E PASS", evidence);
+} finally {
+  await browser.close();
+  await close();
+}
