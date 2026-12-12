@@ -208,10 +208,53 @@ class Fit:
         daa2 = int(self.wait_text(frame, "chain-daa", lambda v: v.isdigit() and int(v) > daa1, timeout=60, what="DAA advance"))
         self.check("DAA advances on the page", daa2 > daa1, [daa1, daa2])
 
-        # Restart from the browser.
+        # Restart from the browser. Inject one missing receipt at the read boundary only;
+        # the actual act and all subsequent receipts still go through the installed helper.
         before = self.invocation()
+        page.frame(name=FRAME).evaluate("""() => {
+            const realHelper = helper;
+            let release;
+            const gate = new Promise(resolve => { release = resolve; });
+            const probe = { acts: 0, reads: 0, id: null, storedBeforeAct: null,
+                            release, restore: () => { helper = realHelper; } };
+            window.fitReceiptGap = probe;
+            helper = (args, privilege) => {
+                if (args[0] === "act") {
+                    probe.acts++;
+                    probe.id = args[3];
+                    probe.storedBeforeAct = sessionStorage.getItem(OP_KEY);
+                }
+                if (args[0] === "op" && args[2] === probe.id) {
+                    probe.reads++;
+                    if (probe.reads === 1)
+                        return Promise.resolve({ result: "unknown", message: "injected receipt publication gap" });
+                    return gate.then(() => realHelper(args, privilege));
+                }
+                return realHelper(args, privilege);
+            };
+        }""")
         frame.locator('[data-qa="restart"]').click()
+        self.wait_text(frame, "op-state", lambda v: v == "unknown", timeout=30, what="receipt gap")
+        gap = page.frame(name=FRAME).evaluate("""() => ({
+            id: fitReceiptGap.id, storedBeforeAct: fitReceiptGap.storedBeforeAct,
+            stored: sessionStorage.getItem(OP_KEY), displayed: $("op-id").textContent,
+            disabled: $("restart").disabled, acts: fitReceiptGap.acts
+        })""")
+        self.check("unpublished receipt retains the submitted ID and prevents a second action",
+                   gap["id"] == gap["storedBeforeAct"] == gap["stored"] == gap["displayed"]
+                   and gap["id"] is not None and gap["disabled"] and gap["acts"] == 1, gap)
+        page.frame(name=FRAME).evaluate("() => fitReceiptGap.release()")
         self.wait_text(frame, "op-state", lambda v: v == "final", timeout=180, what="final")
+        recovered = page.frame(name=FRAME).evaluate("""() => {
+            const result = { acts: fitReceiptGap.acts, reads: fitReceiptGap.reads,
+                             stored: sessionStorage.getItem(OP_KEY), disabled: $("restart").disabled };
+            fitReceiptGap.restore();
+            delete window.fitReceiptGap;
+            return result;
+        }""")
+        self.check("receipt retry observes the real result without resubmission",
+                   recovered["acts"] == 1 and recovered["reads"] >= 2
+                   and recovered["stored"] is None and not recovered["disabled"], recovered)
         op_id = self.text(frame, "op-id")
         self.check("page shows a final succeeded restart", self.text(frame, "op-outcome") == "succeeded",
                    [op_id, self.text(frame, "op-message")])

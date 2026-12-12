@@ -480,7 +480,7 @@ fn operation_view(config: &Config, id: Option<&str>) -> (Value, u8) {
             None => (
                 response(
                     "unknown",
-                    "not among the retained operations (unknown or expired); nothing was executed",
+                    "not among the retained operations (not yet recorded, unknown or expired); this lookup executed no action",
                     json!({ "id": id }),
                 ),
                 6,

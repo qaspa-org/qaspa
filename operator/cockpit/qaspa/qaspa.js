@@ -170,35 +170,59 @@ function refresh() {
     });
 }
 
-/* Follow one logical operation until it is no longer pending. A reload resumes the same ID. */
-function followOperation(id) {
-    pollingOp = id;
+function trackOperation(id) {
     sessionStorage.setItem(OP_KEY, id);
+    pollingOp = id;
     $("restart").disabled = true;
-    const step = () => helper(["op", "--id", id], "try").then(r => {
-        if (r.result === "unknown") {
-            setText("op-id", id);
-            setBadge("op-state", "unknown", "bad");
-            setText("op-message", r.message);
-        } else if (r.operation) {
-            renderOperation(r.operation);
-        }
-        if (r.operation && r.operation.state === "pending") {
-            window.setTimeout(step, 1000);
-            return;
-        }
-        pollingOp = null;
-        sessionStorage.removeItem(OP_KEY);
-        $("restart").disabled = false;
-        refresh();
-    }, ex => {
-        setText("op-message", "cannot read operation: " + (ex.message || ex.problem));
+}
+
+function finishTracking() {
+    pollingOp = null;
+    sessionStorage.removeItem(OP_KEY);
+    $("restart").disabled = false;
+}
+
+/* A missing receipt is not a terminal result: the detached worker may not have
+ * published it yet. Never resubmit an action to discover its outcome. */
+function followOperation(id) {
+    trackOperation(id);
+    const unresolved = message => {
+        setText("op-id", id);
+        setBadge("op-state", "unknown", "bad");
+        setText("op-outcome", "");
+        setText("op-times", "");
+        setText("op-message", message + "; still tracking. If the receipt has expired, inspect the unit and journal via CLI before opening a new tab.");
         window.setTimeout(step, 2000);
-    });
+    };
+    const step = () => {
+        if (pollingOp !== id)
+            return;
+        return helper(["op", "--id", id], "try").then(r => {
+            if (pollingOp !== id)
+                return;
+            const op = r?.operation;
+            if (op?.id !== id || !["pending", "final", "uncertain"].includes(op.state)) {
+                unresolved(r?.message || "operation receipt unavailable");
+                return;
+            }
+            renderOperation(op);
+            if (op.state === "pending") {
+                window.setTimeout(step, 1000);
+                return;
+            }
+            finishTracking();
+            refresh();
+        }, ex => {
+            if (pollingOp === id)
+                unresolved("cannot read operation: " + (ex.message || ex.problem));
+        });
+    };
     return step();
 }
 
 function restart() {
+    if (pollingOp)
+        return;
     if (!adminSession()) {
         /* The helper, Cockpit and polkit refuse this server side as well; this only avoids waiting on a
          * superuser channel that a limited session can never open. */
@@ -209,14 +233,15 @@ function restart() {
     }
     const id = window.crypto.randomUUID();
     holdLocal = false;
-    $("restart").disabled = true;
+    // Retain the ID before sending: the response channel can disappear after submission.
+    trackOperation(id);
     setText("op-id", id);
     setText("op-action", "restart");
     setBadge("op-state", "submitting", "warn");
     setText("op-outcome", "");
     setText("op-message", "");
     helper(["act", "restart", "--op-id", id, "--detach"], "require").then(r => {
-        if (r.result === "submitted" || r.result === "existing") {
+        if (!r || r.result === "submitted" || r.result === "existing" || r.result === "uncertain") {
             followOperation(id);
             return;
         }
@@ -227,12 +252,12 @@ function restart() {
             setBadge("op-state", r.result, "bad");
             setText("op-message", r.message);
         }
-        $("restart").disabled = false;
+        finishTracking();
     }, ex => {
-        holdLocal = true;
-        setBadge("op-state", "rejected", "bad");
-        setText("op-message", "not permitted or not executed: " + (ex.message || ex.problem));
-        $("restart").disabled = false;
+        // A disconnected channel is not proof that systemd did not receive the request.
+        setBadge("op-state", "unknown", "bad");
+        setText("op-message", "submission outcome unavailable: " + (ex.message || ex.problem));
+        followOperation(id);
     });
 }
 
@@ -246,10 +271,9 @@ document.addEventListener("DOMContentLoaded", () => {
     su.wait(access);
     su.addEventListener("changed", access);
     const pending = sessionStorage.getItem(OP_KEY);
-    refresh().then(() => {
-        if (pending)
-            followOperation(pending);
-    });
+    if (pending)
+        followOperation(pending);
+    refresh();
     window.setInterval(refresh, POLL_MS);
     window.setInterval(renderFreshness, 1000);
     cockpit.transport.wait(() => document.body.setAttribute("data-qa-ready", "1"));
