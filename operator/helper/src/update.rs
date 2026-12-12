@@ -26,9 +26,11 @@ fn remove_own_staging(dir: &Path) {
     }
 }
 
-/// Short commit as embedded in kaspad's server_version (`v<version>-<short>`).
-fn reports_commit(chain: &Value, commit: &str) -> bool {
-    chain["identity"]["match"] == true && chain["identity"]["server_version"].as_str().is_some_and(|v| v.ends_with(&commit[..7]))
+/// B runs only if the node verifies the expected identity and the running executable is B's sealed kaspad
+/// (the RPC server_version carries no commit, so the process image is the observation).
+fn runs_sealed(chain: &Value, service: &Value, sealed_kaspad: &str) -> bool {
+    let exe = service["main_pid"].as_u64().and_then(|pid| crate::settings::sha256_file(Path::new(&format!("/proc/{pid}/exe"))).ok());
+    chain["identity"]["match"] == true && exe.as_deref() == Some(sealed_kaspad)
 }
 
 /// The validated request, computed identically for a reservation and its worker.
@@ -107,8 +109,9 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
     let (state, outcome, message) = if was_running {
         let (s, o, m) = transition(config, &mut run, UnitAction::Restart).await;
         let chain = observe::chain_view(&config.rpc_url, &config.profile).await;
-        if o == Some("succeeded") && !reports_commit(&chain, &art.commit) {
-            ("final", Some("failed"), format!("B started but did not verify identity and version {} ({m})", &art.commit[..7]))
+        let service = observe::service_view(&config.unit);
+        if o == Some("succeeded") && !runs_sealed(&chain, &service, &art.sums["built-cli/kaspad"]) {
+            ("final", Some("failed"), format!("B started but the node did not verify identity running B's sealed kaspad ({m})"))
         } else {
             (s, o, m)
         }
@@ -169,11 +172,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_check_needs_identity_and_commit() {
-        let c = "0123456789abcdef0123456789abcdef01234567";
-        let chain = |m: bool, v: &str| json!({ "identity": { "match": m, "server_version": v } });
-        assert!(reports_commit(&chain(true, "v1.1.0-0123456"), c));
-        assert!(!reports_commit(&chain(false, "v1.1.0-0123456"), c));
-        assert!(!reports_commit(&chain(true, "v1.1.0-fedcba9"), c));
+    fn b_must_verify_identity_and_run_the_sealed_executable() {
+        let chain = |m: bool| json!({ "identity": { "match": m } });
+        let own = crate::settings::sha256_file(Path::new("/proc/self/exe"));
+        let service = json!({ "main_pid": std::process::id() });
+        if let Ok(own) = own {
+            assert!(runs_sealed(&chain(true), &service, &own));
+            assert!(!runs_sealed(&chain(false), &service, &own));
+            assert!(!runs_sealed(&chain(true), &service, &"0".repeat(64)));
+        }
+        assert!(!runs_sealed(&chain(true), &json!({ "main_pid": null }), &"0".repeat(64)));
     }
 }

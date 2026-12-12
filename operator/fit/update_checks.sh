@@ -39,6 +39,13 @@ for c in "$A_COMMIT" "$B_COMMIT"; do [[ "$c" =~ ^[0-9a-f]{40}$ ]] || fail "commi
 [ "$A_COMMIT" != "$B_COMMIT" ] && [ "$A_SHORT" != "$B_SHORT" ] || fail "A and B must be different commits with different short hashes"
 [ -f "$A_TAR" ] && [ -f "$B_TAR" ] && [ -f "$BUILD" ] || fail "missing A tar, B tar or $BUILD"
 B_TAR=$(cd "$(dirname "$B_TAR")" && pwd)/$(basename "$B_TAR")
+# The node's RPC server_version carries no commit, so which artifact runs is observed as the SHA-256 of the running
+# executable (/proc/<MainPID>/exe) against each artifact's sealed built-cli/kaspad line.
+sealed_kaspad() { tar -xOf "$1" artifact-inputs.sha256 | awk '$2 == "built-cli/kaspad" {print $1}'; }
+A_KASPAD=$(sealed_kaspad "$A_TAR")
+B_KASPAD=$(sealed_kaspad "$B_TAR")
+[[ "$A_KASPAD" =~ ^[0-9a-f]{64}$ && "$B_KASPAD" =~ ^[0-9a-f]{64}$ ]] || fail "no sealed built-cli/kaspad line in A or B"
+[ "$A_KASPAD" != "$B_KASPAD" ] || fail "A and B carry the same kaspad bytes; not a genuine executable change"
 
 # obs CASE KEY VALUE [KEY VALUE ...]: one JSON line; a VALUE that is a JSON object/array is embedded as JSON.
 obs() {
@@ -174,18 +181,22 @@ resealed() {
     obs "$name" step fixture edit "$report" reseal "$reseal_out" tar "$fix_tar" seal "$fix_seal"
 }
 
-wait_identity() { # CASE SHORT: identity match and server_version ending in SHORT within 240s; sets status
-    local s
+wait_identity() { # CASE A|B: identity match and the running kaspad is that artifact's sealed kaspad, within 240s
+    local s pid exe_sha want
+    want=$A_KASPAD; [ "$2" = B ] && want=$B_KASPAD
     for _ in $(seq 1 240); do
         s=$("$H" status) || true
-        if [ "$(field chain.status <<<"$s")" = ok ] && [ "$(field chain.identity.match <<<"$s")" = true ] \
-            && [[ "$(field chain.identity.server_version <<<"$s")" == *"$2" ]]; then
+        pid=$(systemctl show "$UNIT" -p MainPID --value)
+        exe_sha=""
+        [ -n "$pid" ] && [ "$pid" != 0 ] && exe_sha=$(sudo -n sha256sum "/proc/$pid/exe" 2>/dev/null | cut -d' ' -f1)
+        if [ "$(field chain.status <<<"$s")" = ok ] && [ "$(field chain.identity.match <<<"$s")" = true ] && [ "$exe_sha" = "$want" ]; then
             status=$s
+            obs "$1" step running-executable artifact "$2" pid "$pid" exe_sha256 "$exe_sha" sealed_kaspad "$want"
             return 0
         fi
         sleep 1
     done
-    fail "$1: node did not report identity match with server_version *$2 within 240s: $(field chain <<<"$s")"
+    fail "$1: no identity match with the running kaspad = sealed $2 kaspad ($want) within 240s; running sha ${exe_sha:-none}: $(field chain <<<"$s")"
 }
 settle() { # CASE: no systemd job pending and a settled ActiveState, within 300s
     local job state
@@ -224,13 +235,13 @@ expect_refused_unchanged() { # CASE TARGET-COMMIT MESSAGE-SUBSTRING BEFORE-FINGE
 }
 
 # --- 0. baseline ----------------------------------------------------------------------------------
-wait_identity baseline "$A_SHORT"
+wait_identity baseline A
 [ "$(sudo -n cat "$INSTANCE" | field artifact.commit)" = "$A_COMMIT" ] && [[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] \
     && [ "$(active)" = active ] || fail "baseline: A is not the running owned instance: $(exec_path)"
 rev=$("$H" config show | field revision)
 run sudo -n "$H" config set maxinpeers=17 --base-revision "$rev" --restart --op-id "$(new_id)"
 [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "baseline: config set maxinpeers=17: $code $out"
-wait_identity baseline "$A_SHORT"
+wait_identity baseline A
 base=$(fingerprint)
 base_id=$(sudo -n cat "$INSTANCE" | field id)
 base_marker=$(sed -n 's/^marker=//p' <<<"$base")
@@ -275,7 +286,7 @@ obs synthetic-failing-b step result synthetic true exit "$code" result "$(tail -
 [ "$code" = 1 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = failed ] \
     && [[ "$msg" == *"same node DB"* ]] && [[ "$msg" == *"A restored (succeeded"* ]] || fail "4) synthetic failing B: $code $out"
 settle synthetic-failing-b
-wait_identity synthetic-failing-b "$A_SHORT"
+wait_identity synthetic-failing-b A
 after=$(fingerprint)
 daa4=$(field chain.virtual_daa_score <<<"$status")
 obs synthetic-failing-b fingerprint_after "$after" daa "$daa4" node_bin "$(sudo -n ls -ld "$NODE_BINS/$synthetic" "$NODE_BINS/$synthetic"/* 2>&1)"
@@ -339,7 +350,7 @@ update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" -
 obs recovery step update exit "$code" result "$(tail -n 1 <<<"$out")"
 [ "$code" = 0 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] \
     || fail "6) compatible update to B: $code $out"
-wait_identity recovery "$B_SHORT"
+wait_identity recovery B
 after=$(fingerprint)
 daa6=$(field chain.virtual_daa_score <<<"$status")
 pids=$(pgrep -u qaspa -x kaspad || true)
@@ -355,17 +366,17 @@ obs recovery fingerprint_after "$after" daa "$daa6" kaspad_pid "$pids" kaspad_ex
     && [ -z "$(sudo -n cat "$INSTANCE" | field update)" ] || fail "6) helper link or install record not switched to B"
 [ "$exe" = "$NODE_BINS/$B_COMMIT/kaspad" ] && [[ "$(exec_path)" == "$NODE_BINS/$B_COMMIT/"* ]] || fail "6) kaspad runs from $exe"
 sudo -n test -x "$NODE_BINS/$A_COMMIT/kaspad" || fail "6) node-bin/A was removed"
-pass "6) update A -> B succeeded after the interruption: server_version *$B_SHORT, identity match, one kaspad from node-bin/B; same data/marker/id, maxinpeers=17 kept, DAA $base_daa -> $daa6; node-bin/A kept"
+pass "6) update A -> B succeeded after the interruption: running kaspad = sealed B kaspad, identity match, one kaspad from node-bin/B; same data/marker/id, maxinpeers=17 kept, DAA $base_daa -> $daa6; node-bin/A kept"
 inv6=$(inv)
 run sudo -n "$H" act restart --op-id "$(new_id)"
 s6=$("$H" status || true)
 [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(inv)" != "$inv6" ] \
     && [ "$(field service.status <<<"$s6")" = ok ] || fail "6) lifecycle after the update: $code $out"
-wait_identity recovery-restart "$B_SHORT"
+wait_identity recovery-restart B
 rev=$("$H" config show | field revision)
 run sudo -n "$H" config set maxinpeers=16 --base-revision "$rev" --restart --op-id "$(new_id)"
 [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "6) reset maxinpeers=16: $code $out"
-wait_identity recovery-reset "$B_SHORT"
+wait_identity recovery-reset B
 pass "6) B's lifecycle works (act restart: new invocation, service ok); maxinpeers reset to 16"
 
 # --- 7. same commit again ------------------------------------------------------------------------------
