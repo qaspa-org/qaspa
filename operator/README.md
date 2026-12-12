@@ -1,7 +1,7 @@
 # Qaspa operator: node role (contract v1)
 
 Execution order and scope: `docs/product/execution/OPERATOR_ONBOARDING_GOAL.md`. This file is the contract
-and install runbook for the node-only role. Bridge, update A→B and the full runbook follow in later steps.
+and install runbook for the node-only role. Bridge and the full runbook follow in later steps.
 
 ## 1. Artifact and trust (decision)
 
@@ -71,6 +71,7 @@ adopted or cleaned up. systemd is the only lifecycle owner; never run the same d
 | `sudo qaspa-operator act start\|stop\|restart [--op-id ID] [--detach]` | root | lifecycle under the host lock; restart never starts a stopped unit |
 | `sudo qaspa-operator config set K=V… --base-revision REV [--restart] [--op-id ID] [--detach]` | root | validate, save atomically, optionally restart a running unit |
 | `sudo …/qaspa-operator install --from DIR --expect-seal S --expect-commit C [--op-id ID]` | root | install or resume from a verified extraction |
+| `sudo qaspa-operator update --artifact TAR --expect-seal S --expect-commit C [--op-id ID] [--detach]` | root | update the owned instance to another sealed artifact (section 5) |
 
 Exit codes: 0 ok or pending, 1 failed, 2 invalid, 3 refused, 4 conflict, 5 uncertain, 6 unknown operation ID.
 
@@ -100,3 +101,26 @@ appears twice there, or a unit that does not take an editable flag from its vari
 A stale `--base-revision` is a recorded conflict that changes nothing. Without `--restart` the change is saved and
 `restart_required` becomes true; with `--restart` a running unit is restarted and the result succeeds only when the
 running values equal the saved ones; a stopped unit stays stopped. No hot reload.
+
+## 5. Update A → B
+
+```sh
+sudo qaspa-operator update --artifact qaspa-node-role-$B.tar --expect-seal "$B_SEAL" --expect-commit "$B" --op-id "$(uuidgen)"
+```
+
+The installed A performs the update. A's own sealed `verify-node-role.sh` (in A's node-bin) verifies B into
+`/var/lib/qaspa-operator/staging/<B>` before anything from B is used; A's helper then requires B's profile to equal
+its trusted identity and refuses a lower `node_db_version` than the data has seen ("unsupported DB transition").
+Any refusal leaves A, its unit, data and settings unchanged and removes only the staging directory.
+
+B is placed in its own read-only `/opt/qaspa/node-bin/<B>`, the previous unit is kept in
+`/var/lib/qaspa-operator/unit.prev`, the unit is re-rendered to B and a running unit is restarted; a stopped unit
+stays stopped and runs B at its next start. Success requires an active unit with a new invocation, the expected
+identity and B's commit in the node's reported version; then the helper link and the Cockpit page move to B and
+`instance.json` records B with A as `previous_artifact`. A's node-bin is kept.
+
+If B does not come up and both artifacts declare the same node DB version, A's unit is restored, B is stopped and
+A started; the outcome is still `failed`. With different DB versions A is not restarted on possibly migrated data:
+the data and the journal are kept for the existing restore path; nothing is reset or deleted. An interrupted
+update leaves its operation `uncertain`; the same ID never runs again, and a new `update` with a new ID resumes
+from the recorded stage and the actual unit (B's verified node-bin is reused, not rewritten).
