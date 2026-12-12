@@ -1,0 +1,282 @@
+# Qaspa operator runbook: node role, first operator (Goal Step 7)
+
+One sequence for a teammate who has a macOS or Windows browser and no Linux PC: get a supported environment →
+install → log in to Cockpit → start → diagnose → change settings → update A → B → recover → remove only your own test
+resources. The contract behind every command is `operator/README.md`. Every command below is one the Operator fit or
+update job runs (`.github/workflows/operator-fit.yml`, `operator/fit/`), unless the step says **reader-verified**
+(CI cannot check it for you). Record your run with the form in section 11.
+
+Supported target: Ubuntu 24.04, x86_64, systemd, one host, one administrator. The browser is only a client of that host.
+Mining: the node + Bridge role is in section 9. Accepted **software-mining shares are NOT RUN**: the software miner and
+the Bridge speak different Stratum dialects (the C/N junction recorded in PR #91). ASIC is out of scope here.
+
+## 0. Prerequisites
+
+- On the laptop: a GitHub account; the `gh` CLI, logged in (`gh auth login`). Artifact downloads need a login even
+  though the repository is public. `scp` (built into macOS, and into Windows 10/11 OpenSSH).
+- One environment, chosen from Goal §5. Do not buy or rent anything.
+
+| Environment | What you can do | Notes |
+|---|---|---|
+| **CI only**: the Operator fit workflow on a GitHub-hosted `ubuntu-24.04` VM | Watch the full installed run, read the receipts, screenshots and Playwright traces | No browser access to that VM's Cockpit (no inbound network). Free for this public repository |
+| **Local VM** you own: Ubuntu Server 24.04 x86_64 | Every step below, in your own browser | Windows x86_64: Hyper-V or VirtualBox. Intel Mac: UTM or VirtualBox. **Apple Silicon Mac**: only emulated x86_64 (UTM "Emulate"), which is slow and is not the qualified environment; prefer a Windows PC or the next row |
+| An isolated guest on a shared Linux server the team already has | Every step below, over the permitted SSH/private channel | System changes only inside your own guest |
+
+Local VM (reader-verified):
+- Install Ubuntu Server 24.04 and tick "Install OpenSSH server". The first user the installer creates is your
+  administrator: it may use `sudo`.
+- Give the VM at least 2 GiB free disk beyond the OS (the installer refuses less), and a network mode in which the laptop
+  reaches the VM's IP: bridged, host-only, Hyper-V Default Switch or UTM Shared Network. With VirtualBox NAT, forward
+  ports 22 and 9090 instead.
+- Take a VM snapshot after section 2. Reverting to it is the cleanest way to try again.
+
+## 1. Get the artifacts, the seal and the commit
+
+Use one **successful** Operator fit run on the PR head. It holds both artifacts: B (the head) and A (the head's parent,
+sealed by its own tooling). Run on the laptop:
+
+```sh
+RUN=$(gh run list -R qaspa-org/qaspa -w "Operator fit" -b feat/operator-onboarding -s success -L 1 --json databaseId -q '.[0].databaseId')
+HEAD=$(gh run view "$RUN" -R qaspa-org/qaspa --json headSha -q .headSha)
+UPDATE_JOB=$(gh run view "$RUN" -R qaspa-org/qaspa --json jobs -q '.jobs[] | select(.name=="update") | .databaseId')
+gh run view "$RUN" -R qaspa-org/qaspa --log --job "$UPDATE_JOB" | grep -oE '(A|B)=[0-9a-f]{40} seal [0-9a-f]{64}'
+gh run download "$RUN" -R qaspa-org/qaspa -n "node-role-a-$HEAD" -D a
+gh run download "$RUN" -R qaspa-org/qaspa -n "node-role-$HEAD" -D b
+```
+
+Expected: two lines, `A=<commit> seal <seal>` and `B=<commit> seal <seal>`, where B equals `$HEAD`; then
+`a/qaspa-node-role-<A>.tar` and `b/qaspa-node-role-<B>.tar`. Artifacts are kept for 14 days. On Windows PowerShell,
+write `$RUN = gh run list ...` and so on.
+
+**Why the seal comes out of band.** Inside the tar, `artifact-inputs.sha256` lists the hash of every other file; the
+seal is the SHA-256 of that list. A changed tar would carry its own matching list, so the seal and the commit must reach
+you by another path than the tar. Here that path is the log the build jobs wrote. The run page's Summary shows the same
+values ("Node-role artifact", "artifact A"). The verifier script comes from the commit itself, not from the tar. Limit:
+all three channels are GitHub; the trust root is the GitHub run of the reviewed commit.
+
+Copy the tars to the VM: `scp a/*.tar b/*.tar <admin>@<vm-ip>:`.
+
+## 2. Prepare the host (once, on the VM)
+
+This is the same preparation the fit VM gets. Paste the four values from section 1 first; later steps use them.
+
+```sh
+A=<A commit>; A_SEAL=<A seal>; B=<B commit>; B_SEAL=<B seal>
+sudo apt-get update && sudo apt-get install -y --no-install-recommends cockpit-ws cockpit-system cockpit-bridge
+sudo systemctl enable --now cockpit.socket
+systemctl is-active cockpit.socket
+```
+
+Expected: `active`. `https://<vm-ip>:9090` shows the Cockpit login page; the browser warns about the self-signed
+certificate. That warning is expected; continue. (The CI image also needs one `/etc/environment` adjustment, which a stock
+host does not; see the workflow.)
+
+## 3. Install A (the first trusted step)
+
+```sh
+curl -fsSLo verify-a.sh https://raw.githubusercontent.com/qaspa-org/qaspa/$A/operator/release/verify-node-role.sh
+sudo bash verify-a.sh ~/qaspa-node-role-$A.tar /var/tmp/qaspa-node-role-$A "$A_SEAL" "$A" pq-devnet
+sudo /var/tmp/qaspa-node-role-$A/built-cli/qaspa-operator install --from /var/tmp/qaspa-node-role-$A \
+     --expect-seal "$A_SEAL" --expect-commit "$A"; echo "exit $?"
+```
+
+Expected: the verifier ends with `NODE_ROLE=VERIFIED <A> profile … operator_profile pq-devnet seal <A_SEAL> db …`;
+nothing from the tar runs before that line. `install` prints JSON whose `operation` has action `install`, state `final` and
+outcome `succeeded`, then `exit 0`. Any other result: stop and record it. A wrong seal, a changed byte or a
+foreign installation is refused and installs nothing.
+
+Within about two minutes:
+
+```sh
+qaspa-operator status | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s["service"]["state"], s["chain"]["state"], s["chain"]["identity"]["match"], s["install"]["stage"], s["service"]["boot_enablement"])'
+```
+
+Expected: `running syncing True final enabled`, or `synced` in place of `syncing`. The node has no DNS seed and listens
+on loopback, so with no peers and no miner it stays `syncing`, and its DAA score does not advance. Section 5 shows how to
+make the DAA score advance.
+
+## 4. Log in to Cockpit and open the page
+
+1. Open `https://<vm-ip>:9090` and log in as the administrator.
+2. If the top bar says **Limited access**, click it, enter your password, then **Authenticate**. The bar should then
+   say **Administrative access**.
+3. Open **Qaspa node** in the left menu.
+
+Expected: under Service, State `running`, Start at boot `enabled` and an Invocation ID. Under Chain, State `syncing`
+or `synced (observed)`, and Identity "matches expected …". Disk Available is in bytes. The freshness badge reads
+`fresh`. Hiding a button is not the access control: a non-administrator can open the page, but every action is refused
+by the helper (fit: viewer journey). To see this yourself, create `sudo adduser viewer`, log in as `viewer`, and press
+**Restart node**: Access shows limited, the operation state is `rejected`, and the Invocation ID is unchanged.
+
+## 5. Start, stop, restart
+
+- Page: **Restart node**. Expected: under Operation, action `restart`, state `final`, outcome `succeeded`, and a new
+  Invocation ID under Service.
+- Console:
+
+```sh
+sudo qaspa-operator act stop;  echo "exit $?"     # outcome succeeded; page: Service stopped, Chain unavailable
+sudo qaspa-operator act restart; echo "exit $?"   # refused (exit 3): restart never starts a stopped unit
+sudo qaspa-operator act start; echo "exit $?"     # outcome succeeded; identity matches again
+```
+
+Optional: make the DAA score advance with the fit's test miner. It is a test fixture, not part of the role, and it
+mines to the published fixture payout. You will remove it again in section 10. The `fit-fixture-<HEAD>` artifact is
+kept for 3 days: `gh run download "$RUN" -R qaspa-org/qaspa -n "fit-fixture-$HEAD" -D fixture`, then
+`scp fixture/* <admin>@<vm-ip>:`. On the VM:
+
+```sh
+sha256sum --strict -c SHA256SUMS
+sudo install -d -m 0755 /opt/qaspa-fit/bin && sudo install -m 0555 miner-agent /opt/qaspa-fit/bin/miner-agent
+curl -fsSLO https://raw.githubusercontent.com/qaspa-org/qaspa/$B/operator/fit/qaspa-fit-miner.service
+payout=$(curl -fsSL https://raw.githubusercontent.com/qaspa-org/qaspa/$B/testing/fixtures/pq_mining_h2_payout.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["payout_address"])')
+sed -e "s|@MINER_BIN@|/opt/qaspa-fit/bin|g" -e "s|@PAYOUT@|$payout|g" qaspa-fit-miner.service | sudo tee /etc/systemd/system/qaspa-fit-miner.service >/dev/null
+sudo systemctl daemon-reload && sudo systemctl enable --now qaspa-fit-miner.service
+```
+
+Expected: `miner-agent: OK`. Within a minute the page's DAA score grows.
+
+## 6. Diagnose
+
+| Question | Command or place | What to look for |
+|---|---|---|
+| Is it running, right chain, fresh? | `qaspa-operator status` · page Service/Chain | `service.state`, `chain.state` (`syncing`, `synced`, `identity_mismatch`, `unavailable`), `chain.identity.match`, `chain.peers`, `disk.available_bytes` |
+| What did the node log? | `qaspa-operator journal --lines 100` · page Journal (last 40 lines) | errors near the last start |
+| What did my action do? | `qaspa-operator op --id <ID>` · page Operation | `state` (`pending`, `final`, `uncertain`), `outcome`, `message` |
+| Settings in force? | `qaspa-operator config show` | `saved` vs `effective`, `restart_required` |
+
+Exit codes: 0 ok or pending, 1 failed, 2 invalid, 3 refused, 4 conflict, 5 uncertain, 6 unknown operation ID. A value
+that cannot be read is shown as `unavailable` with a reason, never as zero.
+
+## 7. Change a setting
+
+Page, under Settings: type `11` as the new value of `outpeers`, tick **Restart the node to apply**, then press
+**Apply settings**. Expected: the operation is `final`/`succeeded`. In the table, Saved and Effective are both 11, and
+Restart required is `no`. Then set it back to `8` the same way.
+
+Console, same effect:
+
+```sh
+rev=$(qaspa-operator config show | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
+sudo qaspa-operator config set outpeers=99 --base-revision "$rev"; echo "exit $?"            # invalid (exit 2), nothing written
+sudo qaspa-operator config set outpeers=11 --base-revision "$rev" --restart; echo "exit $?"  # succeeded; effective 11
+```
+
+Without `--restart`, the value is saved and `restart_required` becomes true until the next restart. A stale
+`--base-revision` is a conflict (exit 4) and changes nothing.
+
+## 8. Update A → B, interrupted
+
+The update job runs this case (update case 5). Here you interrupt the update on purpose, so that section 9 can recover
+it. Submit it detached, wait until the switch begins, then kill only its own worker unit:
+
+```sh
+id=$(cat /proc/sys/kernel/random/uuid)
+sudo qaspa-operator update --artifact ~/qaspa-node-role-$B.tar --expect-seal "$B_SEAL" --expect-commit "$B" --op-id "$id" --detach
+sudo timeout 300 sh -c 'until grep -q switching /var/lib/qaspa-operator/instance.json; do sleep 0.2; done' && \
+  sudo systemctl kill --signal=SIGKILL "qaspa-operator-op-$id.service"
+qaspa-operator op --id "$id"; echo "exit $?"
+```
+
+Expected: within about 60 seconds, `op` reports the operation state `uncertain`, with exit 5. Repeating the same `update … --op-id
+"$id"` returns `existing` and runs nothing. If `timeout` expired, or the kill came after the update finished
+(`op` shows `final`/`succeeded`), then the interruption was not exercised. Record that and continue with section 9.
+
+## 9. Recover
+
+**Finish the interrupted update** with a new operation ID:
+
+```sh
+sudo qaspa-operator update --artifact ~/qaspa-node-role-$B.tar --expect-seal "$B_SEAL" --expect-commit "$B" \
+     --op-id "$(cat /proc/sys/kernel/random/uuid)"; echo "exit $?"
+readlink -f /usr/local/bin/qaspa-operator
+```
+
+Expected: `final`/`succeeded`, exit 0, and the link points to `/opt/qaspa/node-bin/<B>/qaspa-operator`. On the page, under Installation, Artifact commit is B and Previous artifact is
+A. Identity still matches, and `outpeers` keeps your value. If section 8 was not exercised, this command is refused with
+"already installed" (exit 3): B was already in place. The update job reaches this success through extra failure cases
+first (5b, 6); this direct retry is the documented path (README §5).
+
+A refused update changes nothing. For example, `--expect-seal` with one character changed is refused with "artifact
+rejected" (exit 3).
+
+**Web down (reader-verified).** Run the same operations without Cockpit:
+
+```sh
+sudo systemctl stop cockpit.socket cockpit.service
+qaspa-operator status >/dev/null; echo "exit $?"; sudo qaspa-operator act restart; echo "exit $?"
+sudo systemctl start cockpit.socket
+```
+
+Expected: `exit 0` twice, and after a reload the page shows that restart under Operation. The fit runs these CLI
+commands, but never with Cockpit stopped.
+
+**Node + Bridge (optional).** On the page: **Set up Bridge**, then **Start Bridge**. Expected: the Bridge is `running`,
+its stats are observed, and the payout addresses are shown in full. The Stratum listener opens only when the node is
+synced. Accepted software shares: **NOT RUN** (see the top). ASIC: out of scope.
+
+## 10. Remove only your own test resources
+
+Remove what you created, and nothing else:
+
+```sh
+# on the VM
+sudo chmod -R u+w /var/tmp/qaspa-node-role-$A && sudo rm -rf /var/tmp/qaspa-node-role-$A   # verified DEST of section 3
+rm -f ~/qaspa-node-role-$A.tar ~/qaspa-node-role-$B.tar ~/verify-a.sh
+# only if you did the optional parts of sections 4 and 5:
+sudo loginctl terminate-user viewer; sudo userdel -r viewer
+sudo systemctl disable --now qaspa-fit-miner.service && sudo rm /etc/systemd/system/qaspa-fit-miner.service \
+  && sudo systemctl daemon-reload && sudo rm -rf /opt/qaspa-fit ~/qaspa-fit-miner.service ~/miner-agent ~/SHA256SUMS
+```
+
+Then remove the `a/`, `b/` and `fixture/` folders on the laptop. Expected: `qaspa-operator status` is unchanged. The
+installed instance keeps running with the same Invocation ID.
+
+**Uninstalling the instance itself means deleting your disposable VM**, or reverting it to the section 2 snapshot. That
+is the only uninstall this runbook documents. There is no `uninstall` command, and a manual uninstall has not been
+verified.
+
+Never remove these while the instance exists. They are its state, and an update or rollback relies on them:
+
+| Path | Why |
+|---|---|
+| `/var/lib/qaspa/node/` | node data and its ownership marker |
+| `/var/lib/qaspa-operator/` | install record, operation records, lock |
+| `/etc/qaspa/` | settings and the previous working copies |
+| `/opt/qaspa/node-bin/*`, including A after the update | the installed and the previous sealed binaries |
+| `/usr/local/bin/qaspa-operator`, `/usr/local/share/cockpit/qaspa/`, `qaspa-node.service`, `qaspa-bridge.service` | helper link, page, owned units |
+
+Also never remove anything you did not create, even under the same paths or names. Never use `pkill`, `killall`, a
+glob such as `rm -rf /var/tmp/qaspa-*`, or `prune`.
+
+How CI does the same: the fit job records every resource it creates in a run manifest
+(`/var/tmp/qaspa-fit-run-<run>/manifest.jsonl`, `operator/fit/run_manifest.py`). Its last step removes exactly those
+resources: the two fit accounts, the fixture miner unit and directory, and the verified DEST. Before that, the step
+checks three things. Foreign sentinels planted before the run survive: a `/var/tmp/qaspa-fit-foreign.*` directory, a
+running non-Qaspa unit, and `/opt/qaspa/foreign-sentinel`. A second concurrent run survives. A tampered manifest is
+refused. The installed instance must be unchanged afterwards (`operator/fit/cleanup_checks.sh`).
+
+## 11. What to record (the independent human run)
+
+The person who runs this should not be an author of PR #91. Fill this in and give it to the PR owner. Count waiting
+separately from active work: CI queues, downloads, `apt`, and waiting for sync or update. A Playwright PASS is not this
+receipt.
+
+```text
+Runner: <name> · independent of the authors: yes/no · date · runbook commit: <sha>
+Laptop OS + browser/version · environment (CI only / local VM: hypervisor, image, arch, vCPU/RAM/disk / shared guest)
+Operator fit run URL · A commit + seal · B commit + seal
+
+| Section | Start–end | Active min | Waiting min (what) | Attempts | Result PASS/FAIL/NOT RUN | Errors (exact text) | Help received (from whom, what) |
+| 0–2 environment, artifacts, host |  |  |  |  |  |  |  |
+| 3 install A                      |  |  |  |  |  |  |  |
+| 4 Cockpit login, page            |  |  |  |  |  |  |  |
+| 5 start / stop / restart         |  |  |  |  |  |  |  |
+| 6 diagnose                       |  |  |  |  |  |  |  |
+| 7 settings                       |  |  |  |  |  |  |  |
+| 8 update A → B, interrupted      |  |  |  |  |  |  |  |
+| 9 recover (+ web down)           |  |  |  |  |  |  |  |
+| 10 cleanup                       |  |  |  |  |  |  |  |
+Totals: active … min · waiting … min · attempts … · help events …
+Deviations from the runbook, and steps you could not run (with the reason):
+```

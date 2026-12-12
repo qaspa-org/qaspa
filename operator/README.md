@@ -1,7 +1,8 @@
 # Qaspa operator: node and node + Bridge roles (contract v1)
 
 Execution order and scope: `docs/product/execution/OPERATOR_ONBOARDING_GOAL.md`. This file is the contract
-and install runbook for the node-only role and the node + Bridge role (section 6). The full runbook follows later.
+and install reference for the node-only role and the node + Bridge role (section 6). The step-by-step runbook for a
+first operator (environment, install, Cockpit, update, recovery, cleanup, and the form for a human run) is `RUNBOOK.md`.
 
 ## 1. Artifact and trust (decision)
 
