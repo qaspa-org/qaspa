@@ -14,6 +14,24 @@ This is the front door for deciding **what matters next, why, and what can wait*
 
 **Review responsibility:** the owner assigned cryptographic review to the assistant/internal reviewers on 12 December 2026. External-auditor availability is not a release dependency. The canonical [owner-assigned review mode](DECISION_REGISTER.md#1b-owner-assigned-cryptographic-review) preserves substantive review obligations and the distinction between review, tests and a security argument; it does not claim external certification.
 
+
+### Launch decisions to keep in view
+
+The deeper [prelaunch design research](research/PRELAUNCH_DESIGN_DECISIONS_2026-12-12.md) checks current Qaspa code against concrete lessons from Bitcoin, Ethereum, Cardano, Zcash, Monero and release-security practice. It distinguishes irreversible disclosure/lost secrets, expensive protocol migrations and ordinary later features. These six rows summarize existing decisions; they are not new gates.
+
+| Focus | Required result and urgency | Existing plan |
+|---|---|---|
+| **PQ-authenticated state** | Close the positive state/root/header/snapshot argument. Public G0 needs a disposition; the intended full-PQ monetary Mainnet claim needs the substantive guarantee before genesis | D19/R21; P0-14/15, P2-08 |
+| **Public identity and authorization** | Select the public genesis/Chain ID/profile and exact monetary contract; publish supported signer targets. Current production signing is Linux x86_64 | D02–D05/D13; G0/G1/G2 |
+| **Monetary and mining assumptions** | Freeze emission, BPS-from-genesis, DAA/maturity and expected rewards before genesis; publish conditional confirmation guidance and the Mainnet pool/solo decision | D07/D17; G1/G5/G9 |
+| **Resource budget** | Qualify the declared hardware/payment/reward workload under actual wire, compute, memory and storage limits; do not reuse development defaults as a public capacity claim | D06/D18; G3 |
+| **Wallet lifetime and recovery** | Resolve the public support promise against **1,024 retained keys and 1,024 retained operations**, including spent/resolved entries. Numeric limits can evolve; keys, backups and originals must remain usable | D08–D10/R22; P1-04/05/06, G4/G7 |
+| **Release and data compatibility** | Complete the existing artifact/profile/wallet/DB/API support contract before public distribution. Retain B outputs, backups and original pending transactions to check future spendability | D10–D13/D16; P2-09/P3-06–08, G9 |
+
+**Best small implementation candidate:** wallet-format read/write compatibility in the existing Services release manifest, provisionally **50–120 changed implementation + focused verification LOC** after choosing canonical version ownership. It belongs with the existing Services continuation, not a second release framework. The dossier separates this candidate from cheap documentation/reconciliation and from substantial state-commitment, public-profile or wallet-capacity changes.
+
+Unresolved public parameters do not suspend the controlled pilot or unrelated implementation. First A, hardware/offline signing convenience, broad ZK and a general VM remain separate later work; full A implementation is not added as a B prerequisite.
+
 ## 2. What is already established, and what remains a different claim
 
 The bounded fixes/research delivery in Qaspa PRs [#74](https://github.com/qaspa-org/qaspa/pull/74), [#75](https://github.com/qaspa-org/qaspa/pull/75), [#77](https://github.com/qaspa-org/qaspa/pull/77), [#80](https://github.com/qaspa-org/qaspa/pull/80) and [#82](https://github.com/qaspa-org/qaspa/pull/82) is merged. The retained final runtime source is `dc419bdfd23d1fb5ad8270c3b6ee8716aeeff576`; the reviewed master adds documentation only. Its same-source Mining → Wallet → Services qualification passed, including the H4 supplement and seven browser tests without skips, failures or flakes. See [Mining](https://github.com/qaspa-org/qaspa/actions/runs/48867666737), [Wallet](https://github.com/qaspa-org/qaspa/actions/runs/48867666878), [Services attempt 2](https://github.com/qaspa-org/qaspa/actions/runs/48867666721) and the linked PR receipts.
@@ -85,7 +103,7 @@ Scores are reviewer judgments, not measured readiness or security probabilities.
 
 **Avoid speculative implementation:** no generic crypto registry, dynamic consensus plugin loader, second authoritative root, unpriced verifier hook, parallel permission store, mandatory account abstraction or universal upgrade engine. Adding an unused execution surface now creates obligations before it creates user value.
 
-The point of no return is **public monetary state**, not merely a release tag. The first A compatibility boundary is stricter: it must run over unchanged released B rules, so retain those exact artifacts before publishing B. See [protocol boundaries](details/PROTOCOL_BOUNDARIES.md#11-public-funds-changes-and-handoff-completion) and [upgrade compatibility](UPGRADE_COMPATIBILITY.md).
+Different contracts become costly at different boundaries: public monetary state for consensus/history, first exposed keys for recovery, and first external consumers for API/data compatibility. Seed locations and numerical wallet caps can change later; past disclosure and missing independent secrets cannot be undone by an update. The first A compatibility boundary is stricter: it must run over unchanged released B rules, so retain those exact artifacts before publishing B. See [protocol boundaries](details/PROTOCOL_BOUNDARIES.md#11-public-funds-changes-and-handoff-completion) and [upgrade compatibility](UPGRADE_COMPATIBILITY.md).
 
 ## 6. A bounded path toward the full-PQ claim
 

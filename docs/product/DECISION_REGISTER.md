@@ -183,7 +183,7 @@ Freeze witness element lengths, full witness length, canonical pushes, transacti
 
 Keep actual transport serialization and the protocol's deterministic size meter as distinct quantities. The inspected core computes compute/transient/storage components; wallet and generator helpers need agreement with the selected core formula, including actual script storage plurality and the final signed shape. A scalar fee-selection convenience must not replace independent consensus dimensions. The [protocol detail](details/PROTOCOL_BOUNDARIES.md) maps these consumers and measurement obligations.
 
-The current 3,739-byte witness and 4,000/2,500 policy are candidates, not timeless constants. If the format changes during P0, regenerate estimates and boundaries from the final bytes. A requirement to reject legacy B monetary paths is separate from preserving bounded legacy policy for profiles/tests that still support them.
+Source check on 12 December 2026 at `a89cbc6c9017d2319d3a18241ba0ea15ce845e49`: the implemented compact PQ witness and its PQ-specific standardness cap are **3,739 bytes** (`PQ_SIGNATURE_SCRIPT_SIZE`); the earlier 4,000-byte proposal is not the current cap. Non-PQ profiles retain separate legacy bounds. Public-profile qualification still owns the final contract: if the format changes, regenerate estimates and boundaries from the final bytes. A requirement to reject legacy B monetary paths is separate from preserving bounded legacy policy for profiles/tests that still support them.
 
 Wallet preflight, node admission and miner selection must agree. Explain an over-limit send and provide a bounded, explicitly priced plan; do not split payments or consolidate privacy-sensitive inputs invisibly.
 
