@@ -1,5 +1,8 @@
 # Kasplex L2 Compatibility Analysis
 
+> **Historical integration sketch — current-status correction, 12 December 2026.** This 2025 document is retained for provenance, not as evidence of deployed support or production readiness. KRC20 overlay tokens, KCC20 L1 covenants and EVM/L2 are distinct systems. The current strict-PQ Qaspa profile rejects nonempty ordinary payload and generic script-hash outputs; adding token support requires a selected, qualified integration. Use the [current token compatibility and prelaunch timing research](product/research/TOKEN_COMPATIBILITY_AND_PQ_PRELAUNCH_RESEARCH_2026-12-12.md) for present source findings, reuse candidates and PQ/migration limits. This note changes no protocol or release scope.
+
+
 ## Overview
 
 This document analyzes the compatibility between our ML-DSA (post-quantum) implementation and Kasplex L2 smart contract layer.
