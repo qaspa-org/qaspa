@@ -416,7 +416,7 @@ pub fn stats() -> Value {
         stream.take(STATS_LIMIT).read_to_end(&mut body).map_err(|e| format!("read: {e}"))?;
         let text = String::from_utf8_lossy(&body);
         let (head, payload) = text.split_once("\r\n\r\n").ok_or("no HTTP header")?;
-        if !head.lines().next().is_some_and(|l| l.split_whitespace().nth(1) == Some("200")) {
+        if head.lines().next().is_none_or(|l| l.split_whitespace().nth(1) != Some("200")) {
             return Err(format!("HTTP status {}", head.lines().next().unwrap_or("")));
         }
         serde_json::from_str(payload).map_err(|e| format!("not JSON: {e}"))
