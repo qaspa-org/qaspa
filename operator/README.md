@@ -138,7 +138,9 @@ directory. Before the switch the record raises `max_node_db_version` to B's, so 
 if B fails or the update is interrupted. `unit.prev` is A's unit: it is written only while the current unit still
 starts A's node-bin, and a rollback restores it only if it does. If B runs verified but moving the Cockpit page or
 the helper link fails, the update is `failed`, the record keeps A with `update.stage=finalizing`, and the same
-update with a new ID finishes it.
+update with a new ID finishes it: it re-renders B's unit from the sealed B and reloads it (no restart of the verified
+B) before the record says B. While `update.stage` is `switching` or `finalizing`, `install` refuses even the same A
+("unfinished"); finish the update first.
 
 B is placed in its own read-only `/opt/qaspa/node-bin/<B>`, the previous unit is kept in
 `/var/lib/qaspa-operator/unit.prev`, the unit is re-rendered to B and a running unit is restarted; a stopped unit

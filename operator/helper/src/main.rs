@@ -455,14 +455,17 @@ fn reservation_alive(p: &BTreeMap<String, String>) -> bool {
 }
 
 /// A pending record whose worker is gone (or from an earlier boot) is uncertain: the unit's actual
-/// state, not the record, is then the authority. A reservation stays pending while its worker unit lives.
+/// state, not the record, is then the authority. A submitted reservation stays pending while its worker unit lives,
+/// and also while the host lock is held: between persisting the reservation and `systemd-run` returning, the
+/// dispatcher holds the lock and the worker unit does not exist yet (review 4900754865). Only a free lock with no
+/// live worker unit means the reservation was lost; a genuine dispatch failure is closed by the dispatcher itself.
 fn reconcile(store: &mut Store, worker_active: Option<bool>, boot: &str, unit_alive: impl Fn(&str) -> bool) -> bool {
     let mut changed = false;
     for op in store.recent.iter_mut().filter(|op| op.state == "pending") {
         let gone = if op.boot_id != boot {
             true
         } else if op.submitted {
-            !op.worker_unit.as_deref().is_some_and(&unit_alive)
+            worker_active != Some(true) && !op.worker_unit.as_deref().is_some_and(&unit_alive)
         } else {
             worker_active == Some(false)
         };
@@ -942,13 +945,8 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
     if let Err(e) = dispatched {
         // Nothing ran: close the reservation as failed; we still hold the lock.
         if let Ok(mut current) = load_store(&paths)
-            && let Some(r) = current.recent.iter_mut().find(|o| o.id == id && o.submitted)
+            && close_failed_dispatch(&mut current, &id, &e)
         {
-            r.state = "final".into();
-            r.outcome = Some("failed".into());
-            r.submitted = false;
-            r.message = format!("the worker could not be dispatched ({e}); nothing was executed");
-            r.updated_at = timestamp(now_ms());
             let _ = save_store(&paths, &mut current);
         }
         drop(_lock);
@@ -964,6 +962,19 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     (response("submitted", "reserved and dispatched; inspect with `op --id`", json!({ "operation": reserved })), 0)
+}
+
+/// Closes a submitted reservation whose worker could not be dispatched: an explicit final failure, never `uncertain`.
+fn close_failed_dispatch(store: &mut Store, id: &str, error: &str) -> bool {
+    let Some(r) = store.recent.iter_mut().find(|o| o.id == id && o.submitted && o.state == "pending") else {
+        return false;
+    };
+    r.state = "final".into();
+    r.outcome = Some("failed".into());
+    r.submitted = false;
+    r.message = format!("the worker could not be dispatched ({error}); nothing was executed");
+    r.updated_at = timestamp(now_ms());
+    true
 }
 
 fn view_store(config: &Config) -> Result<Store, String> {
@@ -1258,6 +1269,38 @@ mod tests {
         assert!(reconcile(&mut store, Some(false), "boot-a", |_| false));
         assert_eq!(store.recent[0].state, "uncertain");
         assert!(store.recent[0].message.contains("submitted worker"));
+    }
+
+    /// Review 4900754865: a read-only observation between persisting the reservation and creating its worker unit
+    /// (the dispatcher still holds the lock) keeps it pending; a genuine dispatch failure is an explicit final failure.
+    #[test]
+    fn reservation_is_pending_while_its_dispatcher_holds_the_lock() {
+        let mut reserved = op("op-00000006", "boot-a");
+        reserved.submitted = true;
+        reserved.worker_unit = Some("qaspa-operator-op-op-00000006.service".into());
+        let mut store = Store { schema: String::new(), recent: vec![reserved] };
+        // Persisted, lock held by the dispatcher, worker unit not created yet.
+        assert!(!reconcile(&mut store, Some(true), "boot-a", |_| false));
+        assert_eq!(store.recent[0].state, "pending");
+        assert_eq!(exit_for(&store.recent[0]), 0);
+        // Lock unreadable (no lock file yet) is not evidence of a held lock: unchanged behaviour.
+        let mut lost = Store { schema: String::new(), recent: store.recent.clone() };
+        assert!(reconcile(&mut lost, None, "boot-a", |_| false));
+        assert_eq!(lost.recent[0].state, "uncertain");
+        // The dispatcher's genuine dispatch failure closes it explicitly; a later observation leaves it alone.
+        assert!(close_failed_dispatch(&mut store, "op-00000006", "systemd-run: exit 1"));
+        assert_eq!((store.recent[0].state.as_str(), store.recent[0].outcome.as_deref()), ("final", Some("failed")));
+        assert!(store.recent[0].message.contains("could not be dispatched"));
+        assert_eq!(exit_for(&store.recent[0]), 1);
+        assert!(!reconcile(&mut store, Some(false), "boot-a", |_| false));
+        assert!(!close_failed_dispatch(&mut store, "op-00000006", "again"));
+        // Once the dispatcher has released the lock with no live worker unit, the reservation is lost.
+        let mut reserved = op("op-00000007", "boot-a");
+        reserved.submitted = true;
+        reserved.worker_unit = Some("qaspa-operator-op-op-00000007.service".into());
+        let mut store = Store { schema: String::new(), recent: vec![reserved] };
+        assert!(reconcile(&mut store, Some(false), "boot-a", |_| false));
+        assert_eq!(store.recent[0].state, "uncertain");
     }
 
     #[test]

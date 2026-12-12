@@ -167,6 +167,17 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
                 Ok(node_bin) => node_bin,
                 Err(e) => return run.finish("final", Some("failed"), format!("B's node-bin cannot be verified: {e}")),
             };
+            // The installed next-start unit must also be B's (review 4900754771): re-render it from the sealed B and
+            // reload, without restarting the verified B, before the record says B.
+            let id = record["id"].as_str().unwrap_or_default().to_owned();
+            if let Err(e) =
+                render_unit(config, &art, &node_bin, &id).and_then(|_| run_cmd("systemctl", &["daemon-reload"]).map(|_| ()))
+            {
+                return run.finish("final", Some("failed"), format!("B's unit cannot be restored: {e}; record stays on A"));
+            }
+            if let Err(e) = unit_starts(config, &node_bin) {
+                return run.finish("final", Some("failed"), format!("{e}; record stays on A"));
+            }
             let next = record.clone();
             let message = "B was already running verified; publication completed without a restart";
             return complete(config, run, &record, next, &art, &node_bin, &staging, &current, message);
@@ -284,6 +295,17 @@ fn injected(step: &str) -> Result<(), String> {
 /// B is verified: the Cockpit page and the helper link must follow it, or the update is not complete. A failure keeps
 /// the record on A with `update.stage=finalizing`; the same update with a new ID then finishes without a restart.
 #[allow(clippy::too_many_arguments)]
+/// The installed unit's start command uses NODE_BIN's kaspad.
+fn unit_starts(config: &Config, node_bin: &Path) -> Result<(), String> {
+    let unit = fs::read_to_string(install::unit_path(config)).map_err(|e| format!("installed unit: {e}"))?;
+    let kaspad = node_bin.join("kaspad");
+    if unit.lines().any(|l| l.starts_with("ExecStart=") && l.contains(&*kaspad.to_string_lossy())) {
+        Ok(())
+    } else {
+        Err(format!("the installed unit does not start {}", kaspad.display()))
+    }
+}
+
 fn complete(
     config: &Config,
     run: Box<Running>,

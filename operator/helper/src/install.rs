@@ -437,6 +437,14 @@ pub fn admit(existing: Option<&Value>, art: &Artifact, profile: &str) -> Result<
     {
         return Err(format!("unsupported DB transition: the artifact supports node DB v{} but the data is v{max}", art.db_version));
     }
+    // An unfinished update transition belongs to `update` (review 4900754771): a same-A reinstall would publish A's
+    // unit under a running B and leave the record and the next start disagreeing.
+    if matches!(r["update"]["stage"].as_str(), Some("switching" | "finalizing")) {
+        return Err(format!(
+            "an update to {} is unfinished (stage {}); finish it with `update` to that artifact before reinstalling",
+            r["update"]["to"], r["update"]["stage"]
+        ));
+    }
     Ok(())
 }
 
@@ -692,6 +700,15 @@ mod tests {
             assert!(admit(Some(&r), &art('a', '2', 6), "pq-devnet").is_err(), "{stage}: same commit, other seal");
             assert!(admit(Some(&r), &art('b', '2', 5), "pq-devnet").is_err(), "{stage}: lower DB B");
             assert!(admit(Some(&r), &a, "pq-testnet").unwrap_err().contains("profile"), "{stage}");
+            // Review 4900754771: no same-A reinstall while an update transition remains.
+            for transition in ["switching", "finalizing"] {
+                let mut u = r.clone();
+                u["update"] = json!({ "to": "b".repeat(40), "stage": transition });
+                assert!(admit(Some(&u), &a, "pq-devnet").unwrap_err().contains("unfinished"), "{stage}/{transition}");
+            }
+            let mut failed = r.clone();
+            failed["update"] = json!({ "to": "b".repeat(40), "stage": "failed" });
+            assert!(admit(Some(&failed), &a, "pq-devnet").is_ok(), "{stage}: a closed failed update does not block");
         }
         let mut legacy = new_record(&config, &a);
         legacy["artifact"] = Value::Null;
