@@ -87,7 +87,7 @@ adopted or cleaned up. systemd is the only lifecycle owner; never run the same d
 | `qaspa-operator journal [--lines N≤500] [--service node\|bridge]` | none (journal access) | bounded journal tail |
 | `sudo qaspa-operator bridge setup [--op-id ID] [--detach]` | root | own the Bridge unit for the installed artifact (section 6); never starts it |
 | `qaspa-operator op [--id ID]` | none | a retained operation; an unknown or expired ID executes nothing (exit 6) |
-| `sudo qaspa-operator act start\|stop\|restart [--service node\|bridge] [--op-id ID] [--detach]` | root | lifecycle under the host lock; restart never starts a stopped unit; start/restart succeed only if the new invocation is still active after the readiness wait and the node verified its identity |
+| `sudo qaspa-operator act start\|stop\|restart [--service node\|bridge] [--op-id ID] [--detach]` | root | lifecycle under the host lock; restart never starts a stopped unit; start/restart succeed only if the new invocation is still active and settled after the readiness wait; an unverified node identity is reported separately (`rpc_ready_after_ms: null` and the message), not as a lifecycle failure |
 | `sudo qaspa-operator config set K=V… --base-revision REV [--restart] [--service node\|bridge] [--op-id ID] [--detach]` | root | validate, save atomically, optionally restart a running unit |
 | `sudo …/qaspa-operator install --from DIR --expect-seal S --expect-commit C [--op-id ID]` | root | install or resume from a verified extraction |
 | `sudo qaspa-operator update --artifact TAR --expect-seal S --expect-commit C [--op-id ID] [--detach]` | root | update the owned instance to another sealed artifact (section 5) |

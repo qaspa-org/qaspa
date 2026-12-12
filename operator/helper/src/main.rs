@@ -607,9 +607,9 @@ fn verified(action: UnitAction, before: &Value, after: &Value) -> bool {
     }
 }
 
-/// Start and restart succeed only when the same new invocation is still active after the readiness wait and the node
-/// verified the expected identity. A unit that crashed into an automatic restart, or a node that never answered with
-/// its identity, is a failed start, not a success with a note.
+/// Start and restart succeed only when the same new invocation is still active and settled after the readiness wait.
+/// A unit that crashed or was replaced is failed; an unsettled unit is uncertain. RPC identity stays separate: when it
+/// was not verified the lifecycle outcome is unchanged and the message and `rpc_ready_after_ms: null` say so.
 fn started_outcome(
     after: &Value,
     later: &Value,
@@ -631,10 +631,12 @@ fn started_outcome(
         return ("final", Some("failed"), message);
     }
     match rpc_ready_after_ms {
+        // Lifecycle success is separate from RPC identity/sync (review 4899802632): an unverified identity is reported
+        // in the message and in `rpc_ready_after_ms: null`, never turned into a lifecycle failure.
         None => (
             "final",
-            Some("failed"),
-            format!("lifecycle: running with a new invocation; {what}: not verified within 60s (see status and journal)"),
+            Some("succeeded"),
+            format!("unit running with a new invocation; expected {what} was not verified within 60s (see status and journal)"),
         ),
         Some(ms) => ("final", Some("succeeded"), format!("unit running with a new invocation; {what} verified after {ms} ms")),
     }
@@ -1285,12 +1287,14 @@ mod tests {
         assert_eq!(store.recent[0].state, "pending");
     }
 
-    /// Review of ddad64ba, P2-4: start/restart is not `succeeded` when the unit crashed or identity was never verified.
+    /// Review of ddad64ba, P2-4 / 4899802632: start/restart is not `succeeded` when the unit crashed or is unsettled after the wait.
     #[test]
     fn start_succeeds_only_when_running_and_verified() {
         let after = json!({ "active_state": "active", "invocation_id": "b", "job_active": false });
         assert_eq!(started_outcome(&after, &after, Some(900), "node RPC identity").1, Some("succeeded"));
-        assert_eq!(started_outcome(&after, &after, None, "node RPC identity").1, Some("failed"), "identity never verified");
+        let (_, outcome, message) = started_outcome(&after, &after, None, "node RPC identity");
+        assert_eq!(outcome, Some("succeeded"), "identity is reported separately from lifecycle");
+        assert!(message.contains("expected node RPC identity was not verified"), "{message}");
         let crashed = json!({ "active_state": "activating", "sub_state": "auto-restart", "invocation_id": "c", "job_active": false });
         assert_eq!(
             started_outcome(&after, &crashed, Some(900), "node RPC identity").0,
