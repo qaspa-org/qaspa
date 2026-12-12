@@ -109,6 +109,8 @@ pub fn service_view(unit: &str) -> Value {
     })
 }
 
+// statvfs field widths differ between Linux (u64) and other unix targets; the casts are needed there.
+#[allow(clippy::unnecessary_cast)]
 pub fn disk_view(path: &Path) -> Value {
     let observed = now_ms();
     let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
