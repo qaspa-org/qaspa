@@ -472,6 +472,9 @@
   position: relative;
   isolation: isolate;
   overflow: hidden;
+  display: grid;
+  align-content: center;
+  min-height: clamp(34rem, 82svh, 52rem);
 }
 .rr-home-faq-wrap > section {
   position: relative;
