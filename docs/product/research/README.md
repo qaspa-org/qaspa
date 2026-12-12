@@ -1,6 +1,6 @@
 # Qaspa Research Library
 
-**Updated:** 11 December 2026 (strategic research index; implementation evidence remains pinned below). **Implementation-status baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the current Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
+**Updated:** 12 December 2026 (strategic research index; implementation evidence remains pinned below). **Implementation-status baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the current Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
 
 **Combined qualification:** the retained master baseline `fc4da52a` has a same-SHA H3→H4→H5 PASS: Mining run [48602394072](https://github.com/qaspa-org/qaspa/actions/runs/48602394072), Wallet H4 run [48602393953](https://github.com/qaspa-org/qaspa/actions/runs/48602393953), Services H5 run [48602393764](https://github.com/qaspa-org/qaspa/actions/runs/48602393764). H4 supplement passed; H5 verified the exact node/SQL/REST/browser money checkpoint and restart, with 7 browser tests passed and no skips/failures/flakes. All three retained artifacts identify the same source SHA. The separate full-depth pruning job was skipped by its path gate, so this is not a new full-depth qualification. The [critical synthesis §2](CRITICAL_RESEARCH_SYNTHESIS_2026-12-08.md) retains historical results; this baseline receipt supersedes its dated combined-mode status, not its source-specific findings.
 
@@ -41,6 +41,10 @@
 - [First capital and investor qualification (11 Dec 2026)](FIRST_CAPITAL_AND_INVESTOR_QUALIFICATION_2026-12-11.md) — regional investor mandates and actual check ranges, accelerator token-rights compatibility, funding concentration and $1k/$10k/$100k conditional capital ladder. No outreach, funding or agreement.
 
 - [Early user growth and market quality (11 Dec 2026)](EARLY_USER_GROWTH_AND_MARKET_QUALITY_2026-12-11.md) — contemporary PQ competitor metrics, cohort conversion/support sensitivity, eligible swap receipts, independent liquidity economics and market-integrity boundaries. No user count, market or actual growth established.
+
+## Strategic research — token compatibility and PQ upgrade timing
+
+- [Tokens, Kaspa ecosystem compatibility and PQ prelaunch timing (12 Dec 2026)](TOKEN_COMPATIBILITY_AND_PQ_PRELAUNCH_RESEARCH_2026-12-12.md) — pinned KRC20/KRC721/KCC20 source inventory and reuse licenses; current strict-PQ payload/script limits; existing V2 RPC surfaces; Testnet/Mainnet timing; first-A compatibility; optional existing-token migration and source/bridge PQ dependencies. **Recommendation: defer token runtime work unless it is a concrete launch requirement.** Payload fields already exist; later newly accepted payload/covenant semantics need a separately qualified consensus upgrade. No token-specific launch gate, copied native balances, new D/RQ item, implementation or bridge is approved.
 
 ## Current research register
 
