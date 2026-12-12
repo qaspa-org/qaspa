@@ -1,0 +1,31 @@
+# Qaspa node, controlled pq-devnet profile. systemd is the only lifecycle owner of this process.
+# qaspa-operator: owned instance @INSTANCE_ID@
+# Rendered by `qaspa-operator install` from the verified node-role artifact; @NODE_BIN@ is the read-only
+# /opt/qaspa/node-bin/<commit> directory. Editable settings live only in /etc/qaspa/node.env (see
+# `qaspa-operator config show`); do not add them here. Profile, data directory and listeners are fixed at install.
+[Unit]
+Description=Qaspa node (PQ devnet)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=qaspa
+Group=qaspa
+EnvironmentFile=/etc/qaspa/node.env
+ExecStart=@NODE_BIN@/kaspad --pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed \
+    --appdir=/var/lib/qaspa/node --rpclisten=127.0.0.1:16610 --rpclisten-borsh=127.0.0.1:17610 \
+    --listen=127.0.0.1:16611 --async-threads=2 \
+    --outpeers=${QASPA_OUTPEERS} --maxinpeers=${QASPA_MAXINPEERS} --ram-scale=${QASPA_RAM_SCALE} \
+    --loglevel=${QASPA_LOG_LEVEL}
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/qaspa/node
+
+[Install]
+WantedBy=multi-user.target

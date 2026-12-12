@@ -1,0 +1,11 @@
+{
+    "version": 0,
+    "require": { "cockpit": "300" },
+    "menu": {
+        "index": {
+            "label": "Qaspa node",
+            "order": 5,
+            "keywords": [{ "matches": ["qaspa", "node", "kaspad"] }]
+        }
+    }
+}

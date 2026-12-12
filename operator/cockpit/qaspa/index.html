@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Qaspa node</title>
+    <link rel="stylesheet" href="qaspa.css">
+    <script src="../base1/cockpit.js"></script>
+    <script src="qaspa.js"></script>
+</head>
+<body>
+<main>
+    <header>
+        <h1>Qaspa node</h1>
+        <p class="muted">
+            <span data-qa="target-unit">-</span> &middot; profile <span data-qa="target-profile">-</span>
+            &middot; session access <span data-qa="access">-</span>
+            &middot; observed <span data-qa="observed-at">-</span> <span data-qa="freshness" class="badge">-</span>
+        </p>
+        <p data-qa="load-error" class="error" hidden></p>
+    </header>
+
+    <section class="cards">
+        <article>
+            <h2>Service</h2>
+            <dl>
+                <dt>State</dt><dd><span data-qa="service-state" class="badge">-</span></dd>
+                <dt>systemd</dt><dd data-qa="service-detail">-</dd>
+                <dt>Start at boot</dt><dd data-qa="service-boot">-</dd>
+                <dt>Since</dt><dd data-qa="service-since">-</dd>
+                <dt>Invocation</dt><dd data-qa="service-invocation" class="mono">-</dd>
+            </dl>
+            <p class="muted">Stopping the service does not change whether it starts at boot.</p>
+        </article>
+        <article>
+            <h2>Chain</h2>
+            <dl>
+                <dt>State</dt><dd><span data-qa="chain-state" class="badge">-</span></dd>
+                <dt>Identity</dt><dd data-qa="chain-identity">-</dd>
+                <dt>Network</dt><dd data-qa="chain-network">-</dd>
+                <dt>Node version</dt><dd data-qa="chain-version">-</dd>
+                <dt>DAA score</dt><dd data-qa="chain-daa">-</dd>
+                <dt>Blocks / headers</dt><dd data-qa="chain-blocks">-</dd>
+                <dt>Peers</dt><dd data-qa="chain-peers">-</dd>
+            </dl>
+        </article>
+        <article>
+            <h2>Disk</h2>
+            <dl>
+                <dt>Data directory</dt><dd data-qa="disk-path" class="mono">-</dd>
+                <dt>Available</dt><dd data-qa="disk-available">-</dd>
+                <dt>Used / total</dt><dd data-qa="disk-used">-</dd>
+            </dl>
+        </article>
+    </section>
+
+    <section>
+        <h2>Settings</h2>
+        <p class="muted">
+            Editable settings take effect only after a controlled restart of the node; there is no hot reload.
+            Profile and data directory are fixed at install. Applying to a stopped node only saves the settings:
+            the node stays stopped and uses them at its next start.
+        </p>
+        <p data-qa="settings-status" class="error" hidden></p>
+        <dl class="wide">
+            <dt>Saved revision</dt><dd data-qa="settings-revision" class="mono">-</dd>
+            <dt>Effective values</dt><dd data-qa="settings-effective-status">-</dd>
+            <dt>Restart required</dt><dd data-qa="settings-restart-required">-</dd>
+        </dl>
+        <table class="settings">
+            <thead>
+                <tr><th>Setting</th><th>Kind</th><th>Allowed</th><th>Saved</th><th>Effective</th><th></th><th>New value</th></tr>
+            </thead>
+            <tbody data-qa="settings-rows"></tbody>
+        </table>
+        <p>
+            <label><input type="checkbox" data-qa="settings-restart-now"> Restart the node to apply</label>
+            <span data-qa="settings-restart-note" class="muted"></span>
+        </p>
+        <p>
+            <button type="button" data-qa="settings-apply">Apply settings</button>
+            <span data-qa="settings-message">-</span>
+        </p>
+    </section>
+
+    <section>
+        <h2>Installation</h2>
+        <dl class="wide">
+            <dt>Artifact commit</dt><dd data-qa="install-commit" class="mono">-</dd>
+            <dt>Artifact seal</dt><dd data-qa="install-seal" class="mono">-</dd>
+            <dt>Node binaries</dt><dd data-qa="install-node-bin" class="mono">-</dd>
+            <dt>Install stage</dt><dd data-qa="install-stage">-</dd>
+            <dt>Previous artifact</dt><dd data-qa="install-previous" class="mono">-</dd>
+        </dl>
+    </section>
+
+    <section data-qa="bridge-section">
+        <h2>Mining: Stratum Bridge <span class="muted">(node + Bridge role)</span></h2>
+        <p class="muted">
+            The existing Qaspa Stratum Bridge connects miners to this node. It is a second unit of this installation,
+            set up and started only on request. <strong>Accepted shares are the Bridge's accounting of submitted work;
+            they are not a received or spendable reward.</strong> A reward exists only for a block the network
+            accepts, becomes spendable after coinbase maturity, and is spent with the Wallet.
+        </p>
+        <dl class="wide">
+            <dt>Bridge</dt><dd><span data-qa="bridge-state" class="badge">-</span> <span data-qa="bridge-ownership">-</span></dd>
+            <dt>systemd</dt><dd data-qa="bridge-detail">-</dd>
+            <dt>Start at boot</dt><dd data-qa="bridge-boot">-</dd>
+            <dt>Invocation</dt><dd data-qa="bridge-invocation" class="mono">-</dd>
+            <dt>Binary</dt><dd data-qa="bridge-binary" class="mono">-</dd>
+            <dt>Miner endpoint</dt><dd data-qa="bridge-endpoint" class="mono">-</dd>
+            <dt>Stratum listener</dt><dd data-qa="bridge-listening">-</dd>
+        </dl>
+        <p>
+            <button type="button" data-qa="bridge-setup">Set up Bridge</button>
+            <button type="button" data-qa="bridge-start">Start Bridge</button>
+            <button type="button" data-qa="bridge-stop">Stop Bridge</button>
+            <button type="button" data-qa="bridge-restart">Restart Bridge</button>
+        </p>
+        <h3>Bridge statistics <span class="muted">(the Bridge's own /api/stats; not a software miner's /stats)</span></h3>
+        <dl class="wide">
+            <dt>Observed</dt><dd data-qa="bridge-stats-observed">-</dd>
+            <dt>Accepted shares</dt><dd><span data-qa="bridge-total-shares">-</span> <span class="muted">share accounting, not reward</span></dd>
+            <dt>Blocks via Bridge</dt><dd><span data-qa="bridge-total-blocks">-</span> <span class="muted">found by miners; not matured, not spendable</span></dd>
+            <dt>Active workers</dt><dd data-qa="bridge-active-workers">-</dd>
+            <dt>Network</dt><dd data-qa="bridge-network">-</dd>
+            <dt>Bridge uptime</dt><dd data-qa="bridge-uptime">-</dd>
+        </dl>
+        <table class="settings workers">
+            <thead>
+                <tr><th>Worker</th><th>Payout address (full)</th><th>Status</th><th>Accepted shares</th><th>Stale</th>
+                    <th>Invalid</th><th>Blocks</th><th>Difficulty</th><th>Last seen</th></tr>
+            </thead>
+            <tbody data-qa="bridge-workers"></tbody>
+        </table>
+        <h3>Bridge settings</h3>
+        <p class="muted">
+            Saved in /etc/qaspa/bridge.yaml (the Bridge's own config format); they take effect only after a controlled
+            restart of the Bridge. The Bridge web listener stays on loopback: it has no authentication.
+        </p>
+        <p data-qa="bridge-settings-status" class="error" hidden></p>
+        <dl class="wide">
+            <dt>Saved revision</dt><dd data-qa="bridge-settings-revision" class="mono">-</dd>
+            <dt>Effective values</dt><dd data-qa="bridge-settings-effective-status">-</dd>
+            <dt>Restart required</dt><dd data-qa="bridge-settings-restart-required">-</dd>
+        </dl>
+        <table class="settings">
+            <thead>
+                <tr><th>Setting</th><th>Kind</th><th>Allowed</th><th>Saved</th><th>Effective</th><th></th><th>New value</th></tr>
+            </thead>
+            <tbody data-qa="bridge-settings-rows"></tbody>
+        </table>
+        <p>
+            <label><input type="checkbox" data-qa="bridge-settings-restart-now"> Restart the Bridge to apply</label>
+            <span data-qa="bridge-settings-restart-note" class="muted"></span>
+        </p>
+        <p>
+            <button type="button" data-qa="bridge-settings-apply">Apply Bridge settings</button>
+            <span data-qa="bridge-settings-message">-</span>
+        </p>
+        <h3>Bridge journal <span class="muted">(last 40 lines)</span></h3>
+        <pre data-qa="bridge-journal">-</pre>
+    </section>
+
+    <section>
+        <h2>Operation</h2>
+        <p>
+            <button type="button" data-qa="restart">Restart node</button>
+            <span class="muted">Restart applies only to a running node; a stopped node is started from the console or systemd.</span>
+        </p>
+        <dl class="wide">
+            <dt>ID</dt><dd data-qa="op-id" class="mono">-</dd>
+            <dt>Action</dt><dd data-qa="op-action">-</dd>
+            <dt>State</dt><dd><span data-qa="op-state" class="badge">-</span> <span data-qa="op-outcome">-</span></dd>
+            <dt>Message</dt><dd data-qa="op-message">-</dd>
+            <dt>Requested / updated</dt><dd data-qa="op-times">-</dd>
+        </dl>
+    </section>
+
+    <section>
+        <h2>Journal <span class="muted">(last 40 lines)</span></h2>
+        <pre data-qa="journal">-</pre>
+    </section>
+</main>
+</body>
+</html>

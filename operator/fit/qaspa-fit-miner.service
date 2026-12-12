@@ -1,0 +1,23 @@
+# Test fixture only: a paced software miner so the fit observes DAA advancing.
+# It pays the published H2 fixture payout (testing/fixtures/pq_mining_h2_payout.json) and is not
+# managed by qaspa-operator. @MINER_BIN@ is the fit fixture directory, not node-bin: the node role
+# artifact ships no miner.
+[Unit]
+Description=Qaspa fit fixture miner (not part of the operator package)
+After=qaspa-node.service
+
+[Service]
+Type=simple
+User=qaspa
+Group=qaspa
+ExecStart=@MINER_BIN@/miner-agent --mining-mode=solo --node-url=grpc://127.0.0.1:16610 \
+    --payout-address=@PAYOUT@ --threads=1 --target-bps=1 --stats-host=127.0.0.1 --stats-port=19190 \
+    --extra-data=operator-fit
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
