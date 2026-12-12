@@ -1,3 +1,4 @@
+import { STAGE_A_PRIVACY } from "../utils/qaspa";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
@@ -18,6 +19,12 @@ export function meta() {
     },
     { name: "keywords", content: "Qaspa, stealth, privacy, view tag, outputs, blockchain" },
   ];
+}
+
+/** Stage A only: a direct link answers 404 in the Stage B profile. */
+export function loader() {
+  if (!STAGE_A_PRIVACY) throw new Response("Not Found", { status: 404 });
+  return null;
 }
 
 export default function StealthOutputsRoute() {

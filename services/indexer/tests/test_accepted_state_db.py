@@ -26,7 +26,8 @@ from sqlalchemy import select  # noqa: E402
 
 import BlocksProcessor as bp_module  # noqa: E402
 from BlocksProcessor import BlocksProcessor  # noqa: E402
-from VirtualChainProcessor import VirtualChainProcessor, apply_virtual_chain_response, CURSOR_KEY, INCOMPLETE_KEY  # noqa: E402
+from VirtualChainProcessor import (VirtualChainProcessor, apply_virtual_chain_response, durable_cursor,  # noqa: E402
+                                   CURSOR_KEY, INCOMPLETE_KEY)
 from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
 from models import AddressTx, StealthOutput, Transaction, TxInput, TxOutput, Utxo  # noqa: E402
@@ -121,17 +122,23 @@ def store_blocks(*named_blocks):
         for name, b in named_blocks:
             await processor._BlocksProcessor__add_block_to_queue(h(name), b)
             await processor._BlocksProcessor__add_tx_to_queue(h(name), b)
-        await processor.commit_blocks()
-        await processor.commit_block_parents()
-        await processor.commit_txs()
-        await processor.commit_transaction_blocks()
+        await processor.commit_all()
 
     asyncio.run(run())
 
 
+def bind_identity(start=h("genesis")):
+    """Binds the index like main.py does; set directly because observed rows may already exist."""
+    if KeyValueStore.get("history_start_hash") is None:
+        for key, value in (("network_name", "test"), ("history_start_hash", start), ("history_from_genesis", "true")):
+            KeyValueStore.set(key, value)
+
+
 def apply(response):
+    """Applies a response as if the node returned it for the current durable cursor."""
+    bind_identity()
     with session_maker() as s:
-        cursor = apply_virtual_chain_response(s, response)
+        cursor = apply_virtual_chain_response(s, response, durable_cursor(s))
         s.commit()
     return cursor
 
@@ -252,13 +259,20 @@ def test_coinbase_subnetwork_matches_node_encoding():
 
 
 def test_incomplete_prefix_stops_and_resumes():
-    store_blocks(*BLOCKS[:2])  # B3/B4 and their transactions not stored yet
+    store_blocks(*BLOCKS[:2])  # B3/B4 and their transactions not fetched yet: the newest chain blocks
     cursor = apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
     assert cursor == h("B2")
     st = state()
     assert st["accepted"] == {h("cb1"): h("B2")}
     assert st["cursor"] == h("B2")
+    # Not yet fetched at the tip is lag, not a gap: the index is complete up to its cursor (freshness bounds the lag).
+    # On a busy chain every pass ends like this; reporting it as a gap kept /ready not_ready while mining ran.
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
 
+    # B4 stored while B3 is not: the raw walk passed over B3, a real gap
+    store_blocks(BLOCKS[3])
+    assert apply(accepted(("B3", ["pay"]), ("B4", ["spend"]))) is None
+    assert state()["cursor"] == h("B2")
     assert KeyValueStore.get(INCOMPLETE_KEY) == "missing_accepting_block"
 
     # B3 stored but the transaction it accepts is not: still stops at B2
@@ -277,13 +291,43 @@ def test_incomplete_prefix_stops_and_resumes():
     assert state()["balances"] == {ADDR_MINER: 19_000, ADDR_BOB: 29_000}
 
 
+def test_busy_chain_tip_lag_is_not_a_gap():
+    """
+    Regression (pilot at target_bps 10): each delta ends at the node's newest chain blocks, which the raw loop fetches
+    on its next poll. Every pass applies the stored prefix and the coverage stays complete; nothing is applied twice.
+    """
+    chain = [("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])]
+    # (blocks the raw loop has stored, the delta from the durable cursor to the node's sink B4, applied cursor)
+    for stored, delta, cursor in ((2, chain, "B2"), (3, chain[1:], "B3"), (4, chain[2:], "B4")):
+        store_blocks(*BLOCKS[:stored])
+        assert apply(accepted(*delta)) == h(cursor)
+        assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+        assert state()["cursor"] == h(cursor)
+    assert state()["balances"] == {ADDR_MINER: 19_000, ADDR_BOB: 29_000}
+
+
+def test_tip_reorg_to_unfetched_blocks_is_lag_but_removal_without_added_blocks_is_a_gap():
+    store_blocks(*BLOCKS[:3])
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"])))
+    before = state()
+    # the selected chain moved to B3x, which the raw loop has not fetched yet: nothing changes, no gap
+    assert apply(accepted(("B3x", ["pay"]), removed=("B3",))) is None
+    assert state() == before
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+    # a removal the node cannot follow with any added block is still a gap
+    assert apply(accepted(removed=("B3",))) is None
+    assert state() == before
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "acceptance_data_incomplete"
+
+
 def test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_run():
     store_blocks(*BLOCKS)
     response = accepted(("B2", ["cb1"]), ("B3", ["pay"]))
 
     # interrupted run: effects and cursor were written in the session but the commit never happened
+    bind_identity()
     with session_maker() as s:
-        apply_virtual_chain_response(s, response)
+        apply_virtual_chain_response(s, response, h("genesis"))
         s.rollback()
     assert state() == {"utxos": {}, "spent": {}, "accepted": {}, "balances": {}, "cursor": None}
 
@@ -298,6 +342,7 @@ def test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_
 
 def test_in_memory_cursor_moves_only_after_commit(monkeypatch):
     store_blocks(*BLOCKS)
+    bind_identity(h("B1"))
     vcp = VirtualChainProcessor(FakeClient(BLOCKS, accepted(("B2", ["cb1"]), ("B3", ["pay"]))), h("B1"))
 
     def failing_commit(self):
@@ -419,8 +464,8 @@ def test_stealth_outputs_follow_selected_chain_acceptance_spends_and_reorgs():
 
 
 def test_stealth_row_observed_after_acceptance_takes_selected_chain_state():
-    # Transactions and stealth rows commit separately: after a crash between them the transaction can be accepted
-    # and its output spent before the block is re-observed and the stealth row is finally written.
+    # A stealth row first stored after its transaction was accepted and its output spent (a legacy index: raw rows
+    # now commit in one transaction) takes the selected-chain state.
     store_blocks(*BLOCKS)
     apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
 
@@ -432,7 +477,7 @@ def test_stealth_row_observed_after_acceptance_takes_selected_chain_state():
             amount=30_000, block_hash=h("B2"), block_daa_score=2,
             block_time=1_700_000_000_002, is_coinbase=False, is_spent=False,
         )]
-        asyncio.run(processor.commit_stealth_outputs())
+        asyncio.run(processor.commit_all())
 
     def rows():
         with session_maker() as s:
@@ -462,6 +507,44 @@ def test_legacy_identity_is_not_bound_to_an_arbitrary_node():
     with pytest.raises(RuntimeError, match="explicit reindex"):
         KeyValueStore.initialize_chain_identity("test", h("genesis"), True)
     assert KeyValueStore.get("network_name") is None
+    assert KeyValueStore.get(CURSOR_KEY) == h("B2")
+
+
+def test_partial_index_persists_expected_genesis_and_rejects_a_changed_configuration():
+    start = h("B2")
+    expected = h("genesis")
+    KeyValueStore.initialize_chain_identity("kaspa-devnet", start, False, expected_genesis=expected)
+    KeyValueStore.set(CURSOR_KEY, start)
+    before = state()
+    assert KeyValueStore.get("expected_genesis_hash") == expected
+    KeyValueStore.verify_expected_genesis(expected)
+    with pytest.raises(RuntimeError, match="expected Genesis"):
+        KeyValueStore.verify_expected_genesis(h("other-genesis"))
+    assert state() == before
+    assert KeyValueStore.get("expected_genesis_hash") == expected
+
+
+def test_legacy_partial_index_without_expected_genesis_fails_closed():
+    start = h("B2")
+    KeyValueStore.set("network_name", "kaspa-devnet")
+    KeyValueStore.set("history_start_hash", start)
+    KeyValueStore.set("history_from_genesis", "false")
+    KeyValueStore.set(CURSOR_KEY, start)
+    with pytest.raises(RuntimeError, match="expected Genesis"):
+        KeyValueStore.chain_identity()
+    with pytest.raises(RuntimeError, match="expected Genesis"):
+        KeyValueStore.verify_expected_genesis(h("genesis"))
+    assert KeyValueStore.get(CURSOR_KEY) == start
+
+
+def test_legacy_genesis_index_can_prove_expected_genesis_from_its_immutable_start():
+    KeyValueStore.set("network_name", "kaspa-devnet")
+    KeyValueStore.set("history_start_hash", h("genesis"))
+    KeyValueStore.set("history_from_genesis", "true")
+    KeyValueStore.set(CURSOR_KEY, h("B2"))
+    KeyValueStore.verify_expected_genesis(h("genesis"))
+    with pytest.raises(RuntimeError, match="expected Genesis"):
+        KeyValueStore.verify_expected_genesis(h("other-genesis"))
     assert KeyValueStore.get(CURSOR_KEY) == h("B2")
 
 
@@ -501,7 +584,7 @@ def test_pruned_start_missing_accepted_transaction_keeps_history_unverified():
     # A pruning-point bootstrap can see a chain block but not the merged block containing
     # its accepted transaction. Do not invent monetary state or advance past the gap.
     start = h("B2")
-    KeyValueStore.initialize_chain_identity("kaspa-devnet", start, False)
+    KeyValueStore.initialize_chain_identity("kaspa-devnet", start, False, expected_genesis=h("genesis"))
     store_blocks(("B2", block("B2", 2, [], "B1")), ("B3", block("B3", 3, [], "B2")))
     KeyValueStore.set(CURSOR_KEY, start)
     before = state()
@@ -512,3 +595,23 @@ def test_pruned_start_missing_accepted_transaction_keeps_history_unverified():
         assert KeyValueStore.get(INCOMPLETE_KEY) == "missing_accepted_transactions"
         assert KeyValueStore.get("history_start_hash") == start
         assert KeyValueStore.get("history_from_genesis") == "false"
+
+
+def test_delta_from_a_stale_or_future_start_is_rejected():
+    """A response is a delta relative to its start: it applies only while that start is the durable cursor."""
+    store_blocks(*BLOCKS)
+    bind_identity()
+    first, second = accepted(("B2", ["cb1"]), ("B3", ["pay"])), accepted(("B4", ["spend"]))
+
+    def apply_from(response, start):
+        with session_maker() as s:
+            result = apply_virtual_chain_response(s, response, h(start))
+            s.commit()
+        return result
+
+    assert apply_from(second, "B3") is None  # completed before its predecessor: no spend without pay accepted
+    assert state()["accepted"] == {} and state()["cursor"] is None
+    assert apply_from(first, "genesis") == h("B3")
+    assert apply_from(first, "genesis") is None  # duplicate
+    assert apply_from(second, "B3") == h("B4")
+    assert state()["cursor"] == h("B4")

@@ -10,14 +10,13 @@ export default [
   route("addresses", "./routes/addresses.tsx"),
   route("addresses/:address", "./routes/addressdetails.tsx"),
 
-  // Stealth routes
+  // Stage A stealth routes: each answers 404 unless STAGE_A_PRIVACY (utils/qaspa.ts)
   route("stealth", "./routes/stealth.tsx"),
   route("stealth/scan", "./routes/stealthscan.tsx"),
 
   // Mempool route
   route("mempool", "./routes/mempool.tsx"),
 
-  route("donate", "./routes/donate.tsx"),
   route("analytics", "./routes/analytics.tsx"),
 
   route("*", "./routes/notfound.tsx"),

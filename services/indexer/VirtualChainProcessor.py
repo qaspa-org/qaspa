@@ -1,10 +1,11 @@
 # encoding: utf-8
+import asyncio
 import logging
 
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, text
 
 from config import config
-from dbsession import session_maker
+from dbsession import session_maker, check_writer_lock
 from helper import KeyValueStore
 from models.Block import Block
 from models.Stealth import AddressTx, StealthOutput, Utxo, SCRIPT_VERSION_STEALTH
@@ -24,6 +25,7 @@ class VirtualChainProcessor(object):
         self.virtual_chain_response = None
         self.start_point = start_point
         self.client = client
+        self._pending, self._task = False, None
 
     async def __update_transactions_in_db(self):
         """
@@ -33,59 +35,109 @@ class VirtualChainProcessor(object):
         if self.virtual_chain_response is None:
             return
 
+        check_writer_lock()
         with session_maker() as s:
-            last_known_chain_block = apply_virtual_chain_response(s, self.virtual_chain_response)
+            applied = apply_virtual_chain_response(s, self.virtual_chain_response, self.start_point)
             s.commit()
 
-        if last_known_chain_block:
-            self.start_point = last_known_chain_block
+        if applied:
+            self.start_point = applied
 
         # Clear the current response
         self.virtual_chain_response = None
 
+    async def on_blocks_committed(self, _=None):
+        """
+        Wake-up after raw blocks are stored. A wake-up while an update runs schedules one more pass instead of being
+        dropped, so the last stored blocks never wait for unrelated later commits.
+        """
+        self._pending = True
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._drain())
+
+    async def _drain(self):
+        while self._pending:
+            self._pending = False
+            try:
+                await self.yield_to_database()
+            except Exception as ex:
+                _logger.exception(f'Error in yield_to_database: {ex}')
+                return
+
     async def yield_to_database(self):
         """
-        Add known blocks to database
+        Fetch the selected-chain delta from the durable cursor and apply it. The cursor is re-read every time, so a
+        lost commit acknowledgement or another updater cannot leave this process requesting from a stale point.
         """
+        self.start_point = durable_cursor()
         try:
             resp = await self.client.request("getVirtualSelectedParentChainFromBlockRequest",
                                              {"startHash": self.start_point,
                                               "includeAcceptedTransactionIds": True},
                                              timeout=240)
         except Exception:
-            KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable")
+            # nothing is applied; name why no verified source answered (wrong chain, lagging, pruned, unavailable)
+            status = getattr(self.client, "status", "")
+            KeyValueStore.set_coverage("acceptance", f"source_{status}" if status else "acceptance_rpc_unavailable")
             raise
 
         self.virtual_chain_response = resp.get("getVirtualSelectedParentChainFromBlockResponse")
         if self.virtual_chain_response is None:
-            KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable")
+            KeyValueStore.set_coverage("acceptance", "acceptance_rpc_unavailable")
             return
         await self.__update_transactions_in_db()
 
 
 COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
 CURSOR_KEY = "vspc_last_start_hash"
-INCOMPLETE_KEY = "index_incomplete_reason"
+INCOMPLETE_KEY = KeyValueStore.INCOMPLETE_KEY
 MAX_ACCEPTED_BLOCKS_PER_BATCH = 5000
+# transaction-scoped PostgreSQL advisory lock: one acceptance updater per database
+ACCEPTANCE_LOCK_ID = 0x7161737061_01
 
 
-def apply_virtual_chain_response(s, response):
+def durable_cursor(s=None):
+    """The applied acceptance cursor: the last applied chain block, or the bound history start before the first."""
+    if s is None:
+        with session_maker() as s:
+            return durable_cursor(s)
+    identity = KeyValueStore.chain_identity(session=s)
+    return identity[1] if identity else None
+
+
+def apply_virtual_chain_response(s, response, start_hash):
     """
-    Applies a getVirtualSelectedParentChainFromBlock response inside the caller's transaction and returns the last
-    applied chain block (also stored as the cursor), or None when no added chain block could be applied; then nothing
-    is written.
+    Applies a getVirtualSelectedParentChainFromBlock response requested from ``start_hash`` inside the caller's
+    transaction and returns the last applied chain block (also stored as the cursor), or None when no added chain
+    block could be applied; then no monetary effect or cursor is written.
+
+    The response is a delta relative to its start, so it is applied only while ``start_hash`` is still the durable
+    cursor. The check runs under a transaction-scoped advisory lock held until commit/rollback: a duplicate, stale or
+    out-of-order response (or a second updater) is rejected and the caller refetches from the durable cursor.
 
     Only accepted transactions spend or create outputs. A chain block is applied only when it and every transaction
     it accepts are already stored; the first block that is not stops the prefix so it is retried later. Repeating a
     response does not apply an effect twice.
     """
+    # The cursor read after the lock must see a commit made while this transaction waited: true under READ COMMITTED
+    # (the PostgreSQL and engine default), where each statement takes a new snapshot; under REPEATABLE READ the
+    # snapshot would predate the wait. Refuse anything else rather than apply a delta from a stale cursor.
+    isolation = s.execute(text("SELECT current_setting('transaction_isolation') FROM pg_advisory_xact_lock(:id)"),
+                          {"id": ACCEPTANCE_LOCK_ID}).scalar()
+    if isolation != "read committed":
+        raise RuntimeError(f"acceptance requires READ COMMITTED, not {isolation}")
+    durable = durable_cursor(s)
+    if durable is None or start_hash != durable:
+        _logger.warning("Ignoring a selected-chain delta from %s; the durable cursor is %s", start_hash, durable)
+        return None
+
     # Do not mistake a failed/pruned RPC or incomplete acceptance data for an empty successful response.
     if response.get("error"):
-        KeyValueStore.set(INCOMPLETE_KEY, "acceptance_rpc_unavailable", session=s)
+        KeyValueStore.set_coverage("acceptance", "acceptance_rpc_unavailable", session=s)
         return None
     all_accepted = response.get("acceptedTransactionIds") or []
     if [item.get("acceptingBlockHash") for item in all_accepted] != (response.get("addedChainBlockHashes") or []):
-        KeyValueStore.set(INCOMPLETE_KEY, "acceptance_data_incomplete", session=s)
+        KeyValueStore.set_coverage("acceptance", "acceptance_data_incomplete", session=s)
         return None
     accepted = all_accepted[:MAX_ACCEPTED_BLOCKS_PER_BATCH]
     accepting_hashes = [x['acceptingBlockHash'] for x in accepted]
@@ -95,22 +147,31 @@ def apply_virtual_chain_response(s, response):
     # the stored prefix of added chain blocks: each block and every transaction it accepts must be stored
     prefix = []
     incomplete = ""
-    for item in accepted:
+    for i, item in enumerate(accepted):
         block = blocks.get(item['acceptingBlockHash'])
         tx_ids = item.get('acceptedTransactionIds') or []
         if block is None:
-            incomplete = "missing_accepting_block"
+            # The delta reaches the node's current sink. The raw loop (getBlocks walks the selected chain in order)
+            # has not fetched the chain blocks that arrived after its last poll: on a busy chain that is every pass.
+            # A trailing run of unstored chain blocks is that lag, not a gap; it is applied on a later pass, and /ready
+            # bounds it by freshness (cursor DAA vs the node's DAA). An unstored chain block followed by a stored one
+            # was passed over by the raw walk: that is a gap.
+            if any(x['acceptingBlockHash'] in blocks for x in accepted[i + 1:]):
+                incomplete = "missing_accepting_block"
+            else:
+                _logger.debug("%d newest chain block(s) not stored yet; applying the stored prefix", len(accepted) - i)
             break
         if not _all_transactions_stored(s, tx_ids):
             incomplete = "missing_accepted_transactions"
             break
         prefix.append((block, tx_ids))
 
-    # Without an applicable added block the cursor cannot move past removed blocks. Preserve all monetary effects,
-    # expose the coverage gap (including when a pruned source can never supply it) and retry the same cursor.
-    if not prefix and response.get("removedChainBlockHashes") and not incomplete:
+    # Without an added block the cursor cannot move past removed blocks. Preserve all monetary effects, expose the
+    # coverage gap (including when a pruned source can never supply it) and retry the same cursor. Added blocks that
+    # are only not fetched yet (a reorg at the tip) are lag, as above.
+    if not prefix and response.get("removedChainBlockHashes") and not incomplete and not accepted:
         incomplete = "acceptance_data_incomplete"
-    KeyValueStore.set(INCOMPLETE_KEY, incomplete, session=s)
+    KeyValueStore.set_coverage("acceptance", incomplete, session=s)
     if incomplete:
         _logger.warning("Incomplete index coverage: %s; preserving the accepted prefix", incomplete)
     if not prefix:
@@ -122,6 +183,7 @@ def apply_virtual_chain_response(s, response):
         removed_tx_ids = list(s.execute(select(Transaction.transaction_id)
                                         .where(Transaction.accepting_block_hash.in_(removed))).scalars())
         _unaccept(s, removed_tx_ids)
+        s.execute(update(Block).where(Block.hash.in_(removed)).values(is_chain_block=False))
 
     # 2. accept the prefix
     newly_accepted = []
@@ -140,12 +202,18 @@ def apply_virtual_chain_response(s, response):
             _add_address_history(s, new_ids, block)
             newly_accepted.extend(new_ids)
     last_known_chain_block = prefix[-1][0].hash
+    # the API's latest chain block is the applied selected chain, in the same unit as its effects and cursor
+    s.execute(update(Block).where(Block.hash.in_([b.hash for b, _ in prefix])).values(is_chain_block=True))
 
     # outputs created anywhere in this batch exist before the batch's spends are applied
     _spend_inputs_of(s, newly_accepted)
 
-    # 3. cursor, in the same transaction
+    # 3. cursor, in the same transaction; target is the captured selected-chain sink DAA, never virtual DAA.
     KeyValueStore.set(CURSOR_KEY, last_known_chain_block, session=s)
+    target = KeyValueStore.get_in(s, KeyValueStore.BACKFILL_TARGET_KEY)
+    if target is not None and prefix[-1][0].daa_score >= int(target) \
+            and KeyValueStore.get_in(s, "coverage_backfill"):
+        KeyValueStore.set_coverage("backfill", "", session=s)
 
     _logger.debug(f'Removed {len(removed)} chain blocks, accepted {len(newly_accepted)} transactions, '
                   f'cursor {last_known_chain_block}')

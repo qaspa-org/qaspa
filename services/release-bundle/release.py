@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""Build, describe and verify the controlled Stage B release bundle (G9.1/G9.2).
+
+The bundle reuses the Mining/Wallet evidence layout: source.txt, source-tree.txt, toolchain.txt,
+source-inputs.sha256, genesis.json, artifact-scope.txt and a closed `sha256sum` set in
+artifact-inputs.sha256. release-manifest.json only binds those values together; every identity value
+is read from its canonical source (git, testing/fixtures/pq_genesis_reference.py, kaspad, migrations).
+
+  release.py build    --repo ROOT --bundle DIR   # run the existing locked build commands, then generate
+  release.py generate --repo ROOT --bundle DIR   # describe already staged build outputs
+  release.py verify   --bundle DIR [--repo ROOT] [--expect-commit SHA]
+  release.py compare --bundle DIR --other DIR [--explained GLOB=REASON ...]   # independent rebuild (G9.2 step 8)
+Standard library only.
+"""
+import argparse
+import fnmatch
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+
+SCHEMA = "qaspa.services.release-bundle.v1"
+MANIFEST, SEAL = "release-manifest.json", "artifact-inputs.sha256"
+TARGET, PLATFORM = "x86_64-unknown-linux-gnu", {"os": "linux", "arch": "x86_64"}
+SUPPORTED_FEATURES = frozenset()  # default features only; kaspad refuses devnet-prealloc on the PQ profile
+# No public Qaspa profile exists yet (P0-03/G1): every bundle is a controlled development candidate.
+RELEASE_CLASS = "development"
+MIGRATIONS = "services/api/db/migrations"
+LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-lock.json",
+             "services/indexer/Pipfile.lock", "services/indexer/requirements.txt",
+             "services/socket/Pipfile.lock", "services/socket/requirements.txt")
+PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixtures/pq_payment_v1.json",
+            "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
+PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
+                   "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
+METADATA = ("source.txt", "source-tree.txt", "toolchain.txt", "source-inputs.sha256", "genesis.json",
+            "artifact-scope.txt", MANIFEST)
+# name, bundle path, kind, existing locked build command (from the Mining/Wallet/Services workflows), output
+CARGO = "cargo build --release --locked -p kaspad -p kaspa-cli -p miner-agent -p kaspa-stratum-bridge " \
+        "--bin kaspad --bin kaspa-cli --bin miner-agent --bin stratum-bridge"
+COMPONENTS = (
+    ("kaspad", "built-cli/kaspad", "elf", CARGO, "release/kaspad"),
+    ("kaspa-cli", "built-cli/kaspa-cli", "elf", CARGO, "release/kaspa-cli"),
+    ("miner-agent", "built-cli/miner-agent", "elf", CARGO, "release/miner-agent"),
+    ("stratum-bridge", "built-cli/stratum-bridge", "elf", CARGO, "release/stratum-bridge"),
+    ("api", "services/bin/api", "elf", "make -C services/api build", "services/api/bin/api"),
+    ("explorer", "services/explorer", "tree", "npm ci && npm run build (in services/explorer)",
+     "services/explorer/build"),
+    ("migrations", "services/migrations", "tree", "copied from " + MIGRATIONS, MIGRATIONS),
+)
+# Run from source: bundled as `git archive` of the commit's tree; identity is that git tree id, recomputed offline.
+# services/release-bundle carries this verifier, the preflight, the runbook and the configuration example.
+SOURCE_COMPONENTS = ("services/indexer", "services/socket", "services/release-bundle")
+# Explorer runtime: react-router-serve needs the locked production dependencies (`npm ci --omit=dev`).
+EXPLORER_RUNTIME = ("services/explorer/package.json", "services/explorer/package-lock.json")
+# Endpoints baked into the release Explorer build: the documented single-host controlled topology (RUNBOOK.md).
+EXPLORER_ENV = {"VITE_API_BASE": "http://127.0.0.1:8080", "VITE_SOCKET_URL": "http://127.0.0.1:8081"}
+CONFIG_INPUTS = (  # names only; values, and secrets in particular, are never recorded
+    ("ADDRESS_PROFILE", "api", False), ("EXPECTED_GENESIS_HASH", "api,indexer", False),
+    ("DATABASE_URL", "api,indexer", True), ("SQL_URI", "indexer,socket", True),
+    ("KASPAD_HOST_1", "indexer,socket", False), ("KASPAD_RPC_ADDRESS", "api", False),
+    ("KASPAD_ENABLED", "api", False), ("HOST", "api", False), ("PORT", "api", False),
+    ("CORS_ALLOWED_ORIGINS", "api", False), ("RATE_LIMIT_ENABLED", "api", False),
+    ("VITE_API_BASE", "explorer build", False), ("VITE_SOCKET_URL", "explorer build", False),
+    ("kaspad --pq-devnet --utxoindex --appdir --rpclisten --listen", "node", False),
+)
+LIMITATIONS = (
+    "Controlled pq-devnet-1 development/demo candidate only; no public Testnet/Mainnet or H6 claim",
+    "Chain identity is the provisional pq-devnet-1 Genesis; independent P0-03/G1 launch identity is not qualified",
+    "Native Linux x86_64 (glibc) with default Cargo features only",
+    "Byte-for-byte rebuild reproducibility is not demonstrated; Go VCS stamps and npm build metadata may vary",
+    "Indexer and Socket.IO run from the bundled source trees (git tree ids recorded); their Python packages are"
+    " installed from PyPI: Socket.IO with --require-hashes, the indexer from version ranges (not hash-locked)",
+    "Explorer bakes VITE_API_BASE=http://127.0.0.1:8080 and VITE_SOCKET_URL=http://127.0.0.1:8081 at build time;"
+    " other endpoints need a rebuild from the recorded source",
+    "Explorer server dependencies are installed with npm ci --omit=dev from the bundled package-lock.json",
+    "Unsupported: other OS/architectures, non-default Cargo features, UTXO preallocation, public RPC exposure,"
+    " multi-host deployment, automatic node failover, pruned-history sources for a full-history index",
+    "DB schema compatibility is local storage compatibility, separate from consensus/relay compatibility",
+)
+_LINE = re.compile(r"([0-9a-f]{64})  (\S.*)")
+
+
+class Rejected(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Rejected(message)
+
+
+def sha256(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read_sums(path):
+    """Parse a `sha256sum` manifest strictly, like the Mining H3 converter does."""
+    entries = {}
+    for line in Path(path).read_text().splitlines():
+        match = _LINE.fullmatch(line)
+        require(match and match[2] not in entries, f"malformed {Path(path).name}: {line!r}")
+        name = match[2]
+        require(not name.startswith("/") and ".." not in name.split("/"), f"unsafe path in {Path(path).name}: {name}")
+        entries[name] = match[1]
+    require(entries, f"empty {Path(path).name}")
+    return entries
+
+
+def write_sums(path, root, names):
+    Path(path).write_text("".join(f"{sha256(Path(root) / n)}  {n}\n" for n in sorted(names)))
+
+
+def bundle_files(bundle):
+    files = {}
+    for path in Path(bundle).rglob("*"):
+        if path.is_symlink() or not path.is_dir():
+            require(path.is_file() and not path.is_symlink(), f"not a regular file: {path.relative_to(bundle)}")
+            files[path.relative_to(bundle).as_posix()] = path
+    return files
+
+
+def tree_hex(path):
+    """The git tree object id of a directory of regular files, computed without git (executable bit = 100755)."""
+    entries = []
+    for child in Path(path).iterdir():
+        require(not child.is_symlink() and (child.is_file() or child.is_dir()), f"not a regular file: {child}")
+        if child.is_dir():
+            entries.append((child.name + "/", b"40000 " + child.name.encode(), bytes.fromhex(tree_hex(child))))
+        else:
+            data = child.read_bytes()
+            mode = b"100755" if child.stat().st_mode & 0o100 else b"100644"
+            entries.append((child.name, mode + b" " + child.name.encode(),
+                            hashlib.sha1(b"blob %d\0" % len(data) + data).digest()))
+    body = b"".join(head + b"\0" + oid for _, head, oid in sorted(entries, key=lambda e: e[0].encode()))
+    return hashlib.sha1(b"tree %d\0" % len(body) + body).hexdigest()
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def source_identity(repo):
+    require(git(repo, "status", "--porcelain") == "", "source checkout is not clean")
+    return git(repo, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD^{tree}")
+
+
+def genesis_from_source(repo):
+    out = subprocess.run([sys.executable, "-B", "testing/fixtures/pq_genesis_reference.py"], cwd=repo,
+                         check=True, capture_output=True, text=True).stdout
+    return json.loads(out)
+
+
+def schema_from_source(root, migrations):
+    """Expected goose version (newest migration) and the writer/reader minimums compiled into the services."""
+    versions = [int(m[1]) for p in Path(migrations).glob("*.sql") if (m := re.match(r"(\d+)_", p.name))]
+    require(versions, "no migrations")
+    dbsession = (root / "services/indexer/dbsession.py").read_text()
+    ready = (root / "services/api/cmd/api/ready.go").read_text()
+    constants = {k: int(v) for k, v in re.findall(r"^([A-Z_]+) = (\d+)", dbsession, re.M)}
+    signature = re.search(r"def require_schema\(min_version=(\w+), max_version=(\w+)\)", dbsession)
+    reader = [re.search(rf"\b{name} = (\d+)", ready) for name in ("requiredSchemaVersion", "knownSchemaVersion")]
+    require(signature and all(n in constants for n in signature.groups()) and all(reader),
+            "schema range (indexer require_schema, API required/knownSchemaVersion) not found in source")
+    return {"version": max(versions), "migrations": len(versions),
+            "indexer_writer_min": constants[signature[1]], "indexer_writer_max": constants[signature[2]],
+            "api_reader_min": int(reader[0][1]), "api_reader_max": int(reader[1][1]), "table": "goose_db_version"}
+
+
+def profile_digest(genesis, inputs):
+    material = {"genesis": genesis, "sources": {p: inputs[p] for p in PROFILE_SOURCES}}
+    return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def parse_toolchain(text):
+    tools = {}
+    for key, pattern in (("rustc", r"^rustc (\S+)"), ("rust_host", r"^host: (\S+)"), ("cargo", r"^cargo (\S+)"),
+                         ("go", r"^go version go(\S+)"), ("node", r"^v(\d+\.\d+\.\d+)$"),
+                         ("npm", r"^(\d+\.\d+\.\d+)$"), ("python", r"^Python (\S+)")):
+        match = re.search(pattern, text, re.M)
+        require(match, f"toolchain.txt lacks {key}")
+        tools[key] = match[1]
+    return tools
+
+
+def elf_machine(path):
+    head = Path(path).read_bytes()[:20]
+    require(head[:4] == b"\x7fELF", f"{path.name} is not an ELF executable")
+    require(head[4] == 2 and head[5] == 1, f"{path.name} is not a 64-bit little-endian ELF")
+    return int.from_bytes(head[18:20], "little")
+
+
+def check_platform(manifest, files):
+    require(manifest["platform"] == PLATFORM and manifest["build"]["target"] == TARGET
+            and manifest["toolchain"]["rust_host"] == TARGET, f"unsupported platform {manifest['platform']}")
+    extra = set(manifest["build"]["features"]) - SUPPORTED_FEATURES
+    require(not extra, f"unsupported feature(s) {sorted(extra)}")
+    for c in manifest["components"]:
+        if c["kind"] == "elf":
+            require(elf_machine(files[c["path"]]) == 0x3E, f"{c['name']} is not an x86_64 binary")
+
+
+def generate(repo, bundle):
+    repo, bundle = Path(repo).resolve(), Path(bundle).resolve()
+    commit, tree = source_identity(repo)
+    (bundle / "source.txt").write_text(commit + "\n")
+    (bundle / "source-tree.txt").write_text(tree + "\n")
+    toolchain = parse_toolchain((bundle / "toolchain.txt").read_text())
+    shutil.rmtree(bundle / "services/migrations", ignore_errors=True)
+    shutil.copytree(repo / MIGRATIONS, bundle / "services/migrations")
+    for path in SOURCE_COMPONENTS:
+        shutil.rmtree(bundle / path, ignore_errors=True)
+        archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", f"HEAD:{path}"],
+                                 check=True, capture_output=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(bundle / path, filter="data")
+    for path in EXPLORER_RUNTIME:
+        (bundle / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo / path, bundle / path)
+    tracked = list(LOCKFILES) + list(PROTOCOL.values()) + list(PROFILE_SOURCES) + \
+        [f"{MIGRATIONS}/{p.name}" for p in (repo / MIGRATIONS).glob("*.sql")] + \
+        [p for p in EXPLORER_RUNTIME if p not in LOCKFILES]
+    write_sums(bundle / "source-inputs.sha256", repo, tracked)
+    inputs = read_sums(bundle / "source-inputs.sha256")
+    genesis = genesis_from_source(repo)
+    (bundle / "genesis.json").write_text(json.dumps(genesis, indent=2, sort_keys=True) + "\n")
+    # Args::data_network_name (kaspad/src/args.rs); older trees had it inline in daemon.rs
+    data_dir = next(filter(None, (re.search(r'(?:args|self)\.pq_devnet \{ "([^"]+)"', (repo / f).read_text())
+                                  for f in ("kaspad/src/args.rs", "kaspad/src/daemon.rs"))), None)
+    require(data_dir, "pq profile data directory not found in kaspad/src/args.rs or daemon.rs")
+    # The PQ wallet commands exist only when the commit contains the Wallet module (master after #37).
+    wallet_pq = (repo / "cli/src/modules/pq.rs").is_file()
+    limitations = list(LIMITATIONS) + [
+        "kaspa-cli includes the PQ wallet (`pq` commands) from this commit" if wallet_pq else
+        "kaspa-cli of this commit has no `pq` wallet module (Services-only commit); PQ payments need a Wallet build"]
+    (bundle / "artifact-scope.txt").write_text("\n".join(limitations) + "\n")
+    files = bundle_files(bundle)
+    components = []
+    for name, path, kind, command, _ in COMPONENTS:
+        members = sorted(f for f in files if f == path or f.startswith(path + "/")) if kind == "tree" else [path]
+        require(members and all(m in files for m in members), f"missing build output for {name}: {path}")
+        components.append({"name": name, "path": path, "kind": kind, "build_command": command, "files": members})
+    for c in components:
+        if c["name"] == "explorer":
+            c.update(build_env=dict(EXPLORER_ENV), runtime_inputs=list(EXPLORER_RUNTIME))
+    for p in SOURCE_COMPONENTS:
+        tree_id = git(repo, "rev-parse", f"HEAD:{p}")
+        require(tree_hex(bundle / p) == tree_id, f"bundled {p} does not reproduce git tree {tree_id}")
+        components.append({"name": Path(p).name, "path": p, "kind": "source", "git_tree": tree_id,
+                           "files": sorted(f for f in files if f.startswith(p + "/")),
+                           "dependency_inputs": [f for f in LOCKFILES if f.startswith(p + "/")]})
+    manifest = {
+        "schema": SCHEMA, "release_class": RELEASE_CLASS,
+        "repository": "qaspa-org/qaspa", "source": {"commit": commit, "tree": tree},
+        "toolchain": toolchain,
+        "build": {"target": TARGET, "cargo_profile": "release", "features": [], "cargo_flags": ["--locked"],
+                  "source_date_epoch": int(source_date_epoch(repo))},
+        "lockfiles": {p: inputs[p] for p in LOCKFILES},
+        "protocol": {k: {"path": p, "sha256": inputs[p]} for k, p in PROTOCOL.items()},
+        "profile": {"name": genesis["profile"], "chain_id": genesis["chain_id"], "genesis_hash": genesis["genesis_hash"],
+                    "node_flag": "--pq-devnet", "data_dir": data_dir[1], "digest": profile_digest(genesis, inputs)},
+        "db_schema": schema_from_source(repo, repo / MIGRATIONS),
+        "platform": PLATFORM,
+        "components": components,
+        "config_inputs": [{"name": n, "components": c, "secret": s} for n, c, s in CONFIG_INPUTS],
+        "wallet_pq": wallet_pq,
+        "limitations": limitations,
+    }
+    (bundle / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    files = bundle_files(bundle)
+    check_platform(manifest, files)
+    write_sums(bundle / SEAL, bundle, [f for f in files if f != SEAL])
+    return manifest
+
+
+def verify(bundle, repo=None, expect_commit=None):
+    """Accept only the exact sealed bundle; with --repo also recompute every source-derived value."""
+    bundle = Path(bundle)
+    sums = read_sums(bundle / SEAL)
+    files = {k: v for k, v in bundle_files(bundle).items() if k != SEAL}
+    require(not sorted(set(sums) - set(files)), f"missing artifact(s): {sorted(set(sums) - set(files))}")
+    require(not sorted(set(files) - set(sums)), f"unlisted artifact(s): {sorted(set(files) - set(sums))}")
+    for name, digest in sorted(sums.items()):
+        require(sha256(files[name]) == digest, f"SHA-256 mismatch: {name}")
+    manifest = json.loads((bundle / MANIFEST).read_text())
+    require(manifest.get("schema") == SCHEMA, "wrong manifest schema")
+    require(all(m in files for m in METADATA), "bundle metadata incomplete")
+    source = manifest["source"]
+    require((bundle / "source.txt").read_text().strip() == source["commit"]
+            and (bundle / "source-tree.txt").read_text().strip() == source["tree"], "source.txt disagrees with manifest")
+    require(expect_commit is None or expect_commit == source["commit"],
+            f"bundle source commit {source['commit']} is not the expected {expect_commit}")
+    require(parse_toolchain((bundle / "toolchain.txt").read_text()) == manifest["toolchain"], "toolchain mismatch")
+    inputs = read_sums(bundle / "source-inputs.sha256")
+    for path, digest in manifest["lockfiles"].items():
+        require(inputs.get(path) == digest, f"lockfile digest mismatch: {path}")
+    require(set(manifest["lockfiles"]) == set(LOCKFILES), "lockfile set differs")
+    for entry in manifest["protocol"].values():
+        require(inputs.get(entry["path"]) == entry["sha256"], f"protocol/corpus digest mismatch: {entry['path']}")
+    genesis, profile = json.loads((bundle / "genesis.json").read_text()), manifest["profile"]
+    require((genesis["profile"], genesis["chain_id"], genesis["genesis_hash"])
+            == (profile["name"], profile["chain_id"], profile["genesis_hash"]), "Genesis/Chain ID disagrees with manifest")
+    require(profile_digest(genesis, inputs) == profile["digest"], "profile digest mismatch")
+    schema = manifest["db_schema"]
+    bundled = {f: f"{MIGRATIONS}/{Path(f).name}" for f in files if f.startswith("services/migrations/")}
+    require(bundled == {f"services/migrations/{Path(p).name}": p for p in inputs if p.startswith(MIGRATIONS + "/")}
+            and all(sha256(files[f]) == inputs[p] for f, p in bundled.items()), "bundled migrations differ from source")
+    versions = [int(re.match(r"(\d+)_", Path(f).name)[1]) for f in bundled]
+    require(versions and max(versions) == schema["version"], "bundled migrations disagree with schema version")
+    for side in ("indexer_writer", "api_reader"):
+        require(schema[f"{side}_min"] <= schema["version"] <= schema[f"{side}_max"],
+                f"incompatible PostgreSQL schema {schema['version']} for {side} "
+                f"[{schema[f'{side}_min']}, {schema[f'{side}_max']}]")
+    for path in EXPLORER_RUNTIME:
+        require(path in files and inputs.get(path) == sha256(files[path]), f"explorer runtime input differs: {path}")
+    listed = set()
+    for c in manifest["components"]:
+        require(c["files"] and all(f in files for f in c["files"]), f"component {c['name']} incomplete")
+        if c["kind"] == "source":
+            require(set(c["files"]) == {f for f in files if f.startswith(c["path"] + "/")},
+                    f"source component {c['name']} file set differs")
+            require(tree_hex(bundle / c["path"]) == c["git_tree"], f"{c['name']} source does not match its git tree")
+        listed.update(c["files"])
+    require(set(files) - listed - set(METADATA) == set(), "artifact not owned by any component")
+    check_platform(manifest, files)
+    if repo:
+        repo = Path(repo)
+        require(git(repo, "rev-parse", "HEAD") == source["commit"],
+                f"source checkout is not the bundle commit {source['commit']}")
+        for path, digest in inputs.items():
+            require(sha256(repo / path) == digest, f"source input differs from bundle: {path}")
+        require(git(repo, "rev-parse", "HEAD^{tree}") == source["tree"], "source tree mismatch")
+        require(genesis_from_source(repo) == genesis, "Genesis/Chain ID differs from the canonical source")
+        require(schema_from_source(repo, repo / MIGRATIONS) == schema, "PostgreSQL schema differs from source")
+        for c in manifest["components"]:
+            if c["kind"] == "source":
+                require(git(repo, "rev-parse", f"HEAD:{c['path']}") == c["git_tree"], f"{c['name']} tree mismatch")
+        require(git(repo, "status", "--porcelain") == "", "source checkout is not clean")
+    return manifest
+
+
+# Manifest fields that identify what was built; an independent rebuild must reproduce them exactly.
+IDENTITY_FIELDS = ("schema", "release_class", "repository", "source", "build", "lockfiles", "protocol", "profile",
+                   "db_schema", "platform", "components", "config_inputs", "wallet_pq", "limitations")
+
+
+def compare(bundle, other, explained=()):
+    """Compare two independent builds of one commit from their manifests and closed SHA-256 sets.
+
+    `other` needs only release-manifest.json, toolchain.txt and artifact-inputs.sha256. Identity fields must be equal;
+    a differing file must match an explained GLOB=REASON, otherwise the rebuild is rejected. Returns the report lines.
+    """
+    a, b = (json.loads((Path(d) / MANIFEST).read_text()) for d in (bundle, other))
+    report = []
+    differing_fields = [k for k in IDENTITY_FIELDS if a.get(k) != b.get(k)]
+    require(not differing_fields, f"rebuild identity differs: {differing_fields}")
+    if a["toolchain"] != b["toolchain"]:
+        report.append(f"toolchain differs: {a['toolchain']} vs {b['toolchain']}")
+    sa, sb = read_sums(Path(bundle) / SEAL), read_sums(Path(other) / SEAL)
+    require(set(sa) == set(sb), f"rebuild file sets differ: {sorted(set(sa) ^ set(sb))}")
+    rules = [r.split("=", 1) for r in explained]
+    differing = sorted(f for f in sa if sa[f] != sb[f])
+    unexplained = []
+    for f in differing:
+        reason = next((why for glob, why in rules if fnmatch.fnmatchcase(f, glob)), None)
+        report.append(f"DIFFERENT {f}: {reason or 'UNEXPLAINED'}")
+        if reason is None:
+            unexplained.append(f)
+    report.append(f"REBUILD_COMPARE identical {len(sa) - len(differing)}/{len(sa)} files; "
+                  f"{len(differing)} differ ({len(unexplained)} unexplained)")
+    require(not unexplained, f"unexplained rebuild differences: {unexplained}")
+    return report
+
+
+def source_date_epoch(repo):
+    return git(repo, "log", "-1", "--format=%ct", "HEAD")
+
+
+def build(repo, bundle):
+    """Run the existing locked build commands from a clean checkout and stage their outputs."""
+    repo, bundle = Path(repo).resolve(), Path(bundle).resolve()
+    source_identity(repo)
+    pin = re.search(r"dtolnay/rust-toolchain@(\S+)", (repo / ".github/workflows/services-live-chain.yml").read_text())
+    rustc = subprocess.run(["rustc", "--version", "--verbose"], check=True, capture_output=True, text=True).stdout
+    require(pin and f"release: {pin[1]}" in rustc, f"rustc is not the workflow pin {pin and pin[1]}")
+    require(not bundle.exists() or not any(bundle.iterdir()), "bundle directory must be empty")
+    bundle.mkdir(parents=True, exist_ok=True)
+    versions = [rustc] + [subprocess.run(c, check=True, capture_output=True, text=True).stdout
+                          for c in (["cargo", "--version"], ["go", "version"], ["node", "--version"],
+                                    ["npm", "--version"], [sys.executable, "--version"])]
+    # SOURCE_DATE_EPOCH = commit time: GCC then expands __DATE__/__TIME__ (mimalloc's options.c, compiled by
+    # libmimalloc-sys for kaspa-alloc, which only kaspad and stratum-bridge link) to a source-derived value.
+    env = {**os.environ, "SOURCE_DATE_EPOCH": source_date_epoch(repo)}
+    run = lambda cmd, cwd=repo, extra=None: subprocess.run(  # noqa: E731
+        cmd, cwd=cwd, check=True, shell=isinstance(cmd, str), env={**env, **(extra or {})})
+    run(CARGO)
+    run(["make", "-C", "services/api", "build"])
+    run("npm ci && npm run build", repo / "services/explorer", EXPLORER_ENV)
+    target = Path(json.loads(subprocess.run(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+                                            cwd=repo, check=True, capture_output=True).stdout)["target_directory"])
+    for name, path, kind, _, output in COMPONENTS:
+        source = target / output if output.startswith("release/") else repo / output
+        if kind == "elf":
+            (bundle / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, bundle / path)
+        elif name == "explorer":
+            shutil.copytree(source, bundle / path / "build")
+    (bundle / "toolchain.txt").write_text("".join(versions))
+    return generate(repo, bundle)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=("build", "generate", "verify", "compare"))
+    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--repo", type=Path)
+    parser.add_argument("--expect-commit")
+    parser.add_argument("--other", type=Path, help="compare: the independent rebuild")
+    parser.add_argument("--explained", action="append", default=[], help="compare: GLOB=REASON for a known difference")
+    args = parser.parse_args()
+    try:
+        if args.command == "compare":
+            require(args.other, "--other is required")
+            print("\n".join(compare(args.bundle, args.other, args.explained)))
+        elif args.command == "verify":
+            m = verify(args.bundle, args.repo, args.expect_commit)
+            scope = "source recomputed" if args.repo else "source NOT recomputed (no --repo)"
+            print(f"RELEASE_BUNDLE=VERIFIED {m['source']['commit']} profile {m['profile']['name']} "
+                  f"digest {m['profile']['digest']}; {scope}")
+        else:
+            require(args.repo, "--repo is required")
+            m = (build if args.command == "build" else generate)(args.repo, args.bundle)
+            print(f"RELEASE_BUNDLE=GENERATED {m['source']['commit']} ({len(m['components'])} components)")
+    except (Rejected, OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"RELEASE_BUNDLE=REJECTED {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

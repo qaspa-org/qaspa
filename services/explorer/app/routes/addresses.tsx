@@ -15,12 +15,12 @@ import numeral from "numeral";
 
 export function meta() {
   return [
-    { title: "Kaspa Addresses List | Kaspa Explorer" },
+    { title: "Qaspa Addresses List | Qaspa Explorer" },
     {
       name: "description",
-      content: "Browse Kaspa addresses. Track balances, transaction history, and recent activity on the network.",
+      content: "Browse Qaspa addresses. Track balances, transaction history, and recent activity on the network.",
     },
-    { name: "keywords", content: "Kaspa addresses, blockchain explorer, wallet, transaction history, balances" },
+    { name: "keywords", content: "Qaspa addresses, blockchain explorer, wallet, transaction history, balances" },
   ];
 }
 
@@ -65,7 +65,7 @@ export default function Addresses() {
             title="Number of addresses"
             loading={isLoadingDistribution}
             value={`${numeral(getAddressCountAbove1KAS()).format("0,")}`}
-            subtext="with at least 1 KAS"
+            subtext="with at least 1 QASPA"
           />
           <Card
             title="Top 10 addresses"
@@ -103,7 +103,7 @@ export default function Addresses() {
             ),
             <span className="text-nowrap">
               {formatSompi(parseSompi(addressInfo.amount), { group: true, minDecimals: 2 })}
-              <span className="text-gray-500 text-nowrap"> KAS</span>
+              <span className="text-gray-500 text-nowrap"> QASPA</span>
             </span>,
             <>
               {formatPercentage(sompiToApproxKas(parseSompi(addressInfo.amount)))}

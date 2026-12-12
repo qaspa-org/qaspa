@@ -1,234 +1,174 @@
-import Spinner from "./Spinner";
-import AccountBalanceWallet from "./assets/account_balance_wallet.svg";
-import BackToTab from "./assets/back_to_tab.svg";
-import Box from "./assets/box.svg";
-import Coins from "./assets/coins.svg";
-import Dag from "./assets/dag.svg";
-import FlashOn from "./assets/flash_on.svg";
-import KaspaDifferent from "./assets/kaspadifferent.svg";
-import Landslide from "./assets/landslide.svg";
-import Rocket from "./assets/rocket_launch.svg";
-import Swap from "./assets/swap.svg";
-import Time from "./assets/time.svg";
-import Trophy from "./assets/trophy.svg";
-import VerifiedUser from "./assets/verified_user.svg";
-import { AnimatedValue } from "./components/AnimatedValue";
+import KasLink from "./KasLink";
+import PageTable from "./PageTable";
+import { api } from "./api/http";
+import { Amount } from "./components/Amount";
+import { AcceptanceTag, IndexTag, TxKindTag } from "./components/Tag";
 import SearchBox from "./header/SearchBox";
-import { useAddressDistribution } from "./hooks/useAddressDistribution";
-import { useBlockdagInfo } from "./hooks/useBlockDagInfo";
-import { useBlockReward } from "./hooks/useBlockReward";
-import { useCoinSupply } from "./hooks/useCoinSupply";
-import { useHalving } from "./hooks/useHalving";
+import { useBlocks } from "./hooks/useBlocks";
 import { useHashrate } from "./hooks/useHashrate";
 import { useIncomingBlocks } from "./hooks/useIncomingBlocks";
-import { useTransactionsCount } from "./hooks/useTransactionsCount";
+import { useIndexState } from "./hooks/useIndexState";
+import type { TransactionData } from "./hooks/useTransactionById";
+import Card from "./layout/Card";
+import { balanceLabel, REFRESHING_TEXT } from "./utils/indexState";
+import { knownProfile, networkKind, txKind } from "./utils/qaspa";
+import { parseSompi } from "./utils/sompi";
+import { useQuery } from "@tanstack/react-query";
+import dayjs from "dayjs";
+import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
-import type { ReactNode } from "react";
 import { useState } from "react";
 
+dayjs.extend(relativeTime);
+
+const Unavailable = ({ why }: { why: string }) => (
+  <span className="text-gray-500 dark:text-gray-400" title={why}>
+    Unavailable
+  </span>
+);
+const count = (n: number | undefined, why: string) =>
+  n === undefined ? <Unavailable why={why} /> : numeral(n).format("0,0");
+
+/** Every number here comes from the API or the node (via /ready); what is not reported is shown as unavailable. */
 const Dashboard = () => {
   const [search, setSearch] = useState("");
-
-  const { data: blockDagInfo, isLoading: isLoadingBlockDagInfo } = useBlockdagInfo();
-  const { data: coinSupply, isLoading: isLoadingCoinSupply } = useCoinSupply();
-  const { data: blockReward, isLoading: isLoadingBlockReward } = useBlockReward();
-  const { data: halving, isLoading: isLoadingHalving } = useHalving();
-  const { data: transactionsCount, isLoading: isLoadingTxCount } = useTransactionsCount();
-  const { data: addressDistribution, isLoading: isLoadingDistribution } = useAddressDistribution();
-  const { data: hashrate, isLoading: isLoadingHashrate } = useHashrate();
+  const { state, ready, current } = useIndexState();
+  const { data: blocks } = useBlocks(6);
+  const { data: hashrate } = useHashrate();
   const { blocksPerSecond } = useIncomingBlocks();
-
-  // Average block time in seconds (1/BPS). Fallback to network design value of 0.1s
-  const avgBlockTimeSeconds = blocksPerSecond > 0 ? (1 / blocksPerSecond).toFixed(2) : "0.1";
-
-  const totalTxCount = isLoadingTxCount || !transactionsCount
-    ? ""
-    : Math.floor((transactionsCount.regular + transactionsCount.coinbase) / 1_000_000).toString();
-
-  const getAddressCountAbove1KAS = () => {
-    if (!addressDistribution) return 0;
-    return addressDistribution[0].tiers?.reduce((acc, curr) => acc + (curr.tier > 0 ? curr.count : 0), 0) ?? 0;
-  };
+  const coverage = ready?.coverage;
+  const name = coverage?.network_name;
+  const profile = knownProfile(coverage);
+  // The indexed supply is the sum of indexed unspent outputs: shown only when a balance would be verified too, and
+  // only once it was answered after /ready reported its current cursor.
+  const fundsClaim = state === "ready" && balanceLabel(state, ready, 1n, true) === null;
+  const { data: supply } = useQuery({
+    queryKey: ["coinSupply"],
+    queryFn: async () => (await api.get("/info/coinsupply")).data as { circulatingSompi: string },
+    enabled: fundsClaim,
+  });
+  const supplyVerified = fundsClaim && current(["coinSupply"]);
+  const newest = (blocks ?? []).slice(0, 4).map((b) => b.hash);
+  const { data: latestTxs } = useQuery({
+    queryKey: ["transactions", "latest", newest],
+    enabled: newest.length > 0,
+    queryFn: async () => {
+      const ids = await Promise.all(
+        newest.map(async (h) => (await api.get(`/blocks/${h}`)).data.verboseData.transactionIds as string[]),
+      );
+      const { data } = await api.post(
+        "/transactions/search",
+        { transactionIds: [...new Set(ids.flat())].slice(0, 8) },
+        { params: { resolve_previous_outpoints: "light" } },
+      );
+      return data as TransactionData[];
+    },
+  });
 
   return (
     <>
-      <div className="grid grid-cols-1 md:grid-cols-[6fr_5fr] rounded-4xl bg-white dark:bg-slate-800 px-4 py-12 sm:px-8 sm:py-10 md:ps-20 md:py-20 lg:ps-24 xl:ps-36">
-        <div className="flex w-full flex-col gap-y-3 justify-center">
-          <span className="text-3xl lg:text-[54px] dark:text-gray-100">Kaspa Explorer</span>
-          <span className="mb-6 text-lg dark:text-gray-300">
-            Kaspa is the fastest, open-source, decentralized & fully scalable Layer-1 PoW network in the world.
-          </span>
-          <SearchBox value={search} onChange={setSearch} className="w-full py-4" />
+      <div className="flex w-full flex-col gap-y-4 rounded-4xl bg-white px-4 py-8 sm:px-8 md:px-14 md:py-12 dark:bg-slate-800">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-3xl lg:text-[44px] dark:text-gray-100">Qaspa Explorer</h1>
+          <IndexTag state={state} />
         </div>
-        <Dag className="w-full h-full md:ps-13 mt-2 md:mt-0" />
-      </div>
-      <div className="flex w-full flex-col rounded-4xl bg-gray-50 dark:bg-slate-700 px-4 py-12 text-white sm:px-8 sm:py-12 md:px-20 md:py-20 lg:px-24 lg:py-24 xl:px-36 xl:py-26">
-        <span className="mb-7 text-black dark:text-gray-100 text-3xl md:text-4xl lg:text-5xl">Kaspa by the numbers</span>
-        <div className="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
-          <DashboardBox
-            description="Total transactions"
-            value={`> ${totalTxCount} M`}
-            icon={<Swap className="w-5" />}
-          />
-          <DashboardBox
-            description="Total blocks"
-            value={
-              <AnimatedValue
-                value={numeral(Number(blockDagInfo?.virtualDaaScore || 0)).format("0,0")}
-                duration={1200}
-              />
-            }
-            icon={<Box className="w-5" />}
-            loading={isLoadingBlockDagInfo}
-          />
-          <DashboardBox
-            description="Total supply"
-            value={numeral(Number(coinSupply?.circulatingSupply || 0)).format("0,0")}
-            unit="KAS"
-            icon={<Coins className="w-5" />}
-            loading={isLoadingCoinSupply}
-          />
-          <DashboardBox
-            description="Mined"
-            value={(Number(coinSupply?.circulatingSupply || 0) / (coinSupply?.maxSupply || 1) * 100).toFixed(2)}
-            unit="%"
-            icon={<Landslide className="w-5" />}
-            loading={isLoadingCoinSupply}
-          />
-          <DashboardBox
-            description="Average block time"
-            value={<AnimatedValue value={avgBlockTimeSeconds} duration={800} />}
-            unit="s"
-            icon={<Time className="w-5" />}
-          />
-          <DashboardBox
-            description="Wallet addresses"
-            value={`${numeral(getAddressCountAbove1KAS()).format("0,")}`}
-            icon={<AccountBalanceWallet className="w-5" />}
-            loading={isLoadingDistribution}
-          />
-          <DashboardBox
-            description="Block reward"
-            value={(Number(blockReward?.blockreward || 0) / 100000000).toFixed(3)}
-            unit="KAS"
-            icon={<Trophy className="w-5" />}
-            loading={isLoadingBlockReward}
-          />
-          <DashboardBox
-            description="Reward reduction"
-            value={halving?.nextHalvingDate || ""}
-            icon={<Swap className="w-5" />}
-            loading={isLoadingHalving}
-          />
-          {hashrate?.available && (
-            <DashboardBox
-              description="Network hashrate"
-              value={hashrate.hashrate_formatted || "N/A"}
-              icon={<Rocket className="w-5" />}
-              loading={isLoadingHashrate}
-            />
-          )}
-        </div>
+        <span className="text-lg text-gray-600 dark:text-gray-300" data-testid="network-identity">
+          {name
+            ? `Qaspa ${networkKind(name)} · ${profile?.profile ?? `node network ${name}`}`
+            : "Network not reported yet"}
+        </span>
+        <SearchBox value={search} onChange={setSearch} className="w-full py-3" />
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-6 gap-y-4 gap-x-4 px-4 pt-4 pb-10 text-black dark:text-gray-100 sm:px-8 sm:pt-6 sm:pb-12 md:px-20 md:pt-8 md:pb-20 lg:flex-row lg:px-24 lg:pt-12 lg:pb-24 xl:px-36 xl:pt-14 xl:pb-38">
-        <div className="col-span-1 md:col-span-3">
-          <DashboardInfoBox
-            description="A digital ledger enabling parallel blocks and instant transaction confirmation –
-          built on a robust proof-of-work engine with rapid single-second block intervals."
-            title="The world’s first BlockDAG"
-            icon={<Rocket className="w-5" />}
-          />
-        </div>
-        <div className="col-span-1 md:col-span-3">
-          <DashboardInfoBox
-            description="Kaspa enables near-instant transaction confirmations, ensuring seamless and efficient user experiences for payments and transfers."
-            title="Instant Transactions"
-            icon={<Rocket className="w-5" />}
-          />
-        </div>
-        <div className="col-span-1 md:col-span-2">
-          <DashboardInfoBox
-            description="Designed with scalability in mind, Kaspa handles high transaction volumes without compromising speed or decentralization."
-            title="Scalable Network"
-            icon={<BackToTab className="w-5" />}
-          />
-        </div>
-        <div className="col-span-1 md:col-span-2">
-          <DashboardInfoBox
-            description="Kaspa uses innovative technology to minimize energy consumption, making it a greener choice in blockchain networks."
-            title="Energy Efficiency"
-            icon={<FlashOn className="w-5" />}
-          />
-        </div>
-        <div className="col-span-1 md:col-span-2">
-          <DashboardInfoBox
-            description="With its robust and decentralized infrastructure, Kaspa ensures secure transactions without reliance on central authorities."
-            title="Decentralized Security"
-            icon={<VerifiedUser className="w-5" />}
-          />
-        </div>
+      <div className="grid w-full grid-cols-2 gap-2 rounded-4xl bg-white p-4 sm:p-8 lg:grid-cols-4 dark:bg-slate-800">
+        <Card
+          title="Node DAA score"
+          value={count(coverage?.node_virtual_daa_score, "The API has no verified node connection.")}
+          subtext="virtual, reported by the node"
+        />
+        <Card
+          title="Indexed DAA score"
+          value={count(coverage?.cursor_daa_score, "The index has no stored cursor.")}
+          subtext="selected-chain cursor of the index"
+        />
+        <Card
+          title="Blue score"
+          value={count(blocks?.[0]?.blueScore, "No indexed blocks.")}
+          subtext="newest indexed block"
+        />
+        <Card
+          title="Blocks per second"
+          value={
+            blocksPerSecond > 0 ? (
+              numeral(blocksPerSecond).format("0.00")
+            ) : (
+              <Unavailable why="No new block observed since this page opened." />
+            )
+          }
+          subtext="observed while this page is open"
+        />
+        <Card
+          title="Hashrate"
+          value={
+            hashrate?.available ? hashrate.hashrate_formatted : <Unavailable why="The API has no node estimate." />
+          }
+          subtext="node estimate"
+        />
+        <Card
+          title="Coinbase maturity"
+          value={profile ? `${profile.coinbaseMaturityDaa} DAA` : <Unavailable why="Unknown network profile." />}
+          subtext={profile ? `${profile.profile} consensus parameter` : "unknown profile"}
+        />
+        <Card
+          title="Block reward"
+          value={<Unavailable why="The API does not report the current reward of this network." />}
+          subtext="not reported by the API"
+        />
+        <Card
+          title="Indexed supply"
+          value={
+            supplyVerified && supply ? (
+              <Amount sompi={parseSompi(supply.circulatingSompi)} testId="indexed-supply" />
+            ) : (
+              <Unavailable why={fundsClaim ? REFRESHING_TEXT : "Shown only when the index is complete and current."} />
+            )
+          }
+          subtext="sum of indexed unspent outputs"
+        />
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 w-full gap-y-3 rounded-4xl bg-white dark:bg-slate-800 px-4 py-12 sm:px-8 sm:py-12 md:px-20 md:py-20 lg:px-24 lg:py-24 xl:px-36 xl:py-38">
-        <div className="flex flex-col">
-          <div className="text-5xl dark:text-gray-100">Kaspa is built differently.</div>
-          <div className="text-md text-gray-500 dark:text-gray-400 mt-2 mb-2">
-            Kaspa is a community project – completely open source with no central governance – following in the ethos of
-            coins like Bitcoin.
-          </div>
+      <div className="grid w-full grid-cols-1 gap-2 xl:grid-cols-2">
+        <div className="rounded-4xl bg-white p-4 sm:p-8 dark:bg-slate-800">
+          <h2 className="mb-2 text-xl">Latest blocks</h2>
+          <PageTable
+            className="w-full"
+            headers={["Block", "Blue score", "Txs", "Time"]}
+            rowKeys={(blocks ?? []).map((b) => b.hash)}
+            rows={(blocks ?? []).map((b) => [
+              <KasLink linkType="block" link shorten mono to={b.hash} />,
+              numeral(b.blueScore).format("0,0"),
+              b.txCount,
+              dayjs(Number(b.timestamp)).fromNow(),
+            ])}
+          />
         </div>
-        <div className="flex flex-row items-center justify-center md:justify-end">
-          <KaspaDifferent className="" />
+        <div className="rounded-4xl bg-white p-4 sm:p-8 dark:bg-slate-800">
+          <h2 className="mb-2 text-xl">Latest transactions</h2>
+          <PageTable
+            className="w-full"
+            headers={["Transaction", "Type", "Amount", "Status"]}
+            rowKeys={(latestTxs ?? []).map((t) => t.transaction_id)}
+            rows={(latestTxs ?? []).map((t) => [
+              <KasLink linkType="transaction" link shorten mono to={t.transaction_id} />,
+              <TxKindTag kind={txKind(t)} />,
+              <Amount sompi={(t.outputs ?? []).reduce((s, o) => s + parseSompi(o.amount), 0n)} />,
+              <AcceptanceTag accepted={t.is_accepted} />,
+            ])}
+          />
         </div>
       </div>
     </>
   );
 };
 
-interface DashboardBoxProps {
-  icon: React.ReactNode;
-  description: string;
-  value: ReactNode;
-  unit?: string;
-  loading?: boolean;
-}
-
-const DashboardBox = (props: DashboardBoxProps) => {
-  return (
-    <div className="flex flex-col gap-y-2 rounded-2xl border border-gray-200 dark:border-slate-600 dark:bg-slate-800 px-6 py-4">
-      <div className="flex flex-row items-center overflow-hidden text-lg">
-        <div className="fill-primary mr-1 w-5">{props.icon}</div>
-        <span className="text-gray-500 dark:text-gray-400">{props.description}</span>
-      </div>
-      <span className="md:text-lg xl:text-xl text-black dark:text-gray-100">
-        {!props.loading ? (
-          props.value
-        ) : (
-          <span>
-            <Spinner className="mr-2 inline h-5 w-5" />
-          </span>
-        )}
-        {props.unit ? <span className="text-gray-500 dark:text-gray-400 md:text-md xl:text-lg"> {props.unit}</span> : ""}
-      </span>
-    </div>
-  );
-};
-
 export default Dashboard;
-
-interface InfoBoxProps {
-  icon: React.ReactNode;
-  title: string;
-  description: string;
-}
-
-const DashboardInfoBox = (props: InfoBoxProps) => {
-  return (
-    <div className="flex flex-col h-full gap-y-2 bg-white dark:bg-slate-800 p-8 rounded-2xl">
-      <>{props.icon}</>
-      <span className="text-xl dark:text-gray-100">{props.title}</span>
-      <span className="text-gray-500 dark:text-gray-400">{props.description}</span>
-    </div>
-  );
-};

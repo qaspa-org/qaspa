@@ -1,7 +1,6 @@
 import Button from "./Button";
 import Tooltip, { TooltipDisplayMode } from "./Tooltip";
 import Close from "./assets/close.svg";
-import Kaspa from "./assets/kaspa.svg";
 import { BeautifulQRCode } from "@beautiful-qr-code/react";
 import { useEffect, useRef, useState } from "react";
 
@@ -40,7 +39,7 @@ const QrCodeModal = (props: QrCodeModalProps) => {
         }}
       >
         <div className="mb-8 flex w-full flex-row items-center justify-between text-[24px] dark:text-gray-100">
-          <span>Kaspa address</span>
+          <span>Qaspa address</span>
           <Close className="fill-black dark:fill-gray-100 cursor-pointer" onClick={() => props.setShowQr(false)} />
         </div>
 
@@ -56,11 +55,10 @@ const QrCodeModal = (props: QrCodeModalProps) => {
             // style={{ maxWidth: "300px" }}
           />
           <div className="absolute top-1/2 left-1/2 h-14 w-14 -translate-x-1/2 -translate-y-1/2 bg-white">
-            <Kaspa className="absolute top-1/2 left-1/2 h-13 w-13 -translate-x-1/2 -translate-y-1/2 bg-white" />
           </div>
         </div>
 
-        <div className="text-gray-500 dark:text-gray-400">Scan or copy the Kaspa address</div>
+        <div className="text-gray-500 dark:text-gray-400">Scan or copy the Qaspa address</div>
         <div className="mt-2 w-full text-center text-wrap break-all text-black dark:text-gray-100">{props.value}</div>
 
         <div className="relative mt-8 w-full">

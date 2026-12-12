@@ -260,3 +260,152 @@ jobs:
           name: services-live-chain-${{ github.event.pull_request.head.sha || github.sha }}
           path: services-evidence/
           if-no-files-found: error
+  integrated:
+    # G7.5 + G8: the integrated Stage B scenario (services/e2e-tests/live-chain/integrated.sh). It consumes no H3/H4
+    # artifact: node and miner are built from this exact checkout, and so is the PQ wallet CLI when the checkout
+    # contains it (combined mode). A Services-only checkout has no `kaspa-cli pq`; then the CLI and its Wallet-owned
+    # session driver come from the exact current Wallet PR head (sibling mode), recorded and rechecked after the run.
+    name: Integrated Stage B E2E (3 nodes, wallet CLI, SQL/REST/socket/browser, recovery)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: qaspa_integrated_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test -d qaspa_integrated_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      DATABASE_URL: postgresql://test:test@127.0.0.1:5432/qaspa_integrated_test
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_INCREMENTAL: '0'
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Select the wallet CLI source
+        id: wallet
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f cli/src/modules/pq.rs ] && [ -f wallet/e2e/lib.sh ]; then
+            echo "mode=combined" >> "$GITHUB_OUTPUT"
+            echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=sibling" >> "$GITHUB_OUTPUT"
+            echo "sha=$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.wallet.outputs.mode == 'sibling'
+        with:
+          ref: ${{ steps.wallet.outputs.sha }}
+          path: wallet-src
+          persist-credentials: false
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: services-live-chain
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/api/go.mod
+          cache-dependency-path: services/api/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: services/explorer/package-lock.json
+      - name: Install service test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n services/e2e-tests/live-chain/integrated.sh
+          python -m pip install -r services/indexer/requirements.txt pytest
+          cd services/explorer
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Build node, miner and wallet CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          cargo build --release --locked -p kaspad -p miner-agent --bin kaspad --bin miner-agent
+          wallet_src=.
+          if [ "${{ steps.wallet.outputs.mode }}" = sibling ]; then wallet_src=wallet-src; fi
+          # one target directory: the sibling tree reuses the dependency builds
+          (cd "$wallet_src" && CARGO_TARGET_DIR="$target_dir" cargo build --release --locked -p kaspa-cli --bin kaspa-cli)
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp "$target_dir/release/kaspad" "$target_dir/release/miner-agent" "$target_dir/release/kaspa-cli" "$RUNNER_TEMP/bin/"
+          {
+            echo "KASPAD_BIN=$RUNNER_TEMP/bin/kaspad"
+            echo "MINER_BIN=$RUNNER_TEMP/bin/miner-agent"
+            echo "CLI_LINUX_BIN=$RUNNER_TEMP/bin/kaspa-cli"
+            echo "WALLET_E2E=$GITHUB_WORKSPACE/$wallet_src/wallet/e2e"
+            echo "PYTHON=$(command -v python)"
+          } >> "$GITHUB_ENV"
+      - name: Integrated scenario
+        shell: bash
+        env:
+          PG_TOOLS: docker exec -i ${{ job.services.postgres.id }}
+          PG_TOOLS_URL: postgresql://test:test@localhost:5432/qaspa_integrated_test
+          EVIDENCE_DIR: integrated-evidence
+          LIVE_SHOTS_DIR: ${{ github.workspace }}/explorer-screenshots
+          WALLET_SOURCE_SHA: ${{ steps.wallet.outputs.sha }}
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          export SOURCE_SHA
+          mkdir -p integrated-log
+          services/e2e-tests/live-chain/integrated.sh 2>&1 | tee integrated-log/run.log
+          grep -Fx '== INTEGRATED PASS' integrated-log/run.log
+          summary="$(python - integrated-evidence/summary.json <<'PY'
+          import json, sys
+          s = json.load(open(sys.argv[1]))
+          t = s["tests"]
+          assert s["status"] == "PASS" and t["executed"] > 0, s
+          assert t["failed"] == 0 and t["skipped"] == 0, s
+          print("steps", s["steps_passed"], "tests executed", t["executed"], "passed", t["passed"], "failed", t["failed"],
+                "skipped", t["skipped"])
+          PY
+          )"
+          (cd integrated-evidence && sha256sum -c --quiet MANIFEST.sha256)
+          printf -- '- Integrated Stage B E2E (%s wallet CLI %s): PASS; %s\n' "${{ steps.wallet.outputs.mode }}" "$WALLET_SOURCE_SHA" "$summary" >> "$GITHUB_STEP_SUMMARY"
+      - name: Wallet CLI source still current
+        if: steps.wallet.outputs.mode == 'sibling'
+        shell: bash
+        run: |
+          set -euo pipefail
+          now="$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          if [ "$now" != "${{ steps.wallet.outputs.sha }}" ]; then
+            printf -- '- Wallet PR head moved during the run (%s -> %s): the integrated result is historical for that pair\n' "${{ steps.wallet.outputs.sha }}" "$now" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Preserve integrated evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: services-integrated-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            integrated-evidence/
+            integrated-log/
+          if-no-files-found: error
+      - name: Preserve explorer screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: explorer-screenshots
+          path: explorer-screenshots/
+          if-no-files-found: warn
+

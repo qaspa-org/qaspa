@@ -1,60 +1,59 @@
 import { api } from "../api/http";
 import { socket } from "../api/socket";
-import { createRefreshCoalescer, indexState, type ReadyResponse } from "../utils/indexState";
+import {
+  atCheckpoint,
+  CHECKPOINT_KEY,
+  createIndexRefresher,
+  indexState,
+  READY_QUERY,
+  type IndexCheckpoint,
+  type IndexState,
+  type ReadyResponse,
+} from "../utils/indexState";
 import { useSocketRoom } from "./useSocketRoom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 
-// Query keys holding indexed (PostgreSQL) state. Socket events are only hints to refetch these; they are never used as
-// balances or history themselves.
-const INDEXED_KEYS = new Set([
-  "addresses",
-  "utxos",
-  "txCount",
-  "transaction",
-  "transactions",
-  "transactionsCount",
-  "block",
-  "blocks",
-  "topAddresses",
-  "addressDistribution",
-  "ready",
-]);
-
+/**
+ * The index state from /ready, and `current(queryKey)`: whether that indexed view answered after /ready reported its
+ * current cursor (only then may it be shown as verified or current).
+ */
 export const useIndexState = () => {
+  const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey: ["ready"],
+    ...READY_QUERY,
     queryFn: async () => {
       // 503 carries the reason; it is data here, not a transport error
       const { data } = await api.get("/ready", { validateStatus: (s) => s === 200 || s === 503 });
       return data as ReadyResponse;
     },
-    refetchInterval: 15_000,
-    staleTime: 0,
-    retry: 1,
   });
-  return { state: indexState(query.data, query.isError), ready: query.data };
+  // written by the refresher (useIndexRefresh), never fetched
+  const { data: checkpoint } = useQuery<IndexCheckpoint | null>({ queryKey: CHECKPOINT_KEY, queryFn: skipToken });
+  const current = (queryKey: QueryKey) =>
+    atCheckpoint(checkpoint, query.data, queryClient.getQueryCache().find({ queryKey, exact: true }));
+  return { state: indexState(query.data, query.isError), ready: query.data, current };
 };
 
-/** Refetches indexed views after socket block events and after a reconnect (events missed while disconnected). */
-export const useIndexRefresh = () => {
+/**
+ * Refetches indexed views after socket block events, after a reconnect (events missed while disconnected), when
+ * the index is ready again after an outage (`state`, from useIndexState) and when /ready reports a new cursor.
+ */
+export const useIndexRefresh = (state: IndexState, ready: ReadyResponse | undefined) => {
   const queryClient = useQueryClient();
-  const coalescer = useMemo(
-    () =>
-      createRefreshCoalescer(() => {
-        void queryClient.invalidateQueries({ predicate: (q) => INDEXED_KEYS.has(String(q.queryKey[0])) });
-      }, 1500),
-    [queryClient],
-  );
+  const refresher = useMemo(() => createIndexRefresher(queryClient), [queryClient]);
+  const cursor = ready?.coverage?.cursor;
 
-  useSocketRoom({ room: "blocks", eventName: "new-block", onMessage: () => coalescer.hint() });
+  useEffect(() => refresher.onIndexState(state), [refresher, state]);
+  useEffect(() => refresher.onCursor(cursor), [refresher, cursor]);
+
+  useSocketRoom({ room: "blocks", eventName: "new-block", onMessage: refresher.onBlockEvent });
 
   useEffect(() => {
-    const onConnect = () => coalescer.hint();
-    socket.on("connect", onConnect);
+    socket.on("connect", refresher.onConnect);
     return () => {
-      socket.off("connect", onConnect);
-      coalescer.cancel();
+      socket.off("connect", refresher.onConnect);
+      refresher.cancel();
     };
-  }, [coalescer]);
+  }, [refresher]);
 };

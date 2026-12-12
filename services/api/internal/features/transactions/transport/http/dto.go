@@ -60,6 +60,10 @@ type TxOutputDTO struct {
 	ScriptPublicKeyAddress   *string        `json:"script_public_key_address"`
 	ScriptPublicKeyType      string         `json:"script_public_key_type"`
 	AcceptingBlockHash       *string        `json:"accepting_block_hash,omitempty"`
+	// IsSpent is the indexed selected-chain state: an accepted transaction spends this output. A reorg that removes
+	// the spender clears it (services/indexer/VirtualChainProcessor.py).
+	IsSpent                  bool           `json:"is_spent"`
+	SpendingTransactionID    *string        `json:"spending_transaction_id,omitempty"`
 	StealthData              *StealthDataDTO `json:"stealth_data,omitempty"`
 }
 
@@ -141,6 +145,8 @@ func TransactionToDTO(tx *domain.Transaction) *TransactionDTO {
 			ScriptPublicKeyAddress: out.ScriptPublicKeyAddress,
 			ScriptPublicKeyType:    out.ScriptType,
 			AcceptingBlockHash:     tx.AcceptingBlockHash,
+			IsSpent:                out.IsSpent,
+			SpendingTransactionID:  out.SpendingTxID,
 		}
 
 		// Add stealth data if present

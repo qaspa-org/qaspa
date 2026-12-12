@@ -1,0 +1,549 @@
+"""
+Operator procedure boundaries, executed literally from RUNBOOK.md and PILOT.md (Linux, like the bundle).
+
+Verified extraction: every consumer of a release bundle (RUNBOOK.md `fetch`, the PILOT.md compatible update through
+ops.sh, the clean-install and pilot-rehearsal CI jobs) uses one `verify_bundle` text. An invalid archive is rejected
+before any bundle code runs, also in a shell without `set -e` or with errexit suspended (`if ! verify_bundle ...`), and
+leaves no bundle and no changed operator state. That includes an archive whose sealed files are all intact but which
+adds an unlisted Python module beside the verifier: rejected before any Python of the bundle starts, and the verifier
+itself runs isolated (`python3.11 -I`), so its directory is never on the import path.
+
+Nodes outside the bundle: the PILOT.md compatible update refuses, before anything is stopped or moved, while a process
+other than the Services runs an executable from inside the bundle, and replaces the bundle under a node that runs from
+a `node-bin` directory outside it. The PILOT.md `node-bin` step places sealed, read-only copies of the node binaries.
+
+Hot backup: the identity receipt of RUNBOOK.md `backup` belongs to the dump's snapshot, so `restore` accepts a dump
+taken while acceptance advances (PostgreSQL on PREFLIGHT_TEST_DATABASE_URL's server). Backup and restore refuse
+pg_dump/pg_restore of another major version than the server's before writing or creating anything.
+"""
+import hashlib
+import io
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+WORKFLOW = ROOT / ".github" / "workflows" / "services-release-bundle.yml"
+DB_URL = os.getenv("PREFLIGHT_TEST_DATABASE_URL")
+LINUX = Path("/proc/sys/kernel/random/boot_id").exists()
+
+
+def step(document, name):
+    """The `<!-- step: NAME -->` bash block, extracted as rehearse.sh does."""
+    lines, armed, inside, found = [], False, False, 0
+    for line in Path(document).read_text().splitlines():
+        if line == f"<!-- step: {name} -->":
+            found += 1
+            armed = True
+        elif armed and line == "```bash":
+            armed, inside = False, True
+        elif inside and line == "```":
+            inside = False
+        elif inside:
+            lines.append(line)
+    assert found == 1, (document, name, found)
+    return "\n".join(lines) + "\n"
+
+
+def functions(text, indent=""):
+    """Every `verify_bundle() (` ... `)` definition in text, without the given indentation."""
+    found, current = [], None
+    for line in text.splitlines():
+        if current is None and line == indent + "verify_bundle() (":
+            current = []
+        if current is not None:
+            current.append(line[len(indent):] if line.startswith(indent) else line.lstrip(" "))
+            if line == indent + ")":
+                found.append("\n".join(current))
+                current = None
+    return found
+
+
+def make_tar(path, files, links=(), traversal=False):
+    with tarfile.open(path, "w") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o755 if name.endswith(".py") else 0o644
+            tar.addfile(info, io.BytesIO(data))
+        for name, target in links:
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = tarfile.SYMTYPE, target
+            tar.addfile(info)
+        if traversal:
+            info = tarfile.TarInfo("../escaped")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+
+
+class VerifiedExtractionIsShared(unittest.TestCase):
+    def test_every_consumer_carries_the_same_verified_extraction(self):
+        runbook = functions(step(HERE / "RUNBOOK.md", "fetch"))
+        ops = functions((HERE / "ops.sh").read_text())
+        workflow = functions(WORKFLOW.read_text(), " " * 10)
+        self.assertEqual(len(runbook), 1)
+        self.assertEqual(len(ops), 1)
+        self.assertEqual(len(workflow), 2, "the clean-install and the pilot-rehearsal jobs")
+        for other in ops + workflow:
+            self.assertEqual(other, runbook[0])
+        self.assertIn('verify_bundle "$NEW_BUNDLE_TAR"', step(HERE / "PILOT.md", "update"))
+        # defense in depth: the bundled verifier never has its own directory on the import path
+        self.assertIn('\n    python3.11 -I -B "$destination/services/release-bundle/release.py" verify', runbook[0])
+        self.assertTrue(step(HERE / "RUNBOOK.md", "verify").startswith(
+            'python3.11 -I -B "$QASPA_HOME/bundle/services/release-bundle/release.py" verify'))
+
+    def test_no_consumer_extracts_before_verification(self):
+        for document in ("RUNBOOK.md", "PILOT.md", "pilot_rehearse.sh", "rehearse.sh"):
+            self.assertNotIn("tar -x", (HERE / document).read_text(), document)
+        # the only remaining plain extraction is the compare job's byte diagnosis of build A (never executed)
+        lines = [line for line in WORKFLOW.read_text().splitlines() if "tar -x" in line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("a-full", lines[0])
+
+
+@unittest.skipUnless(LINUX and shutil.which("python3.11") and shutil.which("sha256sum"),
+                     "Linux with python3.11 and sha256sum required (the bundle's platform)")
+class VerifiedExtractionRejects(unittest.TestCase):
+    COMMIT = "c" * 40
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.home = self.tmp / "home"
+        self.marker = self.tmp / "bundle-code-ran"
+        # a stand-in bundle: its verifier records that bundle code ran
+        verifier = f"import pathlib\npathlib.Path({str(self.marker)!r}).touch()\n".encode()
+        self.files = {"services/release-bundle/release.py": verifier, "payload.txt": b"payload\n"}
+        sums = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(self.files.items())).encode()
+        self.files["artifact-inputs.sha256"] = sums
+        self.seal = hashlib.sha256(sums).hexdigest()
+
+    def tearDown(self):
+        subprocess.run(["chmod", "-R", "u+w", str(self.tmp)])
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def tar(self, files=None, **kw):
+        path = self.tmp / f"bundle-{len(list(self.tmp.glob('*.tar')))}.tar"
+        make_tar(path, self.files if files is None else files, **kw)
+        return path
+
+    CALL = 'verify_bundle "$QASPA_BUNDLE_TAR" "$QASPA_HOME/bundle" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"\n'
+
+    def fetch(self, archive, seal=None, shell=("bash", "-euo", "pipefail"), guarded=False):
+        """RUNBOOK.md `fetch`, then (as a human pasting on would) the first line of `install`. guarded: the call is an
+        `if` condition, where bash suspends errexit even inside the function's own `set -e`."""
+        script = step(HERE / "RUNBOOK.md", "fetch")
+        if guarded:
+            self.assertEqual(script.count(self.CALL), 1)
+            script = script.replace(self.CALL, f"if ! {self.CALL.strip()}; then exit 1; fi\n")
+        script += '. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"\n'
+        env = {**os.environ, "QASPA_HOME": str(self.home), "QASPA_BUNDLE_TAR": str(archive),
+               "QASPA_EXPECT_SEAL": seal or self.seal, "QASPA_EXPECT_COMMIT": self.COMMIT}
+        return subprocess.run([*shell, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+
+    def invalid(self):
+        tampered = dict(self.files, **{"payload.txt": b"patched\n"})
+        # every sealed file and the seal unchanged, plus an unlisted module that the verifier's `import pathlib` would
+        # load from its own directory if that directory were on the import path
+        planted = f"open({str(self.marker)!r}, 'w').close()\nraise SystemExit('unlisted module imported')\n".encode()
+        extra = dict(self.files, **{"services/release-bundle/pathlib.py": planted})
+        return {
+            "wrong seal": (self.tar(), "0" * 64),
+            "file differs from the seal": (self.tar(tampered), None),
+            "path outside the bundle": (self.tar(traversal=True), None),
+            "symbolic link": (self.tar(links=[("services/link", "/etc")]), None),
+            "unlisted module beside the verifier": (self.tar(extra), None),
+        }
+
+    def test_valid_bundle_is_extracted_and_verified(self):
+        r = self.fetch(self.tar(files=dict(self.files)))
+        self.assertTrue(self.marker.exists(), r.stderr)
+        self.assertEqual((self.home / "bundle" / "payload.txt").read_bytes(), b"payload\n")
+
+    def test_invalid_archive_is_rejected_before_bundle_code_and_leaves_no_bundle(self):
+        # also an operator shell without set -e, and a call whose errexit is suspended by an `if`
+        for shell, guarded in ((("bash", "-euo", "pipefail"), False), (("bash",), False), (("bash",), True)):
+            for case, (archive, seal) in self.invalid().items():
+                with self.subTest(case=case, shell=" ".join(shell), guarded=guarded):
+                    r = self.fetch(archive, seal, shell, guarded)
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn("BUNDLE REJECTED", r.stderr)
+                    self.assertFalse((self.home / "bundle").exists(), "an unverified bundle stayed in place")
+                    self.assertFalse(self.marker.exists(), "bundle code ran before verification")
+                    self.assertFalse((self.home / "escaped").exists() or (self.tmp / "escaped").exists())
+
+    def test_existing_bundle_is_never_overwritten(self):
+        (self.home / "bundle").mkdir(parents=True)
+        (self.home / "bundle" / "kept").write_text("operator state\n")
+        r = self.fetch(self.tar())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already exists; nothing extracted", r.stderr)
+        self.assertEqual((self.home / "bundle" / "kept").read_text(), "operator state\n")
+
+    def test_compatible_update_rejects_an_invalid_archive_without_touching_the_instance(self):
+        installed = self.home / "bundle" / "services" / "release-bundle"
+        installed.mkdir(parents=True)
+        shutil.copy(HERE / "ops.sh", installed / "ops.sh")
+        stopped = self.tmp / "pilot-sh-ran"
+        (installed / "pilot.sh").write_text(f"touch {stopped}\n")
+        before = sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*"))
+        for case, (archive, seal) in self.invalid().items():
+            with self.subTest(case=case):
+                env = {**os.environ, "QASPA_HOME": str(self.home), "NEW_BUNDLE_TAR": str(archive),
+                       "NEW_SEAL": seal or self.seal, "NEW_COMMIT": self.COMMIT}
+                # a human's interactive shell: no set -e; the block establishes its own
+                r = subprocess.run(["bash", "-c", step(HERE / "PILOT.md", "update")], env=env, capture_output=True,
+                                   text=True, timeout=60)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("BUNDLE REJECTED", r.stderr)
+                self.assertFalse(stopped.exists(), "the services were stopped for an invalid bundle")
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*")), before)
+
+
+def sealed(files):
+    """files plus their artifact-inputs.sha256, and the seal (its SHA-256)."""
+    sums = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(files.items())).encode()
+    return {**files, "artifact-inputs.sha256": sums}, hashlib.sha256(sums).hexdigest()
+
+
+@unittest.skipUnless(LINUX and shutil.which("python3.11") and shutil.which("sha256sum"),
+                     "Linux with python3.11 and sha256sum required (the bundle's platform)")
+class NodesRunOutsideTheBundle(unittest.TestCase):
+    """PILOT.md: nodes and miners run from a verified node-bin directory outside the Services bundle. The compatible
+    update refuses, before anything is stopped or moved, while a process other than the Services runs an executable
+    from inside the bundle; with the node outside it, the update replaces the bundle under the running node."""
+    COMMIT = "d" * 40
+    STUB = (b'. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"\n'
+            b'case $1 in stop) stop_service api 10 ;; start) echo "$1" >>"$QASPA_HOME/pilot-start" ;; esac\n')
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.home = self.tmp / "home"
+        self.procs = []
+        manifest = b'{"profile": {"genesis_hash": "g", "chain_id": "c"}}\n'
+        sleep = Path(shutil.which("sleep")).read_bytes()
+        installed = {
+            "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
+            "services/release-bundle/pilot.sh": self.STUB,
+            "release-manifest.json": manifest,
+            "built-cli/kaspad": sleep,
+            "services/bin/api": sleep,
+            "marker": b"A\n",
+        }
+        for name, data in installed.items():
+            (self.home / "bundle" / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.home / "bundle" / name).write_bytes(data)
+        for name in ("built-cli/kaspad", "services/bin/api"):
+            (self.home / "bundle" / name).chmod(0o755)
+        files, self.seal = sealed({
+            "services/release-bundle/release.py": b"pass\n",  # the verifier stand-in
+            "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
+            "services/release-bundle/pilot.sh": self.STUB,
+            "services/indexer/requirements.txt": b"",
+            "services/socket/requirements.txt": b"",
+            "services/explorer/package.json": b"{}\n",
+            "release-manifest.json": manifest,
+            "marker": b"B\n",
+        })
+        self.tar = self.tmp / "b.tar"
+        make_tar(self.tar, files)
+        stubs = [self.home / "venv-indexer/bin/pip", self.home / "venv-socket/bin/pip", self.tmp / "bin/npm"]
+        for stub in stubs:
+            stub.parent.mkdir(parents=True, exist_ok=True)
+            stub.write_text("#!/bin/sh\nexit 0\n")
+            stub.chmod(0o755)
+        self.env = {**os.environ, "QASPA_HOME": str(self.home), "NEW_BUNDLE_TAR": str(self.tar), "NEW_SEAL": self.seal,
+                    "NEW_COMMIT": self.COMMIT, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}
+        # the Services' own api runs from the bundle and is stopped by the update itself
+        r = self.ops('mkdir -p "$RUN" "$LOGS"; start_service api "$QASPA_HOME" "$B/services/bin/api" 300')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.api = int((self.home / "run" / "api.pid").read_text())
+
+    def tearDown(self):
+        for p in self.procs:
+            p.kill()
+            p.wait()
+        # Use the same identity-bound pidfd stop as the runbook; the numeric PID may already have exited.
+        r = self.ops("stop_service api 10")
+        subprocess.run(["chmod", "-R", "u+w", str(self.tmp)])
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def ops(self, script):
+        script = f'. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"; {script}'
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=self.env, capture_output=True, text=True,
+                              timeout=60)
+
+    def node(self, binary):
+        p = subprocess.Popen([str(binary), "300"])
+        self.procs.append(p)
+        for _ in range(100):  # until the exec has happened
+            if os.path.realpath(f"/proc/{p.pid}/exe") == str(binary.resolve()):
+                return p
+            time.sleep(0.05)
+        self.fail("the dummy node did not start")
+
+    def update(self):
+        # a human's interactive shell: no set -e; the block establishes its own
+        return subprocess.run(["bash", "-c", step(HERE / "PILOT.md", "update")], env=self.env, capture_output=True,
+                              text=True, timeout=120)
+
+    def test_update_refuses_while_a_node_runs_from_inside_the_bundle(self):
+        node = self.node(self.home / "bundle" / "built-cli" / "kaspad")
+        before = sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*"))
+        r = self.update()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"update refused: pid {node.pid} runs {(self.home / 'bundle/built-cli/kaspad').resolve()}",
+                      r.stderr)
+        self.assertIn("binary_dir", r.stderr)
+        self.assertNotIn(f"pid {self.api} ", r.stderr, "the Services' own api was reported")
+        self.assertIsNone(node.poll())
+        self.assertEqual(self.ops("service_state api").stdout.strip(), "running", "the services were stopped")
+        self.assertEqual((self.home / "bundle" / "marker").read_text(), "A\n")
+        self.assertEqual(sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*")), before)
+        # pilot.sh status warns about the same process
+        r = self.ops("bundle_processes")
+        self.assertIn(f"{node.pid} ", r.stdout)
+        self.assertNotIn(f"{self.api} ", r.stdout)
+
+    def test_update_refuses_a_node_launched_after_the_initial_guard(self):
+        # Pause the literal update in its stop step, after verification and the initial process scan.
+        pilot = self.home / "bundle/services/release-bundle/pilot.sh"
+        pilot.write_bytes(self.STUB.replace(
+            b"stop) stop_service api 10 ;;",
+            b'stop) stop_service api 10 || exit $?; touch "$QASPA_HOME/update-stopped"; '
+            b'for i in $(seq 1 600); do [ ! -e "$QASPA_HOME/continue-update" ] || exit 0; '
+            b'sleep 0.05; done; exit 1 ;;'))
+        update = subprocess.Popen(["bash", "-c", step(HERE / "PILOT.md", "update")],
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for _ in range(600):
+                if (self.home / "update-stopped").exists():
+                    break
+                if update.poll() is not None:
+                    self.fail("update exited before reaching the stop barrier")
+                time.sleep(0.05)
+            else:
+                self.fail("update did not reach the stop barrier")
+            node = self.node(self.home / "bundle/built-cli/kaspad")
+        finally:
+            (self.home / "continue-update").touch()
+            try:
+                stdout, stderr = update.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                update.kill()
+                update.communicate()
+                raise
+        self.assertNotEqual(update.returncode, 0, stdout + stderr)
+        self.assertIn(f"update refused: pid {node.pid} runs", stderr)
+        self.assertIn("Services stop already ran", stderr)
+        self.assertEqual((self.home / "bundle/marker").read_text(), "A\n")
+        self.assertEqual((self.home / "bundle.next/marker").read_text(), "B\n")
+        self.assertFalse(list(self.home.glob("bundle.prev-*")))
+        self.assertFalse((self.home / "pilot-start").exists())
+        self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
+        self.assertIsNone(node.poll())
+        self.assertEqual(os.path.realpath(f"/proc/{node.pid}/exe"),
+                         str((self.home / "bundle/built-cli/kaspad").resolve()))
+
+    def test_update_proceeds_under_a_node_running_from_outside_the_bundle(self):
+        binary = self.tmp / "node-bin" / self.COMMIT / "kaspad"
+        binary.parent.mkdir(parents=True)
+        shutil.copy(self.home / "bundle" / "built-cli" / "kaspad", binary)
+        node = self.node(binary)
+        r = self.update()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.home / "bundle" / "marker").read_text(), "B\n")
+        self.assertEqual(len(list(self.home.glob("bundle.prev-*"))), 1)
+        self.assertEqual((self.home / "pilot-start").read_text(), "start\n")
+        self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
+        self.assertIsNone(node.poll(), "the update stopped the node")
+        self.assertEqual(os.path.realpath(f"/proc/{node.pid}/exe"), str(binary.resolve()))
+
+    def test_pilot_harness_runs_the_miner_only_from_a_verified_node_bin(self):
+        """The CI stand-in for the C/N launcher follows PILOT.md: binary_dir is the node-bin directory, never the bundle."""
+        harness = self.home / "bundle/services/release-bundle/pilot_harness.sh"
+        shutil.copy(HERE / "pilot_harness.sh", harness)
+        (self.home / "bundle/source.txt").write_text(f"{self.COMMIT}\n")
+        (self.home / "pilot.env").write_text(f"PILOT_LOGS={self.home}/logs\nPILOT_NODE1_RPC=127.0.0.1:1\n"
+                                             "PILOT_MINER_NODE=1\nPILOT_MINER_THREADS=1\nPILOT_MINER_TARGET_BPS=0.1\n")
+        ran = self.home / "miner-ran"
+
+        def miner_start(**env):
+            return subprocess.run(["bash", str(harness), "miner-start", "payout"], env={**self.env, **env},
+                                  capture_output=True, text=True, timeout=60)
+
+        r = miner_start()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("run the PILOT.md node-bin step", r.stderr)
+        r = miner_start(PILOT_BINARY_DIR=str(self.home / "bundle/built-cli"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is inside the Services bundle", r.stderr)
+        placed = self.home / "node-bin" / self.COMMIT
+        placed.mkdir(parents=True)
+        script = f'#!/bin/sh\necho "$0 $*" >{ran}\n'.encode()
+        (placed / "miner-agent").write_bytes(script)
+        (placed / "miner-agent").chmod(0o755)
+        (placed / "SHA256SUMS").write_text(f"{hashlib.sha256(b'other').hexdigest()}  miner-agent\n")
+        r = miner_start()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("does not match its SHA256SUMS", r.stderr)
+        self.assertFalse((self.home / "run/miner.pid").exists())
+        self.assertFalse(ran.exists())
+        (placed / "SHA256SUMS").write_text(f"{hashlib.sha256(script).hexdigest()}  miner-agent\n")
+        r = miner_start()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for _ in range(100):
+            if ran.exists() and ran.read_text().endswith("\n"):
+                break
+            time.sleep(0.05)
+        self.assertTrue(ran.read_text().startswith(f"{placed.resolve()}/miner-agent --node-url grpc://127.0.0.1:1 "))
+
+    def test_pilot_rehearsal_runs_nodes_from_node_bin_and_updates_under_them(self):
+        rehearsal = (HERE / "pilot_rehearse.sh").read_text()
+        for script in ("pilot_harness.sh", "pilot_rehearse.sh"):
+            self.assertNotIn("built-cli", (HERE / script).read_text(), script)
+        self.assertIn('step node-bin "$here/PILOT.md"', rehearsal)
+        self.assertIn('step update "$here/PILOT.md"', rehearsal)
+        self.assertIn("node_ids | diff", rehearsal)
+        self.assertIn("'from inside the Services bundle'", rehearsal)
+        self.assertIn("from inside the Services bundle", (HERE / "pilot.sh").read_text())
+
+    def test_node_bin_places_verified_read_only_binaries_outside_the_bundle(self):
+        files, seal = sealed({f"built-cli/{n}": n.encode() * 3 for n in ("kaspad", "miner-agent", "kaspa-cli")}
+                             | {"source.txt": f"{self.COMMIT}\n".encode(), "other": b"x"})
+        source = self.tmp / "verified"
+        for name, data in files.items():
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_bytes(data)
+        env = {**self.env, "NODE_BUNDLE": str(source), "QASPA_EXPECT_SEAL": seal, "QASPA_EXPECT_COMMIT": self.COMMIT}
+
+        def run():
+            return subprocess.run(["bash", "-c", step(HERE / "PILOT.md", "node-bin")], env=env, capture_output=True,
+                                  text=True, timeout=60)
+
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        placed = self.home / "node-bin" / self.COMMIT
+        self.assertIn(f"binary_dir: {placed}", r.stdout)
+        self.assertEqual(sorted(p.name for p in placed.iterdir()), ["SHA256SUMS", "kaspa-cli", "kaspad", "miner-agent"])
+        self.assertEqual((placed / "kaspad").read_bytes(), b"kaspad" * 3)
+        self.assertEqual(oct(placed.stat().st_mode & 0o777), "0o555")
+        self.assertEqual(oct((placed / "kaspad").stat().st_mode & 0o777), "0o555")
+        self.assertIn("  kaspad\n", (placed / "SHA256SUMS").read_text())
+        r = run()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("never rewritten", r.stderr)
+        # a binary that differs from the seal: nothing placed
+        env["QASPA_EXPECT_COMMIT"] = "e" * 40
+        (source / "built-cli" / "kaspad").write_bytes(b"patched")
+        r = run()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(sorted(p.name for p in (self.home / "node-bin").iterdir()), [self.COMMIT])
+
+
+def psql(url, *sql):
+    args = ["psql", url, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"] + [a for q in sql for a in ("-c", q)]
+    return subprocess.run(args, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+
+@unittest.skipUnless(LINUX and DB_URL, "Linux and PREFLIGHT_TEST_DATABASE_URL required")
+class HotBackupReceipt(unittest.TestCase):
+    """RUNBOOK.md `backup` with the indexer running: acceptance commits a newer cursor right after pg_dump's snapshot
+    (simulated by a pg_dump wrapper). `restore` must accept that dump: its receipt is the dump's own checkpoint."""
+    NAME = "qaspa_hot_backup_test"
+
+    def setUp(self):
+        base = DB_URL.rsplit("/", 1)[0]
+        self.url, self.restored = f"{base}/{self.NAME}", f"{base}/{self.NAME}_restored"
+        for name in (self.NAME, self.NAME + "_restored"):
+            psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        psql(DB_URL, f"CREATE DATABASE {self.NAME}")
+        psql(self.url, "CREATE TABLE vars (key varchar PRIMARY KEY, value text)",
+             "INSERT INTO vars VALUES ('network_name', 'pq-devnet-1'), ('history_start_hash', 'genesis'), "
+             "('history_from_genesis', 'true'), ('vspc_last_start_hash', 'cursor-at-dump'), ('other', 'x')")
+        self.home = Path(tempfile.mkdtemp())
+        (self.home / "bundle").symlink_to(ROOT)  # ops.sh and preflight.py paths as installed
+        (self.home / "services.env").write_text(f"DATABASE_URL={self.url}\nSQL_URI={self.url}\n")
+        (self.home / "backups").mkdir()
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "pg_dump").write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            "{shutil.which('pg_dump')}" "$@" || exit
+            case " $* " in *" --file="*)
+                psql "{self.url}" -X -q -v ON_ERROR_STOP=1 \\
+                    -c "UPDATE vars SET value = 'cursor-after-dump' WHERE key = 'vspc_last_start_hash'" ;;
+            esac
+            """))
+        venv = self.home / "venv-indexer" / "bin"
+        venv.mkdir(parents=True)
+        (venv / "python").write_text(f'#!/bin/sh\necho "$@" >"{self.home}/preflight.args"\n')  # preflight stand-in
+        for f in (bin_dir / "pg_dump", venv / "python"):
+            f.chmod(0o755)
+        self.env = {**os.environ, "QASPA_HOME": str(self.home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "QASPA_RESTORE_DATABASE_URL": self.restored}
+
+    def tearDown(self):
+        for name in (self.NAME, self.NAME + "_restored"):
+            psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def run_step(self, name):
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", name)], env=self.env,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_backup_while_acceptance_advances_restores_at_the_dump_checkpoint(self):
+        r = self.run_step("backup")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(psql(self.url, "SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"),
+                         "cursor-after-dump")  # the live index moved on after the snapshot
+        self.assertEqual((self.home / "backups" / "latest-identity.txt").read_text().splitlines(), [
+            "history_from_genesis=true", "history_start_hash=genesis", "network_name=pq-devnet-1",
+            "vspc_last_start_hash=cursor-at-dump"])
+        r = self.run_step("restore")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(psql(self.restored, "SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"),
+                         "cursor-at-dump")
+        self.assertIn("preflight.py", (self.home / "preflight.args").read_text())  # restore reached preflight
+
+    def stub_client(self, tool, major):
+        """A `tool` that reports another major version and would otherwise run the real one."""
+        stub = self.home / "bin" / tool
+        stub.unlink(missing_ok=True)
+        stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && {{ echo "{tool} (PostgreSQL) {major}.1"; exit 0; }}\n'
+                        f'exec "{shutil.which(tool)}" "$@"\n')
+        stub.chmod(0o755)
+
+    def test_backup_and_restore_refuse_client_tools_of_another_major_version(self):
+        server = int(psql(self.url, "SHOW server_version_num")) // 10000
+        for tool in ("pg_dump", "pg_restore"):
+            with self.subTest(step="backup", tool=tool):
+                self.stub_client(tool, server + 1)
+                r = self.run_step("backup")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"{tool} major version {server + 1} differs from the server's major version {server}",
+                              r.stderr)
+                self.assertEqual(list((self.home / "backups").iterdir()), [], "a backup was written anyway")
+                (self.home / "bin" / tool).unlink()
+        self.assertEqual(self.run_step("backup").returncode, 0)  # matching tools: the backup the restore needs
+        for tool, major in (("pg_restore", server + 1), ("pg_restore", server - 1), ("pg_dump", server + 1)):
+            with self.subTest(step="restore", tool=tool, major=major):
+                self.stub_client(tool, major)
+                r = self.run_step("restore")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"{tool} major version {major} differs from the server's major version {server}",
+                              r.stderr)
+                self.assertEqual(psql(DB_URL, "SELECT count(*) FROM pg_database WHERE datname = "
+                                              f"'{self.NAME}_restored'"), "0", "the restore target was created")
+                (self.home / "bin" / tool).unlink()
+
+
+if __name__ == "__main__":
+    unittest.main()

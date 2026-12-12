@@ -115,7 +115,7 @@ const SearchBox = (props: Props) => {
           type="text"
           ref={inputFieldRef}
           className={`${invalidInput ? "text-error" : ""} w-full pe-2 outline-none md:lg:text-lg group bg-transparent dark:text-gray-100 dark:placeholder:text-gray-400`}
-          placeholder="Search for blocks, addresses and transactions"
+          placeholder="Search by address, transaction ID or block hash"
           onChange={(e) => {
             setInvalidInput(false);
             return props.onChange(e.target.value);
