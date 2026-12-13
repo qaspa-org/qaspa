@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { DagSnapshot } from "../domain/snapshot";
+import type { DagGraph } from "../domain/snapshot";
 import { KgiProjection } from "../infrastructure/kgi-projection";
 import { KgiRenderer, type RendererFrame } from "../kgi/src/renderer";
 
 export type KgiGraphProps = {
-  snapshot: DagSnapshot;
+  snapshot: DagGraph;
   interactive: boolean;
   scale: number;
   offset: number;

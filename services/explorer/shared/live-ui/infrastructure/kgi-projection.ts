@@ -1,4 +1,4 @@
-import { windowHeights, type DagSnapshot } from "../domain/snapshot";
+import { windowHeights, type DagGraph } from "../domain/snapshot";
 import type { Block } from "../kgi/src/model/Block";
 import type { BlocksAndEdgesAndHeightGroups } from "../kgi/src/model/BlocksAndEdgesAndHeightGroups";
 
@@ -10,7 +10,7 @@ export class KgiProjection {
     private heights = new Map<string, number>();
     private nextId = 1;
 
-    project(snapshot: DagSnapshot): BlocksAndEdgesAndHeightGroups {
+    project(snapshot: DagGraph): BlocksAndEdgesAndHeightGroups {
         if (this.genesis !== snapshot.genesis) {
             this.genesis = snapshot.genesis;
             this.ids.clear();

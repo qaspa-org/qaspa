@@ -21,14 +21,12 @@ function Graph(props: KgiGraphProps) {
 }
 
 const subscribe:SubscribeDagHints = wake=>{
-  const added=(event:unknown)=>{
-    if(typeof event==="object"&&event!==null&&"block_hash" in event&&typeof event.block_hash==="string")wake(event.block_hash);
-  };
-  const connected=()=>wake();
+  const added=(event:unknown)=>wake(event);
+  const reset=()=>wake();
   socket.on("new-block",added);
-  socket.on("connect",connected);
+  socket.on("connect",reset);socket.on("disconnect",reset);socket.on("dag-reset",reset);
   const release=acquireSocketRoom("blocks");
-  return()=>{socket.off("new-block",added);socket.off("connect",connected);release();};
+  return()=>{socket.off("new-block",added);socket.off("connect",reset);socket.off("disconnect",reset);socket.off("dag-reset",reset);release();};
 };
 
 export function useExplorerDag(genesis: string | undefined): DagState {

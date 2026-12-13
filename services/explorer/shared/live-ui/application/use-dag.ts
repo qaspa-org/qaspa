@@ -1,10 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
-import { snapshotLifetime, type DagSnapshot, type DagSource } from "../domain/snapshot";
+import { snapshotLifetime, type DagGraph, type DagSnapshot, type DagSource } from "../domain/snapshot";
+import { LiveBlocks } from "../domain/live-blocks";
 type SupplySample = { genesis: string; sompi: string; observedAt: string };
-export type DagState = { snapshot: DagSnapshot | null; status: "loading" | "live" | "delayed" | "unavailable"; lastSupply?: SupplySample };
-/** A socket event only wakes the verified REST source; it never supplies graph or monetary truth. */
-export type SubscribeDagHints = (wake: (hash?: string) => void) => () => void;
+export type DagState = { snapshot: DagSnapshot | null; status: "loading" | "live" | "delayed" | "unavailable"; lastSupply?: SupplySample; graph?: DagGraph };
+/** Verified node headers are render-only observations. Indexed facts come from REST. */
+export type SubscribeDagHints = (wake: (event?: unknown) => void) => () => void;
 export const DAG_MIN_REFRESH_MS = 200;
 const FALLBACK_MS = 3000;
 const HINT_TTL_MS = 3000;
@@ -26,22 +27,27 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
     let controller:AbortController|null=null;
     let unsubscribe:(()=>void)|undefined;
     const pending=new Map<string,number>();
+    const liveBlocks=new LiveBlocks();
+    const showGraph=()=>{const graph=liveBlocks.graph(performance.now());if(graph)setState(s=>({...s,graph}));};
     let known=new Set<string>();
     const delayed=()=>setState(s=>({...s,status:s.snapshot?"delayed":"unavailable"}));
     const stop=()=>{
       clearTimeout(timer);clearTimeout(expiry);
       controller?.abort();controller=null;
       unsubscribe?.();unsubscribe=undefined;
-      pending.clear();queued=false;
+      pending.clear();queued=false;liveBlocks.resetStream();
     };
     const schedule=(delay:number)=>{
       clearTimeout(timer);
       if(disposed||document.hidden||controller)return;
       timer=setTimeout(poll,Math.max(delay,DAG_MIN_REFRESH_MS-(performance.now()-lastStart)));
     };
-    const wake=(hash?:string)=>{
+    const wake=(event?:unknown)=>{
       if(disposed||document.hidden)return;
-      if(hash&&/^[a-f0-9]{64}$/.test(hash)){
+      if(event===undefined){liveBlocks.resetStream();showGraph();}
+      else if(liveBlocks.observe(event,performance.now()))showGraph();
+      const hash=typeof event==="string"?event:typeof event==="object"&&event!==null&&"block_hash" in event?event.block_hash:undefined;
+      if(typeof hash==="string"&&/^[a-f0-9]{64}$/.test(hash)){
         if(known.has(hash)||pending.has(hash))return;
         pending.set(hash,performance.now()+HINT_TTL_MS);
         if(pending.size>64)pending.delete(pending.keys().next().value!);
@@ -62,11 +68,12 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
           known=new Set(snapshot.blocks.map(b=>b.hash));
           for(const hash of known)pending.delete(hash);
           clearTimeout(expiry);
-          setState(previous=>acceptSnapshot(previous,snapshot));
+          const graph=liveBlocks.reconcile(snapshot,performance.now());
+          setState(previous=>({...acceptSnapshot(previous,snapshot),graph}));
           expiry=setTimeout(delayed,lifetime);
         }else if(!disposed&&controller===request&&!document.hidden)delayed();
       }catch{
-        if(!disposed&&controller===request&&!document.hidden)delayed();
+        if(!disposed&&controller===request&&!document.hidden){showGraph();delayed();}
       }finally{
         clearTimeout(deadline);
         if(controller===request){
@@ -79,7 +86,7 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
     }
     function visibility(){
       stop();
-      if(document.hidden)setState(s=>({...s,status:s.snapshot?"delayed":"loading"}));
+      if(document.hidden)setState(s=>({...s,graph:s.snapshot??undefined,status:s.snapshot?"delayed":"loading"}));
       else {
         unsubscribe=subscribe?.(wake);
         void poll();
