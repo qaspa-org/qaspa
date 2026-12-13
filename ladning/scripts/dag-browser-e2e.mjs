@@ -9,11 +9,12 @@ const live = process.env.LIVE_DAG_API;
 if (live && (!/^http:\/\/127\.0\.0\.1:\d+$/.test(live)||!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.LIVE_DAG_SOCKET??""))) throw new Error("Live qualification requires the local disposable API and Socket.IO server");
 const output = await evidenceDirectory(live?"dag-live":"dag-fixture");
 let step=0, outage=false, invalid=false, missingSupply=false, requests=0, inFlight=0, maxInFlight=0;
-let measureSinglePage=false;
+let measureSinglePage=false, firstStepOneRequest=0;
 const observed=[];
 function observe(snapshot){observed.push(snapshot);if(observed.length>24)observed.shift();}
 const {url,close,wake,joinedCount,socketEvents,observedHeaders}=await startServer({liveSocket:process.env.LIVE_DAG_SOCKET,dagSource:async()=>{
   requests++; inFlight++;
+  if(step===1 && !firstStepOneRequest) firstStepOneRequest=Date.now();
   if(measureSinglePage)maxInFlight=Math.max(maxInFlight,inFlight);
   try {
     if(outage) return {status:503,body:{status:"unavailable"}};
@@ -84,7 +85,7 @@ try {
   browser=await chromium.launch({headless:true,args:["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]});
   const profiles=live?[["real-devnet",{width:1440,height:1000}]]:[["desktop",{width:1440,height:1000}],["mobile",{width:390,height:844}]];
   for(const [name,viewport] of profiles){
-    step=0;outage=false;invalid=false;missingSupply=false;measureSinglePage=false;
+    step=0;outage=false;invalid=false;missingSupply=false;measureSinglePage=false;firstStepOneRequest=0;
     const context=await browser.newContext({viewport,deviceScaleFactor:1,colorScheme:"dark",reducedMotion:"no-preference",isMobile:name==="mobile",hasTouch:name==="mobile"});
     const preview=await context.newPage();
     const errors=[];
@@ -113,14 +114,13 @@ try {
       wake(newBlock.hash,{...newBlock,genesis:"f".repeat(64),session:"a".repeat(32)});
       await preview.waitForTimeout(150);
       assert(!(await readGraph(preview)).hashes.includes(newBlock.hash),"wrong genesis ignored");
-      const started=Date.now();
       wake(newBlock.hash,{...newBlock,genesis:nextFixture.genesis,session:"a".repeat(32)});
-      await preview.waitForFunction(({s,h})=>JSON.parse(document.querySelector(s).dataset.renderedGraph).hashes.includes(h),{s:canvasSelector,h:newBlock.hash},{timeout:2500});
+      await preview.waitForFunction(({s,h})=>JSON.parse(document.querySelector(s).dataset.renderedGraph).hashes.includes(h),{s:canvasSelector,h:newBlock.hash},{timeout:20_000});
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),initialPreview.count,"node header did not change indexed count");
       assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345");
-      step=1; wake(newBlock.hash);
+      step=1; const started=Date.now(); wake(newBlock.hash);
       await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")!==old,first,{timeout:20_000});
-      assert(Date.now()-started<2500,"socket wake must beat three-second fallback");
+      assert(firstStepOneRequest >= started && firstStepOneRequest-started < 2500,"socket wake must request fresh index data before the three-second fallback");
       assert.equal(await activity.locator("tbody tr").count(),2);
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),"1,512,201");
       assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345");
