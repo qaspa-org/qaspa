@@ -245,9 +245,6 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 		body, code := checkReadiness(r.Context())
 		httpserver.JSON(w, code, body)
 	})
-	if cfg.Readiness.AddressProfile == "pq-devnet-1" && validDAGHash(cfg.Readiness.ExpectedGenesisHash) {
-		r.Get("/api/landing-dag", newLandingDAGHandler(database.Pool, cfg.Readiness.ExpectedGenesisHash, checkReadiness, logger.Named("landing-dag")))
-	}
 
 	// WebSocket stats endpoint
 	if wsBroadcaster != nil {
@@ -338,6 +335,20 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 
 	infoHandler := infoHttp.NewHandler(getBlockDAGUC, getCoinSupplyUC, getNetworkUC, getHashRateUC, feeEstimator, logger.Named("info-handler"))
 	infoHandler.RegisterRoutes(r)
+	if cfg.Readiness.AddressProfile == "pq-devnet-1" && validDAGHash(cfg.Readiness.ExpectedGenesisHash) && kaspadClient != nil {
+		// Same node estimator used by the Info feature; avoid a rate cached
+		// across a connection epoch for this identity-verified projection.
+		readRate := func(ctx context.Context) (uint64, error) {
+			return kaspadClient.GetNetworkHashRate(ctx, infoApp.DefaultHashRateWindowSize)
+		}
+		readSupply := func(ctx context.Context) (uint64, error) {
+			value, err := getCoinSupplyUC.Execute(ctx)
+			if err != nil { return 0, err }
+			return value.CirculatingSompi, nil
+		}
+		r.Get("/api/landing-dag", newLandingDAGHandler(database.Pool, cfg.Readiness.ExpectedGenesisHash, checkReadiness,
+			kaspadClient.ConnectionEpoch, readRate, readSupply, logger.Named("landing-dag")))
+	}
 
 	// Wire up Search feature
 	searchUC := searchApp.NewSearchUseCase(

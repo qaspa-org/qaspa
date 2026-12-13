@@ -56,3 +56,16 @@ func TestLandingDAGProjection_Integration(t *testing.T) {
 	if _,err:=db.Pool.Exec(ctx,"DELETE FROM block_parents WHERE block_hash=$1 AND parent_level=0",c);err!=nil{t.Fatal(err)}
 	if _,err:=readLandingSnapshot(ctx,db.Pool,genesis,nil,time.Now().UTC());err==nil{t.Fatal("incomplete parents allowed")}
 }
+
+func TestLandingSampledBPS(t *testing.T) {
+	for _, tc := range []struct { old, next uint64; elapsed time.Duration; want float64; valid bool }{
+		{100, 400, 30*time.Second, 10, true},
+		{400, 400, 30*time.Second, 0, true},
+		{400, 399, 30*time.Second, 0, false},
+		{100, 400, 2*time.Second, 0, false},
+		{100, 400, 3*time.Minute, 0, false},
+	} {
+		got := sampledBPS(tc.old, tc.next, tc.elapsed)
+		if (got != nil) != tc.valid || (got != nil && *got != tc.want) { t.Fatalf("bad rate: %+v => %v", tc, got) }
+	}
+}

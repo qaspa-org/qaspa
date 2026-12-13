@@ -9,6 +9,10 @@ export type DagSnapshot = {
   indexedBlocks: string;
   countObservedAt: string;
   blocks: readonly DagBlock[];
+  indexedBps?: number;
+  hashrateHps?: string;
+  indexedSupplySompi?: string;
+  metricsObservedAt?: string;
 };
 export type DagSource = (signal: AbortSignal) => Promise<DagSnapshot>;
 const hash = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
@@ -55,8 +59,17 @@ export function parseDagSnapshot(value: unknown): DagSnapshot {
     return { hash: b.hash, daaScore: b.daaScore, timestampMs: b.timestampMs, parents: b.parents };
   });
   windowHeights(blocks);
+  const {indexedBps, hashrateHps, indexedSupplySompi, metricsObservedAt} = value;
+  if ((indexedBps !== undefined && (typeof indexedBps !== "number" || !Number.isFinite(indexedBps) || indexedBps < 0)) ||
+      (hashrateHps !== undefined && !uint(hashrateHps)) ||
+      (indexedSupplySompi !== undefined && !uint(indexedSupplySompi)) ||
+      (metricsObservedAt !== undefined && (!instant(metricsObservedAt) || Date.parse(metricsObservedAt) > Date.parse(value.observedAt))) ||
+      ((hashrateHps !== undefined || indexedSupplySompi !== undefined) && metricsObservedAt === undefined))
+    throw new Error("Invalid live metrics");
   return { network: value.network, genesis: value.genesis, observedAt: value.observedAt,
-    indexedBlocks: value.indexedBlocks, countObservedAt: value.countObservedAt, blocks };
+    indexedBlocks: value.indexedBlocks, countObservedAt: value.countObservedAt, blocks,
+    indexedBps: indexedBps as number | undefined, hashrateHps: hashrateHps as string | undefined,
+    indexedSupplySompi: indexedSupplySompi as string | undefined, metricsObservedAt: metricsObservedAt as string | undefined };
 }
 export function formatUnsigned(value: string): string {
   return value.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -68,4 +81,21 @@ export function snapshotLifetime(snapshot: DagSnapshot, now: number): number {
   const age = now - Date.parse(snapshot.observedAt);
   if (!Number.isFinite(age) || age < -30_000) return 0;
   return Math.max(0, DAG_MAX_AGE_MS - Math.max(0, age));
+}
+
+/** Render exact sompi without floating-point interpolation. */
+export function formatIndexedSupply(value: string): string {
+  const n = BigInt(value), whole = n / 100000000n;
+  const fraction = (n % 100000000n).toString().padStart(8, "0").replace(/0+$/, "");
+  return formatUnsigned(whole.toString()) + (fraction ? "." + fraction : "") + " QASPA";
+}
+export function formatHashrate(value: string): string {
+  const n = BigInt(value);
+  for (const [unit, scale] of [["EH/s", 10n**18n], ["PH/s", 10n**15n], ["TH/s", 10n**12n], ["GH/s", 10n**9n], ["MH/s", 10n**6n], ["kH/s", 1000n]] as const) {
+    if (n >= scale) {
+      const hundredths = n * 100n / scale;
+      return (hundredths / 100n).toString() + "." + (hundredths % 100n).toString().padStart(2, "0") + " " + unit;
+    }
+  }
+  return value + " H/s";
 }

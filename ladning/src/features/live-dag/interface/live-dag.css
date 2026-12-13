@@ -18,7 +18,11 @@
 .qaspa-dag button,.qaspa-dag__control,.qaspa-dag__expand,.qaspa-dag select { display:inline-flex; align-items:center; justify-content:center; gap:.4rem; color:var(--rr-home-text); min-height:44px; border:1px solid var(--rr-home-outline); border-radius:.55rem; background:var(--rr-home-panel); padding:.45rem .8rem; font-size:.8rem; font-weight:650; }
 .qaspa-dag button:hover,.qaspa-dag button:focus-visible,.qaspa-dag a:hover,.qaspa-dag a:focus-visible { border-color:var(--rr-home-cyan); color:var(--rr-home-cyan); }
 .qaspa-dag__expand { position:absolute; bottom:2.2rem; right:1rem; }
-.qaspa-dag__metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:1rem 1.15rem; gap:1rem; margin:0; }
+.qaspa-dag__metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding:1rem 1.15rem; gap:.65rem; margin:0; }
+.qaspa-dag__metric { min-width:0; border:1px solid var(--rr-home-outline); padding:.85rem; border-radius:.8rem; }
+.qaspa-dag__metric-value { display:inline-block; animation:qaspa-metric-update .36s ease-out both; }
+@keyframes qaspa-metric-update { from { opacity:.62; transform:translateY(.22rem); } to { opacity:1; transform:translateY(0); } }
+@media(prefers-reduced-motion:reduce) { .qaspa-dag__metric-value { animation:none; } }
 .qaspa-dag__metrics dt { color:var(--rr-home-muted); font-size:.8rem; }
 .qaspa-dag__metrics dd { margin:.35rem 0; font-size:clamp(1.35rem,3vw,2rem); font-weight:700; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .qaspa-dag__metrics small { color:var(--rr-home-soft); font-size:.68rem; }
@@ -42,13 +46,11 @@
 @media(max-width:640px) {
   .qaspa-dag__preview { aspect-ratio:16/10; }
   .qaspa-dag__metrics { grid-template-columns:1fr 1fr; }
-  .qaspa-dag__metrics>div:first-child { grid-column:1/-1; }
   .qaspa-dag__status time { margin-left:0; }
   .qaspa-dag__details dl { grid-template-columns:1fr; }
   .qaspa-dag__select { flex-wrap:wrap; }
   .qaspa-dag-full__details { top:auto; bottom:1rem; max-height:60%; }
-  .qaspa-dag-full .qaspa-dag__metrics { grid-template-columns:repeat(3,minmax(0,1fr)); gap:.4rem; padding:.55rem .7rem; }
-  .qaspa-dag-full .qaspa-dag__metrics>div:first-child { grid-column:auto; }
+  .qaspa-dag-full .qaspa-dag__metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.4rem; padding:.55rem .7rem; }
   .qaspa-dag-full .qaspa-dag__metrics dd { font-size:.95rem; }
   .qaspa-dag-full .qaspa-dag__metrics dt { font-size:.66rem; }
 }

@@ -86,6 +86,12 @@ try {
     await section.scrollIntoViewIfNeeded();
     await status(preview,"live").waitFor({timeout:30_000});
     const initialPreview=await verifyGraph(preview);
+    for (const id of ["dag-count","dag-hashrate","dag-supply","dag-bps"]) await preview.getByTestId(id).waitFor({state:"visible"});
+    if (!live) {
+      assert.equal(await preview.getByTestId("dag-hashrate").textContent(),"1.25 TH/s");
+      assert.equal(await preview.getByTestId("dag-supply").textContent(),"1,234,567.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-bps").textContent(),"9.50");
+    }
     await settled(preview);
     await section.screenshot({path:new URL(name+"-kgi-preview.png",output).pathname,animations:"disabled",timeout:30_000});
     const link=section.getByRole("link",{name:"Explore BlockDAG"});
@@ -158,6 +164,11 @@ try {
     if(!live)assert.notEqual(await graph.getAttribute("data-timeline-x"),initialX,"original KGI timeline moves for a new group");
     await page.waitForFunction(old=>BigInt(document.querySelector('[data-testid="dag-count"]').textContent.replaceAll(",",""))>BigInt(old),String(initialCount),{timeout:100_000});
     const next=await verifyGraph(page);
+    if (!live) {
+      assert.equal(await page.getByTestId("dag-hashrate").textContent(),"1.26 TH/s");
+      assert.equal(await page.getByTestId("dag-supply").textContent(),"1,234,568.89012345 QASPA");
+      assert.equal(await page.getByTestId("dag-bps").textContent(),"10.50");
+    }
     assert(next.hashes.some(h=>!initial.hashes.includes(h)));
     const retained=await readGraph(page);
     outage=true;

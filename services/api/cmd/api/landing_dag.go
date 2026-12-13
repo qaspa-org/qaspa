@@ -42,6 +42,10 @@ type landingSnapshot struct {
 	IndexedBlocks string `json:"indexedBlocks"`
 	CountObservedAt time.Time `json:"countObservedAt"`
 	Blocks []landingBlock `json:"blocks"`
+	IndexedBPS *float64 `json:"indexedBps,omitempty"`
+	HashrateHPS *string `json:"hashrateHps,omitempty"`
+	IndexedSupplySompi *string `json:"indexedSupplySompi,omitempty"`
+	MetricsObservedAt *time.Time `json:"metricsObservedAt,omitempty"`
 }
 
 // A snapshot is replaced in full, never assembled from partial streaming updates.
@@ -79,9 +83,25 @@ func (c *landingCache) get() (*landingSnapshot, bool) {
 
 type readinessProbe func(context.Context) (readiness, int)
 
-func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, logger *zap.Logger) http.HandlerFunc {
+type landingMetricReader func(context.Context) (uint64, error)
+
+func verifiedFunds(observation readiness) bool {
+	caps, ok := observation.Coverage["history_capabilities"].(map[string]any)
+	return observation.Checks["capabilities"] == "ok" && ok && caps["current_funds"] == "indexed"
+}
+
+// A rate is a sampled index throughput, not a protocol target or a socket event count.
+func sampledBPS(previous, next uint64, elapsed time.Duration) *float64 {
+	if next < previous || elapsed < landingCountRefresh || elapsed > 2*time.Minute { return nil }
+	value := float64(next-previous)/elapsed.Seconds()
+	return &value
+}
+
+func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, epoch func() uint64, hashrate, supply landingMetricReader, logger *zap.Logger) http.HandlerFunc {
 	cache := &landingCache{now: time.Now, load: func(ctx context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
-		if observation, status := ready(ctx); status != http.StatusOK || observation.Coverage["network_name"] != "kaspa-devnet" {
+		connection := epoch()
+		observation, status := ready(ctx)
+		if status != http.StatusOK || observation.Coverage["network_name"] != "kaspa-devnet" || connection == 0 || epoch() != connection {
 			return nil, errors.New("index not ready")
 		}
 		snapshot, err := readLandingSnapshot(ctx, pool, genesis, previous, time.Now().UTC())
@@ -89,8 +109,37 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 			logger.Warn("landing snapshot unavailable", zap.Error(err))
 			return nil, err
 		}
-		if observation, status := ready(ctx); status != http.StatusOK || observation.Coverage["network_name"] != "kaspa-devnet" {
+		// Sample optional metrics only when the sampled block count refreshes.
+		// Independent metric errors never discard a valid graph.
+		if previous != nil && previous.CountObservedAt.Equal(snapshot.CountObservedAt) {
+			snapshot.HashrateHPS = previous.HashrateHPS
+			snapshot.IndexedSupplySompi = previous.IndexedSupplySompi
+			snapshot.MetricsObservedAt = previous.MetricsObservedAt
+		} else {
+			if hashrate != nil {
+				metricCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				rate, err := hashrate(metricCtx)
+				cancel()
+				if err == nil { value := strconv.FormatUint(rate, 10); snapshot.HashrateHPS = &value }
+			}
+			if supply != nil && verifiedFunds(observation) {
+				metricCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				amount, err := supply(metricCtx)
+				cancel()
+				if err == nil { value := strconv.FormatUint(amount, 10); snapshot.IndexedSupplySompi = &value }
+			}
+			// Observation start, never a fabricated timestamp for an old result.
+			snapshot.MetricsObservedAt = &snapshot.ObservedAt
+		}
+		after, status := ready(ctx)
+		if status != http.StatusOK || after.Coverage["network_name"] != "kaspa-devnet" || epoch() != connection {
 			return nil, errors.New("index no longer ready")
+		}
+		// Only a verified funds sample may be published; while a newly sampled
+		// query crosses an index checkpoint, omit it rather than guessing.
+		if !verifiedFunds(after) || !verifiedFunds(observation) ||
+			((previous == nil || !previous.CountObservedAt.Equal(snapshot.CountObservedAt)) && observation.Coverage["cursor"] != after.Coverage["cursor"]) {
+			snapshot.IndexedSupplySompi = nil
 		}
 		return snapshot, nil
 	}}
@@ -147,20 +196,20 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 	if err := rows.Err(); err != nil { return nil, err }
 	if len(blocks) == 0 { return nil, errors.New("empty index") }
 	snapshot := &landingSnapshot{Network:"qaspa-devnet", Genesis:genesis, ObservedAt:now, Blocks:blocks}
-	// Invalidate sampled count on obvious rollback/reset or identity change.
-	// The count has its own observation time, so it is never asserted to be atomic with a later window.
-	if previous != nil && len(previous.Blocks) > 0 && previous.Genesis == genesis &&
-		now.Sub(previous.CountObservedAt) < landingCountRefresh {
+	// Reuse the count only while its sampled chain remains continuous.
+	continuous := false
+	var oldCount uint64
+	if previous != nil && len(previous.Blocks) > 0 && previous.Genesis == genesis {
 		oldScore, _ := strconv.ParseUint(previous.Blocks[0].DAAScore, 10, 64)
 		newScore, _ := strconv.ParseUint(blocks[0].DAAScore, 10, 64)
-		oldCount, _ := strconv.ParseUint(previous.IndexedBlocks, 10, 64)
+		oldCount, _ = strconv.ParseUint(previous.IndexedBlocks, 10, 64)
 		if newScore >= oldScore && oldCount >= uint64(len(blocks)) {
-			var oldTipExists bool
-			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM blocks WHERE hash=$1)", previous.Blocks[0].Hash).Scan(&oldTipExists); err != nil { return nil, err }
-			if oldTipExists {
-				snapshot.IndexedBlocks = previous.IndexedBlocks
-				snapshot.CountObservedAt = previous.CountObservedAt
-			}
+			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM blocks WHERE hash=$1)", previous.Blocks[0].Hash).Scan(&continuous); err != nil { return nil, err }
+		}
+		if continuous && now.Sub(previous.CountObservedAt) < landingCountRefresh {
+			snapshot.IndexedBlocks = previous.IndexedBlocks
+			snapshot.CountObservedAt = previous.CountObservedAt
+			snapshot.IndexedBPS = previous.IndexedBPS
 		}
 	}
 	if snapshot.IndexedBlocks == "" {
@@ -169,6 +218,7 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 		if count < int64(len(blocks)) { return nil, errors.New("inconsistent index count") }
 		snapshot.IndexedBlocks = strconv.FormatInt(count, 10)
 		snapshot.CountObservedAt = now
+		if continuous { snapshot.IndexedBPS = sampledBPS(oldCount, uint64(count), now.Sub(previous.CountObservedAt)) }
 	}
 	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return snapshot, nil

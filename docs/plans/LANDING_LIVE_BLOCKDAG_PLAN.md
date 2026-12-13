@@ -35,6 +35,44 @@ Next small activity increment: 4–6 transaction rows (hash, time, output total,
 3. Two routes, viewport/theme/mobile, GPU lifecycle and source cleanup.
 4. Frozen dependency installation, actual source build, browser screenshots and real-node qualification. Full deployment and indexer migration remain separate.
 
+## Owner extension — live network activity on both applications (13 Dec)
+
+**Selected scope:** four real network metrics (hashrate estimate, indexed block count, verified indexed supply, indexed BPS), Latest transactions, existing KGI preview on Explorer, separate full-page graph. No Explorer-wide redesign until the owner decides. Square theme toggle only. No Rust implementation, deployment, new database, queue, websocket gateway, fake metric or duplicated renderer.
+
+### Dependencies and sequencing
+
+- #89 is the independent landing baseline. Exact-head checks and open review findings must be resolved; no bypass.
+- #97 owns the existing renderer and the narrowly exposed read-only projection. Exact e8158999 browser QA passed including original KGI desktop/mobile; real mined DevNet remains a separate gate. This extension changes the head, so repeat all applicable tests.
+- #55 owns the new Explorer and explicit current-funds capability. Its branch is independently maintained; #99 is the narrowly stacked retention/theme regression fix, not a second Services recovery implementation. Reconcile #55/#99 before wiring shared live views; do not copy or overwrite the legacy master Dashboard.
+- #95 changes the indexer implementation, not the public Go/REST boundary. Requalify projection and money contracts after that migration, using real Rust indexer parity, not a mocked promise.
+
+### Metric semantics and UI
+
+| Field | Source | Update / failure semantics |
+|---|---|---|
+| indexedBlocks | existing sampled GetBlockCount | Exact decimal string; sampled at most every 30 s, includes stored genesis; reset permitted |
+| indexedBps | count delta / elapsed seconds | Approximate **indexed** throughput over two 30 s samples; only continuous same-genesis tip, nonnegative delta, bounded 30–120 s interval; no design target fallback |
+| hashrateHps | existing verified node EstimateNetworkHashesPerSecond RPC, same 1000-block window as Info | Decimal string; require stable verified connection epoch across projection; optional bounded sample, no invented zero |
+| indexedSupplySompi | existing CoinSupply use case | Exact decimal string; only explicit validated current_funds=indexed, same checkpoint during sample; unavailable on legacy #97 baseline; never market supply |
+| observedAt / countObservedAt / metricsObservedAt | server observations | Separate timestamps, no fake live status, prior successful data retained visibly marked delayed when source fails |
+
+The graph polls at 3 s as before; heavier metrics sample with the count. No extra visitor-driven RPC or SQL query fanout. Metric errors are optional; readiness/identity failure fails closed. Four responsive metric cards use exact text with a short CSS transition on changed values (no interpolated money/count and reduced-motion support). The animation is not a claim of intervening blocks. After #55 integration qualify actual supply availability and reorg/reset behavior; if strict checkpoint sampling cannot make progress under measured load, implement an atomic read-only amount+checkpoint projection through the existing API owner, not a relaxed verification gate.
+
+### Shared component boundary for the remaining integration
+
+Use one source for KGI host, projection, snapshot parsing, polling and `LatestTransactions` display; no second renderer, no iframe or embedding another chain. Both apps are React 19 but Next static export and React Router/Vite build independently. Explorer Dockerfile currently copies only its build context; a cross-directory import alone will break installed/release-bundle builds. Choose a small repository-local shared source package (no published package/version service); move actual KGI vendor/provenance and pinned runtime lock once, use explicit local install/build input in each application, update both frozen-install paths and only the affected Explorer Docker/compose/release build contexts after auditing them. Preserve existing app framework, theme owner and router: graph host accepts theme/interactive/selection inputs, adapters supply source and links; no React dependency duplicated, no Next imports in shared code. Verify standalone app builds from clean checkout and the existing installed Services bundle. Do not fork a shared component per app.
+
+For transactions, use existing block summaries/details and bounded POST /transactions/search semantics. #99 makes its query stable by network+genesis and retains complete batches while refreshing. Extract pure normalized row model (hash, type, output-total sompi, acceptance, block time) and presentation without React Router-specific links; inject link target per app. Landing needs a bounded cached GET activity projection of these existing use cases behind the same read-only API boundary, not a per-visitor N+1 or broad proxy. Limit 6–8 rows, deduplicate IDs, distinguish coinbase from PQ payment, label output total (includes change), preserve unknown amounts/acceptance, stable row keys, keep last complete same-network batch through delay and outage. Explorer's old values remain visible with explicit refreshing/stale status; never claim current supply until the current checkpoint is verified. Network identity change clears cached views. Reuse existing exact sompi utility rather than two implementations when shared package is introduced.
+
+### Acceptance and review gates
+
+1. Exact source/provenance: original KGI sprites, edges, animations in landing preview, Explorer preview and full viewport route; real hash census and same snapshot, no modal, theme changes without geometry rewrite.
+2. Runtime: true DevNet mining increases actual graph/count and updates feed; compare sampled hash rate with node estimator, supply with independent SQL/API and checkpoint, BPS with count/time delta. Include quiet interval (0), rollback, same-genesis reset, invalid/missing metric, wrong chain, source outage, reconnection, hidden tab and reduced motion. Missing data is not 0.
+3. Browser: desktop/mobile light/dark, stable DOM rows and amount during deliberately held real HTTP responses, updated rows and exact amount on release, square non-shrinking theme button, no overflow/blank frame; capture actual screenshots.
+4. Build/packaging: frozen install/build for Next and Vite, actual Explorer release image/bundle with shared package present, no outside dependency or extra public API paths; review exact HEAD, independently rerun applicable CI, then merge in dependency order. Do not count queued/skipped or historical results as fresh PASS.
+
+Incremental estimate (excluding unchanged KGI/vendor source): metric projection and cards 300–500 LOC; shared source extraction/build wiring 200–400; transaction projection/adapters/UI 250–450; Explorer integration/regressions 150–300; additional E2E 250–450. Total 1,150–2,100 LOC; complexity 7/10, target reliability 9/10, architecture confidence 8/10 pending actual clean-build and #55 contract qualification. Do not add code merely to meet estimates.
+
 ## Previous plan (historical; conflicting renderer/modal choices superseded)
 
 # Qaspa landing — live BlockDAG and network counters

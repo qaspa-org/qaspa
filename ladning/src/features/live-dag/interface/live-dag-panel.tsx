@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { useDag, type DagState } from "../application/use-dag";
-import { formatUnsigned, type DagSource, type DagBlock } from "../domain/snapshot";
+import { formatUnsigned, formatIndexedSupply, formatHashrate, type DagSource, type DagBlock } from "../domain/snapshot";
 import { fetchDagSnapshot } from "../infrastructure/http-source";
 import { ThemeToggle } from "../../site-chrome/interface/components/theme-toggle";
 import "./live-dag.css";
@@ -19,12 +19,25 @@ function DagStatus({ snapshot,status }:DagState) {
     {snapshot && <time dateTime={snapshot.observedAt}>Updated {timeLabel(snapshot.observedAt)}</time>}
   </div>;
 }
-function DagMetrics({snapshot}:DagState) {
-  const latest = snapshot?.blocks.reduce<string>((best,b)=>BigInt(b.daaScore)>BigInt(best)?b.daaScore:best,"0");
+function LiveMetric({label,value,detail,testId}:{label:string;value:string;detail:string;testId:string}) {
+  return <div className="qaspa-dag__metric"><dt>{label}</dt>
+    <dd data-testid={testId}><span className="qaspa-dag__metric-value" key={value}>{value}</span></dd>
+    <small>{detail}</small>
+  </div>;
+}
+function DagMetrics({snapshot,status}:DagState) {
+  const countTime = snapshot ? timeLabel(snapshot.countObservedAt) : "";
+  const metricTime = snapshot?.metricsObservedAt ? timeLabel(snapshot.metricsObservedAt) : "";
+  const prefix = status === "live" ? "" : "Last observed · ";
   return <dl className="qaspa-dag__metrics">
-    <div><dt>Indexed blocks</dt><dd data-testid="dag-count">{snapshot ? formatUnsigned(snapshot.indexedBlocks) : "—"}</dd><small>{snapshot ? "Count at "+timeLabel(snapshot.countObservedAt) : "Awaiting source"}</small></div>
-    <div><dt>Latest indexed DAA score</dt><dd>{latest===undefined?"—":formatUnsigned(latest)}</dd><small>Not a block count</small></div>
-    <div><dt>Blocks in window</dt><dd>{snapshot?.blocks.length ?? "—"}</dd><small>Recent indexed DAG</small></div>
+    <LiveMetric label="Hashrate" value={snapshot?.hashrateHps === undefined ? "—" : formatHashrate(snapshot.hashrateHps)}
+      detail={snapshot?.hashrateHps === undefined ? "Node estimate unavailable" : prefix + "Node estimate · " + metricTime} testId="dag-hashrate"/>
+    <LiveMetric label="Indexed blocks" value={snapshot ? formatUnsigned(snapshot.indexedBlocks) : "—"}
+      detail={snapshot ? prefix + "Count at " + countTime : "Awaiting source"} testId="dag-count"/>
+    <LiveMetric label="Indexed supply" value={snapshot?.indexedSupplySompi === undefined ? "—" : formatIndexedSupply(snapshot.indexedSupplySompi)}
+      detail={snapshot?.indexedSupplySompi === undefined ? "Verified funds sample unavailable" : prefix + "Sampled UTXO sum · " + metricTime} testId="dag-supply"/>
+    <LiveMetric label="Indexed BPS" value={snapshot?.indexedBps === undefined ? "—" : snapshot.indexedBps.toFixed(2)}
+      detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Sampled indexed blocks/s · " + countTime} testId="dag-bps"/>
   </dl>;
 }
 function BlockDetails({block}:{block:DagBlock}) {
