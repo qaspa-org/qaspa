@@ -270,8 +270,13 @@ failed job pass, and a failing cleanup fails a job that had passed. After a fail
 run had created when it stopped. Each must be removed or already absent, and nothing recorded may remain. The
 sentinels, the installed instance's files and the concurrent run must be unchanged. Push runs exercise only the
 passing path. The after-failure path runs in CI only on a manual dispatch with `inject_failure=fit` or
-`inject_failure=update`, which fails that job on purpose once its fixtures exist. No such run is recorded yet, so the
-cleanup after a failed CI job is **NOT RUN**.
+`inject_failure=update`, which fails that job on purpose once its fixtures exist. Both are recorded on `6d4b6691`:
+[49092466674](https://github.com/qaspa-org/qaspa/actions/runs/49092466674) (`fit`: the job failed at the injected step,
+its cleanup passed with 5 open entries handled) and
+[49093963485](https://github.com/qaspa-org/qaspa/actions/runs/49093963485) (`update`: the job failed at the injected
+step, its cleanup passed with 3 open entries handled). In both the tampered manifest was refused 12/12 and the concurrent
+run was left intact, so the cleanup after a failed CI job is **PASS** for a failure at that point. A failure at another
+step, and a cancelled job, are **NOT RUN**.
 
 ## 11. What to record (the independent human run)
 
