@@ -87,7 +87,8 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_failover_past_unverified_endpoint(self):
         from kaspad.KaspadMultiClient import KaspadMultiClient
-        from unittest.mock import AsyncMock, SimpleNamespace
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
         client = KaspadMultiClient([])
         async def correct(genesis, callback):
             await callback({"notifyBlockAddedResponse": {}})
