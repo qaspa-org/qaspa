@@ -59,6 +59,8 @@ COMPONENTS = (
 SOURCE_COMPONENTS = ("services/indexer", "services/socket", "services/release-bundle")
 # Explorer runtime: react-router-serve needs the locked production dependencies (`npm ci --omit=dev`).
 EXPLORER_RUNTIME = ("services/explorer/package.json", "services/explorer/package-lock.json")
+# the Explorer build the runbook serves: react-router-serve starts build/server/index.js, which serves build/client/
+EXPLORER_BUILD = ("services/explorer/build/server/index.js", "services/explorer/build/client/")
 # Endpoints baked into the release Explorer build: the documented single-host controlled topology (RUNBOOK.md).
 EXPLORER_ENV = {"VITE_API_BASE": "http://127.0.0.1:8080", "VITE_SOCKET_URL": "http://127.0.0.1:8081"}
 CONFIG_INPUTS = (  # names only; values, and secrets in particular, are never recorded
@@ -242,6 +244,7 @@ def generate(repo, bundle):
         "kaspa-cli of this commit has no `pq` wallet module (Services-only commit); PQ payments need a Wallet build"]
     (bundle / "artifact-scope.txt").write_text("\n".join(limitations) + "\n")
     files = bundle_files(bundle)
+    require_explorer_build(files)
     components = []
     for name, path, kind, command, _ in COMPONENTS:
         members = sorted(f for f in files if f == path or f.startswith(path + "/")) if kind == "tree" else [path]
@@ -278,6 +281,13 @@ def generate(repo, bundle):
     check_platform(manifest, files)
     write_sums(bundle / SEAL, bundle, [f for f in files if f != SEAL])
     return manifest
+
+
+def require_explorer_build(files):
+    """The package files alone are not a runnable Explorer: the server entry point and client assets are required."""
+    entry, client = EXPLORER_BUILD
+    require(entry in files and any(f.startswith(client) for f in files),
+            f"missing Explorer build: {entry} and files under {client} are required")
 
 
 def verify(bundle, repo=None, expect_commit=None):
@@ -320,6 +330,7 @@ def verify(bundle, repo=None, expect_commit=None):
                 f"[{schema[f'{side}_min']}, {schema[f'{side}_max']}]")
     for path in EXPLORER_RUNTIME:
         require(path in files and inputs.get(path) == sha256(files[path]), f"explorer runtime input differs: {path}")
+    require_explorer_build(files)
     listed = set()
     for c in manifest["components"]:
         require(c["files"] and all(f in files for f in c["files"]), f"component {c['name']} incomplete")

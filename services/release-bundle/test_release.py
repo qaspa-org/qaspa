@@ -103,6 +103,14 @@ class GenerateTest(Fixture):
         with self.assertRaisesRegex(release.Rejected, "not clean"):
             release.generate(self.repo, self.bundle)
 
+    def test_explorer_package_files_without_the_build_are_refused(self):
+        for missing in ("services/explorer/build/server/index.js", "services/explorer/build/client/index.html"):
+            with self.subTest(missing=missing):
+                (self.bundle / missing).unlink()
+                with self.assertRaisesRegex(release.Rejected, "missing Explorer build"):
+                    release.generate(self.repo, self.bundle)
+                self.put(missing, b"restored")
+
     def test_missing_build_output_is_refused(self):
         (self.bundle / "built-cli/kaspa-cli").unlink()
         with self.assertRaisesRegex(release.Rejected, "missing build output for kaspa-cli"):
@@ -228,6 +236,13 @@ class VerifyTest(Fixture):
         self.put("services/socket/extra.py", b"")
         self.reseal()
         self.rejects("source component socket file set differs")
+
+    def test_explorer_package_files_without_the_build(self):
+        """A bundle whose Explorer component is only package.json and package-lock.json (consistently sealed)."""
+        shutil.rmtree(self.bundle / "services/explorer/build")
+        self.edit_manifest(lambda m: [c.update(files=[f for f in c["files"] if "/build/" not in f])
+                                      for c in m["components"] if c["name"] == "explorer"])
+        self.rejects("missing Explorer build")
 
     def test_explorer_runtime_lockfile(self):
         self.put("services/explorer/package-lock.json", b"{}")
