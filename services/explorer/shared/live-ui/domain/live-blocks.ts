@@ -13,6 +13,7 @@ export class LiveBlocks {
   private pending=new Map<string,Observed>();
   resetStream(){this.pending.clear();this.session=null;}
   get indexed(){return this.base;}
+  get nextExpiry(){return this.pending.size?Math.min(...Array.from(this.pending.values(),entry=>entry.until)):undefined;}
 
   reconcile(snapshot:DagSnapshot,now:number):DagGraph {
     if(this.base&&(snapshot.genesis!==this.base.genesis||

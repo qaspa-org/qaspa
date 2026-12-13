@@ -119,7 +119,7 @@ export default class HeightSprite extends PIXI.Container {
         text.y = (spriteHeight / 2) - bottomMargin;
         const textSpriteSpread = Math.ceil((text.width / this.spriteWidth) + spriteMarginXMult);
         if (textSpriteSpread > 1 && this.blockHeight % textSpriteSpread !== 0) {
-            return new PIXI.Text("", style);
+            text.text = "";
         }
         return text;
     }
