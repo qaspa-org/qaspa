@@ -58,7 +58,7 @@ class StealthEnricher:
                 return {"stealth_outputs": []}
 
             # GetBlockViewTagsResponseMessage / RpcStealthOutputInfo in rpc/grpc/core/proto/rpc.proto (uint64 fields
-            # arrive as JSON strings). The node fills daaScore with the block's blue score.
+            # arrive as JSON strings). Pass through the node's header DAA score (fixed in #85).
             return {
                 "block_hash": response_data.get("blockHash") or block_hash,
                 "daa_score": int(response_data.get("daaScore") or 0),
