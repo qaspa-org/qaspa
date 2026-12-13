@@ -1,6 +1,10 @@
 import type { ActivityTransaction } from "./snapshot";
 
 const MAX_PENDING = 8;
+const newestFirst = (a: ActivityTransaction, b: ActivityTransaction): number => {
+  const diff = BigInt(b.timestampMs) - BigInt(a.timestampMs);
+  return diff > 0n ? 1 : diff < 0n ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+};
 const hash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
 /** IDs observed in verified node blocks are provisional until indexed. */
@@ -23,7 +27,7 @@ export class LiveTransactions {
           accepted: null, timestampMs: dag.timestampMs });
       }
     }
-    while (this.pending.size > MAX_PENDING) this.pending.delete(this.pending.keys().next().value!);
+    if (this.pending.size > MAX_PENDING) this.pending = new Map([...this.pending.values()].sort(newestFirst).slice(0, MAX_PENDING).reverse().map(row => [row.id, row]));
   }
 
   reconcile(indexed: readonly ActivityTransaction[] | undefined, _now: number): ActivityTransaction[] {
@@ -33,15 +37,9 @@ export class LiveTransactions {
       this.pending.set(row.id, row);
       this.indexedRows.set(row.id, row);
     }
-    const recentIndexed = [...this.indexedRows.values()].sort((a,b) => {
-      const diff = BigInt(b.timestampMs) - BigInt(a.timestampMs);
-      return diff > 0n ? 1 : diff < 0n ? -1 : 0;
-    }).slice(0, MAX_PENDING);
+    const recentIndexed = [...this.indexedRows.values()].sort(newestFirst).slice(0, MAX_PENDING);
     this.indexedRows = new Map(recentIndexed.map(row => [row.id, row]));
-    const rows = [...this.pending.values()].reverse().sort((a, b) => {
-      const diff = BigInt(b.timestampMs) - BigInt(a.timestampMs);
-      return diff > 0n ? 1 : diff < 0n ? -1 : 0;
-    }).slice(0, MAX_PENDING);
+    const rows = [...this.pending.values()].sort(newestFirst).slice(0, MAX_PENDING);
     this.pending = new Map([...rows].reverse().map(row => [row.id, row]));
     return rows;
   }
