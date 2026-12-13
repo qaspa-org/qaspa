@@ -1,0 +1,46 @@
+.qaspa-dag { max-width: 72rem; }
+.qaspa-dag__heading { display:flex; align-items:end; justify-content:space-between; gap:1rem; flex-wrap:wrap; margin-bottom:1.4rem; }
+.qaspa-dag__heading h2 { margin:.3rem 0 0; }
+.qaspa-dag__heading > div > p { color:var(--rr-home-cyan); font:700 .73rem var(--font-mono),monospace; letter-spacing:.13em; }
+.qaspa-dag__heading > p,.qaspa-dag__note { color:var(--rr-home-muted); font-size:.85rem; }
+.qaspa-dag__card,.qaspa-dag__dialog { color:var(--rr-home-text); background:var(--rr-home-panel); border:1px solid var(--rr-home-outline); border-radius:1.1rem; overflow:hidden; }
+.qaspa-dag__status { display:flex; align-items:center; gap:.55rem 1rem; flex-wrap:wrap; padding:1rem 1.15rem; font-size:.78rem; color:var(--rr-home-muted); }
+.qaspa-dag__status strong { color:var(--rr-home-text); }
+.qaspa-dag__status time { margin-left:auto; font: .72rem var(--font-mono),monospace; }
+.qaspa-dag__dot { width:.65rem; height:.65rem; border-radius:50%; background:var(--rr-home-soft); }
+.qaspa-dag__status[data-status=live] .qaspa-dag__dot { background:var(--rr-home-lime); box-shadow:0 0 10px var(--rr-home-lime); }
+.qaspa-dag__status[data-status=delayed] .qaspa-dag__dot { background:#b98a3b; }
+.qaspa-dag__preview,.qaspa-dag__expanded-graph { position:relative; min-width:0; min-height:15rem; background:radial-gradient(ellipse at 70% 50%,color-mix(in srgb,var(--rr-home-cyan) 10%,transparent),transparent 70%),radial-gradient(circle,color-mix(in srgb,var(--rr-home-muted) 18%,transparent) 1px,transparent 1px); background-size:auto,24px 24px; border-block:1px solid var(--rr-home-outline); }
+.qaspa-dag__preview { aspect-ratio: 16/5.5; }
+.qaspa-dag__svg { display:block; width:100%; height:100%; overflow:hidden; }
+.qaspa-dag__preview > .qaspa-dag__svg { position:absolute; inset:0; }
+.qaspa-dag__edge { fill:none; stroke:var(--rr-home-cyan); stroke-opacity:.45; stroke-width:1.7; }
+.qaspa-dag__node rect { fill:color-mix(in srgb,var(--rr-home-panel) 74%,var(--rr-home-cyan)); stroke:var(--rr-home-cyan); stroke-width:1.7; }
+.qaspa-dag__node text { fill:var(--rr-home-text); font:700 8px var(--font-mono),monospace; pointer-events:none; }
+.qaspa-dag__node[role=button] { cursor:pointer; }
+.qaspa-dag__node[role=button]:focus-visible rect,.qaspa-dag__node[data-selected=true] rect { stroke:var(--rr-home-lime); stroke-width:3; }
+@media(prefers-reduced-motion:no-preference) { .qaspa-dag__node { animation:qaspa-dag-enter .28s ease-out both; } @keyframes qaspa-dag-enter { from { opacity:0 } to { opacity:1 } } }
+.qaspa-dag__empty { display:grid; min-height:15rem; height:100%; place-items:center; text-align:center; color:var(--rr-home-muted); padding:1.5rem; }
+.qaspa-dag button { color:var(--rr-home-text); min-height:44px; border:1px solid var(--rr-home-outline); border-radius:.55rem; background:var(--rr-home-panel); padding:.45rem .8rem; font-size:.8rem; font-weight:650; }
+.qaspa-dag button:hover,.qaspa-dag button:focus-visible { border-color:var(--rr-home-cyan); color:var(--rr-home-cyan); }
+.qaspa-dag__expand { position:absolute; bottom:1rem; right:1rem; }
+.qaspa-dag__metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:1rem 1.15rem; gap:1rem; margin:0; }
+.qaspa-dag__metrics dt { color:var(--rr-home-muted); font-size:.8rem; }
+.qaspa-dag__metrics dd { margin:.35rem 0; font-size:clamp(1.35rem,3vw,2rem); font-weight:700; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.qaspa-dag__metrics small { color:var(--rr-home-soft); font-size:.68rem; }
+.qaspa-dag__note { margin-top:.9rem; }
+.qaspa-dag__dialog { position:fixed; inset:0; margin:auto; width:min(100vw - 1.5rem,86rem); max-width:none; max-height:calc(100dvh - 1.5rem); height:calc(100dvh - 1.5rem); overflow:auto; padding:1rem; }
+.qaspa-dag__dialog[open] { display:flex; flex-direction:column; }
+.qaspa-dag__dialog::backdrop { background:rgba(3,10,15,.82); }
+.qaspa-dag__dialog > header { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+.qaspa-dag__dialog > header h2 { font-size:1.4rem; margin:0; }
+.qaspa-dag__toolbar { display:flex; flex-wrap:wrap; gap:.45rem; margin:0 0 .8rem; }
+.qaspa-dag__expanded-graph { flex:1; min-height:13rem; }
+.qaspa-dag__expanded-graph > .qaspa-dag__svg { position:absolute; inset:0; }
+.qaspa-dag__details { max-height:34%; min-height:6rem; overflow:auto; padding:.8rem; }
+.qaspa-dag__details h3 { font-size:1rem; margin:0 0 .6rem; }
+.qaspa-dag__details dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:.3rem .75rem; margin:0; font-size:.8rem; }
+.qaspa-dag__details dt { color:var(--rr-home-muted); }
+.qaspa-dag__details dd { margin:0; overflow-wrap:anywhere; }
+.qaspa-dag__details code { display:block; white-space:normal; font-size:.75rem; }
+@media (max-width:640px) { .qaspa-dag__preview { aspect-ratio:16/10; } .qaspa-dag__metrics { grid-template-columns:1fr 1fr; } .qaspa-dag__metrics > div:first-child { grid-column:1/-1; } .qaspa-dag__status time { margin-left:0; } .qaspa-dag__dialog { width:100vw; height:100dvh; max-height:100dvh; border-radius:0; } .qaspa-dag__details dl { grid-template-columns:1fr; } }

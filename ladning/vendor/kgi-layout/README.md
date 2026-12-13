@@ -1,0 +1,1 @@
+The DAG layout in `src/features/live-dag/domain/layout.ts` adapts the KGI TimelineContainer centered/zigzag math also used by Qaspa Flutter. Source: kaspa-live/kaspa-graph-inspector, revision `85da9f7227a49a34fa856cc02acaf79cb31dec87`, `web/src/dag/TimelineContainer.ts`. ISC notice retained here. No Pixi/CreateJS runtime is distributed.
