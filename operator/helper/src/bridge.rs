@@ -304,17 +304,75 @@ pub fn owned(config: &Config) -> Result<(), String> {
 
 /// `stratum-bridge` in the installed node-bin, checked against that directory's SHA256SUMS.
 fn verified_binary(node_bin: &Path) -> Result<PathBuf, String> {
-    let sums = fs::read_to_string(node_bin.join("SHA256SUMS")).map_err(|e| format!("{}/SHA256SUMS: {e}", node_bin.display()))?;
-    let listed = sums.lines().find_map(|l| l.strip_suffix(&format!("  {BINARY}"))).ok_or(format!(
-        "the installed node-bin {} has no {BINARY} (installed by a helper without Bridge support); update to an artifact with Bridge",
-        node_bin.display()
-    ))?;
+    let listed = install::listed_sum(node_bin, BINARY).map_err(|e| {
+        format!("the installed node-bin {} has no {BINARY} ({e}; installed by a helper without Bridge support); update to an artifact with Bridge", node_bin.display())
+    })?;
     let path = node_bin.join(BINARY);
     let actual = settings::sha256_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if actual != listed {
         return Err(format!("{} differs from its SHA256SUMS entry", path.display()));
     }
     Ok(path)
+}
+
+/// The executable the running Bridge process actually runs (review 4904905203), observed like the node's: the path
+/// and SHA-256 of `/proc/<MainPID>/exe`, verified against the SHA256SUMS of the node-bin it runs from. Reading another
+/// user's process image needs administrative access; without it the observation is unavailable, never guessed.
+fn running_binary(service: &Value) -> Value {
+    let Some(pid) = service["main_pid"].as_u64().filter(|_| service["state"] == "running") else {
+        return unavailable("the Bridge unit is not running");
+    };
+    let exe = PathBuf::from(format!("/proc/{pid}/exe"));
+    let observed = fs::read_link(&exe).and_then(|path| settings::sha256_file(&exe).map(|sha| (path, sha)));
+    let (path, sha) = match observed {
+        Ok(v) => v,
+        Err(e) => {
+            return unavailable(format!("{}: {e} (observing the running executable needs administrative access)", exe.display()));
+        }
+    };
+    let node_bin = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let listed = install::listed_sum(&node_bin, BINARY);
+    json!({
+        "status": "ok", "source": exe, "main_pid": pid, "invocation_id": service["invocation_id"], "path": path,
+        "sha256": sha, "node_bin": node_bin, "verified": listed.as_deref() == Ok(sha.as_str()),
+        "listed_sha256": listed.as_ref().ok(), "reason": listed.err(),
+    })
+}
+
+/// `status.bridge.binary`: the next-start artifact (the unit's ExecStart) and the running one, reported separately.
+/// `state`: `current` (the running process is the verified next-start binary), `restart_required` (it runs another
+/// verified binary, e.g. A after `bridge setup` re-rendered the unit for B; the next restart switches), `unverified`
+/// (its image is not its node-bin's sealed `stratum-bridge`), `not_running`, or `unavailable`. Nothing restarts the
+/// Bridge to change this: restarts stay manual.
+fn binary_view(
+    next_start: Option<String>,
+    next_verified: Result<(), String>,
+    installed: Option<String>,
+    unit_running: bool,
+    running: Value,
+) -> Value {
+    let matches_installed = match (&next_start, &installed) {
+        (Some(b), Some(i)) => Value::from(Path::new(b).parent() == Some(Path::new(i))),
+        _ => Value::Null,
+    };
+    let (state, restart_required) = if !unit_running {
+        ("not_running", json!(false))
+    } else if running["status"] != "ok" {
+        ("unavailable", Value::Null)
+    } else if running["verified"] != true {
+        ("unverified", Value::Null)
+    } else if next_start.as_deref().is_some_and(|n| running["path"] == n) {
+        ("current", json!(false))
+    } else {
+        ("restart_required", json!(true))
+    };
+    json!({
+        "path": next_start, "installed_node_bin": installed, "matches_installed": matches_installed,
+        "next_start": { "source": "unit ExecStart", "path": next_start, "verified": next_verified.is_ok(), "reason": next_verified.err() },
+        "running": running,
+        "state": state,
+        "restart_required": restart_required,
+    })
 }
 
 /// Render the owned unit, write default settings if there are none, enable at boot. Never starts the Bridge.
@@ -443,6 +501,11 @@ pub fn status_view(config: &Config) -> Value {
     let binary = fs::read_to_string(unit_file()).ok().and_then(|t| {
         t.lines().find_map(|l| l.strip_prefix("ExecStart=")).and_then(|l| l.split_whitespace().next()).map(str::to_owned)
     });
+    let next_verified = match binary.as_deref().map(Path::new) {
+        Some(b) if b.file_name() == Some(BINARY.as_ref()) => verified_binary(b.parent().unwrap_or(Path::new(""))).map(|_| ()),
+        Some(b) => Err(format!("{} is not {BINARY}", b.display())),
+        None => Err(format!("no ExecStart in {}", unit_file().display())),
+    };
     let installed = install::read_record(&config.state_dir).ok().and_then(|r| r["artifact"]["node_bin"].as_str().map(str::to_owned));
     let listen = config_view["fields"]
         .as_array()
@@ -458,10 +521,7 @@ pub fn status_view(config: &Config) -> Value {
         "ownership": ownership,
         "service": service,
         "config": config_view,
-        "binary": { "path": binary, "installed_node_bin": installed,
-                    "matches_installed": match (&binary, &installed) {
-                        (Some(b), Some(i)) => Value::from(Path::new(b).parent() == Some(Path::new(i))),
-                        _ => Value::Null } },
+        "binary": binary_view(binary, next_verified, installed, running, running_binary(&service)),
         "stratum": { "listen": listen, "listening": listening,
                      "note": "Bridge starts its Stratum listener only after the node reports synced" },
         "stats": if running { stats() } else { unavailable("the Bridge unit is not running") },
@@ -536,6 +596,46 @@ mod tests {
         assert_eq!(parse_changes(&args(&["profile=pq-testnet"])).unwrap_err().0, 3);
         assert_eq!(parse_changes(&args(&["min_share_diff=0"])).unwrap_err().0, 2);
         assert_eq!(parse_changes(&args(&["var_diff=true", "var_diff=false"])).unwrap_err().0, 2);
+    }
+
+    /// Review 4904905203: after `bridge setup` re-rendered the unit for B while the process still runs A, status reports
+    /// next start B, running A and restart_required; it is `current` only when the running image is the next start.
+    #[test]
+    fn running_and_next_start_binaries_are_reported_separately() {
+        let (a, b) = ("/opt/qaspa/node-bin/aaaa", "/opt/qaspa/node-bin/bbbb");
+        let next = Some(format!("{b}/stratum-bridge"));
+        let running =
+            |bin: &str, verified: bool| json!({ "status": "ok", "path": format!("{bin}/stratum-bridge"), "verified": verified });
+        let v = binary_view(next.clone(), Ok(()), Some(b.into()), true, running(a, true));
+        assert_eq!((v["state"].as_str(), &v["restart_required"]), (Some("restart_required"), &json!(true)), "{v}");
+        assert_eq!((&v["path"], &v["matches_installed"]), (&json!(format!("{b}/stratum-bridge")), &json!(true)), "compatible fields");
+        assert_eq!(v["next_start"]["path"], v["path"]);
+        assert_eq!(v["running"]["path"], format!("{a}/stratum-bridge"));
+        let v = binary_view(next.clone(), Ok(()), Some(b.into()), true, running(b, true));
+        assert_eq!((v["state"].as_str(), &v["restart_required"]), (Some("current"), &json!(false)));
+        let v = binary_view(next.clone(), Ok(()), Some(b.into()), true, running(b, false));
+        assert_eq!((v["state"].as_str(), &v["restart_required"]), (Some("unverified"), &Value::Null));
+        let v = binary_view(next.clone(), Ok(()), Some(b.into()), true, unavailable("needs administrative access"));
+        assert_eq!((v["state"].as_str(), &v["restart_required"]), (Some("unavailable"), &Value::Null));
+        let v = binary_view(next.clone(), Err("x".into()), Some(b.into()), false, unavailable("the Bridge unit is not running"));
+        assert_eq!(
+            (v["state"].as_str(), &v["restart_required"], &v["next_start"]["verified"]),
+            (Some("not_running"), &json!(false), &json!(false))
+        );
+        let v = binary_view(Some(format!("{a}/stratum-bridge")), Ok(()), Some(b.into()), true, running(a, true));
+        assert_eq!((v["state"].as_str(), &v["matches_installed"]), (Some("current"), &json!(false)), "not re-rendered yet");
+    }
+
+    /// The running observation is the process image: its own image is readable, an absent process is not running.
+    #[test]
+    fn running_binary_observes_the_process_image() {
+        let own = running_binary(&json!({ "state": "running", "main_pid": std::process::id() }));
+        if Path::new("/proc/self/exe").exists() {
+            assert_eq!(own["status"], "ok", "{own}");
+            assert_eq!(own["path"], json!(std::env::current_exe().unwrap()));
+            assert_eq!(own["verified"], false, "a test binary is in no node-bin");
+        }
+        assert_eq!(running_binary(&json!({ "state": "stopped", "main_pid": null }))["status"], "unavailable");
     }
 
     #[test]

@@ -337,6 +337,7 @@ function renderBridge(b) {
     setText("bridge-invocation", svc.invocation_id ?? "none");
     const bin = b.binary || {};
     setText("bridge-binary", bin.path ? `${bin.path}${bin.matches_installed === false ? " (NOT the installed artifact; set up again to re-render)" : ""}` : "-");
+    setText("bridge-running-binary", runningBinaryText(bin));
     const listen = b.stratum?.listen;
     if (!listen)
         setText("bridge-endpoint", "unavailable");
@@ -353,6 +354,25 @@ function renderBridge(b) {
     renderRestartChoice(TABLES.bridge, svc);
     renderConfig(TABLES.bridge, b.config);
     updateButtons();
+}
+
+/* The running Bridge executable (/proc/<pid>/exe, verified against its node-bin's SHA256SUMS), separate from the unit's
+ * next start: after `bridge setup` re-renders the unit for a new artifact the old process keeps running until the
+ * operator restarts it. The page never restarts the Bridge on its own. */
+function runningBinaryText(bin) {
+    const run = bin.running || {};
+    switch (bin.state) {
+    case "current":
+        return `${run.path} (sealed, same as next start)`;
+    case "restart_required":
+        return `${run.path} (sealed) - RESTART REQUIRED: the next start runs ${bin.path}`;
+    case "unverified":
+        return `${run.path ?? "unknown"} - NOT the sealed stratum-bridge of its node-bin${run.reason ? ": " + run.reason : ""}`;
+    case "not_running":
+        return "not running";
+    default:
+        return unavailableText(run.status ? run : { reason: "not reported by this helper" });
+    }
 }
 
 function renderBridgeStats(st) {
@@ -403,7 +423,9 @@ function renderInstall(inst) {
     setText("install-commit", a.commit ?? "unavailable");
     setText("install-seal", a.seal ?? "unavailable");
     setText("install-node-bin", a.node_bin ?? "unavailable");
-    setText("install-stage", inst.stage ?? "unavailable");
+    const upd = inst.update;
+    setText("install-stage", (inst.stage ?? "unavailable") + (upd && ["switching", "finalizing", "restoring"].includes(upd.stage)
+        ? ` - update to ${upd.to} unfinished: ${upd.stage}${upd.error ? " (" + upd.error + ")" : ""}` : ""));
     setText("install-previous", inst.previous_artifact?.commit ?? "none");
 }
 
