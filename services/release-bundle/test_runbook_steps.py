@@ -12,6 +12,10 @@ Nodes outside the bundle: the PILOT.md compatible update refuses, before anythin
 other than the Services runs an executable from inside the bundle, and replaces the bundle under a node that runs from
 a `node-bin` directory outside it. The PILOT.md `node-bin` step places sealed, read-only copies of the node binaries.
 
+Same schema only: the PILOT.md compatible update refuses, before the Services stop, a candidate whose db_schema differs
+from the installed bundle's (newer or older) and a live database at another schema; it runs RUNBOOK.md `backup` after
+the stop and swaps the bundle only once that backup succeeded.
+
 Hot backup: the identity receipt of RUNBOOK.md `backup` belongs to the dump's snapshot, so `restore` accepts a dump
 taken while acceptance advances (PostgreSQL on PREFLIGHT_TEST_DATABASE_URL's server). Backup and restore refuse
 pg_dump/pg_restore of another major version than the server's before writing or creating anything.
@@ -219,18 +223,28 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
     update refuses, before anything is stopped or moved, while a process other than the Services runs an executable
     from inside the bundle; with the node outside it, the update replaces the bundle under the running node."""
     COMMIT = "d" * 40
+    SCHEMA = 7
     STUB = (b'. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"\n'
             b'case $1 in stop) stop_service api 10 ;; start) echo "$1" >>"$QASPA_HOME/pilot-start" ;; esac\n')
+    # RUNBOOK.md of the installed bundle: a `backup` stand-in that records which bundle was installed when it ran
+    RUNBOOK = (b"<!-- step: backup -->\n```bash\n"
+               b'[ -z "${STUB_BACKUP_FAIL:-}" ] || exit 1\n'
+               b'cat "$QASPA_HOME/bundle/marker" >>"$QASPA_HOME/backup-ran"\n```\n')
+
+    @staticmethod
+    def manifest(schema):
+        return f'{{"db_schema": {{"version": {schema}}}, "profile": {{"genesis_hash": "g", "chain_id": "c"}}}}\n'.encode()
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.home = self.tmp / "home"
         self.procs = []
-        manifest = b'{"profile": {"genesis_hash": "g", "chain_id": "c"}}\n'
+        manifest = self.manifest(self.SCHEMA)
         sleep = Path(shutil.which("sleep")).read_bytes()
         installed = {
             "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
             "services/release-bundle/pilot.sh": self.STUB,
+            "services/release-bundle/RUNBOOK.md": self.RUNBOOK,
             "release-manifest.json": manifest,
             "built-cli/kaspad": sleep,
             "services/bin/api": sleep,
@@ -241,29 +255,39 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
             (self.home / "bundle" / name).write_bytes(data)
         for name in ("built-cli/kaspad", "services/bin/api"):
             (self.home / "bundle" / name).chmod(0o755)
-        files, self.seal = sealed({
+        stubs = [self.home / "venv-indexer/bin/pip", self.home / "venv-socket/bin/pip", self.tmp / "bin/npm"]
+        for stub in stubs:
+            stub.parent.mkdir(parents=True, exist_ok=True)
+            stub.write_text("#!/bin/sh\nexit 0\n")
+            stub.chmod(0o755)
+        # the live service database: services.env and a psql stand-in that answers its applied schema version
+        (self.home / "services.env").write_text("DATABASE_URL=postgresql://stub@127.0.0.1:1/qaspa\n")
+        (self.home / "live-schema").write_text(f"{self.SCHEMA}\n")
+        (self.tmp / "bin/psql").write_text('#!/bin/sh\ncat "$QASPA_HOME/live-schema"\n')
+        (self.tmp / "bin/psql").chmod(0o755)
+        self.env = {**os.environ, "QASPA_HOME": str(self.home), "NEW_COMMIT": self.COMMIT,
+                    "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}
+        self.candidate(self.SCHEMA)
+        # the Services' own api runs from the bundle and is stopped by the update itself
+        r = self.ops('mkdir -p "$RUN" "$LOGS"; start_service api "$QASPA_HOME" "$B/services/bin/api" 300')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.api = int((self.home / "run" / "api.pid").read_text())
+
+    def candidate(self, schema):
+        """The bundle B to update to, with db_schema.version `schema`; NEW_BUNDLE_TAR and NEW_SEAL name it."""
+        files, seal = sealed({
             "services/release-bundle/release.py": b"pass\n",  # the verifier stand-in
             "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
             "services/release-bundle/pilot.sh": self.STUB,
             "services/indexer/requirements.txt": b"",
             "services/socket/requirements.txt": b"",
             "services/explorer/package.json": b"{}\n",
-            "release-manifest.json": manifest,
+            "release-manifest.json": self.manifest(schema),
             "marker": b"B\n",
         })
-        self.tar = self.tmp / "b.tar"
+        self.tar = self.tmp / f"b-{schema}.tar"
         make_tar(self.tar, files)
-        stubs = [self.home / "venv-indexer/bin/pip", self.home / "venv-socket/bin/pip", self.tmp / "bin/npm"]
-        for stub in stubs:
-            stub.parent.mkdir(parents=True, exist_ok=True)
-            stub.write_text("#!/bin/sh\nexit 0\n")
-            stub.chmod(0o755)
-        self.env = {**os.environ, "QASPA_HOME": str(self.home), "NEW_BUNDLE_TAR": str(self.tar), "NEW_SEAL": self.seal,
-                    "NEW_COMMIT": self.COMMIT, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}
-        # the Services' own api runs from the bundle and is stopped by the update itself
-        r = self.ops('mkdir -p "$RUN" "$LOGS"; start_service api "$QASPA_HOME" "$B/services/bin/api" 300')
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.api = int((self.home / "run" / "api.pid").read_text())
+        self.env.update(NEW_BUNDLE_TAR=str(self.tar), NEW_SEAL=seal)
 
     def tearDown(self):
         for p in self.procs:
@@ -362,9 +386,58 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual((self.home / "bundle" / "marker").read_text(), "B\n")
         self.assertEqual(len(list(self.home.glob("bundle.prev-*"))), 1)
         self.assertEqual((self.home / "pilot-start").read_text(), "start\n")
+        self.assertEqual((self.home / "backup-ran").read_text(), "A\n", "no backup of the installed instance")
         self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
         self.assertIsNone(node.poll(), "the update stopped the node")
         self.assertEqual(os.path.realpath(f"/proc/{node.pid}/exe"), str(binary.resolve()))
+
+    def assert_refused_before_stop(self, r, message):
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(message, r.stderr)
+        self.assertEqual(self.ops("service_state api").stdout.strip(), "running", "the services were stopped")
+        self.assertEqual((self.home / "bundle" / "marker").read_text(), "A\n")
+        self.assertFalse(list(self.home.glob("bundle.prev-*")))
+        self.assertFalse((self.home / "pilot-start").exists())
+        self.assertFalse((self.home / "backup-ran").exists())
+
+    def test_update_refuses_another_db_schema_before_stopping_the_services(self):
+        """Same schema only: a newer candidate (no qualified migration path yet) and a downgrade are both refused."""
+        for schema in (self.SCHEMA + 1, self.SCHEMA - 1):
+            with self.subTest(candidate_schema=schema):
+                self.candidate(schema)
+                r = self.update()
+                self.assert_refused_before_stop(r, f"not compatible: db_schema {self.SCHEMA} -> {schema}")
+                subprocess.run(["chmod", "-R", "u+w", str(self.home / "bundle.next")])
+                shutil.rmtree(self.home / "bundle.next")  # the documented cleanup of a refused candidate
+
+    def test_update_refuses_a_live_database_at_another_schema_before_stopping_the_services(self):
+        for live in (str(self.SCHEMA + 1), str(self.SCHEMA - 1), ""):
+            with self.subTest(live_schema=live):
+                (self.home / "live-schema").write_text(f"{live}\n")
+                r = self.update()
+                self.assert_refused_before_stop(r, "nothing stopped")
+                self.assertIn(f"has schema {live or 'none'}, the bundles have {self.SCHEMA}", r.stderr)
+                subprocess.run(["chmod", "-R", "u+w", str(self.home / "bundle.next")])
+                shutil.rmtree(self.home / "bundle.next")
+
+    def test_update_swaps_nothing_when_the_backup_fails(self):
+        self.env["STUB_BACKUP_FAIL"] = "1"
+        r = self.update()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("update refused: the backup failed", r.stderr)
+        self.assertEqual((self.home / "bundle" / "marker").read_text(), "A\n")
+        self.assertFalse(list(self.home.glob("bundle.prev-*")))
+        self.assertFalse((self.home / "pilot-start").exists())
+
+    def test_runbook_step_runs_the_documented_block(self):
+        """ops.sh runbook_step extracts exactly the block that rehearse.sh and these tests extract."""
+        shutil.copy(HERE / "RUNBOOK.md", self.home / "bundle/services/release-bundle/RUNBOOK.md")
+        r = self.ops('bash() { cat "$3"; }; runbook_step backup')  # what it would run
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, step(HERE / "RUNBOOK.md", "backup"))
+        r = self.ops("runbook_step no-such-step")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("RUNBOOK.md has no single step no-such-step", r.stderr)
 
     def test_pilot_harness_runs_the_miner_only_from_a_verified_node_bin(self):
         """The CI stand-in for the C/N launcher follows PILOT.md: binary_dir is the node-bin directory, never the bundle."""

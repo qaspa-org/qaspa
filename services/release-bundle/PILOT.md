@@ -141,12 +141,19 @@ Participants may run `kaspa-cli` from there too.
 4. Check `pilot status` and `$P status`. Keep the previous `node-bin` directory until the new binaries have run well.
    To roll back, point `binary_dir` back and restart the same way.
 
-**Compatible bundle update.** "Compatible" means the same profile, Genesis and Chain ID, and the same or a newer
-`db_schema` that `api migrate` upgrades. Anything else is a new instance (§4).
+**Compatible bundle update.** "Compatible" means the same profile, Genesis and Chain ID, and the same
+`db_schema.version` in the installed bundle, the candidate and the live service database. A different schema, newer
+or older, is not supported by this update until a qualified migration path exists: it is a new instance (§4), like
+any other difference.
 
 The block runs in its own `set -euo pipefail` subshell: a rejected bundle (`BUNDLE REJECTED`) or a failed initial
 check ends it before anything is stopped or moved, whatever the options of your shell. `verify_bundle` is the verified
-extraction of RUNBOOK.md §1, taken from the installed (verified, read-only) bundle.
+extraction of RUNBOOK.md §1, taken from the installed (verified, read-only) bundle. Before the Services stop, the
+block also refuses a candidate whose `db_schema.version` differs from the installed bundle's (`not compatible:
+db_schema`, a downgrade included), and a service database whose applied schema (`goose_db_version`) is not that
+version (`nothing stopped`). A refused candidate stays in `bundle.next` for inspection; remove it (`chmod -R u+w`
+first) before another attempt. After the stop, the block runs RUNBOOK.md §6 `backup` of the installed bundle
+(`runbook_step backup`) and goes on only if it succeeds.
 
 The update stops only the Services. Nodes and miners keep running. `require_bundle_unused` refuses the update, before
 anything is stopped or moved, while any process other than the Services' own runs an executable from inside
@@ -171,8 +178,17 @@ verify_bundle "$NEW_BUNDLE_TAR" "$QASPA_HOME/bundle.next" "$NEW_SEAL" "$NEW_COMM
 python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-manifest.json"))["profile"] for d in sys.argv[1:])
 assert (a["genesis_hash"], a["chain_id"]) == (b["genesis_hash"], b["chain_id"]), "not compatible: new instance"' \
     "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.next"
+schema=$(python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-manifest.json"))["db_schema"]["version"] for d in sys.argv[1:])
+assert a == b, f"not compatible: db_schema {a} -> {b}; only the same schema is supported (new instance, PILOT.md §4)"
+print(b)' "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.next")
+load_services_env
+live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+    || { echo "update refused: cannot read the schema of the service database; nothing stopped" >&2; exit 1; }
+[ "$live" = "$schema" ] || {
+    echo "update refused: the service database has schema ${live:-none}, the bundles have $schema; nothing stopped" >&2
+    exit 1
+}
 bash "$B/services/release-bundle/pilot.sh" stop
-# RUNBOOK §6 `backup` here
 chmod -R a-w "$QASPA_HOME/bundle.next"
 for service in indexer api socket explorer; do
     [ "$(service_state "$service")" = stopped ] || {
@@ -180,6 +196,10 @@ for service in indexer api socket explorer; do
         exit 1
     }
 done
+if ! runbook_step backup; then   # RUNBOOK.md §6 `backup` of the installed bundle, on the stopped service database
+    echo "update refused: the backup failed; Services stopped, installed bundle unchanged; pilot.sh start restarts them" >&2
+    exit 1
+fi
 if ! require_bundle_unused; then
     echo "late update refusal: Services stop already ran; installed bundle unchanged; inspect status and bundle.next" >&2
     exit 1
@@ -196,6 +216,14 @@ bash "$B/services/release-bundle/pilot.sh" start   # migrates, resumes from the 
 
 Nodes, miners and wallets are not affected. The new bundle's node binaries are rolled out only through the node
 binary update above.
+
+**If the update fails after the swap** (a `pip`/`npm` install or `pilot.sh start` fails): the Services stay stopped
+and the service database keeps the same schema, so the previous bundle can open it again. Roll back the runtime:
+`$P stop`; move `bundle` aside (`chmod -R u+w` first) and rename `bundle.prev-<time>` back to `bundle`; repeat the
+two `pip install` lines and the Explorer copy and `npm ci` from the block with that bundle; `$P start`. If the service
+database itself is in doubt, restore the dump this update wrote (`backups/latest.dump`) into an isolated database
+(RUNBOOK.md §7) and make it the live one (RUNBOOK.md §8). Never restore over the live database and never run an
+older bundle against a newer schema: a schema downgrade is unsupported (RUNBOOK.md §15).
 
 ## 4. Reset
 
