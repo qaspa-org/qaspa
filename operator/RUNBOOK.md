@@ -117,8 +117,25 @@ by the helper (fit: viewer journey). To see this yourself, create `sudo adduser 
 
 ## 5. Start, stop, restart
 
-- Page: **Restart node**. Expected: under Operation, action `restart`, state `final`, outcome `succeeded`, and a new
-  Invocation ID under Service.
+- Page, under Operation: **Start node**, **Stop node** and **Restart node**. They use the same detached operation and
+  receipt as the Bridge buttons; the helper decides.
+  - **Stop node**: action `stop`, `final`/`succeeded`, and Service `stopped`. Start at boot stays `enabled`.
+  - **Restart node** while stopped: `final`/`refused` (exit 3 in `qaspa-operator op --id <ID>`), with the message
+    "the unit is not running; restart would start it, use start explicitly". The node stays stopped.
+  - **Start node**: `final`/`succeeded`, a new Invocation ID, and the identity matches again.
+  - **Restart node**: `final`/`succeeded` and another new Invocation ID.
+  The fit's browser journey presses all four on the installed page and checks each result independently: the helper's
+  record for the page's operation ID, `systemctl is-active`, and the unit's InvocationID.
+- Page, under Installation: Artifact commit is the recorded artifact. Running node binary is what the unit actually
+  runs (`/proc/<pid>/exe`); it shows "(sealed; the recorded artifact)" or names the other artifact. Update transition
+  and Recovery show a retained `install.update` (stage, target, error) and the console `update` command that
+  continues it (section 9). They come from the installation record, not from the last operation, so they stay after
+  later actions. The fit checks the real running binary against `/proc`. It checks a retained stage only through the
+  page's renderer, with an injected record; the real retained stages are checked through `status` in the update and
+  reboot jobs. A real retained stage rendered on the page is **NOT RUN**.
+- Ownership: if the unit, the data directory or the installation record is not this installation's (for example a
+  replaced unit at the same name), every node action and settings change is refused with exit 3, and nothing is touched
+  (README §3). The fit checks this on the installed instance.
 - Console:
 
 ```sh
@@ -221,6 +238,13 @@ point of one write, not a sweep over every point. **NOT RUN:** a cut between the
 (`node.env.prev`, then `node.env`); a cut during the Cockpit page swap of an update (`finalizing`); a run with
 `a8748706`'s syncs reverted (the canary repeats that placement in the same guest instead); and real hardware, another
 hypervisor or another file system than the cloud image's ext4.
+
+**Update support boundary** (README §5). Qualified: an update between two artifacts of the same profile with the same
+node DB version, including B failing to start and A being recovered. A B start failure across a real node DB version
+change is not qualified. No supported pair of versions with different DB versions exists in this PR. The helper
+refuses a lower DB version than the data has seen, and an update across DB versions is outside the qualified scope.
+That same-DB receipt does not qualify a payment-admission contract 1 → 2 cutover (#93). That needs an early
+compatibility admission, or an explicitly separate fresh install, before the existing node is stopped.
 
 ## 6. Diagnose
 

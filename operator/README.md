@@ -104,6 +104,22 @@ artifact with another `state_dir` would find these shared paths without its own 
 
 Exit codes: 0 ok or pending, 1 failed, 2 invalid, 3 refused, 4 conflict, 5 uncertain, 6 unknown operation ID.
 
+Ownership: node `act` and `config set` act only on this package's installation. Under the host lock, before the unit
+or `node.env` is touched, the helper runs the same inspection as `install` and `update`: the installation record in
+`state_dir`, naming this configuration's instance, unit, profile and data directory; the unit loaded from
+`/etc/systemd/system/<unit>` and carrying the record's `# qaspa-operator: owned instance <id>` marker; and the data
+directory's `.qaspa-instance` marker equal to the record's ID. A missing record, a unit or data directory of another
+installation, or a record naming another target is refused (`refused`, exit 3, recorded under the operation ID).
+Nothing is adopted, rewritten or restarted. Bridge actions likewise require the Bridge this installation set up
+(section 6).
+
+The Cockpit page sends exactly these commands: node **Start**, **Stop** and **Restart**, the Bridge buttons, and
+**Apply settings** are `act`/`config set`/`bridge setup` with `--op-id` and `--detach`, followed through `op --id`.
+The page does not run updates. Its Installation section shows the recorded artifact, the node binary actually running
+(`status.install.running`: `/proc/<pid>/exe` against its node-bin's `SHA256SUMS`, with `matches_record`), and any
+retained update transition (`status.install.update`: stage, target, error), with the console command that continues it.
+These come from the installation record, so a later unrelated operation does not hide them.
+
 Operations: one host lock (`flock`) serializes every Qaspa mutation from any tab or console. Each record is bound
 to its parameters and target (instance, profile, unit, settings revision, artifact commit); the same ID with other
 parameters is a conflict, the same ID again returns the original result. `--detach` reserves the ID durably before
@@ -171,6 +187,22 @@ from B and only retries restoring A, clearing the transition once A is verified.
 the data and the journal are kept for the existing restore path; nothing is reset or deleted. An interrupted
 update leaves its operation `uncertain`; the same ID never runs again, and a new `update` with a new ID resumes
 from the recorded stage and the actual unit (B's verified node-bin is reused, not rewritten).
+
+**Support boundary of updates.** This PR qualifies updates between two artifacts of the same profile that declare the
+same node DB version. That is the update job's A → B pair, and its B start failure with A recovered.
+- A B start failure across a real node DB version change is not qualified. The DB-changing branch above (A not
+  restarted, data kept for the restore path) is code, not an exercised fit case.
+- No supported pair of versions with different node DB versions exists in this PR, and the fit does not change the DB
+  version artificially to make one.
+- The helper refuses a lower node DB version than the data has seen ("unsupported DB transition", exit 3, A unchanged).
+- An update across node DB versions in either direction is outside the qualified scope.
+- The same-profile, same-DB update receipt does not qualify a payment-admission contract 1 → 2 cutover (#93). The role
+  manifest carries the chain, the genesis and `node_db_version`, but no admission revision. The DB-version guard does
+  not establish compatibility across admission revisions, and #93 rejects a contract-1 data directory even with an
+  unchanged chain, genesis and DB format. A future combined artifact needs one of two things before the existing node
+  is stopped: an early compatibility admission, or an explicitly separate fresh installation. It must not rewrite
+  the old marker or silently retry against a mixed-revision network. This PR adds no admission revision and no
+  migration engine.
 
 ## 6. Node + Bridge role
 
