@@ -2,8 +2,10 @@
 import { useEffect, useState } from "react";
 import { snapshotLifetime, type DagGraph, type DagSnapshot, type DagSource } from "../domain/snapshot";
 import { LiveBlocks } from "../domain/live-blocks";
+import { LiveTransactions } from "../domain/live-transactions";
+import type { ActivityTransaction } from "../domain/snapshot";
 type SupplySample = { genesis: string; sompi: string; observedAt: string };
-export type DagState = { snapshot: DagSnapshot | null; status: "loading" | "live" | "delayed" | "unavailable"; lastSupply?: SupplySample; graph?: DagGraph };
+export type DagState = { snapshot: DagSnapshot | null; status: "loading" | "live" | "delayed" | "unavailable"; lastSupply?: SupplySample; graph?: DagGraph; transactions?: readonly ActivityTransaction[] };
 /** Verified node headers are render-only observations. Indexed facts come from REST. */
 export type SubscribeDagHints = (wake: (event?: unknown) => void) => () => void;
 export const DAG_MIN_REFRESH_MS = 200;
@@ -28,14 +30,16 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
     let unsubscribe:(()=>void)|undefined;
     const pending=new Map<string,number>();
     const liveBlocks=new LiveBlocks();
+    const liveTransactions=new LiveTransactions();
     const showGraph=()=>{const graph=liveBlocks.graph(performance.now());if(graph)setState(s=>({...s,graph}));};
     let known=new Set<string>();
+    let previousGenesis:string|undefined;
     const delayed=()=>setState(s=>({...s,status:s.snapshot?"delayed":"unavailable"}));
     const stop=()=>{
       clearTimeout(timer);clearTimeout(expiry);
       controller?.abort();controller=null;
       unsubscribe?.();unsubscribe=undefined;
-      pending.clear();queued=false;liveBlocks.resetStream();
+      pending.clear();queued=false;liveBlocks.resetStream();liveTransactions.reset();
     };
     const schedule=(delay:number)=>{
       clearTimeout(timer);
@@ -44,8 +48,12 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
     };
     const wake=(event?:unknown)=>{
       if(disposed||document.hidden)return;
-      if(event===undefined){liveBlocks.resetStream();showGraph();}
-      else if(liveBlocks.observe(event,performance.now()))showGraph();
+      if(event===undefined){liveBlocks.resetStream();liveTransactions.reset();setState(s=>({...s,transactions:s.snapshot?.transactions}));showGraph();}
+      else if(liveBlocks.observe(event,performance.now())) {
+        liveTransactions.observe(event,performance.now());
+        setState(s=>({...s,transactions:liveTransactions.reconcile(s.snapshot?.transactions,performance.now())}));
+        showGraph();
+      }
       const hash=typeof event==="string"?event:typeof event==="object"&&event!==null&&"block_hash" in event?event.block_hash:undefined;
       if(typeof hash==="string"&&/^[a-f0-9]{64}$/.test(hash)){
         if(known.has(hash)||pending.has(hash))return;
@@ -65,11 +73,13 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
         if(!disposed&&controller===request&&!request.signal.aborted&&!document.hidden){
           const lifetime=snapshotLifetime(snapshot,Date.now());
           if(!lifetime)throw new Error("Expired DAG observation");
+          if(previousGenesis && previousGenesis!==snapshot.genesis)liveTransactions.reset();
+          previousGenesis=snapshot.genesis;
           known=new Set(snapshot.blocks.map(b=>b.hash));
           for(const hash of known)pending.delete(hash);
           clearTimeout(expiry);
           const graph=liveBlocks.reconcile(snapshot,performance.now());
-          setState(previous=>({...acceptSnapshot(previous,snapshot),graph}));
+          setState(previous=>({...acceptSnapshot(previous,snapshot),graph, transactions:liveTransactions.reconcile(snapshot.transactions,performance.now())}));
           expiry=setTimeout(delayed,lifetime);
         }else if(!disposed&&controller===request&&!document.hidden)delayed();
       }catch{

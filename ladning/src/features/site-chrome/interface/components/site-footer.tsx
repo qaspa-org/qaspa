@@ -6,7 +6,6 @@ import { LogoMark } from "../../../site-identity/interface/components/logo-mark"
 const footerResourceLinks = [
   { href: "#protocol", label: "Protocol" },
   { href: "#ownership", label: "Ownership" },
-  { href: "#evidence", label: "Evidence" },
   { href: "#faq", label: "FAQ" },
 ] as const;
 

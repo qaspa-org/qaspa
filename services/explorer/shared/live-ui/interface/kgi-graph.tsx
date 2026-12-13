@@ -108,7 +108,7 @@ export function KgiGraph({ snapshot, interactive, scale, offset, selected, onSel
 
   return <div ref={host} className="qaspa-kgi">
     <canvas ref={canvas} data-testid="dag-graph" role="img"
-      aria-label="Recent Qaspa DevNet blocks and their direct parent relationships"
+      aria-label="Live BlockDAG"
       style={{visibility:unavailable?"hidden":"visible"}} />
     {unavailable && <p role="status" className="qaspa-kgi__fallback">Graph rendering unavailable on this device</p>}
   </div>;

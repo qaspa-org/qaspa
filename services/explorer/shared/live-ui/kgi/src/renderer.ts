@@ -57,7 +57,7 @@ export class KgiRenderer {
         this.app = new PIXI.Application({
             view: canvas, width: 1, height: 1, autoStart: false,
             autoDensity: true, resolution: Math.min(window.devicePixelRatio || 1, 2),
-            backgroundColor: theme.components.dag.backgroundColor,
+            backgroundColor: theme.components.dag.backgroundColor, backgroundAlpha: 0,
             antialias: true, sharedTicker: false,
         });
         this.timeline = this.makeTimeline();

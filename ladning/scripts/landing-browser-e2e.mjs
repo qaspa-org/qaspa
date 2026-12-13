@@ -45,13 +45,11 @@ async function inspect(page, label) {
 
 async function capture(page, name) {
   console.log("Capturing " + name);
-  // Trigger the original intersection-driven entrance and number animations.
+  // Trigger intersection-driven entrance animations.
   for (const section of await page.locator("main section").all()) {
     await section.scrollIntoViewIfNeeded();
     await page.waitForTimeout(180);
   }
-  await page.locator(".rr-home-benchmark").scrollIntoViewIfNeeded();
-  await page.waitForFunction(() => document.querySelector(".rr-home-count [aria-hidden=true]")?.textContent === "1.5M+");
   // decode() on an offscreen lazy image can remain pending indefinitely.
   // Force eager loading in this screenshot session only; production stays lazy.
   await page.evaluate(async () => {
@@ -110,7 +108,7 @@ try {
   const errors = await inspect(page, "reduced-motion");
   assert.equal(await page.locator(".rr-home-hero__squares canvas").count(), 0);
   assert.equal(await page.locator(".swarm-cursor").count(), 0);
-  assert.equal(await page.locator(".rr-home-count [aria-hidden=true]").first().textContent(), "1.5M+");
+  assert.equal(await page.locator(".rr-home-evidence").count(), 0);
   assert.deepEqual(errors, []);
   await context.close();
   const withoutJS = await browser.newContext({javaScriptEnabled:false, viewport:{width:1440,height:1000}});

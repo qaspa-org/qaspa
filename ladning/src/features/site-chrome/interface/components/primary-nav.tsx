@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from "react";
 const items = [
   { value: "ownership", label: "Ownership" },
   { value: "protocol", label: "Protocol" },
-  { value: "evidence", label: "Evidence" },
   { value: "faq", label: "FAQ" },
 ] as const;
 

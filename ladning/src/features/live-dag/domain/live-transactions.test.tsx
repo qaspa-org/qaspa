@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+import { LiveTransactions } from "../../../../shared/live-ui/domain/live-transactions";
+import type { ActivityTransaction } from "../../../../shared/live-ui/domain/snapshot";
+
+const id = "a".repeat(64);
+const next = "b".repeat(64);
+const event = (ids: string[]) => ({ dag: { timestampMs: "1700000000000" }, txs: ids.map(txId => ({ txId })) });
+const indexed = (transactionId: string): ActivityTransaction => ({ id: transactionId, kind: "transaction", outputTotalSompi: "42", accepted: true, timestampMs: "1700000000000" });
+
+describe("live transaction observations", () => {
+  it("shows valid node IDs immediately without inventing acceptance or amounts, then reconciles with the index", () => {
+    const feed = new LiveTransactions();
+    feed.observe(event([id, "bad"]), 100);
+    expect(feed.reconcile([], 101)).toEqual([{ id, kind: "unknown", outputTotalSompi: null, accepted: null, timestampMs: "1700000000000" }]);
+    expect(feed.reconcile([indexed(id)], 102)).toEqual([indexed(id)]);
+  });
+  it("deduplicates events, expires provisional rows and clears on reset", () => {
+    const feed = new LiveTransactions();
+    feed.observe(event([id]), 0);
+    feed.observe(event([id, next]), 1);
+    expect(feed.reconcile([], 2).map(row => row.id)).toEqual([next, id]);
+    expect(feed.reconcile([], 30002)).toEqual([]);
+    feed.observe(event([id]), 40000);
+    feed.reset();
+    expect(feed.reconcile([], 40001)).toEqual([]);
+  });
+});

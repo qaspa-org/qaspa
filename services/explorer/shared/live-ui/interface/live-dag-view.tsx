@@ -6,11 +6,10 @@ import { formatUnsigned, formatIndexedSupply, formatHashrate } from "../domain/s
 import { RollingValue } from "./rolling-value";
 const labels = {loading:"Connecting",live:"Live",delayed:"Delayed",unavailable:"Unavailable"} as const;
 const timeLabel = (time:string) => new Date(time).toISOString().slice(11,19)+" UTC";
-export function DagStatus({ snapshot,status }:DagState) {
+export function DagStatus({ status }:DagState) {
   return <div className="qaspa-dag__status" data-status={status}>
     <span className="qaspa-dag__dot" aria-hidden="true"/><strong role="status">{labels[status]}</strong>
     <span>DevNet</span>
-    {snapshot && <time dateTime={snapshot.observedAt}>Updated {timeLabel(snapshot.observedAt)}</time>}
   </div>;
 }
 function LiveMetric({label,value,detail,testId}:{label:string;value:string;detail:string;testId:string}) {

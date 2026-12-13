@@ -1,5 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
+import { useEffect } from "react";
 import { useDag } from "../application/use-dag";
 import type { DagSource } from "../domain/snapshot";
 import { LiveDagPreview } from "../../../../shared/live-ui/interface/live-dag-view";
@@ -28,12 +29,28 @@ export function LiveDagPanel({source=fetchDagSnapshot}:{source?:DagSource}={}) {
   const state=useDag(source,source===fetchDagSnapshot?liveHints:undefined);
   return <section className="rr-home-section qaspa-dag" id="live-blockdag" aria-labelledby="qaspa-dag-title">
     <div className="qaspa-dag__heading"><h2 id="qaspa-dag-title">Live BlockDAG</h2></div>
-    <LiveDagPreview state={state} Graph={KgiGraph} href="/dag/"/>
-    <LatestTransactions rows={state.snapshot?.transactions} renderLink={explorerTransactionLink} status={state.status==="live"?"Recent indexed blocks":state.snapshot?"Last observed · updating":"Connecting"}/>
+    <LiveDagPreview state={state} Graph={KgiGraph} href={explorerDagUrl() ?? "/dag/"}/>
+    <LatestTransactions rows={state.transactions ?? state.snapshot?.transactions} renderLink={explorerTransactionLink} status={state.status==="live"?"Live observations · indexed when confirmed":state.snapshot?"Last observed · updating":"Connecting"}/>
     <p className="qaspa-dag__note">Live Qaspa DevNet</p>
   </section>;
 }
-export function LiveDagPage({source=fetchDagSnapshot}:{source?:DagSource}={}) {
+function LocalDagPage({source}:{source:DagSource}) {
   const state=useDag(source,source===fetchDagSnapshot?liveHints:undefined);
   return <div className="rr-landing"><LiveDagFull state={state} Graph={KgiGraph} themeControl={<ThemeToggle/>}/></div>;
+}
+function RedirectDagPage({href}:{href:string}) {
+  useEffect(()=>{window.location.replace(href);},[href]);
+  return <main><a href={href}>Open live BlockDAG in Explorer</a></main>;
+}
+function explorerDagUrl():string|undefined {
+  try {
+    const raw=process.env.NEXT_PUBLIC_EXPLORER_URL;
+    if (!raw) return undefined;
+    const url=new URL(raw);
+    return url.protocol==="https:" && !url.username && !url.password ? new URL("/dag/",url).href : undefined;
+  } catch { return undefined; }
+}
+export function LiveDagPage({source=fetchDagSnapshot}:{source?:DagSource}={}) {
+  const href=explorerDagUrl();
+  return href ? <RedirectDagPage href={href}/> : <LocalDagPage source={source}/>;
 }
