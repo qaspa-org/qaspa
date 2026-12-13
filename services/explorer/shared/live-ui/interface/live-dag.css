@@ -24,12 +24,17 @@
 .qaspa-roll { display:inline-block; position:relative; max-width:100%; }
 .qaspa-roll__sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 .qaspa-roll__visual { display:inline; }
-.qaspa-roll__digit { display:inline-block; overflow:hidden; vertical-align:bottom; line-height:1.15; }
+.qaspa-roll__digit { display:inline-block; position:relative; overflow:hidden; vertical-align:bottom; line-height:1.15; }
+.qaspa-roll__track { display:inline-block; position:relative; }
 .qaspa-roll__motion { display:inline-block; animation:qaspa-roll-up .32s cubic-bezier(.2,.7,.2,1) both; }
+.qaspa-roll__out { position:absolute; inset:0; animation:qaspa-roll-exit-up .32s cubic-bezier(.2,.7,.2,1) both; }
 .qaspa-roll[data-direction=down] .qaspa-roll__motion { animation-name:qaspa-roll-down; }
+.qaspa-roll[data-direction=down] .qaspa-roll__out { animation-name:qaspa-roll-exit-down; }
 @keyframes qaspa-roll-up { from { transform:translateY(100%); } to { transform:translateY(0); } }
 @keyframes qaspa-roll-down { from { transform:translateY(-100%); } to { transform:translateY(0); } }
-@media(prefers-reduced-motion:reduce) { .qaspa-roll__motion { animation:none!important; } }
+@keyframes qaspa-roll-exit-up { from { transform:translateY(0); } to { transform:translateY(-100%); } }
+@keyframes qaspa-roll-exit-down { from { transform:translateY(0); } to { transform:translateY(100%); } }
+@media(prefers-reduced-motion:reduce) { .qaspa-roll__motion { animation:none!important; } .qaspa-roll__out { display:none; } }
 .qaspa-dag__note { margin-top:.8rem; }
 .qaspa-dag-full { position:fixed; inset:0; width:100%; max-width:none; height:100dvh; overflow:hidden; background:var(--rr-home-panel); z-index:50; }
 .qaspa-dag-full__scene { position:absolute; inset:0; overflow:hidden; }

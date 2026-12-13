@@ -63,7 +63,7 @@ export function LiveDagFull({state,Graph,themeControl,homeHref="/"}:{state:DagSt
           onClick={()=>tracking?setFrozen(snapshot):resume()}>{tracking?"Ⅱ":"▶"}</button>
         <details className="qaspa-dag-full__inspect">
           <summary aria-label="Choose a block" title="Choose a block">⌕</summary>
-          <label>Inspect block<select aria-label="Inspect block" value={selected?.hash??""} onChange={e=>select(e.target.value)}>
+          <label>Inspect block<select aria-label="Inspect block" value={selected?.hash??""} onChange={e=>{select(e.target.value);e.currentTarget.closest("details")?.removeAttribute("open");}}>
             <option value="">Select a block</option>
             {snapshot?.blocks.map(block=><option key={block.hash} value={block.hash}>{block.hash.slice(0,12)}… · DAA {formatUnsigned(block.daaScore)}</option>)}
           </select></label>
