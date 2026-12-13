@@ -14,6 +14,11 @@ describe("live transaction observations", () => {
     expect(feed.reconcile([], 101)).toEqual([{ id, kind: "unknown", outputTotalSompi: null, accepted: null, timestampMs: "1700000000000" }]);
     expect(feed.reconcile([indexed(id)], 102)).toEqual([indexed(id)]);
   });
+  it("shows exact node amounts immediately without claiming acceptance", () => {
+    const feed = new LiveTransactions();
+    feed.observe({dag: {timestampMs: "1700000000000"}, txs: [{txId:id,kind:"mining_reward",outputTotalSompi:"9007199254741000"}]}, 0);
+    expect(feed.reconcile([], 1)[0]).toEqual({id,kind:"mining_reward",outputTotalSompi:"9007199254741000",accepted:null,timestampMs:"1700000000000"});
+  });
   it("retains only indexed rows in the indexed view across shorter samples", () => {
     const feed = new LiveTransactions();
     feed.observe(event([next]), 0);

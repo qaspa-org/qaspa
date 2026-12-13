@@ -17,7 +17,9 @@ export class LiveTransactions {
     for (const tx of txs.slice(-20)) {
       if (typeof tx !== "object" || tx === null || !("txId" in tx) || !hash(tx.txId)) continue;
       if (!this.pending.has(tx.txId)) {
-        this.pending.set(tx.txId, { id: tx.txId, kind: "unknown", outputTotalSompi: null,
+        const kind = "kind" in tx && (tx.kind === "mining_reward" || tx.kind === "transaction") ? tx.kind : "unknown";
+        const amount = "outputTotalSompi" in tx && typeof tx.outputTotalSompi === "string" && /^(0|[1-9][0-9]{0,19})$/.test(tx.outputTotalSompi) && BigInt(tx.outputTotalSompi) <= 18446744073709551615n ? tx.outputTotalSompi : null;
+        this.pending.set(tx.txId, { id: tx.txId, kind, outputTotalSompi: amount,
           accepted: null, timestampMs: dag.timestampMs });
       }
     }
