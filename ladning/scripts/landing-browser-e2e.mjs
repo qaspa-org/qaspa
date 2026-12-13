@@ -68,6 +68,13 @@ async function capture(page, name) {
   });
   await page.waitForTimeout(450);
   const dimensions = await page.evaluate(() => ({ width: innerWidth, document: document.documentElement.scrollWidth }));
+  if (dimensions.document > dimensions.width + 1) {
+    const overflowing = await page.evaluate(() => [...document.querySelectorAll("body *")]
+      .map(el => ({ tag: el.tagName, className: el.getAttribute("class"), right: Math.round(el.getBoundingClientRect().right), width: Math.round(el.getBoundingClientRect().width), scroll: el.scrollWidth, client: el.clientWidth }))
+      .filter(el => el.right > innerWidth + 1).sort((a,b) => b.right-a.right).slice(0,12));
+    console.error("Overflow candidates:", JSON.stringify(overflowing));
+    await page.screenshot({ path: fileURLToPath(new URL(name + "-overflow.png", out)), fullPage: true });
+  }
   assert(dimensions.document <= dimensions.width + 1, name + ": horizontal overflow " + JSON.stringify(dimensions));
   const failedImages = await page.evaluate(() => [...document.images].filter(i => !i.complete || !i.naturalWidth).map(i => i.src));
   assert.deepEqual(failedImages, []);
