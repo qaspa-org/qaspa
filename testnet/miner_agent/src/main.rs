@@ -7,10 +7,12 @@ use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
+mod bridge;
 mod config;
 mod miner;
 mod stratum;
 
+use bridge::BridgeMiner;
 use config::{Config, MiningMode};
 use miner::{Miner, MiningStats};
 use stratum::StratumMiner;
@@ -163,6 +165,37 @@ async fn main() -> anyhow::Result<()> {
 
             info!(
                 "Mining stopped. Shares found: {}, Hashrate: {:.2} H/s",
+                stats.blocks_found.load(std::sync::atomic::Ordering::Relaxed),
+                stats.hashrate()
+            );
+        }
+        MiningMode::Bridge => {
+            info!("Stratum Bridge URL: {}", config.stratum_url);
+            info!("Worker: {}", config.stratum_worker);
+            if let Some(oracle) = &config.bridge_node_oracle {
+                validate_grpc_url(oracle)?;
+                info!("Test fixture node oracle: {}", mask_grpc_url(oracle));
+            }
+
+            let bridge_miner = BridgeMiner::new(config);
+            let stats = bridge_miner.stats_arc();
+
+            let miner_ref = &bridge_miner;
+            tokio::select! {
+                result = bridge_miner.run() => {
+                    result?;
+                }
+                result = serve_stats(stats_listener, stats.clone()) => {
+                    result.context("Stats API stopped")?;
+                }
+                _ = tokio::signal::ctrl_c() => {
+                    info!("Received Ctrl+C, stopping miner...");
+                    miner_ref.stop();
+                }
+            }
+
+            info!(
+                "Mining stopped. Submissions the Bridge accepted: {}, Hashrate: {:.2} H/s",
                 stats.blocks_found.load(std::sync::atomic::Ordering::Relaxed),
                 stats.hashrate()
             );

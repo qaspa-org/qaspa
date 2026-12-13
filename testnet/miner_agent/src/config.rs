@@ -7,15 +7,17 @@ pub enum MiningMode {
     /// Solo mining via gRPC directly to node
     #[default]
     Solo,
-    /// Pool mining via Stratum protocol
+    /// Pool mining via Stratum protocol (the Services pool wire and test target)
     Pool,
+    /// Generic software client of the Stratum Bridge (`bridge/`): its notify layout, nonce prefix and target base
+    Bridge,
 }
 
 /// Miner Agent - PoW miner for testnet
 #[derive(Parser, Debug, Clone)]
 #[command(author, version, about)]
 pub struct Config {
-    /// Mining mode: solo (gRPC to node) or pool (Stratum)
+    /// Mining mode: solo (gRPC to node), pool (Services pool Stratum) or bridge (Stratum Bridge)
     #[arg(long, env = "MINING_MODE", value_enum, default_value = "solo")]
     pub mining_mode: MiningMode,
 
@@ -23,11 +25,11 @@ pub struct Config {
     #[arg(long, env = "NODE_GRPC_URL", default_value = "grpc://localhost:16210")]
     pub node_url: String,
 
-    /// Stratum server URL (for pool mode), e.g. localhost:3333
+    /// Stratum server URL (for pool and bridge modes), e.g. localhost:3333
     #[arg(long, env = "STRATUM_URL", default_value = "localhost:3333")]
     pub stratum_url: String,
 
-    /// Worker name for Stratum (for pool mode)
+    /// Worker name for Stratum. Pool mode authorizes as `<worker>.<payout>`, bridge mode as `<payout>.<worker>`
     #[arg(long, env = "STRATUM_WORKER", default_value = "worker1")]
     pub stratum_worker: String,
 
@@ -39,13 +41,19 @@ pub struct Config {
     #[arg(long, env = "THREADS", default_value = "1")]
     pub threads: u8,
 
-    /// Target blocks per second (rate limiting, solo mode only)
+    /// Target blocks per second (rate limiting; in bridge mode, the maximum rate of share submissions)
     #[arg(long, env = "TARGET_BPS")]
     pub target_bps: Option<f64>,
 
-    /// Extra data to include in mined blocks (solo mode only)
+    /// Extra data to include in mined blocks (solo mode); with --bridge-node-oracle, the Bridge's coinbase tag
     #[arg(long, env = "EXTRA_DATA", default_value = "miner-agent")]
     pub extra_data: String,
+
+    /// Test fixture only (bridge mode): the node gRPC URL whose block template, for the same payout and coinbase tag,
+    /// must reproduce the Bridge job's pre-PoW hash. Only then is the template's consensus target also searched, so a
+    /// software CPU can produce a network-valid block through the Bridge. It does not make a CPU share at ASIC difficulty.
+    #[arg(long, env = "BRIDGE_NODE_ORACLE")]
+    pub bridge_node_oracle: Option<String>,
 
     /// Bind address for stats HTTP API (use 127.0.0.1 for a local pilot)
     #[arg(long, env = "STATS_HOST", default_value = "0.0.0.0")]
@@ -65,6 +73,16 @@ impl Config {
         anyhow::ensure!(self.threads > 0, "THREADS must be at least 1");
         if let Some(bps) = self.target_bps {
             anyhow::ensure!(bps.is_finite() && bps > 0.0, "TARGET_BPS must be finite and greater than zero");
+        }
+        if self.mining_mode == MiningMode::Bridge {
+            // The Bridge splits `<payout>.<worker>[.<extra>]` on dots: neither part may contain one.
+            anyhow::ensure!(!self.payout_address.contains('.'), "PAYOUT_ADDRESS must not contain '.' in bridge mode");
+            anyhow::ensure!(
+                !self.stratum_worker.is_empty() && !self.stratum_worker.contains('.'),
+                "STRATUM_WORKER must be non-empty and must not contain '.' in bridge mode"
+            );
+        } else {
+            anyhow::ensure!(self.bridge_node_oracle.is_none(), "BRIDGE_NODE_ORACLE is only valid in bridge mode");
         }
         Ok(())
     }
@@ -109,5 +127,29 @@ mod tests {
             config.target_bps = rate;
             config.validate().unwrap();
         }
+    }
+
+    #[test]
+    fn bridge_mode_uses_named_payout_and_worker_and_rejects_dotted_parts() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec!["miner-agent", "--mining-mode", "bridge", "--payout-address", "payout", "--stratum-worker", "rig"];
+            argv.extend_from_slice(extra);
+            Config::try_parse_from(argv).unwrap()
+        };
+        let config = parse(&["--bridge-node-oracle", "grpc://127.0.0.1:16610"]);
+        assert_eq!(
+            (config.mining_mode, config.payout_address.as_str(), config.stratum_worker.as_str()),
+            (MiningMode::Bridge, "payout", "rig")
+        );
+        config.validate().unwrap();
+        let mut dotted = config.clone();
+        dotted.stratum_worker = "a.b".into();
+        assert!(dotted.validate().is_err());
+        dotted.stratum_worker = "rig".into();
+        dotted.payout_address = "pay.out".into();
+        assert!(dotted.validate().is_err());
+        let mut pool = config;
+        pool.mining_mode = MiningMode::Pool;
+        assert!(pool.validate().is_err(), "the fixture oracle is not a pool-mode option");
     }
 }
