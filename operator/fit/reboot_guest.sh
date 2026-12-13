@@ -3,10 +3,12 @@
 # administrator (sudo -n). The controller (operator/fit/reboot_fit.sh, on the runner) copies the files in, runs
 #   reboot_guest.sh install EVIDENCE TAR SEAL COMMIT   stock Cockpit, the documented first trusted step, install, and a
 #                                                      fixture miner run that leaves the chain past genesis (then stopped)
-#   reboot_guest.sh before  EVIDENCE COMMIT KASPAD_SHA  a finished operation, the recorded state, and one operation left
-#                                                      in flight (its worker frozen) for the reboot
+#   reboot_guest.sh before  EVIDENCE COMMIT KASPAD_SHA STAGE  a finished operation, the recorded state, and one
+#                                                      operation left in flight for the reboot, its worker frozen at STAGE:
+#                                                      `submitted` (a durable reservation, not yet taken by its worker) or
+#                                                      `running` (taken: the worker holds the host lock mid-restart)
 # then reboots the guest itself, and after the guest is back runs
-#   reboot_guest.sh after   EVIDENCE COMMIT KASPAD_SHA  the same guest on a new boot: units, sealed binary, helper status,
+#   reboot_guest.sh after   EVIDENCE COMMIT KASPAD_SHA STAGE  the same guest on a new boot: units, sealed binary, helper status,
 #                                                      operations store, and a new operation that is not blocked
 # KASPAD_SHA is the sha256 of built-cli/kaspad from the sealed artifact's artifact-inputs.sha256 (the controller checks
 # that list against the seal). EVIDENCE is on the guest's disk, so the state recorded before the reboot is read back
@@ -120,7 +122,8 @@ install)
     ;;
 
 before)
-    COMMIT=${1:?commit}; KASPAD_SHA=${2:?kaspad sha256}
+    COMMIT=${1:?commit}; KASPAD_SHA=${2:?kaspad sha256}; STAGE=${3:?stage}
+    [[ "$STAGE" == submitted || "$STAGE" == running ]] || fail "stage must be submitted or running"
     # A finished operation: a synchronous restart through the helper.
     fin=$(new_id)
     set +e; sudo -n "$H" act restart --op-id "$fin" > "$EVIDENCE/op-finished-result.json"; code=$?; set -e
@@ -151,15 +154,24 @@ before)
     pass "recorded: $(grep -E '^(boot_id|machine_id|product_uuid|invocation|exe_sha|instance_id|daa|sink)=' "$STATE" | tr '\n' ' ')"
     pass "finished operation $fin: final/succeeded (exit 0)"
 
-    # An operation in flight at the reboot: submit a detached restart, then freeze its worker unit as soon as it has a
-    # process (SIGSTOP; the reboot's SIGTERM+SIGCONT ends it). The record is then pending, as at a real power cut or
-    # reboot during an operation.
+    # An operation in flight at the reboot: submit a detached restart, then freeze its worker unit (SIGSTOP; the reboot's
+    # SIGTERM+SIGCONT ends it) as soon as it has a process (`submitted`), or once it has taken the reservation and
+    # recorded it as running under the host lock (`running`). The record is then pending, as at a reboot during an
+    # operation.
     inf=$(new_id); worker=qaspa-operator-op-$inf.service
     sudo -n "$H" act restart --op-id "$inf" --detach > "$EVIDENCE/op-inflight-submit.json" 2>&1 &
     submitter=$!
     deadline=$((SECONDS + 30)); frozen=""
     while [ $SECONDS -lt $deadline ]; do
         pid=$(systemctl show "$worker" -p MainPID --value 2>/dev/null || echo 0)
+        if [ "$STAGE" = running ] && [ -n "$pid" ] && [ "$pid" != 0 ]; then
+            op_view "$inf"
+            case "$(field operation.state <<<"$OP_OUT")/$(field operation.submitted <<<"$OP_OUT")" in
+            pending/False) ;;
+            pending/*|/*) sleep 0.01; continue ;;
+            *) fail "operation $inf finished before its worker could be frozen while running: $OP_OUT" ;;
+            esac
+        fi
         if [ -n "$pid" ] && [ "$pid" != 0 ] && sudo -n systemctl kill --signal=SIGSTOP "$worker" 2>/dev/null; then
             frozen=$pid; break
         fi
@@ -169,8 +181,9 @@ before)
     [ -n "$frozen" ] || fail "worker $worker of the in-flight operation never had a process within 30 s"
     op_view "$inf"; echo "$OP_OUT" > "$EVIDENCE/op-inflight-before.json"
     inf_op=$(field operation <<<"$OP_OUT")
-    [ "$OP_CODE" = 0 ] && [ "$(field state <<<"$inf_op")" = pending ] \
-        || fail "operation $inf was not in flight before the reboot (it finished before its worker was frozen): exit $OP_CODE $OP_OUT"
+    want_submitted=True; [ "$STAGE" = submitted ] || want_submitted=False
+    [ "$OP_CODE" = 0 ] && [ "$(field state <<<"$inf_op")" = pending ] && [ "$(field submitted <<<"$inf_op")" = "$want_submitted" ] \
+        || fail "operation $inf was not in flight at stage $STAGE before the reboot (it finished before its worker was frozen): exit $OP_CODE $OP_OUT"
     # While it is in flight, a new mutation is refused as a conflict.
     set +e; sudo -n "$H" act restart --op-id "$(new_id)" > "$EVIDENCE/act-during-inflight.json"; code=$?; set -e
     [ "$code" = 4 ] || fail "a new act while $inf is in flight: exit $code, expected 4 (conflict): $(cat "$EVIDENCE/act-during-inflight.json")"
@@ -180,7 +193,7 @@ before)
     ;;
 
 after)
-    COMMIT=${1:?commit}; KASPAD_SHA=${2:?kaspad sha256}
+    COMMIT=${1:?commit}; KASPAD_SHA=${2:?kaspad sha256}; STAGE=${3:?stage}
     [ -f "$STATE" ] || fail "no state recorded before the reboot ($STATE)"
     b() { grep "^$1=" "$STATE" | head -n 1 | cut -d= -f2-; }
     now_ids=$(guest_ids); echo "$now_ids" > "$EVIDENCE/guest-ids-after.txt"
@@ -240,7 +253,10 @@ print(" ".join(ids))' || true)
         [ "$(field "$k" <<<"$o")" = "$(field "$k" <<<"$was")" ] || fail "in-flight operation $inf: $k changed: $(field "$k" <<<"$was") -> $(field "$k" <<<"$o")"
     done
     [ "$(field boot_id <<<"$o")" = "$(b boot_id)" ] || fail "in-flight operation $inf is not bound to the previous boot"
-    pass "in-flight operation $inf: uncertain (exit 5) with the previous boot ID, message \"$(field message <<<"$o")\""
+    if [ "$STAGE" = submitted ]; then want="the submitted worker ended or never started before taking the operation; re-observe the unit state"
+    else want="the operation worker ended before recording a final result; re-observe the unit state"; fi
+    [ "$(field message <<<"$o")" = "$want" ] || fail "in-flight operation $inf ($STAGE): message \"$(field message <<<"$o")\", expected \"$want\""
+    pass "in-flight operation $inf (frozen $STAGE): uncertain (exit 5) with the previous boot ID, message \"$(field message <<<"$o")\""
     inv=$(prop InvocationID)
     set +e; out=$(sudo -n "$H" act restart --op-id "$inf" --detach); code=$?; set -e
     echo "$out" > "$EVIDENCE/op-inflight-repeat.json"
