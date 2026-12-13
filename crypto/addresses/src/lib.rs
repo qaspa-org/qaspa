@@ -490,7 +490,7 @@ impl TryFrom<&str> for Address {
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value.split_once(':') {
             Some((prefix, payload)) => {
-                let prefix = prefix.try_into()?;
+                let prefix: Prefix = prefix.try_into()?;
                 if prefix.is_compact_pq() {
                     return Err(AddressError::BadPayload);
                 }
