@@ -62,7 +62,9 @@ async function verifyGraph(page){
       if(live){
         const all=new Map([...observedHeaders(),...observed.flatMap(s=>s.blocks)].map(b=>[b.hash,b]));
         const hashes=new Set(graph.hashes);
-        if(graph.hashes.length>0&&graph.hashes.length<=64&&graph.hashes.every(h=>all.has(h))){
+        const minimumBlocks=observed.at(-1)?.blocks.length??0;
+        const indexedCountKnown=graph.count===null||observed.some(snapshot=>graph.count===snapshot.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","));
+        if(minimumBlocks>0&&graph.hashes.length>=minimumBlocks&&graph.hashes.length<=64&&indexedCountKnown&&graph.hashes.every(h=>all.has(h))){
           const edges=graph.hashes.flatMap(h=>all.get(h).parents.filter(parent=>hashes.has(parent)).map(parent=>parent+":"+h)).sort();
           if(JSON.stringify(graph.edges)===JSON.stringify(edges)){assert.equal(graph.engine,"kaspa-graph-inspector");return graph;}
         }
@@ -115,7 +117,10 @@ try {
       assert(!(await readGraph(preview)).hashes.includes(newBlock.hash),"wrong genesis ignored");
       const started=Date.now();
       wake(newBlock.hash,{...newBlock,genesis:nextFixture.genesis,session:"a".repeat(32)});
-      await preview.waitForFunction(({s,h})=>JSON.parse(document.querySelector(s).dataset.renderedGraph).hashes.includes(h),{s:canvasSelector,h:newBlock.hash},{timeout:2500});
+      await preview.waitForFunction(({s,h})=>{
+        const visible=document.querySelector(s)?.dataset.visibleBlocks;
+        return visible&&JSON.parse(visible).some(block=>block.hash===h);
+      },{s:canvasSelector,h:newBlock.hash},{timeout:2500});
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),initialPreview.count,"node header did not change indexed count");
       assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345 QASPA");
       step=1; wake(newBlock.hash);
@@ -213,8 +218,14 @@ try {
     const next=await verifyGraph(page);
     if(live){
       assert(socketEvents()>eventsBeforeMining,"real node Socket.IO block events reached browser after mining started");
+      const shown=await page.waitForFunction(({s,old})=>{
+        const raw=document.querySelector(s)?.dataset.visibleBlocks;
+        return raw&&JSON.parse(raw).find(block=>!old.includes(block.hash))?.hash;
+      },{s:canvasSelector,old:initial.hashes},{timeout:20_000});
+      const visibleHash=await shown.jsonValue();
+      await shown.dispose();
       const emitted=new Set(observedHeaders().map(b=>b.hash));
-      assert(next.hashes.some(h=>!initial.hashes.includes(h)&&emitted.has(h)),"actual node header rendered before REST recovery");
+      assert(emitted.has(visibleHash),"actual new node header is visible in the KGI viewport before REST recovery");
       outage=false;
       await status(page,"live").waitFor({timeout:60_000});
     }
