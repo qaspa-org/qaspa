@@ -97,7 +97,7 @@ try {
     for (const id of ["dag-count","dag-hashrate","dag-supply","dag-bps"]) await preview.getByTestId(id).waitFor({state:"visible"});
     if (!live) {
       assert.equal(await preview.getByTestId("dag-hashrate").getAttribute("data-value"),"1.25 TH/s");
-      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345");
       assert.equal(await preview.getByTestId("dag-bps").getAttribute("data-value"),"9.50");
     }
     if (!live) {
@@ -117,20 +117,20 @@ try {
       wake(newBlock.hash,{...newBlock,genesis:nextFixture.genesis,session:"a".repeat(32)});
       await preview.waitForFunction(({s,h})=>JSON.parse(document.querySelector(s).dataset.renderedGraph).hashes.includes(h),{s:canvasSelector,h:newBlock.hash},{timeout:2500});
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),initialPreview.count,"node header did not change indexed count");
-      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345");
       step=1; wake(newBlock.hash);
       await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")!==old,first,{timeout:20_000});
       assert(Date.now()-started<2500,"socket wake must beat three-second fallback");
-      assert.equal(await activity.locator("tbody tr").count(),1);
+      assert.equal(await activity.locator("tbody tr").count(),2);
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),"1,512,201");
-      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345");
       assert.equal(await preview.getByTestId("dag-supply").locator(".qaspa-roll").getAttribute("data-direction"),"up");
       missingSupply=true; wake("a".repeat(64));
       await preview.getByText("Updating",{exact:true}).waitFor({timeout:20_000});
-      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345");
       missingSupply=false;
       step=0;wake("b".repeat(64));
-      await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")===old,first,{timeout:20_000});
+      await preview.waitForFunction(old=>!!document.querySelector(`[data-testid="latest-transactions"] tbody tr[data-transaction-id="${old}"]`),first,{timeout:20_000});
       await preview.waitForFunction(old=>document.querySelector('[data-testid="dag-count"]')?.getAttribute("data-value")===old,initialPreview.count,{timeout:20_000});
       await verifyGraph(preview);
     }

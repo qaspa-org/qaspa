@@ -29,6 +29,14 @@ describe("live transaction observations", () => {
     feed.reset();
     expect(feed.indexed()).toEqual([]);
   });
+  it("retains the newest rows when timestamps tie or an older block arrives", () => {
+    const feed = new LiveTransactions();
+    const ids = Array.from({length: 9}, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+    feed.observe(event(ids.slice(0, 8)), 0);
+    feed.observe(event([ids[8]!]), 1);
+    feed.observe({dag:{timestampMs:"1"},txs:[{txId:"f".repeat(64)}]},2);
+    expect(feed.reconcile([], 3).map(row => row.id)).toEqual([...ids].reverse().slice(0,8));
+  });
   it("deduplicates events, retains provisional rows and clears on reset", () => {
     const feed = new LiveTransactions();
     feed.observe(event([id]), 0);
