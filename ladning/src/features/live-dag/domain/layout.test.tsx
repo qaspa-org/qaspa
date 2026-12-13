@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { layoutDag, centeredIndex } from "./layout";
-import { formatUnsigned, parseDagSnapshot } from "./snapshot";
+import { formatUnsigned, parseDagSnapshot, snapshotLifetime } from "./snapshot";
 const a="a".repeat(64), b="b".repeat(64), c="c".repeat(64), d="d".repeat(64), outside="e".repeat(64);
 const now="2026-12-13T19:00:00.000Z";
 const block=(hash:string,daaScore:string,parents:string[])=>({hash,daaScore,timestampMs:"1797188400000",parents});
@@ -24,10 +24,20 @@ describe("live DAG domain",()=>{
       expect(Math.min(...ys) + Math.max(...ys)).toBe(0);
     }
   });
+  it("bounds freshness even for a late response or a future timestamp",()=>{
+    const snapshot=parseDagSnapshot(sample);
+    const observed=Date.parse(now);
+    expect(snapshotLifetime(snapshot,observed+14_000)).toBe(1000);
+    expect(snapshotLifetime(snapshot,observed+15_000)).toBe(0);
+    expect(snapshotLifetime(snapshot,observed-31_000)).toBe(0);
+    expect(snapshotLifetime(snapshot,observed-1000)).toBe(15_000);
+  });
   it("rejects invalid sources, duplicate blocks, missing parents and unsafe numerical formats",()=>{
     const invalid=[
       {...sample,network:"kaspa-mainnet"},
       {...sample,indexedBlocks:42},
+      {...sample,indexedBlocks:"1"},
+      {...sample,observedAt:"tomorrow"},
       {...sample,indexedBlocks:"18446744073709551616"},
       {...sample,blocks:[sample.blocks[0],sample.blocks[0]]},
       {...sample,blocks:[block(d,"2",[])]},

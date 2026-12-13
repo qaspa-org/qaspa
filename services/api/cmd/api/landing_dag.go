@@ -89,7 +89,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 			logger.Warn("landing snapshot unavailable", zap.Error(err))
 			return nil, err
 		}
-		if _, status := ready(ctx); status != http.StatusOK {
+		if observation, status := ready(ctx); status != http.StatusOK || observation.Coverage["network_name"] != "kaspa-devnet" {
 			return nil, errors.New("index no longer ready")
 		}
 		return snapshot, nil
@@ -114,7 +114,9 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 	var identityOK bool
 	if err := tx.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM vars WHERE key='history_start_hash' AND value=$1)
-		AND EXISTS (SELECT 1 FROM vars WHERE key='history_from_genesis' AND value='true')`, genesis).Scan(&identityOK); err != nil { return nil, err }
+		AND EXISTS (SELECT 1 FROM vars WHERE key='history_from_genesis' AND value='true')
+		AND EXISTS (SELECT 1 FROM vars WHERE key='network_name' AND value='kaspa-devnet')
+		AND NOT EXISTS (SELECT 1 FROM vars WHERE key='index_incomplete_reason' AND value <> '')`, genesis).Scan(&identityOK); err != nil { return nil, err }
 	if !identityOK { return nil, errors.New("index identity changed") }
 	rows, err := tx.Query(ctx, `WITH recent AS (
 		SELECT hash, daa_score, timestamp FROM blocks
@@ -153,8 +155,12 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 		newScore, _ := strconv.ParseUint(blocks[0].DAAScore, 10, 64)
 		oldCount, _ := strconv.ParseUint(previous.IndexedBlocks, 10, 64)
 		if newScore >= oldScore && oldCount >= uint64(len(blocks)) {
-			snapshot.IndexedBlocks = previous.IndexedBlocks
-			snapshot.CountObservedAt = previous.CountObservedAt
+			var oldTipExists bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM blocks WHERE hash=$1)", previous.Blocks[0].Hash).Scan(&oldTipExists); err != nil { return nil, err }
+			if oldTipExists {
+				snapshot.IndexedBlocks = previous.IndexedBlocks
+				snapshot.CountObservedAt = previous.CountObservedAt
+			}
 		}
 	}
 	if snapshot.IndexedBlocks == "" {

@@ -29,6 +29,9 @@ export function LiveDagPanel({ source = fetchDagSnapshot }: { source?: DagSource
   const selected = snapshot && selection?.genesis === snapshot.genesis ? snapshot.blocks.find(b => b.hash === selection.hash) : undefined;
   const latest = snapshot?.blocks.reduce<string>((best,b)=>BigInt(b.daaScore)>BigInt(best)?b.daaScore:best,"0");
   useEffect(() => {
+    if (selection && !selected) { setSelection(null); setCamera(initialCamera); }
+  }, [selection, selected]);
+  useEffect(() => {
     if (!expanded) return;
     const d = dialog.current;
     if (!d) return;
@@ -41,8 +44,8 @@ export function LiveDagPanel({ source = fetchDagSnapshot }: { source?: DagSource
   function select(hash: string) { if(snapshot) setSelection({ genesis: snapshot.genesis, hash }); }
   function pan(x: number, y: number) { setCamera(c => ({ ...c, x: Math.max(-5000, Math.min(5000,c.x+x)), y: Math.max(-5000,Math.min(5000,c.y+y)) })); }
   function zoom(by: number) { setCamera(c=>({ ...c, zoom: Math.max(.5,Math.min(3,c.zoom+by)) })); }
-  const statusLine = <div className="qaspa-dag__status" data-status={status} role="status">
-    <span className="qaspa-dag__dot" aria-hidden="true"/><strong>{labels[status]}</strong>
+  const statusLine = <div className="qaspa-dag__status" data-status={status}>
+    <span className="qaspa-dag__dot" aria-hidden="true"/><strong role="status">{labels[status]}</strong>
     <span>Qaspa DevNet · controlled development network</span>
     {snapshot && <time dateTime={snapshot.observedAt}>Updated {timeLabel(snapshot.observedAt)}</time>}
   </div>;
@@ -62,7 +65,7 @@ export function LiveDagPanel({ source = fetchDagSnapshot }: { source?: DagSource
           <div><dt>Blocks in window</dt><dd>{snapshot?.blocks.length ?? "—"}</dd><small>Recent indexed DAG</small></div>
         </dl>
       </div>
-      <p className="qaspa-dag__note">Controlled DevNet, not a public testnet or mainnet. Indexed totals can change after a reset. Lines show direct parents inside the displayed window.</p>
+      <p className="qaspa-dag__note">Controlled DevNet, not a public testnet or mainnet. Indexed totals include genesis and can change after a reset. Lines show direct parents inside the displayed window.</p>
       <dialog ref={dialog} className="qaspa-dag__dialog" aria-label="Live BlockDAG explorer" onCancel={e=>{e.preventDefault();close();}}>
         {expanded && <>
           <header><h2>Live BlockDAG</h2><button type="button" onClick={close} autoFocus>Close <span aria-hidden="true">×</span></button></header>

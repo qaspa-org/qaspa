@@ -42,7 +42,7 @@ func TestLandingDAGProjection_Integration(t *testing.T) {
 	db.InsertBlock(t,a,1,1)
 	db.InsertBlock(t,b,1,1)
 	db.InsertBlock(t,c,2,2)
-	for k,v:=range map[string]string{"history_start_hash":genesis,"history_from_genesis":"true"}{
+	for k,v:=range map[string]string{"history_start_hash":genesis,"history_from_genesis":"true","network_name":"kaspa-devnet"}{
 		if _,err:=db.Pool.Exec(ctx,"INSERT INTO vars(key,value) VALUES ($1,$2)",k,v);err!=nil{t.Fatal(err)}
 	}
 	for _,pair:=range [][2]string{{a,genesis},{b,genesis},{c,a},{c,b}}{

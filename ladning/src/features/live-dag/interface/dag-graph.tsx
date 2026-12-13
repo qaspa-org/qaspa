@@ -34,6 +34,8 @@ export function DagGraph({ snapshot, interactive, camera, selected, onSelect }: 
   const height = viewport.height / scale;
   const x = axisStart(layout.minX, layout.width, width, camera.x, true);
   const y = axisStart(layout.minY, layout.height, height, camera.y);
+  const isVisible = (px: number, py: number) =>
+    px + 17 >= x && px - 17 <= x + width && py + 17 >= y && py - 17 <= y + height;
   return (
     <svg ref={svg} className="qaspa-dag__svg" data-testid="dag-graph" data-viewport-width={viewport.width} data-viewport-height={viewport.height} viewBox={`${x} ${y} ${width} ${height}`} role={interactive ? "group" : "img"} aria-label="Recent Qaspa DevNet blocks and their direct parent relationships">
       {layout.edges.map(({ from, to }) => (
@@ -41,9 +43,10 @@ export function DagGraph({ snapshot, interactive, camera, selected, onSelect }: 
           d={`M ${from.x} ${from.y} C ${(from.x + to.x)/2} ${from.y}, ${(from.x + to.x)/2} ${to.y}, ${to.x} ${to.y}`} className="qaspa-dag__edge" />
       ))}
       {layout.points.map(({ x: px, y: py, block }) => (
-        <g key={block.hash} transform={`translate(${px} ${py})`} data-block-hash={block.hash} data-selected={selected === block.hash || undefined}
-          className="qaspa-dag__node" role={interactive ? "button" : undefined} tabIndex={interactive ? 0 : undefined}
-          aria-label={interactive ? "Inspect block " + block.hash : undefined}
+        <g key={block.hash} transform={`translate(${px} ${py})`} data-block-hash={block.hash} data-selected={selected === block.hash || undefined} data-visible={isVisible(px,py)}
+          className="qaspa-dag__node" role={interactive && isVisible(px,py) ? "button" : undefined} tabIndex={interactive && isVisible(px,py) ? 0 : undefined}
+          aria-label={interactive && isVisible(px,py) ? "Inspect block " + block.hash : undefined}
+          aria-hidden={!isVisible(px,py) || undefined}
           onClick={interactive ? () => onSelect(block.hash) : undefined}
           onKeyDown={interactive ? e => { if(e.key === "Enter" || e.key === " "){ e.preventDefault(); onSelect(block.hash); } } : undefined}>
           <rect x={-17} y={-17} width={34} height={34} rx={6} />

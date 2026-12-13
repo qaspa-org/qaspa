@@ -1,11 +1,28 @@
-import { DAG_MAX_AGE_MS, parseDagSnapshot, type DagSource } from "../domain/snapshot";
+import { parseDagSnapshot, type DagSource } from "../domain/snapshot";
+
+const MAX_BYTES = 512_000;
 export const fetchDagSnapshot: DagSource = async (signal) => {
-  const response = await fetch("/api/landing-dag", { signal, cache: "no-store", headers: { Accept: "application/json" } });
-  if (!response.ok) throw new Error("DAG source unavailable");
-  const body = await response.text();
-  if (body.length > 512_000) throw new Error("DAG response too large");
-  const snapshot = parseDagSnapshot(JSON.parse(body));
-  const age = Date.now() - Date.parse(snapshot.observedAt);
-  if (age > DAG_MAX_AGE_MS || age < -30_000) throw new Error("DAG source timestamp not current");
-  return snapshot;
+  const response = await fetch("/api/landing-dag", {
+    signal, cache: "no-store", redirect: "error", headers: { Accept: "application/json" },
+  });
+  if (!response.ok || !response.body || !response.headers.get("content-type")?.toLowerCase().includes("application/json"))
+    throw new Error("DAG source unavailable");
+  // Bound bytes while reading, not after allocating an unbounded response.
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0, body = "";
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BYTES) throw new Error("DAG response too large");
+      body += decoder.decode(value, {stream:true});
+    }
+    body += decoder.decode();
+  } finally {
+    // cancel on invalid or oversized data, then release the reader in every path.
+    try { await reader.cancel(); } finally { reader.releaseLock(); }
+  }
+  return parseDagSnapshot(JSON.parse(body));
 };

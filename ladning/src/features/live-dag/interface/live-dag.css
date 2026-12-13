@@ -29,7 +29,7 @@
 .qaspa-dag__metrics dd { margin:.35rem 0; font-size:clamp(1.35rem,3vw,2rem); font-weight:700; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .qaspa-dag__metrics small { color:var(--rr-home-soft); font-size:.68rem; }
 .qaspa-dag__note { margin-top:.9rem; }
-.qaspa-dag__dialog { position:fixed; inset:0; margin:auto; width:min(100vw - 1.5rem,86rem); max-width:none; max-height:calc(100dvh - 1.5rem); height:calc(100dvh - 1.5rem); overflow:auto; padding:1rem; }
+.qaspa-dag__dialog { position:fixed; inset:0; margin:auto; width:min(calc(100vw - 1.5rem),86rem); max-width:none; max-height:calc(100dvh - 1.5rem); height:calc(100dvh - 1.5rem); overflow:auto; padding:1rem; }
 .qaspa-dag__dialog[open] { display:flex; flex-direction:column; }
 .qaspa-dag__dialog::backdrop { background:rgba(3,10,15,.82); }
 .qaspa-dag__dialog > header { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
