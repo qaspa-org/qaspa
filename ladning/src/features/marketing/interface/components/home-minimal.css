@@ -498,3 +498,8 @@
       transparent 100%
     );
 }
+
+/* Keep small comparison labels legible in both themes. */
+[data-theme="light"] .rr-home-compare__col[data-tone="legacy"] { --tone:var(--rr-color-red); }
+[data-theme="light"] .rr-home-compare__marker-label { fill:var(--rr-color-red); }
+[data-theme="light"] .rr-home-shield__tag--attack { color:var(--rr-color-red); }

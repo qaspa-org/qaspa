@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
+import { evidenceDirectory } from "./evidence-dir.mjs";
 import { chromium } from "playwright-core";
 import { startServer } from "./serve-export.mjs";
 import { dagFixture, hash } from "./dag-fixture.mjs";
 
 const live = process.env.LIVE_DAG_API;
 if (live && !/^http:\/\/127\.0\.0\.1:\d+$/.test(live)) throw new Error("Live qualification requires the local disposable API");
-const output = new URL("../visual-qa/", import.meta.url);
-await mkdir(output,{recursive:true});
-await rm(new URL(live?"dag-live-result.json":"dag-result.json",output),{force:true});
+const output = await evidenceDirectory(live?"dag-live":"dag-fixture");
 let step=0, outage=false, requests=0, inFlight=0, maxInFlight=0;
 let lastSnapshot=null;
 const observed=[];

@@ -10,6 +10,7 @@
 'use client';
 
 import { useEffect, useRef, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react';
+import { useWebGLRevision } from "./use-webgl-revision";
 import './swarm-cursor.css';
 
 export type SwarmShape = 'dot' | 'streak' | 'square';
@@ -156,7 +157,12 @@ const link = (gl: WebGL2RenderingContext): Program | null => {
   const vertex = compile(gl, gl.VERTEX_SHADER, VERTEX);
   const fragment = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT);
   const program = gl.createProgram();
-  if (!vertex || !fragment || !program) return null;
+  if (!vertex || !fragment || !program) {
+    if (vertex) gl.deleteShader(vertex);
+    if (fragment) gl.deleteShader(fragment);
+    if (program) gl.deleteProgram(program);
+    return null;
+  }
   gl.attachShader(program, vertex);
   gl.attachShader(program, fragment);
   gl.linkProgram(program);
@@ -260,7 +266,8 @@ const SwarmCursor = ({
     dpr
   };
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
+  const contextRevision = useWebGLRevision(canvasRef);
+  useEffect(() => { settingsRef.current = settings; });
 
   useEffect(() => {
     const container = containerRef.current;
@@ -272,7 +279,7 @@ const SwarmCursor = ({
       depth: false,
       stencil: false
     });
-    if (!container || !canvas || !gl) return undefined;
+    if (!container || !canvas || !gl || gl.isContextLost()) return undefined;
     const shader = link(gl);
     if (!shader) return undefined;
     const u = shader.uniforms;
@@ -354,7 +361,7 @@ const SwarmCursor = ({
     const ping = { age: 10, x: 0, y: 0 };
     let hovered: Element | null = null;
     let time = 0;
-    let presence = 1;
+    let presence = settingsRef.current.idle === 'hide' ? 0 : 1;
     let introClock = settingsRef.current.intro && !reduce ? 0 : 1;
     let raf = 0;
     let last = 0;
@@ -743,6 +750,7 @@ const SwarmCursor = ({
     };
 
     const draw = () => {
+      if (gl.isContextLost()) return;
       const s = settingsRef.current;
       const n = s.count;
       const fade = introClock * introClock * (3 - 2 * introClock) * presence;
@@ -834,6 +842,7 @@ const SwarmCursor = ({
     };
 
     const resize = () => {
+      if (gl.isContextLost()) return;
       const s = settingsRef.current;
       view.width = Math.max(1, container.clientWidth);
       view.height = Math.max(1, container.clientHeight);
@@ -858,6 +867,7 @@ const SwarmCursor = ({
 
     const frame = (now: number) => {
       raf = 0;
+      if (gl.isContextLost()) return;
       if (!visible || document.hidden) return;
       const s = settingsRef.current;
       const dt = last ? clamp((now - last) / 1000, 0.001, 1 / 30) : 1 / 60;
@@ -875,6 +885,13 @@ const SwarmCursor = ({
       hovered = findTarget();
       updateAnchor(s, dt);
       setHidden(s.hideCursor && pointer.inside);
+      if (s.idle === 'hide' && !pointer.inside && presence < 0.002 && burst.age >= 1.2 && ping.age >= 1.2) {
+        presence = 0;
+        last = 0;
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        return;
+      }
       stir(s, dt, ease);
       flow(s, dt);
       move(s, dt / 2, ease);
@@ -884,7 +901,7 @@ const SwarmCursor = ({
     };
 
     function wake() {
-      if (!raf && visible && !document.hidden) raf = requestAnimationFrame(frame);
+      if (!raf && visible && !document.hidden && !gl.isContextLost()) raf = requestAnimationFrame(frame);
     }
 
     const locate = (event: PointerEvent) => {
@@ -899,12 +916,14 @@ const SwarmCursor = ({
       pointer.x = x;
       pointer.y = y;
       pointer.inside = inside;
+      wake();
     };
 
     const onPointerDown = (event: PointerEvent) => {
       const s = settingsRef.current;
       const { x, y, inside } = locate(event);
       if (!inside || !s.enabled || reduce || s.clickEffect === 'none') return;
+      wake();
       const reachOut = s.spread * 2.2;
       if (s.clickEffect === 'pulse') {
         ping.x = x;
@@ -942,11 +961,12 @@ const SwarmCursor = ({
     };
 
     const onPointerUp = (event: PointerEvent) => {
-      if (event.pointerType !== 'mouse') pointer.inside = false;
+      if (event.pointerType !== 'mouse') { pointer.inside = false; wake(); }
     };
 
     const onPointerLeave = () => {
       pointer.inside = false;
+      wake();
     };
 
     const onVisibility = () => {
@@ -993,7 +1013,7 @@ const SwarmCursor = ({
       gl.deleteProgram(shader.program);
       if (!canvas.isConnected) gl.getExtension('WEBGL_lose_context')?.loseContext();
     };
-  }, []);
+  }, [contextRevision]);
 
   useEffect(() => {
     wakeRef.current?.();

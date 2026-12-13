@@ -2,7 +2,7 @@
 // @ts-nocheck - third-party source kept unchanged; it predates our noUncheckedIndexedAccess setting.
 /**
  * AnimatedContent from React Bits (https://reactbits.dev, registry item
- * AnimatedContent-TS-CSS) by David Haz, copied unchanged apart from these headers.
+ * AnimatedContent-TS-CSS) by David Haz, adapted to keep server content visible.
  * License: MIT + Commons Clause. It is used here as part of an application;
  * the component itself must not be sold or redistributed standalone. Full
  * license text: ./LICENSE.md. See also NOTICE.
@@ -249,7 +249,7 @@ const AnimatedContent = ({
   ]);
 
   return (
-    <div ref={ref} className={className} style={{ visibility: 'hidden', ...style }} {...props}>
+    <div ref={ref} className={className} style={style} {...props}>
       {children}
     </div>
   );

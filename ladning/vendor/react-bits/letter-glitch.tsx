@@ -10,6 +10,7 @@
 'use client';
 
 import { useEffect, useRef, type CSSProperties, type HTMLAttributes } from 'react';
+import { useWebGLRevision } from "./use-webgl-revision";
 import './letter-glitch.css';
 
 export type ClickEffect = 'tear' | 'burst' | 'none';
@@ -207,7 +208,12 @@ const link = (gl: WebGL2RenderingContext): Program | null => {
   const vertex = compile(gl, gl.VERTEX_SHADER, VERTEX);
   const fragment = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT);
   const program = gl.createProgram();
-  if (!vertex || !fragment || !program) return null;
+  if (!vertex || !fragment || !program) {
+    if (vertex) gl.deleteShader(vertex);
+    if (fragment) gl.deleteShader(fragment);
+    if (program) gl.deleteProgram(program);
+    return null;
+  }
   gl.attachShader(program, vertex);
   gl.attachShader(program, fragment);
   gl.linkProgram(program);
@@ -281,7 +287,8 @@ const LetterGlitch = ({
     dpr
   };
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
+  const contextRevision = useWebGLRevision(canvasRef);
+  useEffect(() => { settingsRef.current = settings; });
 
   useEffect(() => {
     const container = containerRef.current;
@@ -293,7 +300,7 @@ const LetterGlitch = ({
       depth: false,
       stencil: false
     });
-    if (!container || !canvas || !gl) return undefined;
+    if (!container || !canvas || !gl || gl.isContextLost()) return undefined;
 
     const program = link(gl);
     if (!program) return undefined;
@@ -314,9 +321,29 @@ const LetterGlitch = ({
     const atlas = document.createElement('canvas');
     const atlasContext = atlas.getContext('2d');
     const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-    if (!atlasContext) return undefined;
+    if (!atlasContext) {
+      gl.deleteTexture(atlasTexture);
+      gl.deleteTexture(stateTexture);
+      gl.deleteVertexArray(vao);
+      gl.deleteProgram(program.program);
+      return undefined;
+    }
 
     const colorCache = new Map<string, number[]>();
+    const backgroundCache = new Map<string, number[]>();
+    const parseBackground = (value: string) => {
+      const cached = backgroundCache.get(value);
+      if (cached) return cached;
+      if (!probe) return [0, 0, 0, 0];
+      probe.clearRect(0, 0, 1, 1);
+      probe.fillStyle = 'transparent';
+      probe.fillStyle = value;
+      probe.fillRect(0, 0, 1, 1);
+      const [r,g,b,a] = probe.getImageData(0, 0, 1, 1).data;
+      const rgba = [r / 255, g / 255, b / 255, a / 255];
+      backgroundCache.set(value, rgba);
+      return rgba;
+    };
     const parse = (value: string): number[] => {
       const key = String(value);
       const cached = colorCache.get(key);
@@ -811,6 +838,7 @@ const LetterGlitch = ({
 
     const frame = (now: number) => {
       raf = 0;
+      if (gl.isContextLost()) return;
       if (resizePending) {
         resizePending = false;
         applyResize();
@@ -877,8 +905,8 @@ const LetterGlitch = ({
       gl.uniform1f(u.uFlow, s.flow);
       gl.uniform1f(u.uFlowScale, Math.max(canvas.width, canvas.height) * 0.32);
       if (s.backgroundColor) {
-        const [r, g, b] = parse(s.backgroundColor);
-        gl.uniform4f(u.uBackground, r, g, b, 1);
+        const [r, g, b, a] = parseBackground(s.backgroundColor);
+        gl.uniform4f(u.uBackground, r * a, g * a, b * a, a);
       } else {
         gl.uniform4f(u.uBackground, 0, 0, 0, 0);
       }
@@ -896,7 +924,7 @@ const LetterGlitch = ({
     };
 
     function wake() {
-      if (!raf && visible && !document.hidden) raf = requestAnimationFrame(frame);
+      if (!raf && visible && !document.hidden && !gl.isContextLost()) raf = requestAnimationFrame(frame);
     }
 
     let resizePending = false;
@@ -1001,7 +1029,7 @@ const LetterGlitch = ({
       gl.deleteProgram(program.program);
       if (!canvas.isConnected) gl.getExtension('WEBGL_lose_context')?.loseContext();
     };
-  }, []);
+  }, [contextRevision]);
 
   useEffect(() => {
     wakeRef.current?.();

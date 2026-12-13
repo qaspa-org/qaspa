@@ -10,6 +10,7 @@
 'use client';
 
 import { useEffect, useRef, type HTMLAttributes } from 'react';
+import { useWebGLRevision } from "./use-webgl-revision";
 
 import './ghost-fibers.css';
 
@@ -269,10 +270,11 @@ void main() {
   float trail = (length(p1.xy - p0.xy) + 2.0 * baseRadius) / (spacingFace + 2.0 * baseRadius);
   float crowd = sqrt(clamp(stack * trail, 0.002, 1.0));
   float fold = pow(1.0 - facing, 6.0) * uFold;
-  float endFade = smoothstep(0.5, 0.4, abs(s)) * smoothstep(1.6, 4.2, depth);
+  float endFade = (1.0 - smoothstep(0.4, 0.5, abs(s))) * smoothstep(1.6, 4.2, depth);
   float tipEnd = mix(0.6, 0.06 + 0.26 * hash11(fi * 9.137 + uPlace.w * 3.0), uTips);
-  float tip = exp(-pow((s - tipEnd) / 0.0065, 2.0)) * uTips;
-  endFade *= smoothstep(tipEnd + 0.003, tipEnd - 0.001, s);
+  float tipDistance = (s - tipEnd) / 0.0065;
+  float tip = exp(-(tipDistance * tipDistance)) * uTips;
+  endFade *= (1.0 - smoothstep(tipEnd - 0.001, tipEnd + 0.003, s));
   float appear = smoothstep(0.0, 0.12, uIntro * 1.3 - (s + 0.5) - seed * 0.12);
   float twinklePhase = hash11(fi * 13.7 + fk * 0.917 + uRibbon * 3.0);
   float twinkle = pow(max(sin(uTime * (1.2 + 2.6 * twinklePhase) * 3.0 + twinklePhase * 61.0), 0.0), 36.0) * uSparkle * (1.0 - 0.85 * uDotLength);
@@ -582,7 +584,12 @@ const link = (
   const vertex = compile(gl, gl.VERTEX_SHADER, vertexSource);
   const fragment = compile(gl, gl.FRAGMENT_SHADER, fragmentSource);
   const program = gl.createProgram();
-  if (!vertex || !fragment || !program) return null;
+  if (!vertex || !fragment || !program) {
+    if (vertex) gl.deleteShader(vertex);
+    if (fragment) gl.deleteShader(fragment);
+    if (program) gl.deleteProgram(program);
+    return null;
+  }
   gl.attachShader(program, vertex);
   gl.attachShader(program, fragment);
   gl.linkProgram(program);
@@ -725,7 +732,8 @@ const GhostFibers = ({
     dpr
   };
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
+  const contextRevision = useWebGLRevision(canvasRef);
+  useEffect(() => { settingsRef.current = settings; });
 
   useEffect(() => {
     const container = containerRef.current;
@@ -737,7 +745,7 @@ const GhostFibers = ({
       depth: false,
       stencil: false
     });
-    if (!container || !canvas || !gl) return undefined;
+    if (!container || !canvas || !gl || gl.isContextLost()) return undefined;
 
     const floatTargets = !!gl.getExtension('EXT_color_buffer_float');
     const dots = link(gl, DOT_VERTEX, DOT_FRAGMENT, DOT_UNIFORMS);
@@ -746,7 +754,12 @@ const GhostFibers = ({
     const down = link(gl, FULLSCREEN, DOWN_FRAGMENT, PASS_UNIFORMS);
     const up = link(gl, FULLSCREEN, UP_FRAGMENT, PASS_UNIFORMS);
     const composite = link(gl, FULLSCREEN, COMPOSITE_FRAGMENT, COMPOSITE_UNIFORMS);
-    if (!dots || !dust || !bright || !down || !up || !composite) return undefined;
+    if (!dots || !dust || !bright || !down || !up || !composite) {
+      for (const pass of [dots, dust, bright, down, up, composite]) {
+        if (pass) gl.deleteProgram(pass.program);
+      }
+      return undefined;
+    }
 
     const format = floatTargets ? gl.RGBA16F : gl.RGBA8;
     const makeTarget = (): Target => ({ texture: null, framebuffer: gl.createFramebuffer(), width: 0, height: 0 });
@@ -868,6 +881,7 @@ const GhostFibers = ({
     };
 
     const resize = () => {
+      if (gl.isContextLost()) return;
       const s = settingsRef.current;
       const width = Math.max(1, container.clientWidth);
       const height = Math.max(1, container.clientHeight);
@@ -898,6 +912,7 @@ const GhostFibers = ({
     };
 
     const render = () => {
+      if (gl.isContextLost()) return;
       const s = settingsRef.current;
       resolveColors(s);
       const camera = cameraFor(s);
@@ -1046,6 +1061,7 @@ const GhostFibers = ({
 
     const frame = (now: number) => {
       raf = 0;
+      if (gl.isContextLost()) return;
       if (!alive || !visible || document.hidden) return;
       const s = settingsRef.current;
       const elapsed = last ? (now - last) / 1000 : 1 / 60;
@@ -1103,7 +1119,7 @@ const GhostFibers = ({
     };
 
     const wake = () => {
-      if (!raf && alive && visible && !document.hidden) raf = requestAnimationFrame(frame);
+      if (!raf && alive && visible && !document.hidden && !gl.isContextLost()) raf = requestAnimationFrame(frame);
     };
 
     const onPointerMove = (event: PointerEvent) => {
@@ -1182,7 +1198,7 @@ const GhostFibers = ({
       });
       [dots, dust, bright, down, up, composite].forEach(entry => gl.deleteProgram(entry.program));
     };
-  }, []);
+  }, [contextRevision]);
 
   useEffect(() => {
     wakeRef.current?.();

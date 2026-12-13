@@ -2005,3 +2005,9 @@ html { scroll-padding-top: 6rem; }
 .qaspa-nav a:focus-visible, .qaspa-nav button:focus-visible { outline:2px solid var(--rr-color-focus); outline-offset:2px; }
 @media (prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
 @media (max-width:760px) { html { scroll-padding-top:8.5rem; } .qaspa-nav a { font-size:.76rem; padding-inline:.42rem; min-height:40px; } }
+
+/* Native section links: selection is visual, never a substitute for href. */
+.qaspa-nav__links { display:flex; flex-wrap:wrap; justify-content:center; gap:.15rem; padding:.15rem; border-radius:.75rem; background:rgba(79,216,245,.08); }
+.qaspa-nav__links a { color:var(--rr-color-text); transition:color .18s,background-color .18s; }
+.qaspa-nav__links a[aria-current="location"] { background:#c9ff7d; color:#08121c; }
+@media(prefers-reduced-motion:reduce) { .qaspa-nav__links a { transition:none; } }

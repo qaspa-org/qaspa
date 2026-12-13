@@ -1,7 +1,7 @@
 "use client";
 
 import { Monitor, Moon, Sun } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type ThemePreference = "dark" | "light" | "system";
 
@@ -17,14 +17,17 @@ const preferenceLabels: Record<ThemePreference, string> = {
 export function ThemeToggle(): React.ReactElement {
   const [preference, setPreference] = useState<ThemePreference>("dark");
 
+  const currentPreference = useRef<ThemePreference>("dark");
+
   useEffect(() => {
     const stored = readStoredPreference();
+    currentPreference.current = stored;
     setPreference(stored);
     applyThemePreference(stored);
 
     const media = window.matchMedia("(prefers-color-scheme: light)");
     function syncSystemTheme(): void {
-      if (readStoredPreference() === "system") applyThemePreference("system");
+      if (currentPreference.current === "system") applyThemePreference("system");
     }
 
     media.addEventListener("change", syncSystemTheme);
@@ -41,6 +44,7 @@ export function ThemeToggle(): React.ReactElement {
     const next =
       preferences[(preferences.indexOf(preference) + 1) % preferences.length] ??
       "dark";
+    currentPreference.current = next;
     setPreference(next);
     try { localStorage.setItem(storageKey, next); } catch { /* theme remains usable in private contexts */ }
     applyThemePreference(next);
@@ -60,8 +64,8 @@ export function ThemeToggle(): React.ReactElement {
 }
 
 function readStoredPreference(): ThemePreference {
-  if (typeof localStorage === "undefined") return "dark";
   try {
+    if (typeof localStorage === "undefined") return "dark";
     const stored = localStorage.getItem(storageKey);
     return isThemePreference(stored) ? stored : "dark";
   } catch { return "dark"; }
