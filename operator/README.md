@@ -149,8 +149,8 @@ if B fails or the update is interrupted. `unit.prev` is A's unit: it is written 
 starts A's node-bin, and a rollback restores it only if it does. If B runs verified but moving the Cockpit page or
 the helper link fails, the update is `failed`, the record keeps A with `update.stage=finalizing`, and the same
 update with a new ID finishes it: it re-renders B's unit from the sealed B and reloads it (no restart of the verified
-B) before the record says B. While `update.stage` is `switching` or `finalizing`, `install` refuses even the same A
-("unfinished"); finish the update first. `status` shows that transition as `install.update` (`to`, `stage`; null when
+B) before the record says B. While `update.stage` is `switching`, `finalizing` or `restoring`, `install` refuses even
+the same A ("unfinished"); finish the update first. `status` shows that transition as `install.update` (`to`, `stage`; null when
 there is none), next to `install.artifact`, which still names A until the update completes.
 
 B is placed in its own read-only `/opt/qaspa/node-bin/<B>`, the previous unit is kept in
@@ -159,8 +159,15 @@ stays stopped and runs B at its next start. Success requires an active unit with
 identity and B's commit in the node's reported version; then the helper link and the Cockpit page move to B and
 `instance.json` records B with A as `previous_artifact`. A's node-bin is kept.
 
-If B does not come up and both artifacts declare the same node DB version, A's unit is restored, B is stopped and
-A started; the outcome is still `failed`. With different DB versions A is not restarted on possibly migrated data:
+If B does not come up and both artifacts declare the same node DB version, the record first says
+`update.stage=restoring`; then A's unit is restored, B is stopped and A started. The transition is removed only when
+the installed unit is A's kept unit, the unit's running executable is A's sealed `kaspad` (`/proc/<pid>/exe` against A's
+node-bin `SHA256SUMS`) and the node verifies the expected identity; the outcome is then `failed` (exit 1: B was not
+installed, A runs verified). If restoring the unit, stopping B, starting A or that verification does not complete, or
+the record cannot be written, the result is `uncertain` (exit 5) and the record keeps `update.stage=restoring` with the
+error, shown by `status` as `install.update`. While it does, `install` is refused ("unfinished") and an update to any
+other artifact is refused ("recovery of A is unresolved"); `update` to the same B with a new operation ID uses nothing
+from B and only retries restoring A, clearing the transition once A is verified. With different DB versions A is not restarted on possibly migrated data:
 the data and the journal are kept for the existing restore path; nothing is reset or deleted. An interrupted
 update leaves its operation `uncertain`; the same ID never runs again, and a new `update` with a new ID resumes
 from the recorded stage and the actual unit (B's verified node-bin is reused, not rewritten).
@@ -208,5 +215,11 @@ write; a stale `--base-revision` is a recorded conflict (exit 4); `bridge.yaml.p
 
 Update: `update` moves the node to B; the Bridge unit keeps the node-bin it was rendered for (node-bin A is kept)
 and `status.bridge.binary.matches_installed` turns false. `bridge setup` re-renders it for the installed artifact; it
-runs B's Bridge after its next restart. An installation updated from an artifact without the Bridge has no
+runs B's Bridge after its next restart, which stays manual: nothing restarts the Bridge on its own. `status.bridge.binary`
+reports the two separately: `next_start` is the unit's `ExecStart` (`path` and `matches_installed` describe it, with
+`verified` against its node-bin `SHA256SUMS`), `running` is the process actually running, observed like the node's
+(`/proc/<pid>/exe` path and SHA-256, `verified` against the `SHA256SUMS` of the node-bin it runs from). `state` is
+`current` (running the verified next-start binary), `restart_required` (running another verified binary, e.g. A after
+setup re-rendered the unit for B; `restart_required: true`), `unverified`, `not_running`, or `unavailable` (reading the
+process image needs administrative access). The page shows both lines, "Binary (next start)" and "Binary (running)". An installation updated from an artifact without the Bridge has no
 `stratum-bridge` in node-bin; setup is refused until an artifact with the Bridge is installed or updated to.
