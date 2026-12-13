@@ -22,3 +22,6 @@
 .qaspa-explorer-live > h2 { padding-inline:.75rem; }
 .qaspa-explorer-live .qaspa-live-txs { margin-top:0; min-width:0; }
 .qaspa-explorer-live .qaspa-dag-full { background:var(--rr-home-panel); }
+
+/* Keep the content's right edge, extending the graph to the viewport's left edge. */
+.qaspa-explorer-live .qaspa-dag__preview { margin-left:calc(50% - 50vw); width:calc(50% + 50vw); }

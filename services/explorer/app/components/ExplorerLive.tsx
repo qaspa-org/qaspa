@@ -54,8 +54,8 @@ export function ExplorerGraphPreview({state}:{state:DagState}) {
 
 export function ExplorerLatestTransactions({state}:{state:DagState}) {
   return <div className="qaspa-explorer-live min-w-0">
-    <LatestTransactions rows={state.snapshot?.transactions}
-      status={state.status==="live"?"Recent indexed blocks":state.snapshot?"Last observed · updating":state.status==="loading"?"Connecting":"Unavailable"}
+    <LatestTransactions rows={state.transactions ?? state.snapshot?.transactions}
+      status={state.status==="live"?"Live observations · indexed when confirmed":state.snapshot?"Last observed · updating":state.status==="loading"?"Connecting":"Unavailable"}
       renderLink={id=><KasLink linkType="transaction" link shorten mono to={id}/>}/>
   </div>;
 }

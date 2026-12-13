@@ -15,7 +15,7 @@ import { knownProfile, networkKind } from "./utils/qaspa";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 dayjs.extend(relativeTime);
 
@@ -45,6 +45,13 @@ const Dashboard = () => {
   const allowRetained = fundsClaim || (!!identity && (state === "stale" || state === "node_unavailable" || state === "unavailable"));
   const supply = useRetainedSupply(identity, fundsClaim, allowRetained, current);
   const dag = useExplorerDag(identity && profile ? coverage?.history_start_hash : undefined);
+  const latestPayout = dag.snapshot?.transactions?.find(tx => tx.kind === "mining_reward" && tx.accepted && tx.outputTotalSompi !== null);
+  const [lastPayout, setLastPayout] = useState<{ genesis: string; sompi: string } | null>(null);
+  useEffect(() => {
+    if (!identity || !coverage?.history_start_hash) { setLastPayout(null); return; }
+    if (latestPayout?.outputTotalSompi != null) setLastPayout({ genesis: coverage.history_start_hash, sompi: latestPayout.outputTotalSompi });
+  }, [identity, coverage?.history_start_hash, latestPayout?.id, latestPayout?.outputTotalSompi]);
+  const payout = latestPayout?.outputTotalSompi ?? (lastPayout?.genesis === coverage?.history_start_hash ? lastPayout?.sompi : undefined);
 
   return (
     <>
@@ -101,9 +108,9 @@ const Dashboard = () => {
           subtext={profile ? `${profile.profile} consensus parameter` : "unknown profile"}
         />
         <Card
-          title="Block reward"
-          value={<Unavailable why="The API does not report the current reward of this network." />}
-          subtext="not reported by the API"
+          title="Latest mining payout"
+          value={payout != null ? <Amount sompi={BigInt(payout)} /> : <Unavailable why="No accepted indexed mining payout observed yet." />}
+          subtext="last accepted coinbase payout; may include merged rewards and fees"
         />
         <Card
           title="Indexed supply"
