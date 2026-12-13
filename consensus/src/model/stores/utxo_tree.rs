@@ -129,10 +129,8 @@ impl DbUtxoTreeStore {
             if record.root.records != 0 && self.stored_node(record.root.node)?.references == 0 {
                 return Err(inconsistent("T32 owner refers to an unowned root"));
             }
-            if let TreeRootOwner::Block(hash) = owner {
-                if record.checkpoint != hash {
-                    return Err(inconsistent("T32 block owner checkpoint mismatch"));
-                }
+            if matches!(owner, TreeRootOwner::Block(hash) if record.checkpoint != hash) {
+                return Err(inconsistent("T32 block owner checkpoint mismatch"));
             }
         }
         Ok(record)
@@ -336,10 +334,8 @@ impl TreeWriteTransaction<'_> {
     }
 
     pub fn set_root(&mut self, owner: TreeRootOwner, checkpoint: Hash, update: &PreparedTreeUpdate) -> StoreResult<()> {
-        if let TreeRootOwner::Block(hash) = owner {
-            if hash != checkpoint {
-                return Err(inconsistent("T32 block owner checkpoint mismatch"));
-            }
+        if matches!(owner, TreeRootOwner::Block(hash) if hash != checkpoint) {
+            return Err(inconsistent("T32 block owner checkpoint mismatch"));
         }
         self.add_nodes(update)?;
         let old = match self.owners.get(&owner) {

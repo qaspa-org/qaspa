@@ -54,8 +54,11 @@ def keys(state):
     # Both miners pay the same owner's two independently covered batch-0 keys. Bob receives no mining funds,
     # preserving the ordinary receive-then-spend demonstration. Wallet creation/backup mechanics remain shared.
     w.keys(state, payout_count=2)
-    out = session("alice", ("pq open alice", "opened alice"), ("pq keys list", "batch 0"))
-    payouts = re.findall(r"batch 0 Payout " + w.ADDRESS + r" (?:fresh|allocated to payout)$", out, re.M)
+    payout_line = r"batch 0 Payout " + w.ADDRESS + r" (?:fresh|allocated to payout)$"
+    # The batch header can arrive before its keys; wait for both complete payout lines.
+    out = session("alice", ("pq open alice", "opened alice"),
+                  ("pq keys list", payout_line + r"\n[\s\S]*" + payout_line))
+    payouts = re.findall(payout_line, out, re.M)
     assert len(payouts) == 2 and len(set(payouts)) == 2 and state["payout"] in payouts, payouts
     state["payouts"] = payouts
     print(f"PAYOUT_SECOND={next(p for p in payouts if p != state['payout'])}")

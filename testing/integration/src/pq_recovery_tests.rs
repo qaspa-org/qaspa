@@ -495,7 +495,7 @@ async fn qualify_full_depth(profile: PqProfile) {
     kaspa_alloc::init_allocator_with_default_settings();
     // Match the actual kaspa-p2p-flows crate target so a stalled proof or
     // header/body download leaves stage-level evidence in the recovery log.
-    kaspa_core::log::try_init_logger("warn,kaspa_p2p_flows::ibd=info");
+    kaspa_core::log::try_init_logger("warn,kaspa_p2p_flows::ibd=info,kaspa_consensus::pipeline::pruning_processor=info");
     assert!(log::log_enabled!(target: "kaspa_p2p_flows::ibd::flow", log::Level::Info), "IBD stage diagnostics must be enabled");
     // Keep ownership outside Timeout: on a budget failure the named future is
     // dropped during panic, allowing DaemonDirectory to preserve diagnostics.
@@ -550,8 +550,10 @@ async fn run_full_depth(profile: PqProfile) {
         identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(5 * 60)).await;
     }
+    // The first checkpoint replays a full finality interval (432,000 blocks).
+    // Its catch-up has a separate bound inside the unchanged four-hour scenario budget.
     eventually(
-        Duration::from_secs(10 * 60),
+        Duration::from_secs(60 * 60),
         || history_is_pruned(&source, &source_rpc, result.old_block),
         "the real full-depth source never pruned the known historical body/cursor",
     )

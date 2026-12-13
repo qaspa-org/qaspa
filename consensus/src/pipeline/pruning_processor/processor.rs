@@ -35,7 +35,7 @@ use kaspa_consensus_core::{
     muhash::MuHashExtensions,
     pruning::{PruningPointProof, PruningPointTrustedData},
     trusted::ExternalGhostdagData,
-    utxo::state_commitment::{StateCommitmentScheme, prepare_update, root_from_sorted_entries},
+    utxo::state_commitment::{PreparedTreeUpdate, StateCommitmentScheme, prepare_update, root_from_sorted_entries},
 };
 use kaspa_consensusmanager::SessionLock;
 use kaspa_core::{debug, info, trace, warn};
@@ -254,7 +254,10 @@ impl PruningProcessor {
             return false;
         }
 
-        for chain_block in self.reachability_service.forward_chain_iterator(utxoset_position, new_pruning_point, true).skip(1) {
+        let started = Instant::now();
+        for (index, chain_block) in
+            self.reachability_service.forward_chain_iterator(utxoset_position, new_pruning_point, true).skip(1).enumerate()
+        {
             if self.is_consensus_exiting.load(Ordering::Relaxed) {
                 return false;
             }
@@ -273,7 +276,9 @@ impl PruningProcessor {
                 let prepared = prepare_update(previous_root, utxo_diff.as_ref(), |hash| self.utxo_tree_store.node(hash)).unwrap();
                 let accepted = self.utxo_tree_store.required_root(TreeRootOwner::Block(chain_block), chain_block).unwrap();
                 assert_eq!(prepared.root, accepted, "pruning UTXO transition must match the accepted T32 block root");
-                Some(prepared)
+                // The accepted block already owns these exact immutable nodes. Keep the
+                // transition check above, then move the pruning owner without re-adding them.
+                Some(PreparedTreeUpdate::unchanged(accepted))
             } else {
                 None
             };
@@ -288,6 +293,15 @@ impl PruningProcessor {
                 self.db.write(batch).unwrap();
             }
             drop(pruning_meta_write);
+            if (index + 1).is_multiple_of(10_000) || chain_block == new_pruning_point {
+                info!(
+                    "Pruning UTXO progress: applied {} chain blocks in {:?}, position {}, target {}",
+                    index + 1,
+                    started.elapsed(),
+                    chain_block,
+                    new_pruning_point
+                );
+            }
         }
 
         if self.config.enable_sanity_checks {

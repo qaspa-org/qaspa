@@ -319,7 +319,7 @@ mod tests {
             let outpoint = TransactionOutpoint::new(1.into(), 256);
             let entry = UtxoEntry::new(42, ScriptPublicKey::new(0, scriptvec![81]), 7, false);
             let diff = UtxoDiff::new([(outpoint, entry)].into_iter().collect(), Default::default());
-            let prepared = prepare_update(TreeRoot::empty(), &diff, |hash| Err::<_, Hash>(hash)).unwrap();
+            let prepared = prepare_update(TreeRoot::empty(), &diff, Err::<_, Hash>).unwrap();
             root = prepared.root;
             let mut state = VirtualState { daa_score: 7, tree_root: Some(root), ..VirtualState::default() };
             state.mergeset_non_daa.extend((1u64..=64).map(Hash::from));
