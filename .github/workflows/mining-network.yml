@@ -546,7 +546,8 @@ jobs:
     needs: local-network
     if: needs.local-network.outputs.full_depth == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 270
+    # Reserve 30 minutes around the 330-minute native scenario for setup and diagnostics.
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:

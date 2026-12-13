@@ -37,8 +37,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FULL_BUDGET: Duration = Duration::from_secs(4 * 60 * 60);
-const SEED_BUDGET: Duration = Duration::from_secs(3 * 60 * 60);
+// Qualification 1eeccf30 reached 98% of the T32 prefix in three hours.
+// Keep finite hosted-runner budgets for the complete recovery, including IBD.
+const FULL_BUDGET: Duration = Duration::from_secs(330 * 60);
+const SEED_BUDGET: Duration = Duration::from_secs(210 * 60);
 const FEE: u64 = 100_000;
 
 async fn recovery_wallet_phase(node: &Daemon, work: &Path, phase: &'static str, extra: Vec<String>) -> serde_json::Value {
@@ -478,13 +480,13 @@ async fn run_calibration(profile: PqProfile) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "explicit full 1.08M-depth profile plus finality sample; four-hour budget"]
+#[ignore = "explicit full 1.08M-depth profile plus finality sample; 330-minute budget"]
 async fn pq_full_depth_pruning_archive_ibd_reopen_and_spend() {
     qualify_full_depth(PqProfile::Devnet1).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "explicit T32 full 1.08M-depth profile plus finality sample; four-hour budget"]
+#[ignore = "explicit T32 full 1.08M-depth profile plus finality sample; 330-minute budget"]
 async fn pq_t32_full_depth_pruning_archive_ibd_reopen_and_spend() {
     qualify_full_depth(PqProfile::T32Devnet1).await;
 }
@@ -500,7 +502,7 @@ async fn qualify_full_depth(profile: PqProfile) {
     // dropped during panic, allowing DaemonDirectory to preserve diagnostics.
     let mut scenario = Box::pin(run_full_depth(profile));
     let completed = tokio::time::timeout(FULL_BUDGET, scenario.as_mut()).await;
-    assert!(completed.is_ok(), "full-depth recovery exceeded its declared four-hour budget");
+    assert!(completed.is_ok(), "full-depth recovery exceeded its declared {}-minute budget", FULL_BUDGET.as_secs() / 60);
 }
 
 async fn run_full_depth(profile: PqProfile) {
@@ -550,7 +552,7 @@ async fn run_full_depth(profile: PqProfile) {
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(5 * 60)).await;
     }
     // The first checkpoint replays a full finality interval (432,000 blocks).
-    // Its catch-up has a separate bound inside the unchanged four-hour scenario budget.
+    // Its catch-up has a separate bound inside the shared overall scenario budget.
     eventually(
         Duration::from_secs(60 * 60),
         || history_is_pruned(&source, &source_rpc, result.old_block),
@@ -596,7 +598,9 @@ async fn run_full_depth(profile: PqProfile) {
     assert!(recovered_rpc.get_utxos_by_addresses(vec![owner.clone()]).await.unwrap().is_empty());
     eprintln!("PQ_RECOVERY_IBD begin: fresh_sink={} target={}", params.genesis.hash, result.sink);
     recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
-    checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(60 * 60)).await;
+    // Header sync, pruning-state import and retained bodies share this wait.
+    // Its deadline is still bounded by the remaining FULL_BUDGET.
+    checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(120 * 60)).await;
     assert!(history_is_pruned(&recovered, &recovered_rpc, result.old_block).await);
     assert_eq!(recovered_rpc.get_block_dag_info().await.unwrap().pruning_point_hash, pruning_point);
     eprintln!(

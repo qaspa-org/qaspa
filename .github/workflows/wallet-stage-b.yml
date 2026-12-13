@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-24.04
     # End-to-end budget (minutes from this job's start; the 1f43815c observations in brackets):
     #   tests + build + rehearsal before the H3 join            [37]
-    #   wait for the exact-head Mining producer until start+300  (producer worst case: local-network 90 + full-depth 270)
+    #   wait for the exact-head Mining producer until start+300  (producer worst case: local-network 90 + full-depth 360)
     #   H4 + supplement + uploads, reserved 60                   [4]
     # 360 is GitHub's per-job cap. A producer still running at start+300 is reported as such (never as failed) and is
     # recovered by rerunning this job after it completes. Services H5 watches this run for 180m after its own ~22m of
