@@ -1,3 +1,42 @@
+# Qaspa landing — original KGI renderer and Explorer-backed live data
+
+**Owner correction, 13 Dec 2026:** supersedes SVG/modal implementation decisions below. The owner specifically requires the original GitHub Kaspa Graph Inspector implementation, including its animated timeline, sprites and relationships. No parallel renderer, no imitation, no iframe to an external Kaspa instance, no dialog. Existing scope/DevNet honesty and source checks remain.
+
+## Selected implementation
+
+- Source: kaspa-live/kaspa-graph-inspector, pinned commit `85da9f7227a49a34fa856cc02acaf79cb31dec87`, ISC. Vendor its actual `TimelineContainer.ts`, `BlockSprite.ts`, `EdgeSprite.ts`, `HeightSprite.ts`, `Theme.ts` and required model/helpers/type declarations. Preserve source provenance and license; separate import from changes. Reuse original Pixi and CreateJS TweenJS runtime pinned to its lockfile (Pixi 6.5.8, CreateJS beta.4). Only adapt hosting, theme, lifetime and feed; do not recreate its geometry or animation.
+- Both compact and full page mount one shared KGI host and adapter. Preview is noninteractive apart from normal link to `/dag/` (new tab, no modal). Full page uses entire viewport, standard KGI block selection, timeline motion, zoom and recenter. Retain accessible block selector/details for canvas. No external graph service, fabricated graph, replay source or original KGI API dependency.
+- Reuse the existing Qaspa read-only REST contract and readiness. Existing `/blocks` summary omits parent links; `/blocks/{hash}` flattens levels; therefore retain one bounded Go API projection `/api/landing-dag` as a narrow extension of existing API, not a new indexer. Browser talks to same-origin route only. The same snapshot is passed into KGI, map stable IDs and groups, edges child→actual level-zero parent; unknown color neutral. Graph display height is local visualization grouping (not chain height), exact DAA and money values stay decimal strings. Never infer red/blue membership or finality from DAA. On theme/generation change reinitialize renderer safely. Hidden/offscreen preview stops GPU rendering; dispose timers, tween targets, textures and canvas when removed. Respect reduced motion.
+- Dependency boundary: small isolated vendor npm lock closure of the original KGI lock, only Pixi/CreateJS runtime (no CRA/MUI/React duplication). Frozen landing pnpm lock stays unchanged; explicit `npm ci --prefix vendor/kgi --ignore-scripts` in install/QA and documented local setup. No unpinned network import.
+- Replace SVG-specific tests with original renderer integration tests: verify actual canvas, rendered sprite/edge census from the renderer, updates and animation, compact→new tab full-page navigation, selection/zoom/theme, failures and recovery. Browser and actual isolated mined-chain tests must exercise the same implementation; don't count fixtures as live node evidence.
+
+## Explorer contracts and Rust indexer boundary
+
+Inspected Services #55 head `18cedd49f239087f6e728c7a1762cf973776df6f`, Rust indexer planning #95 head `deff6de2230bbb5facd86ea6733bd5d4c0e46357`. #95 explicitly retains Go API, Socket.IO, Explorer, readiness/coverage and PostgreSQL contracts; changes the writer, not public API. The landing must never call Python or Rust indexer directly, depend on its physical schema or read a DB itself. If physical storage changes, existing API owner adapts its projection and runs parity suite (including graph parents/count); no dual implementation in landing.
+
+| Metric / activity | Existing contract | Display rule |
+|---|---|---|
+| Indexed blocks | /info/blockdag blockCount or graph projection indexedBlocks | Stored rows including genesis; not lifetime block production |
+| Node virtual DAA / indexed cursor DAA | /ready coverage | Only if verified; no DAA→block count conversion |
+| Recent blocks | /blocks, /blocks/{hash} | Hash, time, transaction count; details via Explorer |
+| Latest transactions | #55 Dashboard gets latest block transactionIds then POST /transactions/search, dedup, 8 items | Reuse existing DTO; coinbase separately marked, regular payment amount not net receiver amount |
+| Tx amount | outputs[].amount decimal sompi | BigInt exact sum, label “Output total” (includes change); 1 QASPA=100,000,000 sompi; acceptance distinct from observed/included |
+| Hashrate | /info/hashrate available, formatted, window, last_updated | Node estimate, not physical ASIC speed |
+| Indexed supply | /info/coinsupply circulatingSompi | Only when readiness and index checkpoint verify funds; not public circulating market supply |
+| History | /transactions/count?days=N | Count semantics checked before claims; separate regular/coinbase |
+| BPS/TPS | no proven reliable current rate in these sources | Deferred until defined measured window and verified observations |
+
+Next small activity increment: 4–6 transaction rows (hash, time, output total, type, acceptance; prioritize regular payments when present), link to configured Explorer transaction page, latest blocks/estimated hashrate optional. Existing Dashboard pattern is source of truth; no new DB or indexer, no per-visitor N+1 to pilot. A small shared cached API activity projection may reuse existing blocks/transactions use cases if necessary, with bounded batch, explicit timestamps/readiness and exact amount strings. No fabricated transactions, mainnet claims, prices, wallets' private material, unverified coin supply or fake TPS. Do not add this broader feed until renderer replacement is qualified or owner selects the exact activity scope. Reconcile #55/#90 and #95 after their final merges; record actual tested candidate and do not declare Rust parity before implementation.
+
+### Review priorities
+
+1. Actual KGI file provenance and visual animation parity, no SVG replacement left.
+2. Stable source adapter, genuine parent edges, no unverified monetary/consensus claims, no public node/admin API.
+3. Two routes, viewport/theme/mobile, GPU lifecycle and source cleanup.
+4. Frozen dependency installation, actual source build, browser screenshots and real-node qualification. Full deployment and indexer migration remain separate.
+
+## Previous plan (historical; conflicting renderer/modal choices superseded)
+
 # Qaspa landing — live BlockDAG and network counters
 
 **13 December 2026 · Owner requested implementation, E2E and merge.** This is an application-only extension to the existing landing and the existing read-only services projection. No consensus, launch, wallet, mining, indexer schema, new process, or public network decision. Do not deploy to the running pilot from this PR.
