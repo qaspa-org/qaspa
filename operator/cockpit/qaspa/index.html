@@ -90,7 +90,14 @@
             <dt>Node binaries</dt><dd data-qa="install-node-bin" class="mono">-</dd>
             <dt>Install stage</dt><dd data-qa="install-stage">-</dd>
             <dt>Previous artifact</dt><dd data-qa="install-previous" class="mono">-</dd>
+            <dt>Running node binary (observed)</dt><dd data-qa="install-running" class="mono">-</dd>
+            <dt>Update transition</dt><dd data-qa="install-update">-</dd>
+            <dt>Recovery</dt><dd data-qa="install-recovery">-</dd>
         </dl>
+        <p class="muted">
+            The artifact above is the one the installation record names. During an unfinished update it may differ from
+            the binary the node actually runs; updates and their recovery run from the console (README §5).
+        </p>
     </section>
 
     <section data-qa="bridge-section">
@@ -165,8 +172,11 @@
     <section>
         <h2>Operation</h2>
         <p>
+            <button type="button" data-qa="start">Start node</button>
+            <button type="button" data-qa="stop">Stop node</button>
             <button type="button" data-qa="restart">Restart node</button>
-            <span class="muted">Restart applies only to a running node; a stopped node is started from the console or systemd.</span>
+            <span class="muted">Restart applies only to a running node: it is refused for a stopped node, use Start.
+                Stop does not change whether the node starts at boot.</span>
         </p>
         <dl class="wide">
             <dt>ID</dt><dd data-qa="op-id" class="mono">-</dd>

@@ -413,8 +413,44 @@ function renderBridgeStats(st) {
     }
 }
 
+/* The console path that continues a retained update transition (README §5). Rendered from status.install.update, the
+ * durable record, so it stays visible after later unrelated operations replace the Operation section. */
+function recoveryText(upd) {
+    const to = upd.to || "B";
+    const retry = `sudo qaspa-operator update --artifact qaspa-node-role-${to}.tar --expect-seal <B seal> ` +
+        `--expect-commit ${to} --op-id <new ID>`;
+    switch (upd.stage) {
+    case "switching":
+        return `the update to ${to} was interrupted while switching; the record still names the previous artifact. ` +
+            `Finish it from the console with a new operation ID: ${retry}`;
+    case "finalizing":
+        return `${to} runs verified, but moving the Cockpit page or the helper link did not finish; the record still ` +
+            `names the previous artifact. Finish it without a restart: ${retry}`;
+    case "restoring":
+        return `${to} failed and the recovery of the previous artifact is unresolved. Retry restoring it (nothing from ` +
+            `${to} is used): ${retry}. Install and updates to other artifacts are refused until then.`;
+    case "failed":
+        return `${to} failed and the previous artifact was not restarted on possibly migrated data (different node DB ` +
+            `version). Data and journal are kept; restore its data from backup before pointing the unit back.`;
+    default:
+        return `update to ${to} at stage ${upd.stage}: inspect it with qaspa-operator status from the console`;
+    }
+}
+
+/* The node binary actually running (/proc/<pid>/exe), compared with the artifact the record names. */
+function runningNodeText(run, recorded) {
+    if (!run || run.status !== "ok")
+        return run ? unavailableText(run) : "unavailable: not reported by this helper";
+    if (run.matches_record)
+        return `${run.path} (sealed; the recorded artifact)`;
+    if (!run.verified)
+        return `${run.path} - NOT the sealed kaspad of its node-bin${run.reason ? ": " + run.reason : ""}`;
+    return `${run.path} (sealed ${run.commit ?? "unknown"}) - NOT the recorded artifact ${recorded.commit ?? "unknown"}`;
+}
+
 function renderInstall(inst) {
-    const names = ["install-commit", "install-seal", "install-node-bin", "install-stage", "install-previous"];
+    const names = ["install-commit", "install-seal", "install-node-bin", "install-stage", "install-previous", "install-running",
+                   "install-update", "install-recovery"];
     if (!inst || inst.status !== "ok") {
         names.forEach(n => setText(n, inst ? unavailableText(inst) : "unavailable: not reported by the helper"));
         return;
@@ -423,10 +459,13 @@ function renderInstall(inst) {
     setText("install-commit", a.commit ?? "unavailable");
     setText("install-seal", a.seal ?? "unavailable");
     setText("install-node-bin", a.node_bin ?? "unavailable");
-    const upd = inst.update;
-    setText("install-stage", (inst.stage ?? "unavailable") + (upd && ["switching", "finalizing", "restoring"].includes(upd.stage)
-        ? ` - update to ${upd.to} unfinished: ${upd.stage}${upd.error ? " (" + upd.error + ")" : ""}` : ""));
+    setText("install-stage", inst.stage ?? "unavailable");
     setText("install-previous", inst.previous_artifact?.commit ?? "none");
+    setText("install-running", runningNodeText(inst.running, a));
+    const upd = inst.update;
+    setText("install-update", upd && upd.stage
+        ? `${upd.stage}: update to ${upd.to ?? "unknown"}${upd.error ? " - error: " + upd.error : ""}` : "none");
+    setText("install-recovery", upd && upd.stage ? recoveryText(upd) : "none needed");
 }
 
 function journalInto(name, argv) {
@@ -498,7 +537,7 @@ function trackOperation(id) {
  * lifecycle needs a Bridge this installation owns. Hiding or disabling is convenience: the helper decides. */
 function updateButtons() {
     const busy = Boolean(pollingOp);
-    $("restart").disabled = busy;
+    ["start", "stop", "restart"].forEach(n => { $(n).disabled = busy });
     for (const t of Object.values(TABLES))
         $(`${t.prefix}-apply`).disabled = busy || !t.shown || t.shown.status !== "ok";
     const owned = lastBridge?.ownership === "owned";
@@ -614,12 +653,14 @@ function rejectLimited() {
     setText("op-message", LIMITED);
 }
 
-function restart() {
+/* Node Start, Stop and Restart: the same detached act and receipt tracking as the Bridge buttons. The helper checks
+ * the actual unit state (restart of a stopped unit is refused, exit 3) and this installation's ownership. */
+function nodeAction(verb) {
     if (pollingOp)
         return;
     if (!adminSession())
         return rejectLimited();
-    submitOperation("restart", ["act", "restart"]);
+    submitOperation(verb, ["act", verb]);
 }
 
 function bridgeAction(argv, label) {
@@ -670,7 +711,7 @@ function applySettings(t) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-    $("restart").addEventListener("click", restart);
+    ["start", "stop", "restart"].forEach(verb => $(verb).addEventListener("click", () => nodeAction(verb)));
     $("settings-apply").addEventListener("click", () => applySettings(TABLES.node));
     $("bridge-settings-apply").addEventListener("click", () => applySettings(TABLES.bridge));
     $("bridge-setup").addEventListener("click", () => bridgeAction(["bridge", "setup"], "Bridge setup"));
