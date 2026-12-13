@@ -28,6 +28,11 @@ BRIDGE_YAML = "/etc/qaspa/bridge.yaml"
 BRIDGE_EFFECTIVE = "/run/qaspa-bridge/bridge.yaml"
 BRIDGE_STATS = "http://127.0.0.1:3030/api/stats"
 FIXTURE_MINER = "/opt/qaspa-fit/bin/miner-agent"
+FIXTURE_WORKER = "fitworker"
+NODE_GRPC = "grpc://127.0.0.1:16610"
+BRIDGE_COINBASE_TAG = "RK-Stratum"  # the Bridge's coinbase tag; bridge.yaml has an empty coinbase_tag_suffix
+FIXTURE_LABEL = ("network-valid fixture block through the node-template oracle: not an ordinary CPU share at ASIC "
+                 "difficulty, not physical-device qualification, not a mature or spendable reward")
 SETTING_KEYS = ("profile", "appdir", "rpc_listen", "borsh_listen", "p2p_listen", "outpeers", "maxinpeers", "ram_scale",
                 "log_level")
 
@@ -506,9 +511,93 @@ class Fit:
         rows = [w for w in (stats or {}).get("workers", []) if w.get("wallet") == payout]
         return rows[0] if rows else None
 
+    def miner_journal(self, unit):
+        return self.sh("sudo", "-n", "journalctl", "-u", unit, "--no-pager", "-o", "cat", check=False).stdout
+
+    def miner_events(self, unit):
+        """The Bridge-mode client's own evidence lines ({"bridge_event": ...}) from its journal."""
+        events = []
+        for line in self.miner_journal(unit).splitlines():
+            if line.startswith('{"'):
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and "bridge_event" in record:
+                    events.append(record)
+        return events
+
+    def bridge_proof(self, frame, unit, payout, after_session, timeout=300):
+        """One accepted, network-valid submission in a session after AFTER_SESSION, correlated end to end: the oracle
+        matched the job, the submit and the Bridge's response carry the same request ID, job and nonce, the node has the
+        block, the Bridge's /api/stats lists it for the named worker, and the page's counters equal the API's."""
+        identity = f"{payout}.{FIXTURE_WORKER}"
+        deadline, found, events = time.time() + timeout, None, []
+        while time.time() < deadline and found is None:
+            events = self.miner_events(unit)
+            # Only a block the running Bridge itself lists counts, so a session of a previous Bridge process cannot.
+            listed = {b.get("hash") for b in (self.bridge_stats() or {}).get("blocks", [])}
+            kind = lambda name: [e for e in events if e["bridge_event"] == name and e["session"] > after_session]
+            submits = {(e["session"], e["request_id"]): e for e in kind("submit")}
+            for r in kind("response"):
+                s = submits.get((r["session"], r["request_id"]))
+                if not (r["accepted"] and r["network_valid"] and s and r["block_hash"] in listed):
+                    continue
+                node = [n for n in kind("node_block") if n["session"] == r["session"] and n["block_hash"] == r["block_hash"]]
+                if node:
+                    found = (s, r, node[0])
+                    break
+            if found is None:
+                time.sleep(3)
+        if found is None:
+            tail = [e for e in events if e["session"] > after_session][-12:]
+            raise AssertionError(f"no accepted network-valid Bridge submission after session {after_session}: {tail}")
+        s, r, node = found
+        session = s["session"]
+        auth = [e for e in events if e["bridge_event"] == "authorized" and e["session"] == session]
+        jobs = [e for e in events if e["bridge_event"] == "job" and e["session"] == session and e["job_id"] == s["job_id"]]
+        prefix = [e for e in events if e["bridge_event"] == "extranonce" and e["session"] == session]
+        self.check(f"session {session}: authorized as <payout>.<worker> with the client's own identity; the oracle "
+                   "reproduced the Bridge job's pre-PoW hash",
+                   len(auth) == 1 and auth[0]["identity"] == identity and auth[0]["client"].startswith("miner-agent/")
+                   and jobs and jobs[-1]["oracle_match"] is True, [auth, jobs[-1:]])
+        self.check(f"session {session}: submit and Bridge response correlated by request id {s['request_id']} "
+                   "(same job, nonce and block hash); the submitted nonce carries the session nonce prefix",
+                   r["job_id"] == s["job_id"] and r["nonce"] == s["nonce"] and r["block_hash"] == s["block_hash"]
+                   and r["reason"] is None and s["nonce_prefix"] == (prefix[-1]["nonce_prefix"] if prefix else "")
+                   and s["nonce"].startswith(s["nonce_prefix"]) and s["nonce"].endswith(s["submitted_nonce"]), [s, r])
+        self.check(f"session {session}: the node has the accepted block {r['block_hash']}",
+                   node["node_has_block"] is True, node)
+        stats = self.wait_stats(lambda st: any(b.get("hash") == r["block_hash"] for b in st.get("blocks", [])), 60,
+                                f"block {r['block_hash']} in the Bridge's own stats")
+        block = [b for b in stats["blocks"] if b.get("hash") == r["block_hash"]][0]
+        w = self.worker(stats, payout)
+        self.check("the Bridge's /api/stats lists the block for the named worker and payout; the worker has accepted "
+                   "shares and blocks",
+                   block.get("worker") == FIXTURE_WORKER and block.get("wallet") == payout and w is not None
+                   and w.get("worker") == FIXTURE_WORKER and w.get("shares", 0) > 0 and w.get("blocks", 0) > 0
+                   and stats.get("totalShares", 0) > 0 and stats.get("totalBlocks", 0) > 0, [block, w])
+        agreed = None
+        end = time.time() + 90
+        while time.time() < end and agreed is None:
+            first = self.bridge_stats() or {}
+            shown = (self.text(frame, "bridge-total-shares"), self.text(frame, "bridge-total-blocks"))
+            second = self.bridge_stats() or {}
+            pair = (first.get("totalShares"), first.get("totalBlocks"))
+            if pair == (second.get("totalShares"), second.get("totalBlocks")) and shown == tuple(str(v) for v in pair):
+                agreed = {"api": pair, "page": shown}
+            else:
+                time.sleep(1)
+        self.check("page accepted shares and blocks equal the Bridge's /api/stats totalShares and totalBlocks",
+                   agreed is not None and agreed["api"][0] > 0 and agreed["api"][1] > 0, agreed)
+        return {"result": "PASS", "label": FIXTURE_LABEL, "block_hash": r["block_hash"], "authorized": auth[0],
+                "job": jobs[-1], "submit": s, "response": r, "node": node, "bridge_block": block, "worker": w,
+                "counters": agreed}
+
     def bridge_journey(self, page, frame):
-        """Bridge started from the browser, a software miner connected through the Stratum TCP listener, Bridge state on
-        the page from its own /api/stats, a settings change applied with restart, then a browser restart."""
+        """Bridge started from the browser, the Bridge-mode software miner connected through the Stratum TCP listener with
+        an accepted network-valid fixture block, Bridge state on the page from its own /api/stats, a settings change
+        applied with restart, then a browser restart and the same proof in a new client session."""
         payout = self.args.payout
         self.wait_text(frame, "bridge-state", lambda v: v == "not set up", timeout=60, what="Bridge not set up")
         self.check("before setup: the page shows the Bridge as not set up; no Bridge unit on the host",
@@ -549,20 +638,24 @@ class Fit:
         self.receipt["bridge_start"] = op
         self.receipt["bridge_stats_initial"] = stats
 
-        # The existing software miner (testnet/miner_agent, pool mode) over a real Stratum TCP connection to the Bridge.
-        # Its pool client sends "<stratum-worker>.<payout-address>" while the Bridge reads "<address>.<worker>", so the
-        # full payout is given as --stratum-worker and the worker name as --payout-address. No miner code is changed.
-        miner_unit = f"qaspa-fit-pool-miner-{uuid.uuid4().hex[:12]}.service"
-        self.receipt["fixture_pool_miner_unit"] = miner_unit
+        # The software miner (testnet/miner_agent) in its Bridge mode over a real Stratum TCP connection to the installed
+        # Bridge: it authorizes as "<payout>.<worker>", takes the extranonce from mining.set_extranonce, parses the
+        # generic notify losslessly and counts a submission only by the Bridge's response to its request ID. Fixture
+        # only: the node-template oracle (same payout and coinbase tag) must reproduce the job's pre-PoW hash, so this
+        # CPU also searches the consensus target and can produce a network-valid block through the Bridge.
+        miner_unit = f"qaspa-fit-bridge-miner-{uuid.uuid4().hex[:12]}.service"
+        self.receipt["fixture_bridge_miner_unit"] = miner_unit
         self.sh("sudo", "-n", "systemd-run", f"--unit={miner_unit}", "--collect", "-p", "DynamicUser=yes",
-                "--description=Qaspa fit fixture pool miner (test fixture, not part of the product)",
-                FIXTURE_MINER, "--mining-mode", "pool", "--stratum-url", "127.0.0.1:5555", "--stratum-worker", payout,
-                "--payout-address", "fitworker", "--threads", "1", "--stats-host", "127.0.0.1", "--stats-port", "19191")
+                "--description=Qaspa fit fixture Bridge-mode miner with a node-template oracle (test fixture, not part of the product)",
+                FIXTURE_MINER, "--mining-mode", "bridge", "--stratum-url", "127.0.0.1:5555", "--payout-address", payout,
+                "--stratum-worker", FIXTURE_WORKER, "--bridge-node-oracle", NODE_GRPC, "--extra-data", BRIDGE_COINBASE_TAG,
+                "--target-bps", "0.1", "--threads", "1", "--stats-host", "127.0.0.1", "--stats-port", "19191")
         try:
             stats = self.wait_stats(lambda s: self.worker(s, payout) is not None, 120, "an authorized fixture worker")
             w = self.worker(stats, payout)
-            self.check("the software miner connected over Stratum TCP and authorized with the full payout; Bridge reports the worker",
-                       w is not None and w["wallet"] == payout and w.get("worker") == "fitworker", w)
+            self.check("the Bridge-mode software miner connected over Stratum TCP and authorized as <payout>.<worker>; "
+                       "Bridge reports the worker",
+                       w is not None and w["wallet"] == payout and w.get("worker") == FIXTURE_WORKER, w)
             self.wait_text(frame, "bridge-workers", lambda v: payout in v, timeout=60, what="worker row with the payout")
             shown = page.frame(name=FRAME).evaluate("""(payout) => {
                 const cells = [...document.querySelectorAll('[data-qa="bridge-worker-wallet"]')];
@@ -578,24 +671,12 @@ class Fit:
             label = frame.locator('[data-qa="bridge-section"]').inner_text()
             self.check("accepted shares are labelled as share accounting, not received or spendable reward",
                        "not a received or spendable reward" in label and "share accounting, not reward" in label, None)
-            # Shares: observed for a bounded time and reported as observed; the page must equal the Bridge's own count.
-            deadline = time.time() + 90
-            while time.time() < deadline:
-                stats = self.bridge_stats()
-                if (stats or {}).get("totalShares", 0) > 0:
-                    break
-                time.sleep(3)
-            total = (stats or {}).get("totalShares")
-            page_total = self.wait_text(frame, "bridge-total-shares", lambda v: v == str(total), timeout=30,
-                                        what=f"page accepted shares = Bridge totalShares {total}")
-            self.check("page accepted shares equal the Bridge's /api/stats totalShares", page_total == str(total), [page_total, total])
-            journal = self.sh("sudo", "-n", "journalctl", "-u", miner_unit, "--no-pager", "-n", "60").stdout
-            (self.evidence / "fixture-pool-miner-journal.txt").write_text(journal)
-            self.receipt["software_mining_shares"] = {
-                "bridge_total_shares": total, "worker": self.worker(stats, payout),
-                "result": "PASS" if total and total > 0 else
-                "NOT RUN: no share accepted; the existing miner-agent pool client does not parse the Bridge's mining.notify "
-                "(it expects 5 string params; the Bridge sends [job_id, [u64;4], timestamp]) - C/N junction, see the receipt"}
+            proof = self.bridge_proof(frame, miner_unit, payout, after_session=0)
+            self.receipt["software_mining_bridge"] = proof
+            self.receipt["ordinary_cpu_share_at_bridge_difficulty"] = (
+                "NOT RUN: a CPU share at the Bridge's difficulty (target (2^224-1)/4096) is not expected in this window; "
+                "the positive proof is the network-valid fixture block above")
+            (self.evidence / "fixture-bridge-miner-journal.txt").write_text(self.miner_journal(miner_unit))
             self.screenshot(page, "bridge-worker")
 
             # A Bridge settings change from the browser, applied with restart, observed in the running copy.
@@ -623,6 +704,7 @@ class Fit:
             self.screenshot(page, "bridge-settings-2048")
 
             # Restart from the browser: a new invocation, and the miner reconnects to the restarted Bridge.
+            before = max(e["session"] for e in self.miner_events(miner_unit))
             inv0 = self.b_inv()
             op = self.page_op(frame, "bridge-restart")
             inv1 = self.b_inv()
@@ -632,11 +714,18 @@ class Fit:
             stats = self.wait_stats(lambda s: self.worker(s, payout) is not None, 120, "the worker after the restart")
             self.check("after the restart the software miner is authorized again with the full payout",
                        self.worker(stats, payout)["wallet"] == payout, self.worker(stats, payout))
+            restarted = self.bridge_proof(frame, miner_unit, payout, after_session=before)
+            self.check("after the Bridge restart a new client session (none of the pre-restart ones) has its own "
+                       "accepted, node-confirmed submission listed by the restarted Bridge",
+                       restarted["submit"]["session"] > before and restarted["block_hash"] != proof["block_hash"],
+                       [before, restarted["submit"]["session"]])
+            self.receipt["software_mining_bridge_after_restart"] = restarted
             self.receipt["bridge_restart"] = op
-            self.receipt["bridge_stats_final"] = stats
+            self.receipt["bridge_stats_final"] = self.bridge_stats()
             self.screenshot(page, "bridge-restarted")
         finally:
             self.sh("sudo", "-n", "systemctl", "stop", miner_unit, check=False)
+            (self.evidence / "fixture-bridge-miner-journal.txt").write_text(self.miner_journal(miner_unit))
 
     def viewer_flow(self, context):
         args = self.args
@@ -731,7 +820,7 @@ def main():
     parser.add_argument("--viewer-user", required=True)
     parser.add_argument("--evidence", required=True)
     parser.add_argument("--expect-commit", help="installed artifact commit the Installation section must show")
-    parser.add_argument("--payout", required=True, help="full public payout address the fixture pool miner authorizes with")
+    parser.add_argument("--payout", required=True, help="full public payout address the fixture Bridge-mode miner authorizes with")
     args = parser.parse_args()
     fit = Fit(args)
     try:
