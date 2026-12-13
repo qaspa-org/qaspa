@@ -226,15 +226,7 @@ const AnimatedContent = ({
 
     const stopMotion = () => { if (motion?.matches) ctx.revert(); };
     motion?.addEventListener?.('change', stopMotion);
-    // Keyboard navigation must never land in a translated, clipped or
-    // transparent reveal. Restore this wrapper immediately when it receives focus.
-    const revealOnFocus = () => ctx.revert();
-    el.addEventListener('focusin', revealOnFocus);
-    return () => {
-      el.removeEventListener('focusin', revealOnFocus);
-      motion?.removeEventListener?.('change', stopMotion);
-      ctx.revert();
-    };
+    return () => { motion?.removeEventListener?.('change', stopMotion); ctx.revert(); };
   }, [
     container,
     distance,
