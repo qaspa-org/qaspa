@@ -168,6 +168,46 @@ BLOCKS = [("B1", block("B1", 1, [CB1])), ("B2", block("B2", 2, [PAY], "B1")), ("
           ("B4", block("B4", 4, [SPEND], "B3"))]
 
 
+def test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobservation():
+    cb = dict(CB1, payload="00ff8041")
+    spend = dict(SPEND, payload="")
+    store_blocks(("B1", block("B1", 1, [cb])), *BLOCKS[1:3],
+                 ("B4", block("B4", 4, [spend], "B3")))
+    apply(accepted(("B2", ["cb1"]), ("B3", ["pay"]), ("B4", ["spend"])))
+    before = state()
+
+    def payloads():
+        with session_maker() as s:
+            return {txid: None if value is None else bytes(value)
+                    for txid, value in s.execute(select(Transaction.transaction_id, Transaction.payload)).all()}
+
+    assert payloads() == {h("cb1"): bytes.fromhex("00ff8041"), h("pay"): None, h("spend"): b""}
+    observed = dict(PAY, payload="00ff807f")
+    store_blocks(("B2", block("B2", 2, [observed], "B1")))
+    store_blocks(("B2", block("B2", 2, [PAY], "B1")))  # missing observation cannot erase known bytes
+    assert state() == before
+    assert payloads()[h("pay")] == bytes.fromhex("00ff807f")
+
+    # Contradictory bytes under an identical transaction ID are not silently substituted.
+    with pytest.raises(ValueError, match="conflicting payload"):
+        store_blocks(("B2", block("B2", 2, [dict(PAY, payload="01")], "B1")))
+    assert state() == before
+    assert payloads()[h("pay")] == bytes.fromhex("00ff807f")
+
+    store_blocks(("B3b", block("B3b", 3, [], "B2")))
+    apply(accepted(("B3b", ["pay"]), removed=["B4", "B3"]))
+    assert payloads()[h("pay")] == bytes.fromhex("00ff807f")
+    assert state()["accepted"][h("pay")] == h("B3b")
+
+
+@pytest.mark.parametrize("malformed", ["0", "zz", "00 ff", [0, 255]])
+def test_invalid_payload_does_not_commit_partial_transaction(malformed):
+    with pytest.raises(ValueError):
+        store_blocks(("B1", block("B1", 1, [dict(CB1, payload=malformed)])))
+    with session_maker() as s:
+        assert s.execute(select(Transaction)).scalars().all() == []
+
+
 def test_observed_transaction_has_no_monetary_effect():
     store_blocks(*BLOCKS)
     st = state()

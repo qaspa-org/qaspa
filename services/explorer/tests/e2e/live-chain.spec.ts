@@ -453,6 +453,12 @@ test("visual tour: dashboard, block, PQ payment, mining rewards and addresses sh
     await page.goto(`/transactions/${reward.outpoint.transactionId}`);
     await expect(page.getByTestId("tx-kind")).toHaveText("Mining Reward");
     await expect(page.getByTestId("tx-status")).toHaveText("Accepted");
+    const payload = await (await request.get(`${apiBase}/transactions/${reward.outpoint.transactionId}`)).json();
+    expect(payload.payload_available).toBe(true);
+    expect(payload.payload).toMatch(/^(?:[0-9a-f]{2})+$/);
+    await expect(page.getByTestId("transaction-payload")).toHaveText(
+      `${payload.payload.length / 2} bytes · ${payload.payload.length > 64 ? payload.payload.slice(0, 64) + "…" : payload.payload}`,
+    );
     await expect(page.getByTestId("maturity").first()).toHaveText(expected);
     expect(await page.getByTestId("output-amount").allTextContents()).toContain(
       formatSompi(parseSompi(reward.utxoEntry.amount), { group: true, minDecimals: 2 }),

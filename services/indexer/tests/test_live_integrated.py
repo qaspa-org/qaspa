@@ -87,6 +87,8 @@ def sql_view():
         view = {
             "blocks": set(s.execute(select(Block.hash)).scalars()),
             "raw": set(s.execute(select(Transaction.transaction_id)).scalars()),
+            "payloads": {txid: None if value is None else bytes(value).hex()
+                         for txid, value in s.execute(select(Transaction.transaction_id, Transaction.payload)).all()},
             "appearances": set(map(tuple, s.execute(select(TransactionBlock.transaction_id,
                                                            TransactionBlock.block_hash)).all())),
             "accepted": dict(s.execute(select(Transaction.transaction_id, Transaction.accepting_block_hash)
@@ -169,6 +171,25 @@ def cp():
 
 def record(cp, name, value):
     cp["results"][name] = value
+
+
+def test_payload_bytes_agree_with_node_at_checkpoint(cp):
+    # RPC supplies hex, not UTF-8. Compare every stored transaction to the independent node observation,
+    # including real coinbase payloads and ordinary payments, at every existing restart/reorg/backfill checkpoint.
+    expected = {txid: bytes.fromhex(tx["payload"]).hex() for txid, tx in cp["oracle"].txs.items()}
+    assert cp["sql"]["payloads"] == expected
+    reward = next(txid for txid, tx in cp["oracle"].txs.items()
+                  if txid in cp["oracle"].accepted and
+                  tx["subnetworkId"] == "0100000000000000000000000000000000" and expected[txid])
+    status, body = get(f"/transactions/{reward}")
+    assert status == 200, body
+    assert body["payload_available"] is True and body["payload"] == expected[reward]
+    for name, p in PLAN.items():
+        status, body = cp["rest"]["transactions"][name]
+        if p["txid"] in expected:
+            assert status == 200, body
+            assert body["payload_available"] is True and body["payload"] == expected[p["txid"]]
+    record(cp, "payload_bytes", {"rows": len(expected), "reward": reward})
 
 
 def test_plan_transactions_on_the_selected_chain(cp):

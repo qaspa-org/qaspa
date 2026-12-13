@@ -1,11 +1,12 @@
 # encoding: utf-8
 
 import asyncio
+import binascii
 import logging
 import time
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from dbsession import session_maker, check_writer_lock
 from helper import KeyValueStore
@@ -32,6 +33,18 @@ IDLE_POLL_SECONDS = 2
 MAX_QUEUE_SECONDS = 10
 FLUSH_BOUND_SECONDS = MAX_QUEUE_SECONDS + IDLE_POLL_SECONDS + CLUSTER_WAIT_SECONDS
 _now = time.monotonic
+
+
+def _transaction_payload(transaction):
+    """The indexer's gRPC RpcTransaction.payload is a hex string, including "" for known empty.
+    Missing data stays NULL; do not interpret application bytes as text.
+    """
+    raw = transaction.get("payload")
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("transaction payload is not a gRPC hex string")
+    return binascii.unhexlify(raw)
 
 
 def _topological(response):
@@ -176,6 +189,7 @@ class BlocksProcessor(object):
         for transaction in block["transactions"]:
             tx_id = transaction["verboseData"]["transactionId"]
             is_coinbase = transaction.get("subnetworkId") == COINBASE_SUBNETWORK
+            payload = _transaction_payload(transaction)
 
             # Check, that the transaction isn't prepared yet. Otherwise ignore
             # Often transactions are added in more than one block
@@ -184,6 +198,7 @@ class BlocksProcessor(object):
                 self.txs[tx_id] = Transaction(subnetwork_id=transaction["subnetworkId"],
                                               transaction_id=transaction["verboseData"]["transactionId"],
                                               hash=transaction["verboseData"]["hash"],
+                                              payload=payload,
                                               mass=transaction["verboseData"].get("mass"),
                                               block_time=int(transaction["verboseData"]["blockTime"]))
 
@@ -240,7 +255,13 @@ class BlocksProcessor(object):
                         sequence=tx_in.get("sequence", 0)))
 
             else:
-                # If the TX is already in the Queue, just add another transaction-block relationship
+                # Transaction ID commits to payload, independently of the witness variant.
+                # Fill only previously unavailable bytes and refuse contradictory observations.
+                queued = self.txs[tx_id]
+                if payload is not None:
+                    if queued.payload is not None and queued.payload != payload:
+                        raise ValueError("conflicting payload for observed transaction")
+                    queued.payload = payload
                 self.tx_blocks_to_add.append(TransactionBlock(
                     transaction_id=tx_id,
                     block_hash=block_hash
@@ -274,11 +295,20 @@ class BlocksProcessor(object):
     def _add_txs(self, session):
         """
         Stages queued transactions that are not stored yet, each with all its outputs and inputs. A stored transaction
-        is left untouched, so re-observation never resets its accepted/spent state; spends are marked only by
-        VirtualChainProcessor once the spending transaction is accepted.
+        retains its accepted/spent state; only missing payload bytes may be filled on re-observation.
+        Spends are marked only by VirtualChainProcessor once the spending transaction is accepted.
         """
-        stored = set(session.execute(select(Transaction.transaction_id).where(
-            Transaction.transaction_id.in_(list(self.txs)))).scalars()) if self.txs else set()
+        stored = dict(session.execute(select(Transaction.transaction_id, Transaction.payload).where(
+            Transaction.transaction_id.in_(list(self.txs)))).all()) if self.txs else {}
+        for tx_id, previous in stored.items():
+            payload = self.txs[tx_id].payload
+            if payload is None:
+                continue
+            if previous is None:
+                session.execute(update(Transaction).where(
+                    Transaction.transaction_id == tx_id, Transaction.payload.is_(None)).values(payload=payload))
+            elif bytes(previous) != payload:
+                raise ValueError("conflicting payload for stored transaction")
         new = {tx_id: t for tx_id, t in self.txs.items() if tx_id not in stored}
         session.add_all(new.values())
         session.flush()
