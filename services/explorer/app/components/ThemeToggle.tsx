@@ -5,8 +5,9 @@ const ThemeToggle = () => {
 
   return (
     <button
+      type="button"
       onClick={toggle}
-      className="flex h-8 w-8 items-center justify-center rounded-lg bg-gray-100 transition-colors hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600"
+      className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg bg-gray-100 p-0 transition-colors hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary dark:bg-gray-700 dark:hover:bg-gray-600"
       title={isDark ? "Switch to light mode" : "Switch to dark mode"}
       aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
     >

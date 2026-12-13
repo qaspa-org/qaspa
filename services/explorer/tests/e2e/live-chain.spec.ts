@@ -221,8 +221,37 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
     before = (await shown()) ?? "";
     expect(before).toBe(await apiSupply());
   }).toPass({ timeout: 60_000 });
-  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
-  startLiveMining();
+  const feed = page.getByTestId("latest-transactions").locator("tbody tr");
+  await expect(feed.first()).toBeVisible({ timeout: 30_000 });
+  const first = await feed.first().getByRole("link").getAttribute("href");
+  expect(first).toBeTruthy();
+  await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current");
+  // Hold replacement requests, not the first successful result. The old rows and amount must remain visible.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let heldSupply = 0;
+  let heldFeed = 0;
+  const hold = async (route: Route) => {
+    if (new URL(route.request().url()).pathname.endsWith("/info/coinsupply")) heldSupply++;
+    else heldFeed++;
+    await gate;
+    await route.continue().catch(() => undefined); // checkpoint cancellation may have discarded this request
+  };
+  await page.route("**/info/coinsupply", hold);
+  await page.route("**/transactions/search**", hold);
+  try {
+    await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+    startLiveMining();
+    await expect.poll(() => heldSupply, { timeout: 60_000 }).toBeGreaterThan(0);
+    await expect.poll(() => heldFeed, { timeout: 60_000 }).toBeGreaterThan(0);
+    await expect(feed.first()).toBeVisible();
+    await expect(page.getByTestId("indexed-supply")).toHaveText(before);
+  } finally {
+    release();
+    await page.unroute("**/info/coinsupply", hold);
+    await page.unroute("**/transactions/search**", hold);
+  }
+  await expect.poll(() => feed.first().getByRole("link").getAttribute("href"), { timeout: 120_000 }).not.toBe(first);
   await expect(async () => {
     const now = await shown();
     expect(now).not.toBe(before);
