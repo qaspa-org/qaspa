@@ -62,3 +62,41 @@ Observed 13 December 2026. Commands from `/Users/username/work/qaspa` after `git
 | Upstream interaction | None: no push to the fork, no upstream issue or PR reference. |
 
 **I0.2 result: PASS.**
+
+## I0.3 Build graph
+
+**Chosen build path: the nested workspace `services/indexer/rust/`**, with its own `Cargo.lock` and upstream's `rust-toolchain.toml` (channel **1.96.0**, unchanged). Qaspa root `Cargo.toml`/`Cargo.lock`, root MSRV 1.88 and every shared crate are unchanged (`git diff ab0b29e8 -- Cargo.toml Cargo.lock` is empty). No root membership or exclude is needed: Cargo stops at the nested `[workspace]`, and the root `members` list is explicit.
+
+**Dependency change (commit `b0f04e09`).** The three upstream git dependencies on Rusty Kaspa `v2.0.1` become the repository's own path crates:
+
+| Upstream `[workspace.dependencies]` | Qaspa |
+|---|---|
+| `kaspa-wrpc-client` git tag v2.0.1 | `{ path = "../../../rpc/wrpc/client" }` (v1.1.0) |
+| `kaspa-rpc-core` git tag v2.0.1 | `{ path = "../../../rpc/core" }` (v1.1.0) |
+| `kaspa-hashes` git tag v2.0.1 | `{ path = "../../../crypto/hashes" }` (v1.1.0) |
+
+These are the only Rusty Kaspa crates upstream names. Addresses, consensus-core, txscript, mldsa and the rest arrive transitively from the same local tree.
+
+**Resolution.** `cargo metadata --format-version 1` from the upstream lock gives 579 packages. All 22 `kaspa-*` crates are **path** sources at v1.1.0: addresses, consensus-{client,core,notify,wasm}, core, hashes, index-core, math, merkle, mining-errors, mldsa, muhash, notify, rpc-core, rpc-macros, stealth, txscript, txscript-errors, utils, wasm-core, wrpc-client. There is **no git source and no duplicate kaspa-\* version** (`cargo tree -d` reports none), so there is no second consensus graph. Lock delta: +274/−918 lines. Nested `Cargo.lock` sha256 `057819e0b9ff2f7d9e85667ce1a021a8573f0c1ca09327dda033cdcc6d6d93bd` (blob `ab644556`). Observation: 266 name@version pairs equal the root lock, and 241 third-party crates shared with the root resolve at other versions (separate lockfile, as the plan allows). Aligning them is optional I1/I5 hygiene, not a correctness requirement.
+
+**Diagnostics.**
+
+| Run | Toolchain / host | Command | Result |
+|---|---|---|---|
+| Before patch | rustc 1.98.1 (Homebrew), macOS arm64 | `cargo check --locked --workspace` | **7 errors**, all E0609 in `mapping/src/transactions.rs` (lines 94×2, 115, 245, 246, 247, 268): no field `compute_budget` on `RpcTransactionInput`/`RpcOptionalTransactionInput`; `covenant` on `RpcTransactionOutput`/`RpcOptionalTransactionOutput`; `covenant_id` on `RpcOptionalUtxoEntry`. Other crates are blocked behind `mapping`. |
+| After patch | same | `cargo check --locked --workspace --all-targets` | **0 errors, 0 warnings** |
+| After patch | **rustc 1.96.0 (ac68faa20 2026-05-25), Linux aarch64**, `rust:1.96.0-bookworm` (`sha256:5e2214abe154…`) | `cargo metadata --locked`; `cargo build --locked --release -p simply-kaspa-indexer` | **PASS**, 0 errors, 0 warnings; exact commit `b0f04e09` from a clean self-contained clone (`dirty=0`); `cargo metadata --locked` OK; kaspa-\* in `cargo tree`: the 22 local v1.1.0 crates, no duplicates. `Finished release in 8m 54s`. Binary `simply-kaspa-indexer` 23,739,848 B, sha256 `06cd725ec1167f71d9551a01bd67f7a2331ef239bbe8eec4e1b6da2b22c4f5cd`, ELF aarch64 PIE, stripped; `--version` → `simply-kaspa-indexer b0f04e0`; links libssl.so.3/libcrypto.so.3 (native-tls), libgcc_s, libm, libc. |
+| After patch | rustc 1.96.0, **Linux x86_64** (same image, `--platform linux/amd64`) | same | RUNNING under Rosetta emulation when this section was committed; result appended below. |
+
+**API mismatches between upstream's Rusty Kaspa v2.0.1 types and local v1.1.0.** Compile-time, fixed in I0.3: only the seven Toccata-only fields above. They map to `None`, the four flag parameters are renamed `_include_*`, and Core is not touched. Net mapping diff: +17/−21 lines. Source-level mismatches that compile but are wrong for Qaspa; they are I1/I2 work, observed in I0.4 where noted:
+1. `mapping` stores `script_public_key.script()` without the script **version**, and the address via `payload_to_string()`, which strips the `qaspa-dev1:` prefix (I0.4).
+2. `kaspad/src/manager.rs` admits a node by `NetworkId` equality plus `is_synced`, and falls back to the public `Resolver` when no URL is given. On Qaspa, `NetworkId` is just `devnet` (I0.4). The local `GetServerInfoResponse::verify_pq_identity(chain, genesis)` exists and passes.
+3. `indexer/src/main.rs:59–63` runs `drop_schema` (with `--initialize-db`) and `create_schema` **unconditionally** at startup (auto-DDL, U09 REJECT). Lines 52/102 derive BPS/batching from `NetworkId`.
+4. `fetch_virtual_chain.rs` calls V2 with `min_confirmation_count = tip_distance` (default 10; I0.4 shows it withholds 11 of 47 chain blocks).
+5. `mapping` maps `mass`/`version`/`sig_op_count` zero to `NULL` and uses `i16` for input/output indexes. Qaspa columns are `NOT NULL` and `INT`/`BIGINT` (I0.5).
+
+**Build/provenance finding (F53, I5).** `cli/build.rs` uses `vergen-git2` and `cli` reads `env!("VERGEN_GIT_SHA"/…)`. A build without readable Git metadata fails with 4 errors (`environment variable VERGEN_GIT_DESCRIBE not defined at compile time`), observed with a clone whose alternates were not mounted. Its version string is the *Qaspa repository* describe (`musl-toolchain-v1-928-g0e992f0[-dirty]`), not the upstream release. The sealed-release build seam must either supply Git metadata or replace these with the existing Qaspa source/build receipt (`cli/build.rs`: ADAPT IF NEEDED). Also note: `utoipa-swagger-ui` is in the build graph only because of the web listener (U12), which I1 disables.
+
+**Fix budget used:** 2 files, 21 handwritten lines added / 24 removed (`Cargo.toml` +4/−3, `mapping/src/transactions.rs` +17/−21), plus the regenerated lockfile. This is well inside the I0 budget (250–500).
+
+**I0.3 result: PASS (compiles with local crates, toolchain 1.96.0 in the nested workspace, no root upgrade, no second Kaspa graph).**
