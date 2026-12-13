@@ -29,7 +29,7 @@ export function LiveDagPanel({source=fetchDagSnapshot}:{source?:DagSource}={}) {
   const state=useDag(source,source===fetchDagSnapshot?liveHints:undefined);
   return <section className="rr-home-section qaspa-dag" id="live-blockdag" aria-labelledby="qaspa-dag-title">
     <LiveDagPreview heading={<h2 id="qaspa-dag-title">Live BlockDAG</h2>} state={state} Graph={KgiGraph} href={explorerDagUrl() ?? "/dag/"}/>
-    <LatestTransactions rows={state.transactions ?? state.snapshot?.transactions} renderLink={explorerTransactionLink} status={state.status==="live"?"Live observations · indexed when confirmed":state.snapshot?"Last observed · updating":"Connecting"}/>
+    <LatestTransactions rows={state.indexedTransactions ?? state.snapshot?.transactions} renderLink={explorerTransactionLink} status={state.status==="live"?"Indexed transactions":state.snapshot?"Last observed · updating":"Connecting"}/>
   </section>;
 }
 function LocalDagPage({source}:{source:DagSource}) {

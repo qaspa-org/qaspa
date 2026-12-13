@@ -6,6 +6,7 @@ const hash = (value: unknown): value is string => typeof value === "string" && /
 /** IDs observed in verified node blocks are provisional until indexed. */
 export class LiveTransactions {
   private pending = new Map<string, ActivityTransaction>();
+  private indexedRows = new Map<string, ActivityTransaction>();
 
   observe(event: unknown, _now: number): void {
     if (typeof event !== "object" || event === null || !("dag" in event) || !("txs" in event)) return;
@@ -26,7 +27,15 @@ export class LiveTransactions {
   reconcile(indexed: readonly ActivityTransaction[] | undefined, _now: number): ActivityTransaction[] {
     // Keep the last observed rows across short index windows and reconnects.
     // Indexed entries replace provisional details without changing row identity.
-    for (const row of indexed ?? []) this.pending.set(row.id, row);
+    for (const row of indexed ?? []) {
+      this.pending.set(row.id, row);
+      this.indexedRows.set(row.id, row);
+    }
+    const recentIndexed = [...this.indexedRows.values()].sort((a,b) => {
+      const diff = BigInt(b.timestampMs) - BigInt(a.timestampMs);
+      return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+    }).slice(0, MAX_PENDING);
+    this.indexedRows = new Map(recentIndexed.map(row => [row.id, row]));
     const rows = [...this.pending.values()].reverse().sort((a, b) => {
       const diff = BigInt(b.timestampMs) - BigInt(a.timestampMs);
       return diff > 0n ? 1 : diff < 0n ? -1 : 0;
@@ -35,5 +44,7 @@ export class LiveTransactions {
     return rows;
   }
 
-  reset(): void { this.pending.clear(); }
+  indexed(): ActivityTransaction[] { return [...this.indexedRows.values()]; }
+
+  reset(): void { this.pending.clear(); this.indexedRows.clear(); }
 }
