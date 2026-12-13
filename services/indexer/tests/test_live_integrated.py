@@ -180,7 +180,7 @@ def check_payload_bytes_at_checkpoint(cp):
     assert cp["sql"]["payloads"] == expected
     reward = next(txid for txid, tx in cp["oracle"].txs.items()
                   if txid in cp["oracle"].accepted and
-                  tx["subnetworkId"] == "0100000000000000000000000000000000" and expected[txid])
+                  tx["subnetworkId"] == "0100000000000000000000000000000000000000" and expected[txid])
     status, body = get(f"/transactions/{reward}")
     assert status == 200, body
     assert body["payload_available"] is True and body["payload"] == expected[reward]
