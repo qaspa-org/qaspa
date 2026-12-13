@@ -107,6 +107,47 @@ class KaspadThread(object):
             self.__queue.put_nowait("done")
             await asyncio.sleep(0)
 
+    async def notify_verified_devnet(self, genesis, callback):
+        """Verify network and genesis on this very stream, then subscribe."""
+        stream = self.stub.MessageStream()
+
+        async def send(command, params=None):
+            message = KaspadMessage()
+            payload = getattr(message, command)
+            if params:
+                json_format.ParseDict(params, payload)
+            payload.SetInParent()
+            await asyncio.wait_for(stream.write(message), timeout=5)
+
+        async def response(name):
+            reply = await asyncio.wait_for(stream.read(), timeout=5)
+            if reply is grpc.aio.EOF:
+                raise KaspadCommunicationError("node closed before stream verification")
+            data = _to_dict(reply).get(name)
+            if not isinstance(data, dict) or data.get("error"):
+                raise KaspadCommunicationError("node identity response unavailable")
+            return data
+
+        try:
+            await send("getBlockRequest", {"hash": genesis, "includeTransactions": False})
+            block = (await response("getBlockResponse")).get("block", {})
+            if (not isinstance(block.get("header"), dict) or block["header"].get("parents", [])
+                    or block.get("verboseData", {}).get("hash") != genesis):
+                raise KaspadCommunicationError("wrong genesis on block stream")
+            await send("getBlockDagInfoRequest")
+            if (await response("getBlockDagInfoResponse")).get("networkName") != "kaspa-devnet":
+                raise KaspadCommunicationError("wrong network on block stream")
+            await send("notifyBlockAddedRequest")
+            ack = await response("notifyBlockAddedResponse")
+            await callback({"notifyBlockAddedResponse": ack})
+            while True:
+                reply = await stream.read()
+                if reply is grpc.aio.EOF:
+                    break
+                await callback(_to_dict(reply))
+        finally:
+            stream.cancel()
+
     async def yield_cmd(self, cmd, params=None):
         msg = KaspadMessage()
         msg2 = getattr(msg, cmd)

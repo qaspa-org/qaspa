@@ -8,11 +8,11 @@ start_socket_server() {
     # loopback using host networking and the existing gunicorn entrypoint; Docker Desktop uses its host alias.
     if [[ "$(uname -s)" == Linux ]]; then
         socket_container=$(docker run -d --rm --network host --no-healthcheck \
-            -e KASPAD_HOST_1="127.0.0.1:$1" qaspa-socket-live:dev \
+            -e KASPAD_HOST_1="127.0.0.1:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev \
             gunicorn -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120)
     else
         socket_container=$(docker run -d --rm -p "127.0.0.1:$SOCKET_PORT:8081" \
-            -e KASPAD_HOST_1="host.docker.internal:$1" qaspa-socket-live:dev)
+            -e KASPAD_HOST_1="host.docker.internal:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev)
     fi
 }
 

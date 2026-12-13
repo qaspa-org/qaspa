@@ -36,3 +36,6 @@ class KaspadMultiClient(object):
 
     async def notify(self, command, params, callback):
         return await self.__get_kaspad().notify(command, params, callback)
+
+    async def notify_verified_devnet(self, genesis, callback):
+        return await self.__get_kaspad().notify_verified_devnet(genesis, callback)
