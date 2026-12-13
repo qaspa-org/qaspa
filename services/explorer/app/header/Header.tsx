@@ -25,7 +25,7 @@ const Header = ({
       className={`flex w-full flex-col items-stretch rounded-b-4xl bg-white px-2 py-4 text-base transition-all duration-600 dark:bg-slate-800 dark:text-gray-100 ${expanded ? "h-[100vh] overflow-hidden rounded-b-none sm:h-auto sm:rounded-b-4xl" : ""}`}
     >
       <div className="md:text-md flex w-full flex-row items-center">
-        <Link to={"/"} className="ms-1 flex shrink-0 items-center gap-2 text-xl font-medium whitespace-nowrap sm:ms-4 sm:text-2xl">
+        <Link to={"/"} aria-label="Qaspa Explorer home" className="ms-1 flex shrink-0 items-center gap-2 text-xl font-medium whitespace-nowrap sm:ms-4 sm:text-2xl">
           <QaspaLogo className="h-10 w-10 shrink-0"/> <span className="hidden min-[380px]:inline">Qaspa</span> <span className="text-primary hidden sm:inline">Explorer</span>
         </Link>
         <span className="mx-1 shrink-0 sm:mx-3">
