@@ -38,7 +38,12 @@ export async function startServer({ port = 0, dagSource, liveSocket } = {}) {
   const joined=new Set();
   let socketEvents=0;
   const observedHeaders=new Map();
-  function recordEvent(event){if(event?.dag?.hash)observedHeaders.set(event.dag.hash,event.dag);if(observedHeaders.size>1024)observedHeaders.delete(observedHeaders.keys().next().value);}
+  function recordEvent(event){
+    if(!event?.dag?.hash)return;
+    const key=event.dag.session+":"+event.dag.hash;
+    if(!observedHeaders.has(key))observedHeaders.set(key,{...event.dag,receivedAt:performance.now()});
+    if(observedHeaders.size>1024)observedHeaders.delete(observedHeaders.keys().next().value);
+  }
   server.on("upgrade",(request,connection,head)=>{
     if(!dagSource||!request.url?.startsWith("/ws/socket.io/")){connection.destroy();return;}
     sockets.handleUpgrade(request,connection,head,client=>{
