@@ -49,9 +49,18 @@ func TestLandingDAGProjection_Integration(t *testing.T) {
 		if _,err:=db.Pool.Exec(ctx,"INSERT INTO block_parents(block_hash,parent_hash,parent_level) VALUES ($1,$2,0)",pair[0],pair[1]);err!=nil{t.Fatal(err)}
 	}
 	if _,err:=db.Pool.Exec(ctx,"INSERT INTO block_parents(block_hash,parent_hash,parent_level) VALUES ($1,$2,1)",c,genesis);err!=nil{t.Fatal(err)}
+	txID := "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	db.InsertTransaction(t,txID,0,true)
+	db.InsertBlockTransaction(t,b,txID)
+	db.InsertBlockTransaction(t,c,txID)
+	if _,err:=db.Pool.Exec(ctx,`INSERT INTO tx_outputs(transaction_id,output_index,amount,script_public_key,script_type) VALUES ($1,0,9007199254740993,'','pubkey'),($1,1,7,'','pubkey')`,txID);err!=nil{t.Fatal(err)}
 	got,err:=readLandingSnapshot(ctx,db.Pool,genesis,nil,time.Now().UTC())
 	if err!=nil{t.Fatal(err)}
 	if got.IndexedBlocks!="4"||len(got.Blocks)!=4||got.Blocks[0].Hash!=c||len(got.Blocks[0].Parents)!=2||got.Blocks[0].Parents[0]!=a||got.Blocks[0].Parents[1]!=b{t.Fatalf("bad projection: %+v",got)}
+	if len(got.Transactions)!=1 || got.Transactions[0].ID!=txID || got.Transactions[0].Kind!="transaction" ||
+	   !got.Transactions[0].Accepted || got.Transactions[0].OutputTotalSompi==nil || *got.Transactions[0].OutputTotalSompi!="9007199254741000" {
+	    t.Fatalf("incorrect deduplicated exact activity: %+v",got.Transactions)
+	}
 	if _,err:=readLandingSnapshot(ctx,db.Pool,a,nil,time.Now().UTC());err==nil{t.Fatal("wrong genesis allowed")}
 	if _,err:=db.Pool.Exec(ctx,"DELETE FROM block_parents WHERE block_hash=$1 AND parent_level=0",c);err!=nil{t.Fatal(err)}
 	if _,err:=readLandingSnapshot(ctx,db.Pool,genesis,nil,time.Now().UTC());err==nil{t.Fatal("incomplete parents allowed")}
@@ -96,4 +105,25 @@ func TestVerifiedFundsRequiresExplicitCapability(t *testing.T) {
     if !verifiedFunds(observation) { t.Fatal("validated funds capability rejected") }
     observation.Checks["capabilities"] = "inconsistent"
     if verifiedFunds(observation) { t.Fatal("inconsistent capability verified") }
+}
+
+func TestLandingSupplyMatchesVerifiedCheckpoint_Integration(t *testing.T) {
+    if testing.Short() { t.Skip("integration test") }
+    db:=testutil.NewTestDB(t); defer db.Close(t)
+    ctx:=context.Background()
+    db.InsertBlock(t,genesis,0,0)
+    txID:="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    db.InsertTransaction(t,txID,0,true)
+    for key,value:=range map[string]string{"history_start_hash":genesis,"history_from_genesis":"true","network_name":"kaspa-devnet","vspc_last_start_hash":genesis,"history_capabilities":`{"current_funds":"indexed","history_from_genesis":true}`} {
+        if _,err:=db.Pool.Exec(ctx,"INSERT INTO vars(key,value) VALUES ($1,$2)",key,value);err!=nil{t.Fatal(err)}
+    }
+    if _,err:=db.Pool.Exec(ctx,`INSERT INTO utxos(transaction_id,output_index,address,amount,script_public_key,script_type,block_daa_score) VALUES ($1,0,'test',9007199254740993,'','pubkey',0)`,txID);err!=nil{t.Fatal(err)}
+    observation:=readiness{Checks:map[string]string{"capabilities":"ok"},Coverage:map[string]any{"cursor":genesis,"history_capabilities":map[string]any{"current_funds":"indexed","history_from_genesis":true}}}
+    amount,err:=readVerifiedLandingSupply(ctx,db.Pool,genesis,observation)
+    if err!=nil||amount!=9007199254740993 {t.Fatalf("amount %d, err %v",amount,err)}
+    observation.Coverage["cursor"]=txID
+    if _,err:=readVerifiedLandingSupply(ctx,db.Pool,genesis,observation);err==nil{t.Fatal("wrong checkpoint accepted")}
+    observation.Coverage["cursor"]=genesis
+    if _,err:=db.Pool.Exec(ctx,"UPDATE vars SET value=$1 WHERE key='history_capabilities'",`{"current_funds":"indexed","history_from_genesis":false}`);err!=nil{t.Fatal(err)}
+    if _,err:=readVerifiedLandingSupply(ctx,db.Pool,genesis,observation);err==nil{t.Fatal("changed capability accepted")}
 }

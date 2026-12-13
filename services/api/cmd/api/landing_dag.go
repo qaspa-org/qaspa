@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"reflect"
 	"strconv"
 	"sync"
 	"time"
@@ -155,7 +156,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 			if verifiedFunds(observation) && metricBudgetAvailable(ctx) {
 				metricCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 				cursor, _ := observation.Coverage["cursor"].(string)
-				amount, err := readVerifiedLandingSupply(metricCtx, pool, genesis, cursor)
+				amount, err := readVerifiedLandingSupply(metricCtx, pool, genesis, observation)
 				cancel()
 				if err == nil { value := strconv.FormatUint(amount, 10); snapshot.IndexedSupplySompi = &value; snapshot.SupplyCheckpoint = cursor }
 			}
@@ -288,8 +289,10 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 // Read the exact UTXO sum in a separate bounded transaction. The previously
 // validated capability and checkpoint must still be present in this snapshot.
 // A timeout or an incomplete sample cannot invalidate the graph transaction.
-func readVerifiedLandingSupply(ctx context.Context, pool *pgxpool.Pool, genesis, cursor string) (uint64, error) {
-    if !validDAGHash(cursor) { return 0, errors.New("funds checkpoint unavailable") }
+func readVerifiedLandingSupply(ctx context.Context, pool *pgxpool.Pool, genesis string, observation readiness) (uint64, error) {
+    cursor, _ := observation.Coverage["cursor"].(string)
+    expected, _ := observation.Coverage["history_capabilities"].(map[string]any)
+    if !verifiedFunds(observation) || !validDAGHash(cursor) { return 0, errors.New("funds checkpoint unavailable") }
     tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
     if err != nil { return 0, err }
     defer tx.Rollback(ctx)
@@ -303,8 +306,8 @@ func readVerifiedLandingSupply(ctx context.Context, pool *pgxpool.Pool, genesis,
         AND NOT EXISTS (SELECT 1 FROM vars WHERE key='index_incomplete_reason' AND value <> ''),
         COALESCE((SELECT value FROM vars WHERE key='history_capabilities'), '')`,genesis,cursor).Scan(&valid,&raw)
     if err != nil { return 0, err }
-    var capability struct { CurrentFunds string `json:"current_funds"` }
-    if !valid || json.Unmarshal([]byte(raw),&capability)!=nil || capability.CurrentFunds!="indexed" {
+    var capability map[string]any
+    if !valid || json.Unmarshal([]byte(raw),&capability)!=nil || !reflect.DeepEqual(capability,expected) {
         return 0, errors.New("funds checkpoint changed")
     }
     amount, err := sqlcdb.New(tx).GetCirculatingSompi(ctx)
