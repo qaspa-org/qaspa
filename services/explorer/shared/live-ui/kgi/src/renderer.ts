@@ -168,8 +168,10 @@ export class KgiRenderer {
         // Keep the last frame while the preview is off screen. No per-block
         // allocation or drawing is necessary until it is visible again.
         if (!this.active) return;
-        const {graph, selected, offset, scale} = this.frame;
+        const {graph, selected, offset, scale:requestedScale} = this.frame;
         if (graph.blocks.length === 0) return;
+        const dense = Math.max(1,...graph.heightGroups.map(group=>group.size));
+        const scale = Math.min(requestedScale, theme.components.timeline.maxBlocksPerHeight / dense * .9);
         const scaleChanged = this.scale !== scale;
         this.scale = scale;
         const first = graph.heightGroups[0].height;

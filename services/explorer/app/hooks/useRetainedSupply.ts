@@ -26,7 +26,8 @@ export function useRetainedSupply(
   const verified = !!identity && fundsClaim && query.isSuccess && query.data !== undefined && atCheckpoint(queryKey);
   const [last, setLast] = useState<Verified>();
   useEffect(() => {
-    if (!identity || !allowRetained) {
+    if (!identity) return; // temporarily unknown: hide, but do not discard the scoped sample
+    if (!allowRetained) {
       setLast(undefined);
     } else if (verified && query.data !== undefined) {
       const value = query.data;

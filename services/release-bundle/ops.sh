@@ -275,6 +275,26 @@ require_bundle_unused() {
     return 1
 }
 
+# runbook_step <name>: run the `<!-- step: NAME -->` block of the installed RUNBOOK.md exactly as written, in a fresh
+# `bash -euo pipefail` (extracted as rehearse.sh does). Fails when the step is missing, not unique, or fails.
+runbook_step() {
+    local file rc=0
+    file=$(mktemp) || return 1
+    awk -v marker="<!-- step: $1 -->" '
+        $0 == marker { found++; armed = 1; next }
+        armed && /^```bash$/ { inside = 1; armed = 0; next }
+        inside && /^```$/ { inside = 0; next }
+        inside { print }
+        END { if (found != 1) exit 3 }' "$B/services/release-bundle/RUNBOOK.md" >"$file" && [ -s "$file" ] || {
+        rm -f "$file"
+        echo "RUNBOOK.md has no single step $1" >&2
+        return 1
+    }
+    bash -euo pipefail "$file" || rc=$?
+    rm -f "$file"
+    return "$rc"
+}
+
 # wait_until <seconds> <description> <command...>
 wait_until() {
     local t=$1 d=$2

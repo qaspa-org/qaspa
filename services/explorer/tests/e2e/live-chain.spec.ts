@@ -35,10 +35,12 @@ const shoot = async (page: Page, name: string, ready: string) => {
       await page.evaluate((t) => localStorage.setItem("theme", t), theme);
       await page.goto(url);
       await expect(page.getByTestId(ready).first()).toBeVisible({ timeout: 30_000 });
-      await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+      // Live REST/Socket.IO intentionally never becomes idle. Wait for semantic UI readiness and fonts instead.
+      await page.evaluate(() => document.fonts.ready.then(()=>undefined));
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
       await page.screenshot({
         path: `${shotsDir}/${process.env.LIVE_PHASE ?? "live"}-${name}-${device}-${theme}.png`,
-        fullPage: true,
+        fullPage: true, animations: "disabled", timeout: 15_000,
       });
     }
   }
@@ -343,6 +345,7 @@ test("index state while the only source is lagging: the page names it and does n
 }) => {
   const expected = process.env.LIVE_EXPECT_INDEX_STATE;
   test.skip(!expected, "no integrated lagging-source checkpoint");
+  test.setTimeout(180_000); // 8 real screenshots plus reloads; retain all state assertions
   await page.goto(`/addresses/${address}`);
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
   await expect(page.getByTestId("balance-state")).toContainText("Not verified");

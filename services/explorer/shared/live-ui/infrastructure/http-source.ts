@@ -5,8 +5,10 @@ export const createDagSource = (url: string): DagSource => async (signal) => {
   const response = await fetch(url, {
     signal, cache: "no-store", redirect: "error", headers: { Accept: "application/json" },
   });
-  if (!response.ok || !response.body || !response.headers.get("content-type")?.toLowerCase().includes("application/json"))
+  if (!response.ok || !response.body || !response.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+    await response.body?.cancel().catch(()=>undefined);
     throw new Error("DAG source unavailable");
+  }
   // Bound bytes while reading, not after allocating an unbounded response.
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });

@@ -138,8 +138,29 @@ class KaspadThread(object):
             if (await response("getBlockDagInfoResponse")).get("networkName") != "kaspa-devnet":
                 raise KaspadCommunicationError("wrong network on block stream")
             await send("notifyBlockAddedRequest")
-            ack = await response("notifyBlockAddedResponse")
-            await callback({"notifyBlockAddedResponse": ack})
+            # A notification may race the acknowledgement. Buffer a bounded
+            # number until the same absolute acknowledgement deadline.
+            deadline = asyncio.get_running_loop().time() + 5
+            buffered = []
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise KaspadCommunicationError("block subscription acknowledgement timed out")
+                reply = await asyncio.wait_for(stream.read(), timeout=remaining)
+                if reply is grpc.aio.EOF:
+                    raise KaspadCommunicationError("node closed before subscription acknowledgement")
+                event = _to_dict(reply)
+                if "notifyBlockAddedResponse" in event:
+                    ack = event["notifyBlockAddedResponse"]
+                    if not isinstance(ack, dict) or ack.get("error"):
+                        raise KaspadCommunicationError("node rejected block subscription")
+                    await callback({"notifyBlockAddedResponse": ack})
+                    break
+                if "blockAddedNotification" not in event or len(buffered) >= 64:
+                    raise KaspadCommunicationError("unexpected subscription response")
+                buffered.append(event)
+            for event in buffered:
+                await callback(event)
             while True:
                 reply = await stream.read()
                 if reply is grpc.aio.EOF:
