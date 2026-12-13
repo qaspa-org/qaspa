@@ -140,3 +140,14 @@ func TestDAACache_OneNodeCallPerTTL(t *testing.T) {
 		t.Fatalf("reconnection must invalidate cached verification: %v calls %d", v, calls)
 	}
 }
+
+func TestDAACacheRefreshWhenCursorAdvances(t *testing.T) {
+    now := time.Unix(100, 0)
+    c := &daaCache{ttl: 2*time.Second, now: func() time.Time { return now }}
+    key := daaCacheKey{network: "kaspa-devnet", genesis: genesis, epoch: 1}
+    calls := 0
+    fetch := func(context.Context) (uint64,error) { calls++; return uint64(100+calls), nil }
+    if v := c.get(context.Background(), key, fetch); v == nil || *v != 101 { t.Fatal("initial cache") }
+    if v := c.getAtLeast(context.Background(), key, 102, fetch); v == nil || *v != 102 || calls != 2 { t.Fatal("cursor advance did not refresh") }
+    if v := c.getAtLeast(context.Background(), key, 102, fetch); v == nil || *v != 102 || calls != 2 { t.Fatal("current observation not reused") }
+}

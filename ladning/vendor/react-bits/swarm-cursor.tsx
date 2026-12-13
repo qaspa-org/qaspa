@@ -31,6 +31,7 @@ export interface SwarmCursorProps extends Omit<HTMLAttributes<HTMLDivElement>, '
   wander?: number;
   depth?: number;
   targets?: string;
+  targetScope?: string;
   idle?: SwarmIdle;
   clickEffect?: SwarmClickEffect;
   hideCursor?: boolean;
@@ -57,6 +58,7 @@ type Settings = {
   wander: number;
   depth: number;
   targets: string;
+  targetScope?: string;
   idle: SwarmIdle;
   clickEffect: SwarmClickEffect;
   hideCursor: boolean;
@@ -227,6 +229,7 @@ const SwarmCursor = ({
   wander = 0.5,
   depth = 0.7,
   targets = 'a, button, [data-swarm-target]',
+  targetScope,
   idle = 'roam',
   clickEffect = 'burst',
   hideCursor = false,
@@ -241,6 +244,7 @@ const SwarmCursor = ({
 }: SwarmCursorProps) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const lastPointer = useRef<{clientX:number;clientY:number} | null>(null);
   const wakeRef = useRef<(() => void) | null>(null);
   const ink = lightMode ? '#18181b' : '#ffffff';
   const settings: Settings = {
@@ -257,6 +261,7 @@ const SwarmCursor = ({
     wander: clamp(wander, 0, 2),
     depth: clamp(depth, 0, 1),
     targets,
+    targetScope,
     idle,
     clickEffect,
     hideCursor,
@@ -693,14 +698,15 @@ const SwarmCursor = ({
       if (!s.targets || !pointer.inside) return null;
       const rect = container.getBoundingClientRect();
       const element = document.elementFromPoint(rect.left + pointer.x, rect.top + pointer.y);
-      if (!element || !container.contains(element)) return null;
+      const scope = s.targetScope ? document.querySelector(s.targetScope) : container;
+      if (!element || !scope?.contains(element)) return null;
       let match: Element | null = null;
       try {
         match = element.closest(s.targets);
       } catch {
         match = null;
       }
-      return match && container.contains(match) ? match : null;
+      return match && scope.contains(match) ? match : null;
     };
 
     const updateAnchor = (s: Settings, dt: number) => {
@@ -912,6 +918,7 @@ const SwarmCursor = ({
     };
 
     const onPointerMove = (event: PointerEvent) => {
+      lastPointer.current = {clientX:event.clientX,clientY:event.clientY};
       const { x, y, inside } = locate(event);
       pointer.x = x;
       pointer.y = y;
@@ -961,10 +968,11 @@ const SwarmCursor = ({
     };
 
     const onPointerUp = (event: PointerEvent) => {
-      if (event.pointerType !== 'mouse') { pointer.inside = false; wake(); }
+      if (event.pointerType !== 'mouse') { lastPointer.current = null; pointer.inside = false; wake(); }
     };
 
     const onPointerLeave = () => {
+      lastPointer.current = null;
       pointer.inside = false;
       wake();
     };
@@ -990,6 +998,8 @@ const SwarmCursor = ({
     window.addEventListener('pointercancel', onPointerUp, { passive: true });
     document.documentElement.addEventListener('pointerleave', onPointerLeave);
     document.addEventListener('visibilitychange', onVisibility);
+    const previousPointer = lastPointer.current;
+    if (previousPointer) Object.assign(pointer, locate(previousPointer as PointerEvent));
     resize();
     wakeRef.current = wake;
 

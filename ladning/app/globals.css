@@ -2004,7 +2004,8 @@ html { scroll-padding-top: 6rem; }
 .qaspa-nav a:hover,.qaspa-nav a:focus-visible { color:var(--rr-color-cyan); background:var(--rr-surface-card); }
 .qaspa-nav a:focus-visible, .qaspa-nav button:focus-visible { outline:2px solid var(--rr-color-focus); outline-offset:2px; }
 @media (prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
-@media (max-width:760px) { html { scroll-padding-top:8.5rem; } .qaspa-nav a { font-size:.76rem; padding-inline:.42rem; min-height:40px; } }
+@media (max-width:1023px) { html { scroll-padding-top:8.5rem; } }
+@media (max-width:760px) { .qaspa-nav a { font-size:.76rem; padding-inline:.42rem; min-height:40px; } }
 
 /* Native section links: selection is visual, never a substitute for href. */
 .qaspa-nav__links { display:flex; flex-wrap:wrap; justify-content:center; gap:.15rem; padding:.15rem; border-radius:.75rem; background:rgba(79,216,245,.08); }

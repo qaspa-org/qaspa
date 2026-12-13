@@ -365,11 +365,12 @@ export default class TimelineContainer extends PIXI.Container {
                 blockSprite.x = this.calculateBlockSpriteX(block.height, blockSize, marginX);
 
                 const targetY = this.calculateBlockSpriteY(block.heightGroupIndex, heightGroup.size, rendererHeight, blockSize);
+                Tween.removeTweens(blockSprite.position);
                 if (blockSprite.y !== targetY) {
                     if (!wasBlockSpriteSizeSet || !animate) {
                         blockSprite.y = targetY;
                     } else {
-                        Tween.get(blockSprite, { override: true }).to({ y: targetY }, 500, Ease.quadOut);
+                        Tween.get(blockSprite.position).to({ y: targetY }, 500, Ease.quadOut);
                     }
                 }
             });
@@ -594,7 +595,7 @@ export default class TimelineContainer extends PIXI.Container {
     });
 
     isAnimating = () => Tween.hasActiveTweens(this) ||
-        Object.values(this.blockKeysToBlockSprites).some(sprite => Tween.hasActiveTweens(sprite)) ||
+        Object.values(this.blockKeysToBlockSprites).some(sprite => Tween.hasActiveTweens(sprite) || Tween.hasActiveTweens(sprite.position)) ||
         Object.values(this.edgeKeysToEdgeSprites).some(sprite => Tween.hasActiveTweens(sprite));
 
     getVisibleBlockCenters = () => Object.entries(this.blockKeysToBlockSprites).flatMap(([key, sprite]) => {

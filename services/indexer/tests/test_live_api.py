@@ -138,6 +138,14 @@ def test_ready_reports_expected_chain_landing_dag():
             assert actual["parents"] == sorted(parents)
             assert actual["daaScore"] == str(stored.daa_score)
             assert actual["timestampMs"] == str(stored.timestamp)
+    print(f"Landing snapshot verified against index: {len(blocks)} blocks, {total} indexed")
+
+
+def test_landing_dag_matches_node_headers():
+    if not os.getenv("INDEXER_LIVE_RPC"):
+        pytest.skip("INDEXER_LIVE_RPC not set")
+    status, dag = get("/api/landing-dag")
+    assert status == 200, dag
     for block in dag["blocks"][:4]:
         response = rpc("getBlockRequest", {"hash": block["hash"], "includeTransactions": False})["getBlockResponse"]
         assert not response.get("error"), response.get("error")
@@ -146,8 +154,13 @@ def test_ready_reports_expected_chain_landing_dag():
         expected_parents = sorted(levels[0].get("parentHashes", [])) if levels else []
         assert block["parents"] == expected_parents
         assert int(block["daaScore"]) == int(header.get("daaScore", 0))
-    for env_name in ("LIVE_WRONG_CHAIN_API_URL", "LIVE_WRONG_NODE_API_URL"):
-        with pytest.raises(urllib.error.HTTPError) as e:
-            urllib.request.urlopen(os.environ[env_name] + "/api/landing-dag", timeout=10)
-        assert e.value.code == 503
-    print(f"Landing snapshot verified against real node and index: {len(blocks)} blocks, {total} indexed")
+
+
+@pytest.mark.parametrize("env_name", ["LIVE_WRONG_CHAIN_API_URL", "LIVE_WRONG_NODE_API_URL"])
+def test_landing_dag_rejects_wrong_peer(env_name):
+    url = os.getenv(env_name)
+    if not url:
+        pytest.skip(f"{env_name} not set")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(url + "/api/landing-dag", timeout=10)
+    assert e.value.code == 503

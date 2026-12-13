@@ -89,7 +89,7 @@ export function LiveDagPage({source=fetchDagSnapshot}:{source?:DagSource}={}) {
   useEffect(()=>{
     if(selection&&!selected){setSelection(null);setOffset(0);}
   },[selection,selected]);
-  const zoom=(delta:number)=>setScale(s=>Math.max(0.2,Math.min(1.2,Math.round((s+delta)*10)/10)));
+  const zoom=(delta:number)=>setScale(s=>Math.max(0.1,Math.min(1.2,Math.round((s+delta)*10)/10)));
   const pan=(delta:number)=>setOffset(n=>Math.max(-64,Math.min(64,n+delta)));
   return <main id="content" className="rr-landing qaspa-dag-full qaspa-dag" aria-labelledby="qaspa-dag-page-title">
     <header className="qaspa-dag-full__header">

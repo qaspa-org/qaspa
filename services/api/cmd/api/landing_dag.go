@@ -53,6 +53,8 @@ type landingSnapshot struct {
 type landingLoader func(context.Context, *landingSnapshot) (*landingSnapshot, error)
 type landingCache struct {
 	mu sync.Mutex
+	epoch func() uint64
+	cachedEpoch uint64
 	next time.Time
 	last *landingSnapshot
 	failed bool
@@ -63,6 +65,16 @@ type landingCache struct {
 func (c *landingCache) get() (*landingSnapshot, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var connection uint64
+	if c.epoch != nil {
+		connection = c.epoch()
+		if connection != c.cachedEpoch || connection == 0 {
+			c.last = nil
+			c.next = time.Time{}
+			c.cachedEpoch = connection
+		}
+		if connection == 0 { return nil, false }
+	}
 	if c.now().Before(c.next) {
 		return c.last, !c.failed && c.last != nil
 	}
@@ -70,7 +82,7 @@ func (c *landingCache) get() (*landingSnapshot, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	snapshot, err := c.load(ctx, c.last)
-	c.failed = err != nil || snapshot == nil
+	c.failed = err != nil || snapshot == nil || (c.epoch != nil && c.epoch() != connection)
 	if c.failed {
 		// Never serve an old success as current. Drop prior count after a failed observation.
 		c.last = nil
@@ -103,7 +115,7 @@ func metricBudgetAvailable(ctx context.Context) bool {
 }
 
 func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, epoch func() uint64, hashrate, supply landingMetricReader, logger *zap.Logger) http.HandlerFunc {
-	cache := &landingCache{now: time.Now, load: func(ctx context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
+	cache := &landingCache{now: time.Now, epoch: epoch, load: func(ctx context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
 		connection := epoch()
 		observation, status := ready(ctx)
 		if status != http.StatusOK || observation.Coverage["network_name"] != "kaspa-devnet" || connection == 0 || epoch() != connection {

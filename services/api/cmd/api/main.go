@@ -227,7 +227,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 		if dbErr == nil && kaspadClient != nil {
 			if epoch := kaspadClient.ConnectionEpoch(); epoch != 0 {
 				key := daaCacheKey{network: st.NetworkName, genesis: cfg.Readiness.ExpectedGenesisHash, epoch: epoch}
-				nodeDAA = nodeDAACache.get(ctx, key, func(ctx context.Context) (uint64, error) {
+				nodeDAA = nodeDAACache.getAtLeast(ctx, key, st.CursorDAAScore, func(ctx context.Context) (uint64, error) {
 					if key.genesis == "" {
 						// Legacy unconfigured test networks may observe lag but never report ready.
 						return kaspadClient.GetVirtualDAAScore(ctx)
@@ -343,7 +343,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 		if kaspadClient != nil {
 			epoch = kaspadClient.ConnectionEpoch
 			readRate = func(ctx context.Context) (uint64, error) {
-				return kaspadClient.GetNetworkHashRate(ctx, infoApp.DefaultHashRateWindowSize)
+				return kaspadClient.GetVerifiedNetworkHashRate(ctx, "kaspa-devnet", cfg.Readiness.ExpectedGenesisHash, infoApp.DefaultHashRateWindowSize)
 			}
 		}
 		readSupply := func(ctx context.Context) (uint64, error) {

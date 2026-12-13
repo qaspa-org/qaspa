@@ -6,6 +6,7 @@ import { Tween } from "@createjs/tweenjs";
 export function disposeObject(object: PIXI.DisplayObject): void {
     Tween.removeTweens(object);
     Tween.removeTweens(object.scale);
+    Tween.removeTweens(object.position);
     if (object instanceof PIXI.Container) {
         for (const child of object.removeChildren()) disposeObject(child);
     }

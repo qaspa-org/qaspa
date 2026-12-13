@@ -286,6 +286,7 @@ export default class EdgeSprite extends PIXI.Container {
     private changeShownGraphics = (targetDefinition: EdgeGraphicsDefinition) => {
         const targetKey = targetDefinition.key();
         const targetGraphics = this.graphicsMap[targetKey];
+        Tween.removeTweens(targetGraphics);
         Tween.get(targetGraphics).to({ alpha: 1.0 }, 500);
 
         for (let definitionKey in this.graphicsMap) {
@@ -293,6 +294,7 @@ export default class EdgeSprite extends PIXI.Container {
                 continue;
             }
             const graphics = this.graphicsMap[definitionKey];
+            Tween.removeTweens(graphics);
             if (graphics.alpha !== 0.0) {
                 Tween.get(graphics).to({ alpha: 0.0 }, 500);
             }

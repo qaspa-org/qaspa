@@ -185,7 +185,8 @@ const FoldText = ({
     const elements = Array.from(root.querySelectorAll<HTMLElement>('.fold-text-piece'));
     if (!elements.length) return undefined;
 
-    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const reduceMotion = motion?.matches;
     if (reduceMotion) return undefined;
     const { axis, sign, origin } = hingeConfig;
     const slats = SLATS[axis];
@@ -362,7 +363,7 @@ const FoldText = ({
       document.documentElement.addEventListener('pointerleave', handleLeave);
     }
 
-    return () => {
+    const stop = () => {
       root.removeEventListener('mouseenter', handleEnter);
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('scroll', handleScroll, { capture: true });
@@ -372,6 +373,14 @@ const FoldText = ({
       timeline?.kill();
       gsap.killTweensOf(pieces);
     };
+    const stopMotion = () => {
+      if (!motion?.matches) return;
+      stop();
+      pieces.forEach(piece => { piece.t = 1; piece.f = 0; piece.r = 0; piece.aim = 0; });
+      render();
+    };
+    motion?.addEventListener?.('change', stopMotion);
+    return () => { motion?.removeEventListener?.('change', stopMotion); stop(); };
   }, [
     segments,
     hingeConfig,

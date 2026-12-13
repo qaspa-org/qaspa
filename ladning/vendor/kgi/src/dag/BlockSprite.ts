@@ -224,6 +224,7 @@ export default class BlockSprite extends PIXI.Container {
             }
  
             const toAlpha = this.isHighlighted ? blockHighlight.alpha : 0.0;
+            Tween.removeTweens(this.highlightContainer);
             if (toAlpha !== this.highlightContainer.alpha) {
                 Tween.get(this.highlightContainer)
                 .to({alpha: toAlpha}, 300);

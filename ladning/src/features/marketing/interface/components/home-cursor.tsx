@@ -44,6 +44,7 @@ export function HomeCursor(): React.ReactElement | null {
         color={lightMode ? "#12a3c9" : "#4fd8f5"}
         accentColor={lightMode ? "#6a9a1f" : "#c9ff7d"}
         lightMode={lightMode}
+        targetScope="#content"
         clickEffect="none"
         idle="hide"
       />

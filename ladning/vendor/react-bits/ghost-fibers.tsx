@@ -764,9 +764,12 @@ const GhostFibers = ({
     const format = floatTargets ? gl.RGBA16F : gl.RGBA8;
     const makeTarget = (): Target => ({ texture: null, framebuffer: gl.createFramebuffer(), width: 0, height: 0 });
     const allocate = (target: Target, width: number, height: number) => {
-      if (target.texture && target.width === width && target.height === height) return;
+      if (target.texture && target.width === width && target.height === height) return true;
       if (target.texture) gl.deleteTexture(target.texture);
+      target.texture = null;
+      target.width = target.height = 0;
       const texture = gl.createTexture();
+      if (!texture || !target.framebuffer) { if (texture) gl.deleteTexture(texture); return false; }
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -775,9 +778,15 @@ const GhostFibers = ({
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.deleteTexture(texture);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return false;
+      }
       target.texture = texture;
       target.width = width;
       target.height = height;
+      return true;
     };
     const scene = makeTarget();
     const chain = Array.from({ length: BLOOM_LEVELS }, makeTarget);
@@ -887,7 +896,8 @@ const GhostFibers = ({
       const height = Math.max(1, container.clientHeight);
       const baseDpr = Math.min(s.dpr || window.devicePixelRatio || 1, 2);
       const longest = Math.max(width, height) * baseDpr;
-      const ratio = longest > MAX_RENDER_DIM ? (baseDpr * MAX_RENDER_DIM) / longest : baseDpr;
+      const maxDim = Math.min(MAX_RENDER_DIM, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+      const ratio = longest > maxDim ? (baseDpr * maxDim) / longest : baseDpr;
       const pixelWidth = Math.max(1, Math.round(width * ratio));
       const pixelHeight = Math.max(1, Math.round(height * ratio));
       if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
@@ -921,7 +931,7 @@ const GhostFibers = ({
       const intro = s.paused || reduce ? 1 : clamp(state.intro / INTRO_SECONDS, 0, 1);
       const introEase = 1 - (1 - intro) * (1 - intro) * (1 - intro);
 
-      allocate(scene, canvas.width, canvas.height);
+      if (!allocate(scene, canvas.width, canvas.height)) return;
       gl.bindVertexArray(vao);
       gl.bindFramebuffer(gl.FRAMEBUFFER, scene.framebuffer);
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -1012,13 +1022,12 @@ const GhostFibers = ({
       const blooming = s.glow > 0.001 && !s.lightMode;
       gl.bindVertexArray(vao);
       if (blooming) {
-        chain.forEach((target, index) => {
-          allocate(
-            target,
-            Math.max(1, Math.round(canvas.width / 2 ** (index + 1))),
-            Math.max(1, Math.round(canvas.height / 2 ** (index + 1)))
-          );
-        });
+        const allocated = chain.every((target, index) => allocate(
+          target,
+          Math.max(1, Math.round(canvas.width / 2 ** (index + 1))),
+          Math.max(1, Math.round(canvas.height / 2 ** (index + 1)))
+        ));
+        if (!allocated) return;
         drawPass(bright, chain[0], scene, [0.5 / scene.width, 0.5 / scene.height]);
         for (let index = 1; index < BLOOM_LEVELS; index += 1) {
           drawPass(down, chain[index], chain[index - 1], [1 / chain[index - 1].width, 1 / chain[index - 1].height]);

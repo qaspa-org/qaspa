@@ -69,3 +69,31 @@ func TestLandingSampledBPS(t *testing.T) {
 		if (got != nil) != tc.valid || (got != nil && *got != tc.want) { t.Fatalf("bad rate: %+v => %v", tc, got) }
 	}
 }
+
+func TestLandingCacheRejectsOldEpoch(t *testing.T) {
+    now := time.Unix(100, 0)
+    connection := uint64(1)
+    calls := 0
+    cache := &landingCache{now: func() time.Time { return now }, epoch: func() uint64 { return connection },
+        load: func(_ context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
+            calls++
+            if previous != nil { t.Fatal("old epoch snapshot reused") }
+            return &landingSnapshot{IndexedBlocks: "42"}, nil
+        }}
+    if _, ok := cache.get(); !ok { t.Fatal("first observation failed") }
+    if _, ok := cache.get(); !ok || calls != 1 { t.Fatal("same epoch not cached") }
+    connection = 0
+    if _, ok := cache.get(); ok { t.Fatal("disconnected node served old data") }
+    connection = 2
+    if _, ok := cache.get(); !ok || calls != 2 { t.Fatal("new epoch not observed") }
+}
+
+func TestVerifiedFundsRequiresExplicitCapability(t *testing.T) {
+    observation := readiness{Checks: map[string]string{}, Coverage: map[string]any{}}
+    if verifiedFunds(observation) { t.Fatal("legacy readiness falsely verifies funds") }
+    observation.Checks["capabilities"] = "ok"
+    observation.Coverage["history_capabilities"] = map[string]any{"current_funds":"indexed"}
+    if !verifiedFunds(observation) { t.Fatal("validated funds capability rejected") }
+    observation.Checks["capabilities"] = "inconsistent"
+    if verifiedFunds(observation) { t.Fatal("inconsistent capability verified") }
+}
