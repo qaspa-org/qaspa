@@ -16,6 +16,29 @@ const uint = (v: unknown): v is string =>
   typeof v === "string" && /^(0|[1-9][0-9]{0,19})$/.test(v) && BigInt(v) <= 18446744073709551615n;
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const instant = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/.test(v) && Number.isFinite(Date.parse(v));
+// KGI's original height rule is max(parent heights) + 1. Only parents
+// present in this bounded snapshot contribute; this is not a chain height.
+export function windowHeights(blocks: readonly DagBlock[]): Map<string, number> {
+  const byHash = new Map(blocks.map(block => [block.hash, block]));
+  const heights = new Map<string, number>();
+  const visiting = new Set<string>();
+  function height(hash: string): number {
+    const known = heights.get(hash);
+    if (known !== undefined) return known;
+    if (visiting.has(hash)) throw new Error("Cyclic DAG snapshot");
+    visiting.add(hash);
+    let rank = 0;
+    for (const parent of byHash.get(hash)!.parents) {
+      if (byHash.has(parent)) rank = Math.max(rank, height(parent) + 1);
+    }
+    visiting.delete(hash);
+    heights.set(hash, rank);
+    return rank;
+  }
+  for (const block of blocks) height(block.hash);
+  return heights;
+}
+
 export function parseDagSnapshot(value: unknown): DagSnapshot {
   if (!record(value) || value.network !== "qaspa-devnet" || !hash(value.genesis) ||
       !instant(value.observedAt) || !instant(value.countObservedAt) || !uint(value.indexedBlocks) ||
@@ -31,6 +54,7 @@ export function parseDagSnapshot(value: unknown): DagSnapshot {
     seen.add(b.hash);
     return { hash: b.hash, daaScore: b.daaScore, timestampMs: b.timestampMs, parents: b.parents };
   });
+  windowHeights(blocks);
   return { network: value.network, genesis: value.genesis, observedAt: value.observedAt,
     indexedBlocks: value.indexedBlocks, countObservedAt: value.countObservedAt, blocks };
 }

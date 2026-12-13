@@ -1,9 +1,9 @@
-import type { DagSnapshot } from "../domain/snapshot";
+import { windowHeights, type DagSnapshot } from "../domain/snapshot";
 import type { Block } from "../../../../vendor/kgi/src/model/Block";
 import type { BlocksAndEdgesAndHeightGroups } from "../../../../vendor/kgi/src/model/BlocksAndEdgesAndHeightGroups";
 
 // KGI consumes numeric, presentation-local slots and stable sprite IDs.
-// DAA stays exact bigint; slots are compressed groups, not consensus heights.
+// DAA stays exact bigint. Local height follows the original KGI parent rule.
 export class KgiProjection {
     private genesis: string | null = null;
     private ids = new Map<string, number>();
@@ -16,29 +16,35 @@ export class KgiProjection {
             this.ids.clear();
             this.heights.clear();
         }
-        const groups = new Map<string, typeof snapshot.blocks[number][]>();
+        const ranks = windowHeights(snapshot.blocks);
+        const groups = new Map<number, typeof snapshot.blocks[number][]>();
+        const anchors: number[] = [];
         for (const block of snapshot.blocks) {
-            const group = groups.get(block.daaScore) ?? [];
+            const rank = ranks.get(block.hash)!;
+            const group = groups.get(rank) ?? [];
             group.push(block);
-            groups.set(block.daaScore, group);
+            groups.set(rank, group);
+            const previous = this.heights.get(block.hash);
+            if (previous !== undefined) anchors.push(previous - rank);
         }
-        const scores = [...groups.keys()].sort((a, b) => BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0);
-        const anchor = scores.findIndex(score => this.heights.has(score));
-        const start = anchor < 0 ? 64 : Math.max(0, this.heights.get(scores[anchor])! - anchor);
+        // Align the bounded local ranks to the prior visible window where
+        // possible. Evicted parents can change relative ranks; never let
+        // a child share or precede its visible parent's column.
+        const offset = anchors.length ? Math.max(0, ...anchors) : 64;
         const nextHeights = new Map<string, number>();
         const nextIds = new Map<string, number>();
         const blocks: Block[] = [];
-        const heightGroups = scores.map((score, index) => {
-            const height = start + index;
-            nextHeights.set(score, height);
-            const group = groups.get(score)!.sort((a,b) => a.hash.localeCompare(b.hash));
+        const heightGroups = [...groups.keys()].sort((a,b) => a-b).map(rank => {
+            const height = offset + rank;
+            const group = groups.get(rank)!.sort((a,b) => a.hash.localeCompare(b.hash));
             for (let i=0; i<group.length; i++) {
                 const block = group[i];
                 const id = this.ids.get(block.hash) ?? this.nextId++;
                 nextIds.set(block.hash, id);
+                nextHeights.set(block.hash, height);
                 blocks.push({
                     id, blockHash:block.hash, timestamp:Number(block.timestampMs),
-                    parentIds:[], height, daaScore:BigInt(score), heightGroupIndex:i,
+                    parentIds:[], height, daaScore:BigInt(block.daaScore), heightGroupIndex:i,
                     selectedParentId:null, color:"gray", isInVirtualSelectedParentChain:false,
                     mergeSetRedIds:[], mergeSetBlueIds:[],
                 });

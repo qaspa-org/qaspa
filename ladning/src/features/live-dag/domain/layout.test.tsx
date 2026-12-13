@@ -29,8 +29,19 @@ describe("live DAG domain",()=>{
       expect(b.id).toBe(prior?.id);
       expect(b.height).toBe(prior?.height);
     }
-    const reset=projection.project({...parsed,genesis:outside});
+    const reset=projection.project(parseDagSnapshot({...sample,genesis:outside,blocks:[block(outside,"0",[])]}));
     expect(reset.blocks.every(b=>!first.blocks.some(p=>p.id===b.id))).toBe(true);
+  });
+  it("follows KGI parent height even when a child and parent have the same DAA",()=>{
+    const parsed=parseDagSnapshot({...sample,blocks:[block(c,"5",[b]),block(d,"7",[a]),block(b,"5",[a]),block(a,"0",[])]});
+    const graph=new KgiProjection().project(parsed);
+    const byHash=new Map(graph.blocks.map(b=>[b.blockHash,b]));
+    expect(byHash.get(b)!.height).toBe(byHash.get(d)!.height);
+    expect(byHash.get(c)!.height).toBe(byHash.get(b)!.height+1);
+    for(const edge of graph.edges)expect(edge.fromHeight).toBeGreaterThan(edge.toHeight);
+  });
+  it("rejects visible parent cycles rather than passing invalid geometry to KGI",()=>{
+    expect(()=>parseDagSnapshot({...sample,blocks:[block(b,"5",[c]),block(c,"5",[b])]})).toThrow("Cyclic DAG snapshot");
   });
   it("bounds freshness even for a late response or a future timestamp",()=>{
     const snapshot=parseDagSnapshot(sample);
