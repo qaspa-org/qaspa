@@ -1,4 +1,9 @@
 import { lazy, Suspense, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../api/http";
+import type { TransactionData } from "../hooks/useTransactionById";
+import { parseSompi } from "../utils/sompi";
+import type { ActivityTransaction } from "../../shared/live-ui/domain/snapshot";
 import { useDag, type DagState, type SubscribeDagHints } from "../../shared/live-ui/application/use-dag";
 import { createDagSource } from "../../shared/live-ui/infrastructure/http-source";
 import { LiveDagPreview } from "../../shared/live-ui/interface/live-dag-view";
@@ -11,7 +16,7 @@ import { acquireSocketRoom } from "../hooks/useSocketRoom";
 import KasLink from "../KasLink";
 import ThemeToggle from "./ThemeToggle";
 import { useIndexState } from "../hooks/useIndexState";
-import { knownProfile } from "../utils/qaspa";
+import { knownProfile, txKind } from "../utils/qaspa";
 import "../../shared/live-ui/interface/live-dag.css";
 import "./explorer-live.css";
 
@@ -52,10 +57,39 @@ export function ExplorerGraphPreview({state}:{state:DagState}) {
   </section>;
 }
 
-export function ExplorerLatestTransactions({state}:{state:DagState}) {
+export function ExplorerLatestTransactions({state,identity}:{state:DagState;identity:string|undefined}) {
+  const rows = state.snapshot?.transactions;
+  // The graph requires a live, verified node; the indexed history does not.
+  // Keep the shared view and the existing DB-backed endpoints. Only fetch
+  // this fallback when the graph has not supplied any transaction window.
+  const indexed = useQuery({
+    queryKey: ["transactions", "latest-indexed", identity],
+    enabled: !!identity && rows === undefined,
+    refetchInterval: 5000,
+    queryFn: async ({signal}): Promise<ActivityTransaction[]> => {
+      const {data: blocks} = await api.get<{hash:string}[]>("/blocks?limit=4", {signal});
+      const ids = await Promise.all(blocks.map(async ({hash}) => {
+        const {data} = await api.get<{verboseData:{transactionIds:string[]}}>(`/blocks/${hash}`, {signal});
+        return data.verboseData.transactionIds;
+      }));
+      const transactionIds = [...new Set(ids.flat())].slice(0,8);
+      if (!transactionIds.length) return [];
+      const {data} = await api.post<TransactionData[]>("/transactions/search", {transactionIds}, {
+        params:{resolve_previous_outpoints:"light"}, signal
+      });
+      return data.map(t => ({
+        id:t.transaction_id, kind:txKind(t), accepted:t.is_accepted,
+        outputTotalSompi:t.outputs === null ? null : t.outputs.reduce((sum,o)=>sum+parseSompi(o.amount),0n).toString(),
+        timestampMs:String(t.block_time)
+      }));
+    }
+  });
+  const fallback = identity ? indexed.data : undefined;
   return <div className="qaspa-explorer-live min-w-0">
-    <LatestTransactions rows={state.snapshot?.transactions}
-      status={state.status==="live"?"Recent indexed blocks":state.snapshot?"Last observed · updating":state.status==="loading"?"Connecting":"Unavailable"}
+    <LatestTransactions rows={rows ?? fallback}
+      status={rows !== undefined
+        ? state.status==="live"?"Recent indexed blocks":"Last observed · updating"
+        : fallback !== undefined?"Indexed history · graph unavailable":indexed.isFetching?"Loading indexed history":state.status==="loading"?"Connecting":"Unavailable"}
       renderLink={id=><KasLink linkType="transaction" link shorten mono to={id}/>}/>
   </div>;
 }
