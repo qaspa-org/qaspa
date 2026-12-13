@@ -97,6 +97,11 @@ func sampledBPS(previous, next uint64, elapsed time.Duration) *float64 {
 	return &value
 }
 
+func metricBudgetAvailable(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return !ok || time.Until(deadline) > 2500*time.Millisecond
+}
+
 func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, epoch func() uint64, hashrate, supply landingMetricReader, logger *zap.Logger) http.HandlerFunc {
 	cache := &landingCache{now: time.Now, load: func(ctx context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
 		connection := epoch()
@@ -110,20 +115,21 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 			return nil, err
 		}
 		// Sample optional metrics only when the sampled block count refreshes.
-		// Independent metric errors never discard a valid graph.
+		// Reserve time for the final identity/readiness check; optional metrics
+		// must not consume the entire graph request budget.
 		if previous != nil && previous.CountObservedAt.Equal(snapshot.CountObservedAt) {
 			snapshot.HashrateHPS = previous.HashrateHPS
 			snapshot.IndexedSupplySompi = previous.IndexedSupplySompi
 			snapshot.MetricsObservedAt = previous.MetricsObservedAt
 		} else {
-			if hashrate != nil {
-				metricCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			if hashrate != nil && metricBudgetAvailable(ctx) {
+				metricCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 				rate, err := hashrate(metricCtx)
 				cancel()
 				if err == nil { value := strconv.FormatUint(rate, 10); snapshot.HashrateHPS = &value }
 			}
-			if supply != nil && verifiedFunds(observation) {
-				metricCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			if supply != nil && verifiedFunds(observation) && metricBudgetAvailable(ctx) {
+				metricCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 				amount, err := supply(metricCtx)
 				cancel()
 				if err == nil { value := strconv.FormatUint(amount, 10); snapshot.IndexedSupplySompi = &value }

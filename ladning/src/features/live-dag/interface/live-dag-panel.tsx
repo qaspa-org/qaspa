@@ -25,17 +25,22 @@ function LiveMetric({label,value,detail,testId}:{label:string;value:string;detai
     <small>{detail}</small>
   </div>;
 }
-function DagMetrics({snapshot,status}:DagState) {
+function DagMetrics({snapshot,status,lastSupply}:DagState) {
   const countTime = snapshot ? timeLabel(snapshot.countObservedAt) : "";
   const metricTime = snapshot?.metricsObservedAt ? timeLabel(snapshot.metricsObservedAt) : "";
   const prefix = status === "live" ? "" : "Last observed · ";
+  const retainedSupply = snapshot && lastSupply?.genesis === snapshot.genesis ? lastSupply : undefined;
+  const supplyValue = snapshot?.indexedSupplySompi ?? retainedSupply?.sompi;
+  const supplyDetail = snapshot?.indexedSupplySompi !== undefined
+    ? prefix + "Sampled UTXO sum · " + metricTime
+    : retainedSupply ? "Last verified · updating · " + timeLabel(retainedSupply.observedAt) : "Verified funds sample unavailable";
   return <dl className="qaspa-dag__metrics">
     <LiveMetric label="Hashrate" value={snapshot?.hashrateHps === undefined ? "—" : formatHashrate(snapshot.hashrateHps)}
       detail={snapshot?.hashrateHps === undefined ? "Node estimate unavailable" : prefix + "Node estimate · " + metricTime} testId="dag-hashrate"/>
     <LiveMetric label="Indexed blocks" value={snapshot ? formatUnsigned(snapshot.indexedBlocks) : "—"}
       detail={snapshot ? prefix + "Count at " + countTime : "Awaiting source"} testId="dag-count"/>
-    <LiveMetric label="Indexed supply" value={snapshot?.indexedSupplySompi === undefined ? "—" : formatIndexedSupply(snapshot.indexedSupplySompi)}
-      detail={snapshot?.indexedSupplySompi === undefined ? "Verified funds sample unavailable" : prefix + "Sampled UTXO sum · " + metricTime} testId="dag-supply"/>
+    <LiveMetric label="Indexed supply" value={supplyValue === undefined ? "—" : formatIndexedSupply(supplyValue)}
+      detail={supplyDetail} testId="dag-supply"/>
     <LiveMetric label="Indexed BPS" value={snapshot?.indexedBps === undefined ? "—" : snapshot.indexedBps.toFixed(2)}
       detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Sampled indexed blocks/s · " + countTime} testId="dag-bps"/>
   </dl>;

@@ -1,7 +1,17 @@
 "use client";
 import { useEffect, useState } from "react";
 import { snapshotLifetime, type DagSnapshot, type DagSource } from "../domain/snapshot";
-export type DagState = { snapshot: DagSnapshot | null; status: "loading" | "live" | "delayed" | "unavailable" };
+type SupplySample = { genesis: string; sompi: string; observedAt: string };
+export type DagState = { snapshot: DagSnapshot | null; status: "loading" | "live" | "delayed" | "unavailable"; lastSupply?: SupplySample };
+
+// Keep the verified sample separate from the current API snapshot. A missing
+// optional field is not zero and is never silently advertised as live.
+function acceptSnapshot(previous: DagState, snapshot: DagSnapshot): DagState {
+  const lastSupply = snapshot.indexedSupplySompi !== undefined && snapshot.metricsObservedAt
+    ? { genesis: snapshot.genesis, sompi: snapshot.indexedSupplySompi, observedAt: snapshot.metricsObservedAt }
+    : previous.lastSupply?.genesis === snapshot.genesis ? previous.lastSupply : undefined;
+  return { snapshot, status: "live", ...(lastSupply ? { lastSupply } : {}) };
+}
 export function useDag(source: DagSource): DagState {
   const [state, setState] = useState<DagState>({ snapshot: null, status: "loading" });
   useEffect(() => {
@@ -28,7 +38,7 @@ export function useDag(source: DagSource): DagState {
           const lifetime = snapshotLifetime(snapshot, Date.now());
           if (!lifetime) throw new Error("Expired DAG observation");
           clearTimeout(expiry);
-          setState({ snapshot, status: "live" });
+          setState(previous => acceptSnapshot(previous, snapshot));
           expiry = setTimeout(delayed, lifetime);
         } else if (!disposed && controller === request && !document.hidden) delayed();
       } catch {

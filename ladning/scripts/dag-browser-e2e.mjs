@@ -8,7 +8,7 @@ import { dagFixture } from "./dag-fixture.mjs";
 const live = process.env.LIVE_DAG_API;
 if (live && !/^http:\/\/127\.0\.0\.1:\d+$/.test(live)) throw new Error("Live qualification requires the local disposable API");
 const output = await evidenceDirectory(live?"dag-live":"dag-fixture");
-let step=0, outage=false, invalid=false, requests=0, inFlight=0, maxInFlight=0;
+let step=0, outage=false, invalid=false, missingSupply=false, requests=0, inFlight=0, maxInFlight=0;
 let measureSinglePage=false;
 const observed=[];
 function observe(snapshot){observed.push(snapshot);if(observed.length>24)observed.shift();}
@@ -18,7 +18,7 @@ const {url,close}=await startServer({dagSource:async()=>{
   try {
     if(outage) return {status:503,body:{status:"unavailable"}};
     if(invalid) return {status:200,body:{network:"wrong-network"}};
-    if(!live){const body=dagFixture(step);observe(body);return {status:200,body};}
+    if(!live){const body=dagFixture(step);if(missingSupply)delete body.indexedSupplySompi;observe(body);return {status:200,body};}
     const r=await fetch(live+"/api/landing-dag",{signal:AbortSignal.timeout(10_000)});
     const body=await r.json();
     if(r.ok)observe(body);
@@ -76,7 +76,7 @@ try {
   browser=await chromium.launch({headless:true,args:["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]});
   const profiles=live?[["real-devnet",{width:1440,height:1000}]]:[["desktop",{width:1440,height:1000}],["mobile",{width:390,height:844}]];
   for(const [name,viewport] of profiles){
-    step=0;outage=false;invalid=false;measureSinglePage=false;
+    step=0;outage=false;invalid=false;missingSupply=false;measureSinglePage=false;
     const context=await browser.newContext({viewport,deviceScaleFactor:1,colorScheme:"dark",reducedMotion:"no-preference",isMobile:name==="mobile",hasTouch:name==="mobile"});
     const preview=await context.newPage();
     const errors=[];
@@ -168,6 +168,12 @@ try {
       assert.equal(await page.getByTestId("dag-hashrate").textContent(),"1.26 TH/s");
       assert.equal(await page.getByTestId("dag-supply").textContent(),"1,234,568.89012345 QASPA");
       assert.equal(await page.getByTestId("dag-bps").textContent(),"10.50");
+      missingSupply=true;
+      await page.getByText(/Last verified · updating/).waitFor({timeout:20_000});
+      assert.equal(await page.getByTestId("dag-supply").textContent(),"1,234,568.89012345 QASPA");
+      await status(page,"live").waitFor();
+      missingSupply=false;
+      await page.getByText(/Last verified · updating/).waitFor({state:"hidden",timeout:20_000});
     }
     assert(next.hashes.some(h=>!initial.hashes.includes(h)));
     const retained=await readGraph(page);
