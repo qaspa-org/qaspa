@@ -46,28 +46,58 @@ async function readGraph(page){
       : null;
   },canvasSelector);
 }
+// Independent test oracle: use only REST facts and recorded node headers,
+// never the renderer's own set as the source of the expected block window.
+function rankBlocks(a,b){
+  const x=BigInt(a.daaScore),y=BigInt(b.daaScore);
+  return x===y?(a.hash<b.hash?1:a.hash>b.hash?-1:0):x>y?-1:1;
+}
+function extendWindow(blocks,header){
+  if(blocks.some(block=>block.hash===header.hash))return blocks;
+  return [...blocks,header].sort(rankBlocks).slice(0,64);
+}
+function matchesGraph(graph,snapshot,blocks=snapshot.blocks){
+  if(!graph)return false;
+  const hashes=new Set(blocks.map(b=>b.hash));
+  const edges=blocks.flatMap(b=>b.parents.filter(p=>hashes.has(p)).map(p=>p+":"+b.hash)).sort();
+  return JSON.stringify(graph.hashes)===JSON.stringify([...hashes].sort()) &&
+    JSON.stringify(graph.edges)===JSON.stringify(edges) &&
+    (graph.count===null||graph.count===snapshot.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","));
+}
+function matchesLiveWindow(graph){
+  const active=observedHeaders().filter(h=>h.receivedAt>performance.now()-30_000);
+  // A frame may precede the latest received event. Check exact windows
+  // at delivered prefixes, but never drop an arbitrary indexed/live block.
+  const checked=new Set();
+  for(const snapshot of [...observed].reverse()){
+    if(graph.count!==null&&graph.count!==snapshot.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","))continue;
+    const key=JSON.stringify([snapshot.genesis,snapshot.indexedBlocks,snapshot.blocks]);
+    if(checked.has(key))continue;
+    checked.add(key);
+    const sessions=new Map();
+    for(const header of active){
+      if(header.genesis!==snapshot.genesis)continue;
+      if(!sessions.has(header.session))sessions.set(header.session,[]);
+      sessions.get(header.session).push(header);
+    }
+    for(const headers of sessions.values()){
+      let window=[...snapshot.blocks].sort(rankBlocks);
+      for(const header of headers){
+        window=extendWindow(window,header);
+        if(matchesGraph(graph,snapshot,window))return true;
+      }
+    }
+  }
+  return false;
+}
 async function verifyGraph(page){
   await page.locator(canvasSelector).waitFor({timeout:45_000});
   for(let attempt=0;attempt<40;attempt++){
     const graph=await readGraph(page);
     if(graph){
-      const matching=observed.findLast(expected=>{
-        const hashes=new Set(expected.blocks.map(b=>b.hash));
-        const edges=expected.blocks.flatMap(b=>b.parents.filter(p=>hashes.has(p)).map(p=>p+":"+b.hash)).sort();
-        return JSON.stringify(graph.hashes)===JSON.stringify([...hashes].sort()) &&
-          JSON.stringify(graph.edges)===JSON.stringify(edges) &&
-          (graph.count===null||graph.count===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","));
-      });
-      if(matching){assert.equal(graph.engine,"kaspa-graph-inspector");return graph;}
-      if(live){
-        const all=new Map([...observedHeaders(),...observed.flatMap(s=>s.blocks)].map(b=>[b.hash,b]));
-        const hashes=new Set(graph.hashes);
-        const minimumBlocks=observed.at(-1)?.blocks.length??0;
-        const indexedCountKnown=graph.count===null||observed.some(snapshot=>graph.count===snapshot.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","));
-        if(minimumBlocks>0&&graph.hashes.length>=minimumBlocks&&graph.hashes.length<=64&&indexedCountKnown&&graph.hashes.every(h=>all.has(h))){
-          const edges=graph.hashes.flatMap(h=>all.get(h).parents.filter(parent=>hashes.has(parent)).map(parent=>parent+":"+h)).sort();
-          if(JSON.stringify(graph.edges)===JSON.stringify(edges)){assert.equal(graph.engine,"kaspa-graph-inspector");return graph;}
-        }
+      if(observed.some(snapshot=>matchesGraph(graph,snapshot))||(live&&matchesLiveWindow(graph))){
+        assert.equal(graph.engine,"kaspa-graph-inspector");
+        return graph;
       }
     }
     await page.waitForTimeout(100);
@@ -121,6 +151,9 @@ try {
         const visible=document.querySelector(s)?.dataset.visibleBlocks;
         return visible&&JSON.parse(visible).some(block=>block.hash===h);
       },{s:canvasSelector,h:newBlock.hash},{timeout:2500});
+      const heldSnapshot=dagFixture(0);
+      assert(matchesGraph(await readGraph(preview),heldSnapshot,extendWindow(heldSnapshot.blocks,newBlock)),
+        "all expected indexed blocks and the new node header are present before REST changes");
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),initialPreview.count,"node header did not change indexed count");
       assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345 QASPA");
       step=1; wake(newBlock.hash);
