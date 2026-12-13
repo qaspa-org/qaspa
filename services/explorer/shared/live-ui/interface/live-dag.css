@@ -109,3 +109,7 @@
 .qaspa-live-txs tbody tr:has(a) { position:relative; cursor:pointer; transition:background-color .2s ease; }
 .qaspa-live-txs tbody tr:has(a):hover, .qaspa-live-txs tbody tr:focus-within { background:color-mix(in srgb,var(--rr-home-cyan) 12%,transparent); }
 .qaspa-live-txs td:first-child a::after { content:""; position:absolute; inset:0; }
+
+.qaspa-dag-full__logo { width:100%; height:100%; }
+.qaspa-block-new > td { animation:qaspa-tx-highlight 1s ease-out; }
+@media(prefers-reduced-motion:reduce) { .qaspa-block-new > td { animation:none; } }
