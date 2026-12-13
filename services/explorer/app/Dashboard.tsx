@@ -139,7 +139,7 @@ const Dashboard = () => {
             ])}
           />
         </div>
-        <ExplorerLatestTransactions state={dag}/>
+        <ExplorerLatestTransactions state={dag} identity={identity}/>
       </div>
     </>
   );
