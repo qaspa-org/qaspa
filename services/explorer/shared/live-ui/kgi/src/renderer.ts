@@ -41,6 +41,7 @@ export class KgiRenderer {
     private disposed = false;
     private lastAnimating = false;
     private motionCount = 0;
+    private lastVisibilityReport = 0;
     private dark: boolean;
     private reducedMotion: boolean;
     private readonly canvas: HTMLCanvasElement;
@@ -90,7 +91,11 @@ export class KgiRenderer {
         if (animating || this.canvas.dataset.timelineX !== String(this.timeline.x)) {
             this.canvas.dataset.timelineX = String(this.timeline.x);
         }
-        if (!animating) {
+        const now = performance.now();
+        // Continuous arrivals can keep KGI moving indefinitely. Sample the
+        // actual viewport during movement too, without a per-frame DOM write.
+        if (!animating || now - this.lastVisibilityReport >= 100 || !this.canvas.dataset.visibleBlocks) {
+            this.lastVisibilityReport = now;
             const visible = JSON.stringify(this.timeline.getVisibleBlockCenters());
             if (visible !== this.canvas.dataset.visibleBlocks) this.canvas.dataset.visibleBlocks = visible;
         }
