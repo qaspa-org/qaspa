@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import { startServer } from "./serve-export.mjs";
 import { dagFixture, hash } from "./dag-fixture.mjs";
@@ -8,6 +8,7 @@ const live = process.env.LIVE_DAG_API;
 if (live && !/^http:\/\/127\.0\.0\.1:\d+$/.test(live)) throw new Error("Live qualification requires the local disposable API");
 const output = new URL("../visual-qa/", import.meta.url);
 await mkdir(output,{recursive:true});
+await rm(new URL(live?"dag-live-result.json":"dag-result.json",output),{force:true});
 let step=0, outage=false, requests=0, inFlight=0, maxInFlight=0;
 let lastSnapshot=null;
 const observed=[];
@@ -37,36 +38,42 @@ try {
     await page.goto(url,{waitUntil:"domcontentloaded"});
     const section=page.locator("#live-blockdag");
     const status=section.locator(".qaspa-dag__card .qaspa-dag__status");
-    const count=section.getByTestId("dag-count");
     await section.scrollIntoViewIfNeeded();
     await status.and(page.locator('[data-status="live"]')).waitFor({timeout:30_000});
     const readGraph=async()=>page.evaluate(()=>({
+      count:document.querySelector('[data-testid="dag-count"]').textContent,
       hashes:[...document.querySelectorAll("[data-block-hash]")].map(x=>x.getAttribute("data-block-hash")).sort(),
       edges:[...document.querySelectorAll("[data-parent][data-child]")].map(x=>x.getAttribute("data-parent")+":"+x.getAttribute("data-child")).sort()
     }));
     async function verifyGraph(){
       // Read exactly the response whose hashes are present in the DOM, not a racing fresh snapshot.
       const graph=await readGraph();
-      const shownCount=await count.innerText();
       const matching=observed.findLast(expected=>{
         const set=new Set(expected.blocks.map(b=>b.hash));
         const edges=expected.blocks.flatMap(b=>b.parents.filter(p=>set.has(p)).map(p=>p+":"+b.hash)).sort();
         return JSON.stringify(graph.hashes)===JSON.stringify([...set].sort()) &&
           JSON.stringify(graph.edges)===JSON.stringify(edges) &&
-          shownCount===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,",");
+          graph.count===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,",");
       });
       assert(matching,"rendered graph/count must match one actual accepted response");
       return graph;
     }
     // No miner advances until the first snapshot is independently verified.
     const initial=await verifyGraph();
-    const initialCount=BigInt(lastSnapshot.indexedBlocks);
+    const initialCount=BigInt(initial.count.replaceAll(",",""));
     const expand=section.getByRole("button",{name:"Expand live BlockDAG"});
     await expand.click();
     const dialog=page.getByRole("dialog",{name:"Live BlockDAG explorer"});
     await dialog.waitFor();
     assert.equal(await page.getByTestId("dag-graph").count(),1);
     assert.deepEqual(await readGraph(),initial);
+    await page.waitForFunction(()=> {
+      const graph=document.querySelector('[data-testid="dag-graph"]');
+      if(!graph) return false;
+      const bounds=graph.getBoundingClientRect();
+      return Math.abs(Number(graph.getAttribute("data-viewport-width"))-bounds.width)<1 &&
+        Math.abs(Number(graph.getAttribute("data-viewport-height"))-bounds.height)<1;
+    });
     const before=await dialog.getByTestId("dag-graph").getAttribute("viewBox");
     await dialog.getByRole("button",{name:"Zoom in",exact:true}).click();
     assert.notEqual(await dialog.getByTestId("dag-graph").getAttribute("viewBox"),before);
@@ -74,8 +81,15 @@ try {
     await dialog.getByRole("button",{name:"Back to latest"}).click();
     assert.equal(await dialog.getByTestId("dag-graph").getAttribute("viewBox"),before);
     const last=lastSnapshot.blocks.reduce((a,b)=>BigInt(a.daaScore)>BigInt(b.daaScore)?a:b);
-    await dialog.getByRole("button",{name:"Inspect block "+last.hash,exact:true}).focus();
-    await page.keyboard.press("Enter");
+    const block=dialog.getByRole("button",{name:"Inspect block "+last.hash,exact:true});
+    if(name==="mobile") {
+      const bounds=await block.boundingBox();
+      assert(bounds && bounds.width>=40,"mobile block must be large enough for touch");
+      await block.tap();
+    } else {
+      await block.focus();
+      await page.keyboard.press("Enter");
+    }
     assert.match(await dialog.getByTestId("dag-details").innerText(),new RegExp(last.hash));
     await page.screenshot({path:new URL(name+"-dag-expanded.png",output).pathname,animations:"disabled"});
     await page.keyboard.press("Escape");
