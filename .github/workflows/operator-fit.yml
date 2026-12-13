@@ -573,7 +573,7 @@ jobs:
           echo "injected failure after the fixtures exist: the steps below are skipped, the cleanup must still pass, the job stays failed" \
             | tee "$EVIDENCE/injected-failure.txt"
           exit 1
-      - name: Update A -> B, rejected updates, failed B and interruption
+      - name: Update A -> B, rejected updates, failed B and interruption, unresolved recovery of A, Bridge running A vs next start B
         run: |
           bash operator/fit/update_checks.sh "$EVIDENCE" \
             "$RUNNER_TEMP/a/qaspa-node-role-$A_COMMIT.tar" "$A_SEAL" "$A_COMMIT" \
@@ -589,6 +589,8 @@ jobs:
           sudo journalctl -u qaspa-node.service --no-pager -n 600 > "$EVIDENCE/journal-qaspa-node.txt"
           sudo journalctl -u 'qaspa-operator-op-*' --no-pager -n 400 > "$EVIDENCE/journal-ops.txt"
           systemctl cat qaspa-node.service > "$EVIDENCE/unit-qaspa-node.txt"
+          systemctl cat qaspa-bridge.service > "$EVIDENCE/unit-qaspa-bridge.txt"
+          sudo journalctl -u qaspa-bridge.service --no-pager -n 400 | tee "$EVIDENCE/journal-qaspa-bridge.txt" > /dev/null
           ls -la /opt/qaspa/node-bin/ /opt/qaspa/node-bin/* > "$EVIDENCE/node-bin.txt" 2>&1
       # Same contract as the fit job's cleanup: runs after a failure too and never changes the job's verdict.
       - name: Cleanup by this run's manifest, also after a failure (foreign sentinels, a concurrent run and a tampered manifest)

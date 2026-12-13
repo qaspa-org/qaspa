@@ -5,7 +5,8 @@
 #   update_checks.sh EVIDENCE A_TAR A_SEAL A_COMMIT B_TAR B_SEAL B_COMMIT
 # A and B are different real commits (A = B's parent). Negative cases use artifacts re-sealed from a B extraction
 # with operator/release/build-node-role.py reseal (NEGATIVE TESTS ONLY); case 4 is a SYNTHETIC failing B whose
-# kaspad is a copy of /usr/bin/false. Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
+# kaspad is a copy of /usr/bin/false; case 5c adds the test-only QASPA_OPERATOR_FAULT=restore-a-start to it (A's start
+# fails during the recovery); 5d/8 set up and start the Bridge on A, then observe it across the update. Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
 # line in $EVIDENCE/update-checks.log; the first failure stops the script. Only this run's scratch dirs are removed;
 # nothing under /opt/qaspa is deleted. While QASPA_FIT_RUN_DIR is set, every scratch dir is recorded in the run
 # manifest (Goal §5) right after creation and released when this script removes it, so a job that stops here is still
@@ -382,6 +383,85 @@ wait_identity retry-fails A
     && [ "$(sudo -n cat "$INSTANCE" | field artifact.commit)" = "$A_COMMIT" ] || fail "5b) actual A not restored: $(exec_path) $(active)"
 pass "5b) after the interrupted switch (unit then pointed at $unit_points), a failing retry restores actual A from node-bin/A; unit.prev still A's"
 
+# --- 5c. failed B whose recovery of A fails (review 4904905199): the transition stays until A is verified ---------
+# The SYNTHETIC failing B again, with the test-only QASPA_OPERATOR_FAULT=restore-a-start: after B fails, A's unit is
+# restored and the unit stopped, then starting A fails. The record must keep update.stage=restoring, the result must be
+# uncertain, install and other updates must be refused, and only a retry that verifies A may clear the transition.
+if [ "$(active)" != active ]; then
+    run sudo -n "$H" act start --op-id "$(new_id)"
+    [ "$code" = 0 ] && [ "$(active)" = active ] || fail "5c) CLI start before the case: $code $out"
+fi
+settle unresolved-recovery
+wait_identity unresolved-recovery A
+inst=$(sudo -n cat "$INSTANCE")
+[ -z "$(field update <<<"$inst")" ] && [ "$(field artifact.commit <<<"$inst")" = "$A_COMMIT" ] || fail "5c) precondition: $inst"
+run sudo -n env QASPA_OPERATOR_FAULT=restore-a-start "$H" update --artifact "$syn_tar" --expect-seal "$syn_seal" \
+    --expect-commit "$synthetic" --op-id "$(new_id)"
+inst=$(sudo -n cat "$INSTANCE")
+msg=$(field operation.message <<<"$out")
+obs unresolved-recovery step fault exit "$code" result "$(tail -n 1 <<<"$out")" instance "$inst" active "$(active)" exec "$(exec_path)"
+[ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] && [[ "$msg" == *"A's recovery is unresolved"* ]] \
+    && [[ "$msg" == *"injected fault at restore-a-start"* ]] && [[ "$msg" == *"keeps update.stage=restoring"* ]] \
+    || fail "5c) failed recovery of A: $code $out"
+[ "$(field update.stage <<<"$inst")" = restoring ] && [ "$(field update.to <<<"$inst")" = "$synthetic" ] \
+    && [[ "$(field update.error <<<"$inst")" == *"restore-a-start"* ]] && [ "$(field artifact.commit <<<"$inst")" = "$A_COMMIT" ] \
+    || fail "5c) the record does not keep the unresolved recovery: $inst"
+[[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] && [ "$(active)" != active ] || fail "5c) expected A's unit installed and stopped: $(exec_path) $(active)"
+s5c=$("$H" status || true)
+[ "$(field install.update.stage <<<"$s5c")" = restoring ] && [ "$(field install.update.to <<<"$s5c")" = "$synthetic" ] \
+    || fail "5c) status does not show the unresolved recovery: $(field install <<<"$s5c")"
+pass "5c) a failed B whose restart of A fails (test-only QASPA_OPERATOR_FAULT=restore-a-start) is uncertain (exit 5); the record keeps update.stage=restoring (to the synthetic B, with the error) and status shows it; A's unit installed, stopped"
+# Admission while the recovery is unresolved: a same-A reinstall and an update to another artifact are refused unchanged.
+a_parent=$(mktemp -d /var/tmp/qaspa-fit-reinstall.XXXXXXXX)
+rec dir "$a_parent"
+sudo -n bash "$NODE_BINS/$A_COMMIT/verify-node-role.sh" "$A_TAR" "$a_parent/a" "$A_SEAL" "$A_COMMIT" pq-devnet >/dev/null \
+    || fail "5c) A's verifier rejected A for the reinstall attempt"
+before=$(fingerprint)
+run sudo -n "$H" install --from "$a_parent/a" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" --op-id "$(new_id)"
+obs unresolved-recovery step reinstall exit "$code" result "$(tail -n 1 <<<"$out")"
+msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
+[ "$code" = 3 ] && [[ "$msg" == *"unfinished (stage restoring)"* ]] && [ "$(fingerprint)" = "$before" ] \
+    || fail "5c) same-A reinstall during the unresolved recovery: $code $out"
+sudo -n rm -rf -- "$a_parent" && unrec dir "$a_parent"
+update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+obs unresolved-recovery step other-update exit "$code" result "$(tail -n 1 <<<"$out")"
+msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
+[ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] && [[ "$msg" == *"recovery of A is unresolved"* ]] \
+    && [ "$(fingerprint)" = "$before" ] || fail "5c) update to the real B during the unresolved recovery: $code $out"
+! present "$STATE/staging/$B_COMMIT" || fail "5c) the refused update left $STATE/staging/$B_COMMIT"
+pass "5c) while the recovery is unresolved, a same-A reinstall ('unfinished (stage restoring)') and an update to the real B ('recovery of A is unresolved') are refused (exit 3); record, unit and data unchanged"
+# The retry without the fault: update to the same synthetic B with a new ID only restores A, verifies it, then clears.
+[ "$(sudo -n cat "$INSTANCE" | field update.stage)" = restoring ] || fail "5c) the transition was cleared before the retry"
+run sudo -n "$H" update --artifact "$syn_tar" --expect-seal "$syn_seal" --expect-commit "$synthetic" --op-id "$(new_id)"
+inst=$(sudo -n cat "$INSTANCE")
+msg=$(field operation.message <<<"$out")
+obs unresolved-recovery step retry exit "$code" result "$(tail -n 1 <<<"$out")" instance "$inst" active "$(active)" exec "$(exec_path)"
+[ "$code" = 1 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = failed ] \
+    && [[ "$msg" == *"A restored (succeeded"* ]] && [[ "$msg" == *"update transition cleared"* ]] || fail "5c) retry: $code $out"
+[ -z "$(field update <<<"$inst")" ] && [ "$(field artifact.commit <<<"$inst")" = "$A_COMMIT" ] || fail "5c) retry left $inst"
+settle unresolved-recovery
+wait_identity unresolved-recovery A
+[[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] && [ "$(active)" = active ] || fail "5c) A not running after the retry"
+pass "5c) the retry without the fault starts A and clears the transition only after verifying A's unit, A's sealed kaspad (/proc/<pid>/exe) and the identity (final/failed, exit 1: B not installed)"
+
+# --- 5d. the Bridge runs A's sealed stratum-bridge before the update to B (review 4904905203) -----------------------
+BUNIT=qaspa-bridge.service
+bridge_inv() { systemctl show "$BUNIT" -p InvocationID --value; }
+bridge_exe_sha() { sudo -n sha256sum "/proc/$(systemctl show "$BUNIT" -p MainPID --value)/exe" | cut -c1-64; }
+listed_bridge() { sed -n 's/^\([0-9a-f]\{64\}\)  stratum-bridge$/\1/p' "$NODE_BINS/$1/SHA256SUMS"; }
+A_BRIDGE=$(listed_bridge "$A_COMMIT")
+[[ "$A_BRIDGE" =~ ^[0-9a-f]{64}$ ]] || fail "5d) A's node-bin lists no stratum-bridge"
+run sudo -n "$H" bridge setup --op-id "$(new_id)"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "5d) bridge setup on A: $code $out"
+run sudo -n "$H" act start --service bridge --op-id "$(new_id)"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "5d) Bridge start on A: $code $out"
+sb=$(sudo -n "$H" status | field bridge.binary)
+obs bridge-on-a binary "$sb" exe_sha256 "$(bridge_exe_sha)"
+[ "$(field state <<<"$sb")" = current ] && [ "$(field running.path <<<"$sb")" = "$NODE_BINS/$A_COMMIT/stratum-bridge" ] \
+    && [ "$(field running.sha256 <<<"$sb")" = "$A_BRIDGE" ] && [ "$(bridge_exe_sha)" = "$A_BRIDGE" ] \
+    || fail "5d) the Bridge does not run A's sealed stratum-bridge: $sb"
+pass "5d) Bridge set up and started on A: running = next start = node-bin/A stratum-bridge (sealed sha $A_BRIDGE), state current"
+
 # --- 6. recovery: compatible update to B with a new operation ID -----------------------------------------
 if [ "$(active)" != active ]; then
     run sudo -n "$H" act start --op-id "$(new_id)"
@@ -468,3 +548,48 @@ msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
 obs same-commit exit "$code" result "$(tail -n 1 <<<"$out")"
 [ "$code" = 3 ] && [[ "$msg" == *"already installed"* ]] && [ "$(fingerprint)" = "$before" ] || fail "7) update to the installed B: $code $out"
 pass "7) updating to the already installed B is refused ('already installed'); nothing changed"
+
+# --- 8. the running Bridge versus its next start after the update (review 4904905203) ------------------------------
+# The Bridge started on A (5d) keeps running A through the update. `bridge setup` re-renders the unit for B without a
+# restart: status must report next start B, running A and restart_required. Only the operator's manual restart (through
+# the helper) moves the process to B; nothing restarts it on its own.
+B_BRIDGE=$(listed_bridge "$B_COMMIT")
+[[ "$B_BRIDGE" =~ ^[0-9a-f]{64}$ ]] || fail "8) B's node-bin lists no stratum-bridge"
+for _ in $(seq 1 120); do [ "$(systemctl is-active "$BUNIT" || true)" = active ] && break; sleep 1; done
+binv=$(bridge_inv)
+sb=$(sudo -n "$H" status | field bridge.binary)
+obs bridge-after-update step before-setup binary "$sb" invocation "$binv" exe_sha256 "$(bridge_exe_sha)" a_sha "$A_BRIDGE" b_sha "$B_BRIDGE"
+[ "$(field next_start.path <<<"$sb")" = "$NODE_BINS/$A_COMMIT/stratum-bridge" ] && [ "$(field matches_installed <<<"$sb")" = false ] \
+    && [ "$(field running.path <<<"$sb")" = "$NODE_BINS/$A_COMMIT/stratum-bridge" ] && [ "$(field state <<<"$sb")" = current ] \
+    || fail "8) after the update and before setup the Bridge unit and process should both be A's: $sb"
+run sudo -n "$H" bridge setup --op-id "$(new_id)"
+obs bridge-after-update step setup exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] \
+    && [[ "$(field operation.message <<<"$out")" == *"the running Bridge uses its binary until its next restart"* ]] \
+    && [ "$(bridge_inv)" = "$binv" ] && [ "$(systemctl is-active "$BUNIT")" = active ] || fail "8) bridge setup re-render: $code $out"
+sb=$(sudo -n "$H" status | field bridge.binary)
+obs bridge-after-update step after-setup binary "$sb" invocation "$(bridge_inv)" exe_sha256 "$(bridge_exe_sha)"
+[ "$(field next_start.path <<<"$sb")" = "$NODE_BINS/$B_COMMIT/stratum-bridge" ] && [ "$(field next_start.verified <<<"$sb")" = true ] \
+    && [ "$(field path <<<"$sb")" = "$NODE_BINS/$B_COMMIT/stratum-bridge" ] && [ "$(field matches_installed <<<"$sb")" = true ] \
+    && [ "$(field running.path <<<"$sb")" = "$NODE_BINS/$A_COMMIT/stratum-bridge" ] && [ "$(field running.verified <<<"$sb")" = true ] \
+    && [ "$(field running.sha256 <<<"$sb")" = "$A_BRIDGE" ] && [ "$(bridge_exe_sha)" = "$A_BRIDGE" ] \
+    && [ "$(field state <<<"$sb")" = restart_required ] && [ "$(field restart_required <<<"$sb")" = true ] \
+    || fail "8) after the re-render without a restart: $sb"
+limited=$("$H" status | field bridge.binary)
+obs bridge-after-update step limited binary "$limited"
+[ "$(field running.status <<<"$limited")" = unavailable ] && [ "$(field state <<<"$limited")" = unavailable ] \
+    && [ -z "$(field restart_required <<<"$limited")" ] || fail "8) without administrative access the running executable must be unavailable: $limited"
+same=""; [ "$A_BRIDGE" = "$B_BRIDGE" ] && same=" (A and B carry the same stratum-bridge bytes; the paths differ)"
+pass "8) bridge setup re-rendered the unit for B without a restart (invocation $binv kept): next start node-bin/B (verified), running node-bin/A (/proc/<pid>/exe sha $A_BRIDGE), state restart_required$same; without administrative access the running executable is unavailable, not guessed"
+run sudo -n "$H" act restart --service bridge --op-id "$(new_id)"
+obs bridge-after-update step restart exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(bridge_inv)" != "$binv" ] \
+    || fail "8) manual Bridge restart through the helper: $code $out"
+sb=$(sudo -n "$H" status | field bridge.binary)
+obs bridge-after-update step after-restart binary "$sb" invocation "$(bridge_inv)" exe_sha256 "$(bridge_exe_sha)"
+[ "$(field next_start.path <<<"$sb")" = "$NODE_BINS/$B_COMMIT/stratum-bridge" ] \
+    && [ "$(field running.path <<<"$sb")" = "$NODE_BINS/$B_COMMIT/stratum-bridge" ] && [ "$(field running.verified <<<"$sb")" = true ] \
+    && [ "$(field running.sha256 <<<"$sb")" = "$B_BRIDGE" ] && [ "$(bridge_exe_sha)" = "$B_BRIDGE" ] \
+    && [ "$(field state <<<"$sb")" = current ] && [ "$(field restart_required <<<"$sb")" = false ] \
+    || fail "8) after the manual restart: $sb"
+pass "8) after the manual restart (act restart --service bridge, new invocation $(bridge_inv)) next start and running are both node-bin/B's sealed stratum-bridge (sha $B_BRIDGE), state current"
