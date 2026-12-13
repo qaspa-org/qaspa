@@ -40,9 +40,14 @@ export class LiveBlocks {
     const oldest=[...this.base.blocks].sort(compare).at(-1)!;
     if(this.base.blocks.length===DAG_WINDOW&&compare(block,oldest)>0)return changedSession;
     this.pending.set(block.hash,{block,until:now+MAX_AGE_MS});
-    if(this.pending.size>DAG_WINDOW)this.pending.delete(this.pending.keys().next().value!);
     try{this.graph(now);}catch{this.pending.delete(block.hash);return changedSession;}
-    return true;
+    // Arrival order is not DAG rank. A delayed low-ranked notification must
+    // not evict a higher-ranked block already visible in the live window.
+    if(this.pending.size>DAG_WINDOW){
+      const oldestPending=[...this.pending.values()].sort((a,b)=>compare(a.block,b.block)).at(-1)!;
+      this.pending.delete(oldestPending.block.hash);
+    }
+    return changedSession||this.pending.has(block.hash);
   }
 
   graph(now:number):DagGraph|null {
