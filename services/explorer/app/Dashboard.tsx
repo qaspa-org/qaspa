@@ -57,6 +57,7 @@ const Dashboard = () => {
   const indexedByHash = new Map((blocks ?? []).map(block => [block.hash, block]));
   const [newBlocks, setNewBlocks] = useState<Set<string>>(new Set());
   const previousBlocks = useRef<Set<string> | null>(null);
+  const blockTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const blockIds = liveRows.map(block => block.hash).join(",");
   useEffect(() => {
     if (!blockIds) return;
@@ -64,10 +65,16 @@ const Dashboard = () => {
     const added = previousBlocks.current ? [...ids].filter(id => !previousBlocks.current!.has(id)) : [];
     previousBlocks.current = ids;
     if (!added.length) return;
-    setNewBlocks(new Set(added));
-    const timer = setTimeout(() => setNewBlocks(new Set()), 1000);
-    return () => clearTimeout(timer);
+    setNewBlocks(old => new Set([...old, ...added]));
+    for (const id of added) {
+      clearTimeout(blockTimers.current.get(id));
+      blockTimers.current.set(id, setTimeout(() => {
+        blockTimers.current.delete(id);
+        setNewBlocks(old => { const next = new Set(old); next.delete(id); return next; });
+      }, 1000));
+    }
   }, [blockIds]);
+  useEffect(() => { const timers = blockTimers.current; return () => { for (const timer of timers.values()) clearTimeout(timer); timers.clear(); }; }, []);
 
   return (
     <>
@@ -148,13 +155,13 @@ const Dashboard = () => {
 
       <ExplorerGraphPreview state={dag}/>
       <div className="grid w-full grid-cols-1 gap-2 xl:grid-cols-2">
-        <div className="rounded-4xl bg-white p-4 sm:p-8 dark:bg-slate-800">
+        <div className="p-4 sm:p-8">
           <h2 className="mb-2 text-xl">Latest blocks</h2>
           <PageTable
             className="w-full"
             headers={["Block", "Blue score", "Txs", "Time"]}
             rowKeys={liveRows.map(block => block.hash)}
-            rowClassNames={liveRows.map(block => newBlocks.has(block.hash) ? "qaspa-live-txs__new" : "")}
+            rowClassNames={liveRows.map(block => newBlocks.has(block.hash) ? "qaspa-block-new" : "")}
             rows={liveRows.map((block) => {
               const indexed = indexedByHash.get(block.hash);
               return [

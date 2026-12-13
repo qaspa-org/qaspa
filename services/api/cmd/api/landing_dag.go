@@ -23,7 +23,8 @@ const (
 	landingWindow = 64
 	landingParentLimit = 64
 	landingRefresh = 200 * time.Millisecond
-	landingCountRefresh = 5 * time.Second
+	landingCountRefresh = 3 * time.Second
+	landingMetricsRefresh = 5 * time.Second
 )
 
 var dagHashPattern = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -140,10 +141,11 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 			logger.Warn("landing snapshot unavailable", zap.Error(err))
 			return nil, err
 		}
-		// Sample optional metrics only when the sampled block count refreshes.
+		// Sample monetary and node metrics independently of the faster block count.
 		// Reserve time for the final identity/readiness check; optional metrics
 		// must not consume the entire graph request budget.
-		if previous != nil && previous.CountObservedAt.Equal(snapshot.CountObservedAt) {
+		if previous != nil && previous.MetricsObservedAt != nil &&
+            snapshot.ObservedAt.Sub(*previous.MetricsObservedAt) < landingMetricsRefresh {
 			snapshot.HashrateHPS = previous.HashrateHPS
 			snapshot.IndexedSupplySompi = previous.IndexedSupplySompi
 			snapshot.SupplyCheckpoint = previous.SupplyCheckpoint

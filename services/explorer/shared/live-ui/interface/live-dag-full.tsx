@@ -4,6 +4,7 @@ import { formatUnsigned,type DagBlock,type DagGraph } from "../domain/snapshot";
 import type { DagState } from "../application/use-dag";
 import type { KgiGraphProps } from "./kgi-graph";
 import { EmptyGraph } from "./live-dag-view";
+import { QaspaLogo } from "./qaspa-logo";
 
 // Canvas + right-hand floating controls, based on the upstream KGI App,
 // Sidebar, ScaleButtons and TrackButton at 85da9f7. No dashboard chrome.
@@ -46,7 +47,7 @@ export function LiveDagFull({state,Graph,themeControl,homeHref="/"}:{state:DagSt
     </div>
     <aside className="qaspa-dag-full__sidebar" aria-label="Graph controls">
       <div className="qaspa-dag-full__top">
-        <a className="qaspa-dag-full__brand" href={homeHref} aria-label="Back to Qaspa" title="Back to Qaspa">Q</a>
+        <a className="qaspa-dag-full__brand" href={homeHref} aria-label="Back to Qaspa" title="Back to Qaspa"><QaspaLogo className="qaspa-dag-full__logo"/></a>
         {themeControl}
       </div>
       <div className="qaspa-dag-full__bottom">

@@ -70,6 +70,7 @@ func TestLandingSampledBPS(t *testing.T) {
 	for _, tc := range []struct { old, next uint64; elapsed time.Duration; want float64; valid bool }{
 		{100, 400, 30*time.Second, 10, true},
         {100, 110, 5*time.Second, 2, true},
+        {100, 106, 3*time.Second, 2, true},
 		{400, 400, 30*time.Second, 0, true},
 		{400, 399, 30*time.Second, 0, false},
 		{100, 400, 2*time.Second, 0, false},
