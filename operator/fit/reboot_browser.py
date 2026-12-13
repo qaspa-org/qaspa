@@ -10,9 +10,10 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from fit_e2e import Fit, sync_playwright
+from fit_e2e import Fit, PlaywrightTimeout, expect, sync_playwright
 
 
 class RebootFit(Fit):
@@ -41,6 +42,44 @@ class RebootFit(Fit):
         self.check("no CSP violations on the Qaspa page", not self.receipt["csp_violations"], self.receipt["csp_violations"])
         self.check("no external (CDN) request was needed", not self.receipt["blocked_external_requests"],
                    self.receipt["blocked_external_requests"])
+
+    def ensure_admin(self, page, password):
+        """The guest's admin has passwordless sudo, so Cockpit's "Limited access" dialog may not ask for a password;
+        handle both forms of the dialog (fit_e2e.py's host asks for one)."""
+        limited = page.get_by_role("button", name="Limited access")
+        try:
+            limited.wait_for(timeout=8_000)
+        except PlaywrightTimeout:
+            self.receipt["admin_access_path"] = "granted at login"
+            return
+        limited.click()
+        granted = page.get_by_role("button", name="Administrative access")
+        secret = page.locator("input[type=password]")
+        authenticate = page.get_by_role("button", name="Authenticate")
+        done = page.get_by_role("dialog").get_by_role("button", name="Close")
+        path = None
+        deadline = time.time() + 30
+        while time.time() < deadline and not granted.is_visible() and not (done.count() and done.first.is_visible()):
+            if secret.is_visible():
+                secret.fill(password)
+                authenticate.click()
+                path = "enabled via 'Limited access' -> sudo password"
+            elif authenticate.is_visible() and authenticate.is_enabled():
+                authenticate.click()
+                path = "enabled via 'Limited access' -> Authenticate (passwordless sudo)"
+            time.sleep(0.5)
+        # Passwordless sudo: the dialog only says "You now have administrative access." and offers Close.
+        deadline = time.time() + 10
+        while time.time() < deadline and page.get_by_role("dialog").count():
+            if done.count() and done.first.is_visible():
+                path = path or "enabled via 'Limited access' (passwordless sudo: 'You now have administrative access.' -> Close)"
+                done.first.click()
+            time.sleep(0.3)
+        if not granted.is_visible():
+            self.screenshot(page, "admin-access-dialog")
+        expect(granted).to_be_visible(timeout=5_000)
+        expect(page.get_by_role("dialog")).to_have_count(0, timeout=5_000)
+        self.receipt["admin_access_path"] = path or "enabled via 'Limited access' (no further prompt)"
 
     def boot_id(self):
         return self.sh("cat", "/proc/sys/kernel/random/boot_id").stdout.strip()
