@@ -1,7 +1,6 @@
 "use client";
 
 import { ChevronDown } from "lucide-react";
-import AnimatedContent from "../../../../../vendor/react-bits/animated-content";
 import { useId, useState } from "react";
 
 const faqItems = [
@@ -45,7 +44,7 @@ export function HomeFaq(): React.ReactElement {
         </h2>
       </div>
 
-      <AnimatedContent className="mt-8 grid gap-3" animateOpacity={false} distance={40} stagger={0.08} duration={0.7} threshold={0.1}>
+      <div className="mt-8 grid gap-3">
         {faqItems.map((item, index) => {
           const open = openIndex === index;
           const triggerId = `${baseId}-faq-trigger-${index}`;
@@ -109,7 +108,7 @@ export function HomeFaq(): React.ReactElement {
             </div>
           );
         })}
-      </AnimatedContent>
+      </div>
     </section>
   );
 }
