@@ -405,7 +405,10 @@ async fn run_full_depth() {
     assert!(recovered_rpc.get_utxos_by_addresses(vec![owner.clone()]).await.unwrap().is_empty());
     eprintln!("PQ_RECOVERY_IBD begin: fresh_sink={} target={}", params.genesis.hash, result.sink);
     recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
-    checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(60 * 60)).await;
+    // The real full-depth run on a hosted runner reached 93% of the headers
+    // after 60 minutes. Allow time for the remaining headers and body/state
+    // processing without changing the exact checkpoint or four-hour overall cap.
+    checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(90 * 60)).await;
     assert!(history_is_pruned(&recovered, &recovered_rpc, result.old_block).await);
     assert_eq!(recovered_rpc.get_block_dag_info().await.unwrap().pruning_point_hash, pruning_point);
     eprintln!(
