@@ -7,6 +7,14 @@ name: Operator fit
 # The checkout in `fit` is the test controller only; nothing on the host is installed from it.
 on:
   workflow_dispatch:
+    inputs:
+      inject_failure:
+        description: >-
+          Exercise the cleanup after a failure: fail the fit or the update job on purpose once its fixtures exist.
+          The cleanup step must still pass and the job must stay failed.
+        type: choice
+        options: [none, fit, update]
+        default: none
   push:
     branches: [feat/operator-onboarding]
     paths:
@@ -249,6 +257,12 @@ jobs:
           sudo systemctl daemon-reload
           sudo systemctl enable --now qaspa-fit-miner.service
           python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" unit qaspa-fit-miner.service
+      - name: Injected failure (manual dispatch with inject_failure=fit only)
+        if: inputs.inject_failure == 'fit'
+        run: |
+          echo "injected failure after the fixtures exist: the steps below are skipped, the cleanup must still pass, the job stays failed" \
+            | tee "$EVIDENCE/injected-failure.txt"
+          exit 1
       - name: Shared helper contract checks
         run: bash operator/fit/contract_checks.sh "$EVIDENCE"
       - name: Settings contract checks
@@ -294,8 +308,18 @@ jobs:
           systemctl cat qaspa-node.service > "$EVIDENCE/unit-qaspa-node.txt"
           pid=$(systemctl show qaspa-node.service -p MainPID --value); [ "$pid" != 0 ] && tr '\0' ' ' < "/proc/$pid/cmdline" > "$EVIDENCE/effective-argv.txt"
           printf -- '- Operator fit: %s\n' "$(tail -n 1 "$EVIDENCE/environment.txt")" >> "$GITHUB_STEP_SUMMARY"
-      - name: Cleanup by this run's manifest (foreign sentinels, a concurrent run and a tampered manifest)
-        run: bash operator/fit/cleanup_checks.sh run "$EVIDENCE" "$QASPA_FIT_RUN_DIR"
+      # Runs after a failed or cancelled step too. Its own step: it cannot turn a failed job green (the failed step
+      # stays failed) and a failing cleanup fails a passing job.
+      - name: Cleanup by this run's manifest, also after a failure (foreign sentinels, a concurrent run and a tampered manifest)
+        if: always()
+        timeout-minutes: 10
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          export QASPA_FIT_CLEANUP_WANT="dir:/opt/qaspa-fit dir:/var/tmp/qaspa-node-role-$QASPA_EXPECT_COMMIT unit:qaspa-fit-miner.service user:qaspa-fit-admin user:qaspa-fit-viewer"
+          bash operator/fit/cleanup_checks.sh run "$EVIDENCE" "${QASPA_FIT_RUN_DIR:-}" "$JOB_STATUS"
       - name: Upload fit evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -392,6 +416,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: Foreign sentinels and this run's manifest (before the run creates anything)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash operator/fit/cleanup_checks.sh plant "$EVIDENCE"
+          run_dir=$(python3 -I operator/fit/run_manifest.py init "update-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
+          echo "QASPA_FIT_RUN_DIR=$run_dir" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: node-role-a-${{ github.sha }}
@@ -418,6 +449,7 @@ jobs:
           git show "$A_COMMIT:operator/release/verify-node-role.sh" > "$RUNNER_TEMP/verify-a.sh"
           dest=/var/tmp/qaspa-node-role-$A_COMMIT
           sudo bash "$RUNNER_TEMP/verify-a.sh" "$a_tar" "$dest" "$A_SEAL" "$A_COMMIT" pq-devnet | tee "$EVIDENCE/verify-a.log"
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" dir "$dest"
           sudo "$dest/built-cli/qaspa-operator" install --from "$dest" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" | tee "$EVIDENCE/install-a.json"
           for i in $(seq 1 120); do
             qaspa-operator status > "$EVIDENCE/status-a.json" && python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s["chain"].get("identity",{}).get("match") else 1)' "$EVIDENCE/status-a.json" && break
@@ -429,13 +461,22 @@ jobs:
         run: |
           set -euo pipefail
           (cd "$RUNNER_TEMP/fixture" && sha256sum --strict --quiet -c SHA256SUMS)
+          test ! -e /opt/qaspa-fit
           sudo install -d -m 0755 /opt/qaspa-fit/bin
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" dir /opt/qaspa-fit
           sudo install -m 0555 "$RUNNER_TEMP/fixture/miner-agent" /opt/qaspa-fit/bin/miner-agent
           payout=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout_address"])' testing/fixtures/pq_mining_h2_payout.json)
           sed -e "s|@MINER_BIN@|/opt/qaspa-fit/bin|g" -e "s|@PAYOUT@|$payout|g" operator/fit/qaspa-fit-miner.service \
             | sudo tee /etc/systemd/system/qaspa-fit-miner.service > /dev/null
           sudo systemctl daemon-reload
           sudo systemctl enable --now qaspa-fit-miner.service
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" unit qaspa-fit-miner.service
+      - name: Injected failure (manual dispatch with inject_failure=update only)
+        if: inputs.inject_failure == 'update'
+        run: |
+          echo "injected failure after the fixtures exist: the steps below are skipped, the cleanup must still pass, the job stays failed" \
+            | tee "$EVIDENCE/injected-failure.txt"
+          exit 1
       - name: Update A -> B, rejected updates, failed B and interruption
         run: |
           bash operator/fit/update_checks.sh "$EVIDENCE" \
@@ -453,6 +494,17 @@ jobs:
           sudo journalctl -u 'qaspa-operator-op-*' --no-pager -n 400 > "$EVIDENCE/journal-ops.txt"
           systemctl cat qaspa-node.service > "$EVIDENCE/unit-qaspa-node.txt"
           ls -la /opt/qaspa/node-bin/ /opt/qaspa/node-bin/* > "$EVIDENCE/node-bin.txt" 2>&1
+      # Same contract as the fit job's cleanup: runs after a failure too and never changes the job's verdict.
+      - name: Cleanup by this run's manifest, also after a failure (foreign sentinels, a concurrent run and a tampered manifest)
+        if: always()
+        timeout-minutes: 10
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          export QASPA_FIT_CLEANUP_WANT="dir:/opt/qaspa-fit dir:/var/tmp/qaspa-node-role-$A_COMMIT unit:qaspa-fit-miner.service"
+          bash operator/fit/cleanup_checks.sh run "$EVIDENCE" "${QASPA_FIT_RUN_DIR:-}" "$JOB_STATUS"
       - name: Upload update evidence
         if: always()
         uses: actions/upload-artifact@v4

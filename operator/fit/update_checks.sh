@@ -6,8 +6,10 @@
 # A and B are different real commits (A = B's parent). Negative cases use artifacts re-sealed from a B extraction
 # with operator/release/build-node-role.py reseal (NEGATIVE TESTS ONLY); case 4 is a SYNTHETIC failing B whose
 # kaspad is a copy of /usr/bin/false. Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
-# line in $EVIDENCE/update-checks.log; the first failure stops the script. Only this run's scratch dir is removed;
-# nothing under /opt/qaspa is deleted.
+# line in $EVIDENCE/update-checks.log; the first failure stops the script. Only this run's scratch dirs are removed;
+# nothing under /opt/qaspa is deleted. While QASPA_FIT_RUN_DIR is set, every scratch dir is recorded in the run
+# manifest (Goal §5) right after creation and released when this script removes it, so a job that stops here is still
+# cleaned by manifest.
 set -euo pipefail
 EVIDENCE=${1:?usage: update_checks.sh EVIDENCE A_TAR A_SEAL A_COMMIT B_TAR B_SEAL B_COMMIT}
 A_TAR=${2:?A tar}
@@ -73,11 +75,14 @@ exec_path() { systemctl show "$UNIT" -p ExecStart --value | grep -o 'path=[^ ;]*
 run() { set +e; out=$("$@" 2>>"$EVIDENCE/update-checks.stderr"); code=$?; set -e; }
 update() { run sudo -n "$H" update "$@"; }
 
+rec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" add "$QASPA_FIT_RUN_DIR" "$@"; }
+unrec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" release "$QASPA_FIT_RUN_DIR" "$@"; }
 SCR=$(mktemp -d /var/tmp/qaspa-fit-update.XXXXXXXX)
+rec dir "$SCR"
 chmod 0755 "$SCR"
 cleanup() {
     if [[ "$SCR" == /var/tmp/qaspa-fit-update.* ]] && [ -d "$SCR" ]; then
-        sudo -n chmod -R u+w "$SCR" && sudo -n rm -rf -- "$SCR"
+        sudo -n chmod -R u+w "$SCR" && sudo -n rm -rf -- "$SCR" && unrec dir "$SCR"
     fi
 }
 trap cleanup EXIT
@@ -395,7 +400,9 @@ done
 [ "$(readlink -f /usr/local/bin/qaspa-operator)" = "$NODE_BINS/$A_COMMIT/qaspa-operator" ] || fail "6) helper link moved despite the fault"
 pass "6) publication faults (Cockpit page, then helper link) each give final/failed with the record on A at stage finalizing; B keeps running"
 # Review 4900754771: while the update is unfinished, a same-A reinstall is refused and changes nothing.
-a_dest=$(mktemp -d)/a
+a_parent=$(mktemp -d /var/tmp/qaspa-fit-reinstall.XXXXXXXX)
+rec dir "$a_parent"
+a_dest=$a_parent/a
 sudo -n bash "$NODE_BINS/$A_COMMIT/verify-node-role.sh" "$A_TAR" "$a_dest" "$A_SEAL" "$A_COMMIT" pq-devnet >/dev/null \
     || fail "6) A's verifier rejected A for the reinstall attempt"
 unit_before=$(sudo -n sha256sum "$UNIT_FILE" | cut -d' ' -f1)
@@ -407,7 +414,7 @@ msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
 [ "$code" = 3 ] && [[ "$msg" == *"unfinished"* ]] && [ "$(sudo -n sha256sum "$UNIT_FILE" | cut -d' ' -f1)" = "$unit_before" ] \
     && [ "$(sudo -n sha256sum "$INSTANCE" | cut -d' ' -f1)" = "$inst_before" ] && [ "$(inv)" = "$inv_re" ] \
     || fail "6) same-A reinstall during an unfinished update: $code $out"
-sudo -n rm -rf "$(dirname "$a_dest")"
+sudo -n rm -rf -- "$a_parent" && unrec dir "$a_parent"
 pass "6) a same-A reinstall while the update is at stage finalizing is refused ('unfinished'); unit, record and invocation unchanged"
 # SIMULATED drift (labelled): the installed unit points back at A, as an older helper's same-A reinstall left it. The
 # finalize-only retry must restore B's unit from the sealed B, so record, unit and executable agree after a restart.

@@ -12,6 +12,9 @@ it was recorded; a refused entry is left in place for inspection and the run dir
   run_manifest.py list RUN_DIR                 open entries, one JSON line each
   run_manifest.py cleanup RUN_DIR              remove the open entries, one JSON line each; exit 1 if any was refused
                                                or failed; on success the run directory itself is removed
+  run_manifest.py absent LIST                  LIST is the output of `list` taken before a cleanup: one JSON line per
+                                               entry that still exists; exit 1 if any does (a process counts only
+                                               while it is the same process, by PID and start time)
 
 Kinds and what cleanup may remove:
   dir, file  paths under /var/tmp/qaspa-fit-*, /var/tmp/qaspa-node-role-<40 hex>, /opt/qaspa-fit; never another
@@ -237,6 +240,22 @@ def main(argv):
         if bad == 0:
             sh("rm", "-rf", "--", rdir)
         return 1 if bad else 0
+    if cmd == "absent" and len(argv) == 3:
+        left = 0
+        with open(argv[2]) as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                e = json.loads(line)
+                kind, value, recorded = e.get("kind"), e.get("value"), e.get("fp")
+                try:
+                    now = fingerprint(kind, value)
+                except Refused as err:
+                    now = f"unverifiable: {err}"
+                if now is not None and (kind != "process" or now == recorded):
+                    left += 1
+                    print(json.dumps({"kind": kind, "value": value, "recorded": recorded, "now": now}, sort_keys=True))
+        return 1 if left else 0
     sys.exit(__doc__)
 
 
