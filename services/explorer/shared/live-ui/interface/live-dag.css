@@ -1,5 +1,5 @@
 .qaspa-dag { max-width:72rem; color:var(--rr-home-text); }
-.qaspa-dag__heading { display:flex; align-items:baseline; justify-content:space-between; gap:1rem; flex-wrap:wrap; margin-bottom:1.2rem; }
+.qaspa-dag__heading { display:flex; align-items:baseline; justify-content:flex-start; gap:1rem; flex-wrap:wrap; margin-bottom:0; }
 .qaspa-dag__heading h2 { margin:.3rem 0 0; }
 .qaspa-dag__heading > div > p { color:var(--rr-home-cyan); font:700 .73rem var(--font-mono),monospace; letter-spacing:.13em; }
 .qaspa-dag__heading > p,.qaspa-dag__note { color:var(--rr-home-muted); font-size:.8rem; }
@@ -89,7 +89,7 @@
 .qaspa-live-txs__header h2 { font-size:1.15rem; margin:0; font-weight:650; }
 .qaspa-live-txs__header span,.qaspa-live-txs small { color:var(--rr-home-muted); font-size:.76rem; }
 .qaspa-live-txs__scroll { width:100%; max-width:100%; overflow-x:auto; }
-.qaspa-live-txs table { width:100%; border-collapse:collapse; font-size:.83rem; text-align:left; }
+.qaspa-live-txs table { width:100%; min-width:38rem; table-layout:fixed; border-collapse:collapse; font-size:.83rem; text-align:left; }
 .qaspa-live-txs th,.qaspa-live-txs td { padding:.65rem .55rem; border-bottom:1px solid var(--rr-home-outline); white-space:nowrap; }
 .qaspa-live-txs th { font-weight:500; color:var(--rr-home-muted); }
 .qaspa-live-txs td:first-child { font-family:var(--font-mono),monospace; }
@@ -100,3 +100,12 @@
 @keyframes qaspa-tx-highlight { from { background:color-mix(in srgb, var(--rr-home-cyan) 28%, transparent); } to { background:transparent; } }
 .qaspa-live-txs__new { animation:qaspa-tx-highlight 1s ease-out; }
 @media(prefers-reduced-motion:reduce) { .qaspa-live-txs__new { animation:none; } }
+
+.qaspa-live-txs th:nth-child(1) { width:27%; }
+.qaspa-live-txs th:nth-child(2) { width:17%; }
+.qaspa-live-txs th:nth-child(3) { width:21%; }
+.qaspa-live-txs th:nth-child(4) { width:17%; }
+.qaspa-live-txs th:nth-child(5) { width:18%; }
+.qaspa-live-txs tbody tr:has(a) { position:relative; cursor:pointer; transition:background-color .2s ease; }
+.qaspa-live-txs tbody tr:has(a):hover, .qaspa-live-txs tbody tr:focus-within { background:color-mix(in srgb,var(--rr-home-cyan) 12%,transparent); }
+.qaspa-live-txs td:first-child a::after { content:""; position:absolute; inset:0; }

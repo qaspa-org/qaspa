@@ -1,5 +1,5 @@
 "use client";
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { DagState } from "../application/use-dag";
 import type { KgiGraphProps } from "./kgi-graph";
 import { formatUnsigned, formatIndexedSupply, formatHashrate } from "../domain/snapshot";
@@ -32,7 +32,7 @@ export function DagMetrics({snapshot,status,lastSupply}:DagState) {
       detail={snapshot?.hashrateHps === undefined ? "Node estimate unavailable" : prefix + "Node estimate · " + metricTime} testId="dag-hashrate"/>
     <LiveMetric label="Indexed blocks" value={snapshot ? formatUnsigned(snapshot.indexedBlocks) : "—"}
       detail={snapshot ? prefix + "Count at " + countTime : "Awaiting source"} testId="dag-count"/>
-    <LiveMetric label="Indexed supply" value={supplyValue === undefined ? "—" : formatIndexedSupply(supplyValue)}
+    <LiveMetric label="Indexed supply" value={supplyValue === undefined ? "—" : formatIndexedSupply(supplyValue).replace(/ QASPA$/, "")}
       detail={supplyDetail} testId="dag-supply"/>
     <LiveMetric label="Indexed BPS" value={snapshot?.indexedBps === undefined ? "—" : snapshot.indexedBps.toFixed(2)}
       detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Sampled indexed blocks/s · " + countTime} testId="dag-bps"/>
@@ -44,10 +44,10 @@ export function EmptyGraph({status}:Pick<DagState,"status">) {
 }
 const noSelection = () => {};
 
-export function LiveDagPreview({state, Graph, href, showMetrics=true}:{state:DagState;Graph:ComponentType<KgiGraphProps>;href:string;showMetrics?:boolean}) {
+export function LiveDagPreview({state, Graph, href, showMetrics=true, heading}:{state:DagState;Graph:ComponentType<KgiGraphProps>;href:string;showMetrics?:boolean;heading?:ReactNode}) {
   const graph=state.graph??state.snapshot;
   return <div className="qaspa-dag__live">
-    <DagStatus {...state}/>
+    <div className="qaspa-dag__heading">{heading}<DagStatus {...state}/></div>
     <div className="qaspa-dag__preview">
       {graph?<Graph snapshot={graph} interactive={false} scale={0.95} offset={0} selected={null} onSelect={noSelection}/>:<EmptyGraph status={state.status}/>}
       <a className="qaspa-dag__expand" href={href} target="_blank" rel="noopener noreferrer">Explore BlockDAG <span aria-hidden="true">↗</span></a>

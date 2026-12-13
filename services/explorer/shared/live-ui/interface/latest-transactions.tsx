@@ -36,8 +36,8 @@ export function LatestTransactions({rows, status, renderLink}:{
         const time=new Date(Number(t.timestampMs)).toISOString();
         return <tr key={t.id} data-transaction-id={t.id} className={highlighted.has(t.id)?"qaspa-live-txs__new":undefined}>
           <td title={t.id}>{renderLink?renderLink(t.id):<code>{t.id.slice(0,12)}…</code>}</td>
-          <td>{t.kind==="mining_reward"?"Mining reward":t.kind==="pq_payment"?"PQ payment":t.kind==="transaction"?"Transaction":"Unknown"}</td>
-          <td className="qaspa-live-txs__amount">{t.outputTotalSompi===null?"Unavailable":formatIndexedSupply(t.outputTotalSompi)}</td>
+          <td>{t.kind==="mining_reward"?"Mining reward":t.kind==="pq_payment"?"PQ payment":t.kind==="transaction"?"Transaction":"—"}</td>
+          <td className="qaspa-live-txs__amount">{t.outputTotalSompi===null?"—":formatIndexedSupply(t.outputTotalSompi)}</td>
           <td>{t.accepted===null?"Observed":t.accepted?"Accepted":"Not accepted"}</td>
           <td><time dateTime={time}>{time.slice(11,19)}</time></td>
         </tr>;

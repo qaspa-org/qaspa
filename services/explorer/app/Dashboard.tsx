@@ -15,7 +15,7 @@ import { knownProfile, networkKind } from "./utils/qaspa";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 dayjs.extend(relativeTime);
 
@@ -52,6 +52,22 @@ const Dashboard = () => {
     if (latestPayout?.outputTotalSompi != null) setLastPayout({ genesis: coverage.history_start_hash, sompi: latestPayout.outputTotalSompi });
   }, [identity, coverage?.history_start_hash, latestPayout?.id, latestPayout?.outputTotalSompi]);
   const payout = latestPayout?.outputTotalSompi ?? (lastPayout?.genesis === coverage?.history_start_hash ? lastPayout?.sompi : undefined);
+  const graphBlocks = dag.graph?.blocks ?? dag.snapshot?.blocks ?? [];
+  const liveRows = graphBlocks.slice(0, 6);
+  const indexedByHash = new Map((blocks ?? []).map(block => [block.hash, block]));
+  const [newBlocks, setNewBlocks] = useState<Set<string>>(new Set());
+  const previousBlocks = useRef<Set<string> | null>(null);
+  const blockIds = liveRows.map(block => block.hash).join(",");
+  useEffect(() => {
+    if (!blockIds) return;
+    const ids = new Set(blockIds.split(","));
+    const added = previousBlocks.current ? [...ids].filter(id => !previousBlocks.current!.has(id)) : [];
+    previousBlocks.current = ids;
+    if (!added.length) return;
+    setNewBlocks(new Set(added));
+    const timer = setTimeout(() => setNewBlocks(new Set()), 1000);
+    return () => clearTimeout(timer);
+  }, [blockIds]);
 
   return (
     <>
@@ -68,7 +84,7 @@ const Dashboard = () => {
         <SearchBox value={search} onChange={setSearch} className="w-full py-3" />
       </div>
 
-      <div className="grid w-full grid-cols-1 gap-2 rounded-4xl bg-white p-4 sm:grid-cols-2 sm:p-8 lg:grid-cols-4 dark:bg-slate-800">
+      <div className="grid w-full grid-cols-1 gap-2 p-4 sm:grid-cols-2 sm:p-8 lg:grid-cols-4">
         <Card
           title="Node DAA score"
           value={count(coverage?.node_virtual_daa_score, "The API has no verified node connection.")}
@@ -137,13 +153,17 @@ const Dashboard = () => {
           <PageTable
             className="w-full"
             headers={["Block", "Blue score", "Txs", "Time"]}
-            rowKeys={(blocks ?? []).map((b) => b.hash)}
-            rows={(blocks ?? []).map((b) => [
-              <KasLink linkType="block" link shorten mono to={b.hash} />,
-              numeral(b.blueScore).format("0,0"),
-              b.txCount,
-              dayjs(Number(b.timestamp)).fromNow(),
-            ])}
+            rowKeys={liveRows.map(block => block.hash)}
+            rowClassNames={liveRows.map(block => newBlocks.has(block.hash) ? "qaspa-live-txs__new" : "")}
+            rows={liveRows.map((block) => {
+              const indexed = indexedByHash.get(block.hash);
+              return [
+                <KasLink linkType="block" link shorten mono to={block.hash} />,
+                indexed ? numeral(indexed.blueScore).format("0,0") : "—",
+                indexed?.txCount ?? "—",
+                dayjs(Number(block.timestampMs)).fromNow(),
+              ];
+            })}
           />
         </div>
         <ExplorerLatestTransactions state={dag}/>

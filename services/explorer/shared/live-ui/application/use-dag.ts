@@ -39,7 +39,7 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
       clearTimeout(timer);clearTimeout(expiry);
       controller?.abort();controller=null;
       unsubscribe?.();unsubscribe=undefined;
-      pending.clear();queued=false;liveBlocks.resetStream();liveTransactions.reset();
+      pending.clear();queued=false;liveBlocks.resetStream();
     };
     const schedule=(delay:number)=>{
       clearTimeout(timer);
@@ -48,7 +48,7 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
     };
     const wake=(event?:unknown)=>{
       if(disposed||document.hidden)return;
-      if(event===undefined){liveBlocks.resetStream();liveTransactions.reset();setState(s=>({...s,transactions:s.snapshot?.transactions}));showGraph();}
+      if(event===undefined){liveBlocks.resetStream();showGraph();}
       else if(liveBlocks.observe(event,performance.now())) {
         liveTransactions.observe(event,performance.now());
         setState(s=>({...s,transactions:liveTransactions.reconcile(s.snapshot?.transactions,performance.now())}));

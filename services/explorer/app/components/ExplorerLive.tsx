@@ -47,8 +47,7 @@ export function useExplorerDag(genesis: string | undefined): DagState {
 
 export function ExplorerGraphPreview({state}:{state:DagState}) {
   return <section className="qaspa-explorer-live w-full" id="explorer-live-dag" aria-label="Live BlockDAG">
-    <h2 className="mb-3 text-xl">Live BlockDAG</h2>
-    <LiveDagPreview state={state} Graph={Graph} href="/dag/" showMetrics={false}/>
+    <LiveDagPreview heading={<h2 className="text-xl">Live BlockDAG</h2>} state={state} Graph={Graph} href="/dag/" showMetrics={false}/>
   </section>;
 }
 
