@@ -122,6 +122,15 @@ jobs:
           cd services/explorer
           npm ci
           npx playwright install --with-deps chromium
+      - name: Prepare the existing landing export for live DAG qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f ladning/scripts/dag-browser-e2e.mjs ]; then
+            npm install --global pnpm@11.28.7
+            (cd ladning && pnpm install --frozen-lockfile && pnpm build && pnpm exec playwright-core install chromium)
+            echo "RUN_LANDING_DAG=1" >> "$GITHUB_ENV"
+          fi
       - name: Verify real PostgreSQL acceptance and readiness regressions
         shell: bash
         run: |
@@ -129,8 +138,9 @@ jobs:
           (cd services/indexer && INDEXER_TEST_DATABASE_URL="$DATABASE_URL" python -m pytest -q -rs tests/test_accepted_state_db.py tests/test_chain_identity.py) | tee services-evidence/postgres.log
           grep -E '[1-9][0-9]* passed' services-evidence/postgres.log
           (cd services/api && go test ./cmd/api ./internal/features/stealth/adapters/postgres -count=1 -v \
-            -run '^(TestLoadIndexState_Integration|TestStealthReadsFollowSelectedChainState_Integration)$') | tee services-evidence/readiness.log
+            -run '^(TestLoadIndexState_Integration|TestLandingDAGProjection_Integration|TestStealthReadsFollowSelectedChainState_Integration)$') | tee services-evidence/readiness.log
           grep -F -- '--- PASS: TestLoadIndexState_Integration' services-evidence/readiness.log
+          grep -F -- '--- PASS: TestLandingDAGProjection_Integration' services-evidence/readiness.log
           grep -F -- '--- PASS: TestStealthReadsFollowSelectedChainState_Integration' services-evidence/readiness.log
       - name: Build the exact devnet node, miner and Core-signed test payment
         shell: bash
@@ -253,6 +263,14 @@ jobs:
             verdict 'NOT_RUN (Services or producer head changed during H5)'
           fi
           verdict "$(printf 'PASS (%s mode; H4 run %s, Mining run %s; exact node/SQL/REST/browser money checkpoint and restart)' "$mode" "$run" "$mining_run")"
+      - name: Retain landing live graph evidence
+        if: always()
+        shell: bash
+        run: |
+          if [ -d ladning/visual-qa ]; then
+            mkdir -p services-evidence/landing-dag
+            cp -a ladning/visual-qa/. services-evidence/landing-dag/
+          fi
       - name: Preserve actual qualification output
         if: always()
         uses: actions/upload-artifact@v4

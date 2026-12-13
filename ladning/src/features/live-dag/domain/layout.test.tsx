@@ -21,7 +21,7 @@ describe("live DAG domain",()=>{
     for(const size of [1,2,3,4,5,64]){
       const ys=Array.from({length:size},(_,i)=>centeredIndex(i,size));
       expect(new Set(ys).size).toBe(size);
-      expect(Math.min(...ys)).toBe(-Math.max(...ys));
+      expect(Math.min(...ys) + Math.max(...ys)).toBe(0);
     }
   });
   it("rejects invalid sources, duplicate blocks, missing parents and unsafe numerical formats",()=>{

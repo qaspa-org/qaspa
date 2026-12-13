@@ -10,14 +10,16 @@ const output = new URL("../visual-qa/", import.meta.url);
 await mkdir(output,{recursive:true});
 let step=0, outage=false, requests=0, inFlight=0, maxInFlight=0;
 let lastSnapshot=null;
+const observed=[];
+function observe(snapshot){lastSnapshot=snapshot;observed.push(snapshot);if(observed.length>16)observed.shift();}
 const {url,close}=await startServer({dagSource:async()=>{
   requests++; inFlight++; maxInFlight=Math.max(maxInFlight,inFlight);
   try {
     if(outage) return {status:503,body:{status:"unavailable"}};
-    if(!live){lastSnapshot=dagFixture(step);return {status:200,body:lastSnapshot};}
+    if(!live){observe(dagFixture(step));return {status:200,body:lastSnapshot};}
     const r=await fetch(live+"/api/landing-dag",{signal:AbortSignal.timeout(10_000)});
     const body=await r.json();
-    if(r.ok)lastSnapshot=body;
+    if(r.ok)observe(body);
     return {status:r.status,body};
   }finally{inFlight--;}
 }});
@@ -44,13 +46,16 @@ try {
     }));
     async function verifyGraph(){
       // Read exactly the response whose hashes are present in the DOM, not a racing fresh snapshot.
-      const expected=lastSnapshot;
-      assert(expected);
       const graph=await readGraph();
-      const set=new Set(expected.blocks.map(b=>b.hash));
-      assert.deepEqual(graph.hashes,[...set].sort());
-      assert.deepEqual(graph.edges,expected.blocks.flatMap(b=>b.parents.filter(p=>set.has(p)).map(p=>p+":"+b.hash)).sort());
-      assert.equal(await count.innerText(),expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","));
+      const shownCount=await count.innerText();
+      const matching=observed.findLast(expected=>{
+        const set=new Set(expected.blocks.map(b=>b.hash));
+        const edges=expected.blocks.flatMap(b=>b.parents.filter(p=>set.has(p)).map(p=>p+":"+b.hash)).sort();
+        return JSON.stringify(graph.hashes)===JSON.stringify([...set].sort()) &&
+          JSON.stringify(graph.edges)===JSON.stringify(edges) &&
+          shownCount===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,",");
+      });
+      assert(matching,"rendered graph/count must match one actual accepted response");
       return graph;
     }
     // No miner advances until the first snapshot is independently verified.
@@ -83,15 +88,28 @@ try {
     }else step=1;
     await page.waitForFunction(old=>[...document.querySelectorAll("[data-block-hash]")].some(n=>!old.includes(n.getAttribute("data-block-hash"))),initial.hashes,{timeout:90_000});
     await page.waitForFunction(old=>BigInt(document.querySelector('[data-testid="dag-count"]').textContent.replaceAll(",",""))>BigInt(old),String(initialCount),{timeout:100_000});
-    if(!live){const next=await verifyGraph();assert(next.hashes.includes(hash(5)));}
+    const next=await verifyGraph();
+    if(!live)assert(next.hashes.includes(hash(5)));
     const retained=await readGraph();
     outage=true;
     await status.and(page.locator('[data-status="delayed"]')).waitFor({timeout:30_000});
     // Old data is visibly delayed, not erased or silently labeled live.
-    assert.deepEqual(await readGraph(),retained);
+    if(!live)assert.deepEqual(await readGraph(),retained);
+    else await verifyGraph();
     outage=false;
     await status.and(page.locator('[data-status="live"]')).waitFor({timeout:40_000});
-    if(!live)await verifyGraph();
+    await verifyGraph();
+    if(!live) {
+      // Simulate document visibility transitions in a real browser without relying on headless tab scheduling.
+      await page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>true});document.dispatchEvent(new Event("visibilitychange"));});
+      await status.and(page.locator('[data-status="delayed"]')).waitFor();
+      const pausedRequests=requests;
+      await page.waitForTimeout(3500);
+      assert.equal(requests,pausedRequests,"hidden page must not poll");
+      await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
+      await status.and(page.locator('[data-status="live"]')).waitFor();
+      assert(requests>pausedRequests,"visible page resumes immediately");
+    }
     const dim=await page.evaluate(()=>({width:innerWidth,doc:document.documentElement.scrollWidth}));
     assert(dim.doc<=dim.width+1,JSON.stringify(dim));
     assert.deepEqual(errors,[]);

@@ -81,7 +81,7 @@ type readinessProbe func(context.Context) (readiness, int)
 
 func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, logger *zap.Logger) http.HandlerFunc {
 	cache := &landingCache{now: time.Now, load: func(ctx context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
-		if _, status := ready(ctx); status != http.StatusOK {
+		if observation, status := ready(ctx); status != http.StatusOK || observation.Coverage["network_name"] != "kaspa-devnet" {
 			return nil, errors.New("index not ready")
 		}
 		snapshot, err := readLandingSnapshot(ctx, pool, genesis, previous, time.Now().UTC())

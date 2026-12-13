@@ -31,3 +31,12 @@ Read [PLAN.md](PLAN.md) for the claims ledger and visual mapping. Keep all diagr
 ## Source preservation
 
 The complete original homepage component set was imported in the draft's first template commits and adapted in place. Original landing CSS, count-up and motion observer retain donor content; shell/theme and carousel use the donor structure and local dependency closure. Product-specific ReviewRouter screenshots, auth, backend and commercial pages are not included. See NOTICE and adjacent vendor/font licenses. The lockfile is the dependency closure of the donor's pinned lock; no donor workspaces, private packages or services are required.
+
+
+## Live BlockDAG (controlled DevNet only)
+
+The static landing requests only `GET /api/landing-dag` on its own origin. No direct node RPC, external data origin, credentials, or server-side Next runtime. The existing Go API registers the endpoint for a configured `pq-devnet-1` address profile with a valid expected genesis; it requires ready verified `kaspa-devnet` data. It returns at most 64 recent indexed blocks and level-zero parent links, a sampled indexed block count and observation timestamps. One shared API cache, three-second graph / thirty-second count sampling. The graph never claims mainnet or all-time mined blocks. Both views use the same renderer and poller.
+
+Production handoff (not a deployment): an operator must route the **exact** HTTPS path to the existing pilot API through authorized private connectivity, maintain existing request limits/TLS, verify /ready and the actual endpoint on the installed revision, then verify a newly mined block and real count. Do not expose the node or broad administrative API. Without the route/source the landing reports unavailable. Remove the route to roll back; no database migration.
+
+`pnpm e2e` uses explicit deterministic fixture HTTP only for browser qualification. The existing Services live-chain harness builds the landing, compares the real API against independent node headers and SQL, then renders the actual local DevNet stream and observes real mining. Its evidence is separate from fixture tests and from installed pilot qualification. See `../docs/plans/LANDING_LIVE_BLOCKDAG_PLAN.md`.

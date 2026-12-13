@@ -12,10 +12,11 @@ import pytest
 if not os.getenv("LIVE_API_URL"):
     pytest.skip("LIVE_API_URL not set", allow_module_level=True)
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import func, select  # noqa: E402
 
 from dbsession import session_maker  # noqa: E402
-from models import Utxo  # noqa: E402
+from models import Block, BlockParent, Utxo  # noqa: E402
+from tests.live_check import rpc  # noqa: E402
 
 API = os.environ["LIVE_API_URL"]
 PAYOUT = os.environ["PAYOUT_ADDRESS"]
@@ -115,3 +116,38 @@ def test_top_addresses_amount_is_exact_sompi():
     assert status == 200
     entry = next(e for e in top[0]["ranking"] if e["address"] == PAYOUT)
     assert entry["amount"] == str(total)
+
+
+def test_ready_reports_expected_chain_landing_dag():
+    """At the paused real PoW checkpoint, compare the landing snapshot to SQL and independent node headers."""
+    status, ready = get("/ready")
+    assert status == 200
+    status, dag = get("/api/landing-dag")
+    assert status == 200, dag
+    assert dag["network"] == "qaspa-devnet"
+    assert dag["genesis"] == ready["coverage"]["history_start_hash"]
+    with session_maker() as s:
+        total = s.execute(select(func.count()).select_from(Block)).scalar_one()
+        blocks = s.execute(select(Block).order_by(Block.daa_score.desc(), Block.hash.desc()).limit(64)).scalars().all()
+        assert int(dag["indexedBlocks"]) == total
+        assert [b["hash"] for b in dag["blocks"]] == [b.hash for b in blocks]
+        assert 1 < len(blocks) <= 64
+        for actual, stored in zip(dag["blocks"], blocks):
+            parents = s.execute(select(BlockParent.parent_hash).where(
+                BlockParent.block_hash == stored.hash, BlockParent.parent_level == 0)).scalars().all()
+            assert actual["parents"] == sorted(parents)
+            assert actual["daaScore"] == str(stored.daa_score)
+            assert actual["timestampMs"] == str(stored.timestamp)
+    for block in dag["blocks"][:4]:
+        response = rpc("getBlockRequest", {"hash": block["hash"], "includeTransactions": False})["getBlockResponse"]
+        assert not response.get("error"), response.get("error")
+        header = response["block"]["header"]
+        levels = header.get("parents", [])
+        expected_parents = sorted(levels[0].get("parentHashes", [])) if levels else []
+        assert block["parents"] == expected_parents
+        assert int(block["daaScore"]) == int(header.get("daaScore", 0))
+    for env_name in ("LIVE_WRONG_CHAIN_API_URL", "LIVE_WRONG_NODE_API_URL"):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(os.environ[env_name] + "/api/landing-dag", timeout=10)
+        assert e.value.code == 503
+    print(f"Landing snapshot verified against real node and index: {len(blocks)} blocks, {total} indexed")
