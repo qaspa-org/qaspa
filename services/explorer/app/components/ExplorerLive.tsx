@@ -1,11 +1,13 @@
 import { lazy, Suspense, useMemo } from "react";
-import { useDag, type DagState } from "../../shared/live-ui/application/use-dag";
+import { useDag, type DagState, type SubscribeDagHints } from "../../shared/live-ui/application/use-dag";
 import { createDagSource } from "../../shared/live-ui/infrastructure/http-source";
 import { LiveDagPreview } from "../../shared/live-ui/interface/live-dag-view";
 import { LiveDagFull } from "../../shared/live-ui/interface/live-dag-full";
 import { LatestTransactions } from "../../shared/live-ui/interface/latest-transactions";
 import type { KgiGraphProps } from "../../shared/live-ui/interface/kgi-graph";
 import { config } from "../config";
+import { socket } from "../api/socket";
+import { acquireSocketRoom } from "../hooks/useSocketRoom";
 import KasLink from "../KasLink";
 import ThemeToggle from "./ThemeToggle";
 import { useIndexState } from "../hooks/useIndexState";
@@ -18,6 +20,17 @@ function Graph(props: KgiGraphProps) {
   return <Suspense fallback={<div className="qaspa-dag__empty">Loading BlockDAG…</div>}><LazyGraph {...props}/></Suspense>;
 }
 
+const subscribe:SubscribeDagHints = wake=>{
+  const added=(event:unknown)=>{
+    if(typeof event==="object"&&event!==null&&"block_hash" in event&&typeof event.block_hash==="string")wake(event.block_hash);
+  };
+  const connected=()=>wake();
+  socket.on("new-block",added);
+  socket.on("connect",connected);
+  const release=acquireSocketRoom("blocks");
+  return()=>{socket.off("new-block",added);socket.off("connect",connected);release();};
+};
+
 export function useExplorerDag(genesis: string | undefined): DagState {
   const source = useMemo(() => {
     const load = createDagSource(config.api.baseUrl.replace(/\/+$/, "") + "/api/landing-dag");
@@ -28,7 +41,7 @@ export function useExplorerDag(genesis: string | undefined): DagState {
       return snapshot;
     };
   }, [genesis]);
-  const state = useDag(source);
+  const state = useDag(source,genesis?subscribe:undefined);
   if (!genesis) return { snapshot: null, status: "unavailable" };
   if (state.snapshot && state.snapshot.genesis !== genesis) return { snapshot: null, status: "loading" };
   return state;

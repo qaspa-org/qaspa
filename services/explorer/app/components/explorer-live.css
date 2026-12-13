@@ -20,5 +20,5 @@
   --rr-home-lime:#c9ff7d;
 }
 .qaspa-explorer-live > h2 { padding-inline:.75rem; }
-.qaspa-explorer-live .qaspa-live-txs { margin-top:0; height:100%; }
+.qaspa-explorer-live .qaspa-live-txs { margin-top:0; min-width:0; }
 .qaspa-explorer-live .qaspa-dag-full { background:var(--rr-home-panel); }

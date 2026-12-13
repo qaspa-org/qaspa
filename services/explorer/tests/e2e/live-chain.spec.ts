@@ -241,6 +241,10 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
   await expect(full).toHaveURL(/\/dag\/?$/);
   await expect(full.locator('canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]')).toBeVisible({timeout:60_000});
   await expect(full.getByRole("dialog")).toHaveCount(0);
+  await expect(full.locator(".qaspa-dag__metrics")).toHaveCount(0);
+  const canvas=await full.locator('canvas[data-engine="kaspa-graph-inspector"]').boundingBox();
+  const viewport=full.viewportSize();
+  expect(canvas&&viewport&&canvas.height>=viewport.height*.95).toBeTruthy();
   await full.close();
   let before = "";
   await expect(async () => {

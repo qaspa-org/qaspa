@@ -50,7 +50,7 @@ export class KgiRenderer {
         this.canvas = canvas;
         this.dark = dark;
         this.reducedMotion = reducedMotion;
-        this.scale = interactive ? 0.6 : 0.95;
+        this.scale = interactive ? 0.4 : 0.95;
         applyQaspaTheme(dark);
         Ticker.timingMode = Ticker.RAF;
         Ticker.paused = true;

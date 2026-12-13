@@ -27,7 +27,7 @@ func TestLandingDAGCacheSharesSuccessAndFailure(t *testing.T) {
 	now=now.Add(landingRefresh);fail=true
 	for i:=0;i<10;i++ { if value,ok:=cache.get();ok||value!=nil{t.Fatal("stale snapshot reported as live")} }
 	if calls.Load()!=2{t.Fatal(calls.Load())}
-	now=now.Add(landingRefresh);fail=false
+	now=now.Add(time.Second);fail=false
 	if _,ok:=cache.get();!ok||calls.Load()!=3{t.Fatal("did not recover")}
 }
 
@@ -69,6 +69,7 @@ func TestLandingDAGProjection_Integration(t *testing.T) {
 func TestLandingSampledBPS(t *testing.T) {
 	for _, tc := range []struct { old, next uint64; elapsed time.Duration; want float64; valid bool }{
 		{100, 400, 30*time.Second, 10, true},
+        {100, 110, 5*time.Second, 2, true},
 		{400, 400, 30*time.Second, 0, true},
 		{400, 399, 30*time.Second, 0, false},
 		{100, 400, 2*time.Second, 0, false},
