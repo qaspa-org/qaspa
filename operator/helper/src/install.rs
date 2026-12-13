@@ -477,11 +477,43 @@ fn new_record(config: &Config, art: &Artifact) -> Value {
 
 /// Test-only fault injection (deterministic interruption and race regressions). Inert unless the variable is set.
 /// `QASPA_OPERATOR_FAULT=<stage>` ends the process right after that stage, like a crash;
+/// `QASPA_OPERATOR_FAULT=pause:<stage>` stops there instead: one line on stderr, then the process sleeps (at most
+/// 10 minutes, then exits like a crash) with everything written so far left as it is, so that a test can cut the
+/// power at exactly that point;
 /// `QASPA_OPERATOR_PAUSE_BEFORE_LOCK=<file>` creates FILE after the read-only checks and waits until it is removed.
-fn fault(stage: &str) {
-    if std::env::var("QASPA_OPERATOR_FAULT").is_ok_and(|v| v == stage) {
-        eprintln!("qaspa-operator: injected fault after stage {stage}");
-        std::process::exit(70);
+/// Stages: install `reserved`, `placed`, `published`, `started`; update `switched` (record at `switching`, B's
+/// node-bin placed and B's unit rendered and loaded, before the restart); config `settings-saved` (the settings file
+/// written, before the restart or the final record); operations `worker-started` (a dispatched worker started, its
+/// reservation not yet taken) and `op-running` (taken and recorded as running under the host lock, before the
+/// systemctl call). A detached submission passes the variable on to its worker (`systemd-run --setenv`).
+pub(crate) fn fault(stage: &str) {
+    match fault_action(std::env::var("QASPA_OPERATOR_FAULT").ok().as_deref(), stage) {
+        None => {}
+        Some(Fault::Exit) => {
+            eprintln!("qaspa-operator: injected fault after stage {stage}");
+            std::process::exit(70);
+        }
+        Some(Fault::Pause) => {
+            eprintln!("qaspa-operator: injected pause after stage {stage} (pid {})", std::process::id());
+            std::thread::sleep(std::time::Duration::from_secs(600));
+            eprintln!("qaspa-operator: injected pause after stage {stage} expired");
+            std::process::exit(70);
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Fault {
+    Exit,
+    Pause,
+}
+
+/// What `QASPA_OPERATOR_FAULT=VALUE` does at STAGE: nothing unless VALUE names exactly this stage.
+fn fault_action(value: Option<&str>, stage: &str) -> Option<Fault> {
+    match value? {
+        v if v == stage => Some(Fault::Exit),
+        v if v.strip_prefix("pause:") == Some(stage) => Some(Fault::Pause),
+        _ => None,
     }
 }
 
@@ -755,6 +787,27 @@ mod tests {
         // The same A resumes or reinstalls.
         assert!(admit(authoritative.as_ref(), &a, "pq-devnet").is_ok());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The test-only fault hook is inert unless its variable names exactly this stage; `pause:` pauses instead of exiting.
+    #[test]
+    fn fault_hook_is_inert_unless_it_names_the_stage() {
+        for stage in ["reserved", "placed", "published", "started", "switched", "settings-saved", "worker-started", "op-running"] {
+            assert_eq!(fault_action(None, stage), None, "unset");
+            assert_eq!(fault_action(Some(""), stage), None, "empty");
+            assert_eq!(fault_action(Some("publish-cockpit"), stage), None, "an update publication fault");
+            assert_eq!(fault_action(Some(&format!("{stage}x")), stage), None, "a longer name");
+            assert_eq!(fault_action(Some(&format!("pause:{stage}x")), stage), None);
+            assert_eq!(fault_action(Some(&format!("pause:{stage}:")), stage), None);
+            assert_eq!(fault_action(Some(&format!("PAUSE:{stage}")), stage), None, "case-sensitive");
+            assert_eq!(fault_action(Some(stage), stage), Some(Fault::Exit));
+            assert_eq!(fault_action(Some(&format!("pause:{stage}")), stage), Some(Fault::Pause));
+        }
+        assert_eq!(fault_action(Some("pause:placed"), "published"), None, "another stage");
+        // Without the variable the hook returns at once (the unit tests run without QASPA_OPERATOR_FAULT).
+        if std::env::var_os("QASPA_OPERATOR_FAULT").is_none() {
+            fault("published");
+        }
     }
 
     /// Power loss after placement: copied payload is synced before it is published, and a missing path is an error.

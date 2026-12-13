@@ -689,6 +689,10 @@ enum Begin {
 /// result (or a conflict for other parameters) and never acts again; a reservation is taken over
 /// only by its own dispatched worker.
 async fn begin(config: &Config, action: Action, params: Value, op: &OpArgs) -> Begin {
+    if op.worker {
+        // Test-only: a dispatched worker that has started but not yet taken its reservation (still `submitted`).
+        install::fault("worker-started");
+    }
     let paths = Paths::new(config);
     if let Some(id) = &op.op_id
         && !valid_op_id(id)
@@ -783,6 +787,8 @@ async fn transition(
     if let Err(e) = run.persist() {
         return ("final", Some("failed"), e);
     }
+    // Test-only: the operation taken and recorded as running under the host lock, before its systemctl call.
+    install::fault("op-running");
     let result = systemctl(action, &unit).await;
     let after = unit_snapshot(&unit);
     let verb = Action::from(action).verb();
@@ -881,6 +887,7 @@ async fn config_set(config: &Config, svc: Service, values: &[String], base_revis
             run.finish("uncertain", None, message)
         };
     }
+    install::fault("settings-saved");
     let revision = settings::revision(text.as_bytes());
     let key = if svc == Service::Bridge { "bridge_config_revision" } else { "config_revision" };
     run.op.target[key] = revision.clone().into();
@@ -932,6 +939,7 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
         Ok(exe) => tokio::process::Command::new("systemd-run")
             .arg(format!("--unit={worker_unit}"))
             .args(["--collect", "--quiet", "--no-block", "--description=Qaspa operator action"])
+            .args(worker_fault_env(std::env::var("QASPA_OPERATOR_FAULT").ok().as_deref()))
             .arg(exe)
             .arg("--config")
             .arg(&cli.config)
@@ -962,6 +970,12 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     (response("submitted", "reserved and dispatched; inspect with `op --id`", json!({ "operation": reserved })), 0)
+}
+
+/// Test-only: the fault hook's variable reaches the dispatched worker (systemd-run starts it with the manager's
+/// environment, not the caller's); nothing is passed when it is unset.
+fn worker_fault_env(fault: Option<&str>) -> Vec<String> {
+    fault.map(|v| vec![format!("--setenv=QASPA_OPERATOR_FAULT={v}")]).unwrap_or_default()
 }
 
 /// Closes a submitted reservation whose worker could not be dispatched: an explicit final failure, never `uncertain`.
@@ -1367,6 +1381,12 @@ mod tests {
         o.state = "final".into();
         o.outcome = Some("conflict".into());
         assert_eq!(exit_for(&o), 4);
+    }
+
+    #[test]
+    fn worker_gets_the_fault_variable_only_when_it_is_set() {
+        assert!(worker_fault_env(None).is_empty());
+        assert_eq!(worker_fault_env(Some("pause:worker-started")), vec!["--setenv=QASPA_OPERATOR_FAULT=pause:worker-started"]);
     }
 
     #[test]

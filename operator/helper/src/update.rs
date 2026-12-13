@@ -209,6 +209,7 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
         install::save_record(config, &mut next, "final")?;
         render_unit(config, &art, &node_bin, &id)?;
         run_cmd("systemctl", &["daemon-reload"])?;
+        install::fault("switched");
         Ok::<(PathBuf, Value, Value, bool), String>((node_bin, next, before, was_running))
     };
     let (node_bin, mut next, before, was_running) = match staged.await {
