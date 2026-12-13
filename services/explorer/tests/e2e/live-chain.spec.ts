@@ -223,9 +223,8 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
   }).toPass({ timeout: 60_000 });
   const feed = page.getByTestId("latest-transactions").locator("tbody tr");
   await expect(feed.first()).toBeVisible({ timeout: 30_000 });
-  const first = await feed.first().getByRole("link").getAttribute("href");
-  expect(first).toBeTruthy();
   await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current");
+  let first: string | null = null;
   // Hold replacement requests, not the first successful result. The old rows and amount must remain visible.
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -240,11 +239,18 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
   await page.route("**/info/coinsupply", hold);
   await page.route("**/transactions/search**", hold);
   try {
+    // Take the exact baseline once interception is installed.
+    first = await feed.first().getByRole("link").getAttribute("href");
+    expect(first).toBeTruthy();
+    before = (await shown()) ?? "";
+    expect(before).not.toBe("");
     await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
     startLiveMining();
     await expect.poll(() => heldSupply, { timeout: 60_000 }).toBeGreaterThan(0);
     await expect.poll(() => heldFeed, { timeout: 60_000 }).toBeGreaterThan(0);
-    await expect(feed.first()).toBeVisible();
+    await expect(feed.first().getByRole("link")).toHaveAttribute("href", first!);
+    await expect(page.getByTestId("indexed-supply")).toHaveText(before);
+    await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "retained", { timeout: 60_000 });
     await expect(page.getByTestId("indexed-supply")).toHaveText(before);
   } finally {
     release();

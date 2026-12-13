@@ -29,7 +29,7 @@ export function LatestTransactions({ identity, current }: { identity: string | u
       return transactionIds.map((id) => byId.get(id)!).map((tx) => ({
         id: tx.transaction_id,
         kind: txKind(tx),
-        amount: tx.outputs === null ? null : tx.outputs.reduce((sum, output) => sum + parseSompi(output.amount), 0n),
+        amount: tx.outputs == null ? null : tx.outputs.reduce((sum, output) => sum + parseSompi(output.amount), 0n),
         accepted: tx.is_accepted,
       }));
     },
