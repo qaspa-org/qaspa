@@ -79,6 +79,15 @@ An installation is ours only if `instance.json`, the data marker and the unit ma
 else (manual, pilot or unknown install, even under the same paths or owner) is foreign: shown and refused, never
 adopted or cleaned up. systemd is the only lifecycle owner; never run the same data directory under the pilot.
 
+**A second installation on the same host: UNSUPPORTED** (by design, not an untested case). The layout is fixed:
+`install` takes `operator.json` (instance, unit, appdir, state_dir) from the sealed artifact, so it cannot be chosen at
+install time, and the helper compiles in `/opt/qaspa/node-bin`, `/usr/local/bin/qaspa-operator`,
+`/usr/local/share/cockpit/qaspa`, `/etc/qaspa/operator.json`, `/etc/qaspa/node.env` and `qaspa-bridge.service`; the
+unit template fixes the data directory and the loopback ports 16610/16611/17610. Re-running `install` on an installed
+host is the same installation (resume or same-commit reinstall; another artifact is refused, that is `update`). An
+artifact with another `state_dir` would find these shared paths without its own record and be refused as foreign
+(`inspect_host`). One host carries one installation; for a second one, use another host or guest.
+
 ## 3. Commands (one layer for the Cockpit page and the console)
 
 | Command | Privilege | Result |

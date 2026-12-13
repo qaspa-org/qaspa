@@ -6,7 +6,9 @@ resources. The contract behind every command is `operator/README.md`. Every comm
 update job runs (`.github/workflows/operator-fit.yml`, `operator/fit/`), unless the step says **reader-verified**
 (CI cannot check it for you). Record your run with the form in section 11.
 
-Supported target: Ubuntu 24.04, x86_64, systemd, one host, one administrator. The browser is only a client of that host.
+Supported target: Ubuntu 24.04, x86_64, systemd, one host, one administrator, one installation per host. A second
+installation on the same host is **UNSUPPORTED** by design: its paths, unit names and ports are fixed (README §2).
+The browser is only a client of that host.
 Mining: the node + Bridge role is in section 9. The installed fit proves the software route with `miner-agent
 --mining-mode bridge` and a node-template oracle: a submit that the Bridge accepted, a block that the node has, and
 matching API and page counters. That is a **network-valid fixture block**, not an ordinary CPU share at the Bridge's
@@ -140,6 +142,23 @@ sudo systemctl daemon-reload && sudo systemctl enable --now qaspa-fit-miner.serv
 ```
 
 Expected: `miner-agent: OK`. Within a minute the page's DAA score grows.
+
+Reboot (optional for the human run): `sudo systemctl reboot`, log in again. Expected: `systemctl is-enabled
+qaspa-node.service` → `enabled`, the unit active with a new Invocation ID, `sudo qaspa-operator status` shows the same
+instance and identity, and the page logs in again. An operation that was in flight at the reboot reports `uncertain`
+(exit 5); repeating its ID returns it and runs nothing; a new `act` is not blocked.
+
+CI proves this in the `reboot` job: a disposable Ubuntu 24.04 cloud-image guest under QEMU/KVM on the hosted runner,
+installed with stock Cockpit, the first trusted step and the helper from the sealed artifact, then rebooted twice with
+`systemctl reboot` — once with a detached restart reserved but not yet taken by its worker, once with the worker
+recording it as running ([49097521403](https://github.com/qaspa-org/qaspa/actions/runs/49097521403) on `e7cd8a3f`, the
+first round; [49099327765](https://github.com/qaspa-org/qaspa/actions/runs/49099327765) on `a003dba4`, both rounds).
+After each reboot: same guest (disk UUID, host keys) with a new boot ID; the node unit enabled, active, started by the
+boot, running the sealed `kaspad` (`/proc/<pid>/exe` hash); `status`, `instance.json`, the data marker, unit file and
+`node.env` unchanged; the finished operation's record unchanged; the in-flight one `uncertain` and idempotent on
+repeat; new synchronous and detached restarts `final`/`succeeded`; Cockpit PAM login and the sealed page served.
+**NOT RUN:** a reboot with the Bridge set up or running, during an update's switching or finalizing stage, a hard power
+loss, a browser (Playwright) journey after the reboot, and real hardware or another hypervisor.
 
 ## 6. Diagnose
 
