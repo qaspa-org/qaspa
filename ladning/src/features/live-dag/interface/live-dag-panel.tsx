@@ -12,12 +12,22 @@ import "./live-dag.css";
 const KgiGraph = dynamic(() => import("./kgi-graph").then(module => module.KgiGraph), {
   ssr:false, loading:()=><div className="qaspa-dag__empty">Loading BlockDAG…</div>,
 });
+function explorerTransactionLink(id:string) {
+  const origin=process.env.NEXT_PUBLIC_EXPLORER_URL;
+  if(origin) {
+    try {
+      const url=new URL(origin);
+      if(url.protocol==="https:"&&!url.username&&!url.password) return <a href={new URL("/transactions/"+id,url).href} target="_blank" rel="noopener noreferrer"><code>{id.slice(0,12)}…</code></a>;
+    } catch { /* no configured Explorer origin */ }
+  }
+  return <code>{id.slice(0,12)}…</code>;
+}
 export function LiveDagPanel({source=fetchDagSnapshot}:{source?:DagSource}={}) {
   const state=useDag(source);
   return <section className="rr-home-section qaspa-dag" id="live-blockdag" aria-labelledby="qaspa-dag-title">
     <div className="qaspa-dag__heading"><div><p>THE NETWORK IN MOTION</p><h2 id="qaspa-dag-title">Live BlockDAG</h2></div><p>Real blocks. Real connections.</p></div>
     <LiveDagPreview state={state} Graph={KgiGraph} href="/dag/"/>
-    <LatestTransactions rows={state.snapshot?.transactions} status={state.status==="live"?"Recent indexed blocks":state.snapshot?"Last observed · updating":"Connecting"}/>
+    <LatestTransactions rows={state.snapshot?.transactions} renderLink={explorerTransactionLink} status={state.status==="live"?"Recent indexed blocks":state.snapshot?"Last observed · updating":"Connecting"}/>
     <p className="qaspa-dag__note">Controlled DevNet, not a public testnet or mainnet. Indexed totals include genesis and can change after a reset. Lines show direct parents inside the displayed window.</p>
   </section>;
 }
