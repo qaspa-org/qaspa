@@ -71,6 +71,7 @@ const Dashboard = () => {
 
   return (
     <>
+      <h1 className="sr-only">Qaspa Explorer</h1>
       <div className="grid w-full grid-cols-1 gap-2 p-4 sm:grid-cols-2 sm:p-8 lg:grid-cols-4">
         <Card
           title="Node DAA score"
