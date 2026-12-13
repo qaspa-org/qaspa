@@ -521,6 +521,55 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.home / "node-bin").iterdir()), [self.COMMIT])
 
 
+@unittest.skipUnless(LINUX and shutil.which("curl") and shutil.which("pgrep"), "Linux with curl and pgrep required")
+class WaitUntilBoundsEachProbe(unittest.TestCase):
+    """ops.sh wait_until: a probe that never returns (a listener that accepts and stays silent, a stuck function)
+    is ended at the deadline with its children; before, the first attempt could block past the advertised timeout."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.env = {**os.environ, "QASPA_HOME": str(self.home)}
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def ops(self, script):
+        start = time.monotonic()
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c", f'. "{HERE / "ops.sh"}"; {script}'], env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        return r, time.monotonic() - start
+
+    def test_silent_listener_times_out_on_time(self):
+        import socket
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)  # accepts connections (kernel backlog) but never sends a byte
+        r, took = self.ops(f'wait_until 2 "silent" curl -fsS http://127.0.0.1:{listener.getsockname()[1]}/')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("timeout after 2s waiting for silent", r.stderr)
+        self.assertLess(took, 6)
+
+    def test_stuck_function_probe_is_ended_with_its_children(self):
+        inner = self.home / "inner.pid"
+        r, took = self.ops(f'stuck() {{ (sh -c \'echo $$ >"$0"; exec sleep 300\' "{inner}"); }}; wait_until 2 stuck stuck')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertLess(took, 6)
+        pid = int(inner.read_text())
+        for _ in range(50):
+            if not Path(f"/proc/{pid}").exists():
+                break
+            time.sleep(0.1)
+        self.assertFalse(Path(f"/proc/{pid}").exists(), "the probe's child outlived wait_until")
+
+    def test_probe_that_succeeds_later_returns_at_once(self):
+        r, took = self.ops(f'n=0; probe() {{ echo x >>"$QASPA_HOME/tries"; [ "$(wc -l <"$QASPA_HOME/tries")" -ge 3 ]; }}; '
+                           'wait_until 30 "third try" probe')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len((self.home / "tries").read_text().splitlines()), 3)
+        self.assertLess(took, 10)
+
+
 class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
     """RUNBOOK.md `configure` and `restore` write the database URL into an env file that bash sources and preflight
     parses. Before, `sed s|...|$URL|` turned `&` into the matched text and broke on `|`, and an unquoted `&` or `;`
