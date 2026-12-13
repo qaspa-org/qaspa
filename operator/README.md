@@ -150,7 +150,8 @@ starts A's node-bin, and a rollback restores it only if it does. If B runs verif
 the helper link fails, the update is `failed`, the record keeps A with `update.stage=finalizing`, and the same
 update with a new ID finishes it: it re-renders B's unit from the sealed B and reloads it (no restart of the verified
 B) before the record says B. While `update.stage` is `switching` or `finalizing`, `install` refuses even the same A
-("unfinished"); finish the update first.
+("unfinished"); finish the update first. `status` shows that transition as `install.update` (`to`, `stage`; null when
+there is none), next to `install.artifact`, which still names A until the update completes.
 
 B is placed in its own read-only `/opt/qaspa/node-bin/<B>`, the previous unit is kept in
 `/var/lib/qaspa-operator/unit.prev`, the unit is re-rendered to B and a running unit is restarted; a stopped unit

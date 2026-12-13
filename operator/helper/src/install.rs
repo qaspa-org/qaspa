@@ -139,13 +139,15 @@ pub fn read_record(state_dir: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// `update` is the record's unfinished (or failed) update transition, null when there is none: while it is `switching` or
+/// `finalizing` the unit may already run B although `artifact` still names A, so status must show it.
 pub fn status_view(state_dir: &Path) -> Value {
     match read_record(state_dir) {
         Err(e) => unavailable(e),
         Ok(r) => json!({
             "status": "ok", "source": record_path(state_dir), "id": r["id"], "stage": r["stage"], "profile": r["profile"],
             "artifact": r["artifact"], "previous_artifact": r["previous_artifact"], "max_node_db_version": r["max_node_db_version"],
-            "updated_at": r["updated_at"],
+            "update": r["update"], "updated_at": r["updated_at"],
         }),
     }
 }
@@ -766,6 +768,26 @@ mod tests {
         sync(&dir.join("kaspad")).unwrap();
         sync(&dir).unwrap();
         assert!(sync(&dir.join("missing")).unwrap_err().contains("sync "));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Status shows an unfinished update: the record names A while the unit may already run B.
+    #[test]
+    fn status_shows_the_unfinished_update() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-status-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut record = json!({"id": "i", "stage": "final", "artifact": {"commit": "a".repeat(40)}});
+        fs::write(record_path(&dir), record.to_string()).unwrap();
+        assert_eq!(status_view(&dir)["update"], Value::Null);
+        for stage in ["switching", "finalizing"] {
+            record["update"] = json!({"to": "b".repeat(40), "stage": stage});
+            fs::write(record_path(&dir), record.to_string()).unwrap();
+            let view = status_view(&dir);
+            assert_eq!(view["update"]["stage"], stage);
+            assert_eq!(view["update"]["to"], "b".repeat(40));
+            assert_eq!(view["artifact"]["commit"], "a".repeat(40));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
