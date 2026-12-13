@@ -14,6 +14,16 @@ describe("live transaction observations", () => {
     expect(feed.reconcile([], 101)).toEqual([{ id, kind: "unknown", outputTotalSompi: null, accepted: null, timestampMs: "1700000000000" }]);
     expect(feed.reconcile([indexed(id)], 102)).toEqual([indexed(id)]);
   });
+  it("retains only indexed rows in the indexed view across shorter samples", () => {
+    const feed = new LiveTransactions();
+    feed.observe(event([next]), 0);
+    feed.reconcile([indexed(id)], 1);
+    expect(feed.indexed()).toEqual([indexed(id)]);
+    feed.reconcile([], 2);
+    expect(feed.indexed()).toEqual([indexed(id)]);
+    feed.reset();
+    expect(feed.indexed()).toEqual([]);
+  });
   it("deduplicates events, retains provisional rows and clears on reset", () => {
     const feed = new LiveTransactions();
     feed.observe(event([id]), 0);

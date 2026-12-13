@@ -5,7 +5,7 @@ import { LiveBlocks } from "../domain/live-blocks";
 import { LiveTransactions } from "../domain/live-transactions";
 import type { ActivityTransaction } from "../domain/snapshot";
 type SupplySample = { genesis: string; sompi: string; observedAt: string };
-export type DagState = { snapshot: DagSnapshot | null; status: "loading" | "live" | "delayed" | "unavailable"; lastSupply?: SupplySample; graph?: DagGraph; transactions?: readonly ActivityTransaction[] };
+export type DagState = { snapshot: DagSnapshot | null; status: "loading" | "live" | "delayed" | "unavailable"; lastSupply?: SupplySample; graph?: DagGraph; transactions?: readonly ActivityTransaction[]; indexedTransactions?: readonly ActivityTransaction[] };
 /** Verified node headers are render-only observations. Indexed facts come from REST. */
 export type SubscribeDagHints = (wake: (event?: unknown) => void) => () => void;
 export const DAG_MIN_REFRESH_MS = 200;
@@ -79,7 +79,8 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
           for(const hash of known)pending.delete(hash);
           clearTimeout(expiry);
           const graph=liveBlocks.reconcile(snapshot,performance.now());
-          setState(previous=>({...acceptSnapshot(previous,snapshot),graph, transactions:liveTransactions.reconcile(snapshot.transactions,performance.now())}));
+          const transactions = liveTransactions.reconcile(snapshot.transactions,performance.now());
+          setState(previous=>({...acceptSnapshot(previous,snapshot),graph, transactions, indexedTransactions:liveTransactions.indexed()}));
           expiry=setTimeout(delayed,lifetime);
         }else if(!disposed&&controller===request&&!document.hidden)delayed();
       }catch{
