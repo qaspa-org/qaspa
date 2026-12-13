@@ -253,7 +253,10 @@ async fn qualify_payment_shape_matrix(
     let signing_error = signer
         .try_sign(oversized.clone(), std::slice::from_ref(miner_address))
         .expect_err("the ordinary signer must reject seven inputs");
-    assert!(signing_error.to_string().contains("unsupported PQ payment input/output count"));
+    assert!(
+        signing_error.to_string().contains("unsupported or inconsistent PQ payment resource shape"),
+        "expected signer preflight to reject the seven-input resource shape, got {signing_error}"
+    );
     assert_eq!(canonical_witness.len(), PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE);
     for input in &mut oversized.tx.inputs {
         input.signature_script = canonical_witness.to_vec();
