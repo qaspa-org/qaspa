@@ -8,7 +8,7 @@ Authority: [Decision Register §1b](../DECISION_REGISTER.md#1b-owner-assigned-cr
 
 The recommendation is to retain ML-DSA-44 with the updated pinned backend and qualify canonical T32. This is not external certification, complete FIPS module conformance, universal constant-time execution, complete secret-memory erasure, a uniform 128-bit quantum-security claim for the chain, or a completed release.
 
-**Source:** PR #90's reviewed lineage starts at `d56f70f8fb771359b3d94e811dfce31636641765`, with T32/profile/wallet changes and Services parent `2f46444e058528e0c2a5041ac01e2f8fc12334a7`. This source snapshot follows published candidate `955a919984d86a2421cf27321a4d7fe28a2b37ed` and includes the bounded pruning-owner, lint and PTY lifecycle corrections described in §6. The refreshed file digests below identify the actual reviewed bytes; a published parent SHA alone does not identify pending corrections. The corrected candidate still requires its ordinary exact-source native qualification.
+**Source:** PR #90's reviewed lineage starts at `d56f70f8fb771359b3d94e811dfce31636641765`, with T32/profile/wallet changes and Services parent `2f46444e058528e0c2a5041ac01e2f8fc12334a7`. This source snapshot follows published candidate `28d90db6ebf480c3f5c54c1e05c4990e16e0c4f2` and includes the bounded pruning-owner, lint and PTY lifecycle corrections described in §6. The refreshed file digests below identify the actual reviewed bytes; a published parent SHA alone does not identify pending corrections. The corrected candidate still requires its ordinary exact-source native qualification.
 
 ## 1. Threat model and defensible claim
 
@@ -132,6 +132,7 @@ Before reconnecting that receiver or mining the live extension, the existing [lo
 | Native qualification follow-through at 955a9199 | All seven non-lint Tests jobs, canonical-state/DAG components, public PoW/maturity/CLI recovery, the 36,000-payment hour, MuHash full-depth, independent bundle builds and clean install passed. T32 full-depth stopped after the valid 1,512,200-block prefix while awaiting first-checkpoint pruning; joined import/wallet recovery did not execute. Old-reader accounting and installed A→B also failed before their final acceptance. See the implementation plan's dated receipt. |
 | Bounded follow-up corrections | Keep the pruning transition recomputation and equality with the accepted block root, but reuse the already-owned immutable nodes when moving the pruning owner. Map, position and ownership still share the existing batch; no new state flag or format is added. Progress diagnostics and a one-hour catch-up bound remain inside the unchanged four-hour overall fixture budget. The exact gain and complete recovery still require a native run. Two equivalent checkpoint condition rewrites and a test-only error-constructor cleanup address Clippy. |
 | PTY qualification follow-through | The shared CLI driver now drains and reaps its own child even while output is continuous, checks its exit status, and performs bounded owned-child cleanup on failure; forced cleanup is not a successful exit. Three real-PTY process fixtures cover clean/nonzero/stalled shutdown. Capacity failure diagnostics preserve the driver code and actual child RSS. The installed-pilot check waits for both complete payout lines rather than the earlier batch heading. These corrections need current-source native execution. |
+| Shared qualification fixture follow-through at 28d90db6 | Full Clippy found the same profile-report fixture included by two integration modules. Declare it once in the existing Linux x86_64 test crate and import it in both modules; the report authority and bytes do not change. The public PoW progress predicate uses the equivalent integer `is_multiple_of(100)`. Current-source compilation and lint execution remain required. |
 | Evidence | Historical d56 and 0.1.2 results remain source-specific; Python arithmetic/reference passes are not native execution |
 
 Earlier corrections present in reviewed source include full-record DAA binding, GC producer backpressure, fatal postcommit GC errors, original-byte checkpoints, unready proof placeholders, accepted pruning-point identity and queued-notification generations. They were checked in the final composition rather than accepted solely from earlier reports.
@@ -174,8 +175,8 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 | `indexes/utxoindex/src/index.rs` | `d8837c4c1995fc74ddba95cc0a4e7e5cc512b064b94b7ec2d05861cd2fdb571d` |
 | `indexes/processor/src/processor.rs` | `6ea029279cd834390698ef280b5ac381f53853eb7be3a80d4147e754d9bbca41` |
 | `testing/fixtures/t32_state_reference.py` | `11bc9261d9a49036b1fec3b8d0d2952d0dfc87556f896368c96f3809c950adc3` |
-| `testing/integration/src/pq_recovery_tests.rs` | `23c6512b19ad1af1b52aa8e653262a8caf82e00b4f3ac725ac229fcd5b10c56f` |
-| `testing/integration/src/pq_payment_tests.rs` | `5db8cbfcefa19f04e264a69bea41044b8babaa6f0de1da47785c1d7e37740bb2` |
+| `testing/integration/src/pq_recovery_tests.rs` | `a38979b870e24a8d4ae9337cf29e55be0fe57c7469682e746a8b133e94bce61c` |
+| `testing/integration/src/pq_payment_tests.rs` | `4bab8d72ebe37c1bb3da43a416db6ff751169abbb55ed9e800430cc934089700` |
 | `testing/fixtures/pq_recovery_wallet.py` | `8801866d8fb40a84720abd1087dc0bcef208fb435da187012bd6e370f2fb0b91` |
 | `wallet/e2e/cli_session.py` | `039625560eaf25ad69cb071268d82fbcfd220769e6b8661595c72af699b57271` |
 | `.github/workflows/mining-network.yml` | `379e2418aac93d070cd3e5f43bfe79508d90ceb50692de4a12b41619c5950460` |

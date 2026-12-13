@@ -2,10 +2,8 @@
 //! mempool relay and accepted UTXOs. Mining also checks a third node's
 //! persisted payment state. No wallet storage/H3 claim.
 
-#[path = "../../fixtures/pq_profile.rs"]
-mod profile_evidence;
-
 use crate::common::daemon::{ClientManager, Daemon};
+use crate::profile_evidence;
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus::processes::coinbase::CoinbaseManager;
 use kaspa_consensus_core::{
@@ -230,7 +228,7 @@ async fn mine_public_payment_block(
     progress.blocks += 1;
     progress.nonce_checks += checks;
     progress.search_elapsed += elapsed;
-    if progress.blocks % 100 == 0 {
+    if progress.blocks.is_multiple_of(100) {
         eprintln!(
             "PQ_TESTNET_MINING_PROGRESS blocks={} nonce_checks={} search_ms={} daa={}",
             progress.blocks,

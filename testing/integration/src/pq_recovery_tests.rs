@@ -5,8 +5,7 @@
 //! The T32 case joins its actual imported state to an ordinary restored CLI wallet.
 
 use crate::common::daemon::Daemon;
-#[path = "../../fixtures/pq_profile.rs"]
-mod profile_evidence;
+use crate::profile_evidence;
 
 use kaspa_addresses::{Address, Version};
 use kaspa_consensus_core::{
