@@ -244,6 +244,25 @@ Excluded upstream code removed from the runtime path (`web/*`, `prune.rs`, pruni
 
 **I0.6 result: PASS (single budget updated; within envelope).**
 
+## I0.7 Post-I0 deltas (audit 7679790149, 13 December)
+
+I0.1–I0.6 above are **historical evidence** against #55 `2f46444e`, #84 `4a40e1d9`, #93 `9a7d11d0` and plan #95 `deff6de2`. They stay as build/probe evidence and are not re-labelled as parity. The inputs have moved since:
+
+| Input | I0 SHA | Live | Delta the Rust writer must reconcile |
+|---|---|---|---|
+| #55 `mvp/services-recovery` | `2f46444e` | `c72fa569` (`33f3f966`, `18cedd49` by the owner; `c72fa569` test-only fix of the coinbase id length in the new checkpoint) | **Raw payload persistence.** `transactions.payload` (existing BYTEA, no migration) now stores the gRPC hex payload as bytes: `""` = known empty → `b""`; absent field → **NULL** (unavailable, never normalised to empty). Re-observation may fill only a NULL payload; a different payload for the same txID is refused (`ValueError`), in queue and against the stored row. REST adds `payload_available`; the Explorer shows missing vs empty. The live checkpoint compares every stored payload to the node observation, plus one accepted coinbase and each plan transaction through REST. This supersedes row `transactions` in I0.5 ("payload not written"). |
+| #84 `fix/indexer-view-tags` | `4a40e1d9` | `4a40e1d9`, now 4 ahead/2 behind #55 with a conflict | Reconcile after #55's payload fix and G9; F29 unchanged |
+| #93 `feat/pq-payload-archive-20261213` | `9a7d11d0` | `842f78a4` (+1 commit, `testing/integration/src/pq_recovery_tests.rs` only) | A signed non-empty historical transaction survives real pruning and archive reopen. No `rpc/` change; `pq_payment_version` watch (F07/F08) unchanged |
+| plan #95 | `deff6de2` | `deff6de2`, 13 commits on master `ab0b29e8` | #98 is 9 ahead/0 behind master and 9 ahead/13 behind #95: the plan is **not an ancestor**. The receipt links the plan only at that pinned SHA; plan text is not in this tree |
+
+**New rows for the preservation matrix / test ledger (to apply when the plan is refreshed; not applied in #95 by this PR):**
+- **F-payload (new, PRESERVE).** Write `transactions.payload` from V2 `Full` bytes. NULL only when the RPC boundary does not prove the bytes; empty only when it proves empty. Fill-NULL-only on re-observation; refuse contradictory bytes. Rust tests: known-empty vs absent, coinbase payload, ordinary non-empty payload, conflict refusal (queue and stored), fill of a stored NULL. Live parity: the existing payload checkpoint in `test_live_integrated.py`, unchanged.
+- **Ledger.** Add `test_accepted_state_db.py` payload cases from `33f3f966` and `check_payload_bytes_at_checkpoint` to the inventory (the 152-test count is historical).
+
+**I1 admission binding (requirement).** RPC admission binds to the connection actually used: the identity proof (`verify_pq_identity` against local trusted profile chain and genesis), the configured profile, and the admission/contract revision (`pqPaymentVersion`) are checked on that connection and re-checked on every reconnect. They are never taken from another connection, a cached earlier answer or the response itself. A mismatch refuses writing.
+
+**Still NOT RUN:** probe on native Linux x86_64; live reorg/removed-chain V1-vs-V2 parity; any Rust → PostgreSQL write. **Not claimed:** replacement of the Python writer, or any G0–G8 parity. The six owner decisions below stay open; the audit did not approve any of them.
+
 ## I0 summary and open owner decisions
 
 | Gate item | Result | Chosen path / evidence |
@@ -254,6 +273,7 @@ Excluded upstream code removed from the runtime path (`web/*`, `prune.rs`, pruni
 | I0.4 RPC | PASS (3 sub-items NOT RUN) | **gRPC** (`kaspa-grpc-client`) + **V2 Full, no tip distance** |
 | I0.5 SQL | PASS | **Storage A** (Goose schema unchanged; `transaction_blocks` kept); SQL probe not needed |
 | I0.6 estimate | PASS | 5,550–9,250 (point ~7.4k), no STOP condition |
+| I0.7 deltas | RECORDED | #55 payload persistence (new F-payload row), #93 test-only, plan not an ancestor; I0.1–I0.6 historical |
 
 **Decisions for the owner / S before I1 (none blocks I0):**
 - **D1 Baseline timing.** I1 production edits wait for the squash-merged #55/#84 (plan §1.1). Then refresh I0.1/I0.5 and the F/test ledger, and re-run the identity probe if #90/#93 merge.
