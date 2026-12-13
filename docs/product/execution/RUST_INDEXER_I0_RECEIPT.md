@@ -49,3 +49,16 @@ Observed 13 December 2026. Commands from `/Users/username/work/qaspa` after `git
 | #91 `feat/operator-onboarding` | root `Cargo.toml` only | Off-limits; no interaction. |
 
 **I0.1 result: PASS (baseline frozen at plan SHAs, no new unclassified path).** The **final merged baseline is still PENDING**: #55 is not merged and #84 is stacked on it. Every F/test row and every I0.4/I0.5 statement below is reconciled against #55 `2f46444e` / #84 `4a40e1d9` as they are now. Before I1 production edits, refresh this section against the squash-merged tree (plan §1.1 and Q21).
+
+## I0.2 Pristine import
+
+| Item | Evidence |
+|---|---|
+| Source | Org fork `qaspa-org/simply-kaspa-indexer` fetched read-only into a scratch clone. `fork/main` = `v2.3.1-beta1^{commit}` = `5e7ffb7ee2f154ca9f18ff89e527440ca849bbf3`; `^{tree}` = `2ccdca151f54ce2654ecf4c02c4d68eec840ecaa`; 101 blobs, 65 `.rs`; `v2.3.0..v2.3.1-beta1` = 5 commits, 15 files, +114/−165. These match the plan exactly. |
+| Import | `git archive 5e7ffb7e \| tar -x -C services/indexer/rust`. Nothing in the 101 paths is ignored by Qaspa `.gitignore` (`git check-ignore --no-index` → none). |
+| Import commit | `8a98dd1ed6a114a22629374fce0f89ddfbd01ebe`: 101 files, +14,154, only under `services/indexer/rust/`. `git rev-parse 8a98dd1e:services/indexer/rust` = `2ccdca151f54…`. The import commit is byte-identical to the pin. |
+| Provenance | `services/indexer/rust/UPSTREAM.md` is a separate later commit. It records project, tag, commit, tree, prefix, import commit, licences and inert files, and all 101 paths with their plan §8 disposition (27 ADAPT, 20 ADAPT AT FIELD SEAM, 5 ADAPT AT SQL SEAM, 1 ADAPT/REMOVE PRUNING PATH, 1 ADAPT IF NEEDED, 22 REFERENCE ONLY, 1 REFERENCE + LOCAL ENTRY, 9 KEEP/MINIMAL WIRING, 6 KEEP IF USED, 1 KEEP EXACT, 1 KEEP IF COMPATIBLE, 1 KEEP IF QUALIFIED, 5 NO NEW LISTENER BY DEFAULT, 1 EXCLUDE RUNTIME). The plan's 101-path list equals the actual tree (`diff` empty). |
+| Licences | Upstream MIT `LICENSE` kept unchanged. The Python GPL-3.0 `services/indexer/LICENSE` and all Python files are untouched (`git diff ab0b29e8 -- services/indexer ':!services/indexer/rust'` is empty). Nothing is relabelled. |
+| Upstream interaction | None: no push to the fork, no upstream issue or PR reference. |
+
+**I0.2 result: PASS.**
