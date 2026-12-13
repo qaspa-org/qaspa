@@ -263,6 +263,37 @@ I0.1–I0.6 above are **historical evidence** against #55 `2f46444e`, #84 `4a40e
 
 **Still NOT RUN:** probe on native Linux x86_64; live reorg/removed-chain V1-vs-V2 parity; any Rust → PostgreSQL write. **Not claimed:** replacement of the Python writer, or any G0–G8 parity. The six owner decisions below stay open; the audit did not approve any of them.
 
+## I0.8 Inherited-defect intake (CodeRabbit review 6322505914)
+
+The review covers the pristine upstream import only. Each finding was checked against the code at `1ff5624f` and against the local `rpc/service`/`consensus` code it cites. **No finding changes I0.** Each one is either fixed in a slice or removed together with a path the plan already excludes.
+
+| Finding | Verdict | Plan row | Disposition |
+|---|---|---|---|
+| A1 startup DDL (`main.rs:58-63`, `client.rs:208-211`, `down.sql`/`up.sql` names overlap Goose) | CONFIRMED | F01, F02, U09, I0.6 seam | **Removed in I1.1.** No `create_schema`/`drop_schema` on startup, a read-only Goose version-range check, `-c`/`-u` refused |
+| A2 / 4906506340 bootstrap writes `schema_version` 23 before the tables, one commit per statement | CONFIRMED | U09 | **Removed in I1.1.** The DDL path is deleted, not made atomic |
+| A3 VCP effects committed apart from the cursor; a save error is only logged | CONFIRMED | F34, B11, U07, §4.2 | **Fix in I3.2/I3.3.** One transaction for removals, additions, projections, coverage and cursor, behind the fence. Read back after an ambiguous commit |
+| A4 / 4906506363 removal-only V2 delta dropped (`fetch_virtual_chain.rs:47`); forwarding it would panic at `process_virtual_chain.rs:44` | CONFIRMED (trigger: upstream `tip_distance` 10, already rejected in I0.4) | B10, §4.6, F33, F46, Tβ04 | **Fix in I3.1, plan semantics.** No money change, the state is marked incomplete, retry from the same cursor, no `min_confirmation_count`. Applying the removals alone, as the review suggests, is **not** adopted |
+| A5 / 4906506336 / X5 credentialed URL logged (regex masks only `postgres://postgres:`), and `trace!("{:?}", cli_args)` | CONFIRMED | **NEW**, added to F01 | **Fix in I1.1.** Log host and db only, a redacting `Debug` for settings, a log test with a password-bearing URL for a role other than `postgres` |
+| A6 unauthenticated listener on by default (`main.rs:182-184`; example binds `0.0.0.0`) | CONFIRMED | U12, §4.7, UPSTREAM.md | **Removed in I1.1.** Re-enabling it needs an identified consumer plus a network and auth boundary (I5) |
+| 4906506342 txs queued while tx processing is disabled | CONFIRMED | F03, U13 | **Removed in I1.1** (`--disable` refused) and I2.2 (one raw work item) |
+| 4906506348 checkpoint read error treated as missing (`vars.rs:6-12`) | CONFIRMED | B05, B09, U08 | **Fix in I1.3.** Absent means the validated history anchor; a read error means refuse or retry |
+| 4906506351 prune deletes parents after a child prune failed | CONFIRMED | U10, B06 | **Removed in I1.1** (runtime pruning excluded, flags refused) |
+| 4906506353 tx flush waits on a disabled VCP | CONFIRMED | B08, U13, I2.2 | **Removed in I2.2** (the wait is deleted) and I1.1 (flag refused) |
+| 4906506357 `unwrap` on an output with no address (`mapping/src/transactions.rs:344`, raw path ~296-303) | PARTLY. Unreachable on the PQ profile: every output must be `PubKeyMLDSAHash`. Reachable on non-PQ profiles | F23, F42 | **Fix in I2.1/I3.2.** Address or `None`, skip non-address outputs |
+| 4906506370, 4906506375, 4906506379, 4906506382, 4906506384, X7: metrics lock held across awaits, cgroup underflow, `reltuples` −1, unbounded/UTF-8 trace body, health with VCP disabled | CONFIRMED; reachable only through the HTTP listener | U12, B13 | **Removed in I1.1** with the listener. If a listener is re-enabled (I5), all six are required fixes there |
+| 4906506390 wRPC client left running after a post-connect rejection; `panic!` on mismatch | CONFIRMED | F08, F11, F13, I0.7 | **Fix in I1.2.** The gRPC manager with PQ-identity admission disconnects on every rejection, keeps the original error, and has no Resolver |
+| X1, X2 checkpoint coordinator clears markers; the checkpoint queue is retried after shutdown | CONFIRMED | B04, F17, F34, F51 | **Removed in I2.2/I2.3.** One raw unit owns its cursor. Shutdown bound tested in I4.2 |
+| X3 timed flush only on a successful pop | CONFIRMED | B08, F16, I2.4 | **Fix in I2.4** |
+| X4 `prune_batch_size=0` | CONFIRMED | U10, B06 | **Removed in I1.1** |
+| X6 shutdown broadcast lost for a late subscriber | CONFIRMED; the only subscriber is the listener | U12, F51 | **Removed in I1.1.** Guard: any adapted subscriber subscribes before checking `is_shutdown()` (F51/I4.2) |
+| X8 probe check compares only transaction-ID counts (`i0_rpc_probe.rs:104`) | CONFIRMED. The receipt row already claims only a count | D6 | **No I0 change.** If D6 keeps the probe, compare ordered IDs |
+
+**New plan items:**
+- credential-safe logging (F01, I1.1);
+- the shutdown-subscriber guard (F51);
+- hardening preconditions for any re-enabled listener (U12/I5);
+- optional, owner/S decision for I5: a writer PostgreSQL role without DDL or ownership on Goose objects, as defence in depth behind the DDL-free code.
+
 ## I0 summary and open owner decisions
 
 | Gate item | Result | Chosen path / evidence |
@@ -273,6 +304,7 @@ I0.1–I0.6 above are **historical evidence** against #55 `2f46444e`, #84 `4a40e
 | I0.4 RPC | PASS (3 sub-items NOT RUN) | **gRPC** (`kaspa-grpc-client`) + **V2 Full, no tip distance** |
 | I0.5 SQL | PASS | **Storage A** (Goose schema unchanged; `transaction_blocks` kept); SQL probe not needed |
 | I0.6 estimate | PASS | 5,550–9,250 (point ~7.4k), no STOP condition |
+| I0.8 review intake | RECORDED | CodeRabbit 6322505914: 0 I0 changes; all inherited, fixed in I1–I4 or removed with excluded paths; 3 new plan items + 1 optional owner item |
 | I0.7 deltas | RECORDED | #55 payload persistence (new F-payload row), #93 test-only, plan not an ancestor; I0.1–I0.6 historical |
 
 **Decisions for the owner / S before I1 (none blocks I0):**
