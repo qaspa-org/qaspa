@@ -4,7 +4,6 @@ import { Ticker } from "@createjs/core";
 import { Tween } from "@createjs/tweenjs";
 import TimelineContainer from "./dag/TimelineContainer";
 import { releaseBlockTextures } from "./dag/BlockSprite";
-import { releaseHeightTextures } from "./dag/HeightSprite";
 import { updateTheme } from "./dag/EdgeSprite";
 import { disposeObject } from "./dag/dispose";
 import { setTheme, theme } from "./dag/Theme";
@@ -61,6 +60,14 @@ export class KgiRenderer {
             backgroundColor: theme.components.dag.backgroundColor,
             antialias: true, sharedTicker: false,
         });
+        // The non-interactive preview must not swallow a native touch scroll.
+        if (!interactive) {
+            const interaction = this.app.renderer.plugins.interaction;
+            if (interaction) interaction.autoPreventDefault = false;
+            canvas.style.touchAction = "pan-y";
+        }
+        canvas.addEventListener("pointermove", this.onPointerFeedback);
+        canvas.addEventListener("pointerleave", this.onPointerFeedback);
         this.timeline = this.makeTimeline();
         canvas.dataset.engine = "kaspa-graph-inspector";
         canvas.dataset.animating = "false";
@@ -78,6 +85,15 @@ export class KgiRenderer {
         this.app.stage.addChild(timeline);
         return timeline;
     }
+
+    private onPointerFeedback = () => {
+        if (!this.active || !this.reducedMotion || this.disposed) return;
+        // Pixi's pointer handlers run within the same native event. Settle
+        // their tweens after dispatch, without restarting the animation loop.
+        queueMicrotask(() => {
+            if (this.active && this.reducedMotion && !this.disposed) this.settle();
+        });
+    };
 
     private reportMotion = () => {
         const animating = this.timeline.isAnimating();
@@ -108,7 +124,6 @@ export class KgiRenderer {
         this.app.stage.removeChild(this.timeline);
         disposeObject(this.timeline);
         releaseBlockTextures(this.app);
-        releaseHeightTextures(this.app);
     }
 
     resize(width: number, height: number) {
@@ -199,6 +214,8 @@ export class KgiRenderer {
         this.disposed = true;
         this.app.stop();
         Ticker.paused = true;
+        this.canvas.removeEventListener("pointermove", this.onPointerFeedback);
+        this.canvas.removeEventListener("pointerleave", this.onPointerFeedback);
         this.app.ticker.remove(this.reportMotion);
         this.destroyTimeline();
         this.app.destroy(false, { children: true });
