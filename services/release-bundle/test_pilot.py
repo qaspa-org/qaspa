@@ -6,12 +6,19 @@ after a crash, a host restart or pid reuse must never be treated as the service 
 and reset of one instance are serialized by one lock, held by reset from before its confirmation to the end.
 Linux only (/proc, util-linux flock), like the bundle.
 """
+import json
 import os
+import signal
+import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
+
+from pilot_crash import crash_service
 
 HERE = Path(__file__).resolve().parent
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
@@ -26,6 +33,118 @@ def alive(pid):
 
 def start_time(pid):
     return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
+@unittest.skipUnless(BOOT_ID.exists() and hasattr(os, "pidfd_open"), "Linux pidfds required")
+class HostCrashSession(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.processes = []
+        self.worker_handles = []
+
+    def tearDown(self):
+        for fd in self.worker_handles:
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            finally:
+                os.close(fd)
+        for process in self.processes:
+            process.kill()
+            process.wait()
+        self.temp.cleanup()
+
+    def process(self, *args, private=True):
+        process = subprocess.Popen(args, start_new_session=private)
+        self.processes.append(process)
+        return process
+
+    def test_crash_ends_worker_listener_but_not_an_unrelated_process(self):
+        ready = Path(self.temp.name, "worker.json")
+        worker = (
+            "import json, os, socket, sys, time; from pathlib import Path; "
+            "os.setpgrp(); listener = socket.socket(); listener.bind(('127.0.0.1', 0)); listener.listen(); "
+            "ready = Path(sys.argv[1]); pending = ready.with_suffix('.tmp'); "
+            "pending.write_text(json.dumps(dict(pid=os.getpid(), port=listener.getsockname()[1]))); "
+            "pending.replace(ready); "
+            "time.sleep(300)"
+        )
+        leader = self.process(
+            sys.executable, "-c",
+            "import signal, subprocess, sys, time; signal.signal(signal.SIGCHLD, signal.SIG_IGN); "
+            "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]]); time.sleep(300)",
+            worker, str(ready),
+        )
+        unrelated = self.process("sleep", "300")
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(ready.exists(), "disposable worker did not open its listener")
+        info = json.loads(ready.read_text())
+        self.worker_handles.append(os.pidfd_open(info["pid"]))
+        members = crash_service(leader.pid, BOOT_ID.read_text().strip(), start_time(leader.pid))
+        self.assertEqual(members, sorted([leader.pid, info["pid"]]))
+        self.assertFalse(alive(leader.pid))
+        self.assertFalse(alive(info["pid"]))
+        self.assertIsNone(unrelated.poll(), "an unrelated process was signalled")
+        with socket.socket() as replacement:
+            replacement.bind(("127.0.0.1", info["port"]))
+            replacement.listen()
+
+    def test_stale_record_never_signals_the_live_service(self):
+        leader = self.process("sleep", "300")
+        boot, birth = BOOT_ID.read_text().strip(), start_time(leader.pid)
+        for expected_boot, expected_birth in (("stale-boot", birth), (boot, str(int(birth) + 1))):
+            with self.assertRaisesRegex(ValueError, "identity changed; nothing signalled"):
+                crash_service(leader.pid, expected_boot, expected_birth)
+            self.assertIsNone(leader.poll())
+            self.assertNotIn(Path(f"/proc/{leader.pid}/stat").read_text().rsplit(") ", 1)[1].split()[0],
+                             ("T", "t"), "a stale identity suspended a live process")
+
+    def test_non_private_session_is_refused_without_signalling(self):
+        process = self.process("sleep", "300", private=False)
+        with self.assertRaisesRegex(ValueError, "not its private session leader; nothing signalled"):
+            crash_service(process.pid, BOOT_ID.read_text().strip(), start_time(process.pid))
+        self.assertIsNone(process.poll())
+        self.assertNotIn(Path(f"/proc/{process.pid}/stat").read_text().rsplit(") ", 1)[1].split()[0], ("T", "t"))
+
+    def test_reused_worker_pid_refuses_false_crash_success_and_thaws_leader(self):
+        # Deterministic kernel observations: child 101 exits just before STOP;
+        # another child in the same session then appears at that numeric PID.
+        # Its old pidfd 201 remains exited and must not hide the new process.
+        states, births, exited, signals = {100: "S", 101: "S"}, {100: "1", 101: "2"}, set(), []
+
+        def stat(pid):
+            fields = ["0"] * 20
+            fields[0], fields[2], fields[3], fields[19] = states[pid], str(pid), "100", births[pid]
+            return fields
+
+        def send(fd, sig):
+            signals.append((fd, sig))
+            if fd in exited:
+                raise ProcessLookupError()
+            if (fd, sig) == (201, signal.SIGSTOP):
+                exited.add(fd)
+                births[101] = "3"
+                raise ProcessLookupError()
+            if sig == signal.SIGKILL:
+                exited.add(fd)
+            elif sig in (signal.SIGSTOP, signal.SIGCONT):
+                states[fd - 100] = "T" if sig == signal.SIGSTOP else "S"
+
+        with patch("pilot_crash._stat", side_effect=stat), \
+             patch("pilot_crash.Path.glob", return_value=[Path("/proc/100"), Path("/proc/101")]), \
+             patch("pilot_crash.Path.read_text", return_value="boot"), \
+             patch("pilot_crash.os.pidfd_open", side_effect=lambda pid: pid + 100), \
+             patch("pilot_crash.os.close"), \
+             patch("pilot_crash.select.select", side_effect=lambda read, *_: ([fd for fd in read if fd in exited], [], [])), \
+             patch("pilot_crash.signal.pidfd_send_signal", side_effect=send):
+            with self.assertRaisesRegex(RuntimeError, "PID reused inside its session; controlled host crash refused"):
+                crash_service(100, "boot", "1")
+        self.assertFalse(any(sig == signal.SIGKILL for _, sig in signals), "a changed session reached destructive signals")
+        self.assertEqual(states[100], "S", "the verified leader remained suspended after refusal")
+        self.assertEqual(births[101], "3")
 
 
 @unittest.skipUnless(BOOT_ID.exists(), "Linux /proc required (the bundle's platform)")

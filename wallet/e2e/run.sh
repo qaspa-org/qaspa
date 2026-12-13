@@ -10,7 +10,8 @@
 # Mining's H3 receipt for the reward instead; see the Wallet PR.
 # WALLET_E2E_PROFILE=pq-t32-devnet-1 or pq-testnet-1 selects a separate T32 profile and stops after the first three
 # payments, clean node restart and stale wallet recovery. The public candidate uses its actual PoW and 1000-DAA
-# maturity, with no funding injection or clock adjustment. Both create fresh encrypted/covered keys and use no H2/H3
+# maturity and a real loopback peer required by Testnet readiness, with no funding injection or clock adjustment.
+# Both create fresh encrypted/covered keys and use no H2/H3
 # handoff. The default pilot retains the full existing rehearsal and its original fixture identities.
 #
 # Needs: KASPAD_BIN, MINER_BIN (host builds), CLI_LINUX_BIN (linux/amd64 kaspa-cli: compact PQ signing is Linux x86_64
@@ -41,6 +42,7 @@ cleanup() {
         mkdir -p "$WALLET_E2E_OUTPUT_DIR"
         # An explicit public-data list only: never copy encrypted wallet files, seeds, or working profiles.
         for name in compiled-profile.json funding-dag.json funding-utxos.json public-funding.json \
+            public-peer.log public-peer-funded.json public-peer-reopened.json \
             payment-selected.json payment-selected.err node.log miner.log restart-addresses.txt \
             t32-before-restart.json t32-after-restart.json restart-dag-before.json restart-dag-after.json; do
             [ ! -f "$work/$name" ] || cp "$work/$name" "$WALLET_E2E_OUTPUT_DIR/"
@@ -94,6 +96,66 @@ for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
 observe dag >/dev/null || fail "node did not start"
 [ "$(observe genesis "$EXPECTED_GENESIS")" = '{"found": true, "parentless": true}' ] || fail "genesis differs from the fixed profile"
 
+# Public Testnet readiness requires an actual P2P connection even when unsynced mining is explicitly enabled.
+# Keep its companion local and on the same compiled profile; controlled Devnet scenarios remain unchanged.
+PUBLIC_PEER_RPC=$((RPC_PORT + 2))
+PUBLIC_PEER_P2P=$((P2P_PORT + 2))
+start_public_peer() {
+    "$KASPAD_BIN" "$WALLET_NODE_FLAG" --utxoindex --nologfiles --disable-upnp --nodnsseed \
+        --appdir="$work/public-peer" --rpclisten=127.0.0.1:$PUBLIC_PEER_RPC \
+        --listen=127.0.0.1:$PUBLIC_PEER_P2P --connect=127.0.0.1:$P2P_PORT >>"$work/public-peer.log" 2>&1 &
+    public_peer_pid=$!; pids+=("$public_peer_pid")
+}
+stop_public_peer() {
+    kill -INT "$public_peer_pid"
+    local status=0
+    wait "$public_peer_pid" || status=$?
+    [ "$status" -eq 0 ] || fail "public-profile companion did not shut down cleanly (exit $status)"
+    local active=()
+    for pid in "${pids[@]}"; do [ "$pid" = "$public_peer_pid" ] || active+=("$pid"); done
+    pids=("${active[@]}")
+}
+wait_public_pair() { # named public receipt, while mining is stopped
+    local stage=$1
+    local addresses=("$PAYOUT")
+    if [ "$stage" = reopened ]; then addresses=("${checkpoint_addresses[@]}"); fi
+    for _ in $(seq 60); do
+        kill -0 "$public_peer_pid" || fail "public-profile companion exited"
+        if "$OBSERVER_PYTHON" - "$here" "$NODE_GRPC" "127.0.0.1:$PUBLIC_PEER_RPC" \
+            "$work/compiled-profile.json" "$stage" "${addresses[@]}" <<'PY' >"$work/public-peer-$stage.json"
+import hashlib, json, sys
+sys.path.insert(0, sys.argv[1])
+from observe import rpc
+identity = json.load(open(sys.argv[4]))['identity']
+nodes, snapshots = [], []
+for role, target in zip(('wallet_node', 'companion'), sys.argv[2:4]):
+    info = rpc(target, 'getServerInfoRequest')['getServerInfoResponse']
+    peers = rpc(target, 'getConnectedPeerInfoRequest')['getConnectedPeerInfoResponse']
+    dag = rpc(target, 'getBlockDagInfoRequest')['getBlockDagInfoResponse']
+    utxos = rpc(target, 'getUtxosByAddressesRequest', {'addresses': sys.argv[6:]})['getUtxosByAddressesResponse']
+    assert not any(response.get('error') for response in (info, peers, dag, utxos))
+    assert info['networkId'] == identity['network_id'] == 'testnet-1'
+    assert info['pqChainId'] == identity['chain_id'] and info['genesisHash'] == identity['genesis']['hash']
+    assert info.get('isSynced') and info.get('hasUtxoIndex') and len(peers.get('infos', [])) == 1
+    nodes.append({'role': role, 'synced': True, 'connected_peers': 1, 'sink': dag['sink'],
+                  'virtual_daa': int(dag.get('virtualDaaScore', 0)), 'blocks': int(dag.get('blockCount', 0))})
+    snapshots.append(sorted(utxos.get('entries', []), key=lambda entry:
+                            (entry['outpoint']['transactionId'], int(entry['outpoint'].get('index', 0)))))
+assert all(nodes[0][key] == nodes[1][key] for key in ('sink', 'virtual_daa', 'blocks'))
+assert snapshots[0] and snapshots[0] == snapshots[1], 'complete watched UTXO checkpoints disagree'
+print(json.dumps({'stage': sys.argv[5], 'profile': identity['profile_name'], 'network_id': identity['network_id'],
+                  'chain_id': identity['chain_id'], 'genesis': identity['genesis']['hash'], 'nodes': nodes,
+                  'watched_addresses': sys.argv[6:], 'utxo_count': len(snapshots[0]),
+                  'utxo_snapshot_sha256': hashlib.sha256(json.dumps(snapshots[0], sort_keys=True,
+                      separators=(',', ':')).encode()).hexdigest()}))
+PY
+        then return; fi
+        sleep 1
+    done
+    fail "public-profile pair did not become connected, synced and agree on the stopped chain ($stage)"
+}
+if [ "$WALLET_PROFILE" = pq-testnet-1 ]; then start_public_peer; fi
+
 start_cli_container
 
 NODE_URL="ws://host.docker.internal:$BORSH_PORT"
@@ -106,7 +168,15 @@ start_wallet_miner() {
     pids+=("$wallet_miner_pid")
 }
 stop_wallet_miner() {
-    kill "$wallet_miner_pid"; wait "$wallet_miner_pid" 2>/dev/null || true
+    if [ "$WALLET_PROFILE" = pq-testnet-1 ]; then
+        # The miner's ordinary Ctrl+C path preserves its actual completed-PoW-check rate in miner.log.
+        kill -INT "$wallet_miner_pid"
+        local status=0
+        wait "$wallet_miner_pid" || status=$?
+        [ "$status" -eq 0 ] || fail "public-profile miner did not stop cleanly (exit $status)"
+    else
+        kill "$wallet_miner_pid"; wait "$wallet_miner_pid" 2>/dev/null || true
+    fi
     local active=()
     for pid in "${pids[@]}"; do [ "$pid" = "$wallet_miner_pid" ] || active+=("$pid"); done
     pids=("${active[@]}")
@@ -140,6 +210,7 @@ PY
     done
     stop_wallet_miner
     [ "$funded" -eq 1 ] || fail "actual public-profile rewards did not mature within the 30-minute qualification budget"
+    wait_public_pair funded
 }
 mine_payment() { # accepted txid; no assumed wall-time confirmation promise for the public candidate
     if [ "$WALLET_PROFILE" != pq-testnet-1 ]; then mine 8; return; fi
@@ -298,13 +369,15 @@ print('\n'.join(addresses + [sys.argv[3]]))
 PY
     checkpoint_addresses=()
     while IFS= read -r address; do checkpoint_addresses+=("$address"); done <"$work/restart-addresses.txt"
+    # Reopen must prove this database's persistence before a companion could repair it through synchronization.
+    if [ "$WALLET_PROFILE" = pq-testnet-1 ]; then stop_public_peer; fi
     observe utxos "${checkpoint_addresses[@]}" >"$work/t32-before-restart.json"
     observe dag >"$work/restart-dag-before.json"
     kill -INT "$node_a"
     node_exit=0
     wait "$node_a" || node_exit=$?
     [ "$node_exit" -eq 0 ] || fail "T32 node did not shut down cleanly (exit $node_exit)"
-    pids=() # no miner/proxy is running here; the stopped node must not remain a stale cleanup PID
+    pids=() # miner/proxy/companion are stopped; the stopped node must not remain a stale cleanup PID
     start_a
     ready=0
     for _ in $(seq 60); do
@@ -321,7 +394,7 @@ PY
     for _ in $(seq 60); do
         if observe utxos "${checkpoint_addresses[@]}" >"$work/t32-after-restart.json" \
             && observe dag >"$work/restart-dag-after.json" \
-            && "$OBSERVER_PYTHON" - "$work" <<'PY'
+            && "$OBSERVER_PYTHON" - "$work" "$WALLET_PROFILE" "$here" "$NODE_GRPC" <<'PY'
 import json, sys
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -331,12 +404,18 @@ old_dag = json.loads((root / 'restart-dag-before.json').read_text())
 new_dag = json.loads((root / 'restart-dag-after.json').read_text())
 old_dag['tips'] = sorted(old_dag['tips'])
 new_dag['tips'] = sorted(new_dag['tips'])
+if sys.argv[2] == 'pq-testnet-1':
+    sys.path.insert(0, sys.argv[3])
+    from observe import rpc
+    peers = rpc(sys.argv[4], 'getConnectedPeerInfoRequest')['getConnectedPeerInfoResponse']
+    assert not peers.get('error') and not peers.get('infos'), 'reopen checkpoint must precede peer reconnection'
 sys.exit(0 if before == after and old_dag == new_dag else 1)
 PY
         then checkpoint_restored=1; break; fi
         sleep 1
     done
     [ "$checkpoint_restored" -eq 1 ] || fail "restart did not restore the complete wallet/recipient UTXO and DAG checkpoint"
+    if [ "$WALLET_PROFILE" = pq-testnet-1 ]; then start_public_peer; wait_public_pair reopened; fi
     session t32_restarted alice "$NODE_URL" "pq open alice" "opened alice" \
         "pq status $P1_ID" "^operation $P1_ID accepted" "pq status $P2_ID" "^operation $P2_ID accepted" \
         "pq keys list" "batch 0" "pq balance" "^balance total="
@@ -390,6 +469,12 @@ receipt = {'profile': sys.argv[11], 'network_id': sys.argv[12], 'genesis': sys.a
            'initial_backup_sha256': sys.argv[9], 'continued_backup_sha256': sys.argv[10],
            'node_restart': True, 'stale_backup_restore_then_spend': True,
            'scope': 'real-node CLI qualification of the selected compiled profile; not H4 or a public deployment'}
+if sys.argv[11] == 'pq-testnet-1':
+    from pathlib import Path
+    root = Path(sys.argv[2]).parent
+    receipt['reopen_verified_while_disconnected'] = True
+    receipt['public_peer_checkpoints'] = [json.loads((root / f'public-peer-{stage}.json').read_text())
+                                          for stage in ('funded', 'reopened')]
 json.dump(receipt, open(sys.argv[2], 'w'), indent=2, sort_keys=True)
 PY
     cat "$work"/*.out >"$work/transcript.jsonl"

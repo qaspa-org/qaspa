@@ -8,7 +8,7 @@ Authority: [Decision Register §1b](../DECISION_REGISTER.md#1b-owner-assigned-cr
 
 The recommendation is to retain ML-DSA-44 with the updated pinned backend and qualify canonical T32. This is not external certification, complete FIPS module conformance, universal constant-time execution, complete secret-memory erasure, a uniform 128-bit quantum-security claim for the chain, or a completed release.
 
-**Source:** PR #90's reviewed lineage starts at `d56f70f8fb771359b3d94e811dfce31636641765`, with T32/profile/wallet changes and Services parent `2f46444e058528e0c2a5041ac01e2f8fc12334a7`. This source snapshot follows published candidate `3993b342ea4ef79426e5743552efb6a7d986c904` and includes the two compile corrections described in §6. The refreshed file digests below identify the actual reviewed bytes; a published parent SHA alone does not identify pending corrections. The corrected candidate still requires its ordinary exact-source native qualification.
+**Source:** PR #90's reviewed lineage starts at `d56f70f8fb771359b3d94e811dfce31636641765`, with T32/profile/wallet changes and Services parent `2f46444e058528e0c2a5041ac01e2f8fc12334a7`. This source snapshot follows published candidate `057a1806b7754a2a9e662159870028354b43255e` and includes the test corrections and joined-recovery qualification described in §6. The refreshed file digests below identify the actual reviewed bytes; a published parent SHA alone does not identify pending corrections. The corrected candidate still requires its ordinary exact-source native qualification.
 
 ## 1. Threat model and defensible claim
 
@@ -92,7 +92,7 @@ The complete map determines the tree independently of insertion order. Full reco
 
 The independent sorted-stream rebuild holds at most 288 frontier entries and does not reuse incremental nodes. Existing shortened DB keys preserve full-key lexicographic order because omitted trailing index bytes are zero; this is not numeric index order. Boundary tests cover indices through `u32::MAX`.
 
-The independent Python reference was executed successfully in this review. Empty root: `e2f495078f34460597aaa318690429de9c2dd52bc7ed219b503529f991e44bc8`. Changed-DAA and record/leaf/branch/singleton vectors are retained by that fixture. Rust agreement, permutations and transition tests still need native execution on this candidate.
+The independent Python reference was executed successfully in this review. Empty root: `e2f495078f34460597aaa318690429de9c2dd52bc7ed219b503529f991e44bc8`. Changed-DAA and record/leaf/branch/singleton vectors are retained by that fixture. At `057a1806`, all five native canonical-state tests passed, including independent vectors, permutations and transitions, in [Mining job 150899148051](https://github.com/qaspa-org/qaspa/actions/runs/49056923975/job/150899148051). This component receipt does not qualify the complete pruning/import/recovery path or pending source corrections.
 
 ## 5. Header, durable ownership and recovery composition
 
@@ -114,6 +114,10 @@ Block, virtual and pruning owners are adopted while the durable stable flag stay
 
 The final IBD flow runs synchronous index reset handlers before publishing ready. Process-local generations reject queued UTXO changes from a previous reset/retired consensus before index mutation; errors produce no newly forwarded UTXO change. This does not retract client events already forwarded before reset. Consumers retain normal override/resnapshot handling. Process-reopen evidence does not prove power-loss/controller-flush durability.
 
+The [joined T32 recovery fixture](../../../testing/integration/src/pq_recovery_tests.rs) now uses the same full-depth prefix and fresh P2P receiver for an ordinary wallet recovery. Before any reward is credited, the real CLI creates and verifies a covering encrypted backup and the original wallet home is removed. After the receiver imports and reopens without peers, bounded pages of its persisted pruning map are rebuilt and compared with its own accepted pruning-header commitment; point, sink, DAA, readiness and state generation must remain unchanged. The [CLI coordinator](../../../testing/fixtures/pq_recovery_wallet.py) then restores into a fresh home, discovers the exact imported reward at its retained retired key, covers new change keys and submits through that receiver. The test checks the exact input, recipient/change/fee, peer-relayed full hash, accepted effects on both nodes, and the original journal/witness after another CLI process opens it. The same-source CLI and unchanged PTY driver are included in the [existing hashed Mining artifact](../../../.github/workflows/mining-network.yml); its consumer checks the receipt's source/tree/profile, compiled wallet-format report and actual CLI/helper/driver hashes. Python optimization is unset so qualification assertions execute. This is implemented qualification awaiting native execution, not an existing PASS or a wallet-side state-proof protocol. The historical MuHash branch retains its direct-signer scope.
+
+Before reconnecting that receiver or mining the live extension, the existing [logical file-length helper](../../../testing/integration/src/pq_payment_tests.rs) also samples the still-owned source, archive and reopened receiver directories. All three must retain the seeded sink before and after the blocking-worker observation. The log and T32 joined receipt preserve per-node bytes and vanished-file counts. This closes the previous observation gap caused by sampling after temporary-directory cleanup. Background compaction can continue during the walk: these are non-atomic logical appdir lengths, not allocated blocks, peak storage or physical write measurements. The sample adds no workload or acceptance threshold and does not replace retained-tree/GC or sustained-resource qualification.
+
 ## 6. Review dispositions and remaining execution
 
 | Pass | Finding / disposition |
@@ -121,7 +125,9 @@ The final IBD flow runs synchronous index reset handlers before publishing ready
 | Property and encoding | Full-record canonical tree/domain/count and distinct binding games reviewed; retain T32 candidate without uniform whole-chain strength claim |
 | Dependency/API | Exact archives, contained arithmetic delta, seed/context/length/RNG/error/platform boundaries reviewed; qualify 0.1.3 natively |
 | Storage/composition | Accepted mergeset root, ownership/GC, original-byte checkpoint, import/rebuild/readiness and generation fence reviewed; no additional critical source finding |
-| Native compile follow-through | [Mining job 150888974954](https://github.com/qaspa-org/qaspa/actions/runs/49053839760/job/150888974954) exposed two type/borrow errors at `3993b342`: RocksDB `PrefixRange` now receives the same prefix as a byte slice, and the owned prepared tree update is extracted before moving its context's borrowed `GhostdagData`. These corrections preserve tree bytes and durable-write ordering; their refreshed source hashes are below. Native requalification of the corrected candidate is pending. |
+| Native compile follow-through | [Mining job 150888974954](https://github.com/qaspa-org/qaspa/actions/runs/49053839760/job/150888974954) exposed two type/borrow errors at `3993b342`: RocksDB `PrefixRange` now receives the same prefix as a byte slice, and the owned prepared tree update is extracted before moving its context's borrowed `GhostdagData`. These corrections preserve tree bytes and durable-write ordering. They compiled at `057a1806`, where all three durable-tree ownership tests passed. |
+| Native fixture/test follow-through | [Mining job 150899148051](https://github.com/qaspa-org/qaspa/actions/runs/49056923975/job/150899148051) failed the native DAG fixture because it validated a pruning proof against an empty staging consensus with no genesis header. The corrected fixture mirrors existing IBD: validate against initialized active consensus, then apply to empty staging; proof validation and all import/reopen assertions remain. Two other test-only corrections replace redundant error closures and annotate the index test's collected `Vec`. These do not change production state handling. Native requalification of these corrections is pending. |
+| Joined recovery acceptance | The acceptance audit found that a direct-signer spend after fresh node import and a separate wallet restore after same-DB reopen did not establish the required joined path. The existing T32 full-depth case now restores and spends through the actual CLI/journal on its imported receiver, with local persisted-map/header readback and explicit source/binary/backup/transaction bindings. No second long prefix, new wallet API or production RPC is introduced. Source review found no remaining material gap in that fixture; its required native run remains pending. |
 | Claims | Unsupported-platform seed expansion, incomplete transient erasure and unavailable full errata workbook recorded explicitly |
 | Evidence | Historical d56 and 0.1.2 results remain source-specific; Python arithmetic/reference passes are not native execution |
 
@@ -150,18 +156,24 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 | `crypto/mldsa/src/payment.rs` | `f398732e9dcffeabb20bc88f037e602e0c35a3ab6ece66d92cdf3b934ab2f533` |
 | `consensus/core/src/hashing/pq_payment.rs` | `da93509a243e9e55cb8d05938f9ff18cc4e3a7078a74f7296268a12f662c2ed9` |
 | `crypto/hashes/src/hashers.rs` | `5d450d1bc57fa0d56a66163e059573d3939cda39ac4368ab15d900aab10fc933` |
-| `consensus/core/src/utxo/state_commitment.rs` | `4c149c7a70f1053a25690cc11992baab174acab0f8c9b97205a3363aa706a44f` |
+| `consensus/core/src/utxo/state_commitment.rs` | `49269638bde7203b7f4b22b2e6dcf652ae8e39e24bbe015d65b846692de58221` |
 | `consensus/src/model/stores/utxo_tree.rs` | `f6065d806ba5c2c4bf75d8052f7b4d216b6ecc7a2a81eb7d2c0e565c8045dab6` |
 | `consensus/src/model/stores/virtual_state.rs` | `69f4974ccad22929079c46338424e849204bfaf144ce4b8ceefd2a83a3625826` |
 | `consensus/src/model/stores/pruning_meta.rs` | `ca4d353691cb6eb7e798feec99ee94f15ee59ab9eedf06fd9c568aeffd65edc0` |
 | `consensus/src/model/stores/utxo_set.rs` | `c31e7342722956bc4f082fa30450fc82a6711b7601d1367fb09966b279ba95b3` |
 | `consensus/src/consensus/mod.rs` | `50e98a3c55f8f08c7401ef184d703f286d94e212118435ad5aa003e6caf7e64b` |
 | `consensus/src/pipeline/virtual_processor/processor.rs` | `08c60c3e775333854eb91d705700a24d6640086adbcb8bd63ceacd50bc772a24` |
+| `consensus/src/pipeline/virtual_processor/t32_tests.rs` | `f45908da5ad7bc5af18f51f81bf01c9898a57ba4d89f54f2d6c58ec7a3d77b55` |
 | `consensus/src/pipeline/virtual_processor/utxo_validation.rs` | `deebebb7f134a73ac29b2433f49ba3c7dad4932c2ed609b5e59f73e9504cc13b` |
 | `consensus/src/pipeline/pruning_processor/processor.rs` | `da11a75e7f3b4ad7b67d1a9c79786629fb97bb704712a5cbcdf5a1a20b21f0b6` |
 | `consensus/src/processes/pruning_proof/apply.rs` | `05f031657c596646571c53d2f0087f2d35254cfac329328ef023f42bce1d7af9` |
 | `protocol/flows/src/ibd/flow.rs` | `98ffa8ba6e2f4787bad4db9428dd4aac9eb8fdb36a487a5c99462eabd84d03c5` |
-| `indexes/utxoindex/src/index.rs` | `ed214d62864dad1627c69ad45a8c49935ce229c736171eab7c8b55dda90ebcbf` |
+| `indexes/utxoindex/src/index.rs` | `d8837c4c1995fc74ddba95cc0a4e7e5cc512b064b94b7ec2d05861cd2fdb571d` |
 | `indexes/processor/src/processor.rs` | `6ea029279cd834390698ef280b5ac381f53853eb7be3a80d4147e754d9bbca41` |
 | `testing/fixtures/t32_state_reference.py` | `11bc9261d9a49036b1fec3b8d0d2952d0dfc87556f896368c96f3809c950adc3` |
+| `testing/integration/src/pq_recovery_tests.rs` | `cb706e7ccf44326dabf5ca2b5c26032036572a220c2268320d60af17aa3ee571` |
+| `testing/integration/src/pq_payment_tests.rs` | `5db8cbfcefa19f04e264a69bea41044b8babaa6f0de1da47785c1d7e37740bb2` |
+| `testing/fixtures/pq_recovery_wallet.py` | `8801866d8fb40a84720abd1087dc0bcef208fb435da187012bd6e370f2fb0b91` |
+| `wallet/e2e/cli_session.py` | `34691db2678d860492466a9e4286327ed2319ca07044a2a937f7f45401d8affd` |
+| `.github/workflows/mining-network.yml` | `379e2418aac93d070cd3e5f43bfe79508d90ceb50692de4a12b41619c5950460` |
 <!-- source-digests:end -->

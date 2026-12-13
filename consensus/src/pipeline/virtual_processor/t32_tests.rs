@@ -153,8 +153,13 @@ async fn t32_native_dag_pruning_import_restart_component() {
     let directory = get_kaspa_tempdir();
     let interrupted_generation;
     {
+        // Real IBD validates against the initialized active consensus, then applies
+        // the accepted proof to an empty staging consensus with no genesis state.
+        let defender = Node::new(TestConsensus::new(&config));
+        assert_eq!(defender.consensus.pruning_point(), config.genesis.hash);
+        defender.consensus.validate_pruning_proof(&proof, &proof_metadata).unwrap();
         let target = Node::open(directory.path(), &import_config);
-        target.consensus.validate_pruning_proof(&proof, &proof_metadata).unwrap();
+        assert!(target.consensus.get_header(config.genesis.hash).is_err());
         target.consensus.apply_pruning_proof(proof, &trusted).unwrap();
         target.consensus.import_pruning_points(points).unwrap();
         assert!(!target.consensus.is_pruning_utxoset_stable());

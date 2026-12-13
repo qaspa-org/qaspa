@@ -612,7 +612,7 @@ mod tests {
     fn transition_overlay_excludes_transient_nodes_and_invalid_changes_do_not_escape() {
         let records = records();
         let diff = UtxoDiff::new(records.clone().into_iter().collect(), HashMap::new());
-        let update = prepare_update(TreeRoot::empty(), &diff, |hash| Err::<TreeNode, _>(hash)).unwrap();
+        let update = prepare_update(TreeRoot::empty(), &diff, Err::<TreeNode, _>).unwrap();
         assert_eq!(update.root, reference_root(&records));
         assert_eq!(update.nodes.len(), 2 * records.len() - 1);
         let reader = |hash| update.nodes.get(&hash).cloned().ok_or(hash);
@@ -623,7 +623,7 @@ mod tests {
         let removal = UtxoDiff::new(HashMap::new(), [wrong].into_iter().collect());
         assert!(matches!(prepare_update(update.root, &removal, reader), Err(TreeError::RecordMismatch(_))));
         let removal = UtxoDiff::new(HashMap::new(), [records[0].clone()].into_iter().collect());
-        assert!(matches!(prepare_update(update.root, &removal, |hash| Err::<TreeNode, _>(hash)), Err(TreeError::Read(_))));
+        assert!(matches!(prepare_update(update.root, &removal, Err::<TreeNode, _>), Err(TreeError::Read(_))));
         assert!(matches!(prepare_update(update.root, &removal, |_| Ok::<_, Infallible>(fixture(0))), Err(TreeError::InvalidNode(_))));
         let empty = root_from_sorted_entries(std::iter::empty::<Result<(TransactionOutpoint, UtxoEntry), Infallible>>()).unwrap();
         assert_eq!(empty, TreeRoot::empty());

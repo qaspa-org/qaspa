@@ -226,8 +226,9 @@ indexed() { # the durable acceptance cursor equals node A's sink
         "from tests import live_check; live_check.wait_caught_up(timeout=$INDEX_DEADLINE)")
 }
 api_env=(env HOST=127.0.0.1 KASPAD_ENABLED=true RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
-start_api() { # port db genesis node_rpc
-    "${api_env[@]}" DATABASE_URL="$2" PORT="$1" EXPECTED_GENESIS_HASH="$3" KASPAD_RPC_ADDRESS="127.0.0.1:$4" \
+start_api() { # port db genesis node_rpc [address_profile]; blank is only for the generic wrong-chain fixture
+    "${api_env[@]}" ADDRESS_PROFILE="${5-pq-devnet-1}" DATABASE_URL="$2" PORT="$1" \
+        EXPECTED_GENESIS_HASH="$3" KASPAD_RPC_ADDRESS="127.0.0.1:$4" \
         "$work/api" >>"$work/api-$1.log" 2>&1 &
     eval "api_$1=$!"
     pids+=($!)
@@ -356,7 +357,17 @@ with engine.begin() as c: c.execute(text('DROP SCHEMA public CASCADE; CREATE SCH
     (cd "$services/api" && go build -o "$work/api" ./cmd/api)
     start_indexer
     start_api "$API_PORT" "$DATABASE_URL" "$EXPECTED_GENESIS_HASH" "$A_RPC"
-    start_api "$WRONG_API_PORT" "$DATABASE_URL" "$(printf '0%.0s' {1..64})" "$A_RPC"
+    # A named profile and contradictory genesis must fail before listening.
+    # The separate blank-profile instance preserves the wrong-chain /ready and browser 503 scenario.
+    local wrong_genesis profile_status=0
+    wrong_genesis=$(printf '0%.0s' {1..64})
+    timeout 10 "${api_env[@]}" DATABASE_URL="$DATABASE_URL" PORT="$WRONG_API_PORT" \
+        EXPECTED_GENESIS_HASH="$wrong_genesis" KASPAD_RPC_ADDRESS="127.0.0.1:$A_RPC" \
+        "$work/api" >"$work/api-wrong-profile.log" 2>&1 || profile_status=$?
+    [[ "$profile_status" -eq 1 ]] || { cat "$work/api-wrong-profile.log"; echo "wrong profile tuple did not refuse startup"; return 1; }
+    grep -Fq 'requires its exact EXPECTED_GENESIS_HASH' "$work/api-wrong-profile.log"
+    echo "PQ_API_PROFILE_GENESIS_REFUSAL=PASS"
+    start_api "$WRONG_API_PORT" "$DATABASE_URL" "$wrong_genesis" "$A_RPC" ""
     start_socket_server "$A_RPC"
     wait_for "$READY_DEADLINE" "socket server" curl -fsS "http://127.0.0.1:$SOCKET_PORT/docs"
     start_recorder

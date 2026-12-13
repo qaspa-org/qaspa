@@ -301,7 +301,7 @@ mod tests {
         let manager = Arc::new(ConsensusManager::from_consensus(current.consensus_clone()));
         let index = UtxoIndex::new(manager, db).unwrap();
         assert!(index.read().is_synced().unwrap());
-        let tips = Arc::new(current.get_virtual_parents().into_iter().collect());
+        let tips = Arc::new(current.get_virtual_parents().into_iter().collect::<Vec<_>>());
         let empty = Arc::new(UtxoDiff::default());
         assert!(index.write().update(empty.clone(), tips.clone(), first_generation).is_err());
         assert!(index.write().update(empty, tips, generation).is_ok());

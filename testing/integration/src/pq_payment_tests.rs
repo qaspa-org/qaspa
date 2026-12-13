@@ -1232,7 +1232,7 @@ async fn seed_sustained_funding(profile: PqProfile, node: &Daemon, peer: &Daemon
 /// Logical regular-file lengths, not allocated blocks or physical write I/O.
 /// A paused node may still compact RocksDB, so retain the number of files that
 /// disappeared during the walk instead of describing the walk as atomic.
-fn workload_directory_bytes(path: &Path) -> (u64, usize) {
+pub(super) fn workload_directory_bytes(path: &Path) -> (u64, usize) {
     let mut bytes = 0u64;
     let mut vanished = 0usize;
     for entry in std::fs::read_dir(path).unwrap() {

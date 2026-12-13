@@ -3,7 +3,8 @@
 # PILOT_SOURCE_REPO is the exact checked-out candidate; runtime binaries are the sealed external node-bin copy.
 # The adapter only supplies disposable configuration, observes the node DAG and injects the named crash scenario.
 set -euo pipefail
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ops.sh"
+harness_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$harness_dir/ops.sh"
 . "$QASPA_HOME/pilot.env"
 : "${PILOT_SOURCE_REPO:?exact candidate checkout required}"
 BIN=${PILOT_BINARY_DIR:?sealed external node-bin directory required}
@@ -88,12 +89,13 @@ with p.locked():
 print(json.dumps(result, sort_keys=True, indent=2))
 PY
         if [ "$1" = kill-all ]; then
-            # Services have their own existing PID ownership checks; never inspect or signal another instance.
+            # A host crash ends workers too, including the Gunicorn listener. Pin
+            # only the private session of the identity-checked service leader.
             for service in explorer socket api indexer; do
                 [ "$(service_state "$service")" = running ] || continue
                 read -r recorded_name pid boot birth <"$RUN/$service.id"
                 [ "$recorded_name" = "$service" ]
-                pidfd_signal "$pid" "$boot" "$birth" KILL 15
+                "$PY_INDEXER" -B "$harness_dir/pilot_crash.py" "$pid" "$boot" "$birth" 15
             done
         fi ;;
     *) echo "usage: pilot_harness.sh nodes-start|nodes-stop|nodes-restart|wait-synced SEC|miner-start PAYOUT1 PAYOUT2|miner-stop|status|identities [nodes]|kill-all" >&2; exit 2 ;;
