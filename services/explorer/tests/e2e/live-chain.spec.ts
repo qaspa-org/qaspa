@@ -215,13 +215,26 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
     return formatSompi(parseSompi((await r.json()).circulatingSompi), { group: true, minDecimals: 2 });
   };
   const shown = () => page.getByTestId("indexed-supply").textContent({ timeout: 1_000 });
-  const observedGraphs: string[][] = [];
+  type Header = { hash:string; parents:string[] };
+  const indexedHeaders = new Map<string,Header>();
+  const socketHeaders = new Map<string,Header>();
+  page.on("websocket", ws => {
+    if (!ws.url().includes("/ws/socket.io")) return;
+    ws.on("framereceived", ({payload}) => {
+      if (typeof payload !== "string" || !payload.startsWith('42["new-block",')) return;
+      const [, event] = JSON.parse(payload.slice(2));
+      if (event.dag && event.dag.hash === event.block_hash) {
+        socketHeaders.set(event.dag.hash,event.dag);
+        if (socketHeaders.size > 512) socketHeaders.delete(socketHeaders.keys().next().value!);
+      }
+    });
+  });
   page.on("response", async (response) => {
     if (response.ok() && new URL(response.url()).pathname.endsWith("/api/landing-dag")) {
       const snapshot = await response.json().catch(()=>null);
       if (Array.isArray(snapshot?.blocks)) {
-        observedGraphs.push(snapshot.blocks.map((b:{hash:string})=>b.hash).sort());
-        if (observedGraphs.length>16) observedGraphs.shift();
+        for(const block of snapshot.blocks as Header[]) indexedHeaders.set(block.hash,block);
+        while(indexedHeaders.size>1024)indexedHeaders.delete(indexedHeaders.keys().next().value!);
       }
     }
   });
@@ -232,7 +245,15 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
   await expect(graph).toBeVisible({timeout:60_000});
   await expect(async () => {
     const rendered = JSON.parse((await graph.getAttribute("data-rendered-graph")) ?? "{}");
-    expect(observedGraphs.some(hashes=>JSON.stringify(hashes)===JSON.stringify(rendered.hashes))).toBe(true);
+    const hashes=new Set<string>(rendered.hashes);
+    expect(hashes.size).toBeGreaterThan(0);
+    expect(hashes.size).toBeLessThanOrEqual(64);
+    const edges=[...hashes].flatMap(hash=>{
+      const header=indexedHeaders.get(hash)??socketHeaders.get(hash);
+      expect(header,hash).toBeDefined();
+      return header!.parents.filter(parent=>hashes.has(parent)).map(parent=>parent+":"+hash);
+    }).sort();
+    expect(rendered.edges).toEqual(edges);
   }).toPass({timeout:30_000});
   const initialHashes: string[] = JSON.parse((await graph.getAttribute("data-rendered-graph"))!).hashes;
   const fullPage = page.waitForEvent("popup");
@@ -278,6 +299,13 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
     startLiveMining();
     await expect.poll(() => heldSupply, { timeout: 60_000 }).toBeGreaterThan(0);
     await expect.poll(() => heldFeed, { timeout: 60_000 }).toBeGreaterThan(0);
+    await preview.scrollIntoViewIfNeeded();
+    const heldBaseline = new Set<string>(JSON.parse((await graph.getAttribute("data-rendered-graph"))!).hashes);
+    socketHeaders.clear();
+    await expect(async()=>{
+      const next=JSON.parse((await graph.getAttribute("data-rendered-graph"))??"{}");
+      expect(next.hashes.some((hash:string)=>!heldBaseline.has(hash)&&socketHeaders.has(hash))).toBe(true);
+    }).toPass({timeout:30_000}); // genuine node header renders while replacement REST is held
     await expect(feed.first().getByRole("link")).toHaveAttribute("href", first!);
     await expect(page.getByTestId("indexed-supply")).toHaveText(before);
     await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "retained", { timeout: 60_000 });
