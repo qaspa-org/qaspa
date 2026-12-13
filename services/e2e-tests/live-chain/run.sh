@@ -318,7 +318,7 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     trap 'docker rm -f "$socket_container" >/dev/null 2>&1 || true; cleanup' EXIT
     explorer() { # port api_port: production build (the API URL is baked in at build time), then react-router-serve
         (cd "$services/explorer" && VITE_API_BASE="http://127.0.0.1:$2" VITE_SOCKET_URL="http://127.0.0.1:$SOCKET_PORT" \
-            npx react-router build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
+            npm run build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
         # copied under node_modules so the server bundle still resolves its dependencies; react-router-serve
         # finds build/client relative to its working directory
         local out="$services/explorer/node_modules/.live-explorer-$1"
@@ -384,7 +384,7 @@ PY
         ) >>"$work/miner.log" 2>&1 &
         landing_miner=$!
         pids+=($landing_miner)
-        (cd "$repo/ladning" && LIVE_DAG_API="http://127.0.0.1:$API_PORT" \
+        (cd "$repo/ladning" && LIVE_DAG_API="http://127.0.0.1:$API_PORT" LIVE_DAG_SOCKET="http://127.0.0.1:$SOCKET_PORT" \
             LIVE_DAG_START_MINING="$work/start-landing-miner" node scripts/dag-browser-e2e.mjs)
         kill -TERM "$landing_miner"; wait "$landing_miner" 2>/dev/null || true
         echo "== Landing live BlockDAG browser PASS"

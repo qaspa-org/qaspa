@@ -6,6 +6,8 @@ import { LiveDagPreview } from "../../../../shared/live-ui/interface/live-dag-vi
 import { LiveDagFull } from "../../../../shared/live-ui/interface/live-dag-full";
 import { LatestTransactions } from "../../../../shared/live-ui/interface/latest-transactions";
 import { fetchDagSnapshot } from "../infrastructure/http-source";
+import { createSocketHints } from "../../../../shared/live-ui/kgi/src/socket-hints";
+const liveHints = createSocketHints(process.env.NEXT_PUBLIC_DAG_SOCKET_URL);
 import { ThemeToggle } from "../../site-chrome/interface/components/theme-toggle";
 import "./live-dag.css";
 
@@ -23,15 +25,15 @@ function explorerTransactionLink(id:string) {
   return <code>{id.slice(0,12)}…</code>;
 }
 export function LiveDagPanel({source=fetchDagSnapshot}:{source?:DagSource}={}) {
-  const state=useDag(source);
+  const state=useDag(source,source===fetchDagSnapshot?liveHints:undefined);
   return <section className="rr-home-section qaspa-dag" id="live-blockdag" aria-labelledby="qaspa-dag-title">
-    <div className="qaspa-dag__heading"><div><p>THE NETWORK IN MOTION</p><h2 id="qaspa-dag-title">Live BlockDAG</h2></div><p>Real blocks. Real connections.</p></div>
+    <div className="qaspa-dag__heading"><h2 id="qaspa-dag-title">Live BlockDAG</h2></div>
     <LiveDagPreview state={state} Graph={KgiGraph} href="/dag/"/>
     <LatestTransactions rows={state.snapshot?.transactions} renderLink={explorerTransactionLink} status={state.status==="live"?"Recent indexed blocks":state.snapshot?"Last observed · updating":"Connecting"}/>
-    <p className="qaspa-dag__note">Controlled DevNet, not a public testnet or mainnet. Indexed totals include genesis and can change after a reset. Lines show direct parents inside the displayed window.</p>
+    <p className="qaspa-dag__note">Live Qaspa DevNet</p>
   </section>;
 }
 export function LiveDagPage({source=fetchDagSnapshot}:{source?:DagSource}={}) {
-  const state=useDag(source);
+  const state=useDag(source,source===fetchDagSnapshot?liveHints:undefined);
   return <div className="rr-landing"><LiveDagFull state={state} Graph={KgiGraph} themeControl={<ThemeToggle/>}/></div>;
 }

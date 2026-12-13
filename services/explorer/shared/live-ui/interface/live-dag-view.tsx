@@ -3,19 +3,20 @@ import type { ComponentType } from "react";
 import type { DagState } from "../application/use-dag";
 import type { KgiGraphProps } from "./kgi-graph";
 import { formatUnsigned, formatIndexedSupply, formatHashrate } from "../domain/snapshot";
+import { RollingValue } from "./rolling-value";
 const labels = {loading:"Connecting",live:"Live",delayed:"Delayed",unavailable:"Unavailable"} as const;
 const timeLabel = (time:string) => new Date(time).toISOString().slice(11,19)+" UTC";
 export function DagStatus({ snapshot,status }:DagState) {
   return <div className="qaspa-dag__status" data-status={status}>
     <span className="qaspa-dag__dot" aria-hidden="true"/><strong role="status">{labels[status]}</strong>
-    <span>Qaspa DevNet · controlled development network</span>
+    <span>DevNet</span>
     {snapshot && <time dateTime={snapshot.observedAt}>Updated {timeLabel(snapshot.observedAt)}</time>}
   </div>;
 }
 function LiveMetric({label,value,detail,testId}:{label:string;value:string;detail:string;testId:string}) {
   return <div className="qaspa-dag__metric"><dt>{label}</dt>
-    <dd data-testid={testId}><span className="qaspa-dag__metric-value" key={value}>{value}</span></dd>
-    <small>{detail}</small>
+    <dd data-testid={testId} data-value={value} title={detail}><RollingValue value={value}/></dd>
+    {detail.startsWith("Last")&&<small>{detail.startsWith("Last verified")?"Updating":"Last observed"}</small>}
   </div>;
 }
 export function DagMetrics({snapshot,status,lastSupply}:DagState) {
@@ -45,7 +46,7 @@ export function EmptyGraph({status}:Pick<DagState,"status">) {
 const noSelection = () => {};
 
 export function LiveDagPreview({state, Graph, href, showMetrics=true}:{state:DagState;Graph:ComponentType<KgiGraphProps>;href:string;showMetrics?:boolean}) {
-  return <div className="qaspa-dag__card">
+  return <div className="qaspa-dag__live">
     <DagStatus {...state}/>
     <div className="qaspa-dag__preview">
       {state.snapshot?<Graph snapshot={state.snapshot} interactive={false} scale={0.95} offset={0} selected={null} onSelect={noSelection}/>:<EmptyGraph status={state.status}/>}

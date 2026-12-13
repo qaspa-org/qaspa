@@ -22,8 +22,8 @@ import (
 const (
 	landingWindow = 64
 	landingParentLimit = 64
-	landingRefresh = 3 * time.Second
-	landingCountRefresh = 30 * time.Second
+	landingRefresh = 200 * time.Millisecond
+	landingCountRefresh = 5 * time.Second
 )
 
 var dagHashPattern = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -101,7 +101,9 @@ func (c *landingCache) get() (*landingSnapshot, bool) {
 	} else {
 		c.last = snapshot
 	}
-	c.next = c.now().Add(landingRefresh)
+	interval := landingRefresh
+	if c.failed { interval = time.Second }
+	c.next = c.now().Add(interval)
 	return c.last, !c.failed
 }
 

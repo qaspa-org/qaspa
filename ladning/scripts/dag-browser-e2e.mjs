@@ -12,7 +12,7 @@ let step=0, outage=false, invalid=false, missingSupply=false, requests=0, inFlig
 let measureSinglePage=false;
 const observed=[];
 function observe(snapshot){observed.push(snapshot);if(observed.length>24)observed.shift();}
-const {url,close}=await startServer({dagSource:async()=>{
+const {url,close,wake,joinedCount,socketEvents}=await startServer({liveSocket:process.env.LIVE_DAG_SOCKET,dagSource:async()=>{
   requests++; inFlight++;
   if(measureSinglePage)maxInFlight=Math.max(maxInFlight,inFlight);
   try {
@@ -41,8 +41,8 @@ async function readGraph(page){
   return page.evaluate(selector=>{
     const canvas=document.querySelector(selector);
     const count=document.querySelector('[data-testid="dag-count"]');
-    return canvas?.dataset.renderedGraph&&count
-      ? {...JSON.parse(canvas.dataset.renderedGraph), count:count.textContent, engine:canvas.dataset.engine}
+    return canvas?.dataset.renderedGraph
+      ? {...JSON.parse(canvas.dataset.renderedGraph), count:count?.getAttribute("data-value")??null, engine:canvas.dataset.engine}
       : null;
   },canvasSelector);
 }
@@ -56,7 +56,7 @@ async function verifyGraph(page){
         const edges=expected.blocks.flatMap(b=>b.parents.filter(p=>hashes.has(p)).map(p=>p+":"+b.hash)).sort();
         return JSON.stringify(graph.hashes)===JSON.stringify([...hashes].sort()) &&
           JSON.stringify(graph.edges)===JSON.stringify(edges) &&
-          graph.count===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,",");
+          (graph.count===null||graph.count===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","));
       });
       if(matching){assert.equal(graph.engine,"kaspa-graph-inspector");return graph;}
     }
@@ -88,9 +88,9 @@ try {
     const initialPreview=await verifyGraph(preview);
     for (const id of ["dag-count","dag-hashrate","dag-supply","dag-bps"]) await preview.getByTestId(id).waitFor({state:"visible"});
     if (!live) {
-      assert.equal(await preview.getByTestId("dag-hashrate").textContent(),"1.25 TH/s");
-      assert.equal(await preview.getByTestId("dag-supply").textContent(),"1,234,567.89012345 QASPA");
-      assert.equal(await preview.getByTestId("dag-bps").textContent(),"9.50");
+      assert.equal(await preview.getByTestId("dag-hashrate").getAttribute("data-value"),"1.25 TH/s");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-bps").getAttribute("data-value"),"9.50");
     }
     if (!live) {
       const activity=preview.getByTestId("latest-transactions");
@@ -98,12 +98,23 @@ try {
       assert.match(await activity.innerText(),/1\.23456789 QASPA/);
       await activity.locator("tbody tr").first().waitFor();
       const first=await activity.locator("tbody tr").first().getAttribute("data-transaction-id");
-      step=1;
+      for(let i=0;i<100&&!joinedCount();i++)await preview.waitForTimeout(30);
+      assert(joinedCount()>0,"fixture socket joined blocks room");
+      const started=Date.now();
+      step=1; wake(dagFixture(step).blocks.at(-1).hash);
       await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")!==old,first,{timeout:20_000});
+      assert(Date.now()-started<2500,"socket wake must beat three-second fallback");
       assert.equal(await activity.locator("tbody tr").count(),1);
-      step=0;
+      assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),"1,512,201");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-supply").locator(".qaspa-roll").getAttribute("data-direction"),"up");
+      missingSupply=true; wake("a".repeat(64));
+      await preview.getByText("Updating",{exact:true}).waitFor({timeout:20_000});
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345 QASPA");
+      missingSupply=false;
+      step=0;wake("b".repeat(64));
       await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")===old,first,{timeout:20_000});
-      await preview.waitForFunction(old=>document.querySelector('[data-testid="dag-count"]')?.textContent===old,initialPreview.count,{timeout:20_000});
+      await preview.waitForFunction(old=>document.querySelector('[data-testid="dag-count"]')?.getAttribute("data-value")===old,initialPreview.count,{timeout:20_000});
       await verifyGraph(preview);
     }
     await settled(preview);
@@ -121,13 +132,16 @@ try {
     await page.waitForFunction(()=>document.visibilityState==="visible");
     await status(page,"live").waitFor({timeout:30_000});
     const initial=await verifyGraph(page);
-    assert.deepEqual(initial,initialPreview,"both documents use the same KGI snapshot while mining is paused");
+    assert.deepEqual({...initial,count:initialPreview.count},initialPreview,"both documents use the same KGI snapshot while mining is paused");
+    assert.equal(await page.locator(".qaspa-dag__metrics").count(),0,"fullscreen contains no metrics");
+    const canvasBounds=await page.locator(canvasSelector).boundingBox();
+    assert(canvasBounds&&canvasBounds.height>=viewport.height*.95&&canvasBounds.width>=viewport.width*.95,"canvas fills viewport");
     assert.equal(await page.getByRole("dialog").count(),0);
     assert.equal(await page.locator("header[data-global-header]").count(),0);
     const graph=page.locator(canvasSelector);
     assert.equal(await graph.count(),1);
     await settled(page);
-    const initialCount=BigInt(initial.count.replaceAll(",",""));
+    const initialCount=BigInt(initialPreview.count.replaceAll(",",""));
     const beforeScale=await graph.getAttribute("data-scale");
     await page.getByRole("button",{name:"Zoom in",exact:true}).click();
     await page.waitForFunction(s=>document.querySelector('canvas[data-engine="kaspa-graph-inspector"]').dataset.scale!==s,beforeScale);
@@ -135,7 +149,7 @@ try {
     await page.getByRole("button",{name:"Back to latest"}).click();
     await settled(page);
     const centers=JSON.parse(await graph.getAttribute("data-visible-blocks"));
-    const chosen=centers.find(b=>b.x>30&&b.x<viewport.width-30)??centers[0];
+    const chosen=centers.find(b=>b.x>30&&b.x<viewport.width-110&&b.y>60&&b.y<viewport.height-60)??centers[0];
     const box=await graph.boundingBox();
     assert(box&&chosen,"actual KGI sprite positions available");
     // Use the original Pixi hit target, not a simulated DOM node.
@@ -144,6 +158,7 @@ try {
     await page.getByTestId("dag-details").waitFor();
     assert.match(await page.getByTestId("dag-details").innerText(),new RegExp(chosen.hash));
     await page.getByRole("button",{name:"Close block details"}).click();
+    await page.getByRole("button",{name:"Choose a block"}).click();
     await page.getByRole("combobox",{name:"Inspect block"}).selectOption(chosen.hash);
     assert.match(await page.getByTestId("dag-details").innerText(),new RegExp(chosen.hash));
     await page.getByRole("button",{name:"Back to latest"}).click();
@@ -167,7 +182,7 @@ try {
     if(live){
       assert(process.env.LIVE_DAG_START_MINING);
       await writeFile(process.env.LIVE_DAG_START_MINING,"ready\n");
-    }else step=1;
+    }else { step=1;wake(dagFixture(step).blocks.at(-1).hash); }
     await page.waitForFunction(({s,old})=>{
       const raw=document.querySelector(s)?.dataset.renderedGraph;
       return raw&&JSON.parse(raw).hashes.some(h=>!old.includes(h));
@@ -176,19 +191,8 @@ try {
       {s:canvasSelector,old:beforeMotion},{timeout:20_000});
     await settled(page);
     if(!live)assert.notEqual(await graph.getAttribute("data-timeline-x"),initialX,"original KGI timeline moves for a new group");
-    await page.waitForFunction(old=>BigInt(document.querySelector('[data-testid="dag-count"]').textContent.replaceAll(",",""))>BigInt(old),String(initialCount),{timeout:100_000});
     const next=await verifyGraph(page);
-    if (!live) {
-      assert.equal(await page.getByTestId("dag-hashrate").textContent(),"1.26 TH/s");
-      assert.equal(await page.getByTestId("dag-supply").textContent(),"1,234,568.89012345 QASPA");
-      assert.equal(await page.getByTestId("dag-bps").textContent(),"10.50");
-      missingSupply=true;
-      await page.getByText(/Last verified · updating/).waitFor({timeout:20_000});
-      assert.equal(await page.getByTestId("dag-supply").textContent(),"1,234,568.89012345 QASPA");
-      await status(page,"live").waitFor();
-      missingSupply=false;
-      await page.getByText(/Last verified · updating/).waitFor({state:"hidden",timeout:20_000});
-    }
+    if(live&&process.env.LIVE_DAG_SOCKET)assert(socketEvents()>0,"real node Socket.IO block events reached browser");
     assert(next.hashes.some(h=>!initial.hashes.includes(h)));
     const retained=await readGraph(page);
     outage=true;
@@ -219,12 +223,18 @@ try {
     assert(dim.doc<=dim.width+1,JSON.stringify(dim));
     assert.deepEqual(errors,[]);
     measureSinglePage=false;
+    if(live){
+      await page.goto(url,{waitUntil:"domcontentloaded"});
+      await page.locator("#live-blockdag").scrollIntoViewIfNeeded();
+      await page.waitForFunction(old=>BigInt(document.querySelector('[data-testid="dag-count"]')?.getAttribute("data-value")?.replaceAll(",","")||"0")>BigInt(old),String(initialCount),{timeout:100_000});
+      await verifyGraph(page);
+    }
     await context.close();
     evidence.push({profile:name,engine:initial.engine,initialBlocks:initial.hashes.length,initialEdges:initial.edges.length,initialCount:String(initialCount),source:live?"real loopback DevNet API":"deterministic test fixture",originalMotion:true,separateRoute:true});
     console.log("KGI browser PASS",name,evidence.at(-1));
   }
   assert.equal(maxInFlight,1,"one non-overlapping poller in a single document");
-  await writeFile(new URL(live?"dag-live-result.json":"dag-result.json",output),JSON.stringify({result:"PASS",evidence,requests,maxInFlight},null,2));
+  await writeFile(new URL(live?"dag-live-result.json":"dag-result.json",output),JSON.stringify({result:"PASS",evidence,requests,maxInFlight,socketEvents:socketEvents()},null,2));
 } finally {
   await browser?.close();
   await close();
