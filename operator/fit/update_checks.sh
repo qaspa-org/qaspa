@@ -420,7 +420,7 @@ before=$(fingerprint)
 run sudo -n "$H" install --from "$a_parent/a" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" --op-id "$(new_id)"
 obs unresolved-recovery step reinstall exit "$code" result "$(tail -n 1 <<<"$out")"
 msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
-[ "$code" = 3 ] && [[ "$msg" == *"unfinished (stage restoring)"* ]] && [ "$(fingerprint)" = "$before" ] \
+[ "$code" = 3 ] && [[ "$msg" == *'unfinished (stage "restoring")'* ]] && [ "$(fingerprint)" = "$before" ] \
     || fail "5c) same-A reinstall during the unresolved recovery: $code $out"
 sudo -n rm -rf -- "$a_parent" && unrec dir "$a_parent"
 update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
