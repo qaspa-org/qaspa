@@ -36,6 +36,7 @@ jobs:
         run: |
           npm install --global pnpm@11.28.7
           pnpm install --frozen-lockfile
+          pnpm kgi:install
       - name: Typecheck
         run: pnpm typecheck
       - name: Component tests

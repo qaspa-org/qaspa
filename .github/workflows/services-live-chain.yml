@@ -128,7 +128,7 @@ jobs:
           set -euo pipefail
           if [ -f ladning/scripts/dag-browser-e2e.mjs ]; then
             npm install --global pnpm@11.28.7
-            (cd ladning && pnpm install --frozen-lockfile && pnpm build && pnpm exec playwright-core install chromium)
+            (cd ladning && pnpm install --frozen-lockfile && pnpm kgi:install && pnpm build && pnpm exec playwright-core install chromium)
             echo "RUN_LANDING_DAG=1" >> "$GITHUB_ENV"
           fi
       - name: Verify real PostgreSQL acceptance and readiness regressions

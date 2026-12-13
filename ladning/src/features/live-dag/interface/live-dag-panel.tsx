@@ -1,88 +1,106 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { useDag } from "../application/use-dag";
+import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import { useDag, type DagState } from "../application/use-dag";
 import { formatUnsigned, type DagSource, type DagBlock } from "../domain/snapshot";
 import { fetchDagSnapshot } from "../infrastructure/http-source";
-import { DagGraph, initialCamera } from "./dag-graph";
+import { ThemeToggle } from "../../site-chrome/interface/components/theme-toggle";
 import "./live-dag.css";
 
-const labels = { loading: "Connecting", live: "Live", delayed: "Delayed", unavailable: "Unavailable" } as const;
-const timeLabel = (time: string) => new Date(time).toISOString().slice(11,19) + " UTC";
-function BlockDetails({ block }: { block: DagBlock }) {
-  return <div className="qaspa-dag__details" data-testid="dag-details">
-    <h3>Selected block</h3>
-    <dl>
-      <dt>Hash</dt><dd><code>{block.hash}</code></dd>
-      <dt>DAA score</dt><dd>{formatUnsigned(block.daaScore)}</dd>
-      <dt>Timestamp</dt><dd>{new Date(Number(block.timestampMs)).toISOString()}</dd>
-      <dt>Direct parents</dt><dd>{block.parents.length === 0 ? "None" : block.parents.map(p => <code key={p}>{p}</code>)}</dd>
-    </dl>
-  </div>;
-}
-export function LiveDagPanel({ source = fetchDagSnapshot }: { source?: DagSource } = {}) {
-  const { snapshot, status } = useDag(source);
-  const [expanded, setExpanded] = useState(false);
-  const [camera, setCamera] = useState(initialCamera);
-  const [selection, setSelection] = useState<{genesis: string; hash: string} | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const expandButton = useRef<HTMLButtonElement>(null);
-  const selected = snapshot && selection?.genesis === snapshot.genesis ? snapshot.blocks.find(b => b.hash === selection.hash) : undefined;
-  const latest = snapshot?.blocks.reduce<string>((best,b)=>BigInt(b.daaScore)>BigInt(best)?b.daaScore:best,"0");
-  useEffect(() => {
-    if (selection && !selected) { setSelection(null); setCamera(initialCamera); }
-  }, [selection, selected]);
-  useEffect(() => {
-    if (!expanded) return;
-    const d = dialog.current;
-    if (!d) return;
-    const oldOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    if (!d.open) d.showModal();
-    return () => { if(d.open) d.close(); document.body.style.overflow = oldOverflow; expandButton.current?.focus(); };
-  }, [expanded]);
-  function close() { setExpanded(false); setCamera(initialCamera); setSelection(null); }
-  function select(hash: string) { if(snapshot) setSelection({ genesis: snapshot.genesis, hash }); }
-  function pan(x: number, y: number) { setCamera(c => ({ ...c, x: Math.max(-5000, Math.min(5000,c.x+x)), y: Math.max(-5000,Math.min(5000,c.y+y)) })); }
-  function zoom(by: number) { setCamera(c=>({ ...c, zoom: Math.max(.5,Math.min(3,c.zoom+by)) })); }
-  const statusLine = <div className="qaspa-dag__status" data-status={status}>
+const KgiGraph = dynamic(() => import("./kgi-graph").then(module => module.KgiGraph), {
+  ssr:false, loading:()=><div className="qaspa-dag__empty">Loading BlockDAG…</div>,
+});
+const labels = {loading:"Connecting",live:"Live",delayed:"Delayed",unavailable:"Unavailable"} as const;
+const timeLabel = (time:string) => new Date(time).toISOString().slice(11,19)+" UTC";
+function DagStatus({ snapshot,status }:DagState) {
+  return <div className="qaspa-dag__status" data-status={status}>
     <span className="qaspa-dag__dot" aria-hidden="true"/><strong role="status">{labels[status]}</strong>
     <span>Qaspa DevNet · controlled development network</span>
     {snapshot && <time dateTime={snapshot.observedAt}>Updated {timeLabel(snapshot.observedAt)}</time>}
   </div>;
-  const empty = <div className="qaspa-dag__empty">{status === "loading" ? "Connecting to the development network…" : "Live data is currently unavailable"}</div>;
-  return (
-    <section className="rr-home-section qaspa-dag" id="live-blockdag" aria-labelledby="qaspa-dag-title">
-      <div className="qaspa-dag__heading"><div><p>THE NETWORK IN MOTION</p><h2 id="qaspa-dag-title">Live BlockDAG</h2></div><p>Real blocks. Real connections. Independent proof of work.</p></div>
-      <div className="qaspa-dag__card">
-        {statusLine}
-        <div className="qaspa-dag__preview">
-          {!expanded && (snapshot ? <DagGraph snapshot={snapshot} interactive={false} camera={initialCamera} selected={null} onSelect={select}/> : empty)}
-          <button ref={expandButton} className="qaspa-dag__expand" type="button" onClick={()=>setExpanded(true)} aria-label="Expand live BlockDAG">Explore BlockDAG <span aria-hidden="true">↗</span></button>
-        </div>
-        <dl className="qaspa-dag__metrics">
-          <div><dt>Indexed blocks</dt><dd data-testid="dag-count">{snapshot ? formatUnsigned(snapshot.indexedBlocks) : "—"}</dd><small>{snapshot ? "Count at " + timeLabel(snapshot.countObservedAt) : "Awaiting source"}</small></div>
-          <div><dt>Latest indexed DAA score</dt><dd>{latest === undefined ? "—" : formatUnsigned(latest)}</dd><small>Not a block count</small></div>
-          <div><dt>Blocks in window</dt><dd>{snapshot?.blocks.length ?? "—"}</dd><small>Recent indexed DAG</small></div>
-        </dl>
+}
+function DagMetrics({snapshot}:DagState) {
+  const latest = snapshot?.blocks.reduce<string>((best,b)=>BigInt(b.daaScore)>BigInt(best)?b.daaScore:best,"0");
+  return <dl className="qaspa-dag__metrics">
+    <div><dt>Indexed blocks</dt><dd data-testid="dag-count">{snapshot ? formatUnsigned(snapshot.indexedBlocks) : "—"}</dd><small>{snapshot ? "Count at "+timeLabel(snapshot.countObservedAt) : "Awaiting source"}</small></div>
+    <div><dt>Latest indexed DAA score</dt><dd>{latest===undefined?"—":formatUnsigned(latest)}</dd><small>Not a block count</small></div>
+    <div><dt>Blocks in window</dt><dd>{snapshot?.blocks.length ?? "—"}</dd><small>Recent indexed DAG</small></div>
+  </dl>;
+}
+function BlockDetails({block}:{block:DagBlock}) {
+  return <div className="qaspa-dag__details" data-testid="dag-details">
+    <h2>Selected block</h2>
+    <dl>
+      <dt>Hash</dt><dd><code>{block.hash}</code></dd>
+      <dt>DAA score</dt><dd>{formatUnsigned(block.daaScore)}</dd>
+      <dt>Timestamp</dt><dd>{new Date(Number(block.timestampMs)).toISOString()}</dd>
+      <dt>Direct parents</dt><dd>{block.parents.length===0?"None":block.parents.map(p=><code key={p}>{p}</code>)}</dd>
+    </dl>
+  </div>;
+}
+function EmptyGraph({status}:Pick<DagState,"status">) {
+  return <div className="qaspa-dag__empty">{status==="loading"?"Connecting to the development network…":"Live data is currently unavailable"}</div>;
+}
+const noSelection = () => {};
+export function LiveDagPanel({source=fetchDagSnapshot}:{source?:DagSource}={}) {
+  const state=useDag(source);
+  return <section className="rr-home-section qaspa-dag" id="live-blockdag" aria-labelledby="qaspa-dag-title">
+    <div className="qaspa-dag__heading"><div><p>THE NETWORK IN MOTION</p><h2 id="qaspa-dag-title">Live BlockDAG</h2></div><p>Real blocks. Real connections.</p></div>
+    <div className="qaspa-dag__card">
+      <DagStatus {...state}/>
+      <div className="qaspa-dag__preview">
+        {state.snapshot?<KgiGraph snapshot={state.snapshot} interactive={false} scale={0.95} offset={0} selected={null} onSelect={noSelection}/>:<EmptyGraph status={state.status}/>}
+        <a className="qaspa-dag__expand" href="/dag/" target="_blank" rel="noopener noreferrer">Explore BlockDAG <span aria-hidden="true">↗</span></a>
       </div>
-      <p className="qaspa-dag__note">Controlled DevNet, not a public testnet or mainnet. Indexed totals include genesis and can change after a reset. Lines show direct parents inside the displayed window.</p>
-      <dialog ref={dialog} className="qaspa-dag__dialog" aria-label="Live BlockDAG explorer" onCancel={e=>{e.preventDefault();close();}}>
-        {expanded && <>
-          <header><h2>Live BlockDAG</h2><button type="button" onClick={close} autoFocus>Close <span aria-hidden="true">×</span></button></header>
-          {statusLine}
-          <div className="qaspa-dag__toolbar" aria-label="Graph controls">
-            <button type="button" onClick={()=>zoom(.25)} aria-label="Zoom in">＋</button>
-            <button type="button" onClick={()=>zoom(-.25)} aria-label="Zoom out">−</button>
-            <button type="button" onClick={()=>pan(-180,0)} aria-label="Pan left">←</button>
-            <button type="button" onClick={()=>pan(180,0)} aria-label="Pan right">→</button>
-            <button type="button" onClick={()=>pan(0,-100)} aria-label="Pan up">↑</button>
-            <button type="button" onClick={()=>pan(0,100)} aria-label="Pan down">↓</button>
-            <button type="button" onClick={()=>{setCamera(initialCamera);setSelection(null)}}>Back to latest</button>
-          </div>
-          <div className="qaspa-dag__expanded-graph">{snapshot ? <DagGraph snapshot={snapshot} interactive camera={camera} selected={selected?.hash??null} onSelect={select}/> : empty}</div>
-          {selected ? <BlockDetails block={selected}/> : <p className="qaspa-dag__note">Select a block to inspect its hash and direct parents</p>}
-        </>}
-      </dialog>
-    </section>
-  );
+      <DagMetrics {...state}/>
+    </div>
+    <p className="qaspa-dag__note">Controlled DevNet, not a public testnet or mainnet. Indexed totals include genesis and can change after a reset. Lines show direct parents inside the displayed window.</p>
+  </section>;
+}
+export function LiveDagPage({source=fetchDagSnapshot}:{source?:DagSource}={}) {
+  const state=useDag(source);
+  const {snapshot,status}=state;
+  const [scale,setScale]=useState(0.6);
+  const [offset,setOffset]=useState(0);
+  const [selection,setSelection]=useState<{genesis:string;hash:string}|null>(null);
+  const selected=snapshot&&selection?.genesis===snapshot.genesis?snapshot.blocks.find(b=>b.hash===selection.hash):undefined;
+  const genesis=snapshot?.genesis;
+  const select=useCallback((hash:string)=>{
+    if(genesis) setSelection(hash?{genesis,hash}:null);
+  },[genesis]);
+  useEffect(()=>{
+    if(selection&&!selected){setSelection(null);setOffset(0);}
+  },[selection,selected]);
+  const zoom=(delta:number)=>setScale(s=>Math.max(0.2,Math.min(1.2,Math.round((s+delta)*10)/10)));
+  const pan=(delta:number)=>setOffset(n=>Math.max(-64,Math.min(64,n+delta)));
+  return <main id="content" className="rr-landing qaspa-dag-full qaspa-dag" aria-labelledby="qaspa-dag-page-title">
+    <header className="qaspa-dag-full__header">
+      <a href="/" className="qaspa-dag__control">← Qaspa</a>
+      <h1 id="qaspa-dag-page-title">Live BlockDAG</h1>
+      <ThemeToggle/>
+    </header>
+    <DagStatus {...state}/>
+    <div className="qaspa-dag__toolbar" aria-label="Graph controls">
+      <button onClick={()=>zoom(.1)} type="button" aria-label="Zoom in">＋</button>
+      <button onClick={()=>zoom(-.1)} type="button" aria-label="Zoom out">−</button>
+      <button onClick={()=>pan(-3)} type="button" aria-label="Pan left">←</button>
+      <button onClick={()=>pan(3)} type="button" aria-label="Pan right">→</button>
+      <button onClick={()=>{setOffset(0);setSelection(null);}} type="button">Back to latest</button>
+      <label className="qaspa-dag__select">Inspect block
+        <select value={selected?.hash??""} onChange={e=>select(e.target.value)} aria-label="Inspect block">
+          <option value="">Select a block</option>
+          {snapshot?.blocks.map(block=><option key={block.hash} value={block.hash}>{block.hash.slice(0,12)}… · DAA {formatUnsigned(block.daaScore)}</option>)}
+        </select>
+      </label>
+    </div>
+    <div className="qaspa-dag-full__scene">
+      {snapshot?<KgiGraph snapshot={snapshot} interactive scale={scale} offset={offset} selected={selected?.hash??null} onSelect={select}/>:<EmptyGraph status={status}/>}
+      {selected&&<aside className="qaspa-dag-full__details">
+        <button type="button" onClick={()=>setSelection(null)} aria-label="Close block details">×</button>
+        <BlockDetails block={selected}/>
+      </aside>}
+    </div>
+    <DagMetrics {...state}/>
+    <p className="qaspa-dag__note">DevNet · Neutral block color: consensus color is not reported · <a href="https://github.com/kaspa-live/kaspa-graph-inspector" rel="noopener noreferrer" target="_blank">Kaspa Graph Inspector (ISC)</a></p>
+  </main>;
 }
