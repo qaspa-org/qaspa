@@ -423,12 +423,15 @@ msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
 [ "$code" = 3 ] && [[ "$msg" == *'unfinished (stage "restoring")'* ]] && [ "$(fingerprint)" = "$before" ] \
     || fail "5c) same-A reinstall during the unresolved recovery: $code $out"
 sudo -n rm -rf -- "$a_parent" && unrec dir "$a_parent"
+staging_before=$(sudo -n find "$STATE/staging" -mindepth 1 -printf '%p %T@\n' 2>/dev/null | sort)
 update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
 obs unresolved-recovery step other-update exit "$code" result "$(tail -n 1 <<<"$out")"
 msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
 [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] && [[ "$msg" == *"recovery of A is unresolved"* ]] \
     && [ "$(fingerprint)" = "$before" ] || fail "5c) update to the real B during the unresolved recovery: $code $out"
-! present "$STATE/staging/$B_COMMIT" || fail "5c) the refused update left $STATE/staging/$B_COMMIT"
+# Refused before B is staged: the staging area is exactly as before (an earlier interrupted step may have left B's).
+[ "$(sudo -n find "$STATE/staging" -mindepth 1 -printf '%p %T@\n' 2>/dev/null | sort)" = "$staging_before" ] \
+    || fail "5c) the refused update changed $STATE/staging"
 pass "5c) while the recovery is unresolved, a same-A reinstall ('unfinished (stage restoring)') and an update to the real B ('recovery of A is unresolved') are refused (exit 3); record, unit and data unchanged"
 # The retry without the fault: update to the same synthetic B with a new ID only restores A, verifies it, then clears.
 [ "$(sudo -n cat "$INSTANCE" | field update.stage)" = restoring ] || fail "5c) the transition was cleared before the retry"
