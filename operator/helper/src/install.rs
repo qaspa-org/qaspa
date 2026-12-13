@@ -254,6 +254,17 @@ fn io(context: impl std::fmt::Display) -> impl FnOnce(std::io::Error) -> String 
     move |e| format!("{context}: {e}")
 }
 
+/// The sum a placed node-bin's SHA256SUMS lists for NAME (written by `place_node_bin` from the artifact's seal).
+pub fn listed_sum(node_bin: &Path, name: &str) -> Result<String, String> {
+    let path = node_bin.join("SHA256SUMS");
+    let sums = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    sums_entry(&sums, name).ok_or(format!("{} lists no {name}", path.display()))
+}
+
+fn sums_entry(sums: &str, name: &str) -> Option<String> {
+    sums.lines().find_map(|l| l.strip_suffix(&format!("  {name}"))).filter(|s| hex(s, 64)).map(str::to_owned)
+}
+
 fn node_bin_sums(art: &Artifact) -> String {
     NODE_BIN_FILES.iter().map(|(name, path)| format!("{}  {name}\n", art.sums[*path])).collect()
 }
@@ -454,7 +465,9 @@ pub fn admit(existing: Option<&Value>, art: &Artifact, profile: &str) -> Result<
     }
     // An unfinished update transition belongs to `update` (review 4900754771): a same-A reinstall would publish A's
     // unit under a running B and leave the record and the next start disagreeing.
-    if matches!(r["update"]["stage"].as_str(), Some("switching" | "finalizing")) {
+    // `restoring` is a failed B whose recovery of A is not yet verified: the record keeps it until `update` to B
+    // verifies A again (review 4904905199).
+    if matches!(r["update"]["stage"].as_str(), Some("switching" | "finalizing" | "restoring")) {
         return Err(format!(
             "an update to {} is unfinished (stage {}); finish it with `update` to that artifact before reinstalling",
             r["update"]["to"], r["update"]["stage"]
@@ -634,6 +647,10 @@ mod tests {
         let text = node_bin_sums(&art);
         assert_eq!(text.lines().count(), 6);
         assert!(text.lines().all(|l| l.len() > 66 && &l[64..66] == "  " && !l[66..].contains('/')));
+        assert_eq!(sums_entry(&text, "kaspad"), Some("a".repeat(64)));
+        assert_eq!(sums_entry(&text, "stratum-bridge"), Some("a".repeat(64)));
+        assert_eq!(sums_entry(&text, "daspa"), None);
+        assert_eq!(sums_entry(&format!("{}  kaspad\n", "z".repeat(64)), "kaspad"), None, "not a sum");
     }
 
     #[test]
@@ -748,7 +765,7 @@ mod tests {
             assert!(admit(Some(&r), &art('b', '2', 5), "pq-devnet").is_err(), "{stage}: lower DB B");
             assert!(admit(Some(&r), &a, "pq-testnet").unwrap_err().contains("profile"), "{stage}");
             // Review 4900754771: no same-A reinstall while an update transition remains.
-            for transition in ["switching", "finalizing"] {
+            for transition in ["switching", "finalizing", "restoring"] {
                 let mut u = r.clone();
                 u["update"] = json!({ "to": "b".repeat(40), "stage": transition });
                 assert!(admit(Some(&u), &a, "pq-devnet").unwrap_err().contains("unfinished"), "{stage}/{transition}");

@@ -5,8 +5,10 @@
 //! compiled identity and refuses a DB downgrade. B is placed in its own node-bin directory, the unit is
 //! re-rendered and a running unit is restarted (a stopped unit stays stopped). B succeeds only when it is active,
 //! verifies the expected identity and runs B's sealed kaspad. If B fails, the previous unit is restored and A
-//! restarted only when both artifacts declare the same node DB version; otherwise data and diagnostics are kept for
-//! the existing restore path. Data directories and settings are never reset.
+//! restarted only when both artifacts declare the same node DB version; the record keeps `update.stage=restoring`
+//! until A's unit, A's running sealed kaspad and the identity are verified, and `update` to the same B retries that
+//! recovery. Otherwise data and diagnostics are kept for the existing restore path. Data directories and settings are
+//! never reset.
 //!
 //! Order: the inputs are validated before they become paths; the operation ID is resolved and the host lock taken
 //! before the installation record is read; every refusal is recorded under that ID.
@@ -122,12 +124,27 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
     if current == expect_commit {
         return run.finish("final", Some("refused"), format!("artifact {expect_commit} is already installed; nothing changed"));
     }
+    let a_node_bin = record["artifact"]["node_bin"].as_str().unwrap_or_default().to_owned();
+    let unit_backup_path = config.state_dir.join("unit.prev");
+    // An unresolved recovery of A after a failed B (review 4904905199): only `update` to that B continues it, and it
+    // only retries restoring A; nothing from B is used again.
+    match unresolved_recovery(&record, expect_commit) {
+        Some(Err(e)) => return run.finish("final", Some("refused"), e),
+        Some(Ok(())) => {
+            run.op.before = observe::service_view(&config.unit);
+            if let Err(e) = run.persist() {
+                return run.finish("final", Some("failed"), e);
+            }
+            let failed = format!("B {expect_commit} was not installed (an earlier attempt failed and left A's recovery unresolved)");
+            return recover_a(config, run, record.clone(), &unit_backup_path, &a_node_bin, &failed).await;
+        }
+        None => {}
+    }
     run.op.before = observe::service_view(&config.unit);
     if let Err(e) = switch_mode(&run.op.before) {
         return run.finish("final", Some("refused"), e);
     }
     // Trust: A's sealed verifier from A's node-bin, never anything from B.
-    let a_node_bin = record["artifact"]["node_bin"].as_str().unwrap_or_default().to_owned();
     let verifier = Path::new(&a_node_bin).join("verify-node-role.sh");
     let staging = staging_dir(config, expect_commit);
     remove_own_staging(&staging);
@@ -183,7 +200,6 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
             return complete(config, run, &record, next, &art, &node_bin, &staging, &current, message);
         }
     }
-    let unit_backup_path = config.state_dir.join("unit.prev");
     let unit_now = fs::read_to_string(install::unit_path(config)).unwrap_or_default();
     let kept = fs::read_to_string(&unit_backup_path).ok();
     let backup = match unit_backup(&unit_now, kept.as_deref(), &a_node_bin) {
@@ -237,60 +253,174 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
     // B did not come up. Restore A only when the DB version is unchanged (no migration could have happened).
     let a_db = record["artifact"]["node_db_version"].as_u64();
     if a_db == Some(art.db_version) {
-        let restorable = fs::read_to_string(&unit_backup_path).map_err(|e| e.to_string()).and_then(|b| {
-            if unit_runs(&b, &a_node_bin) {
-                Ok(b)
-            } else {
-                Err(format!("{} does not start A's {a_node_bin}/kaspad", unit_backup_path.display()))
-            }
-        });
-        let unit_a = match restorable {
-            Ok(unit_a) => unit_a,
-            Err(e) => {
-                next["update"]["stage"] = "failed".into();
-                let _ = install::save_record(config, &mut next, "final");
-                return run.finish(
-                    "uncertain",
-                    None,
-                    format!("B {} failed ({state}: {message}); A cannot be restored: {e}", art.commit),
-                );
-            }
-        };
-        let restored = write_atomic(&install::unit_path(config), unit_a.as_bytes(), 0o644)
-            .map_err(|e| e.to_string())
-            .and_then(|_| run_cmd("systemctl", &["daemon-reload"]).map(|_| ()));
-        let restart = match restored {
-            // Stop B's restart loop first, then start A: a plain restart could race systemd's auto-restart job.
-            Ok(()) => match run_cmd("systemctl", &["stop", &config.unit]) {
-                Ok(_) => {
-                    let (_, o, m) = transition(config, &mut run, UnitAction::Start, Service::Node).await;
-                    format!("A restored ({}: {m})", o.unwrap_or("uncertain"))
-                }
-                Err(e) => format!("A's unit restored but stopping B failed: {e}"),
-            },
-            Err(e) => format!("restoring A's unit failed: {e}"),
-        };
-        next.as_object_mut().map(|m| m.remove("update"));
-        let _ = install::save_record(config, &mut next, "final");
-        return run.finish(
-            "final",
-            Some("failed"),
-            format!("B {} failed ({state}: {message}); same node DB v{}; {restart}", art.commit, art.db_version),
-        );
+        if let Err(e) = restorable_a(&unit_backup_path, &a_node_bin) {
+            // No restorable A unit: nothing to retry with, so the transition is closed as `failed` (a same-A install
+            // re-renders A's unit) and the result is uncertain.
+            next["update"]["stage"] = "failed".into();
+            let unsaved = unsaved(install::save_record(config, &mut next, "final"));
+            return run.finish(
+                "uncertain",
+                None,
+                format!("B {} failed ({state}: {message}); A cannot be restored: {e}{unsaved}", art.commit),
+            );
+        }
+        let failed = format!("B {} failed ({state}: {message}); same node DB v{}", art.commit, art.db_version);
+        return recover_a(config, run, next, &unit_backup_path, &a_node_bin, &failed).await;
     }
     next["update"]["stage"] = "failed".into();
-    let _ = install::save_record(config, &mut next, "final");
+    let unsaved = unsaved(install::save_record(config, &mut next, "final"));
     let message = format!(
         "B {} failed ({state}: {message}); B declares node DB v{} and A v{:?}, so A is not restarted on possibly migrated data; data kept, \
-         see `journal`; restore A's data from backup before pointing the unit back",
+         see `journal`; restore A's data from backup before pointing the unit back{unsaved}",
         art.commit, art.db_version, a_db
     );
-    run.finish("final", Some("failed"), message)
+    if unsaved.is_empty() { run.finish("final", Some("failed"), message) } else { run.finish("uncertain", None, message) }
 }
 
-/// Test-only fault injection for the publication steps, inert unless `QASPA_OPERATOR_FAULT` names the step.
+fn unsaved(saved: Result<(), String>) -> String {
+    saved.err().map(|e| format!(" (the instance record could not be written: {e})")).unwrap_or_default()
+}
+
+/// What an update to EXPECT_COMMIT does about an unresolved recovery of A (`update.stage=restoring`): `None` there is
+/// none; `Some(Ok)` it is the same B, so the update only retries restoring A; `Some(Err)` any other artifact is refused.
+pub fn unresolved_recovery(record: &Value, expect_commit: &str) -> Option<Result<(), String>> {
+    if record["update"]["stage"] != "restoring" {
+        return None;
+    }
+    if record["update"]["to"] == expect_commit {
+        return Some(Ok(()));
+    }
+    let to = record["update"]["to"].as_str().unwrap_or("unknown");
+    Some(Err(format!(
+        "B {to} failed and the recovery of A is unresolved (update.stage=restoring); run `update` to {to} again to finish \
+         restoring A before another update; nothing changed"
+    )))
+}
+
+/// A's kept unit, only if it starts A's node-bin.
+fn restorable_a(unit_backup_path: &Path, a_node_bin: &str) -> Result<String, String> {
+    let unit = fs::read_to_string(unit_backup_path).map_err(|e| format!("{}: {e}", unit_backup_path.display()))?;
+    if unit_runs(&unit, a_node_bin) {
+        Ok(unit)
+    } else {
+        Err(format!("{} does not start A's {a_node_bin}/kaspad", unit_backup_path.display()))
+    }
+}
+
+/// A counts as recovered only when the installed unit is A's kept unit, its running executable is A's sealed kaspad
+/// (`/proc/<pid>/exe` against A's node-bin SHA256SUMS) and the node verifies the expected identity.
+async fn a_verified(config: &Config, unit_a: &str, a_kaspad: &str) -> Result<(), String> {
+    let installed = fs::read_to_string(install::unit_path(config)).map_err(|e| format!("installed unit: {e}"))?;
+    if installed != unit_a {
+        return Err("the installed unit is not A's kept unit".into());
+    }
+    let service = observe::service_view(&config.unit);
+    let chain = observe::chain_view(&config.rpc_url, &config.profile).await;
+    if runs_sealed(&chain, &service, a_kaspad) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the unit is {} (pid {}), identity match {}; it does not run A's sealed kaspad with the expected identity",
+            service["state"], service["main_pid"], chain["identity"]["match"]
+        ))
+    }
+}
+
+/// Restore A's unit, stop whatever runs, start A, then verify A (see `a_verified`) for up to the RPC readiness wait.
+/// Ok: how A came back; Err: why A's recovery cannot be confirmed.
+async fn restore_a(config: &Config, run: &mut Running, unit_backup_path: &Path, a_node_bin: &str) -> Result<String, String> {
+    let unit_a = restorable_a(unit_backup_path, a_node_bin)?;
+    let a_kaspad = install::listed_sum(Path::new(a_node_bin), "kaspad")?;
+    if fs::read_to_string(install::unit_path(config)).ok().as_deref() != Some(unit_a.as_str()) {
+        write_atomic(&install::unit_path(config), unit_a.as_bytes(), 0o644).map_err(|e| format!("restoring A's unit: {e}"))?;
+        run_cmd("systemctl", &["daemon-reload"]).map_err(|e| format!("reloading A's unit: {e}"))?;
+    }
+    if a_verified(config, &unit_a, &a_kaspad).await.is_ok() {
+        return Ok("A already runs verified; nothing restarted".into());
+    }
+    // Stop B (or its restart loop) first, then start A: a plain restart could race systemd's auto-restart job.
+    run_cmd("systemctl", &["stop", &config.unit]).map_err(|e| format!("A's unit restored but stopping the unit failed: {e}"))?;
+    // Test-only: A's start fails (QASPA_OPERATOR_FAULT=restore-a-start); A's unit is then installed and stopped.
+    injected("restore-a-start").map_err(|e| format!("starting A did not succeed ({e}); the unit is stopped"))?;
+    let (state, outcome, message) = transition(config, run, UnitAction::Start, Service::Node).await;
+    if outcome != Some("succeeded") {
+        return Err(format!("starting A did not succeed ({state}: {message})"));
+    }
+    let mut last = String::new();
+    for _ in 0..60 {
+        match a_verified(config, &unit_a, &a_kaspad).await {
+            Ok(()) => return Ok(message),
+            Err(e) => last = e,
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    Err(format!("A was started ({message}) but is not verified: {last}"))
+}
+
+/// Recover A after a failed B with the same node DB version. The record says `update.stage=restoring` before anything
+/// is touched and keeps it until A is verified; only then is the transition removed (review 4904905199). An
+/// unconfirmed recovery, or a record that cannot be written, is `uncertain` (exit 5); `update` to the same B with a
+/// new operation ID retries the recovery. A verified recovery is `final`/`failed`: B was not installed.
+async fn recover_a(
+    config: &Config,
+    mut run: Box<Running>,
+    mut next: Value,
+    unit_backup_path: &Path,
+    a_node_bin: &str,
+    failed: &str,
+) -> (Value, u8) {
+    next["update"]["stage"] = "restoring".into();
+    let marked = install::save_record(config, &mut next, "final");
+    match restore_a(config, &mut run, unit_backup_path, a_node_bin).await {
+        Ok(how) => {
+            if let Some(m) = next.as_object_mut() {
+                m.remove("update");
+            }
+            match install::save_record(config, &mut next, "final") {
+                Ok(()) => run.finish(
+                    "final",
+                    Some("failed"),
+                    format!(
+                        "{failed}; A restored (succeeded: {how}); verified: A's unit installed, A's sealed kaspad running, \
+                         identity match; update transition cleared"
+                    ),
+                ),
+                Err(e) => run.finish(
+                    "uncertain",
+                    None,
+                    format!("{failed}; A restored and verified ({how}), but the record could not be cleared: {e}"),
+                ),
+            }
+        }
+        Err(e) => {
+            next["update"]["error"] = e.clone().into();
+            let saved = install::save_record(config, &mut next, "final");
+            let record = match (marked, saved) {
+                (_, Ok(())) => "the record keeps update.stage=restoring".to_owned(),
+                (Ok(()), Err(s)) => format!("the record keeps update.stage=restoring (the error could not be added: {s})"),
+                (Err(m), Err(_)) => format!("the record could not be written ({m}) and still shows the earlier update stage"),
+            };
+            run.finish(
+                "uncertain",
+                None,
+                format!(
+                    "{failed}; A's recovery is unresolved: {e}; {record}; run `update` to {} again with a new operation ID \
+                     to retry restoring A",
+                    next["update"]["to"].as_str().unwrap_or("B")
+                ),
+            )
+        }
+    }
+}
+
+/// Test-only fault injection, inert unless `QASPA_OPERATOR_FAULT` names the step exactly: the publication steps
+/// `publish-cockpit` and `link-helper`, and `restore-a-start` (starting A during the recovery after a failed B).
 fn injected(step: &str) -> Result<(), String> {
-    if std::env::var("QASPA_OPERATOR_FAULT").is_ok_and(|v| v == step) { Err(format!("injected fault at {step}")) } else { Ok(()) }
+    injected_by(std::env::var("QASPA_OPERATOR_FAULT").ok().as_deref(), step)
+}
+
+fn injected_by(value: Option<&str>, step: &str) -> Result<(), String> {
+    if value == Some(step) { Err(format!("injected fault at {step}")) } else { Ok(()) }
 }
 
 /// B is verified: the Cockpit page and the helper link must follow it, or the update is not complete. A failure keeps
@@ -437,6 +567,48 @@ mod tests {
         assert!(unit_backup(&unit(b), Some(&unit(b)), a).is_err(), "B's unit is never A's backup");
         assert!(unit_backup(&unit(b), None, a).is_err());
         assert!(!unit_runs(&unit("/opt/qaspa/node-bin/aaaa-other"), a));
+    }
+
+    /// Review 4904905199: an unresolved recovery of A admits only the retry to the same B; everything else is refused.
+    #[test]
+    fn unresolved_recovery_admits_only_the_retry_to_the_same_b() {
+        let (b, c) = ("b".repeat(40), "c".repeat(40));
+        let with = |stage: &str| json!({ "artifact": { "commit": "a".repeat(40) }, "update": { "to": b, "stage": stage } });
+        assert_eq!(unresolved_recovery(&with("restoring"), &b), Some(Ok(())));
+        let refused = unresolved_recovery(&with("restoring"), &c).unwrap().unwrap_err();
+        assert!(refused.contains("unresolved") && refused.contains(&b), "{refused}");
+        for stage in ["switching", "finalizing", "failed"] {
+            assert_eq!(unresolved_recovery(&with(stage), &c), None, "{stage}");
+        }
+        assert_eq!(unresolved_recovery(&json!({ "artifact": {} }), &b), None);
+    }
+
+    /// The update fault hook is inert unless its variable names exactly that step.
+    #[test]
+    fn update_fault_hook_is_inert_unless_it_names_the_step() {
+        for step in ["publish-cockpit", "link-helper", "restore-a-start"] {
+            assert_eq!(injected_by(None, step), Ok(()), "unset");
+            assert_eq!(injected_by(Some(""), step), Ok(()), "empty");
+            assert_eq!(injected_by(Some(&format!("{step}x")), step), Ok(()), "a longer name");
+            assert_eq!(injected_by(Some(&format!("pause:{step}")), step), Ok(()), "pause is the install hook's form");
+            assert_eq!(injected_by(Some(&step.to_uppercase()), step), Ok(()), "case-sensitive");
+            assert_eq!(injected_by(Some(step), step), Err(format!("injected fault at {step}")));
+        }
+        assert_eq!(injected_by(Some("switched"), "restore-a-start"), Ok(()), "another stage");
+    }
+
+    /// Only a kept unit that starts A's node-bin is restored.
+    #[test]
+    fn only_a_kept_unit_starting_a_is_restorable() {
+        let dir = scratch("restorable");
+        let (a, b) = ("/opt/qaspa/node-bin/aaaa", "/opt/qaspa/node-bin/bbbb");
+        let path = dir.join("unit.prev");
+        assert!(restorable_a(&path, a).is_err(), "missing");
+        fs::write(&path, format!("[Service]\nExecStart={b}/kaspad --pq-devnet\n")).unwrap();
+        assert!(restorable_a(&path, a).unwrap_err().contains("does not start A"));
+        fs::write(&path, format!("[Service]\nExecStart={a}/kaspad --pq-devnet\n")).unwrap();
+        assert!(restorable_a(&path, a).is_ok());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Review P2-1: an auto-restarting (activating) unit is not "stopped"; nothing is switched.
