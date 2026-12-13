@@ -159,7 +159,15 @@ class Fit:
         self.receipt["admin_access_path"] = "enabled via 'Limited access' -> sudo password"
 
     def open_qaspa(self, page):
-        page.goto(self.args.url.rstrip("/") + "/qaspa")
+        url = self.args.url.rstrip("/") + "/qaspa"
+        try:
+            page.goto(url, timeout=45_000)
+        except PlaywrightTimeout as error:
+            # Cockpit's shell sometimes never finishes loading one of its own scripts (base1/cockpit.js was left
+            # pending in run 49147417078 while a detached restart ran). Reload once, as a user would; recorded.
+            self.receipt.setdefault("navigation_retries", []).append({"url": url, "error": str(error).splitlines()[0]})
+            print(f"RETRY navigation to {url} once after: {str(error).splitlines()[0]}", flush=True)
+            page.goto(url, timeout=45_000)
         page.wait_for_selector(f'iframe[name="{FRAME}"]', timeout=60_000)
         frame = page.frame_locator(f'iframe[name="{FRAME}"]')
         expect(frame.locator('[data-qa="target-unit"]')).to_have_text(UNIT, timeout=60_000)
