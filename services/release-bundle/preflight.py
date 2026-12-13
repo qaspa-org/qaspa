@@ -43,11 +43,12 @@ class Failed(Exception):
 
 
 def redact(value):
-    """Database URLs with their password replaced, for messages; never print a secret."""
+    """Database URLs with their password replaced, for messages; never print a secret. libpq also takes the password
+    as a query parameter (`?password=` / `&password=`)."""
     parts = urlsplit(value)
     if parts.password:
         value = value.replace(f":{parts.password}@", ":***@")
-    return value
+    return re.sub(r"(?i)([?&]password=)[^&#]*", r"\1***", value)
 
 
 def read_env(path):

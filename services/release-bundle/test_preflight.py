@@ -214,6 +214,16 @@ class PostgresTest(PreflightFixture):
         self.assertIn("4: PostgreSQL postgresql://qaspa:***@", str(caught.exception))
         self.assertNotIn(SECRET, str(caught.exception))
 
+    def test_query_string_password_is_redacted(self):
+        url = f"postgresql://qaspa@127.0.0.1:1/q?sslmode=disable&PASSWORD={SECRET}&application_name=x#f"
+        with self.assertRaises(preflight.Failed) as caught:
+            preflight.database_state(url)
+        self.assertNotIn(SECRET, str(caught.exception))
+        self.assertIn("&PASSWORD=***&application_name=x", str(caught.exception))
+        self.assertEqual(preflight.redact(f"postgresql://u:{SECRET}@h/q?password={SECRET}"),
+                         "postgresql://u:***@h/q?password=***")
+        self.assertEqual(preflight.redact("postgresql://u@h/q?sslmode=require"), "postgresql://u@h/q?sslmode=require")
+
 
 if __name__ == "__main__":
     unittest.main()
