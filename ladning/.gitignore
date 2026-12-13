@@ -4,3 +4,5 @@ out/
 next-env.d.ts
 *.tsbuildinfo
 visual-qa/
+
+/shared/live-ui/

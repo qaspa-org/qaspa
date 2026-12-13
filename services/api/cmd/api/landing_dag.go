@@ -35,6 +35,14 @@ type landingBlock struct {
 	Parents []string `json:"parents"`
 }
 
+type landingTransaction struct {
+    ID string `json:"id"`
+    Kind string `json:"kind"`
+    OutputTotalSompi *string `json:"outputTotalSompi"`
+    Accepted bool `json:"accepted"`
+    TimestampMS string `json:"timestampMs"`
+}
+
 type landingSnapshot struct {
 	Network string `json:"network"`
 	Genesis string `json:"genesis"`
@@ -42,6 +50,7 @@ type landingSnapshot struct {
 	IndexedBlocks string `json:"indexedBlocks"`
 	CountObservedAt time.Time `json:"countObservedAt"`
 	Blocks []landingBlock `json:"blocks"`
+	Transactions []landingTransaction `json:"transactions"`
 	IndexedBPS *float64 `json:"indexedBps,omitempty"`
 	HashrateHPS *string `json:"hashrateHps,omitempty"`
 	IndexedSupplySompi *string `json:"indexedSupplySompi,omitempty"`
@@ -238,6 +247,35 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 		snapshot.CountObservedAt = now
 		if continuous { snapshot.IndexedBPS = sampledBPS(oldCount, uint64(count), now.Sub(previous.CountObservedAt)) }
 	}
+	// Read bounded recent transaction appearances in the same index snapshot.
+	// Distinct IDs preserve one row per transaction even when several blocks include it.
+	blockHashes := make([]string, 0, 4)
+	for i, block := range blocks { if i == 4 { break }; blockHashes = append(blockHashes, block.Hash) }
+	txRows, err := tx.Query(ctx, `WITH recent_ids AS (
+        SELECT tb.transaction_id, max(b.timestamp) AS observed_time
+        FROM transaction_blocks tb JOIN blocks b ON b.hash=tb.block_hash
+        WHERE tb.block_hash=ANY($1::text[])
+        GROUP BY tb.transaction_id
+        ORDER BY observed_time DESC, tb.transaction_id DESC LIMIT 8
+    )
+    SELECT t.transaction_id,
+           CASE WHEN t.subnetwork_id='0100000000000000000000000000000000000000' THEN 'mining_reward' ELSE 'transaction' END,
+           (SELECT CASE WHEN min(amount)>=0 THEN sum(amount)::text ELSE NULL END FROM tx_outputs WHERE transaction_id=t.transaction_id),
+           t.is_accepted, r.observed_time::text
+    FROM recent_ids r JOIN transactions t USING(transaction_id)
+    ORDER BY r.observed_time DESC, r.transaction_id DESC`, blockHashes)
+	if err != nil { return nil, err }
+	snapshot.Transactions = make([]landingTransaction, 0, 8)
+	for txRows.Next() {
+	    var activity landingTransaction
+	    if err := txRows.Scan(&activity.ID, &activity.Kind, &activity.OutputTotalSompi, &activity.Accepted, &activity.TimestampMS); err != nil { txRows.Close(); return nil, err }
+	    if !validDAGHash(activity.ID) { txRows.Close(); return nil, errors.New("invalid transaction identity") }
+	    if activity.OutputTotalSompi != nil { if _, err := strconv.ParseUint(*activity.OutputTotalSompi,10,64); err != nil { txRows.Close(); return nil, err } }
+	    if _, err := strconv.ParseUint(activity.TimestampMS,10,64); err != nil { txRows.Close(); return nil, err }
+	    snapshot.Transactions = append(snapshot.Transactions, activity)
+	}
+	txRows.Close()
+	if err := txRows.Err(); err != nil { return nil, err }
 	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return snapshot, nil
 }

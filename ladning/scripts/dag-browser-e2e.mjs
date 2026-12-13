@@ -92,6 +92,19 @@ try {
       assert.equal(await preview.getByTestId("dag-supply").textContent(),"1,234,567.89012345 QASPA");
       assert.equal(await preview.getByTestId("dag-bps").textContent(),"9.50");
     }
+    if (!live) {
+      const activity=preview.getByTestId("latest-transactions");
+      assert.equal(await activity.locator("tbody tr").count(),1);
+      assert.match(await activity.innerText(),/1\.23456789 QASPA/);
+      await activity.locator("tbody tr").first().waitFor();
+      const first=await activity.locator("tbody tr").first().getAttribute("data-transaction-id");
+      step=1;
+      await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")!==old,first,{timeout:20_000});
+      assert.equal(await activity.locator("tbody tr").count(),1);
+      step=0;
+      await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")===old,first,{timeout:20_000});
+      await verifyGraph(preview);
+    }
     await settled(preview);
     await section.screenshot({path:new URL(name+"-kgi-preview.png",output).pathname,animations:"disabled",timeout:30_000});
     const link=section.getByRole("link",{name:"Explore BlockDAG"});

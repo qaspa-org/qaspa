@@ -2,7 +2,9 @@
 import { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { useDag, type DagState } from "../application/use-dag";
-import { formatUnsigned, formatIndexedSupply, formatHashrate, type DagSource, type DagBlock } from "../domain/snapshot";
+import { formatUnsigned, type DagSource, type DagBlock } from "../domain/snapshot";
+import { DagStatus, DagMetrics, EmptyGraph, LiveDagPreview } from "../../../../shared/live-ui/interface/live-dag-view";
+import { LatestTransactions } from "../../../../shared/live-ui/interface/latest-transactions";
 import { fetchDagSnapshot } from "../infrastructure/http-source";
 import { ThemeToggle } from "../../site-chrome/interface/components/theme-toggle";
 import "./live-dag.css";
@@ -10,41 +12,6 @@ import "./live-dag.css";
 const KgiGraph = dynamic(() => import("./kgi-graph").then(module => module.KgiGraph), {
   ssr:false, loading:()=><div className="qaspa-dag__empty">Loading BlockDAG…</div>,
 });
-const labels = {loading:"Connecting",live:"Live",delayed:"Delayed",unavailable:"Unavailable"} as const;
-const timeLabel = (time:string) => new Date(time).toISOString().slice(11,19)+" UTC";
-function DagStatus({ snapshot,status }:DagState) {
-  return <div className="qaspa-dag__status" data-status={status}>
-    <span className="qaspa-dag__dot" aria-hidden="true"/><strong role="status">{labels[status]}</strong>
-    <span>Qaspa DevNet · controlled development network</span>
-    {snapshot && <time dateTime={snapshot.observedAt}>Updated {timeLabel(snapshot.observedAt)}</time>}
-  </div>;
-}
-function LiveMetric({label,value,detail,testId}:{label:string;value:string;detail:string;testId:string}) {
-  return <div className="qaspa-dag__metric"><dt>{label}</dt>
-    <dd data-testid={testId}><span className="qaspa-dag__metric-value" key={value}>{value}</span></dd>
-    <small>{detail}</small>
-  </div>;
-}
-function DagMetrics({snapshot,status,lastSupply}:DagState) {
-  const countTime = snapshot ? timeLabel(snapshot.countObservedAt) : "";
-  const metricTime = snapshot?.metricsObservedAt ? timeLabel(snapshot.metricsObservedAt) : "";
-  const prefix = status === "live" ? "" : "Last observed · ";
-  const retainedSupply = snapshot && lastSupply?.genesis === snapshot.genesis ? lastSupply : undefined;
-  const supplyValue = snapshot?.indexedSupplySompi ?? retainedSupply?.sompi;
-  const supplyDetail = snapshot?.indexedSupplySompi !== undefined
-    ? prefix + "Sampled UTXO sum · " + metricTime
-    : retainedSupply ? "Last verified · updating · " + timeLabel(retainedSupply.observedAt) : "Verified funds sample unavailable";
-  return <dl className="qaspa-dag__metrics">
-    <LiveMetric label="Hashrate" value={snapshot?.hashrateHps === undefined ? "—" : formatHashrate(snapshot.hashrateHps)}
-      detail={snapshot?.hashrateHps === undefined ? "Node estimate unavailable" : prefix + "Node estimate · " + metricTime} testId="dag-hashrate"/>
-    <LiveMetric label="Indexed blocks" value={snapshot ? formatUnsigned(snapshot.indexedBlocks) : "—"}
-      detail={snapshot ? prefix + "Count at " + countTime : "Awaiting source"} testId="dag-count"/>
-    <LiveMetric label="Indexed supply" value={supplyValue === undefined ? "—" : formatIndexedSupply(supplyValue)}
-      detail={supplyDetail} testId="dag-supply"/>
-    <LiveMetric label="Indexed BPS" value={snapshot?.indexedBps === undefined ? "—" : snapshot.indexedBps.toFixed(2)}
-      detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Sampled indexed blocks/s · " + countTime} testId="dag-bps"/>
-  </dl>;
-}
 function BlockDetails({block}:{block:DagBlock}) {
   return <div className="qaspa-dag__details" data-testid="dag-details">
     <h2>Selected block</h2>
@@ -56,22 +23,12 @@ function BlockDetails({block}:{block:DagBlock}) {
     </dl>
   </div>;
 }
-function EmptyGraph({status}:Pick<DagState,"status">) {
-  return <div className="qaspa-dag__empty">{status==="loading"?"Connecting to the development network…":"Live data is currently unavailable"}</div>;
-}
-const noSelection = () => {};
 export function LiveDagPanel({source=fetchDagSnapshot}:{source?:DagSource}={}) {
   const state=useDag(source);
   return <section className="rr-home-section qaspa-dag" id="live-blockdag" aria-labelledby="qaspa-dag-title">
     <div className="qaspa-dag__heading"><div><p>THE NETWORK IN MOTION</p><h2 id="qaspa-dag-title">Live BlockDAG</h2></div><p>Real blocks. Real connections.</p></div>
-    <div className="qaspa-dag__card">
-      <DagStatus {...state}/>
-      <div className="qaspa-dag__preview">
-        {state.snapshot?<KgiGraph snapshot={state.snapshot} interactive={false} scale={0.95} offset={0} selected={null} onSelect={noSelection}/>:<EmptyGraph status={state.status}/>}
-        <a className="qaspa-dag__expand" href="/dag/" target="_blank" rel="noopener noreferrer">Explore BlockDAG <span aria-hidden="true">↗</span></a>
-      </div>
-      <DagMetrics {...state}/>
-    </div>
+    <LiveDagPreview state={state} Graph={KgiGraph} href="/dag/"/>
+    <LatestTransactions rows={state.snapshot?.transactions} status={state.status==="live"?"Recent indexed blocks":state.snapshot?"Last observed · updating":"Connecting"}/>
     <p className="qaspa-dag__note">Controlled DevNet, not a public testnet or mainnet. Indexed totals include genesis and can change after a reset. Lines show direct parents inside the displayed window.</p>
   </section>;
 }

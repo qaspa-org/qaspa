@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'ladning/**'
+      - 'services/explorer/shared/live-ui/**'
       - '.github/workflows/qaspa-landing-visual-qa.yml'
   workflow_dispatch:
 

@@ -17,5 +17,5 @@ export function dagFixture(step = 0) {
   }
   return {network:"qaspa-devnet",genesis:hash(1),observedAt,countObservedAt:observedAt,
     indexedBlocks:String(1512200+step),blocks, indexedBps:9.5+step,
-    hashrateHps:String(1250000000000+step*10000000000),indexedSupplySompi:String(123456789012345n+BigInt(step)*100000000n),metricsObservedAt:observedAt};
+    hashrateHps:String(1250000000000+step*10000000000),indexedSupplySompi:String(123456789012345n+BigInt(step)*100000000n),metricsObservedAt:observedAt, transactions:[{id:hash(1000+step),kind:"mining_reward",outputTotalSompi:"123456789",accepted:true,timestampMs:String(timestamp+step*100)}]};
 }
