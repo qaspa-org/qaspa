@@ -217,8 +217,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 
 	// Readiness: the indexed view is current for the expected chain (/health and /ping only report liveness)
 	nodeDAACache := &daaCache{ttl: 2 * time.Second, now: time.Now}
-	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+	checkReadiness := func(ctx context.Context) (readiness, int) {
 		dbErr := database.Health(ctx)
 		var st indexState
 		if dbErr == nil {
@@ -240,9 +239,15 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 				}
 			}
 		}
-		body, code := evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
+		return evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
+	}
+	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
+		body, code := checkReadiness(r.Context())
 		httpserver.JSON(w, code, body)
 	})
+	if cfg.Readiness.AddressProfile == "pq-devnet-1" && validDAGHash(cfg.Readiness.ExpectedGenesisHash) {
+		r.Get("/api/landing-dag", newLandingDAGHandler(database.Pool, cfg.Readiness.ExpectedGenesisHash, checkReadiness, logger.Named("landing-dag")))
+	}
 
 	// WebSocket stats endpoint
 	if wsBroadcaster != nil {
