@@ -12,7 +12,7 @@ let step=0, outage=false, invalid=false, missingSupply=false, requests=0, inFlig
 let measureSinglePage=false;
 const observed=[];
 function observe(snapshot){observed.push(snapshot);if(observed.length>24)observed.shift();}
-const {url,close,wake,joinedCount,socketEvents}=await startServer({liveSocket:process.env.LIVE_DAG_SOCKET,dagSource:async()=>{
+const {url,close,wake,joinedCount,socketEvents,observedHeaders}=await startServer({liveSocket:process.env.LIVE_DAG_SOCKET,dagSource:async()=>{
   requests++; inFlight++;
   if(measureSinglePage)maxInFlight=Math.max(maxInFlight,inFlight);
   try {
@@ -59,6 +59,14 @@ async function verifyGraph(page){
           (graph.count===null||graph.count===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","));
       });
       if(matching){assert.equal(graph.engine,"kaspa-graph-inspector");return graph;}
+      if(live){
+        const all=new Map([...observedHeaders(),...observed.flatMap(s=>s.blocks)].map(b=>[b.hash,b]));
+        const hashes=new Set(graph.hashes);
+        if(graph.hashes.length>0&&graph.hashes.length<=64&&graph.hashes.every(h=>all.has(h))){
+          const edges=graph.hashes.flatMap(h=>all.get(h).parents.filter(parent=>hashes.has(parent)).map(parent=>parent+":"+h)).sort();
+          if(JSON.stringify(graph.edges)===JSON.stringify(edges)){assert.equal(graph.engine,"kaspa-graph-inspector");return graph;}
+        }
+      }
     }
     await page.waitForTimeout(100);
   }
@@ -100,8 +108,17 @@ try {
       const first=await activity.locator("tbody tr").first().getAttribute("data-transaction-id");
       for(let i=0;i<100&&!joinedCount();i++)await preview.waitForTimeout(30);
       assert(joinedCount()>0,"fixture socket joined blocks room");
+      // Keep REST frozen: verified node headers must render without changing indexed facts.
+      const nextFixture=dagFixture(1),newBlock=nextFixture.blocks.at(-1);
+      wake(newBlock.hash,{...newBlock,genesis:"f".repeat(64),session:"a".repeat(32)});
+      await preview.waitForTimeout(150);
+      assert(!(await readGraph(preview)).hashes.includes(newBlock.hash),"wrong genesis ignored");
       const started=Date.now();
-      step=1; wake(dagFixture(step).blocks.at(-1).hash);
+      wake(newBlock.hash,{...newBlock,genesis:nextFixture.genesis,session:"a".repeat(32)});
+      await preview.waitForFunction(({s,h})=>JSON.parse(document.querySelector(s).dataset.renderedGraph).hashes.includes(h),{s:canvasSelector,h:newBlock.hash},{timeout:2500});
+      assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),initialPreview.count,"node header did not change indexed count");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345 QASPA");
+      step=1; wake(newBlock.hash);
       await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")!==old,first,{timeout:20_000});
       assert(Date.now()-started<2500,"socket wake must beat three-second fallback");
       assert.equal(await activity.locator("tbody tr").count(),1);
@@ -182,6 +199,7 @@ try {
     const eventsBeforeMining=socketEvents();
     if(live){
       assert(process.env.LIVE_DAG_START_MINING);
+      outage=true; // prove the graph moves without a fresh REST snapshot
       await writeFile(process.env.LIVE_DAG_START_MINING,"ready\n");
     }else { step=1;wake(dagFixture(step).blocks.at(-1).hash); }
     await page.waitForFunction(({s,old})=>{
@@ -190,10 +208,16 @@ try {
     },{s:canvasSelector,old:initial.hashes},{timeout:90_000});
     await page.waitForFunction(({s,old})=>Number(document.querySelector(s)?.dataset.motionCount)>old,
       {s:canvasSelector,old:beforeMotion},{timeout:20_000});
-    await settled(page);
+    if(!live)await settled(page); // live arrivals can keep the renderer continuously animating
     if(!live)assert.notEqual(await graph.getAttribute("data-timeline-x"),initialX,"original KGI timeline moves for a new group");
     const next=await verifyGraph(page);
-    if(live)assert(socketEvents()>eventsBeforeMining,"real node Socket.IO block events reached browser after mining started");
+    if(live){
+      assert(socketEvents()>eventsBeforeMining,"real node Socket.IO block events reached browser after mining started");
+      const emitted=new Set(observedHeaders().map(b=>b.hash));
+      assert(next.hashes.some(h=>!initial.hashes.includes(h)&&emitted.has(h)),"actual node header rendered before REST recovery");
+      outage=false;
+      await status(page,"live").waitFor({timeout:60_000});
+    }
     assert(next.hashes.some(h=>!initial.hashes.includes(h)));
     const retained=await readGraph(page);
     outage=true;

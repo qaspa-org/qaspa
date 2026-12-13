@@ -37,6 +37,8 @@ export async function startServer({ port = 0, dagSource, liveSocket } = {}) {
   const sockets = new WebSocketServer({noServer:true,maxPayload:1024*1024});
   const joined=new Set();
   let socketEvents=0;
+  const observedHeaders=new Map();
+  function recordEvent(event){if(event?.dag?.hash)observedHeaders.set(event.dag.hash,event.dag);if(observedHeaders.size>1024)observedHeaders.delete(observedHeaders.keys().next().value);}
   server.on("upgrade",(request,connection,head)=>{
     if(!dagSource||!request.url?.startsWith("/ws/socket.io/")){connection.destroy();return;}
     sockets.handleUpgrade(request,connection,head,client=>{
@@ -45,7 +47,7 @@ export async function startServer({ port = 0, dagSource, liveSocket } = {}) {
         const buffered=[];
         upstream.on("open",()=>{for(const [data,binary] of buffered)upstream.send(data,{binary});buffered.length=0;});
         client.on("message",(data,binary)=>{if(upstream.readyState===WebSocket.OPEN)upstream.send(data,{binary});else if(buffered.length<8)buffered.push([data,binary]);else client.close();});
-        upstream.on("message",(data,binary)=>{if(!binary&&String(data).startsWith('42["new-block",'))socketEvents++;if(client.readyState===WebSocket.OPEN)client.send(data,{binary});});
+        upstream.on("message",(data,binary)=>{if(!binary&&String(data).startsWith('42["new-block",')){socketEvents++;recordEvent(JSON.parse(String(data).slice(2))[1]);}if(client.readyState===WebSocket.OPEN)client.send(data,{binary});});
         upstream.on("error",()=>client.close());upstream.on("close",()=>client.close());
         client.on("close",()=>upstream.close());client.on("error",()=>upstream.close());
         return;
@@ -67,7 +69,8 @@ export async function startServer({ port = 0, dagSource, liveSocket } = {}) {
   const address = server.address();
   return {
     url: "http://127.0.0.1:" + address.port,
-    wake: hash=>{for(const client of joined)if(client.readyState===WebSocket.OPEN){client.send("42"+JSON.stringify(["new-block",{block_hash:hash}]));socketEvents++;}},
+    wake: (hash,dag)=>{const event={block_hash:hash,...(dag?{dag}:{})};recordEvent(event);for(const client of joined)if(client.readyState===WebSocket.OPEN){client.send("42"+JSON.stringify(["new-block",event]));socketEvents++;}},
+    observedHeaders:()=>[...observedHeaders.values()],
     joinedCount: ()=>joined.size,
     socketEvents: ()=>socketEvents,
     close: () => { for(const client of sockets.clients)client.terminate();sockets.close();return new Promise((done, reject) => server.close(error => error ? reject(error) : done())); },
