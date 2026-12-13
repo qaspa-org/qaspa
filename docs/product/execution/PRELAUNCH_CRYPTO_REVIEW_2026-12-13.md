@@ -8,7 +8,7 @@ Authority: [Decision Register §1b](../DECISION_REGISTER.md#1b-owner-assigned-cr
 
 The recommendation is to retain ML-DSA-44 with the updated pinned backend and qualify canonical T32. This is not external certification, complete FIPS module conformance, universal constant-time execution, complete secret-memory erasure, a uniform 128-bit quantum-security claim for the chain, or a completed release.
 
-**Source:** PR #90 working-tree candidate based on `d56f70f8fb771359b3d94e811dfce31636641765`, with T32/profile/wallet changes and Services parent `2f46444e058528e0c2a5041ac01e2f8fc12334a7`. The file digests below identify the actual review snapshot; the base SHA alone does not identify unpublished changes. Subsequent fixes need their ordinary exact-source qualification.
+**Source:** PR #90's reviewed lineage starts at `d56f70f8fb771359b3d94e811dfce31636641765`, with T32/profile/wallet changes and Services parent `2f46444e058528e0c2a5041ac01e2f8fc12334a7`. This source snapshot follows published candidate `3993b342ea4ef79426e5743552efb6a7d986c904` and includes the two compile corrections described in §6. The refreshed file digests below identify the actual reviewed bytes; a published parent SHA alone does not identify pending corrections. The corrected candidate still requires its ordinary exact-source native qualification.
 
 ## 1. Threat model and defensible claim
 
@@ -121,6 +121,7 @@ The final IBD flow runs synchronous index reset handlers before publishing ready
 | Property and encoding | Full-record canonical tree/domain/count and distinct binding games reviewed; retain T32 candidate without uniform whole-chain strength claim |
 | Dependency/API | Exact archives, contained arithmetic delta, seed/context/length/RNG/error/platform boundaries reviewed; qualify 0.1.3 natively |
 | Storage/composition | Accepted mergeset root, ownership/GC, original-byte checkpoint, import/rebuild/readiness and generation fence reviewed; no additional critical source finding |
+| Native compile follow-through | [Mining job 150888974954](https://github.com/qaspa-org/qaspa/actions/runs/49053839760/job/150888974954) exposed two type/borrow errors at `3993b342`: RocksDB `PrefixRange` now receives the same prefix as a byte slice, and the owned prepared tree update is extracted before moving its context's borrowed `GhostdagData`. These corrections preserve tree bytes and durable-write ordering; their refreshed source hashes are below. Native requalification of the corrected candidate is pending. |
 | Claims | Unsupported-platform seed expansion, incomplete transient erasure and unavailable full errata workbook recorded explicitly |
 | Evidence | Historical d56 and 0.1.2 results remain source-specific; Python arithmetic/reference passes are not native execution |
 
@@ -150,12 +151,12 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 | `consensus/core/src/hashing/pq_payment.rs` | `da93509a243e9e55cb8d05938f9ff18cc4e3a7078a74f7296268a12f662c2ed9` |
 | `crypto/hashes/src/hashers.rs` | `5d450d1bc57fa0d56a66163e059573d3939cda39ac4368ab15d900aab10fc933` |
 | `consensus/core/src/utxo/state_commitment.rs` | `4c149c7a70f1053a25690cc11992baab174acab0f8c9b97205a3363aa706a44f` |
-| `consensus/src/model/stores/utxo_tree.rs` | `5256e12b9b3ef62762cad2c2bbf3f6ca8bb17633d5eff151d552e8b18562c932` |
+| `consensus/src/model/stores/utxo_tree.rs` | `f6065d806ba5c2c4bf75d8052f7b4d216b6ecc7a2a81eb7d2c0e565c8045dab6` |
 | `consensus/src/model/stores/virtual_state.rs` | `69f4974ccad22929079c46338424e849204bfaf144ce4b8ceefd2a83a3625826` |
 | `consensus/src/model/stores/pruning_meta.rs` | `ca4d353691cb6eb7e798feec99ee94f15ee59ab9eedf06fd9c568aeffd65edc0` |
 | `consensus/src/model/stores/utxo_set.rs` | `c31e7342722956bc4f082fa30450fc82a6711b7601d1367fb09966b279ba95b3` |
 | `consensus/src/consensus/mod.rs` | `50e98a3c55f8f08c7401ef184d703f286d94e212118435ad5aa003e6caf7e64b` |
-| `consensus/src/pipeline/virtual_processor/processor.rs` | `8366b49938b93487fb899146e220287a50aa5a4f18b8506479ea13814e8580fa` |
+| `consensus/src/pipeline/virtual_processor/processor.rs` | `08c60c3e775333854eb91d705700a24d6640086adbcb8bd63ceacd50bc772a24` |
 | `consensus/src/pipeline/virtual_processor/utxo_validation.rs` | `deebebb7f134a73ac29b2433f49ba3c7dad4932c2ed609b5e59f73e9504cc13b` |
 | `consensus/src/pipeline/pruning_processor/processor.rs` | `da11a75e7f3b4ad7b67d1a9c79786629fb97bb704712a5cbcdf5a1a20b21f0b6` |
 | `consensus/src/processes/pruning_proof/apply.rs` | `05f031657c596646571c53d2f0087f2d35254cfac329328ef023f42bce1d7af9` |

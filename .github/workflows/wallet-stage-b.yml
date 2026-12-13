@@ -11,6 +11,7 @@ on:
       - 'consensus/core/src/config/**'
       - 'crypto/addresses/**'
       - 'kaspad/src/profile_report.rs'
+      - 'kaspad/src/profile_report/**'
       - '.github/workflows/wallet-stage-b.yml'
   workflow_dispatch:
   push:

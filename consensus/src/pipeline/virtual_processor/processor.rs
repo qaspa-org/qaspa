@@ -630,7 +630,9 @@ impl VirtualStateProcessor {
         accumulated_diff.with_diff_in_place(&ctx.mergeset_diff).unwrap();
 
         // Build the new virtual state
-        let tree_root = ctx.tree_update.as_ref().map(|update| update.root);
+        // Extract the owned delta before moving the GhostdagData borrowed by ctx.
+        let tree_update = ctx.tree_update;
+        let tree_root = tree_update.as_ref().map(|update| update.root);
         Ok((
             Arc::new(VirtualState::new(
                 virtual_parents,
@@ -645,7 +647,7 @@ impl VirtualStateProcessor {
                 virtual_daa_window.mergeset_non_daa,
                 virtual_ghostdag_data,
             )),
-            ctx.tree_update,
+            tree_update,
         ))
     }
 

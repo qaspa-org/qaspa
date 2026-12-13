@@ -182,7 +182,7 @@ impl DbUtxoTreeStore {
     fn queue(&self, limit: usize) -> StoreResult<Vec<(Box<[u8]>, Hash)>> {
         let prefix = prefix(GC);
         let mut options = ReadOptions::default();
-        options.set_iterate_range(rocksdb::PrefixRange(&prefix));
+        options.set_iterate_range(rocksdb::PrefixRange(prefix.as_slice()));
         self.db
             .iterator_opt(IteratorMode::From(&prefix, Direction::Forward), options)
             .take(limit)
@@ -423,7 +423,7 @@ mod tests {
     fn inventory(store: &DbUtxoTreeStore) -> HashMap<Hash, StoredNode> {
         let prefix = prefix(NODE);
         let mut options = ReadOptions::default();
-        options.set_iterate_range(rocksdb::PrefixRange(&prefix));
+        options.set_iterate_range(rocksdb::PrefixRange(prefix.as_slice()));
         store
             .db
             .iterator_opt(IteratorMode::From(&prefix, Direction::Forward), options)

@@ -3,7 +3,7 @@
 
 #[path = "../../../testing/fixtures/pq_payment.rs"]
 mod fixture;
-#[path = "../../../testing/fixtures/pq_profile.rs"]
+#[path = "../../../kaspad/src/profile_report/effective.rs"]
 mod profile_evidence;
 
 use kaspa_consensus_core::{
@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "corpus_sha256": format!("{:x}", Sha256::digest(fixture::JSON.as_bytes())),
             "build_mode": "release", "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
             "cpu": cpu, "toolchain": String::from_utf8(rustc.stdout)?.trim(),
-            "ml_dsa": "0.1.2", "pq_signature_cache": false,
+            "ml_dsa": "0.1.3", "pq_signature_cache": false,
             "effective_profile": profile_evidence::effective_profile(&params),
             "logical_cpus_available": std::thread::available_parallelism().map(|n| n.get()).ok(),
             "measurement_scope": "single-process uncached VM corpus; no relay, durable wallet or sustained TPS claim",

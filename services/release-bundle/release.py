@@ -39,7 +39,8 @@ PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixture
             "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
                    "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs",
-                   "kaspad/src/profile_report.rs", "consensus/core/src/utxo/state_commitment.rs")
+                   "kaspad/src/profile_report.rs", "kaspad/src/profile_report/effective.rs",
+                   "consensus/core/src/utxo/state_commitment.rs")
 FORMAT_SOURCES = ("wallet/core/src/storage/local/wallet.rs", "wallet/core/src/storage/local/payload.rs",
                   "wallet/core/src/storage/payment_keys.rs", "crypto/mldsa/src/payment.rs",
                   "consensus/src/consensus/factory.rs", "cli/src/main.rs")
