@@ -76,7 +76,7 @@ pub fn map_transaction_inputs(
     include_previous_outpoint: bool,
     include_signature_script: bool,
     include_sig_op_count: bool,
-    include_compute_budget: bool,
+    _include_compute_budget: bool,
 ) -> Option<Vec<SqlTransactionInput>> {
     (!transaction.inputs.is_empty()).then(|| {
         transaction
@@ -91,7 +91,7 @@ pub fn map_transaction_inputs(
                 sig_op_count: (include_sig_op_count && input.sig_op_count != 0).then_some(input.sig_op_count as i16),
                 previous_outpoint_script: None,
                 previous_outpoint_amount: None,
-                compute_budget: (include_compute_budget && input.compute_budget != 0).then_some(input.compute_budget as i16),
+                compute_budget: None, // Qaspa: local RpcTransactionInput has no compute_budget
                 covenant_id: None,
             })
             .collect()
@@ -103,8 +103,8 @@ pub fn map_transaction_outputs(
     include_amount: bool,
     include_script_public_key: bool,
     include_script_public_key_address: bool,
-    include_covenant_authorizing_input: bool,
-    include_covenant_id: bool,
+    _include_covenant_authorizing_input: bool,
+    _include_covenant_id: bool,
 ) -> Option<Vec<SqlTransactionOutput>> {
     (!transaction.outputs.is_empty()).then(|| {
         transaction
@@ -112,17 +112,15 @@ pub fn map_transaction_outputs(
             .iter()
             .enumerate()
             .map(|(i, output)| {
-                let covenant = output.covenant.as_ref().map(|n| n.0);
                 SqlTransactionOutput {
                     index: i as i16,
                     amount: include_amount.then_some(output.value as i64),
                     script_public_key: include_script_public_key.then_some(output.script_public_key.script().to_vec()),
                     script_public_key_address: include_script_public_key_address
                         .then(|| output.verbose_data.as_ref().unwrap().script_public_key_address.payload_to_string()),
-                    covenant_authorizing_input: include_covenant_authorizing_input
-                        .then(|| covenant.map(|v| v.authorizing_input as i16))
-                        .flatten(),
-                    covenant_id: include_covenant_id.then(|| covenant.map(|v| v.covenant_id.into())).flatten(),
+                    // Qaspa: local RpcTransactionOutput has no covenant
+                    covenant_authorizing_input: None,
+                    covenant_id: None,
                 }
             })
             .collect()
@@ -222,8 +220,8 @@ fn map_optional_transaction_inputs(
     include_previous_outpoint: bool,
     include_signature_script: bool,
     include_sig_op_count: bool,
-    include_compute_budget: bool,
-    include_covenant_id: bool,
+    _include_compute_budget: bool,
+    _include_covenant_id: bool,
 ) -> Option<Vec<SqlTransactionInput>> {
     (!transaction.inputs.is_empty()).then(|| {
         transaction
@@ -242,9 +240,9 @@ fn map_optional_transaction_inputs(
                     previous_outpoint_script: include_previous_outpoint
                         .then(|| utxo.script_public_key.as_ref().unwrap().script().to_vec()),
                     previous_outpoint_amount: include_previous_outpoint.then(|| utxo.amount.unwrap() as i64),
-                    compute_budget: (include_compute_budget && input.compute_budget != Some(0))
-                        .then(|| input.compute_budget.unwrap() as i16),
-                    covenant_id: include_covenant_id.then(|| utxo.covenant_id.map(|v| v.into())).flatten(),
+                    // Qaspa: local optional input/UTXO types have no compute_budget or covenant_id
+                    compute_budget: None,
+                    covenant_id: None,
                 }
             })
             .collect()
@@ -256,8 +254,8 @@ fn map_optional_transaction_outputs(
     include_amount: bool,
     include_script_public_key: bool,
     include_script_public_key_address: bool,
-    include_covenant_authorizing_input: bool,
-    include_covenant_id: bool,
+    _include_covenant_authorizing_input: bool,
+    _include_covenant_id: bool,
 ) -> Option<Vec<SqlTransactionOutput>> {
     (!transaction.outputs.is_empty()).then(|| {
         transaction
@@ -265,7 +263,6 @@ fn map_optional_transaction_outputs(
             .iter()
             .enumerate()
             .map(|(i, output)| {
-                let covenant = output.covenant.as_ref().and_then(|n| n.0.map(|c| c.0));
                 SqlTransactionOutput {
                     index: i as i16,
                     amount: include_amount.then(|| output.value.unwrap() as i64),
@@ -273,10 +270,9 @@ fn map_optional_transaction_outputs(
                     script_public_key_address: include_script_public_key_address.then(|| {
                         output.verbose_data.as_ref().unwrap().script_public_key_address.as_ref().unwrap().payload_to_string()
                     }),
-                    covenant_authorizing_input: include_covenant_authorizing_input
-                        .then(|| covenant.map(|v| v.authorizing_input as i16))
-                        .flatten(),
-                    covenant_id: include_covenant_id.then(|| covenant.map(|v| v.covenant_id.into())).flatten(),
+                    // Qaspa: local optional output has no covenant
+                    covenant_authorizing_input: None,
+                    covenant_id: None,
                 }
             })
             .collect()
