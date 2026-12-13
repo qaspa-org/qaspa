@@ -31,7 +31,13 @@ Later commits adapt this tree. They do not alter the pin. To review the local de
 
 ## Build
 
-Recorded after I0.3 in the I0 receipt (`docs/product/execution/RUST_INDEXER_I0_RECEIPT.md`) and summarised below once the build graph is committed.
+Details are in `docs/product/execution/RUST_INDEXER_I0_RECEIPT.md` §I0.3.
+
+- Workspace: this nested workspace, own `Cargo.lock`, `rust-toolchain.toml` 1.96.0 (unchanged). The Qaspa root workspace, its MSRV 1.88 and its lockfile are untouched.
+- Rusty Kaspa: upstream's git `v2.0.1` deps → Qaspa path crates `rpc/wrpc/client`, `rpc/core`, `crypto/hashes` (v1.1.0). 22 local `kaspa-*` crates, no git source, no duplicate.
+- Local source patch so far: `mapping/src/transactions.rs` maps Toccata-only `compute_budget`/`covenant*` to `None`; `kaspad` dev-only probe example (`examples/i0_rpc_probe.rs`).
+- Build: `cargo build --locked --release -p simply-kaspa-indexer` passes on Linux aarch64 and x86_64. It needs readable Git metadata (vergen-git2) until I5 replaces the build-identity seam.
+- Selected for I1+: transport gRPC (`kaspa-grpc-client`), acceptance API V2 `Full` without tip distance, storage A (existing Goose schema).
 
 ## Path dispositions (all 101 upstream paths)
 

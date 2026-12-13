@@ -86,7 +86,7 @@ These are the only Rusty Kaspa crates upstream names. Addresses, consensus-core,
 | Before patch | rustc 1.98.1 (Homebrew), macOS arm64 | `cargo check --locked --workspace` | **7 errors**, all E0609 in `mapping/src/transactions.rs` (lines 94×2, 115, 245, 246, 247, 268): no field `compute_budget` on `RpcTransactionInput`/`RpcOptionalTransactionInput`; `covenant` on `RpcTransactionOutput`/`RpcOptionalTransactionOutput`; `covenant_id` on `RpcOptionalUtxoEntry`. Other crates are blocked behind `mapping`. |
 | After patch | same | `cargo check --locked --workspace --all-targets` | **0 errors, 0 warnings** |
 | After patch | **rustc 1.96.0 (ac68faa20 2026-05-25), Linux aarch64**, `rust:1.96.0-bookworm` (`sha256:5e2214abe154…`) | `cargo metadata --locked`; `cargo build --locked --release -p simply-kaspa-indexer` | **PASS**, 0 errors, 0 warnings; exact commit `b0f04e09` from a clean self-contained clone (`dirty=0`); `cargo metadata --locked` OK; kaspa-\* in `cargo tree`: the 22 local v1.1.0 crates, no duplicates. `Finished release in 8m 54s`. Binary `simply-kaspa-indexer` 23,739,848 B, sha256 `06cd725ec1167f71d9551a01bd67f7a2331ef239bbe8eec4e1b6da2b22c4f5cd`, ELF aarch64 PIE, stripped; `--version` → `simply-kaspa-indexer b0f04e0`; links libssl.so.3/libcrypto.so.3 (native-tls), libgcc_s, libm, libc. |
-| After patch | rustc 1.96.0, **Linux x86_64** (same image, `--platform linux/amd64`) | same | RUNNING under Rosetta emulation when this section was committed; result appended below. |
+| After patch | rustc 1.96.0, **Linux x86_64** (same image, `--platform linux/amd64`) | same | **PASS**, 0 errors, 0 warnings, same exact commit `b0f04e09` (clean clone, `dirty=0`), Rosetta-emulated `linux/amd64`; `cargo metadata --locked` OK; same 22 local kaspa-\* crates, no duplicates; `Finished release in 13m 03s`. Binary 24,990,816 B, sha256 `d3ec4bea8cf95e41414c74504858c3cdd9bc65fa05793e2c9020536e36ada11b`, ELF x86-64 PIE, stripped; `--version` → `simply-kaspa-indexer b0f04e0`; links libssl.so.3/libcrypto.so.3, libgcc_s, libm, libc. The build is not bit-reproducible yet (no reproducibility flags; that belongs to I5). |
 
 **API mismatches between upstream's Rusty Kaspa v2.0.1 types and local v1.1.0.** Compile-time, fixed in I0.3: only the seven Toccata-only fields above. They map to `None`, the four flag parameters are renamed `_include_*`, and Core is not touched. Net mapping diff: +17/−21 lines. Source-level mismatches that compile but are wrong for Qaspa; they are I1/I2 work, observed in I0.4 where noted:
 1. `mapping` stores `script_public_key.script()` without the script **version**, and the address via `payload_to_string()`, which strips the `qaspa-dev1:` prefix (I0.4).
@@ -108,7 +108,7 @@ These are the only Rusty Kaspa crates upstream names. Addresses, consensus-core,
 - Ports: loopback only, scratch ports. No new port type: the pilot already runs both listeners.
 - Miner: `miner-agent --node-url grpc://127.0.0.1:36610 --payout-address <testing/fixtures/pq_payment_v1.json keys[0].address> --threads 2 --target-bps 1 --stats-port 0`, with real PoW.
 - Spends: the existing test-only `pq_pay` example (Core `PqPaymentSigner`, public corpus seeds, `testing/integration/examples/pq_pay.rs`). The signer is compile-time limited to Linux x86_64 (`crypto/mldsa/src/payment.rs:89`), so it was built for `linux/amd64` from the same source (`b0f04e09` root = `ab0b29e8`; sha256 `62d06e57…3a85`) and run with host networking. Payment 1: key0→key1, 1,234,567,891 sompi + change 3,165,332,109, fee 100,000, txid `080b60ff…542c`, spending coinbase `002d525d…86e1:0`. Payment 2 (chained): key1→key2, 1,000,000,000 + change 234,467,891, txid `0de6c8e7…f3b2`, spending `080b60ff…:0`.
-- Probe: `services/indexer/rust/kaspad/examples/i0_rpc_probe.rs` (commit `140ab6b2`), run as `cargo run --locked --example i0_rpc_probe -p simply-kaspa-kaspad -- {full|quiet|ibd} …`. Expected identity comes from local trusted `pq_devnet_params()` and `EXPECTED_GENESIS_HASH` (`1975a834…6cf8`, `services.env.example`), never from the response.
+- Probe: `services/indexer/rust/kaspad/examples/i0_rpc_probe.rs` (commit `140ab6b2`, paged V1/V2 in `8c34b763`), run as `cargo run --locked --example i0_rpc_probe -p simply-kaspa-kaspad -- {full|quiet|ibd} …`. Expected identity comes from local trusted `pq_devnet_params()` and `EXPECTED_GENESIS_HASH` (`1975a834…6cf8`, `services.env.example`), never from the response.
 - Nothing in node, consensus or protocol changed.
 
 | Check (both gRPC and wRPC/Borsh unless noted) | Result |
@@ -187,3 +187,88 @@ B cannot reuse the upstream insert SQL unchanged, because the composite arrays l
 **Decision: A** (keep the Goose schema, adapt the SQLx models/queries), the plan's default. No physical schema change and no migration. B is rejected on source/query analysis. **Isolated SQL probe: NOT RUN (not needed).** The decision does not depend on query timing, and A changes no schema. Touched upstream files under A: `database/src/models/*` (field seam: hex hash type, Qaspa rows), `database/src/query/{insert,select,upsert,misc,delete}.rs` (Qaspa tables; caller transaction), `database/src/client.rs` (no auto-DDL, schema-range check, writer lock/fence). Upstream `common.rs` batch/bind helpers and the SQLx pool are reused. `migrations/schema/*.sql` stay reference-only.
 
 **I0.5 result: PASS (decision A recorded; no schema change, single Goose owner).**
+
+## I0.6 Re-estimate against the actual seams
+
+**Measured base.** Upstream v2.3.1-beta1 has 4,452 nonblank Rust lines in 65 files. Of these, about 1,390 are excluded from the runtime and are not adaptation work: `web/*` ~900, `prune.rs` 234, plus pruning in `query/delete.rs`. The Python writer at #84 has 1,990 nonblank production lines: BlocksProcessor 352, VirtualChainProcessor 293, KaspadMultiClient 217, stealth_enricher 190, TxAddrMappingUpdater 187, KeyValueStore 164, KaspadThread 157, main 155, dbsession 118, SourceFollower 54, KaspadClient 53, Event 26, config 24. Tests: 152 definitions in 16 files. **125 of them (2,703 nonblank lines) are white-box**: they import Python modules (`test_accepted_state_db` 26, `test_recovery_db` 40, `test_chain_identity` 23, `test_kaspad_channel` 8, `test_models` 13, `test_stealth_enricher` 15). 27 are black-box (live_api 7, live_h4 1, live_integrated 6, live_money 5, live_node 1, live_reorg 2, backup_restore 5) and can run against the Rust process with the existing oracle.
+
+### Seam map (F-IDs → actual upstream file → I0 evidence → slice)
+
+| F-IDs | Actual seam in `services/indexer/rust/` | I0 evidence that changes the work | Slice |
+|---|---|---|---|
+| F01, F03 | `cli/src/cli_args.rs` (210), `indexer/src/main.rs` (239), `settings.rs` | Upstream flags for exclude/disable/prune/initialize/upgrade must be refused. Qaspa env (SQL_URI→DATABASE_URL, KASPAD_HOST_n, EXPECTED_GENESIS_HASH, ADDRESS_PROFILE, ENABLE_*) replaces `--network`/`--rpc-url` | I1 |
+| F02, F58 | `database/src/client.rs` (304) | `create_schema` runs unconditionally at `main.rs:63`: remove it and add a read-only Goose version-range check. Storage A (I0.5) | I1 |
+| F04, F05 | `database/src/client.rs` | No upstream equivalent. Port the dedicated lock session and fence (dbsession 118 lines Python) | I1 (+ used by I2–I4) |
+| F06, F07, F09, F12 | `indexer/src/vars.rs` (15), `main.rs`, `kaspad/src/manager.rs` | `verify_pq_identity(chain, genesis)` exists locally and PASSes; genesis is served parentless; `getBlockDagInfo.network` = `devnet` only (no identity). Binding/bootstrap logic is still to be ported | I1 |
+| F08, F10, F11, F13, F14 | `kaspad/src/manager.rs` (68) | **Transport = gRPC** (I0.4): `GrpcClient` implements the same `RpcApi`, so the upstream call sites stay. `is_synced` is true at 292/845 blocks during IBD, and an unsynced node returns `Ok(empty)` deltas: classification must use the cursor/sink, not `is_synced` | I1 |
+| F15–F18, F21, B02, B03, B08 | `indexer/src/blocks/{fetch_blocks,process_blocks}.rs` (322), `transactions/process_transactions.rs` (233) | getBlocks over gRPC equals wRPC byte for byte. One raw unit; drop the VCP wait (B08); idle flush | I2 |
+| F19, F20, F22–F27, B14, B15 | `mapping/src/{blocks,transactions,mapper}.rs` (630), `database/src/models/*` (~250) | Prefix lost by `payload_to_string`; script version dropped; 0→NULL for NOT NULL columns; `i16` indexes vs `INT`; parent levels; `difficulty`; hex keys. Compact PQ output = `PubKeyMLDSAHash`, script v1, 32 B, local `extract_script_pub_key_address` == node verbose address | I2 |
+| F17, F21, F34–F45 SQL | `database/src/query/{insert,select,upsert,misc,delete}.rs` (452) | Storage A: SQL for Qaspa tables, caller transaction, `transaction_blocks` kept | I2/I3 |
+| F31–F36, F46, B10, B11 | `indexer/src/virtual_chain/*` (350), `checkpoint.rs` (101) | V2 `Full` selected (equal to V1 on 3,120 chain blocks, 2 pages; the node batch cap of 2,480 makes every response a prefix). V2 with `min_confirmation_count=10` (upstream default) withholds 11 of 47 chain blocks, so use none. Quiet tip and unknown start behave as I0.4 shows | I3 |
+| F37–F40 | new accepted-effect SQL in `virtual_chain/accept_transactions.rs` | No upstream analogue (upstream v2 has no UTXO/address amounts): ported from VirtualChainProcessor 293 lines | I3 |
+| F41–F43 | mapper pass in `database/query` + `vars.rs` | V2 resolves prevouts only for **accepted** txs; `tx_id_address_mapping` also covers observed/unaccepted txs and late prevouts, so the mapper stays (D2 asks whether V2 data may simplify it) | I4 |
+| F44–F46, F51 | `vars.rs`, `checkpoint.rs`, `signal/src/signal_handler.rs` (75), `main.rs` | Coverage/capabilities and bounded shutdown; IBD/lag evidence above | I4 |
+| F28–F30 (stealth compat) | mapping + insert | Shipped `ENABLE_STEALTH_INDEXING=false`; see owner decision D3 | I2/I3 (conditional) |
+| F47–F50 | Go API, Socket.IO, Explorer (unchanged) | Storage A keeps every query; #90 adds a reader of `blocks.difficulty` | none (consumers) |
+| F52–F56 | release-bundle, Dockerfiles, Compose, run.sh/integrated.sh, CI | vergen needs Git metadata or a Qaspa build receipt; Rust 1.96 toolchain in the CI/release image; Compose node has no Borsh listener (irrelevant with gRPC) | I5 |
+| F57, F60 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `UPSTREAM.md` | Done in I0.2/I0.3 | I0 |
+| F59 | upstream queues/batches | not measured (G6) | I6 |
+
+**B01–B15:** classified in the preservation matrix and unchanged by I0. I0 adds evidence for B02/B10 (V1/V2 and the unknown-start error), B08 (the raw↔VCP wait is removed in I2), B14 (local `parents_by_level` compiles; levels are needed), B15 (compiled after the Toccata-field patch; I0.3) and B06/B12/B13 (excluded web/prune paths).
+
+**Tests:** the 27 black-box definitions are reused against the Rust process. The 125 white-box definitions need Rust integration tests (`cargo test` against a disposable PostgreSQL with ported fixture builders) that assert the same meaning. Tβ01–Tβ09 from the test ledger are covered inside those ports; they are not additional tests.
+
+### Updated budget (new/modified nonblank handwritten lines)
+
+| Slice | Plan | I0 re-estimate | Concrete drivers |
+|---|---:|---:|---|
+| I0 | 250–500 | **+327/−24 actual** | Build fix +21/−24 (`Cargo.toml` +4/−3, mapping +17/−21); dev-only probe example (295) and its dev-dependency manifest lines; within 250–500 |
+| I1 | 400–800 | 500–850 | gRPC swap is small (same `RpcApi`), but classification/epoch/failover (KaspadMultiClient 217 + KaspadThread 157 Python), lock/fence (118), binding (part of KeyValueStore 164), config refusal and removing auto-DDL are not in upstream |
+| I2 | 800–1,600 | 900–1,400 | Storage A: models + hex hash type, 6 table inserts in one caller transaction, mapper field fixes listed in I0.3/I0.5, raw unit and idle flush |
+| I3 | 800–1,500 | 800–1,500 | Accepted effects have no upstream analogue (UTXO/spend/address/chain flags/coverage/cursor in one transaction) |
+| I4 | 550–1,000 | 550–1,000 | Mapper counters/overflow (TxAddrMappingUpdater 187), coverage/capabilities, source loss, shutdown |
+| I5 | 450–850 | 500–900 | + build-metadata seam (vergen) and the 1.96 toolchain in the existing release/CI images |
+| **I0–I5** | **3,250–6,250** | **3,550–5,950** | |
+| I6 | 1,600–3,000 | 2,000–3,300 | 125 white-box Python definitions (2,703 lines) need Rust assertions; black-box reuse |
+| **Total** | **4,850–9,250** | **5,550–9,250** (point ~7.4k) | |
+
+Excluded upstream code removed from the runtime path (`web/*`, `prune.rs`, pruning SQL, auto-DDL, resolver), unchanged upstream lines, the lockfile and docs are reported separately and are not counted.
+
+**Stop-condition check:**
+- Projected total stays under ~9.3k.
+- No physical schema change (storage A).
+- No whole-workspace upgrade (nested 1.96 toolchain, local v1.1.0 crates, root untouched).
+- No shared crate change.
+
+**No STOP.** The I6 high end leaves little margin, so options D2 and D3 below are the levers that keep it inside the envelope.
+
+**I0.6 result: PASS (single budget updated; within envelope).**
+
+## I0 summary and open owner decisions
+
+| Gate item | Result | Chosen path / evidence |
+|---|---|---|
+| I0.1 baseline | PASS (final merged baseline PENDING) | #55 `2f46444e`, #84 `4a40e1d9` = plan SHAs; no new path; two #55 findings open; #90/#93 watch |
+| I0.2 import | PASS | `8a98dd1e` subtree = tree `2ccdca15…` (commit `5e7ffb7e`, v2.3.1-beta1); `UPSTREAM.md` with 101 dispositions |
+| I0.3 build | PASS | Nested workspace, Rust 1.96.0, local v1.1.0 crates, 7→0 errors, 0 warnings; Linux aarch64 and x86_64 locked release builds of `b0f04e09` |
+| I0.4 RPC | PASS (3 sub-items NOT RUN) | **gRPC** (`kaspa-grpc-client`) + **V2 Full, no tip distance** |
+| I0.5 SQL | PASS | **Storage A** (Goose schema unchanged; `transaction_blocks` kept); SQL probe not needed |
+| I0.6 estimate | PASS | 5,550–9,250 (point ~7.4k), no STOP condition |
+
+**Decisions for the owner / S before I1 (none blocks I0):**
+- **D1 Baseline timing.** I1 production edits wait for the squash-merged #55/#84 (plan §1.1). Then refresh I0.1/I0.5 and the F/test ledger, and re-run the identity probe if #90/#93 merge.
+- **D2 Mapper.** Keep the late-prevout/overflow mapper (default; covers unaccepted and late inputs). Using V2-resolved prevouts would only simplify the accepted-spend path. Replacing the mapper would need the proof that implementation-and-sync §4.7 requires.
+- **D3 Stealth compatibility ingestion.** Either port the version-16 parse and late-row path (F28–F30; ~200–350 lines incl. tests) or have the Rust writer **refuse** `ENABLE_STEALTH_INDEXING=true` before writing. The shipped Stage B profile has it false, and acceptance-side flag updates stay. Refusing reduces I2/I6 and keeps the envelope margin.
+- **D4 Build identity.** Upstream's vergen-git2 build fails without Git metadata, and its version string is the Qaspa describe. I5 must pick one: supply Git metadata in the sealed build, or replace it with the existing Qaspa source/build receipt (`cli/build.rs` ADAPT IF NEEDED).
+- **D5 Toolchain/lock policy.** The nested workspace pins Rust 1.96.0 (root stays MSRV 1.88). Release/CI images need 1.96. 241 shared third-party crates resolve at versions other than the root lock. Accept as is, or align the nested lock to root versions in I1.
+- **D6 Probe.** Keep `kaspad/examples/i0_rpc_probe.rs` (dev-only) as I1 transport evidence, or remove it once I1's real identity tests exist.
+
+**NOT RUN in I0, with reasons:**
+- Live `ConsensusInTransitionalIbdState`: needs a pruning-point IBD; source-verified only.
+- Live reorg/removed-chain V1-vs-V2 comparison: shared node code; covered by the I3 reorg tests.
+- Isolated SQL probe: not needed for the A/B decision.
+- Running the probe on Linux x86_64: the probe and node ran on macOS arm64, while the Linux builds and the PQ payment signer were x86_64/aarch64 Linux.
+- Rust binary execution against a node or DB: no adaptation exists yet (I1+).
+- Any F01–F60 behaviour or the 152 named tests on Rust: they start in I1–I6.
+- G6 performance.
+- Upstream three-way update exercise: I6.4.
