@@ -10,7 +10,10 @@ Supported target: Ubuntu 24.04, x86_64, systemd, one host, one administrator. Th
 Mining: the node + Bridge role is in section 9. The installed fit proves the software route with `miner-agent
 --mining-mode bridge` and a node-template oracle: a submit that the Bridge accepted, a block that the node has, and
 matching API and page counters. That is a **network-valid fixture block**, not an ordinary CPU share at the Bridge's
-difficulty (still **NOT RUN**), not physical-device qualification and not a spendable reward. ASIC is out of scope here.
+difficulty, not physical-device qualification and not a spendable reward. ASIC is out of scope here. The ordinary CPU
+share stays **NOT RUN**: the Bridge's easiest share target is 2^224−1 (difficulty floor 1 in the unchanged `bridge/`),
+so one share costs about 2^32 kHeavyHash evaluations on average, which a CPU on the 4-vCPU CI VM does not reliably
+reach within a bounded fit step.
 
 ## 0. Prerequisites
 
@@ -216,8 +219,8 @@ commands, but never with Cockpit stopped.
 **Node + Bridge (optional).** On the page: **Set up Bridge**, then **Start Bridge**. Expected: the Bridge is `running`,
 its stats are observed, and the payout addresses are shown in full. The Stratum listener opens only when the node is
 synced. Software mining through the Bridge is proved in the fit only as a network-valid fixture block with the
-node-template oracle (see the top); an ordinary CPU share at the Bridge's difficulty is **NOT RUN**. ASIC: out of
-scope.
+node-template oracle (see the top); an ordinary CPU share at the Bridge's difficulty is **NOT RUN**, even with
+`min_share_diff=1` (see the top for why). ASIC: out of scope.
 
 ## 10. Remove only your own test resources
 
@@ -253,12 +256,22 @@ Never remove these while the instance exists. They are its state, and an update 
 Also never remove anything you did not create, even under the same paths or names. Never use `pkill`, `killall`, a
 glob such as `rm -rf /var/tmp/qaspa-*`, or `prune`.
 
-How CI does the same: the fit job records every resource it creates in a run manifest
-(`/var/tmp/qaspa-fit-run-<run>/manifest.jsonl`, `operator/fit/run_manifest.py`). Its last step removes exactly those
-resources: the two fit accounts, the fixture miner unit and directory, and the verified DEST. Before that, the step
-checks three things. Foreign sentinels planted before the run survive: a `/var/tmp/qaspa-fit-foreign.*` directory, a
-running non-Qaspa unit, and `/opt/qaspa/foreign-sentinel`. A second concurrent run survives. A tampered manifest is
-refused. The installed instance must be unchanged afterwards (`operator/fit/cleanup_checks.sh`).
+How CI does the same: the fit job and the update job each record every resource they create in a run manifest
+(`/var/tmp/qaspa-fit-run-<run>/manifest.jsonl`, `operator/fit/run_manifest.py`). A cleanup step near the end of each job
+removes exactly the open entries: in the fit job the two fit accounts, the fixture miner unit and directory, and the
+verified DEST; in the update job the verified DEST of A and the fixture miner unit and directory (`update_checks.sh`
+records its own scratch directories and removes them itself). The step checks three things. Foreign sentinels planted
+before the run survive: a `/var/tmp/qaspa-fit-foreign.*` directory, a running non-Qaspa unit, and
+`/opt/qaspa/foreign-sentinel`. A second concurrent run survives. A tampered manifest is refused. Afterwards nothing
+recorded remains and the installed instance is unchanged (`operator/fit/cleanup_checks.sh`).
+
+The cleanup step also runs after a failed or cancelled step (`if: always()`). It is a separate step, so it cannot make a
+failed job pass, and a failing cleanup fails a job that had passed. After a failure, the open entries are whatever the
+run had created when it stopped. Each must be removed or already absent, and nothing recorded may remain. The
+sentinels, the installed instance's files and the concurrent run must be unchanged. Push runs exercise only the
+passing path. The after-failure path runs in CI only on a manual dispatch with `inject_failure=fit` or
+`inject_failure=update`, which fails that job on purpose once its fixtures exist. No such run is recorded yet, so the
+cleanup after a failed CI job is **NOT RUN**.
 
 ## 11. What to record (the independent human run)
 
