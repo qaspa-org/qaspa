@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from fit_e2e import Fit, PlaywrightTimeout, expect, sync_playwright
+from fit_e2e import Fit, sync_playwright
 
 
 class RebootFit(Fit):
@@ -44,42 +44,50 @@ class RebootFit(Fit):
                    self.receipt["blocked_external_requests"])
 
     def ensure_admin(self, page, password):
-        """The guest's admin has passwordless sudo, so Cockpit's "Limited access" dialog may not ask for a password;
-        handle both forms of the dialog (fit_e2e.py's host asks for one)."""
-        limited = page.get_by_role("button", name="Limited access")
-        try:
-            limited.wait_for(timeout=8_000)
-        except PlaywrightTimeout:
-            self.receipt["admin_access_path"] = "granted at login"
-            return
-        limited.click()
+        """Administrative access through Cockpit's own elevation, observed explicitly; FAIL if neither the elevated state
+        nor the actual auth dialog arrives within the bound. The guest's admin has passwordless sudo, so Cockpit may
+        only confirm ("You now have administrative access." with Close) instead of asking for the password; a password
+        prompt is answered with the login password. Nothing is inferred from a button being absent."""
         granted = page.get_by_role("button", name="Administrative access")
-        secret = page.locator("input[type=password]")
-        authenticate = page.get_by_role("button", name="Authenticate")
-        done = page.get_by_role("dialog").get_by_role("button", name="Close")
-        path = None
-        deadline = time.time() + 30
-        while time.time() < deadline and not granted.is_visible() and not (done.count() and done.first.is_visible()):
-            if secret.is_visible():
-                secret.fill(password)
-                authenticate.click()
-                path = "enabled via 'Limited access' -> sudo password"
-            elif authenticate.is_visible() and authenticate.is_enabled():
-                authenticate.click()
-                path = "enabled via 'Limited access' -> Authenticate (passwordless sudo)"
-            time.sleep(0.5)
-        # Passwordless sudo: the dialog only says "You now have administrative access." and offers Close.
-        deadline = time.time() + 10
-        while time.time() < deadline and page.get_by_role("dialog").count():
-            if done.count() and done.first.is_visible():
-                path = path or "enabled via 'Limited access' (passwordless sudo: 'You now have administrative access.' -> Close)"
-                done.first.click()
+        limited = page.get_by_role("button", name="Limited access")
+        dialog = page.get_by_role("dialog")
+        secret = dialog.locator("input[type=password]")
+        authenticate = dialog.get_by_role("button", name="Authenticate")
+        close = dialog.get_by_role("button", name="Close")
+        seen = []
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            if dialog.count() and dialog.first.is_visible():
+                text = " ".join(dialog.first.inner_text().split())
+                if secret.count() and secret.first.is_visible() and "password" not in seen:
+                    secret.first.fill(password)
+                    authenticate.click()
+                    seen.append("password")
+                elif "You now have administrative access" in text and close.count() and close.first.is_visible():
+                    seen.append(f"dialog: {text[:120]}")
+                    close.first.click()
+                elif authenticate.count() and authenticate.first.is_visible() and authenticate.first.is_enabled() \
+                        and "authenticate" not in seen:
+                    authenticate.first.click()
+                    seen.append("authenticate")
+            elif granted.count() and granted.first.is_visible():
+                break
+            elif limited.count() and limited.first.is_visible() and "limited" not in seen:
+                limited.first.click()
+                seen.append("limited")
             time.sleep(0.3)
-        if not granted.is_visible():
-            self.screenshot(page, "admin-access-dialog")
-        expect(granted).to_be_visible(timeout=5_000)
-        expect(page.get_by_role("dialog")).to_have_count(0, timeout=5_000)
-        self.receipt["admin_access_path"] = path or "enabled via 'Limited access' (no further prompt)"
+        else:
+            self.screenshot(page, "admin-access-not-observed")
+            raise AssertionError(f"administrative access not observed within 60 s (steps: {seen})")
+        if "limited" not in seen:
+            path = "Administrative access shown after login (Cockpit elevated the session at login)"
+        elif "password" in seen:
+            path = "'Limited access' -> sudo password prompt answered -> Administrative access"
+        else:
+            path = f"'Limited access' -> {'; '.join(x for x in seen if x != 'limited')} -> Administrative access"
+        self.receipt["admin_access_path"] = path
+        self.check("Cockpit shows Administrative access (observed in the shell, no dialog left open)",
+                   granted.first.is_visible() and not (dialog.count() and dialog.first.is_visible()), path)
 
     def boot_id(self):
         return self.sh("cat", "/proc/sys/kernel/random/boot_id").stdout.strip()
