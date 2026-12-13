@@ -68,7 +68,7 @@ const Dashboard = () => {
         <SearchBox value={search} onChange={setSearch} className="w-full py-3" />
       </div>
 
-      <div className="grid w-full grid-cols-2 gap-2 rounded-4xl bg-white p-4 sm:p-8 lg:grid-cols-4 dark:bg-slate-800">
+      <div className="grid w-full grid-cols-1 gap-2 rounded-4xl bg-white p-4 sm:grid-cols-2 sm:p-8 lg:grid-cols-4 dark:bg-slate-800">
         <Card
           title="Node DAA score"
           value={count(coverage?.node_virtual_daa_score, "The API has no verified node connection.")}
