@@ -173,7 +173,7 @@ def record(cp, name, value):
     cp["results"][name] = value
 
 
-def test_payload_bytes_agree_with_node_at_checkpoint(cp):
+def check_payload_bytes_at_checkpoint(cp):
     # RPC supplies hex, not UTF-8. Compare every stored transaction to the independent node observation,
     # including real coinbase payloads and ordinary payments, at every existing restart/reorg/backfill checkpoint.
     expected = {txid: bytes.fromhex(tx["payload"]).hex() for txid, tx in cp["oracle"].txs.items()}
@@ -284,6 +284,7 @@ def test_postgresql_equals_the_oracle(cp):
     assert not identity.pop(KeyValueStore.INCOMPLETE_KEY), sql["identity"]  # unset or empty: complete coverage
     assert identity == {"network_name": cp["network"], "history_start_hash": GENESIS, "history_from_genesis": "true"}
     record(cp, "sql", {k: len(sql[k]) for k in ("blocks", "raw", "accepted", "unspent", "spent", "history")})
+    check_payload_bytes_at_checkpoint(cp)
 
 
 def check_rest(oracle, rest):
