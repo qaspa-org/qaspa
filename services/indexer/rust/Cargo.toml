@@ -35,6 +35,10 @@ simply-kaspa-kaspad = { path = "kaspad" }
 kaspa-wrpc-client = { path = "../../../rpc/wrpc/client" }
 kaspa-rpc-core = { path = "../../../rpc/core" }
 kaspa-hashes = { path = "../../../crypto/hashes" }
+# Qaspa I0.4 probe only (kaspad dev-dependencies), same local graph
+kaspa-grpc-client = { path = "../../../rpc/grpc/client" }
+kaspa-consensus-core = { path = "../../../consensus/core" }
+kaspa-txscript = { path = "../../../crypto/txscript" }
 tokio = { version = "1.52.3", features = ["default", "signal"] }
 tokio-cron-scheduler = "0.15.1"
 futures-util = { version = "0.3.32", default-features = false }
