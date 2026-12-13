@@ -76,8 +76,13 @@ the trust anchor is the SHA-256 of `artifact-inputs.sha256`, printed by the buil
 
 ## Verify
 
+Installers start with RUNBOOK.md §1 `fetch`: `verify_bundle` checks the seal against the independently obtained
+value and every member against the seal before any Python of the bundle runs, then runs the bundled verifier. The
+first command below starts Python from the bundle itself, so it is only a recheck of an extraction that `fetch`
+already authenticated (RUNBOOK.md `verify`), never the first check of a downloaded bundle.
+
 ```bash
-python3 -I -B services/release-bundle/release.py verify --bundle B --expect-commit SHA   # installer, no checkout
+python3 -I -B services/release-bundle/release.py verify --bundle B --expect-commit SHA   # recheck after `fetch`
 python3 -I -B services/release-bundle/release.py verify --bundle B --repo .              # clean checkout of SHA
 ```
 

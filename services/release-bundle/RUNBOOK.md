@@ -409,6 +409,11 @@ To make the restored database the live one: stop `api` and `indexer`, replace `s
    the stored cursor.
 4. Restart `indexer`, then `api`, `socket`; run `check`.
 
+`start-node`, `wait-indexed`, `check`, `start-socket` and `resume-restored` do not read `services.env`: they use
+`NODE_RPC` from `ops.sh` (`127.0.0.1:16610`). Keep the replacement on that same loopback RPC port (stop the old node
+first), or, if it must listen elsewhere, add `NODE_RPC=<host:port>` right after the `. ops.sh` line of each of those
+steps. Otherwise Socket.IO follows the old endpoint and `check` compares the cursor with a node that is gone.
+
 A node that was killed abruptly restarts on its own appdir with `start-node`; the indexer and API reconnect by
 themselves. Run `wait-indexed` and `check` afterwards.
 
