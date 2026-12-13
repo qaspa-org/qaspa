@@ -2,7 +2,7 @@ import KasLink from "./KasLink";
 import PageTable from "./PageTable";
 import { Amount } from "./components/Amount";
 import { IndexTag } from "./components/Tag";
-import { LatestTransactions } from "./components/LatestTransactions";
+import { ExplorerGraphPreview, ExplorerLatestTransactions, useExplorerDag } from "./components/ExplorerLive";
 import SearchBox from "./header/SearchBox";
 import { useBlocks } from "./hooks/useBlocks";
 import { useHashrate } from "./hooks/useHashrate";
@@ -44,6 +44,7 @@ const Dashboard = () => {
   const fundsClaim = !!identity && state === "ready" && balanceLabel(state, ready, 1n, true) === null;
   const allowRetained = fundsClaim || (!!identity && (state === "stale" || state === "node_unavailable" || state === "unavailable"));
   const supply = useRetainedSupply(identity, fundsClaim, allowRetained, current);
+  const dag = useExplorerDag(identity && profile ? coverage?.history_start_hash : undefined);
 
   return (
     <>
@@ -122,6 +123,7 @@ const Dashboard = () => {
         />
       </div>
 
+      <ExplorerGraphPreview state={dag}/>
       <div className="grid w-full grid-cols-1 gap-2 xl:grid-cols-2">
         <div className="rounded-4xl bg-white p-4 sm:p-8 dark:bg-slate-800">
           <h2 className="mb-2 text-xl">Latest blocks</h2>
@@ -137,7 +139,7 @@ const Dashboard = () => {
             ])}
           />
         </div>
-        <LatestTransactions identity={identity} current={state === "ready"} />
+        <ExplorerLatestTransactions state={dag}/>
       </div>
     </>
   );

@@ -208,14 +208,40 @@ test("an explicit reload after missed socket hints shows the authoritative REST 
 
 // The Dashboard's indexed supply is an indexed REST view: it follows real accepted rewards from socket hints alone.
 test("dashboard indexed supply follows real rewards from socket hints without a reload", async ({ page, request }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
   const apiSupply = async () => {
     const r = await request.get(`${apiBase}/info/coinsupply`);
     expect(r.status()).toBe(200);
     return formatSompi(parseSompi((await r.json()).circulatingSompi), { group: true, minDecimals: 2 });
   };
   const shown = () => page.getByTestId("indexed-supply").textContent({ timeout: 1_000 });
+  const observedGraphs: string[][] = [];
+  page.on("response", async (response) => {
+    if (response.ok() && new URL(response.url()).pathname.endsWith("/api/landing-dag")) {
+      const snapshot = await response.json().catch(()=>null);
+      if (Array.isArray(snapshot?.blocks)) {
+        observedGraphs.push(snapshot.blocks.map((b:{hash:string})=>b.hash).sort());
+        if (observedGraphs.length>16) observedGraphs.shift();
+      }
+    }
+  });
   await page.goto("/");
+  const preview = page.locator("#explorer-live-dag");
+  await preview.scrollIntoViewIfNeeded();
+  const graph = preview.locator('canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]');
+  await expect(graph).toBeVisible({timeout:60_000});
+  await expect(async () => {
+    const rendered = JSON.parse((await graph.getAttribute("data-rendered-graph")) ?? "{}");
+    expect(observedGraphs.some(hashes=>JSON.stringify(hashes)===JSON.stringify(rendered.hashes))).toBe(true);
+  }).toPass({timeout:30_000});
+  const initialHashes: string[] = JSON.parse((await graph.getAttribute("data-rendered-graph"))!).hashes;
+  const fullPage = page.waitForEvent("popup");
+  await preview.getByRole("link",{name:"Explore BlockDAG"}).click();
+  const full = await fullPage;
+  await expect(full).toHaveURL(/\/dag\/?$/);
+  await expect(full.locator('canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]')).toBeVisible({timeout:60_000});
+  await expect(full.getByRole("dialog")).toHaveCount(0);
+  await full.close();
   let before = "";
   await expect(async () => {
     before = (await shown()) ?? "";
@@ -237,7 +263,7 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
     await route.continue().catch(() => undefined); // checkpoint cancellation may have discarded this request
   };
   await page.route("**/info/coinsupply", hold);
-  await page.route("**/transactions/search**", hold);
+  await page.route("**/api/landing-dag", hold);
   try {
     // Take the exact baseline once interception is installed.
     first = await feed.first().getByRole("link").getAttribute("href");
@@ -255,9 +281,14 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
   } finally {
     release();
     await page.unroute("**/info/coinsupply", hold);
-    await page.unroute("**/transactions/search**", hold);
+    await page.unroute("**/api/landing-dag", hold);
   }
   await expect.poll(() => feed.first().getByRole("link").getAttribute("href"), { timeout: 120_000 }).not.toBe(first);
+  await preview.scrollIntoViewIfNeeded();
+  await expect(async()=>{
+    const next = JSON.parse((await graph.getAttribute("data-rendered-graph")) ?? "{}");
+    expect(next.hashes.some((h:string)=>!initialHashes.includes(h))).toBe(true);
+  }).toPass({timeout:120_000});
   await expect(async () => {
     const now = await shown();
     expect(now).not.toBe(before);

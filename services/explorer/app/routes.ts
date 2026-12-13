@@ -2,6 +2,7 @@ import { index, route, type RouteConfig } from "@react-router/dev/routes";
 
 export default [
   index("routes/home.tsx"),
+  route("dag", "./routes/dag.tsx"),
   route("blocks", "./routes/blocks.tsx"),
   route("blocks/:blockId", "./routes/blockdetails.tsx"),
   route("blocks/:blockId/stealth", "./routes/blockstealth.tsx"),

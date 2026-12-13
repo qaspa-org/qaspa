@@ -391,31 +391,58 @@ func (c *Client) GetMempoolSize(ctx context.Context) (int, error) {
 }
 
 // GetNetworkHashRate returns the estimated network hash rate.
-func (c *Client) GetNetworkHashRate(ctx context.Context, windowSize uint32) (uint64, error) {
-	msg := &protowire.KaspadMessage{
+func networkHashRateRequest(windowSize uint32) *protowire.KaspadMessage {
+	return &protowire.KaspadMessage{
 		Payload: &protowire.KaspadMessage_EstimateNetworkHashesPerSecondRequest{
 			EstimateNetworkHashesPerSecondRequest: &protowire.EstimateNetworkHashesPerSecondRequestMessage{
 				WindowSize: windowSize,
-				StartHash:  "", // Empty = from tip
+				StartHash: "",
 			},
 		},
 	}
+}
 
-	resp, err := c.send(ctx, msg)
-	if err != nil {
-		return 0, err
+func parseNetworkHashRate(resp *protowire.KaspadMessage) (uint64, error) {
+	if resp == nil { return 0, fmt.Errorf("empty response") }
+	rate := resp.GetEstimateNetworkHashesPerSecondResponse()
+	if rate == nil { return 0, fmt.Errorf("unexpected response type") }
+	if rate.Error != nil { return 0, fmt.Errorf("kaspad error: %s", rate.Error.Message) }
+	return rate.NetworkHashesPerSecond, nil
+}
+
+func (c *Client) GetNetworkHashRate(ctx context.Context, windowSize uint32) (uint64, error) {
+	resp, err := c.send(ctx, networkHashRateRequest(windowSize))
+	if err != nil { return 0, err }
+	return parseNetworkHashRate(resp)
+}
+
+// GetVerifiedNetworkHashRate samples the same estimator on a separate RPC
+// stream. Cancelling an optional metric cannot retire the readiness stream.
+// Identity and the estimate are observed on this one stream, not inferred
+// from another connection.
+func (c *Client) GetVerifiedNetworkHashRate(ctx context.Context, network, genesis string, windowSize uint32) (uint64, error) {
+	if network == "" || genesis == "" { return 0, fmt.Errorf("node identity unavailable") }
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := protowire.NewRPCClient(c.conn).MessageStream(ctx)
+	if err != nil { return 0, err }
+	defer stream.CloseSend()
+	request := func(msg *protowire.KaspadMessage) (*protowire.KaspadMessage, error) {
+		if err := stream.Send(msg); err != nil { return nil, err }
+		return stream.Recv()
 	}
-
-	hashRateResp := resp.GetEstimateNetworkHashesPerSecondResponse()
-	if hashRateResp == nil {
-		return 0, fmt.Errorf("unexpected response type")
-	}
-
-	if hashRateResp.Error != nil {
-		return 0, fmt.Errorf("kaspad error: %s", hashRateResp.Error.Message)
-	}
-
-	return hashRateResp.NetworkHashesPerSecond, nil
+	gen, err := request(&protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetBlockRequest{
+		GetBlockRequest: &protowire.GetBlockRequestMessage{Hash: genesis, IncludeTransactions: false},
+	}})
+	if err != nil { return 0, err }
+	dag, err := request(&protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetBlockDagInfoRequest{
+		GetBlockDagInfoRequest: &protowire.GetBlockDagInfoRequestMessage{},
+	}})
+	if err != nil { return 0, err }
+	if _, err := verifiedNodeDAA(dag.GetGetBlockDagInfoResponse(), gen.GetGetBlockResponse(), network, genesis); err != nil { return 0, err }
+	resp, err := request(networkHashRateRequest(windowSize))
+	if err != nil { return 0, err }
+	return parseNetworkHashRate(resp)
 }
 
 func (c *Client) getBlockDagInfo(ctx context.Context) (*protowire.GetBlockDagInfoResponseMessage, error) {

@@ -19,7 +19,7 @@ start_socket_server() {
 # start_explorer <port> <api_port>: production build (the API URL is baked in at build time), then react-router-serve
 start_explorer() {
     (cd "$services/explorer" && VITE_API_BASE="http://127.0.0.1:$2" VITE_SOCKET_URL="http://127.0.0.1:$SOCKET_PORT" \
-        npx react-router build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
+        npm run build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
     # copied under node_modules so the server bundle still resolves its dependencies; react-router-serve
     # finds build/client relative to its working directory
     local out="$services/explorer/node_modules/.live-explorer-$1"

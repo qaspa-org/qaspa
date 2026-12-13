@@ -1,0 +1,11 @@
+{
+  "name": "qaspa-vendored-kgi-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "pixi.js-legacy": "6.5.8",
+    "@pixi/graphics-extras": "6.5.8",
+    "@createjs/core": "2.0.0-beta.4",
+    "@createjs/tweenjs": "2.0.0-beta.4"
+  }
+}
