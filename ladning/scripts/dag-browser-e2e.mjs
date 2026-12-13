@@ -126,6 +126,27 @@ try {
     await section.scrollIntoViewIfNeeded();
     await status(preview,"live").waitFor({timeout:30_000});
     const initialPreview=await verifyGraph(preview);
+    if(name==="mobile"){
+      const canvas=preview.locator(canvasSelector);
+      await canvas.scrollIntoViewIfNeeded();
+      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).touchAction),"pan-y");
+      const bounds=await canvas.boundingBox();
+      assert(bounds&&bounds.height>100);
+      const x=bounds.x+bounds.width/2;
+      const y=Math.min(viewport.height-30,bounds.y+bounds.height*.7);
+      const beforeScroll=await preview.evaluate(()=>window.scrollY);
+      const cdp=await context.newCDPSession(preview);
+      try{
+        await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
+        for(let i=1;i<=5;i++){
+          await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x,y:y-i*16}]});
+          await preview.waitForTimeout(20);
+        }
+        await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        await preview.waitForFunction(old=>window.scrollY>old+10,beforeScroll,{timeout:5000});
+      }finally{await cdp.detach();}
+      await section.scrollIntoViewIfNeeded();
+    }
     for (const id of ["dag-count","dag-hashrate","dag-supply","dag-bps"]) await preview.getByTestId(id).waitFor({state:"visible"});
     if (!live) {
       assert.equal(await preview.getByTestId("dag-hashrate").getAttribute("data-value"),"1.25 TH/s");
@@ -287,6 +308,19 @@ try {
       assert(requests>pausedRequests);
       await page.emulateMedia({reducedMotion:"reduce"});
       await settled(page);
+      if(name==="desktop"){
+        const bounds=await graph.boundingBox();
+        const centers=JSON.parse(await graph.getAttribute("data-visible-blocks"));
+        const center=centers.find(b=>b.x>60&&b.x<viewport.width-120&&b.y>100&&b.y<viewport.height-80);
+        assert(bounds&&center,"visible KGI hover target");
+        await page.mouse.move(2,2);
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+        const beforeHover=await graph.screenshot({animations:"disabled"});
+        await page.mouse.move(bounds.x+center.x,bounds.y+center.y);
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+        const afterHover=await graph.screenshot({animations:"disabled"});
+        assert(!beforeHover.equals(afterHover),"reduced-motion canvas paints pointer feedback");
+      }
     }
     const dim=await page.evaluate(()=>({width:innerWidth,doc:document.documentElement.scrollWidth}));
     assert(dim.doc<=dim.width+1,JSON.stringify(dim));
