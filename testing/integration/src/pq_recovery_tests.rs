@@ -56,6 +56,8 @@ struct Seed {
     old_block: Hash,
     historical_payment_block: Hash,
     historical_payment_id: Hash,
+    historical_payment_coinbase_id: Hash,
+    historical_payment_accepting_block: Hash,
     reward: RpcUtxosByAddressesEntry,
     blocks: u64,
     elapsed: Duration,
@@ -116,6 +118,7 @@ async fn seed(
         assert!(history_payment_height < blocks);
         let mut history_funding: Option<(TransactionOutpoint, UtxoEntry)> = None;
         let mut historical_payment = None;
+        let mut historical_payment_accepting_block = None;
         // Unguarded sessions hold no pruning lock across this long prefix.
         // Each ordinary builder/validator takes its own required locks.
         let source = source.consensus().unguarded_session_blocking();
@@ -177,7 +180,10 @@ async fn seed(
                 TransactionOutpoint::new(block.transactions[0].id(), 0)
             });
             if let Some(id) = selected_id {
-                historical_payment = Some((sink, id));
+                historical_payment = Some((sink, id, block.transactions[0].id()));
+            }
+            if height == history_payment_height + 1 {
+                historical_payment_accepting_block = Some(sink);
             }
             let history_outpoint = (height == 4).then(|| {
                 assert_eq!(block.transactions[0].outputs.len(), 1);
@@ -211,12 +217,14 @@ async fn seed(
                 eprintln!("PQ_RECOVERY_PREFIX blocks={height} elapsed_ms={} sink={sink}", started.elapsed().as_millis());
             }
         }
-        let (historical_payment_block, historical_payment_id) = historical_payment.unwrap();
+        let (historical_payment_block, historical_payment_id, historical_payment_coinbase_id) = historical_payment.unwrap();
         Seed {
             sink,
             old_block: old_block.unwrap(),
             historical_payment_block,
             historical_payment_id,
+            historical_payment_coinbase_id,
+            historical_payment_accepting_block: historical_payment_accepting_block.unwrap(),
             reward: reward.unwrap(),
             blocks,
             elapsed: started.elapsed(),
@@ -252,12 +260,14 @@ async fn assert_archived_payment(client: &GrpcClient, result: &Seed) {
     assert_eq!(payment.payload, HISTORICAL_PAYLOAD);
     let history = client.get_virtual_chain_from_block(result.historical_payment_block, true, None).await.unwrap();
     assert!(history.removed_chain_block_hashes.is_empty());
-    assert!(
-        history
-            .accepted_transaction_ids
-            .iter()
-            .any(|accepted| accepted.accepted_transaction_ids.contains(&result.historical_payment_id))
-    );
+    let accepted = history
+        .accepted_transaction_ids
+        .iter()
+        .find(|accepted| accepted.accepting_block_hash == result.historical_payment_accepting_block)
+        .expect("historical payment accepting block is missing");
+    assert_eq!(accepted.accepted_transaction_ids.len(), 2);
+    assert!(accepted.accepted_transaction_ids.contains(&result.historical_payment_coinbase_id));
+    assert!(accepted.accepted_transaction_ids.contains(&result.historical_payment_id));
 }
 
 async fn identity(client: &GrpcClient, params: &Params) {
@@ -315,9 +325,9 @@ async fn history_is_pruned(node: &Daemon, client: &GrpcClient, old_block: Hash) 
     body_unavailable && client.get_virtual_chain_from_block(old_block, true, None).await.is_err()
 }
 
-/// Exercise every RPC page on the controlled, linear, coinbase-only prefix.
+/// Exercise every RPC page on the controlled linear prefix, including its single ordinary payment.
 /// The absent old cursor must never be re-labelled a complete retained range.
-async fn resume_history(client: &GrpcClient, start: Hash, sink: Hash, stage: &str) {
+async fn resume_history(client: &GrpcClient, start: Hash, sink: Hash, stage: &str, seed: &Seed) {
     let start_score = client.get_block(start, false).await.unwrap().header.blue_score;
     let sink_score = client.get_block(sink, false).await.unwrap().header.blue_score;
     let expected_count = sink_score.checked_sub(start_score).expect("cursor is beyond the frozen tip");
@@ -334,9 +344,17 @@ async fn resume_history(client: &GrpcClient, start: Hash, sink: Hash, stage: &st
         for (hash, acceptance) in page.added_chain_block_hashes.iter().zip(&page.accepted_transaction_ids) {
             assert!(seen.insert(*hash), "history replayed chain block {hash}");
             assert_eq!(*hash, acceptance.accepting_block_hash);
-            // Each block accepts its sole parent's sole coinbase in this
-            // strictly linear prefix. Empty acceptance must fail qualification.
-            assert_eq!(acceptance.accepted_transaction_ids.len(), 1, "incorrect coinbase acceptance at {hash}");
+            // Only the direct successor of the historical payment block accepts
+            // both its coinbase and the signed payment. Every other block in this
+            // linear prefix must still accept exactly one coinbase and not replay the payment.
+            if *hash == seed.historical_payment_accepting_block {
+                assert_eq!(acceptance.accepted_transaction_ids.len(), 2, "incorrect payment acceptance at {hash}");
+                assert!(acceptance.accepted_transaction_ids.contains(&seed.historical_payment_coinbase_id));
+                assert!(acceptance.accepted_transaction_ids.contains(&seed.historical_payment_id));
+            } else {
+                assert_eq!(acceptance.accepted_transaction_ids.len(), 1, "incorrect coinbase acceptance at {hash}");
+                assert!(!acceptance.accepted_transaction_ids.contains(&seed.historical_payment_id), "payment replay at {hash}");
+            }
         }
         let next = *page.added_chain_block_hashes.last().unwrap();
         assert_ne!(next, cursor);
@@ -399,7 +417,7 @@ async fn pq_recovery_prefix_calibration() {
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
     }
     assert_archived_payment(&archive_rpc, &result).await;
-    resume_history(&archive_rpc, result.old_block, result.sink, "calibration-prefix").await;
+    resume_history(&archive_rpc, result.old_block, result.sink, "calibration-prefix", &result).await;
     eprintln!("PQ_RECOVERY_CALIBRATION blocks={} elapsed_ms={} scope=valid_prefix_only", result.blocks, result.elapsed.as_millis());
     source_rpc.disconnect().await.unwrap();
     archive_rpc.disconnect().await.unwrap();
@@ -486,7 +504,7 @@ async fn run_full_depth() {
         result.elapsed.as_millis()
     );
     assert_archived_payment(&archive_rpc, &result).await;
-    resume_history(&archive_rpc, result.old_block, result.sink, "archive").await;
+    resume_history(&archive_rpc, result.old_block, result.sink, "archive", &result).await;
 
     // Reopen the actual retained archive, not a fresh or reconstructed short-depth fixture.
     let archive_directory = archive.args.read().appdir.clone();
@@ -526,7 +544,7 @@ async fn run_full_depth() {
         "PQ_RECOVERY_IBD PASS: sink={} pruning_point={pruning_point} reward_txid={}",
         result.sink, result.reward.outpoint.transaction_id
     );
-    resume_history(&recovered_rpc, pruning_point, result.sink, "recovered").await;
+    resume_history(&recovered_rpc, pruning_point, result.sink, "recovered", &result).await;
     recovered_rpc.disconnect().await.unwrap();
     drop(recovered_rpc);
     recovered = recovered.reopen(64);
@@ -536,7 +554,7 @@ async fn run_full_depth() {
     assert!(recovered_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
     checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
     assert!(history_is_pruned(&recovered, &recovered_rpc, result.old_block).await);
-    resume_history(&recovered_rpc, pruning_point, result.sink, "reopened").await;
+    resume_history(&recovered_rpc, pruning_point, result.sink, "reopened", &result).await;
     eprintln!(
         "PQ_RECOVERY_REOPEN PASS: sink={} pruning_point={pruning_point} reward_txid={}",
         result.sink, result.reward.outpoint.transaction_id
