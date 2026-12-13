@@ -31,6 +31,12 @@ pids=()
 cleanup() {
     local status=$?
     if [ "$status" -ne 0 ] && [ -f "$work/node.log" ]; then tail -n 100 "$work/node.log" || true; fi
+    if [ -n "${WALLET_E2E_OUTPUT_DIR:-}" ]; then
+        mkdir -p "$WALLET_E2E_OUTPUT_DIR"
+        for name in scan-keys-scan-receipt.json scan-keys-resources.json scan-keys.stderr; do
+            [ ! -f "$work/$name" ] || cp "$work/$name" "$WALLET_E2E_OUTPUT_DIR/"
+        done
+    fi
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
     docker rm -f "$ctr" >/dev/null 2>&1 || true
 }
@@ -101,6 +107,7 @@ if receipt['mode'] == 'continuation':
                     'result': 'finite-read-export-and-admission-refusal' if opened else 'explicit-no-write-capacity-refusal',
                     'resources': json.loads((work / resources).read_text()),
                     'open_resources': json.loads((work / 'old-open-resources.json').read_text())},
+        'key_heavy_scan': json.loads((work / 'scan-keys-scan-receipt.json').read_text()),
         'first_real_payment_after_old_caps': {'txid': sys.argv[10], 'full_hash': sys.argv[11]},
         'late_receive_funding_txid': sys.argv[12], 'late_payout_reward': sys.argv[13],
         'recovered_payments': [dict(zip(('operation', 'txid'), line.split()))
@@ -338,5 +345,33 @@ assert [utxos[transaction + ':0'][0] for transaction in transactions] == [150000
 PY
 session retained restored "$NODE_URL" "pq open a" "opened a" "pq status" "$SYNTHETIC_LAST"
 originals_match_fixture retained
+echo "== measure ordinary scan at the finite key ceiling on a disposable copy; existing funds and originals stay retained"
+scan_started_seconds=$SECONDS
+mkdir -p "$work/scan-capacity/.kaspa"
+source_wallet_sha=$(sha256sum "$work/restored/.kaspa/a.wallet" | cut -d' ' -f1)
+cp "$work/restored/.kaspa/a.wallet" "$work/scan-capacity/.kaspa/a.wallet"
+scan_keys=$(grab retained '^capacity keys=([0-9]+)/')
+scan_initial_keys=$scan_keys
+[ "$scan_keys" -lt "$KEY_LIMIT" ] || fail "scan fixture must start below the selected key ceiling"
+scan_steps=()
+while [ "$scan_keys" -lt "$KEY_LIMIT" ]; do
+    batch_keys=$((KEY_LIMIT - scan_keys))
+    [ "$batch_keys" -le 64 ] || batch_keys=64
+    scan_steps+=("pq keys generate $batch_keys 0 0" "^batch [0-9]+ generated")
+    scan_keys=$((scan_keys + batch_keys))
+done
+# Preparation is outside the measured read-only session; no new destination is allocated for payment or funded.
+session scan_prepare scan-capacity "$NODE_URL" "pq open a" "opened a" "${scan_steps[@]}" \
+    "pq keys list" "^capacity keys=$KEY_LIMIT/" "pq status" "$SYNTHETIC_LAST"
+originals_match_fixture scan_prepare
+[ "$(sha256sum "$work/restored/.kaspa/a.wallet" | cut -d' ' -f1)" = "$source_wallet_sha" ] \
+    || fail "scan preparation changed the original restored wallet"
+"$OBSERVER_PYTHON" - "$((SECONDS - scan_started_seconds))" "$scan_initial_keys" "$KEY_LIMIT" <<'PY' >"$work/scan-keys-preparation.json"
+import json, sys
+print(json.dumps({'elapsed_seconds': int(sys.argv[1]), 'initial_keys': int(sys.argv[2]), 'final_keys': int(sys.argv[3]),
+                  'scope': 'ordinary key generation on a disposable copy, excluded from read-only scan timing'}))
+PY
+"$OBSERVER_PYTHON" "$here/scan_resources.py" keys "$ctr" "$work" scan-capacity a "$NODE_URL" "$NODE_GRPC" "$PW" "$PAYOUT" "${pids[0]}" "$KASPAD_BIN"
+
 publish_capacity_evidence
 echo "== CAPACITY_CONTINUATION_PASS: new spend after both 1024 caps, stale lost-copy restore, old receive/payout late funds spent (transcript $work)"

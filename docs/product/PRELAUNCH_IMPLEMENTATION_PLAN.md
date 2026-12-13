@@ -802,6 +802,30 @@ The pinned predecessor used for actual old-reader compatibility contains the sam
 
 The full-depth/hour/current-wallet/installed-update and post-merge combined provenance requirements remain unchanged. The current-source outcome belongs in PR #90 after the corrected native run.
 
+### Scan measurement follow-through at 94cbcf48 — 13 December 2026
+
+The [full Clippy, Linux-release and WASM/no_std jobs](https://github.com/qaspa-org/qaspa/actions/runs/49121047550) passed on this source. The [Wallet job](https://github.com/qaspa-org/qaspa/actions/runs/49121047529/job/151102196780) passed the six real-PTY lifecycle regressions, native wallet tests and ordinary real-node rehearsal. The [shared pilot](https://github.com/qaspa-org/qaspa/actions/runs/49121047667) passed native miner reconnect/identity and the three-node smoke. The [integrated Services job](https://github.com/qaspa-org/qaspa/actions/runs/49121047551/job/151102196916) passed 47 stages and 85 executed checks, including 10 browser cases without skips. These are source-specific results; they do not qualify the following measurement additions or unfinished long jobs.
+
+A plan-to-code review found a remaining obligation in §4 step 5 and §5 step 5.3: snapshot costs and functional scans did not independently measure current-wallet scanning resources. The bounded addition reuses the existing workloads:
+
+- **Key-heavy:** after all original capacity/late-funds/recovery assertions, copy only the disposable restored wallet, retain its 1,026 operations (including 1,024 synthetic cancelled originals), and generate ordinary batches of at most 64 keys until exactly 2,048 retained keys. Check the original wallet and retained originals, then measure a strict read-only current-CLI open/key-list/balance session. Preparation is timed separately; no new funding or payment is required.
+- **Reward-heavy:** replace the existing public-profile balance session after funding with the same measured session. Require at least 1,000 coinbase UTXOs at the existing payout, with both mature and immature outputs; no additional mining workload is created.
+- **Correctness and provenance:** require every CLI outpoint/amount/address/DAA/maturity flag and the totals to match the independent node observation while the stopped chain's sink/DAA/tips remain unchanged. Require an unchanged encrypted wallet and a reaped current CLI exit zero; the historical shutdown allowance cannot qualify this scan. Bind source/tree, actual CLI digest, profile and the observed population.
+- **Memory and response boundary:** measure the actual CLI child's lifetime peak RSS and the complete session's time, including startup, KDF, key listing, TTY and Borsh scan. Record the independent observer's actual uncompressed protobuf-envelope bytes and request/connection time. Separate node samples identify the same owned process and report instantaneous RSS/swap and lifetime high-water RSS; neither a sample difference nor an unchanged high-water mark proves isolated allocation by one request.
+
+The following limits are versioned before execution for these two finite CI fixtures. The 768-MiB CLI ceiling leaves explicit headroom above the earlier encrypted-wallet observations; it is not permission to raise the inventory again.
+
+| Observed boundary | Regression limit |
+|---|---|
+| Whole current-CLI scan session | At most 120 seconds |
+| Reaped current-CLI child peak RSS | Positive and at most 768 MiB |
+| Independent single gRPC query, including connection | At most 10 seconds |
+| Actual uncompressed protobuf response envelope | Positive and at most 8 MiB |
+
+These are CI regression envelopes, not a public UX/SLA, a maximum RPC cardinality, isolated response-allocation measurement, Borsh wire-byte measurement, WAN bandwidth or a qualification of the named D18 operator hardware. Node memory samples add observations, not an invented separate pass threshold. Failed budget receipts retain the measurements with no success claim; exported evidence contains no wallet files or private keys. Three focused contract tests reject exceeded/missing measurements and a failed or historically cleaned-up current process. The new real scans still require native execution.
+
+The full-depth T32 recovery with restored CLI, sustained hour, complete capacity continuation, installed A→B and post-merge combined H3→H4→H5 requirements remain in force. Their final source-bound result belongs in PR #90.
+
 ### Completion ledger
 
 Each row defines its required source SHA/tree, build/features/profile, executed test/measurement, result and material limitation. The dated receipt above updates the initial implementation state below; the final current-source outcome is recorded in PR #90 so that recording the result does not change the source being measured. An item remains Planned/Implemented until its corresponding evidence exists. Historical receipts remain tied to their original source.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the pinned historical CLI's finite read/export session; current CLI sessions remain strict."""
+"""Measure one finite CLI session; only the named historical source permits reported shutdown cleanup."""
 import json
 import resource
 import signal
@@ -28,7 +28,10 @@ def historical_cleanup_qualified(outcome, source):
 
 
 def main():
+    if len(sys.argv) not in (9, 10):
+        raise SystemExit("expected CLI, home, password, script, report, keys, scope, source and optional record count")
     cli, home, password, script, report, keys, scope, source = sys.argv[1:9]
+    records = int(sys.argv[9]) if len(sys.argv) == 10 else 1025
     started = time.monotonic()
     outcome = None
     strict_code = qualification_code = 1
@@ -52,11 +55,12 @@ def main():
                 "cli_peak_rss_kib": usage.ru_maxrss,
                 "cli_user_seconds": usage.ru_utime,
                 "cli_system_seconds": usage.ru_stime,
-                "retained_records": 1025,
+                "retained_records": records,
                 "retained_keys": int(keys),
                 "source": source,
                 "scope": scope,
-                "shutdown_scope": "finite read/export only; no historical graceful-shutdown or full downgrade qualification",
+                "shutdown_scope": ("finite read/export only; no historical graceful-shutdown or full downgrade qualification"
+                                   if source == HISTORICAL_SHUTDOWN_SOURCE else "current CLI: completed expectations and clean exit zero required"),
             }, output)
     sys.exit(qualification_code)
 

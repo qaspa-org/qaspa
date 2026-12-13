@@ -8,7 +8,7 @@ Authority: [Decision Register §1b](../DECISION_REGISTER.md#1b-owner-assigned-cr
 
 The recommendation is to retain ML-DSA-44 with the updated pinned backend and qualify canonical T32. This is not external certification, complete FIPS module conformance, universal constant-time execution, complete secret-memory erasure, a uniform 128-bit quantum-security claim for the chain, or a completed release.
 
-**Source:** PR #90's reviewed lineage starts at `d56f70f8fb771359b3d94e811dfce31636641765`, with T32/profile/wallet changes and Services parent `2f46444e058528e0c2a5041ac01e2f8fc12334a7`. This source snapshot follows published candidate `55a04865fe83b2657712aa0cdb53cf70b6d684ed` and includes the bounded pruning-owner, lint, PTY lifecycle and wallet-task shutdown corrections described in §6. The refreshed file digests below identify the actual reviewed bytes; a published parent SHA alone does not identify pending corrections. The corrected candidate still requires its ordinary exact-source native qualification.
+**Source:** PR #90's reviewed lineage starts at `d56f70f8fb771359b3d94e811dfce31636641765`, with T32/profile/wallet changes and Services parent `2f46444e058528e0c2a5041ac01e2f8fc12334a7`. This source snapshot follows published candidate `94cbcf482c9434e119c28fc1781cd04080c9c929` and includes the bounded pruning-owner, lint, PTY lifecycle, wallet-task shutdown and bounded scan-observation corrections described in §6. The refreshed file digests below identify the actual reviewed bytes; a published parent SHA alone does not identify pending corrections. The corrected candidate still requires its ordinary exact-source native qualification.
 
 ## 1. Threat model and defensible claim
 
@@ -135,6 +135,7 @@ Before reconnecting that receiver or mining the live extension, the existing [lo
 | Shared qualification fixture follow-through at 28d90db6 | Full Clippy found the same profile-report fixture included by two integration modules. Declare it once in the existing Linux x86_64 test crate and import it in both modules; the report authority and bytes do not change. The public PoW progress predicate uses the equivalent integer `is_multiple_of(100)`. Current-source compilation and lint execution remain required. |
 | Actual wallet lifecycle at 55a04865 | The strict driver exposed a real shutdown race: main and watcher consumed the same stop request, but only main acknowledged it. A stored Arc cycle also retained the Wallet. The correction gives the watcher a local stop/ack pair; main joins it and clears its stored reference before acknowledgement. A native two-cycle stop/ownership regression has been added; new execution is pending. |
 | Historical reader boundary | The pinned predecessor `2f46444e` contains the same shutdown defect. Current CLI sessions still require successful commands and reaped clean exit. Only the separate finite old-reader helper may accept completed commands followed by bounded owned cleanup for that exact old source; actual signals and terminal status are recorded. Failed expectations and nonzero process failures are rejected. Both open/read outcomes, unchanged wallet bytes and exported-backup restore/original checks remain required. This is not historical graceful-shutdown or general downgrade qualification. Six real-PTY regressions cover the default strict behavior and the historical boundary; new execution is pending. |
+| Current-wallet scan coverage | The plan audit found that encrypted snapshot and functional balance evidence did not measure retained-address scan resources. The existing capacity/public wallet fixtures now measure the strict current CLI at 2,048 retained keys and at least 1,000 payout rewards respectively, using unchanged stopped-chain comparisons. Separate whole-CLI, observer protobuf/query and owned-node lifetime/sample memory fields have explicit boundaries; thresholds are fixed before execution in the implementation plan. No RPC batching, wallet compaction, extra mining workload or new product SLA is introduced. Native execution remains pending. |
 | Evidence | Historical d56 and 0.1.2 results remain source-specific; Python arithmetic/reference passes are not native execution |
 
 Earlier corrections present in reviewed source include full-record DAA binding, GC producer backpressure, fatal postcommit GC errors, original-byte checkpoints, unready proof placeholders, accepted pruning-point identity and queued-notification generations. They were checked in the final composition rather than accepted solely from earlier reports.
@@ -183,5 +184,10 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 | `wallet/core/src/wallet/mod.rs` | `06c0c7ed599163f8c2226716d85bb6dabc44b6a48acc320527f2cb68a4540931` |
 | `wallet/e2e/cli_session.py` | `df1eb93d3e767f4a9f65181471a1a35a40a613b5cbc5dacd155073372ecf9ec1` |
 | `.github/workflows/mining-network.yml` | `379e2418aac93d070cd3e5f43bfe79508d90ceb50692de4a12b41619c5950460` |
-| `wallet/e2e/reader_resources.py` | `e2c2c3314111f74231125d9c3b0196a3588a45457c9a4bc678724996f314715f` |
+| `wallet/e2e/reader_resources.py` | `8a68e338d51c5b61db38b6ef299146654156e1ca9bfc4ba45fecbf835daa70f8` |
+| `wallet/e2e/capacity.sh` | `0a805e61184fc6cd710b96ae68e13bfd7dbd73b8e1ba3d1b59f6fc35da76564b` |
+| `wallet/e2e/run.sh` | `5ef119917cbd79bd1a9caf366722f7e96b7790ad78567fb8c55f8f9ccdd79e89` |
+| `wallet/e2e/observe.py` | `66838af56cbc3f038e3f58ddde5ba676abe7d9754be1c974ffd2a7651bcee186` |
+| `wallet/e2e/scan_resources.py` | `531a150cf1be53c2f16ec35bc6782135a28cc7cf43416dc4a88f352d3d5f5fa3` |
+| `wallet/e2e/tests/test_scan_resources.py` | `6c437264d923eed14c930ff14050250eeef85c2254bbe1c1a54056474d849b56` |
 <!-- source-digests:end -->

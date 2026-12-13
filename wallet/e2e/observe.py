@@ -17,6 +17,7 @@ import asyncio
 import hashlib
 import json
 import sys
+import time
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,11 +47,12 @@ def load_schema():
 messages, services = load_schema()
 
 
-async def request(target, command, params):
+async def request(target, command, params, measurement=None):
     request_message = messages.KaspadRequest(id=1)
     payload = getattr(request_message, command)
     json_format.ParseDict(params or {}, payload)
     payload.SetInParent()
+    started = time.monotonic()
     async with grpc.aio.insecure_channel(
         target, compression=grpc.Compression.Gzip,
         options=[("grpc.max_receive_message_length", 1024 * 1024 * 1024)],
@@ -62,13 +64,20 @@ async def request(target, command, params):
             expected = command.removesuffix("Request") + "Response"
             if response is grpc.aio.EOF or response.WhichOneof("payload") != expected:
                 raise RuntimeError(f"missing or unexpected RPC response for {command}")
+            if measurement is not None:
+                measurement.update({
+                    "request_elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+                    "request_protobuf_bytes": len(request_message.SerializeToString()),
+                    "response_protobuf_bytes": len(response.SerializeToString()),
+                    "scope": "one gRPC request including connection; uncompressed serialized protobuf envelopes, not wire traffic or CLI Borsh bytes",
+                })
             return json_format.MessageToDict(response)
         finally:
             call.cancel()
 
 
-def rpc(target, command, params=None):
-    return asyncio.run(request(target, command, params))
+def rpc(target, command, params=None, measurement=None):
+    return asyncio.run(request(target, command, params, measurement))
 
 
 def current_genesis(target):

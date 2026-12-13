@@ -42,6 +42,7 @@ cleanup() {
         mkdir -p "$WALLET_E2E_OUTPUT_DIR"
         # An explicit public-data list only: never copy encrypted wallet files, seeds, or working profiles.
         for name in compiled-profile.json funding-dag.json funding-utxos.json public-funding.json \
+            a3-scan-receipt.json a3-resources.json a3.stderr \
             public-peer.log public-peer-funded.json public-peer-reopened.json \
             payment-selected.json payment-selected.err node.log miner.log restart-addresses.txt \
             t32-before-restart.json t32-after-restart.json restart-dag-before.json restart-dag-after.json; do
@@ -268,7 +269,12 @@ session b2 bob "$NODE_URL" \
 BOB=$(grab b2 "^($WALLET_ADDRESS_PREFIX[0-9a-z]+)")
 
 echo "== alice: balance equals the node's view"
-session a3 alice "$NODE_URL" "pq open alice" "opened alice" "pq keys list" "batch 0" "pq balance" "^balance total="
+if [ "$WALLET_PROFILE" = pq-testnet-1 ]; then
+    # Measure the existing funded balance session; no extra mining or duplicated scan.
+    "$OBSERVER_PYTHON" "$here/scan_resources.py" rewards "$ctr" "$work" alice alice "$NODE_URL" "$NODE_GRPC" "$PW" "$PAYOUT" "$node_a" "$KASPAD_BIN"
+else
+    session a3 alice "$NODE_URL" "pq open alice" "opened alice" "pq keys list" "batch 0" "pq balance" "^balance total="
+fi
 balance_matches_node a3
 
 echo "== maturity: coinbase outputs inside the maturity window ($MATURITY_DAA DAA) are not spendable"
@@ -473,6 +479,7 @@ if sys.argv[11] == 'pq-testnet-1':
     from pathlib import Path
     root = Path(sys.argv[2]).parent
     receipt['reopen_verified_while_disconnected'] = True
+    receipt['reward_heavy_scan'] = json.loads((root / 'a3-scan-receipt.json').read_text())
     receipt['public_peer_checkpoints'] = [json.loads((root / f'public-peer-{stage}.json').read_text())
                                           for stage in ('funded', 'reopened')]
 json.dump(receipt, open(sys.argv[2], 'w'), indent=2, sort_keys=True)
