@@ -6,12 +6,18 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = fileURLToPath(new URL("../out/", import.meta.url));
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".webp": "image/webp" };
 
-export async function startServer({ port = 0 } = {}) {
+export async function startServer({ port = 0, dagSource } = {}) {
   const base = resolve(root);
   await stat(resolve(base, "index.html"));
   const server = createServer(async (req, res) => {
     try {
       const path = decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname);
+      if (path === "/api/landing-dag" && dagSource) {
+        const result = await dagSource();
+        res.writeHead(result.status, {"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});
+        res.end(JSON.stringify(result.body));
+        return;
+      }
       let file = resolve(base, "." + path);
       if (file !== base && !file.startsWith(base + sep)) {
         res.writeHead(404).end(); return;

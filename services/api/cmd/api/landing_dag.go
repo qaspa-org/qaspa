@@ -151,7 +151,8 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 		now.Sub(previous.CountObservedAt) < landingCountRefresh {
 		oldScore, _ := strconv.ParseUint(previous.Blocks[0].DAAScore, 10, 64)
 		newScore, _ := strconv.ParseUint(blocks[0].DAAScore, 10, 64)
-		if newScore >= oldScore {
+		oldCount, _ := strconv.ParseUint(previous.IndexedBlocks, 10, 64)
+		if newScore >= oldScore && oldCount >= uint64(len(blocks)) {
 			snapshot.IndexedBlocks = previous.IndexedBlocks
 			snapshot.CountObservedAt = previous.CountObservedAt
 		}

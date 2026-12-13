@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import { startServer } from "./serve-export.mjs";
+import { dagFixture } from "./dag-fixture.mjs";
 
-const { url, close } = await startServer();
+const { url, close } = await startServer({dagSource: async () => ({status:200,body:dagFixture()})});
 const out = new URL("../visual-qa/", import.meta.url);
 await mkdir(out, { recursive: true });
 const evidence = [];
@@ -21,6 +22,9 @@ async function inspect(page, label) {
   console.log("Inspecting " + label);
   await page.goto(url, { waitUntil: "networkidle" });
   await page.locator("h1").waitFor();
+  await page.locator('#live-blockdag .qaspa-dag__status[data-status="live"]').waitFor();
+  assert.equal(await page.locator("[data-block-hash]").count(),4);
+  assert.equal(await page.locator("[data-parent][data-child]").count(),4);
   assert.match(await page.locator("h1").innerText(), /quantum era/);
   const broken = await page.evaluate(() => [...document.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute("href")).filter(href => href !== "#" && !document.getElementById(href.slice(1))));
   assert.deepEqual(broken, [], label + ": broken anchors");
