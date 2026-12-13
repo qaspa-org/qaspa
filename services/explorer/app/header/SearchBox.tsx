@@ -76,6 +76,7 @@ const SearchBox = (props: Props) => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
         (event.key === "#" || event.key === "/" || event.key === "-") &&
+        inputFieldRef.current?.getClientRects().length &&
         document.activeElement !== inputFieldRef.current
       ) {
         event.preventDefault();

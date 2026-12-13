@@ -1,7 +1,7 @@
 export const DAG_WINDOW = 64;
 export const DAG_PARENT_LIMIT = 64;
 export const DAG_MAX_AGE_MS = 15_000;
-export type DagBlock = { hash: string; daaScore: string; timestampMs: string; parents: readonly string[] };
+export type DagBlock = { hash: string; daaScore: string; timestampMs: string; parents: readonly string[]; blueScore?: string; txCount?: number };
 export type ActivityTransaction = { id: string; kind: "mining_reward" | "transaction" | "pq_payment" | "unknown"; outputTotalSompi: string | null; accepted: boolean | null; timestampMs: string };
 export type DagSnapshot = {
   network: "qaspa-devnet";

@@ -31,7 +31,7 @@ const Header = ({
         <span className="mx-3">
           <NetworkTag />
         </span>
-
+        <SearchBox value={searchValue} className="hidden min-w-0 max-w-170 flex-1 lg:flex" onChange={setSearchValue} />
 
         <DesktopMenu />
         <ThemeToggle />
@@ -43,7 +43,7 @@ const Header = ({
         </div>
       </div>
 
-      {!expanded && <div className="mx-4 mt-4">
+      {!expanded && <div className="mx-4 mt-4 lg:hidden">
         <SearchBox value={searchValue} className="w-full" onChange={setSearchValue} />
       </div>}
 

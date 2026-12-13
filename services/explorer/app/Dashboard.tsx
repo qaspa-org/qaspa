@@ -145,8 +145,8 @@ const Dashboard = () => {
                 const indexed = indexedByHash.get(block.hash);
                 return <tr key={block.hash} data-block-id={block.hash} className={newBlocks.has(block.hash) ? "qaspa-live-txs__new" : undefined}>
                   <td title={block.hash}><KasLink linkType="block" link shorten mono to={block.hash}/></td>
-                  <td>{indexed ? numeral(indexed.blueScore).format("0,0") : "—"}</td>
-                  <td>{indexed?.txCount ?? "—"}</td>
+                  <td>{indexed ? numeral(indexed.blueScore).format("0,0") : block.blueScore !== undefined ? block.blueScore.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : "—"}</td>
+                  <td>{indexed?.txCount ?? block.txCount ?? "—"}</td>
                   <td><time dateTime={new Date(Number(block.timestampMs)).toISOString()}>{new Date(Number(block.timestampMs)).toISOString().slice(11,19)}</time></td>
                 </tr>;
               })}</tbody>

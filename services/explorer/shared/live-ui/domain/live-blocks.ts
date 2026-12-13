@@ -11,7 +11,8 @@ export class LiveBlocks {
   private base:DagSnapshot|null=null;
   private session:string|null=null;
   private pending=new Map<string,Observed>();
-  resetStream(){this.pending.clear();this.session=null;}
+  private metadata=new Map<string,{blueScore?:string;txCount?:number;until:number}>();
+  resetStream(){this.pending.clear();this.metadata.clear();this.session=null;}
   get indexed(){return this.base;}
 
   reconcile(snapshot:DagSnapshot,now:number):DagGraph {
@@ -33,12 +34,18 @@ export class LiveBlocks {
     let block:DagBlock;
     try{block=parseDagBlock(dag,this.base.genesis);}catch{return false;}
     if(block.hash!==event.block_hash)return false;
+    const blue = "blueScore" in event ? event.blueScore : undefined;
+    const blueScore = typeof blue === "string" && /^(0|[1-9][0-9]{0,19})$/.test(blue) && BigInt(blue) <= 18446744073709551615n ? blue : typeof blue === "number" && Number.isSafeInteger(blue) && blue >= 0 ? String(blue) : undefined;
+    const txCount = "txCount" in event && typeof event.txCount === "number" && Number.isSafeInteger(event.txCount) && event.txCount >= 0 ? event.txCount : undefined;
+    block = {...block, blueScore, txCount};
     const changedSession=this.session!==dag.session;
     if(changedSession){this.resetStream();this.session=dag.session;}
     if(this.base.blocks.some(b=>b.hash===block.hash)||this.pending.has(block.hash))return changedSession;
     const oldest=[...this.base.blocks].sort(compare).at(-1)!;
     if(this.base.blocks.length===DAG_WINDOW&&compare(block,oldest)>0)return changedSession;
     this.pending.set(block.hash,{block,until:now+MAX_AGE_MS});
+    this.metadata.set(block.hash,{blueScore,txCount,until:now+MAX_AGE_MS});
+    if(this.metadata.size>DAG_WINDOW)this.metadata.delete(this.metadata.keys().next().value!);
     if(this.pending.size>DAG_WINDOW)this.pending.delete(this.pending.keys().next().value!);
     try{this.graph(now);}catch{this.pending.delete(block.hash);return changedSession;}
     return true;
@@ -47,7 +54,8 @@ export class LiveBlocks {
   graph(now:number):DagGraph|null {
     if(!this.base)return null;
     for(const [hash,entry] of this.pending)if(entry.until<=now)this.pending.delete(hash);
-    const combined=new Map(this.base.blocks.map(block=>[block.hash,block]));
+    for(const [hash,entry] of this.metadata)if(entry.until<=now)this.metadata.delete(hash);
+    const combined=new Map(this.base.blocks.map(block=>{const meta=this.metadata.get(block.hash);return [block.hash,meta?{...block,blueScore:meta.blueScore,txCount:meta.txCount}:block] as const;}));
     for(const [hash,entry] of this.pending)if(!combined.has(hash))combined.set(hash,entry.block);
     const blocks=[...combined.values()].sort(compare).slice(0,DAG_WINDOW);
     windowHeights(blocks);
