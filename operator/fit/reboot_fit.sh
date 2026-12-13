@@ -2,10 +2,18 @@
 # Controller side of the Operator fit reboot job (Goal §6 "Guest reboot"). Runs on the GitHub-hosted runner, which is
 # the external controller: it boots a disposable Ubuntu 24.04 cloud-image guest under QEMU/KVM, drives it over SSH,
 # reboots it and stays alive across that reboot. Nothing is installed on the runner beyond QEMU and the KVM udev rule.
-#   reboot_fit.sh up      STATE EVIDENCE                            verify the cloud image, boot the guest, wait for SSH
-#   reboot_fit.sh install STATE EVIDENCE TAR SEAL COMMIT FIXTURE    Cockpit, first trusted step and install in the guest
-#   reboot_fit.sh reboot  STATE EVIDENCE                            twice: record, `systemctl reboot` in the guest, check after
-#   reboot_fit.sh down    STATE EVIDENCE                            collect the guest's evidence and power it off
+#   reboot_fit.sh up      STATE EVIDENCE        verify the cloud image, boot the guest, wait for SSH
+#   reboot_fit.sh install STATE EVIDENCE A_TAR A_SEAL A_COMMIT A_VERIFIER B_TAR B_SEAL B_COMMIT FIXTURE
+#                                               Cockpit, the first trusted step for A (A's own verifier) and install of A
+#   reboot_fit.sh reboot  STATE EVIDENCE        six rounds on the same guest and disk, each checked after the guest is back:
+#       switching   `systemctl reboot` with an update A -> B frozen at update.stage=switching; then its retry
+#       finalizing  `systemctl reboot` with the record at update.stage=finalizing; then the retry finishes it on B
+#       submitted   `systemctl reboot` with a detached restart reserved, not yet taken by its worker (frozen)
+#       running     `systemctl reboot` with a detached restart taken by its worker, mid-restart (frozen)
+#       power       power loss: SIGKILL of the QEMU process right after a finished restart, with a detached restart in
+#                   flight (not frozen), then QEMU started again on the same overlay disk
+#       bridge      `systemctl reboot` with the Bridge set up (`bridge setup`) and running
+#   reboot_fit.sh down    STATE EVIDENCE        collect the guest's evidence and power it off
 # STATE (on the runner, outside the checkout) holds the image, the guest disk, the SSH key and the generated admin
 # password; it is never uploaded. The guest's checks are operator/fit/reboot_guest.sh. Every wait is bounded and a
 # failure stops with a FAIL line in $EVIDENCE/reboot-controller.log.
@@ -50,9 +58,19 @@ wait_ssh() { # DEADLINE_S
     done
     fail "the guest's SSH did not answer within $1 s (last serial lines: $(tail -n 3 "$STATE/serial.log" 2>/dev/null | tr -d '\r' | tr '\n' '|'))"
 }
+# Start QEMU on the guest's overlay disk (the same file on every boot); the serial console is appended across boots.
+boot_qemu() { # UUID
+    rm -f "$STATE/qemu.pid"
+    qemu-system-x86_64 -name qaspa-reboot-guest -machine q35,accel=kvm -cpu host -smp 3 -m 6144 -uuid "$1" \
+        -drive "if=virtio,file=$STATE/guest.qcow2,format=qcow2" -drive "if=virtio,file=$STATE/seed.img,format=raw,readonly=on" \
+        -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$WEB_PORT-:9090" -device virtio-net-pci,netdev=n0 \
+        -display none -chardev "file,id=serial0,path=$STATE/serial.log,append=on" -serial chardev:serial0 \
+        -pidfile "$STATE/qemu.pid" -daemonize
+    QEMU_PID=$(cat "$STATE/qemu.pid")
+}
 # Cockpit over HTTPS through the forwarded port: PAM login as the guest's admin, then the Qaspa page through that session.
-cockpit_probe() { # NAME
-    local name=$1 deadline=$((SECONDS + 120)) code="" jar="$STATE/cockpit-$1.jar" body="$STATE/cockpit-$1.html" got
+cockpit_probe() { # NAME EXPECTED-PAGE-SHA256
+    local name=$1 want=$2 deadline=$((SECONDS + 120)) code="" jar="$STATE/cockpit-$1.jar" body="$STATE/cockpit-$1.html" got
     while [ $SECONDS -lt $deadline ]; do
         code=$(curl -sk --max-time 20 -c "$jar" -o /dev/null -w '%{http_code}' -u "$ADMIN:$ADMIN_PW" \
             "https://127.0.0.1:$WEB_PORT/cockpit/login" || true)
@@ -63,11 +81,57 @@ cockpit_probe() { # NAME
     curl -sk --max-time 30 -b "$jar" -o "$body" "https://127.0.0.1:$WEB_PORT/cockpit/@localhost/qaspa/index.html" \
         || fail "$name: fetching the Qaspa page through the Cockpit session failed"
     got=$(sha256sum < "$body" | cut -c1-64)
-    [ "$got" = "$PAGE_SHA" ] || fail "$name: the Qaspa page served after login has sha256 $got, the sealed operator/cockpit/qaspa/index.html is $PAGE_SHA"
+    [ "$got" = "$want" ] || fail "$name: the Qaspa page served after login has sha256 $got, the expected sealed operator/cockpit/qaspa/index.html is $want"
     echo "cockpit $name: login HTTP 200, page sha256 $got" >> "$EVIDENCE/cockpit-probe.txt"
-    pass "$name: Cockpit PAM login as $ADMIN (HTTP 200) and the Qaspa page through that session equals the sealed index.html"
+    pass "$name: Cockpit PAM login as $ADMIN (HTTP 200) and the Qaspa page through that session equals the sealed index.html ($3)"
 }
+host_keys() { ssh-keygen -l -F qaspa-reboot-guest -f "$STATE/known_hosts" | awk '/^[^#]/ {print $3}' | sort | tr '\n' ' '; }
+# Take the guest down (KIND clean: `systemctl reboot` inside it; power: SIGKILL of the QEMU process, then QEMU started
+# again on the same disk) and wait for it with a new boot ID; the same guest (SMBIOS UUID, host keys). Sets BACK.
+cycle() { # NAME KIND BOOT-ID-BEFORE
+    local name=$1 kind=$2 boot_before=$3 t0=$SECONDS down="" deadline boot_after="" cur old_pid
+    if [ "$kind" = clean ]; then
+        gp sudo -n systemctl reboot || true
+    else
+        old_pid=$QEMU_PID
+        # The power cut was already sent (kill -9) by the caller; wait until the process is gone.
+        deadline=$((SECONDS + 20))
+        while kill -0 "$old_pid" 2>/dev/null && [ $SECONDS -lt $deadline ]; do sleep 0.2; done
+        ! kill -0 "$old_pid" 2>/dev/null || fail "$name: QEMU $old_pid survived SIGKILL for 20 s"
+        set +e; qemu-img check "$STATE/guest.qcow2" > "$EVIDENCE/qemu-img-check-$name.txt" 2>&1; rc=$?; set -e
+        [ "$rc" = 0 ] || [ "$rc" = 3 ] || fail "$name: qemu-img check of the overlay after the power cut: exit $rc $(tail -n 3 "$EVIDENCE/qemu-img-check-$name.txt")"
+        boot_qemu "$GUEST_UUID"
+        sed -i "s/^QEMU_PID=.*/QEMU_PID=$QEMU_PID/" "$STATE/guest.env"
+        log "$name: QEMU $old_pid killed with SIGKILL (power cut); qemu-img check exit $rc (0 clean, 3 leaked clusters only); QEMU $QEMU_PID started on the same overlay $STATE/guest.qcow2"
+        down=0
+    fi
+    deadline=$((SECONDS + 300))
+    while [ $SECONDS -lt $deadline ]; do
+        qemu_alive || fail "$name: the QEMU process $QEMU_PID ended during the reboot"
+        if cur=$(gp cat /proc/sys/kernel/random/boot_id 2>/dev/null); then
+            if [ -n "$cur" ] && [ "$cur" != "$boot_before" ]; then boot_after=$cur; break; fi
+        else
+            [ -n "$down" ] || down=$((SECONDS - t0))
+        fi
+        sleep 2
+    done
+    [ -n "$boot_after" ] || fail "$name: the guest did not come back with a new boot ID within 300 s (SSH unreachable from ${down:-never} s)"
+    BACK=$((SECONDS - t0))
+    [ "$(host_keys)" = "$HOSTKEY_FP" ] || fail "$name: the guest's SSH host keys changed: $HOSTKEY_FP -> $(host_keys)"
+    [ "$(g sudo -n cat /sys/class/dmi/id/product_uuid)" = "$GUEST_UUID" ] || fail "$name: the guest's SMBIOS UUID is no longer $GUEST_UUID"
+    { echo "[$name] kind=$kind"; echo "[$name] boot_id_before=$boot_before"; echo "[$name] boot_id_after=$boot_after"
+      echo "[$name] qemu_pid=$QEMU_PID${old_pid:+ (after the power cut; before it $old_pid)}"
+      echo "[$name] ssh_unreachable_from_s=${down:-not observed}"; echo "[$name] ssh_back_with_new_boot_id_s=$BACK"; } \
+        | tee -a "$EVIDENCE/reboot-controller.txt"
+    if [ "$kind" = clean ]; then
+        pass "$name: the same guest (QEMU pid $QEMU_PID kept, SMBIOS UUID $GUEST_UUID, host keys unchanged) is back with boot ID $boot_after after $BACK s"
+    else
+        pass "$name: after the power cut the same guest (same overlay disk, SMBIOS UUID $GUEST_UUID, host keys unchanged; new QEMU pid $QEMU_PID) is back with boot ID $boot_after after $BACK s"
+    fi
+}
+summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- guest reboot ($1): PASS ($2)" >> "$GITHUB_STEP_SUMMARY"; }
 
+# shellcheck disable=SC2153  # COMMIT, KASPAD_SHA, PAGE_SHA, B_SEAL and A_* come from guest.env (written by `install`)
 case "$MODE" in
 up)
     [ -e /dev/kvm ] || fail "/dev/kvm is absent on this runner: no hardware virtualization for the guest (TCG is not used)"
@@ -111,93 +175,137 @@ ssh_pwauth: false
 EOF
     printf 'instance-id: qaspa-reboot-%s\nlocal-hostname: qaspa-reboot-guest\n' "$uuid" > "$STATE/meta-data"
     cloud-localds "$STATE/seed.img" "$STATE/user-data" "$STATE/meta-data"
-    rm -f "$STATE/qemu.pid" "$STATE/serial.log"
-    qemu-system-x86_64 -name qaspa-reboot-guest -machine q35,accel=kvm -cpu host -smp 3 -m 6144 -uuid "$uuid" \
-        -drive "if=virtio,file=$STATE/guest.qcow2,format=qcow2" -drive "if=virtio,file=$STATE/seed.img,format=raw,readonly=on" \
-        -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$WEB_PORT-:9090" -device virtio-net-pci,netdev=n0 \
-        -display none -serial "file:$STATE/serial.log" -pidfile "$STATE/qemu.pid" -daemonize
-    QEMU_PID=$(cat "$STATE/qemu.pid")
+    rm -f "$STATE/serial.log"
+    boot_qemu "$uuid"
     { echo "QEMU_PID=$QEMU_PID"; echo "GUEST_UUID=$uuid"; echo "ADMIN_PW=$pw"; } > "$STATE/guest.env"
     chmod 0600 "$STATE/guest.env"
     t0=$SECONDS
     wait_ssh 300
-    fp=$(ssh-keygen -l -F qaspa-reboot-guest -f "$STATE/known_hosts" | awk '/^[^#]/ {print $3}' | sort | tr '\n' ' ')
+    fp=$(host_keys)
     echo "HOSTKEY_FP=\"$fp\"" >> "$STATE/guest.env"
     [ "$(g sudo -n cat /sys/class/dmi/id/product_uuid)" = "$uuid" ] || fail "the guest's SMBIOS UUID is not the $uuid given to QEMU"
     { echo "qemu=$(qemu-system-x86_64 --version | head -n 1)"; echo "qemu_pid=$QEMU_PID"; echo "guest_uuid=$uuid"
-      echo "guest_host_keys=$fp"; echo "guest_resources=3 vCPU, 6144 MiB, 16 GiB qcow2 overlay, KVM, user-mode network"
+      echo "guest_host_keys=$fp"; echo "guest_resources=3 vCPU, 6144 MiB, 16 GiB qcow2 overlay (default cache=writeback: guest flushes reach the host file), KVM, user-mode network"
       echo "ssh_after_s=$((SECONDS - t0))"; } | tee "$EVIDENCE/guest-controller.txt"
     pass "guest booted under KVM (QEMU pid $QEMU_PID, SMBIOS UUID $uuid); SSH after $((SECONDS - t0)) s"
     ;;
 
 install)
-    TAR=${1:?tar}; SEAL=${2:?seal}; COMMIT=${3:?commit}; FIXTURE=${4:?fixture dir}
+    A_TAR=${1:?A tar}; A_SEAL=${2:?A seal}; A_COMMIT=${3:?A commit}; A_VERIFIER=${4:?A verifier}
+    B_TAR=${5:?B tar}; B_SEAL=${6:?B seal}; B_COMMIT=${7:?B commit}; FIXTURE=${8:?fixture dir}
     qemu_alive || fail "the guest is not running"
-    tar -xOf "$TAR" artifact-inputs.sha256 > "$STATE/artifact-inputs.sha256"
-    [ "$(sha256sum < "$STATE/artifact-inputs.sha256" | cut -c1-64)" = "$SEAL" ] || fail "artifact-inputs.sha256 in $TAR does not match the seal $SEAL"
-    inputs=$(cat "$STATE/artifact-inputs.sha256")
-    kaspad=$(awk '$2=="built-cli/kaspad" {print $1}' <<<"$inputs")
-    page=$(awk '$2=="operator/cockpit/qaspa/index.html" {print $1}' <<<"$inputs")
-    [[ "$kaspad" =~ ^[0-9a-f]{64}$ && "$page" =~ ^[0-9a-f]{64}$ ]] || fail "sealed hashes for built-cli/kaspad or the Cockpit page are missing"
-    { echo "KASPAD_SHA=$kaspad"; echo "PAGE_SHA=$page"; echo "COMMIT=$COMMIT"; } >> "$STATE/guest.env"
-    PAGE_SHA=$page
-    put "$TAR" "$REPO/operator/release/verify-node-role.sh" "$REPO/operator/fit/reboot_guest.sh" \
+    [ "$A_COMMIT" != "$B_COMMIT" ] || fail "A and B are the same commit"
+    sealed() { # TAR SEAL NAME PATH -> sha256 of PATH in TAR's artifact-inputs.sha256, checked against SEAL
+        tar -xOf "$1" artifact-inputs.sha256 > "$STATE/inputs-$3.sha256"
+        [ "$(sha256sum < "$STATE/inputs-$3.sha256" | cut -c1-64)" = "$2" ] || fail "artifact-inputs.sha256 in $1 does not match the seal $2"
+        awk -v p="$4" '$2==p {print $1}' "$STATE/inputs-$3.sha256"
+    }
+    a_kaspad=$(sealed "$A_TAR" "$A_SEAL" a built-cli/kaspad); a_page=$(sealed "$A_TAR" "$A_SEAL" a operator/cockpit/qaspa/index.html)
+    kaspad=$(sealed "$B_TAR" "$B_SEAL" b built-cli/kaspad); page=$(sealed "$B_TAR" "$B_SEAL" b operator/cockpit/qaspa/index.html)
+    for h in "$a_kaspad" "$a_page" "$kaspad" "$page"; do [[ "$h" =~ ^[0-9a-f]{64}$ ]] || fail "sealed hashes for built-cli/kaspad or the Cockpit page are missing"; done
+    [ "$a_kaspad" != "$kaspad" ] || fail "A and B carry the same kaspad bytes"
+    { echo "KASPAD_SHA=$kaspad"; echo "PAGE_SHA=$page"; echo "COMMIT=$B_COMMIT"; echo "B_SEAL=$B_SEAL"
+      echo "A_COMMIT=$A_COMMIT"; echo "A_SEAL=$A_SEAL"; echo "A_KASPAD=$a_kaspad"; echo "A_PAGE=$a_page"; } >> "$STATE/guest.env"
+    cp "$A_VERIFIER" "$STATE/verify-node-role.sh"
+    put "$A_TAR" "$B_TAR" "$STATE/verify-node-role.sh" "$REPO/operator/fit/reboot_guest.sh" \
         "$REPO/operator/fit/qaspa-fit-miner.service" "$REPO/testing/fixtures/pq_mining_h2_payout.json" "$ADMIN@127.0.0.1:"
     put "$FIXTURE" "$ADMIN@127.0.0.1:fixture"
-    g bash "$GHOME/reboot_guest.sh" install "$GHOME/reboot-evidence" "$GHOME/$(basename "$TAR")" "$SEAL" "$COMMIT" \
+    g bash "$GHOME/reboot_guest.sh" install "$GHOME/reboot-evidence" "$GHOME/$(basename "$A_TAR")" "$A_SEAL" "$A_COMMIT" \
         || fail "guest install checks failed (see guest/reboot-checks.log)"
-    cockpit_probe before-reboot
-    pass "sealed kaspad sha256 $kaspad, sealed page sha256 $page"
+    cockpit_probe before-reboot "$a_page" "A"
+    pass "A ${A_COMMIT:0:12} installed (sealed kaspad $a_kaspad, page $a_page); B ${B_COMMIT:0:12} (sealed kaspad $kaspad, page $page) copied for the update"
     ;;
 
 reboot)
     qemu_alive || fail "the guest is not running"
-    # Two reboots of the same guest: the in-flight operation frozen as a submitted reservation, then as a running worker.
+    boot_id() { g cat /proc/sys/kernel/random/boot_id; }
+    B_GUEST_TAR=$GHOME/qaspa-node-role-$COMMIT.tar
+    upd_args=("$A_COMMIT" "$A_SEAL" "$A_KASPAD" "$B_GUEST_TAR" "$B_SEAL" "$COMMIT" "$KASPAD_SHA")
+
+    # 1-2. An update A -> B unfinished at the reboot: switching (worker frozen), then finalizing (record), each retried.
+    for stage in switching finalizing; do
+        ev=$GHOME/reboot-evidence/update-$stage
+        g bash "$GHOME/reboot_guest.sh" upd-before "$ev" "$stage" "${upd_args[@]}" || fail "update-$stage: guest checks before the reboot failed"
+        before=$(boot_id); t1=$SECONDS
+        log "reboot (update-$stage): boot ID before $before; sending systemctl reboot"
+        cycle "update-$stage" clean "$before"
+        g bash "$GHOME/reboot_guest.sh" upd-after "$ev" "$stage" "${upd_args[@]}" || fail "update-$stage: guest checks after the reboot failed"
+        if [ "$stage" = switching ]; then cockpit_probe after-reboot-update-switching "$A_PAGE" "A: not yet published"
+        else cockpit_probe after-reboot-update-finalizing "$PAGE_SHA" "B: published by the finishing retry"; fi
+        echo "[update-$stage] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
+        summary "update interrupted at $stage" "back in ${BACK} s; retry completed, node on sealed B"
+    done
+
+    # 3-4. An operation frozen in flight at a clean reboot.
     for stage in submitted running; do
         ev=$GHOME/reboot-evidence/$stage
         g bash "$GHOME/reboot_guest.sh" before "$ev" "$COMMIT" "$KASPAD_SHA" "$stage" || fail "$stage: guest checks before the reboot failed"
-        boot_before=$(g cat /proc/sys/kernel/random/boot_id)
-        [ -n "$boot_before" ] || fail "$stage: no boot ID before the reboot"
-        log "reboot ($stage): boot ID before $boot_before, QEMU pid $QEMU_PID; sending systemctl reboot"
-        t0=$SECONDS
-        gp sudo -n systemctl reboot || true
-        down=""; deadline=$((SECONDS + 300)); boot_after=""
-        while [ $SECONDS -lt $deadline ]; do
-            qemu_alive || fail "$stage: the QEMU process $QEMU_PID ended during the reboot: the guest was not rebooted in place"
-            if cur=$(gp cat /proc/sys/kernel/random/boot_id 2>/dev/null); then
-                if [ -n "$cur" ] && [ "$cur" != "$boot_before" ]; then boot_after=$cur; break; fi
-            else
-                [ -n "$down" ] || down=$((SECONDS - t0))
-            fi
-            sleep 2
-        done
-        [ -n "$boot_after" ] || fail "$stage: the guest did not come back with a new boot ID within 300 s (SSH unreachable from ${down:-never} s)"
-        back=$((SECONDS - t0))
-        fp=$(ssh-keygen -l -F qaspa-reboot-guest -f "$STATE/known_hosts" | awk '/^[^#]/ {print $3}' | sort | tr '\n' ' ')
-        [ "$fp" = "$HOSTKEY_FP" ] || fail "$stage: the guest's SSH host keys changed: $HOSTKEY_FP -> $fp"
-        [ "$(g sudo -n cat /sys/class/dmi/id/product_uuid)" = "$GUEST_UUID" ] || fail "$stage: the guest's SMBIOS UUID is no longer $GUEST_UUID"
-        { echo "[$stage] boot_id_before=$boot_before"; echo "[$stage] boot_id_after=$boot_after"
-          echo "[$stage] qemu_pid=$QEMU_PID (same process before and after)"
-          echo "[$stage] ssh_unreachable_from_s=${down:-not observed}"; echo "[$stage] ssh_back_with_new_boot_id_s=$back"; } \
-            | tee -a "$EVIDENCE/reboot-controller.txt"
-        pass "$stage: the same guest (QEMU pid $QEMU_PID, SMBIOS UUID $GUEST_UUID, host keys unchanged) is back with boot ID $boot_after after $back s"
-        t1=$SECONDS
+        before=$(boot_id); t1=$SECONDS
+        log "reboot ($stage): boot ID before $before, QEMU pid $QEMU_PID; sending systemctl reboot"
+        cycle "$stage" clean "$before"
         g bash "$GHOME/reboot_guest.sh" after "$ev" "$COMMIT" "$KASPAD_SHA" "$stage" || fail "$stage: guest checks after the reboot failed"
         [ "$(g systemctl is-enabled cockpit.socket)" = enabled ] || fail "$stage: cockpit.socket is not enabled after the reboot"
-        cockpit_probe "after-reboot-$stage"
-        echo "[$stage] after_checks_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
-        [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- guest reboot ($stage operation in flight): PASS (back in ${back} s; boot ID $boot_before -> $boot_after)" >> "$GITHUB_STEP_SUMMARY"
+        cockpit_probe "after-reboot-$stage" "$PAGE_SHA" B
+        echo "[$stage] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
+        summary "$stage operation in flight" "back in ${BACK} s"
     done
+
+    # 5. Power loss right after a finished operation, with a detached one in flight.
+    stage=power; ev=$GHOME/reboot-evidence/$stage
+    g bash "$GHOME/reboot_guest.sh" before "$ev" "$COMMIT" "$KASPAD_SHA" power || fail "power: guest checks before the power cut failed"
+    # The guest's page cache is lost with the power, so the controller keeps the state recorded before it.
+    g "tar -C '$ev' -cf - ." > "$STATE/power-evidence.tar" || fail "power: could not copy the recorded state off the guest"
+    before=$(boot_id); t1=$SECONDS
+    cut=$STATE/power-inflight.out
+    g bash "$GHOME/reboot_guest.sh" inflight "$ev" > "$cut" 2>&1 &
+    submitter=$!
+    deadline=$((SECONDS + 60))
+    until grep -q '^QASPA-POWER-CUT ' "$cut"; do
+        kill -0 "$submitter" 2>/dev/null || fail "power: the detached submission ended without its marker: $(tail -n 3 "$cut")"
+        [ $SECONDS -lt $deadline ] || fail "power: no detached submission within 60 s"
+        sleep 0.02
+    done
+    kill -9 "$QEMU_PID"
+    log "power: SIGKILL sent to QEMU $QEMU_PID the moment the detached submission returned (boot ID before $before)"
+    pkill -P "$submitter" 2>/dev/null || true; kill "$submitter" 2>/dev/null || true; wait "$submitter" 2>/dev/null || true
+    submit=$(sed -n 's/^QASPA-POWER-CUT //p' "$cut" | head -n 1)
+    inf_op=$(python3 -I -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["operation"],sort_keys=True,separators=(",",":")))' "$submit") \
+        || fail "power: the submission result is not JSON: $submit"
+    inf=$(python3 -I -c 'import json,sys; o=json.loads(sys.argv[1]); assert o["state"]=="pending", o; print(o["id"])' "$inf_op") \
+        || fail "power: the submission did not return a pending reservation: $submit"
+    cycle power power "$before"
+    g "rm -rf '$ev' && mkdir -p '$ev' && tar -C '$ev' -xf -" < "$STATE/power-evidence.tar" || fail "power: could not restore the recorded state"
+    printf '%s
+' "$submit" | g "cat > '$ev/op-inflight-submit.json'"
+    { echo "inf=$inf"; echo "inf_worker=qaspa-operator-op-$inf.service"; echo "inf_op=$inf_op"; echo "inf_submitted=True"; } \
+        | g "cat >> '$ev/before.env'"
+    g bash "$GHOME/reboot_guest.sh" after "$ev" "$COMMIT" "$KASPAD_SHA" power || fail "power: guest checks after the power cut failed"
+    [ "$(g systemctl is-enabled cockpit.socket)" = enabled ] || fail "power: cockpit.socket is not enabled after the power cut"
+    cockpit_probe after-power-cut "$PAGE_SHA" B
+    echo "[power] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
+    summary "power loss (QEMU SIGKILL) after a finished operation, one in flight" "back in ${BACK} s; in-flight $(g "sed -n 's/^inflight_result=//p' '$ev/after.env'")"
+
+    # 6. The Bridge set up and running.
+    ev=$GHOME/reboot-evidence/bridge
+    g bash "$GHOME/reboot_guest.sh" bridge-before "$ev" "$COMMIT" "$KASPAD_SHA" || fail "bridge: guest checks before the reboot failed"
+    before=$(boot_id); t1=$SECONDS
+    log "reboot (bridge): boot ID before $before; sending systemctl reboot"
+    cycle bridge clean "$before"
+    g bash "$GHOME/reboot_guest.sh" bridge-after "$ev" "$COMMIT" "$KASPAD_SHA" || fail "bridge: guest checks after the reboot failed"
+    cockpit_probe after-reboot-bridge "$PAGE_SHA" B
+    echo "[bridge] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
+    summary "Bridge set up and running" "back in ${BACK} s; Bridge active from the boot, Stratum listening"
     ;;
 
 down)
     if qemu_alive && gp true 2>/dev/null; then
         # shellcheck disable=SC2016  # expanded by the shell in the guest
         g 'sudo -n journalctl --list-boots --no-pager > reboot-evidence/journal-boots.txt 2>&1
-           for b in -2 -1; do sudo -n journalctl -b $b -u qaspa-node.service -u "qaspa-operator-op-*" --no-pager -n 400 > reboot-evidence/journal-boot$b.txt 2>&1; done
-           sudo -n journalctl -b 0 -u qaspa-node.service -u "qaspa-operator-op-*" -u cockpit.service --no-pager -n 600 > reboot-evidence/journal-this-boot.txt 2>&1
+           for b in -6 -5 -4 -3 -2 -1; do sudo -n journalctl -b $b -u qaspa-node.service -u qaspa-bridge.service -u "qaspa-operator-op-*" --no-pager -n 400 > reboot-evidence/journal-boot$b.txt 2>&1; done
+           sudo -n journalctl -b 0 -u qaspa-node.service -u qaspa-bridge.service -u "qaspa-operator-op-*" -u cockpit.service --no-pager -n 600 > reboot-evidence/journal-this-boot.txt 2>&1
            sudo -n journalctl -b 0 --no-pager -o short-monotonic | grep -E "Reached target|Started qaspa-node|Startup finished" > reboot-evidence/boot-timeline.txt 2>&1
-           systemctl cat qaspa-node.service > reboot-evidence/unit-qaspa-node.txt 2>&1; true' || true
+           systemctl cat qaspa-node.service qaspa-bridge.service > reboot-evidence/units.txt 2>&1
+           sudo -n cat /var/lib/qaspa-operator/instance.json > reboot-evidence/instance-final.json 2>&1; true' || true
         put "$ADMIN@127.0.0.1:reboot-evidence" "$EVIDENCE/guest" || log "could not copy the guest's evidence"
         gp sudo -n systemctl poweroff || true
     fi

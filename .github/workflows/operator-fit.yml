@@ -133,6 +133,8 @@ jobs:
             echo "controller_tree=$(git rev-parse 'HEAD^{tree}')"
             echo "artifact_commit=$QASPA_EXPECT_COMMIT"
             echo "artifact_seal=$QASPA_EXPECT_SEAL"
+            echo "artifact_a_commit=$A_COMMIT"
+            echo "artifact_a_seal=$A_SEAL"
             echo "image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
             echo "virt=$(systemd-detect-virt || true)"
             echo "kernel=$(uname -srm)"
@@ -331,23 +333,33 @@ jobs:
 
   # Guest reboot: the sealed node role installed in a disposable Ubuntu 24.04 cloud-image guest under QEMU/KVM, nested in
   # this hosted runner. The runner is the external controller: it keeps running while the guest reboots, records the
-  # same guest (QEMU process, SMBIOS UUID, machine-id, host keys) with a new boot ID, and runs the checks after it.
+  # same guest (SMBIOS UUID, machine-id, root fs, host keys) with a new boot ID, and runs the checks after it. A (the
+  # parent, from build-a) is installed first so that an update A -> B can be interrupted by a reboot; the later rounds
+  # run on B. One round cuts the power (SIGKILL of QEMU) instead of rebooting.
   reboot:
-    needs: build
+    needs: [build, build-a]
+    if: needs.build-a.outputs.ready == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       EVIDENCE: ${{ github.workspace }}/reboot-evidence
       QASPA_EXPECT_COMMIT: ${{ needs.build.outputs.commit }}
       QASPA_EXPECT_SEAL: ${{ needs.build.outputs.seal }}
+      A_COMMIT: ${{ needs.build-a.outputs.commit }}
+      A_SEAL: ${{ needs.build-a.outputs.seal }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/download-artifact@v4
         with:
           name: node-role-${{ github.sha }}
           path: ${{ runner.temp }}/download
+      - uses: actions/download-artifact@v4
+        with:
+          name: node-role-a-${{ github.sha }}
+          path: ${{ runner.temp }}/a
       - uses: actions/download-artifact@v4
         with:
           name: fit-fixture-${{ github.sha }}
@@ -370,6 +382,8 @@ jobs:
             echo "controller_source=$(git rev-parse HEAD)"
             echo "artifact_commit=$QASPA_EXPECT_COMMIT"
             echo "artifact_seal=$QASPA_EXPECT_SEAL"
+            echo "artifact_a_commit=$A_COMMIT"
+            echo "artifact_a_seal=$A_SEAL"
             echo "runner_image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
             echo "runner_kernel=$(uname -srm)"
             echo "runner_cpus=$(nproc) mem_mb=$(free -m | awk '/Mem:/{print $2}')"
@@ -378,12 +392,17 @@ jobs:
           } | tee "$EVIDENCE/environment.txt"
       - name: Boot the disposable guest (verified Ubuntu 24.04 cloud image)
         run: bash operator/fit/reboot_fit.sh up "$GUEST_STATE" "$EVIDENCE"
-      - name: In the guest, stock Cockpit, the first trusted step and install from the sealed artifact
+      - name: In the guest, stock Cockpit, the first trusted step for A (A's own verifier) and install of A
+        shell: bash
         run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD^)" = "$A_COMMIT" ]
+          git show "$A_COMMIT:operator/release/verify-node-role.sh" > "$RUNNER_TEMP/verify-a.sh"
           bash operator/fit/reboot_fit.sh install "$GUEST_STATE" "$EVIDENCE" \
+            "$RUNNER_TEMP/a/qaspa-node-role-$A_COMMIT.tar" "$A_SEAL" "$A_COMMIT" "$RUNNER_TEMP/verify-a.sh" \
             "$RUNNER_TEMP/download/qaspa-node-role-$QASPA_EXPECT_COMMIT.tar" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT" "$RUNNER_TEMP/fixture"
-      - name: Reboot the guest (an operation in flight) and check units, sealed binary, status, operations and Cockpit
-        timeout-minutes: 20
+      - name: Reboot rounds (update switching/finalizing, operations in flight, power loss, Bridge) and the checks after each
+        timeout-minutes: 30
         run: bash operator/fit/reboot_fit.sh reboot "$GUEST_STATE" "$EVIDENCE"
       - name: Collect the guest's evidence and power it off
         if: always()
