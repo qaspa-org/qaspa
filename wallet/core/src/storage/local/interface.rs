@@ -1467,12 +1467,38 @@ mod tests {
             hash.finalize().into()
         }
 
+        /// Cross-check the actual CLI restore against the fixture, independently of its first transcript.
+        /// Canonical ASCII rows: operation ID, txid, full hash and witness SHA-256, separated by one space,
+        /// followed by LF; sort lexicographically by operation ID. The Borsh-original digest remains separate.
+        fn cli_originals_digest(inventory: &PaymentKeyInventory) -> [u8; 32] {
+            use sha2::{Digest, Sha256};
+            let mut operations = inventory.operations().iter().collect::<Vec<_>>();
+            operations.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+            let mut hash = Sha256::new();
+            for operation in operations {
+                let row = format!(
+                    "{} {} {} {}\n",
+                    operation.id,
+                    operation.txid().expect("capacity fixture retains its signed transaction"),
+                    operation.full_hash().expect("capacity fixture retains its full transaction hash"),
+                    operation.witness_sha256().expect("capacity fixture retains its witnesses").as_slice().to_hex()
+                );
+                hash.update(row.as_bytes());
+            }
+            hash.finalize().into()
+        }
+
         /// Optional artifact for capacity.sh. The password and every seed are public test material. Only the normal
         /// CLI spends actual mined funds; all 1024 retained originals here are explicitly synthetic and Cancelled.
-        async fn emit_capacity_fixture(store: &LocalStore, secret: &Secret, covering_artifact: &[u8]) -> Result<()> {
+        async fn emit_capacity_fixture(
+            store: &LocalStore,
+            secret: &Secret,
+            covering_artifact: &[u8],
+            retained_cap: bool,
+        ) -> Result<()> {
             use std::io::Write;
             let Some(folder) = std::env::var_os("QASPA_CAPACITY_FIXTURE_DIR") else { return Ok(()) };
-            let folder = PathBuf::from(folder);
+            let folder = if retained_cap { PathBuf::from(folder).join("retained-cap") } else { PathBuf::from(folder) };
             std::fs::create_dir_all(&folder)?;
             super::super::super::wallet::durable::publish_new(&folder.join("coverage.wallet"), |file| {
                 Ok(file.write_all(covering_artifact)?)
@@ -1490,10 +1516,12 @@ mod tests {
                 "profile": payment_keys::pq_profile().network_name(),
                 "synthetic_cancelled_records": 1024,
                 "key_count": inventory.keys().len(),
+                "next_batch": inventory.batches().iter().map(|batch| batch.id + 1).max().unwrap_or(0),
                 "password": "a",
                 "payout": payout.to_string(),
                 "old_receive": receive.to_string(),
                 "originals_sha256": originals_digest(&inventory).as_slice().to_hex(),
+                "cli_originals_sha256": cli_originals_digest(&inventory).as_slice().to_hex(),
                 "format": WalletStorage::format(),
                 "scope": "public disposable keys; synthetic cancelled history; real mined payments required separately"
             });
@@ -1502,12 +1530,13 @@ mod tests {
             Ok(())
         }
 
-        /// Measures the ordinary encrypted outer file, durable writer, reopening, export and import. Larger journals
-        /// are test fixtures, not newly admitted runtime capacity. This selects no production hardware/latency promise.
+        /// Measures the ordinary encrypted outer file, durable writer, reopening, export and import. The retained
+        /// originals are synthetic; the separate CLI scenario must prove continuation with actual mined funds.
+        /// These fixture budgets are not universal import limits or a production hardware/latency promise.
         #[test]
         fn h2_native_capacity_snapshot_measurements() -> Result<()> {
             futures::executor::block_on(async {
-                for (keys, payments) in [(5, 1024), (1024, 1024), (1024, 2048)] {
+                for (keys, payments) in [(5, 1024), (1024, 1024), (1024, 2048), (2048, 1024), (2048, 2048)] {
                     let dir = tempfile::tempdir().unwrap();
                     let store = create_a(dir.path()).await?;
                     let secret = pw("a");
@@ -1524,6 +1553,7 @@ mod tests {
                         .await?;
                     let populate_ms = start.elapsed().as_millis();
                     let file_bytes = std::fs::metadata(wallet_path(dir.path()))?.len();
+                    assert!(file_bytes < 64 * 1024 * 1024, "encrypted fixture {keys}/{payments}: {file_bytes} bytes");
                     let start = Instant::now();
                     store
                         .inner()?
@@ -1545,6 +1575,7 @@ mod tests {
                     let start = Instant::now();
                     let artifact = store.wallet_export(&secret, WalletExportOptions { include_transactions: false }).await?;
                     let export_ms = start.elapsed().as_millis();
+                    assert!(artifact.len() < 64 * 1024 * 1024, "export fixture {keys}/{payments}: {} bytes", artifact.len());
                     let restore_dir = tempfile::tempdir().unwrap();
                     let restored = store_at(restore_dir.path());
                     let start = Instant::now();
@@ -1577,8 +1608,8 @@ mod tests {
                             "process_peak_rss_kib": peak_rss_kib, "format": WalletStorage::format()
                         })
                     );
-                    if keys == 5 {
-                        emit_capacity_fixture(&store, &secret, &artifact).await?;
+                    if payments == 1024 && (keys == 5 || keys == 1024) {
+                        emit_capacity_fixture(&store, &secret, &artifact, keys == 1024).await?;
                     }
                     store.close().await?;
                 }

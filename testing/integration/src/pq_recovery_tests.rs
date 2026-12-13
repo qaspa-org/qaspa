@@ -1,15 +1,18 @@
-//! Full-depth recovery qualification on the unchanged local PQ profile.
+//! Full-depth recovery qualification on either fixed local PQ profile.
 //! The long prefix uses normal templates, real PoW and normal validation, with
 //! historical timestamps at the profile's target interval. It is not a public
 //! network throughput measurement, a hardware test, or Wallet H4 evidence.
 
 use crate::common::daemon::Daemon;
-use kaspa_addresses::{Address, Prefix, Version};
+#[path = "../../fixtures/pq_profile.rs"]
+mod profile_evidence;
+
+use kaspa_addresses::{Address, Version};
 use kaspa_consensus_core::{
     block::{TemplateBuildMode, TemplateTransactionSelector},
     blockstatus::BlockStatus,
     coinbase::MinerData,
-    config::params::{Params, pq_devnet_params},
+    config::params::{Params, PqProfile},
     header::Header,
     mass::MassCalculator,
     subnets::SUBNETWORK_ID_NATIVE,
@@ -58,9 +61,11 @@ struct Seed {
     elapsed: Duration,
 }
 
-fn args(archival: bool) -> Args {
+fn args(profile: PqProfile, archival: bool) -> Args {
     Args {
-        pq_devnet: true,
+        pq_devnet: profile == PqProfile::Devnet1,
+        pq_t32_devnet: profile == PqProfile::T32Devnet1,
+        pq_testnet: profile == PqProfile::Testnet1,
         archival,
         utxoindex: true,
         unsafe_rpc: true,
@@ -77,8 +82,8 @@ fn manager(node: &Daemon) -> Arc<ConsensusManager> {
     Arc::downcast::<ConsensusManager>(node.core.find(ConsensusManager::IDENT).unwrap().into_any_arc()).unwrap()
 }
 
-fn address(key: &PaymentKey) -> Address {
-    Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &payment_commitment(key.public_key().as_bytes()).unwrap()).unwrap()
+fn address(profile: PqProfile, key: &PaymentKey) -> Address {
+    Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &payment_commitment(key.public_key().as_bytes()).unwrap()).unwrap()
 }
 
 fn solve(header: &mut Header) {
@@ -89,6 +94,7 @@ fn solve(header: &mut Header) {
 }
 
 async fn seed(
+    profile: PqProfile,
     source: Arc<ConsensusManager>,
     archive: Arc<ConsensusManager>,
     owner: Address,
@@ -97,7 +103,7 @@ async fn seed(
     budget: Duration,
 ) -> Seed {
     tokio::task::spawn_blocking(move || {
-        let params = pq_devnet_params();
+        let params = profile.params();
         assert!(!params.skip_proof_of_work);
         let last_timestamp = params.genesis.timestamp.checked_add(blocks * params.target_time_per_block()).unwrap();
         assert!(last_timestamp <= kaspa_core::time::unix_now(), "fixture needs enough real time since the immutable genesis");
@@ -149,7 +155,11 @@ async fn seed(
                 old_block = Some(sink);
             }
             if height % 10_000 == 0 || height == blocks {
-                eprintln!("PQ_RECOVERY_PREFIX blocks={height} elapsed_ms={} sink={sink}", started.elapsed().as_millis());
+                eprintln!(
+                    "PQ_RECOVERY_PREFIX blocks={height} elapsed_ms={} sink={sink} profile={}",
+                    started.elapsed().as_millis(),
+                    profile.name()
+                );
             }
         }
         Seed { sink, old_block: old_block.unwrap(), reward: reward.unwrap(), blocks, elapsed: started.elapsed() }
@@ -297,21 +307,44 @@ async fn mine_rpc(client: &GrpcClient, payout: &Address, expected: Option<Hash>)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit 10k unchanged-profile resource calibration; not full-depth qualification"]
 async fn pq_recovery_prefix_calibration() {
+    run_calibration(PqProfile::Devnet1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit 10k T32 profile resource calibration; not full-depth qualification"]
+async fn pq_t32_recovery_prefix_calibration() {
+    run_calibration(PqProfile::T32Devnet1).await;
+}
+
+async fn run_calibration(profile: PqProfile) {
+    assert!(!profile.is_public(), "the public genesis does not have the controlled full-depth historical epoch");
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
-    let mut source = Daemon::new_random_with_args(args(false), 64);
-    let mut archive = Daemon::new_random_with_args(args(true), 64);
+    let params = profile.params();
+    eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
+    let mut source = Daemon::new_random_with_args(args(profile, false), 64);
+    let mut archive = Daemon::new_random_with_args(args(profile, true), 64);
     let source_rpc = source.start().await;
     let archive_rpc = archive.start().await;
-    let owner = address(&PaymentKey::generate().unwrap());
-    let filler = address(&PaymentKey::generate().unwrap());
-    let result = seed(manager(&source), manager(&archive), owner.clone(), filler, 10_000, Duration::from_secs(15 * 60)).await;
+    let owner = address(profile, &PaymentKey::generate().unwrap());
+    let filler = address(profile, &PaymentKey::generate().unwrap());
+    let result = seed(profile, manager(&source), manager(&archive), owner.clone(), filler, 10_000, Duration::from_secs(15 * 60)).await;
     for rpc in [&source_rpc, &archive_rpc] {
-        identity(rpc, &pq_devnet_params()).await;
+        identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
     }
     resume_history(&archive_rpc, result.old_block, result.sink, "calibration-prefix").await;
-    eprintln!("PQ_RECOVERY_CALIBRATION blocks={} elapsed_ms={} scope=valid_prefix_only", result.blocks, result.elapsed.as_millis());
+    let label = match profile {
+        PqProfile::Devnet1 => "PQ_RECOVERY_CALIBRATION",
+        PqProfile::T32Devnet1 => "PQ_T32_RECOVERY_CALIBRATION",
+        PqProfile::Testnet1 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
+    };
+    eprintln!(
+        "{label} blocks={} elapsed_ms={} scope=valid_prefix_only profile={}",
+        result.blocks,
+        result.elapsed.as_millis(),
+        profile.name()
+    );
     source_rpc.disconnect().await.unwrap();
     archive_rpc.disconnect().await.unwrap();
 }
@@ -319,6 +352,17 @@ async fn pq_recovery_prefix_calibration() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit full 1.08M-depth profile plus finality sample; four-hour budget"]
 async fn pq_full_depth_pruning_archive_ibd_reopen_and_spend() {
+    qualify_full_depth(PqProfile::Devnet1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit T32 full 1.08M-depth profile plus finality sample; four-hour budget"]
+async fn pq_t32_full_depth_pruning_archive_ibd_reopen_and_spend() {
+    qualify_full_depth(PqProfile::T32Devnet1).await;
+}
+
+async fn qualify_full_depth(profile: PqProfile) {
+    assert!(!profile.is_public(), "the public genesis does not have the controlled full-depth historical epoch");
     kaspa_alloc::init_allocator_with_default_settings();
     // Match the actual kaspa-p2p-flows crate target so a stalled proof or
     // header/body download leaves stage-level evidence in the recovery log.
@@ -326,36 +370,40 @@ async fn pq_full_depth_pruning_archive_ibd_reopen_and_spend() {
     assert!(log::log_enabled!(target: "kaspa_p2p_flows::ibd::flow", log::Level::Info), "IBD stage diagnostics must be enabled");
     // Keep ownership outside Timeout: on a budget failure the named future is
     // dropped during panic, allowing DaemonDirectory to preserve diagnostics.
-    let mut scenario = Box::pin(run_full_depth());
+    let mut scenario = Box::pin(run_full_depth(profile));
     let completed = tokio::time::timeout(FULL_BUDGET, scenario.as_mut()).await;
     assert!(completed.is_ok(), "full-depth recovery exceeded its declared four-hour budget");
 }
 
-async fn run_full_depth() {
-    let params = pq_devnet_params();
+async fn run_full_depth(profile: PqProfile) {
+    let params = profile.params();
     assert!(!params.skip_proof_of_work);
     // The first non-genesis pruning sample is one finality interval above
     // genesis. Merely producing `pruning_depth` blocks cannot qualify pruning.
     let blocks = params.pruning_depth() + params.finality_depth() + 200;
+    assert_eq!(blocks, 1_512_200, "both known profiles retain the same full-depth qualification obligation");
+    assert_eq!(params.target_time_per_block(), 100);
+    eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
     eprintln!(
-        "PQ_RECOVERY_BEGIN chain_id={} genesis={} blocks={blocks} pruning_depth={} finality_depth={} real_pow=true full_budget_s={} seed_budget_s={}",
+        "PQ_RECOVERY_BEGIN chain_id={} genesis={} blocks={blocks} pruning_depth={} finality_depth={} real_pow=true full_budget_s={} seed_budget_s={} profile={}",
         Hash::from_bytes(params.pq_chain_id.unwrap()),
         params.genesis.hash,
         params.pruning_depth(),
         params.finality_depth(),
         FULL_BUDGET.as_secs(),
-        SEED_BUDGET.as_secs()
+        SEED_BUDGET.as_secs(),
+        profile.name()
     );
-    let mut source = Daemon::new_random_with_args(args(false), 64);
-    let mut archive = Daemon::new_random_with_args(args(true), 64);
+    let mut source = Daemon::new_random_with_args(args(profile, false), 64);
+    let mut archive = Daemon::new_random_with_args(args(profile, true), 64);
     assert_ne!(source.args.read().appdir, archive.args.read().appdir);
     let source_rpc = source.start().await;
     let archive_rpc = archive.start().await;
     let key = PaymentKey::generate().unwrap();
-    let owner = address(&key);
-    let filler = address(&PaymentKey::generate().unwrap());
-    let recipient = address(&PaymentKey::generate().unwrap());
-    let result = seed(manager(&source), manager(&archive), owner.clone(), filler.clone(), blocks, SEED_BUDGET).await;
+    let owner = address(profile, &key);
+    let filler = address(profile, &PaymentKey::generate().unwrap());
+    let recipient = address(profile, &PaymentKey::generate().unwrap());
+    let result = seed(profile, manager(&source), manager(&archive), owner.clone(), filler.clone(), blocks, SEED_BUDGET).await;
     for rpc in [&source_rpc, &archive_rpc] {
         identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(5 * 60)).await;
@@ -395,7 +443,7 @@ async fn run_full_depth() {
     );
     resume_history(&archive_rpc, result.old_block, result.sink, "archive").await;
 
-    let mut recovered = Daemon::new_random_with_args(args(false), 64);
+    let mut recovered = Daemon::new_random_with_args(args(profile, false), 64);
     let directory = recovered.args.read().appdir.clone();
     assert_ne!(directory, source.args.read().appdir);
     assert_ne!(directory, archive.args.read().appdir);
@@ -502,11 +550,17 @@ async fn run_full_depth() {
         )
         .await;
     }
+    let label = match profile {
+        PqProfile::Devnet1 => "PQ_FULL_DEPTH_RECOVERY",
+        PqProfile::T32Devnet1 => "PQ_T32_FULL_DEPTH_RECOVERY",
+        PqProfile::Testnet1 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
+    };
     eprintln!(
-        "PQ_FULL_DEPTH_RECOVERY PASS: blocks={} pruning_depth={} pruning_point={pruning_point} old_cursor={} recovered_spend={txid} sink={final_sink}; real PoW, archive history, actual P2P IBD, persisted reopen; no hardware/public-release/Wallet-H4 claim",
+        "{label} PASS: blocks={} pruning_depth={} pruning_point={pruning_point} old_cursor={} recovered_spend={txid} sink={final_sink} profile={}; real PoW, archive history, actual P2P IBD, persisted reopen; no hardware/public-release/Wallet-H4 claim",
         result.blocks,
         params.pruning_depth(),
-        result.old_block
+        result.old_block,
+        profile.name()
     );
     recovered_rpc.disconnect().await.unwrap();
     source_rpc.disconnect().await.unwrap();

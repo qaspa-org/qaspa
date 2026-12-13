@@ -1,8 +1,8 @@
-"""Tests for info endpoints."""
+"""Live API checks for indexed observations and explicit unavailable facts."""
 
-# LEGACY: These Python E2E tests should be migrated to Go.
-# See: qaspa-rest-api/internal/features/info/*_test.go
-# Go tests provide better integration with the codebase and faster execution.
+from datetime import datetime
+import math
+import re
 
 import pytest
 
@@ -17,13 +17,14 @@ async def test_hashrate(
     """GET /info/hashrate returns hashrate info."""
     result = await api.get_hashrate()
 
-    # API may return {"available": false} if hashrate not computed
-    if result.get("available") is False:
-        pytest.skip("Hashrate not available on this network")
-
+    assert type(result["available"]) is bool
+    if not result["available"]:
+        assert result == {"available": False}
+        return
+    # A measured zero may be omitted by this non-monetary legacy DTO.
     if "hashrate" in result:
-        # Hashrate should be a number >= 0
-        assert float(result["hashrate"]) >= 0
+        assert type(result["hashrate"]) is int
+        assert result["hashrate"] >= 0
 
 
 @pytest.mark.e2e
@@ -34,9 +35,10 @@ async def test_hashrate_formatted(
     """GET /info/hashrate returns formatted hashrate string."""
     result = await api.get_hashrate()
 
-    # API may return {"available": false} if hashrate not computed
-    if result.get("available") is False:
-        pytest.skip("Hashrate not available on this network")
+    assert type(result["available"]) is bool
+    if not result["available"]:
+        assert result == {"available": False}
+        return
 
     # hashrate_formatted should be a human-readable string like "3.89 KH/s"
     assert "hashrate_formatted" in result
@@ -50,15 +52,11 @@ async def test_circulating_supply(
     api: QaspaAPIClient,
     wait_for_blocks: int,
 ):
-    """GET /info/circulatingsupply returns supply."""
-    try:
-        result = await api.get_circulating_supply()
-        # Should be a string number
-        if isinstance(result, str):
-            supply = float(result)
-            assert supply >= 0
-    except api.NotFoundError:
-        pytest.skip("Circulating supply endpoint not implemented")
+    """The plain-text endpoint preserves canonical atomic decimal digits."""
+    result = await api.get_circulating_supply()
+    assert isinstance(result, str)
+    assert re.fullmatch(r"0|[1-9][0-9]*", result)
+    assert 0 <= int(result) <= 2**63 - 1
 
 
 @pytest.mark.e2e
@@ -69,15 +67,27 @@ async def test_coin_supply(
     """GET /info/coinsupply returns detailed supply info."""
     result = await api.get_coin_supply()
 
-    assert "circulatingSupply" in result
-    assert "maxSupply" in result
+    assert isinstance(result["circulatingSompi"], str)
+    assert re.fullmatch(r"0|[1-9][0-9]*", result["circulatingSompi"])
+    atomic = int(result["circulatingSompi"])
+    assert 0 <= atomic <= 2**63 - 1
+    assert type(result["circulatingSupply"]) is int
+    assert result["circulatingSupply"] == atomic // 100_000_000
+    assert result["circulatingSupplyRounding"] == "floor-whole-coins"
+    assert result["source"] == "indexed-utxos"
+    assert result["readinessEndpoint"] == "/ready"
+    assert result["maxSupplyAvailable"] is False
+    assert "maxSompi" not in result
+    assert "maxSupply" not in result
 
-    circ = int(result["circulatingSupply"])
-    max_supply = int(result["maxSupply"])
 
-    assert circ >= 0
-    assert max_supply > 0
-    assert circ <= max_supply
+@pytest.mark.e2e
+async def test_total_supply(api: QaspaAPIClient):
+    """Unsupported total emission is an envelope, not numeric text or zero."""
+    assert await api.get_total_supply() == {
+        "available": False,
+        "reason": "selected-network-total-emission-unavailable",
+    }
 
 
 @pytest.mark.e2e
@@ -85,15 +95,13 @@ async def test_halving(
     api: QaspaAPIClient,
     wait_for_blocks: int,
 ):
-    """GET /info/halving returns halving info."""
+    """No selected-network emission calendar is inferred from UTXO supply."""
     result = await api.get_halving()
 
-    assert "nextHalvingTimestamp" in result
-    assert "nextHalvingAmount" in result
-
-    # Halving timestamp should be in the future or reasonable past
-    timestamp = int(result["nextHalvingTimestamp"])
-    assert timestamp > 0
+    assert result == {
+        "available": False,
+        "reason": "selected-network-emission-calendar-unavailable",
+    }
 
 
 @pytest.mark.e2e
@@ -101,25 +109,19 @@ async def test_blockdag_info(
     api: QaspaAPIClient,
     wait_for_blocks: int,
 ):
-    """GET /info/blockdag returns DAG info."""
+    """DAG information identifies the index and does not impersonate node RPC."""
     result = await api.get_blockdag_info()
 
-    required_fields = [
-        "blockCount",
-        "headerCount",
-        "virtualDaaScore",
-        "tipHashes",
-        "difficulty",
-        "pastMedianTime",
-    ]
-
-    for field in required_fields:
-        assert field in result, f"Missing field: {field}"
-
-    # Block count should be positive
+    assert result["source"] == "index"
+    assert result["readinessEndpoint"] == "/ready"
+    assert isinstance(result["blockCount"], str)
+    assert re.fullmatch(r"0|[1-9][0-9]*", result["blockCount"])
     assert int(result["blockCount"]) > 0
-    # DAA score should be positive
-    assert int(result["virtualDaaScore"]) > 0
+    assert re.fullmatch(r"[0-9a-f]{64}", result["indexedChainBlockHash"])
+    assert isinstance(result["indexedChainDaaScore"], str)
+    assert re.fullmatch(r"0|[1-9][0-9]*", result["indexedChainDaaScore"])
+    for absent in ("networkName", "headerCount", "virtualDaaScore", "tipHashes", "pastMedianTime", "pruningPointHash"):
+        assert absent not in result
 
 
 @pytest.mark.e2e
@@ -129,9 +131,10 @@ async def test_blocks_from_bluescore(
 ):
     """GET /blocks-from-bluescore returns blocks at specific score."""
     try:
-        # First get current blueScore
+        # Read blue score from an actual indexed block, not its DAA score.
         info = await api.get_blockdag_info()
-        current_score = int(info["virtualDaaScore"])
+        indexed = await api.get_block(info["indexedChainBlockHash"])
+        current_score = int(indexed["header"]["blueScore"])
 
         # Get blocks from earlier score
         target_score = max(1, current_score - 100)
@@ -155,7 +158,8 @@ async def test_blocks_from_bluescore_limit(
     """GET /blocks-from-bluescore respects limit parameter."""
     try:
         info = await api.get_blockdag_info()
-        current_score = int(info["virtualDaaScore"])
+        indexed = await api.get_block(info["indexedChainBlockHash"])
+        current_score = int(indexed["header"]["blueScore"])
         target_score = max(1, current_score - 100)
 
         blocks = await api.get_blocks_from_bluescore(target_score, limit=3)
@@ -212,21 +216,19 @@ async def test_difficulty_is_positive(
 
 
 @pytest.mark.e2e
-async def test_tip_hashes_not_empty(
+async def test_indexed_chain_block(
     api: QaspaAPIClient,
     wait_for_blocks: int,
 ):
-    """Tip hashes should contain at least one hash."""
+    """The reported chain hash identifies a stored block, not a full tip list."""
     info = await api.get_blockdag_info()
 
-    tip_hashes = info["tipHashes"]
-    assert isinstance(tip_hashes, list)
-    assert len(tip_hashes) > 0
-
-    # Each tip should be a valid 64-char hex string
-    for tip in tip_hashes:
-        assert len(tip) == 64
-        assert all(c in "0123456789abcdef" for c in tip.lower())
+    block_hash = info["indexedChainBlockHash"]
+    assert re.fullmatch(r"[0-9a-f]{64}", block_hash)
+    block = await api.get_block(block_hash)
+    assert block["verboseData"]["hash"] == block_hash
+    assert block["header"]["daaScore"] == info["indexedChainDaaScore"]
+    assert "tipHashes" not in info
 
 
 @pytest.mark.e2e
@@ -234,67 +236,35 @@ async def test_network_info(
     api: QaspaAPIClient,
     wait_for_blocks: int,
 ):
-    """GET /info/network returns network information."""
-    try:
-        result = await api.get_network_info()
-
-        # Should contain basic network info
-        assert isinstance(result, dict)
-
-        # Common fields in network info
-        possible_fields = ["networkId", "network", "version", "serverVersion"]
-        has_field = any(f in result for f in possible_fields)
-        assert has_field, f"Expected one of {possible_fields}, got {list(result.keys())}"
-    except api.NotFoundError:
-        pytest.skip("Network info endpoint not implemented")
+    """The unavailable response directs identity/freshness consumers to /ready."""
+    assert await api.get_network_info() == {
+        "available": False,
+        "reason": "node-network-info-unavailable",
+        "readinessEndpoint": "/ready",
+    }
 
 
 @pytest.mark.e2e
+@pytest.mark.parametrize("priority", ["normal", "low", "high"])
 async def test_fee_estimate(
     api: QaspaAPIClient,
     wait_for_blocks: int,
+    priority: str,
 ):
-    """GET /info/fee-estimate returns fee estimation."""
-    try:
-        result = await api.get_fee_estimate()
-
-        assert isinstance(result, dict)
-
-        # Should have fee estimate field (priority_bucket is kaspad's response)
-        possible_fields = [
-            "feeEstimate", "fee", "normalBuckets", "lowBuckets",
-            "priority_bucket", "priorityBucket",
-        ]
-        has_field = any(f in result for f in possible_fields)
-        assert has_field, f"Expected fee info, got {list(result.keys())}"
-    except api.NotFoundError:
-        pytest.skip("Fee estimate endpoint not implemented")
-
-
-@pytest.mark.e2e
-async def test_fee_estimate_priority_low(
-    api: QaspaAPIClient,
-    wait_for_blocks: int,
-):
-    """GET /info/fee-estimate?priority=low returns low priority fee."""
-    try:
-        result = await api.get_fee_estimate(priority="low")
-        assert isinstance(result, dict)
-    except api.NotFoundError:
-        pytest.skip("Fee estimate endpoint not implemented")
-
-
-@pytest.mark.e2e
-async def test_fee_estimate_priority_high(
-    api: QaspaAPIClient,
-    wait_for_blocks: int,
-):
-    """GET /info/fee-estimate?priority=high returns high priority fee."""
-    try:
-        result = await api.get_fee_estimate(priority="high")
-        assert isinstance(result, dict)
-    except api.NotFoundError:
-        pytest.skip("Fee estimate endpoint not implemented")
+    """An estimate is either observed RPC data or an explicit unavailable fact."""
+    result = await api.get_fee_estimate(priority=priority)
+    assert type(result["available"]) is bool
+    if not result["available"]:
+        assert result == {"available": False, "reason": "fee-estimate-unavailable"}
+        return
+    assert set(result) == {"available", "priority_bucket", "mempool_size", "last_updated"}
+    assert set(result["priority_bucket"]) == {"low", "normal", "high"}
+    for rate in result["priority_bucket"].values():
+        assert type(rate) in (int, float)
+        assert math.isfinite(rate) and rate >= 0
+    assert type(result["mempool_size"]) is int
+    assert result["mempool_size"] >= 0
+    assert datetime.fromisoformat(result["last_updated"].replace("Z", "+00:00")).tzinfo is not None
 
 
 @pytest.mark.e2e
@@ -302,15 +272,8 @@ async def test_block_reward(
     api: QaspaAPIClient,
     wait_for_blocks: int,
 ):
-    """GET /info/blockreward returns current block reward."""
-    try:
-        result = await api.get_block_reward()
-
-        assert isinstance(result, dict)
-
-        # Should have reward amount
-        possible_fields = ["blockReward", "reward", "blockreward"]
-        has_field = any(f in result for f in possible_fields)
-        assert has_field, f"Expected block reward, got {list(result.keys())}"
-    except api.NotFoundError:
-        pytest.skip("Block reward endpoint not implemented")
+    """UTXO circulation does not substitute for consensus reward calculation."""
+    assert await api.get_block_reward() == {
+        "available": False,
+        "reason": "selected-network-block-reward-unavailable",
+    }

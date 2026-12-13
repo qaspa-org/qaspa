@@ -59,21 +59,26 @@ class KaspadThread(object):
         return self
 
     def __exit__(self, *args):
+        # only the synchronous channel closes synchronously; an aio channel is closed by `async with` (close() is a
+        # coroutine there: not awaiting it leaks the channel and warns "coroutine 'Channel.close' was never awaited")
         self.__closing = True
-        self._close_channel()
+        if self.channel and not isinstance(self.channel, grpc.aio.Channel):
+            self.channel.close()
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *args):
         self.__closing = True
-        self._close_channel()
+        await self.close()
 
-    def _close_channel(self):
-        """Close the gRPC channel safely."""
+    async def close(self):
+        """Close the gRPC channel (cancels a stream still open on it)."""
         if self.channel:
             try:
-                self.channel.close()
+                closed = self.channel.close()
+                if asyncio.iscoroutine(closed):
+                    await closed
             except Exception as e:
                 _logger.warning(f"Error closing gRPC channel: {e}")
 
@@ -97,6 +102,10 @@ class KaspadThread(object):
 
         except (grpc.aio._call.AioRpcError, _MultiThreadedRendezvous) as e:
             raise KaspadCommunicationError(str(e))
+        finally:
+            # let the request iterator finish, so closing the channel does not cancel it mid-await
+            self.__queue.put_nowait("done")
+            await asyncio.sleep(0)
 
     async def yield_cmd(self, cmd, params=None):
         msg = KaspadMessage()

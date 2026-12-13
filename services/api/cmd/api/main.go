@@ -101,13 +101,10 @@ func main() {
 		zap.Bool("kaspad_enabled", cfg.Kaspad.Enabled),
 	)
 
-	switch cfg.Readiness.AddressProfile {
-	case "":
-	case "pq-devnet-1":
-		addrApp.PQOnly = true
-	default:
-		logger.Fatal("unsupported ADDRESS_PROFILE", zap.String("value", cfg.Readiness.AddressProfile))
+	if err := cfg.Readiness.ValidateAddressProfile(); err != nil {
+		logger.Fatal("invalid address profile binding", zap.Error(err))
 	}
+	addrApp.PQProfile = cfg.Readiness.AddressProfile
 
 	// Connect to database
 	ctx := context.Background()
@@ -228,7 +225,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 		if dbErr == nil && kaspadClient != nil {
 			if epoch := kaspadClient.ConnectionEpoch(); epoch != 0 {
 				key := daaCacheKey{network: st.NetworkName, genesis: cfg.Readiness.ExpectedGenesisHash, epoch: epoch}
-				nodeDAA = nodeDAACache.get(ctx, key, func(ctx context.Context) (uint64, error) {
+				nodeDAA = nodeDAACache.getAtLeast(ctx, key, st.CursorDAAScore, func(ctx context.Context) (uint64, error) {
 					if key.genesis == "" {
 						// Legacy unconfigured test networks may observe lag but never report ready.
 						return kaspadClient.GetVirtualDAAScore(ctx)
@@ -339,6 +336,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 		&blockSearcherAdapter{repo: blocksRepository},
 		&txSearcherAdapter{repo: txRepository},
 		&addressSearcherAdapter{repo: addrRepository},
+		cfg.Readiness.AddressProfile,
 	)
 	searchHandler := searchHttp.NewHandler(searchUC, logger.Named("search-handler"))
 	searchHandler.RegisterRoutes(r)

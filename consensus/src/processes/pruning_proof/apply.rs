@@ -12,6 +12,7 @@ use kaspa_consensus_core::{
     header::Header,
     pruning::PruningPointProof,
     trusted::TrustedBlock,
+    utxo::state_commitment::{StateCommitmentScheme, TreeRoot},
 };
 use kaspa_core::{debug, trace};
 use kaspa_hashes::Hash;
@@ -144,6 +145,8 @@ impl PruningProofManager {
         let virtual_state = Arc::new(VirtualState {
             parents: virtual_parents.clone(),
             ghostdag_data: self.ghostdag_manager.ghostdag(&virtual_parents),
+            tree_root: (self.virtual_stores.read().state.commitment_scheme() == StateCommitmentScheme::CanonicalT32V1)
+                .then(TreeRoot::empty),
             ..VirtualState::default()
         });
         let mut batch = WriteBatch::default();
@@ -154,9 +157,12 @@ impl PruningProofManager {
             .unwrap();
         self.selected_chain_store.write().init_with_pruning_point(&mut batch, pruning_point).unwrap();
         self.depth_store.insert_batch(&mut batch, pruning_point, ORIGIN, ORIGIN).unwrap();
+        let mut pruning_meta = self._pruning_meta_stores.write();
+        pruning_meta.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
         // Keep the proof-derived placeholder and its position metadata in the same commit.
         // Full UTXO state remains unavailable until the separate import completes.
         self.virtual_stores.write().state.commit_batch(batch, virtual_state).unwrap();
+        drop(pruning_meta);
 
         Ok(())
     }

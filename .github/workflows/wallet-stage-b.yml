@@ -7,6 +7,10 @@ on:
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
+      - 'cli/src/main.rs'
+      - 'consensus/core/src/config/**'
+      - 'crypto/addresses/**'
+      - 'kaspad/src/profile_report.rs'
       - '.github/workflows/wallet-stage-b.yml'
   workflow_dispatch:
   push:
@@ -47,6 +51,7 @@ on:
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
+      - 'cli/src/main.rs'
 
 permissions:
   contents: read
@@ -116,7 +121,7 @@ jobs:
           from pathlib import Path
           marker = 'WALLET_CAPACITY_MEASUREMENT '
           rows = [json.loads(line.split(marker, 1)[1]) for line in Path('wallet-evidence/unit.log').read_text().splitlines() if marker in line]
-          assert {(row['keys'], row['synthetic_cancelled_records']) for row in rows} >= {(5, 1024), (1024, 1024), (1024, 2048)}
+          assert {(row['keys'], row['synthetic_cancelled_records']) for row in rows} >= {(5, 1024), (1024, 1024), (1024, 2048), (2048, 1024), (2048, 2048)}
           Path('wallet-evidence/capacity-measurements.jsonl').write_text(''.join(json.dumps(row, sort_keys=True) + '\n' for row in rows))
           PY
           grep -F 'reconciliation_follows_the_node_through_a_reorg_and_distrusts_restored_records ... ok' wallet-evidence/unit.log
@@ -130,18 +135,122 @@ jobs:
           set -euo pipefail
           cargo build --release --locked -p kaspad -p kaspa-cli -p miner-agent --bin kaspad --bin kaspa-cli --bin miner-agent
           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          # Preserve the new executables before the pinned predecessor reuses Cargo's build cache.
+          mkdir -p wallet-evidence/built-cli
+          for name in kaspad miner-agent kaspa-cli; do
+            install -m 755 "$target_dir/release/$name" "wallet-evidence/built-cli/$name"
+          done
           {
-            echo "KASPAD_BIN=$target_dir/release/kaspad"
-            echo "MINER_BIN=$target_dir/release/miner-agent"
-            echo "CLI_LINUX_BIN=$target_dir/release/kaspa-cli"
+            echo "KASPAD_BIN=$GITHUB_WORKSPACE/wallet-evidence/built-cli/kaspad"
+            echo "MINER_BIN=$GITHUB_WORKSPACE/wallet-evidence/built-cli/miner-agent"
+            echo "CLI_LINUX_BIN=$GITHUB_WORKSPACE/wallet-evidence/built-cli/kaspa-cli"
             echo "OBSERVER_PYTHON=$(command -v python)"
           } >> "$GITHUB_ENV"
+      - name: Read actual executable profile and wallet format without opening data
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$CLI_LINUX_BIN" --print-pq-wallet-format > wallet-evidence/wallet-format.json
+          for profile in pq-devnet pq-t32-devnet pq-testnet; do
+            "$KASPAD_BIN" "--$profile" --print-pq-profile --appdir="$RUNNER_TEMP/profile-readonly-$profile" > "wallet-evidence/$profile.json"
+            test ! -e "$RUNNER_TEMP/profile-readonly-$profile"
+          done
+          if "$KASPAD_BIN" --print-pq-profile --appdir="$RUNNER_TEMP/profile-missing" > wallet-evidence/profile-refused.log 2>&1; then
+            echo 'An unselected profile report must be refused' >&2
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/profile-missing"
+          python - <<'PYCODE'
+          import json, subprocess
+          from pathlib import Path
+          for flag, profile in [('pq-devnet', 'pq-devnet-1'), ('pq-t32-devnet', 'pq-t32-devnet-1'), ('pq-testnet', 'pq-testnet-1')]:
+              actual = json.loads(Path(f'wallet-evidence/{flag}.json').read_text())
+              reference = json.loads(subprocess.check_output(['python', 'testing/fixtures/pq_genesis_reference.py', '--profile', profile]))
+              identity = actual['identity']
+              assert identity['profile_name'] == reference['profile']
+              assert identity['chain_id'] == reference['chain_id']
+              assert identity['genesis']['hash'] == reference['genesis_hash']
+              assert identity['genesis']['spendable_outputs'] == 0
+              assert not any(actual['build_features'].values())
+              expected_maturity = '1000' if profile == 'pq-testnet-1' else '10'
+              assert actual['timing_and_consensus']['coinbase_maturity_daa_score'] == expected_maturity
+              assert actual['timing_and_consensus']['effective_bps_at_genesis'] == 10
+          wallet = json.loads(Path('wallet-evidence/wallet-format.json').read_text())
+          assert wallet['schema'] == 'qaspa.pq-wallet-format.v1'
+          assert wallet['format']['container_write'] == 0 and wallet['format']['payload_write'] == 3
+          assert wallet['capacity']['max_inventory_keys'] == wallet['capacity']['max_payment_records'] == 2048
+          PYCODE
+          sha256sum wallet-evidence/built-cli/* wallet-evidence/wallet-format.json wallet-evidence/pq-devnet.json wallet-evidence/pq-t32-devnet.json wallet-evidence/pq-testnet.json > wallet-evidence/compiled-inputs.sha256
+      - name: Build pinned predecessor CLI for real old-reader compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          old_source=2f46444e058528e0c2a5041ac01e2f8fc12334a7
+          old_checkout="$RUNNER_TEMP/wallet-predecessor-source"
+          git fetch --no-tags --depth=1 origin "$old_source"
+          git worktree add --detach "$old_checkout" "$old_source"
+          test "$(git -C "$old_checkout" rev-parse HEAD)" = "$old_source"
+          printf '%s\n' "$old_source" > wallet-evidence/old-cli-source.txt
+          rustc --version --verbose > wallet-evidence/old-cli-toolchain.txt
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          (
+            cd "$old_checkout"
+            export CARGO_TARGET_DIR="$target_dir"
+            export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)"
+            cargo build --release --locked -p kaspa-cli --bin kaspa-cli
+          ) 2>&1 | tee wallet-evidence/old-cli-build.log
+          install -m 755 "$target_dir/release/kaspa-cli" wallet-evidence/built-cli/predecessor-kaspa-cli
+          old_digest="$(sha256sum wallet-evidence/built-cli/predecessor-kaspa-cli | cut -d' ' -f1)"
+          printf '%s\n' 'Pinned-source rebuild for actual older-reader behavior; not claimed byte-identical to the historical release artifact.' > wallet-evidence/old-cli-scope.txt
+          {
+            echo "QASPA_OLD_CLI_BIN=$GITHUB_WORKSPACE/wallet-evidence/built-cli/predecessor-kaspa-cli"
+            echo "QASPA_OLD_CLI_SOURCE=$old_source"
+            echo "QASPA_OLD_CLI_SHA256=$old_digest"
+            echo "QASPA_OLD_CLI_KIND=pinned-source-build"
+          } >> "$GITHUB_ENV"
+          sha256sum wallet-evidence/built-cli/predecessor-kaspa-cli > wallet-evidence/old-cli-binary.sha256
       - name: Real-node wallet rehearsal
         shell: bash
         run: |
           set -euo pipefail
           wallet/e2e/run.sh 2>&1 | tee wallet-evidence/rehearsal.log
           grep -F '== PASS (transcript ' wallet-evidence/rehearsal.log
+      - name: T32 actual wallet pay, reopen and backup recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          WALLET_E2E_PROFILE=pq-t32-devnet-1 WALLET_E2E_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/t32" \
+            bash wallet/e2e/run.sh 2>&1 | tee wallet-evidence/t32-rehearsal.log
+          grep -F '== T32_WALLET_PASS:' wallet-evidence/t32-rehearsal.log
+          test -s wallet-evidence/t32/t32-wallet-receipt.json
+      - name: Public candidate actual PoW, 1000-DAA wallet maturity and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          WALLET_E2E_PROFILE=pq-testnet-1 WALLET_E2E_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/pq-testnet" \
+            bash wallet/e2e/run.sh 2>&1 | tee wallet-evidence/pq-testnet-rehearsal.log
+          grep -F '== PQ_TESTNET_WALLET_PASS:' wallet-evidence/pq-testnet-rehearsal.log
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path('wallet-evidence/pq-testnet')
+          receipt = json.loads((root / 't32-wallet-receipt.json').read_text())
+          funding = json.loads((root / 'public-funding.json').read_text())
+          assert receipt['profile'] == 'pq-testnet-1' and receipt['network_id'] == 'testnet-1'
+          assert receipt['coinbase_maturity_daa'] == funding['maturity_daa'] == 1000
+          assert int(funding['mature_amount_sompi']) >= 2_000_000_000
+          assert receipt['node_restart'] and receipt['stale_backup_restore_then_spend']
+          assert len(set(receipt['accepted_payments'])) == 3
+          PY
+      - name: Continue past both old wallet limits and recover late old-address funds
+        shell: bash
+        run: |
+          set -euo pipefail
+          QASPA_CAPACITY_FIXTURE_DIR="$GITHUB_WORKSPACE/wallet-evidence/capacity/retained-cap" \
+            WALLET_E2E_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/capacity-continuation" \
+            bash wallet/e2e/capacity.sh continuation 2>&1 | tee wallet-evidence/capacity-continuation.log
+          grep -F 'CAPACITY_CONTINUATION_PASS:' wallet-evidence/capacity-continuation.log
+          test -s wallet-evidence/capacity-continuation/capacity-receipt.json
       - name: Consume genuine H3 if qualified, otherwise rehearse without claiming H4
         shell: bash
         env:
@@ -202,6 +311,22 @@ jobs:
             wallet-evidence/unit.log
             wallet-evidence/pq-payment.log
             wallet-evidence/rehearsal.log
+            wallet-evidence/t32-rehearsal.log
+            wallet-evidence/t32
+            wallet-evidence/pq-testnet-rehearsal.log
+            wallet-evidence/pq-testnet
+            wallet-evidence/capacity-continuation.log
+            wallet-evidence/capacity-continuation
+            wallet-evidence/capacity-measurements.jsonl
+            wallet-evidence/wallet-format.json
+            wallet-evidence/pq-devnet.json
+            wallet-evidence/pq-t32-devnet.json
+            wallet-evidence/pq-testnet.json
+            wallet-evidence/compiled-inputs.sha256
+            wallet-evidence/profile-refused.log
+            wallet-evidence/old-cli-*.txt
+            wallet-evidence/old-cli-*.log
+            wallet-evidence/old-cli-*.sha256
             wallet-evidence/h4-rehearsal.log
             wallet-evidence/h4.log
             wallet-evidence/h4-status.txt

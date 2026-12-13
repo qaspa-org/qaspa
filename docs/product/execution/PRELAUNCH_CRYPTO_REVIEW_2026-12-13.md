@@ -1,0 +1,166 @@
+# Prelaunch cryptographic implementation review — 13 December 2026
+
+## Result and scope
+
+**Internal/AI-assisted source review: no additional critical correctness defect was established in the reviewed T32 construction, state-publication path or selected ML-DSA payment API. Native qualification of this new candidate remains required.** A source review, historical passing run or Python model is not a native PASS.
+
+Authority: [Decision Register §1b](../DECISION_REGISTER.md#1b-owner-assigned-cryptographic-review). The owner assigned the review to the assistant/internal reviewers; external-auditor procurement is not required. This report serves existing D03–D05/D08–D10/D19 and R04/R21. [The implementation plan](../PRELAUNCH_IMPLEMENTATION_PLAN.md) owns execution and acceptance.
+
+The recommendation is to retain ML-DSA-44 with the updated pinned backend and qualify canonical T32. This is not external certification, complete FIPS module conformance, universal constant-time execution, complete secret-memory erasure, a uniform 128-bit quantum-security claim for the chain, or a completed release.
+
+**Source:** PR #90 working-tree candidate based on `d56f70f8fb771359b3d94e811dfce31636641765`, with T32/profile/wallet changes and Services parent `2f46444e058528e0c2a5041ac01e2f8fc12334a7`. The file digests below identify the actual review snapshot; the base SHA alone does not identify unpublished changes. Subsequent fixes need their ordinary exact-source qualification.
+
+## 1. Threat model and defensible claim
+
+The remote adversary may provide transactions, blocks, pruning proofs and UTXO chunks or operate an RPC endpoint. The verifier selects a known local profile and independently accepts the relevant header. Peer-supplied roots, network names and self-reported Chain IDs do not supply that authority. Wallets still require their own validated node or an explicitly trusted remote source; no light-client proof system is introduced.
+
+| Property | Reviewed mechanism | Boundary |
+|---|---|---|
+| Spend an honest compact output | ML-DSA-44, fixed context, canonical complete signing message, public-key commitment | Signature/hash assumptions, authoritative prevouts and trusted signer host/entropy |
+| Bind a complete UTXO state to its accepted header | Canonical full-record T32; recomputed expected block root; independent persisted-map rebuild at import | Hash binding for the stated game and correct consensus/header acceptance |
+| Continue ownership after recovery | Retained keys/original transaction bytes, covering backups, profile-bound restore and coherent state publication | Actual storage/CLI/update qualification and intact secret material |
+
+T32 removes MuHash algebra from the **selected T32 consensus path**. It does not change the old `pq-devnet-1` pilot, authenticate arbitrary remote state or prevent PoW domination/network isolation. Consensus availability and economic confirmations remain separate assumptions.
+
+Replacing a previously accepted honest state while retaining a fixed root is a targeted opening/second-preimage problem. Choosing two states before fixing a root is a collision problem. Multiple targets and adversarial history require their own analysis; no supply-derived UTXO ceiling substitutes for it. Generic quantum search and collision query models differ, and are not practical machine-cost estimates. Consequently, 256-bit roots do not imply one unconditional 128-bit PQ claim for every boundary. T32 retains 32-byte outer roots, transaction hashes and headers; wider internal nodes alone would not remove those boundaries. Primary sources: [Grover](https://arxiv.org/abs/quant-ph/9605043), [Brassard–Høyer–Tapp](https://arxiv.org/abs/quant-ph/9705002).
+
+The supported candidate description is **PQ-authorized payments and a hash-based canonical header-bound UTXO commitment, under explicit signature/hash/consensus/key-custody assumptions**. Functional E2E cannot prove those cryptographic assumptions.
+
+## 2. Pinned backend and arithmetic delta
+
+Root `Cargo.toml` selects `ml-dsa =0.1.3`, default features disabled, with `alloc`, `rand_core`, `zeroize`. Root and wallet/fuzz lockfiles select `module-lattice 0.2.7` and `ctutils 0.4.8`. Faucet remains a separate, deferred dependency graph outside the selected release bundle; this candidate neither upgrades nor qualifies it.
+
+| Published archive | SHA-256 independently recomputed locally |
+|---|---|
+| ML-DSA 0.1.2 comparison | `6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c` |
+| ML-DSA 0.1.3 candidate | `38e28827319205698f363692c269e81a627ed8a4817b0e2e94e26a062c39614f` |
+| module-lattice 0.2.4 comparison | `c4a1e412c8ee83a1c678f427806219c49c96b2511b9f07497514f0e43fb26155` |
+| module-lattice 0.2.7 candidate | `c396ab437b035a3a853cb605424c527a62400ce0388cdd6391c2167b3e1e54b4` |
+
+Candidate archive hashes match the delivered root and wallet/fuzz lockfiles. Primary distributions: [ml-dsa 0.1.3](https://static.crates.io/crates/ml-dsa/ml-dsa-0.1.3.crate), [0.1.2](https://static.crates.io/crates/ml-dsa/ml-dsa-0.1.2.crate), [module-lattice 0.2.7](https://static.crates.io/crates/module-lattice/module-lattice-0.2.7.crate), [0.2.4](https://static.crates.io/crates/module-lattice/module-lattice-0.2.4.crate). Candidate source revisions in the distributions are `358f4a76d033b9e440d1e2caf3f916af009b4ea1` and `9228103eee4d806bcf8b1acc209a1442b61006a6`. `ctutils` version/checksum was read from the root and wallet/fuzz locks; its archive was not re-fetched in this pass. This is not a full transitive dependency audit.
+
+The complete `ml-dsa/src` comparison changes only `algebra.rs` and `ntt.rs`. Seed/context framing, encodings, rejection decisions and verification source are unchanged. Candidate arithmetic still needs native vectors; unchanged surrounding code is not proof of equivalence.
+
+The published 0.1.3 changelog identifies operand-dependent long multiplies on Arm Cortex-M3 and replaces affected key-generation/signing arithmetic with Montgomery kernels. It requires module-lattice ≥0.2.6, whose plain-RV32I path uses fixed-iteration multiplication. Version 0.2.7 additionally introduces fixed-width encoding types unused here. This does not establish that the old Linux x86_64 binary had the Cortex-M3 timing behavior.
+
+Reviewed invariants:
+
+- Field `q = 8,380,417`, primitive root 1753, eight NTT layers and inverse scaling remain explicit. Public twiddles/constants are generated at compile time.
+- Lazy NTT coefficient bounds are checked against the signed lane. ML-DSA reduction receives magnitude below `9q` and reduces below `q` before canonicalization. Dot products check lengths and accumulation term count.
+- New rounding/decomposition uses a public reciprocal and at most one correction; for `x < 2^23` the underestimated quotient differs by less than one before integer rounding. Powers of two use shifts/masks.
+- An independent integer model checked **all 8,380,417 canonical coefficients for each of four moduli** (8,192; 190,464; 523,776; 8,380,417): four passes, 13.053 seconds. This checks the helper mathematics, not compiled Rust/NTT or constant time.
+- Multiplication target selection is compile-time. Compiler lowering, hardware latency and the entire signing operation were not proved constant-time in this pass.
+
+## 3. Payment API, standards and secret lifecycle
+
+The actual boundary is [PaymentKey](../../../crypto/mldsa/src/payment.rs):
+
+| Operation | Source finding |
+|---|---|
+| Generate | 32 OS-random seed bytes through a fallible adapter; Qaspa-owned seed buffers are zeroizing; failure yields no key |
+| Restore | Exactly 32 seed bytes; wallet checks material kind/version/suite/chain and reconstructed public authorization; no expanded-key truncation |
+| Sign | Pure-message randomized API with fresh randomness and `Qaspa/PQPayment/v1`; errors propagate; no deterministic/classical/empty-context fallback |
+| Verify | Exact ML-DSA-44 length/encoding conversion and fixed-context verification; no RNG/network/clock dependency |
+| Platform | Generate/sign require Linux x86_64; **from_seed still performs secret key expansion on other targets** |
+
+Portable restoration/verification is not a portable qualified signer, and not every secret-bearing computation is platform-gated. The [canonical payment message](../../../consensus/core/src/hashing/pq_payment.rs) covers Chain ID, suite/mode/version, selected input, every outpoint/sequence/sigop, authoritative input amount/authorization and outputs/locktime/subnetwork/gas/payload length. Witness/full-hash checks remain separate. DAA/coinbase metadata is not signed, but is authenticated in T32 and checked by maturity/acceptance rules.
+
+[FIPS 204](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) defines the signature interface and additional randomness/intermediate-value requirements. The [official landing page](https://csrc.nist.gov/pubs/fips/204/final) confirms the 31 July 2026 potential-updates notice. Standardization does not certify Qaspa or its surrounding system.
+
+The [primary signing-failure discussion](https://groups.google.com/a/list.nist.gov/g/pqc-forum/c/BF7a9So7-1Y/m/uKFsXZx6BAAJ) distinguishes average repetition counts from the attempt-cap correction 814→821 under its statistical assumptions. Candidate `signing_nonces` permits **16,384 ML-DSA-44 attempts**, ending at nonce base 65,532 without overflowing a complete `u16` nonce batch. Both rejection checks remain. Its fallible randomized API returns an error on exhaustion, and Qaspa uses that path. Optional infallible dependency helpers are not the payment call.
+
+The specific obsolete-814-cap concern therefore does not apply. This is not a measured worst-case-time bound. The complete official errata workbook remained unavailable through normal source tools; no exhaustive row-by-row closure is claimed and no inaccessible rows are invented.
+
+Qaspa's owned PaymentKey is non-Clone/non-plaintext-Serde. Enabled dependency features wipe owned SigningKey, ExpandedSigningKey and SHAKE state on drop. **They do not establish complete erasure:** dependency key expansion/signing retains some derived arrays/vectors (`rhop`, `rhopp`, response temporaries) without automatic zeroize-on-drop; moves/compiler temporaries, stack residue, dumps and swap are outside that assertion. OS randomness is not approved-RBG certification. No secret-extraction/residue experiment was performed.
+
+The candidate assumes a trusted signing host and makes no post-compromise-erasure or FIPS-module claim. Complete transient-memory/target-timing assurance remains existing R04 work; these limits do not by themselves require replacing the primitive or prevent supported-host functional qualification. [NIST ACVP §6.2.2](https://pages.nist.gov/ACVP/draft-celi-acvp-ml-dsa.html#name-requirements-not-covered) likewise separates algorithm vectors from zeroization, DRBG strength and incorrect-length checks.
+
+## 4. T32 construction and canonical state
+
+[state_commitment.rs](../../../consensus/core/src/utxo/state_commitment.rs) uses a compressed binary Patricia tree over the **complete 36-byte outpoint**, transaction-ID bytes then LE32 output index, MSB-first within each byte. Splits strictly increase and remain below 288.
+
+| Domain | Input |
+|---|---|
+| `QaspaUtxoEmptyT32V1` | Empty message |
+| `QaspaUtxoLeafT32V1` | Existing full UTXO codec: outpoint, accepting DAA, amount, coinbase flag, script version/length/bytes |
+| `QaspaUtxoBranchT32V1` | LE16 split bit, left32, right32 |
+| `QaspaUtxoRootT32V1` | LE64 count, node32 |
+
+Each domain is the **public key parameter** of BLAKE2b configured for 32 output bytes, not a secret MAC, prefixed input or truncated BLAKE2b-512. The existing [hashers](../../../crypto/hashes/src/hashers.rs) and independent Python use the same explicit convention. [BLAKE2 specification](https://datatracker.ietf.org/doc/html/rfc7693).
+
+The complete map determines the tree independently of insertion order. Full records bind acceptance metadata as well as money/authorization. Exact removals compare the old record; remove/add at the same key supports legitimate metadata replacement. Shape/path/count/duplicate checks and checked count arithmetic are explicit. Prepared overlays retain only nodes reachable from the final root.
+
+The independent sorted-stream rebuild holds at most 288 frontier entries and does not reuse incremental nodes. Existing shortened DB keys preserve full-key lexicographic order because omitted trailing index bytes are zero; this is not numeric index order. Boundary tests cover indices through `u32::MAX`.
+
+The independent Python reference was executed successfully in this review. Empty root: `e2f495078f34460597aaa318690429de9c2dd52bc7ed219b503529f991e44bc8`. Changed-DAA and record/leaf/branch/singleton vectors are retained by that fixture. Rust agreement, permutations and transition tests still need native execution on this candidate.
+
+## 5. Header, durable ownership and recovery composition
+
+### Accepted state and publication
+
+[UTXO validation](../../../consensus/src/pipeline/virtual_processor/utxo_validation.rs) derives the existing accepted mergeset's net diff from the selected parent's retained state. T32 follows that **accepted full-record diff**. Expected root equality precedes StatusUTXOValid; accepted-ID, reward and transaction validation remain separate. A header root does not mean every transaction physically in its own block is already accepted. Templates use current virtual state, preserving DAG semantics. Commitment binding alone does not prove valid monetary transitions.
+
+[utxo_tree.rs](../../../consensus/src/model/stores/utxo_tree.rs) derives immutable nodes without replacing the monetary map. Durable owners are retained blocks, virtual, pruning state and partial import. Refcounts include owners plus each stored branch's child edges once; existing pruning/session locks protect active traversals. Ordinary Arc<Hash> values are not durable reader pins.
+
+Nodes/owner replacement share the caller's actual RocksDB batch under the final tree lock. Discarded preparation publishes nothing. Counts/GC sequence are checked. GC drains in batches of at most 1,024 queued nodes before producers add more debt: bounded batches and backpressure, **not bounded retirement latency**. A postcommit GC failure is fatal/recovery behavior, never a false rolled-back transition. Restart drains committed work. Archive mode deliberately retains more roots/storage.
+
+[virtual_state.rs](../../../consensus/src/model/stores/virtual_state.rs) keeps historical bincode fields and hydrates a serde-skipped T32 root. The side checkpoint hashes the **exact persisted bytes** under `QaspaVirtualStateT32V1`; reserialization of unordered containers is not equivalent. Related state/root commit before cache/LKG publication. Startup validates the pair before publication; missing/mismatched metadata fails closed without MuHash fallback. This checks checkpoint coherence, not integrity against an attacker who can rewrite the entire database and its public digests.
+
+### Import and readiness
+
+Existing wire chunks carry UTXO records. Closed local ImportedUtxoState chooses the scheme from the known profile, not a peer-supplied algorithm. T32 begin binds the locally accepted pruning point and clear/restart boundary. Duplicate validation precedes mutation; each chunk commits records and partial tree together. Completion matches both the accepted header root and an **independent rebuild of persisted records**.
+
+Block, virtual and pruning owners are adopted while the durable stable flag stays false. Import ownership is released after replacement owners exist. Proof/catch-up placeholders lower readiness with their placeholder state. Interrupted copies remain unready and restart through existing clearing; no unsupported partial-import resume is claimed.
+
+The final IBD flow runs synchronous index reset handlers before publishing ready. Process-local generations reject queued UTXO changes from a previous reset/retired consensus before index mutation; errors produce no newly forwarded UTXO change. This does not retract client events already forwarded before reset. Consumers retain normal override/resnapshot handling. Process-reopen evidence does not prove power-loss/controller-flush durability.
+
+## 6. Review dispositions and remaining execution
+
+| Pass | Finding / disposition |
+|---|---|
+| Property and encoding | Full-record canonical tree/domain/count and distinct binding games reviewed; retain T32 candidate without uniform whole-chain strength claim |
+| Dependency/API | Exact archives, contained arithmetic delta, seed/context/length/RNG/error/platform boundaries reviewed; qualify 0.1.3 natively |
+| Storage/composition | Accepted mergeset root, ownership/GC, original-byte checkpoint, import/rebuild/readiness and generation fence reviewed; no additional critical source finding |
+| Claims | Unsupported-platform seed expansion, incomplete transient erasure and unavailable full errata workbook recorded explicitly |
+| Evidence | Historical d56 and 0.1.2 results remain source-specific; Python arithmetic/reference passes are not native execution |
+
+Earlier corrections present in reviewed source include full-record DAA binding, GC producer backpressure, fatal postcommit GC errors, original-byte checkpoints, unready proof placeholders, accepted pruning-point identity and queued-notification generations. They were checked in the final composition rather than accepted solely from earlier reports.
+
+Existing acceptance still requires:
+
+1. Candidate native compile/tests, independent T32 vectors, storage/reopen and index-generation regressions.
+2. Frozen payment corpus and independent signatures rechecked under 0.1.3, preserving r1's **0.1.2 producer provenance**. [Historical assurance counts](../research/CRYPTO_ASSURANCE_CHECKS_2026-12-09.md) are not automatic passes for new arithmetic.
+3. Actual selected-profile PoW/P2P pruning/archive/receiver import/restart and continued accepted payment, joined to covering encrypted wallet restore.
+4. Approved sustained workload with actual placement/CPU/RSS/queue/storage/import costs; shared-process measurements must not be labeled per-node or WAN results.
+5. Installed old/new wallet and Services compatibility, retained originals, late old-address funds and post-recovery payment.
+6. Separate public `pq-testnet-1` decisions from controlled `pq-t32-devnet-1`; easy controlled difficulty is not a final public genesis choice.
+
+These are existing implementation obligations, not new approval gates. This review can accompany the final exact-source receipt; it does not alone close D19/R21, public launch or the six-priority goal.
+
+## 7. Reviewed source fingerprints
+
+SHA-256 values below identify source bytes at review time, not binaries. Runtime receipts must separately bind the eventual commit and executable hashes.
+
+<!-- source-digests:start -->
+| Source | SHA-256 |
+|---|---|
+| `Cargo.toml` | `81a31c61db287748d29fd9e8f50552eecda84ca30e348cf0d642f7dd897d8f3f` |
+| `Cargo.lock` | `657af41b40b76afe92e2465593ba1fc9662981b971e0af6aa0022bb55e7761fb` |
+| `crypto/mldsa/src/payment.rs` | `f398732e9dcffeabb20bc88f037e602e0c35a3ab6ece66d92cdf3b934ab2f533` |
+| `consensus/core/src/hashing/pq_payment.rs` | `da93509a243e9e55cb8d05938f9ff18cc4e3a7078a74f7296268a12f662c2ed9` |
+| `crypto/hashes/src/hashers.rs` | `5d450d1bc57fa0d56a66163e059573d3939cda39ac4368ab15d900aab10fc933` |
+| `consensus/core/src/utxo/state_commitment.rs` | `4c149c7a70f1053a25690cc11992baab174acab0f8c9b97205a3363aa706a44f` |
+| `consensus/src/model/stores/utxo_tree.rs` | `5256e12b9b3ef62762cad2c2bbf3f6ca8bb17633d5eff151d552e8b18562c932` |
+| `consensus/src/model/stores/virtual_state.rs` | `69f4974ccad22929079c46338424e849204bfaf144ce4b8ceefd2a83a3625826` |
+| `consensus/src/model/stores/pruning_meta.rs` | `ca4d353691cb6eb7e798feec99ee94f15ee59ab9eedf06fd9c568aeffd65edc0` |
+| `consensus/src/model/stores/utxo_set.rs` | `c31e7342722956bc4f082fa30450fc82a6711b7601d1367fb09966b279ba95b3` |
+| `consensus/src/consensus/mod.rs` | `50e98a3c55f8f08c7401ef184d703f286d94e212118435ad5aa003e6caf7e64b` |
+| `consensus/src/pipeline/virtual_processor/processor.rs` | `8366b49938b93487fb899146e220287a50aa5a4f18b8506479ea13814e8580fa` |
+| `consensus/src/pipeline/virtual_processor/utxo_validation.rs` | `deebebb7f134a73ac29b2433f49ba3c7dad4932c2ed609b5e59f73e9504cc13b` |
+| `consensus/src/pipeline/pruning_processor/processor.rs` | `da11a75e7f3b4ad7b67d1a9c79786629fb97bb704712a5cbcdf5a1a20b21f0b6` |
+| `consensus/src/processes/pruning_proof/apply.rs` | `05f031657c596646571c53d2f0087f2d35254cfac329328ef023f42bce1d7af9` |
+| `protocol/flows/src/ibd/flow.rs` | `98ffa8ba6e2f4787bad4db9428dd4aac9eb8fdb36a487a5c99462eabd84d03c5` |
+| `indexes/utxoindex/src/index.rs` | `ed214d62864dad1627c69ad45a8c49935ce229c736171eab7c8b55dda90ebcbf` |
+| `indexes/processor/src/processor.rs` | `6ea029279cd834390698ef280b5ac381f53853eb7be3a80d4147e754d9bbca41` |
+| `testing/fixtures/t32_state_reference.py` | `11bc9261d9a49036b1fec3b8d0d2952d0dfc87556f896368c96f3809c950adc3` |
+<!-- source-digests:end -->

@@ -12,6 +12,9 @@ pub enum UtxoIndexError {
 
     #[error("[{IDENT}]: {0}")]
     DBResetError(#[from] io::Error),
+
+    #[error("[{IDENT}]: discarded UTXO notification from generation {received}; index generation is {expected:?}")]
+    StaleGeneration { received: u64, expected: Option<u64> },
 }
 
 /// Results originating from the [`UtxoIndex`](crate::UtxoIndex).

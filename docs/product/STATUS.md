@@ -4,6 +4,8 @@
 
 **Latest C/N update:** see the [closed shared pilot integration receipt](#closed-shared-pilot--integration-receipt). Older dated tables below retain their original source and time boundaries.
 
+**Prelaunch implementation checkpoint — 13 December 2026:** [PR #90](https://github.com/qaspa-org/qaspa/pull/90) continues the [six-priority plan](PRELAUNCH_IMPLEMENTATION_PLAN.md): committed state publication and index generations, isolated canonical T32 and explicit profile consumers, startup/DAA/reward evidence, a genuine hour of ordinary payments, finite wallet continuation, and installed Services A-to-B recovery. The source candidate is implemented; its new native/installed qualification is pending. The [internal cryptographic review](execution/PRELAUNCH_CRYPTO_REVIEW_2026-12-13.md) records construction, key lifecycle and composition assumptions without external-certification or whole-chain uniform-strength claims. The [later owner follow-up](OPEN_DECISIONS.md#owner-follow-up-13-december-2026) keeps MuHash for the nearest operational Testnet, continues T32 independently and leaves Mainnet selection separate. Older tables below retain their dated source scope; they are not the current candidate's evidence.
+
 **Authority order:** [Product MVP](QASPA_MVP.md) and [Decision Register](DECISION_REGISTER.md) define accepted scope and decisions; [Launch Readiness Checklist](LAUNCH_READINESS_CHECKLIST.md) rolls up testnet/mainnet evidence; [Research Library](research/README.md) contains non-normative research. A research recommendation never overrides the accepted plan by itself.
 
 ## 1. Accepted direction — do not reopen without decision-changing evidence

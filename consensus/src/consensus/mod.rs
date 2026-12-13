@@ -28,6 +28,7 @@ use crate::{
             statuses::StatusesStoreReader,
             tips::{TipsStore, TipsStoreReader},
             utxo_set::UtxoSetStoreReader,
+            utxo_tree::TreeRootOwner,
             virtual_state::VirtualState,
         },
     },
@@ -75,6 +76,10 @@ use kaspa_consensus_core::{
     tx::{
         MutableTransaction, Transaction, TransactionId, TransactionIndexType, TransactionOutpoint, TransactionQueryResult,
         TransactionType, UtxoEntry,
+    },
+    utxo::{
+        state_commitment::{ImportedUtxoState, PreparedTreeUpdate, StateCommitmentScheme, TreeRoot, prepare_update},
+        utxo_diff::UtxoDiff,
     },
 };
 use kaspa_consensus_notify::root::ConsensusNotificationRoot;
@@ -506,6 +511,7 @@ impl Consensus {
         let virtual_state = Arc::new(VirtualState {
             parents: virtual_parents.clone(),
             ghostdag_data: self.services.ghostdag_manager.ghostdag(&virtual_parents),
+            tree_root: (self.config.utxo_commitment_scheme == StateCommitmentScheme::CanonicalT32V1).then(TreeRoot::empty),
             ..VirtualState::default()
         });
         // Remove old body tips and insert pruning point as the current tip
@@ -1150,11 +1156,40 @@ impl ConsensusApi for Consensus {
         self.services.pruning_proof_manager.import_pruning_points(&pruning_points)
     }
 
+    fn begin_pruning_point_utxo_import(&self, pruning_point: Hash) -> PruningImportResult<ImportedUtxoState> {
+        if self.config.utxo_commitment_scheme == StateCommitmentScheme::MuHash {
+            return Ok(MuHash::new().into());
+        }
+        if self.pruning_point_store.read().pruning_point().unwrap() != pruning_point {
+            return Err(PruningImportError::UtxoSetImportError("T32 import must bind the currently accepted pruning point".into()));
+        }
+        self.headers_store.get_header(pruning_point).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+        let mut pruning_meta = self.pruning_meta_stores.write();
+        if pruning_meta.utxo_set.iterator().next().is_some() {
+            return Err(PruningImportError::UtxoSetImportError("T32 import requires the existing clear/restart boundary".into()));
+        }
+        let root = TreeRoot::empty();
+        let mut batch = WriteBatch::default();
+        pruning_meta
+            .set_pruning_utxoset_stable_flag(&mut batch, false)
+            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+        let mut transaction =
+            self.utxo_tree_store.transaction(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+        transaction
+            .set_root(TreeRootOwner::Import, pruning_point, &PreparedTreeUpdate::unchanged(root))
+            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+        transaction.commit().map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+        Ok(ImportedUtxoState::T32 { pruning_point, root })
+    }
+
     fn append_imported_pruning_point_utxos(
         &self,
         utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)],
-        current_multiset: &mut MuHash,
+        current_state: &mut ImportedUtxoState,
     ) -> PruningImportResult<()> {
+        if current_state.scheme() != self.config.utxo_commitment_scheme {
+            return Err(PruningImportError::UtxoSetImportError("UTXO import scheme differs from the known profile".into()));
+        }
         let mut pruning_meta_write = self.pruning_meta_stores.write();
 
         // Reject duplicates before writing or changing the authenticated multiset.
@@ -1162,6 +1197,35 @@ impl ConsensusApi for Consensus {
         validate_pruning_point_utxo_chunk(utxoset_chunk.iter().map(|(outpoint, _)| *outpoint), |outpoint| {
             pruning_meta_write.utxo_set.get(outpoint).optional().map(|existing| existing.is_some()).map_err(|error| error.to_string())
         })?;
+
+        if let ImportedUtxoState::T32 { pruning_point, root } = current_state {
+            let persisted = self
+                .utxo_tree_store
+                .required_root(TreeRootOwner::Import, *pruning_point)
+                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            if persisted != *root || pruning_meta_write.pruning_utxoset_stable_flag() {
+                return Err(PruningImportError::UtxoSetImportError("T32 import checkpoint is stale or already stable".into()));
+            }
+            let diff = UtxoDiff::new(utxoset_chunk.iter().cloned().collect(), Default::default());
+            let prepared = prepare_update(*root, &diff, |hash| self.utxo_tree_store.node(hash))
+                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            let mut batch = WriteBatch::default();
+            pruning_meta_write
+                .utxo_set
+                .write_from_iterator_without_cache_batch(
+                    &mut batch,
+                    utxoset_chunk.iter().map(|(point, entry)| (*point, Arc::new(entry.clone()))),
+                )
+                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            let mut transaction =
+                self.utxo_tree_store.transaction(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            transaction
+                .set_root(TreeRootOwner::Import, *pruning_point, &prepared)
+                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            transaction.commit().map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            *root = prepared.root;
+            return Ok(());
+        }
 
         pruning_meta_write
             .utxo_set
@@ -1176,12 +1240,13 @@ impl ConsensusApi for Consensus {
             })
         });
 
+        let ImportedUtxoState::MuHash(current_multiset) = current_state else { unreachable!() };
         current_multiset.combine(&inner_multiset);
         Ok(())
     }
 
-    fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_utxo_multiset: MuHash) -> PruningImportResult<()> {
-        self.virtual_processor.import_pruning_point_utxo_set(new_pruning_point, imported_utxo_multiset)
+    fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_state: ImportedUtxoState) -> PruningImportResult<()> {
+        self.virtual_processor.import_pruning_point_utxo_set(new_pruning_point, imported_state)
     }
 
     fn validate_pruning_points(&self, syncer_virtual_selected_parent: Hash) -> ConsensusResult<()> {
@@ -1477,8 +1542,16 @@ impl ConsensusApi for Consensus {
         // Currently under the conditions in which this function is called, this flag should already be false.
         // We lower it down regardless as it is conceptually true to do so.
         pruning_meta_write.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
-        self.db.write(batch).unwrap();
-        pruning_meta_write.utxo_set.clear().unwrap();
+        if self.config.utxo_commitment_scheme == StateCommitmentScheme::CanonicalT32V1 {
+            pruning_meta_write.utxo_set.clear_batch(&mut batch).unwrap();
+            let mut transaction = self.utxo_tree_store.transaction(batch).unwrap();
+            transaction.remove_root(TreeRootOwner::Import).unwrap();
+            transaction.remove_root(TreeRootOwner::Pruning).unwrap();
+            transaction.commit().unwrap();
+        } else {
+            self.db.write(batch).unwrap();
+            pruning_meta_write.utxo_set.clear().unwrap();
+        }
     }
 
     /// The usual flow consists of the pruning point naturally updating during pruning, and hence maintains consistency by default
@@ -1512,6 +1585,10 @@ impl ConsensusApi for Consensus {
     fn is_consensus_in_transitional_ibd_state(&self) -> bool {
         let pruning_meta_read = self.pruning_meta_stores.read();
         pruning_meta_read.is_in_transitional_ibd_state()
+    }
+
+    fn utxo_set_generation(&self) -> u64 {
+        self.pruning_meta_stores.read().utxo_set_generation()
     }
 
     fn get_n_last_pruning_points(&self, n: usize) -> Vec<Hash> {
@@ -1618,7 +1695,7 @@ mod pruning_point_utxo_import_tests {
         });
         let baseline_elapsed = baseline_started.elapsed();
 
-        let mut checked_multiset = MuHash::new();
+        let mut checked_multiset = checked.begin_pruning_point_utxo_import(config.genesis.hash).unwrap();
         let checked_started = Instant::now();
         checked.append_imported_pruning_point_utxos(&entries, &mut checked_multiset).unwrap();
         let checked_elapsed = checked_started.elapsed();
@@ -1644,7 +1721,7 @@ mod pruning_point_utxo_import_tests {
         let first = outpoint(1, 0);
         let second = outpoint(2, 0);
         let entry = UtxoEntry::default();
-        let mut multiset = MuHash::new();
+        let mut multiset = consensus.begin_pruning_point_utxo_import(config.genesis.hash).unwrap();
 
         consensus.append_imported_pruning_point_utxos(&[(first, entry.clone())], &mut multiset).unwrap();
         let accepted_prefix_hash = multiset.clone().finalize();

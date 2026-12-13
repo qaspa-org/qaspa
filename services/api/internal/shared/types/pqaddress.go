@@ -5,14 +5,15 @@ import (
 	"strings"
 )
 
-// Compact PQ payment address of pq-devnet-1 (docs/protocol/PQ_PAYMENT_V1.md, corpus pq-payment-v1-r1):
-// Bech32m, HRP "qaspa-dev1", data = 0x03 || commitment[32], 70 characters. The codec rejects wrong HRP/version/
+// Compact PQ payment addresses for the three fixed implemented profiles:
+// Bech32m, HRP "qaspa-dev1" (70 chars), "qaspa-t32d1" or "qaspa-test1" (71 chars), data = 0x03 || commitment[32]. Rejects wrong HRP/version/
 // length, mixed case, a Bech32 (non-m) checksum, nonzero padding and text over 90 characters; uniform uppercase
 // normalizes to lowercase. No legacy kaspa:/qaspa: alias denotes this profile.
 const (
 	PQDevnetHRP           = "qaspa-dev1"
+	PQT32DevnetHRP        = "qaspa-t32d1"
+	PQTestnetHRP          = "qaspa-test1"
 	pqAddressVersion      = 0x03
-	pqAddressLength       = 70
 	pqCommitmentLength    = 32
 	bech32mConst          = 0x2bc830a3
 	bech32MaxTextLength   = 90
@@ -20,15 +21,50 @@ const (
 	bech32Alphabet        = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 )
 
-var ErrInvalidPQAddress = errors.New("invalid pq-devnet-1 address")
+var ErrInvalidPQAddress = errors.New("invalid compact PQ address")
+
+// KnownPQProfile returns the fixed address and genesis binding implemented by Core.
+// Shared qualification vectors check this closed mapping; unknown profile proposals
+// are not enabled by supplying their names through configuration.
+func KnownPQProfile(name string) (hrp, genesis string, ok bool) {
+	switch name {
+	case "pq-devnet-1":
+		return PQDevnetHRP, "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8", true
+	case "pq-t32-devnet-1":
+		return PQT32DevnetHRP, "38a51038d24a010826a6cf7cd714545759d08b5e3546aa4cc6e85884f3dbc9ef", true
+	case "pq-testnet-1":
+		return PQTestnetHRP, "a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8", true
+	default:
+		return "", "", false
+	}
+}
+
+// ParsePQAddressForProfile applies the configured identity after strict decoding.
+// An empty profile retains the existing generic Services codec behavior; a named
+// deployment must match that exact profile, not merely any supported PQ address.
+func ParsePQAddressForProfile(s, expectedProfile string) (string, [pqCommitmentLength]byte, error) {
+	canonical, commitment, err := ParsePQAddress(s)
+	if err != nil {
+		return "", commitment, err
+	}
+	if expectedProfile != "" {
+		hrp, _, known := KnownPQProfile(expectedProfile)
+		if !known || !strings.HasPrefix(canonical, hrp+"1") {
+			return "", [pqCommitmentLength]byte{}, ErrInvalidPQAddress
+		}
+	}
+	return canonical, commitment, nil
+}
 
 // IsPQAddressCandidate tells whether text claims the PQ profile (its HRP), so it must be decoded strictly
 // instead of falling back to legacy prefixes.
 func IsPQAddressCandidate(s string) bool {
-	return strings.HasPrefix(strings.ToLower(s), PQDevnetHRP+"1")
+	lower := strings.ToLower(s)
+	return strings.HasPrefix(lower, PQDevnetHRP+"1") || strings.HasPrefix(lower, PQT32DevnetHRP+"1") || strings.HasPrefix(lower, PQTestnetHRP+"1")
 }
 
-// ParsePQAddress decodes a pq-devnet-1 address and returns its canonical (lowercase) text and commitment.
+// ParsePQAddress decodes a known compact profile and returns canonical text and commitment.
+// Syntactic validity is not proof that the address belongs to the configured node's expected identity.
 func ParsePQAddress(s string) (string, [pqCommitmentLength]byte, error) {
 	var commitment [pqCommitmentLength]byte
 	if len(s) > bech32MaxTextLength {
@@ -40,7 +76,11 @@ func ParsePQAddress(s string) (string, [pqCommitmentLength]byte, error) {
 	}
 	s = lower
 	sep := strings.LastIndexByte(s, '1')
-	if sep < 1 || s[:sep] != PQDevnetHRP || len(s) != pqAddressLength {
+	if sep < 1 {
+		return "", commitment, ErrInvalidPQAddress
+	}
+	hrp := s[:sep]
+	if (hrp != PQDevnetHRP && hrp != PQT32DevnetHRP && hrp != PQTestnetHRP) || len(s) != len(hrp)+60 {
 		return "", commitment, ErrInvalidPQAddress
 	}
 	symbols := make([]byte, 0, len(s)-sep-1)
@@ -51,7 +91,7 @@ func ParsePQAddress(s string) (string, [pqCommitmentLength]byte, error) {
 		}
 		symbols = append(symbols, byte(v))
 	}
-	if bech32Polymod(append(hrpExpand(PQDevnetHRP), symbols...)) != bech32mConst {
+	if bech32Polymod(append(hrpExpand(hrp), symbols...)) != bech32mConst {
 		return "", commitment, ErrInvalidPQAddress
 	}
 	data, ok := fiveToEight(symbols[:len(symbols)-bech32ChecksumSymbols])

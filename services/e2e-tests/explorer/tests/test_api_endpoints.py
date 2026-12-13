@@ -4,6 +4,8 @@
 # See: qaspa-rest-api/internal/ for corresponding Go tests.
 # Go tests provide better integration with the codebase and faster execution.
 
+import re
+
 import pytest
 
 from helpers.api_client import QaspaAPIClient
@@ -26,14 +28,19 @@ async def test_health(api: QaspaAPIClient):
 
 @pytest.mark.e2e
 async def test_blockdag_info(api: QaspaAPIClient, wait_for_blocks: int):
-    """GET /info/blockdag returns network info."""
+    """GET /info/blockdag identifies indexed observations, not virtual state."""
     info = await api.get_blockdag_info()
 
-    assert "networkName" in info
-    assert "blockCount" in info
+    assert info["source"] == "index"
+    assert info["readinessEndpoint"] == "/ready"
+    assert isinstance(info["blockCount"], str)
+    assert re.fullmatch(r"0|[1-9][0-9]*", info["blockCount"])
     assert int(info["blockCount"]) > 0
-    assert "virtualDaaScore" in info
-    assert "difficulty" in info
+    assert re.fullmatch(r"[0-9a-f]{64}", info["indexedChainBlockHash"])
+    assert isinstance(info["indexedChainDaaScore"], str)
+    assert re.fullmatch(r"0|[1-9][0-9]*", info["indexedChainDaaScore"])
+    for absent in ("networkName", "headerCount", "virtualDaaScore", "tipHashes", "pastMedianTime"):
+        assert absent not in info
 
 
 @pytest.mark.e2e
@@ -41,17 +48,27 @@ async def test_coin_supply(api: QaspaAPIClient):
     """GET /info/coinsupply returns supply info."""
     supply = await api.get_coin_supply()
 
-    assert "maxSompi" in supply
-    assert "circulatingSompi" in supply
-    assert int(supply["maxSompi"]) > 0
+    assert isinstance(supply["circulatingSompi"], str)
+    assert re.fullmatch(r"0|[1-9][0-9]*", supply["circulatingSompi"])
+    assert type(supply["circulatingSupply"]) is int
+    assert supply["circulatingSupply"] == int(supply["circulatingSompi"]) // 100_000_000
+    assert supply["circulatingSupplyRounding"] == "floor-whole-coins"
+    assert supply["maxSupplyAvailable"] is False
+    assert supply["source"] == "indexed-utxos"
+    assert supply["readinessEndpoint"] == "/ready"
+    assert "maxSompi" not in supply
+    assert "maxSupply" not in supply
 
 
 @pytest.mark.e2e
 async def test_halving(api: QaspaAPIClient):
-    """GET /info/halving returns halving info."""
+    """GET /info/halving explicitly withholds an unsupported calendar."""
     halving = await api.get_halving()
 
-    assert "nextHalvingTimestamp" in halving or "daysUntilNextHalving" in halving
+    assert halving == {
+        "available": False,
+        "reason": "selected-network-emission-calendar-unavailable",
+    }
 
 
 @pytest.mark.e2e

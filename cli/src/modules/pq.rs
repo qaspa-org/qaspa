@@ -1,5 +1,5 @@
 //!
-//! `pq`: the supported Stage B wallet path (P1-07) for compact PQ payments on pq-devnet-1. Every command goes through
+//! `pq`: the supported Stage B wallet path (P1-07) for compact PQ payments on an explicitly selected known PQ profile. Every command goes through
 //! the wallet backend in `kaspa_wallet_core::wallet::payments`; amounts are integer sompi.
 //!
 
@@ -9,7 +9,7 @@ use kaspa_wallet_core::storage::payment_keys::{KeyState, OperationState, Payment
 use std::path::PathBuf;
 
 #[derive(Default, Handler)]
-#[help("Compact PQ payments: keys, backup, receive, balance, send, status, restore (pq-devnet-1)")]
+#[help("Compact PQ payments: keys, backup, receive, balance, send, status, restore (devnet, devnet-32 or testnet-1)")]
 pub struct Pq;
 
 const USAGE: &str = "\
@@ -69,6 +69,7 @@ impl Pq {
                 let path = PathBuf::from(arg(0)?);
                 let artifact = std::fs::read(&path)?;
                 let secret = self.secret(&ctx).await?;
+                wallet.pq_check_backup_profile(&secret, &artifact)?;
                 wallet.close().await?;
                 let descriptor = wallet.store().wallet_import(&secret, &artifact).await?;
                 let guard = wallet.guard();

@@ -13,6 +13,11 @@ on:
       - 'consensus/src/processes/pruning.rs'
       - 'consensus/src/processes/pruning_proof/**'
       - 'consensus/src/model/stores/*pruning*'
+      - 'consensus/src/model/stores/utxo_tree.rs'
+      - 'consensus/src/model/stores/utxo_set.rs'
+      - 'consensus/src/model/stores/virtual_state.rs'
+      - 'consensus/notify/**'
+      - 'indexes/**'
       - 'protocol/flows/**'
       - 'consensus/core/**'
       - 'build-info/**'
@@ -50,6 +55,11 @@ on:
       - 'consensus/src/processes/pruning.rs'
       - 'consensus/src/processes/pruning_proof/**'
       - 'consensus/src/model/stores/*pruning*'
+      - 'consensus/src/model/stores/utxo_tree.rs'
+      - 'consensus/src/model/stores/utxo_set.rs'
+      - 'consensus/src/model/stores/virtual_state.rs'
+      - 'consensus/notify/**'
+      - 'indexes/**'
       - 'protocol/flows/**'
       - 'consensus/core/**'
       - 'build-info/**'
@@ -113,7 +123,7 @@ jobs:
             else
               git diff --name-only "$BASE_SHA" HEAD > "$RUNNER_TEMP/mining-changed-paths.txt"
             fi
-            if grep -Eq '^(testing/integration/src/pq_recovery_tests\.rs|consensus/core/src/config/|consensus/src/consensus/|consensus/src/pipeline/pruning_processor/|consensus/src/processes/pruning|consensus/src/model/stores/[^/]*pruning|protocol/flows/src/(ibd/|v[0-9]+/request_pruning))' "$RUNNER_TEMP/mining-changed-paths.txt"; then
+            if grep -Eq '^(testing/integration/src/pq_(recovery|payment)_tests\.rs|consensus/core/src/(config/|utxo/state_commitment\.rs)|consensus/src/consensus/|consensus/src/pipeline/pruning_processor/|consensus/src/processes/pruning|consensus/src/model/stores/([^/]*pruning|utxo_tree\.rs|utxo_set\.rs|virtual_state\.rs)|consensus/notify/|indexes/|protocol/flows/src/(ibd/|v[0-9]+/request_pruning))' "$RUNNER_TEMP/mining-changed-paths.txt"; then
               full_depth=true
             fi
           fi
@@ -135,8 +145,12 @@ jobs:
           git rev-parse 'HEAD^{tree}' > mining-network-logs/source-tree.txt
           rustc --version --verbose | tee mining-network-logs/toolchain.txt
           uname -a | tee mining-network-logs/host.txt
-          sha256sum Cargo.lock docs/protocol/PQ_PAYMENT_V1.md testing/fixtures/pq_payment_v1.json testing/fixtures/pq_payment_v1.schema.json testing/fixtures/pq_payment_v1.py testing/fixtures/pq_genesis_reference.py testing/fixtures/pq_emission_reference.py > mining-network-logs/source-inputs.sha256
+          sha256sum Cargo.lock docs/protocol/PQ_PAYMENT_V1.md testing/fixtures/pq_payment_v1.json testing/fixtures/pq_payment_v1.schema.json testing/fixtures/pq_payment_v1.py testing/fixtures/pq_genesis_reference.py testing/fixtures/pq_emission_reference.py testing/fixtures/pq_startup_reference.py kaspad/src/profile_report.rs consensus/core/src/utxo/state_commitment.rs > mining-network-logs/source-inputs.sha256
           python3 testing/fixtures/pq_genesis_reference.py > mining-network-logs/genesis.json
+          python3 testing/fixtures/pq_genesis_reference.py --profile pq-t32-devnet-1 > mining-network-logs/t32-genesis.json
+          python3 testing/fixtures/pq_genesis_reference.py --profile pq-testnet-1 > mining-network-logs/pq-testnet-genesis.json
+          python3 testing/fixtures/pq_startup_reference.py > mining-network-logs/pq-testnet-startup.json
+          python3 testing/fixtures/t32_state_reference.py > mining-network-logs/t32-state-vectors.json
           python3 testing/fixtures/pq_emission_reference.py > mining-network-logs/emission.json
       - name: H3 to H4 offline contract regression (synthetic inputs only)
         run: python3 -m unittest discover -s testing/fixtures -p test_pq_mining_h3_handoff.py -v
@@ -151,17 +165,37 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --release --locked -p kaspa-consensus --lib model::stores::virtual_state::tests -- --nocapture 2>&1 | tee mining-network-logs/virtual-state-publication.log
-          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/virtual-state-publication.log
+          grep -F 'test result: ok. 5 passed; 0 failed; 0 ignored;' mining-network-logs/virtual-state-publication.log
           cargo test --release --locked -p kaspa-consensus --lib pruning_point_utxo_import_tests -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-import.log
           grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored;' mining-network-logs/pruning-utxo-import.log
           cargo test --release --locked -p kaspa-consensus --lib pruning_utxo_multiset_tests -- --nocapture 2>&1 | tee mining-network-logs/pruning-utxo-multiset.log
           grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/pruning-utxo-multiset.log
           grep -F 'PRUNING_UTXO_IMPORT_BENCH entries=10000' mining-network-logs/pruning-utxo-import.log
+      - name: T32 canonical root, durable ownership and native state transition contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() {
+            local package="$1" filter="$2" count="$3" log="$4"
+            cargo test --release --locked -p "$package" --lib "$filter" -- --nocapture --test-threads=1 2>&1 | tee "mining-network-logs/$log.log"
+            grep -F "test result: ok. $count passed; 0 failed; 0 ignored;" "mining-network-logs/$log.log"
+          }
+          check kaspa-consensus-core utxo::state_commitment::tests 5 t32-root
+          check kaspa-consensus model::stores::utxo_tree::tests 3 t32-ownership
+          check kaspa-consensus model::stores::utxo_set::tests 2 t32-key-order
+          check kaspa-consensus pipeline::virtual_processor::t32_tests 2 t32-native-state
+          cargo test --release --locked -p kaspa-index-processor --lib processor::tests::queued_utxo_deltas_do_not_cross_reset_or_consensus_instances -- --exact --nocapture 2>&1 | tee mining-network-logs/index-reset-generation.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/index-reset-generation.log
+          cargo test --release --locked -p kaspa-utxoindex --lib index::tests::reused_synced_index_binds_the_current_instance_generation -- --exact --nocapture 2>&1 | tee mining-network-logs/index-reopen-generation.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/index-reopen-generation.log
       - name: Selected-profile sampled DAA and index failure contract
         run: |
           set -o pipefail
           cargo test --release --locked -p kaspa-consensus --lib processes::difficulty::tests::pq_sampled_daa_stall_and_recovery -- --exact --nocapture 2>&1 | tee mining-network-logs/daa.log
           grep -F 'test processes::difficulty::tests::pq_sampled_daa_stall_and_recovery ... ok' mining-network-logs/daa.log
+          cargo test --release --locked -p kaspa-consensus --lib processes::difficulty::tests::pq_testnet_startup_target_and_sampled_daa -- --exact --nocapture 2>&1 | tee mining-network-logs/pq-testnet-daa.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/pq-testnet-daa.log
+          grep -F 'PQ_TESTNET_STARTUP_DAA PASS:' mining-network-logs/pq-testnet-daa.log
           cargo test --release --locked -p kaspa-rpc-service --lib service::tests::index_query_failure_is_not_a_successful_empty_view -- --exact --nocapture 2>&1 | tee mining-network-logs/index-failure.log
           grep -F 'test service::tests::index_query_failure_is_not_a_successful_empty_view ... ok' mining-network-logs/index-failure.log
       - name: Selected PQ reward maturity boundary and reacceptance
@@ -208,6 +242,12 @@ jobs:
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/solo-miner-recovery.log
           grep -F 'PQ_SOLO_MINER_RECONNECT PASS:' mining-network-logs/solo-miner-recovery.log
           grep -F 'PQ_SOLO_MINER_IDENTITY PASS:' mining-network-logs/solo-miner-recovery.log
+          mining-network-logs/executables/solo-miner \
+            miner::tests::pq_t32_solo_miner_reconnects_and_refuses_wrong_identity \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/t32-solo-miner-recovery.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/t32-solo-miner-recovery.log
+          grep -F 'PQ_SOLO_MINER_RECONNECT PASS: profile=pq-t32-devnet-1' mining-network-logs/t32-solo-miner-recovery.log
+          grep -F 'PQ_SOLO_MINER_IDENTITY PASS: profile=pq-t32-devnet-1' mining-network-logs/t32-solo-miner-recovery.log
       - name: Existing template and notification regression
         run: |
           set -o pipefail
@@ -217,14 +257,16 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release --locked -p kaspa-consensus-core --lib config::genesis::pq_profile_tests -- --nocapture 2>&1 | tee mining-network-logs/profile-contract.log
-          grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored;' mining-network-logs/profile-contract.log
+          grep -F 'test result: ok. 5 passed; 0 failed; 0 ignored;' mining-network-logs/profile-contract.log
+          cargo test --release --locked -p kaspad --lib profile_report::tests -- --nocapture 2>&1 | tee mining-network-logs/effective-profile-owner.log
+          grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored;' mining-network-logs/effective-profile-owner.log
       - name: Immutable directory and local network guards
         run: |
           set -o pipefail
           cargo test --release --locked -p kaspad --lib profile::tests -- --nocapture 2>&1 | tee mining-network-logs/profile-directory.log
-          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/profile-directory.log
+          grep -F 'test result: ok. 5 passed; 0 failed; 0 ignored;' mining-network-logs/profile-directory.log
           cargo test --release --locked -p kaspad --lib pq_ -- --nocapture 2>&1 | tee mining-network-logs/profile-startup.log
-          grep -F 'test result: ok. 8 passed; 0 failed; 0 ignored;' mining-network-logs/profile-startup.log
+          grep -F 'test result: ok. 10 passed; 0 failed; 0 ignored;' mining-network-logs/profile-startup.log
           cargo test --release --locked -p kaspad --lib --features devnet-prealloc args::pq_network_tests::pq_profile_rejects_preallocated_utxos -- --exact --nocapture 2>&1 | tee mining-network-logs/profile-prealloc.log
           grep -F 'test args::pq_network_tests::pq_profile_rejects_preallocated_utxos ... ok' mining-network-logs/profile-prealloc.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/profile-prealloc.log
@@ -267,6 +309,7 @@ jobs:
           grep -F 'H3_SNAPSHOT_REOPEN PASS:' "$evidence/profile-binding.log"
           check pq_reward_reorg_recalculates_virtual_entry_score reorg
           check pq_stratum_wire_authorize_submit_and_reauthorize stratum-wire
+          check pq_t32_stratum_wire_authorize_submit_and_reauthorize t32-stratum-wire
           grep -h '^PQ_REWARD_CHECKPOINT ' "$evidence"/{profile-binding,reorg,stratum-wire}.log |
             sed 's/^PQ_REWARD_CHECKPOINT //' > "$evidence/reward-checkpoints.jsonl"
       - name: Verify and hash the retained H3 node handoff
@@ -343,6 +386,26 @@ jobs:
           grep -F 'PQ_PAYMENT_DUST_POLICY PASS:' mining-network-logs/payment-policy.log
           grep -F 'PQ_PAYMENT_FEE_BOUNDARY PASS:' mining-network-logs/payment-policy.log
           grep -F 'PQ_PAYMENT_BOUNDED_WORKLOAD PASS:' mining-network-logs/payment-policy.log
+      - name: T32 normal payments, three-node reopen and bounded fee policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          LC_ALL=C /usr/bin/time -v -o mining-network-logs/t32-relay-resource.txt \
+            mining-network-logs/executables/signed-relay \
+            pq_payment_tests::pq_t32_payment_three_node_relay_and_reopen \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/t32-signed-relay.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/t32-signed-relay.log
+          grep -F 'PQ_PAYMENT_THREE_NODE_REOPEN PASS:' mining-network-logs/t32-signed-relay.log
+          grep -F 'PQ_PAYMENT_CONFLICT_REORG PASS:' mining-network-logs/t32-signed-relay.log
+          grep -F 'PQ_PAYMENT_SHAPE_MATRIX PASS:' mining-network-logs/t32-signed-relay.log
+          LC_ALL=C /usr/bin/time -v -o mining-network-logs/t32-payment-policy-resource.txt \
+            mining-network-logs/executables/signed-relay \
+            pq_payment_tests::pq_t32_payment_policy_boundaries_and_bounded_workload \
+            --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/t32-payment-policy.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/t32-payment-policy.log
+          grep -F 'PQ_PAYMENT_DUST_POLICY PASS:' mining-network-logs/t32-payment-policy.log
+          grep -F 'PQ_PAYMENT_FEE_BOUNDARY PASS:' mining-network-logs/t32-payment-policy.log
+          grep -F 'PQ_PAYMENT_BOUNDED_WORKLOAD PASS:' mining-network-logs/t32-payment-policy.log
       - name: Reject mismatched P2P identity before Ready and reconnect valid peer
         shell: bash
         run: |
@@ -361,6 +424,11 @@ jobs:
             --ignored --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/recovery-calibration.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/recovery-calibration.log
           grep -F 'PQ_RECOVERY_CALIBRATION blocks=10000 ' mining-network-logs/recovery-calibration.log
+          LC_ALL=C /usr/bin/time -v -o mining-network-logs/t32-recovery-calibration-resource.txt \
+            mining-network-logs/executables/signed-relay pq_recovery_tests::pq_t32_recovery_prefix_calibration \
+            --ignored --exact --nocapture --test-threads=1 2>&1 | tee mining-network-logs/t32-recovery-calibration.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' mining-network-logs/t32-recovery-calibration.log
+          grep -F 'PQ_T32_RECOVERY_CALIBRATION blocks=10000 ' mining-network-logs/t32-recovery-calibration.log
       - name: Compact PQ reward pruning and history capability (short-depth component only)
         shell: bash
         run: |
@@ -426,7 +494,8 @@ jobs:
             'solo-miner-recovery.log: existing solo loop verifies immutable PQ identity and resumes real PoW after node restart; same-name legacy replacement rejected' \
             'payment-policy.log: consensus-versus-relay fee boundary, dust rejection, eight-payment queue drain and post-reopen spend; no sustained-throughput claim' \
             'recovery-calibration.log: 10000 real-PoW blocks with unchanged profile; not full-depth pruning qualification' \
-            'Full-depth recovery, when selected, is a separate same-run job consuming the hashed executed binary' \
+            't32-*.log: the distinct T32 controlled profile; component tests, payments, native state, mining and calibration remain separately labeled' \
+            'Full-depth recovery, when selected, is a separate same-run job per profile consuming the hashed executed binary' \
             'H4 spend/restore and physical ASIC G5 remain NOT RUN' \
             'Development evidence only; no H6/public-release claim' > mining-network-logs/artifact-scope.txt
           (
@@ -436,6 +505,10 @@ jobs:
             sha256sum p2p-identity.log recovery-calibration.log recovery-calibration-resource.txt
             sha256sum payment-policy.log payment-policy-resource.txt
             sha256sum solo-miner-recovery.log miner-agent-version.txt
+            sha256sum t32-signed-relay.log t32-relay-resource.txt t32-payment-policy.log t32-payment-policy-resource.txt
+            sha256sum index-reset-generation.log index-reopen-generation.log effective-profile-owner.log
+            sha256sum pq-testnet-genesis.json pq-testnet-startup.json pq-testnet-daa.log
+            sha256sum t32-genesis.json t32-state-vectors.json t32-root.log t32-ownership.log t32-key-order.log t32-native-state.log t32-solo-miner-recovery.log t32-stratum-wire.log t32-recovery-calibration.log t32-recovery-calibration-resource.txt virtual-state-publication.log
           ) > mining-network-logs/artifact-inputs.sha256
       - name: Capture Cargo lock resolver delta after a failed locked gate
         if: failure()
@@ -464,13 +537,36 @@ jobs:
           include-hidden-files: true
 
   full-depth-recovery:
-    name: Full-depth PQ pruning, archive, IBD, reopen and spend
+    name: ${{ matrix.name }}
     needs: local-network
     if: needs.local-network.outputs.full_depth == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 270
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: pq-devnet-1
+            name: Full-depth PQ pruning, archive, IBD, reopen and spend
+            test: pq_recovery_tests::pq_full_depth_pruning_archive_ibd_reopen_and_spend
+            artifact: mining-full-depth
+            genesis: genesis.json
+            calibration: recovery-calibration
+            success: 'PQ_FULL_DEPTH_RECOVERY PASS:'
+          - profile: pq-t32-devnet-1
+            name: Full-depth T32 pruning, archive, IBD, reopen and spend
+            test: pq_recovery_tests::pq_t32_full_depth_pruning_archive_ibd_reopen_and_spend
+            artifact: mining-t32-full-depth
+            genesis: t32-genesis.json
+            calibration: t32-recovery-calibration
+            success: 'PQ_T32_FULL_DEPTH_RECOVERY PASS:'
     env:
       EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+      RECOVERY_PROFILE: ${{ matrix.profile }}
+      RECOVERY_TEST: ${{ matrix.test }}
+      RECOVERY_SUCCESS: ${{ matrix.success }}
+      RECOVERY_GENESIS: ${{ matrix.genesis }}
+      RECOVERY_CALIBRATION: ${{ matrix.calibration }}
     steps:
       - name: Prepare isolated recovery directories
         shell: bash
@@ -490,7 +586,9 @@ jobs:
           (cd mining-network-logs && sha256sum -c artifact-inputs.sha256)
           chmod +x mining-network-logs/executables/signed-relay
           mkdir -p full-depth-logs "$TMPDIR"
-          cp mining-network-logs/{source.txt,source-tree.txt,toolchain.txt,genesis.json,emission.json,artifact-inputs.sha256,recovery-calibration.log,recovery-calibration-resource.txt} full-depth-logs/
+          cp mining-network-logs/{source.txt,source-tree.txt,toolchain.txt,emission.json,artifact-inputs.sha256} full-depth-logs/
+          cp "mining-network-logs/$RECOVERY_GENESIS" "mining-network-logs/$RECOVERY_CALIBRATION.log" "mining-network-logs/$RECOVERY_CALIBRATION-resource.txt" full-depth-logs/
+          printf '%s\n' "$RECOVERY_PROFILE" > full-depth-logs/profile.txt
           sha256sum mining-network-logs/executables/signed-relay > full-depth-logs/executable.sha256
           lscpu > full-depth-logs/cpu.txt
           cat /proc/meminfo > full-depth-logs/memory-host.txt
@@ -501,10 +599,10 @@ jobs:
           set -euo pipefail
           LC_ALL=C /usr/bin/time -v -o full-depth-logs/resource.txt \
             mining-network-logs/executables/signed-relay \
-            pq_recovery_tests::pq_full_depth_pruning_archive_ibd_reopen_and_spend \
+            "$RECOVERY_TEST" \
             --ignored --exact --nocapture --test-threads=1 2>&1 | tee full-depth-logs/recovery.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' full-depth-logs/recovery.log
-          grep -F 'PQ_FULL_DEPTH_RECOVERY PASS:' full-depth-logs/recovery.log
+          grep -F "$RECOVERY_SUCCESS" full-depth-logs/recovery.log
       - name: Record recovery diagnostics without deleting failed databases
         if: always()
         shell: bash
@@ -522,6 +620,159 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mining-full-depth-${{ github.event.pull_request.head.sha || github.sha }}
+          name: ${{ matrix.artifact }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: full-depth-logs
+          if-no-files-found: error
+
+  public-profile:
+    name: Public candidate PoW, maturity, peer relay and persisted spend
+    needs: local-network
+    if: needs.local-network.outputs.full_depth == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mining-network-${{ github.event.pull_request.head.sha || github.sha }}
+          path: mining-network-logs
+      - name: Verify the same-source binary and approved public profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat mining-network-logs/source.txt)" = "$EXPECTED_SOURCE"
+          (cd mining-network-logs && sha256sum -c artifact-inputs.sha256)
+          chmod +x mining-network-logs/executables/signed-relay
+          mkdir -p public-profile-logs "$RUNNER_TEMP/public-profile"
+          printf 'TMPDIR=%s/public-profile\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          cp mining-network-logs/{source.txt,source-tree.txt,toolchain.txt,pq-testnet-genesis.json,pq-testnet-startup.json,pq-testnet-daa.log,artifact-inputs.sha256} public-profile-logs/
+          sha256sum mining-network-logs/executables/signed-relay > public-profile-logs/executable.sha256
+          lscpu > public-profile-logs/cpu.txt
+          cat /proc/meminfo > public-profile-logs/memory-host.txt
+      - name: Mine and spend under actual public candidate rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          LC_ALL=C /usr/bin/time -v -o public-profile-logs/resource.txt \
+            mining-network-logs/executables/signed-relay \
+            pq_payment_tests::pq_testnet_payment_maturity_peer_reopen_and_spend \
+            --ignored --exact --nocapture --test-threads=1 2>&1 | tee public-profile-logs/payment.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' public-profile-logs/payment.log
+          grep -F 'PQ_TESTNET_PAYMENT_E2E PASS:' public-profile-logs/payment.log
+      - name: Retain the result and its qualification boundary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p public-profile-logs "$RUNNER_TEMP/public-profile"
+          du -sh "$RUNNER_TEMP/public-profile" > public-profile-logs/retained-data-size.txt
+          python3 - <<'PYCODE'
+          import json
+          from pathlib import Path
+          log = Path('public-profile-logs/payment.log')
+          if log.exists():
+              marker = 'PQ_TESTNET_PAYMENT_REPORT '
+              rows = [json.loads(line.split(marker, 1)[1]) for line in log.read_text().splitlines() if marker in line]
+              Path('public-profile-logs/payment-report.jsonl').write_text(''.join(json.dumps(row, sort_keys=True) + '\n' for row in rows))
+          PYCODE
+          printf '%s\n' 'Selected public candidate: real PoW, real time, no injected outputs or shortened 1000-DAA maturity; local peer relay and same-database reopen.' \
+            'This qualifies source behavior, not public deployment, operator diversity, external miner capacity or a confirmation-time guarantee.' > public-profile-logs/scope.txt
+          (cd public-profile-logs && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum) > public-profile-logs/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mining-pq-testnet-${{ github.event.pull_request.head.sha || github.sha }}
+          path: public-profile-logs
+          if-no-files-found: error
+
+  sustained-resources:
+    name: T32 sustained ordinary payments and recovery
+    needs: local-network
+    if: needs.local-network.outputs.full_depth == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mining-network-${{ github.event.pull_request.head.sha || github.sha }}
+          path: mining-network-logs
+      - name: Verify executable provenance and record actual measurement environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat mining-network-logs/source.txt)" = "$EXPECTED_SOURCE"
+          (cd mining-network-logs && sha256sum -c artifact-inputs.sha256)
+          chmod +x mining-network-logs/executables/signed-relay
+          mkdir -p sustained-logs "$RUNNER_TEMP/mining-sustained"
+          printf 'TMPDIR=%s/mining-sustained\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          cp mining-network-logs/{source.txt,source-tree.txt,toolchain.txt,t32-genesis.json,artifact-inputs.sha256} sustained-logs/
+          sha256sum mining-network-logs/executables/signed-relay > sustained-logs/executable.sha256
+          lscpu > sustained-logs/cpu.txt
+          cat /proc/meminfo > sustained-logs/memory-host.txt
+          cat /proc/self/status > sustained-logs/process-limits.txt
+          lsblk -o NAME,ROTA,SIZE,TYPE,FSTYPE > sustained-logs/storage-devices.txt
+          findmnt -T "$RUNNER_TEMP" > sustained-logs/storage-mount.txt
+          df -h "$RUNNER_TEMP" > sustained-logs/disk-before.txt
+          python3 - <<'PYCODE' > sustained-logs/cpu-affinity.txt
+          import os
+          allowed = sorted(os.sched_getaffinity(0))
+          assert len(allowed) >= 4, f'4 CPU target unavailable: {allowed}'
+          print(','.join(map(str, allowed[:4])))
+          PYCODE
+      - name: Run genuine 60-minute arrivals, drain and post-reopen payment
+        shell: bash
+        run: |
+          set -euo pipefail
+          rx_before="$(cat /sys/class/net/lo/statistics/rx_bytes)"
+          tx_before="$(cat /sys/class/net/lo/statistics/tx_bytes)"
+          # This disposable job owns a fresh loopback qdisc. Fail if one already exists; never replace another
+          # configuration. All co-located node/signer RPC and P2P traffic shares the modeled 100-Mbit/s limit.
+          tc qdisc show dev lo > sustained-logs/loopback-qdisc-before.txt
+          sudo tc qdisc add dev lo root handle 77: tbf rate 100mbit burst 128kb latency 100ms
+          cleanup_link() { sudo tc qdisc del dev lo root handle 77:; }
+          trap cleanup_link EXIT
+          tc -s qdisc show dev lo > sustained-logs/loopback-qdisc-active.txt
+          status=0
+          LC_ALL=C /usr/bin/time -v -o sustained-logs/process-resource.txt \
+            taskset -c "$(cat sustained-logs/cpu-affinity.txt)" mining-network-logs/executables/signed-relay \
+            pq_payment_tests::pq_t32_sustained_payment_resource_qualification \
+            --ignored --exact --nocapture --test-threads=1 2>&1 | tee sustained-logs/workload.log || status=$?
+          rx_after="$(cat /sys/class/net/lo/statistics/rx_bytes)"
+          tx_after="$(cat /sys/class/net/lo/statistics/tx_bytes)"
+          tc -s qdisc show dev lo > sustained-logs/loopback-qdisc-after.txt
+          printf 'scope=runner_loopback_all_processes_shaped_100mbit_not_public_link\nrx_bytes=%s\ntx_bytes=%s\nexit_status=%s\n' \
+            "$((rx_after-rx_before))" "$((tx_after-tx_before))" "$status" > sustained-logs/loopback-counters.txt
+          test "$status" -eq 0
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' sustained-logs/workload.log
+          grep -F 'PQ_T32_SUSTAINED_WORKLOAD PASS' sustained-logs/workload.log
+      - name: Preserve measurements and limits without rewriting failed thresholds
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p sustained-logs "$RUNNER_TEMP/mining-sustained"
+          df -h "$RUNNER_TEMP" > sustained-logs/disk-after.txt
+          du -sh "$RUNNER_TEMP/mining-sustained" > sustained-logs/retained-data-size.txt
+          python3 - <<'PYCODE'
+          import json
+          from pathlib import Path
+          log = Path('sustained-logs/workload.log')
+          if log.exists():
+              for marker, filename in [('PQ_SUSTAINED_SAMPLE ', 'samples.jsonl'), ('PQ_SUSTAINED_RESOURCE_REPORT ', 'report.jsonl')]:
+                  rows = [json.loads(line.split(marker, 1)[1]) for line in log.read_text().splitlines() if marker in line]
+                  Path('sustained-logs', filename).write_text(''.join(json.dumps(row, sort_keys=True) + '\n' for row in rows))
+          PYCODE
+          printf '%s\n' 'Requested experiment: controlled T32 profile, real mined funding and 36000 ordinary authorized arrivals over one hour; setup measured separately. Completion is determined by workload.log and its final report/result, not this scope file.' \
+            'Two co-located in-process nodes and signer share the recorded CPU/RSS; no per-node RSS or independent public routing claim.' \
+            'Configured link model: a shared 100-Mbit/s loopback queue. Confirm successful installation and execution in the active/after qdisc records and job result; this is not independently routed public-peer evidence.' \
+            'No durable-wallet throughput, live GC-counter inventory, public-launch or physical ASIC claim.' > sustained-logs/scope.txt
+          (cd sustained-logs && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum) > sustained-logs/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mining-t32-sustained-${{ github.event.pull_request.head.sha || github.sha }}
+          path: sustained-logs
           if-no-files-found: error

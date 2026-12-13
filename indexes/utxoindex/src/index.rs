@@ -35,17 +35,28 @@ pub struct UtxoIndex {
     /// A runtime value holding a monotonic supply value. Used to prevent supply fluctuations due
     /// to the single round gap between fee deduction and its payment to miners
     monotonic_circulating_supply: CirculatingSupply,
+    /// Bound only after a complete rebuild (or a verified startup reuse). No queue survives restart.
+    utxo_set_generation: Option<u64>,
 }
 
 impl UtxoIndex {
     /// Creates a new [`UtxoIndex`] within a [`RwLock`]
     pub fn new(consensus_manager: Arc<ConsensusManager>, db: Arc<DB>) -> UtxoIndexResult<Arc<RwLock<Self>>> {
-        let mut utxoindex =
-            Self { consensus_manager: consensus_manager.clone(), store: Store::new(db), monotonic_circulating_supply: 0 };
+        let generation = consensus_manager.consensus().unguarded_session_blocking().utxo_set_generation();
+        let mut utxoindex = Self {
+            consensus_manager: consensus_manager.clone(),
+            store: Store::new(db),
+            monotonic_circulating_supply: 0,
+            utxo_set_generation: None,
+        };
         if !utxoindex.is_synced()? {
             utxoindex.resync()?;
         } else {
             utxoindex.monotonic_circulating_supply = utxoindex.store.get_circulating_supply()?;
+            if generation != consensus_manager.consensus().unguarded_session_blocking().utxo_set_generation() {
+                return Err(StoreError::DataInconsistency("consensus changed during UTXO-index initialization".into()).into());
+            }
+            utxoindex.utxo_set_generation = Some(generation);
         }
         let utxoindex = Arc::new(RwLock::new(utxoindex));
         consensus_manager.register_consensus_reset_handler(Arc::new(UtxoIndexConsensusResetHandler::new(Arc::downgrade(&utxoindex))));
@@ -94,7 +105,12 @@ impl UtxoIndexApi for UtxoIndex {
     /// Updates the [UtxoIndex] via the virtual state supplied:
     /// 1) Saves updated utxo differences, virtual parent hashes and circulating supply to the database.
     /// 2) returns an event about utxoindex changes.
-    fn update(&mut self, utxo_diff: Arc<UtxoDiff>, tips: Arc<Vec<Hash>>) -> UtxoIndexResult<UtxoChanges> {
+    fn update(&mut self, utxo_diff: Arc<UtxoDiff>, tips: Arc<Vec<Hash>>, utxo_set_generation: u64) -> UtxoIndexResult<UtxoChanges> {
+        // The caller holds the same index write lock used by resync. Reject queued
+        // pre-reset/retired-instance work before mutating any UTXO, supply or tip.
+        if self.utxo_set_generation != Some(utxo_set_generation) {
+            return Err(UtxoIndexError::StaleGeneration { received: utxo_set_generation, expected: self.utxo_set_generation });
+        }
         trace!("[{0}] updating...", IDENT);
         trace!("[{0}] adding {1} utxos", IDENT, utxo_diff.add.len());
         trace!("[{0}] removing {1} utxos", IDENT, utxo_diff.remove.len());
@@ -157,9 +173,11 @@ impl UtxoIndexApi for UtxoIndex {
     fn resync(&mut self) -> UtxoIndexResult<()> {
         info!("Resyncing the utxoindex...");
 
-        self.store.delete_all()?;
         let consensus = self.consensus_manager.consensus();
         let session = futures::executor::block_on(consensus.session_blocking());
+        let generation = session.utxo_set_generation();
+        self.utxo_set_generation = None;
+        self.store.delete_all()?;
 
         let consensus_tips = session.get_virtual_parents();
         let mut circulating_supply: CirculatingSupply = 0;
@@ -199,6 +217,15 @@ impl UtxoIndexApi for UtxoIndex {
 
         trace!("[{0}] committing consensus tips {consensus_tips:?} from consensus db", IDENT);
         self.store.set_tips(consensus_tips, true)?;
+
+        // Read the current manager as well: a retained session can refer to a retired instance.
+        // A failed/incomplete rebuild remains unbound and the reset caller stays unready.
+        if generation != session.utxo_set_generation()
+            || generation != self.consensus_manager.consensus().unguarded_session_blocking().utxo_set_generation()
+        {
+            return Err(StoreError::DataInconsistency("consensus changed during UTXO-index resync".into()).into());
+        }
+        self.utxo_set_generation = Some(generation);
 
         Ok(())
     }
@@ -254,6 +281,31 @@ mod tests {
     use kaspa_database::create_temp_db;
     use kaspa_database::prelude::ConnBuilder;
     use std::{collections::HashSet, sync::Arc, time::Instant};
+
+    #[test]
+    fn reused_synced_index_binds_the_current_instance_generation() {
+        let config = Config::new(DEVNET_PARAMS);
+        let first = TestConsensus::new(&config);
+        let first_generation = first.utxo_set_generation();
+        let first_manager = Arc::new(ConsensusManager::from_consensus(first.consensus_clone()));
+        let (_index_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let index = UtxoIndex::new(first_manager, db.clone()).unwrap();
+        assert!(index.read().is_synced().unwrap());
+        drop(index);
+
+        // The same known genesis/tips permit startup to reuse the persisted index.
+        // It still must bind the live instance, because process queues are not persisted.
+        let current = TestConsensus::new(&config);
+        let generation = current.utxo_set_generation();
+        assert_ne!(generation, first_generation);
+        let manager = Arc::new(ConsensusManager::from_consensus(current.consensus_clone()));
+        let index = UtxoIndex::new(manager, db).unwrap();
+        assert!(index.read().is_synced().unwrap());
+        let tips = Arc::new(current.get_virtual_parents().into_iter().collect());
+        let empty = Arc::new(UtxoDiff::default());
+        assert!(index.write().update(empty.clone(), tips.clone(), first_generation).is_err());
+        assert!(index.write().update(empty, tips, generation).is_ok());
+    }
 
     /// TODO: use proper Simnet when implemented.
     #[test]
@@ -329,7 +381,11 @@ mod tests {
         let now = Instant::now();
         let utxo_changes = utxoindex
             .write()
-            .update(virtual_change_emulator.accumulated_utxo_diff.clone(), virtual_change_emulator.virtual_parents)
+            .update(
+                virtual_change_emulator.accumulated_utxo_diff.clone(),
+                virtual_change_emulator.virtual_parents,
+                tc.utxo_set_generation(),
+            )
             .expect("expected utxoindex utxo changes");
         let bench_time = now.elapsed().as_millis();
         // TODO: move over to proper benching eventually.

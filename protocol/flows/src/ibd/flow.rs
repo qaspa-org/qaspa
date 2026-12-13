@@ -13,11 +13,11 @@ use kaspa_consensus_core::{
     pruning::{PruningPointProof, PruningPointsList, PruningProofMetadata},
     trusted::TrustedBlock,
     tx::Transaction,
+    utxo::state_commitment::ImportedUtxoState,
 };
 use kaspa_consensusmanager::{ConsensusProxy, StagingConsensus, spawn_blocking};
 use kaspa_core::{debug, info, time::unix_now, warn};
 use kaspa_hashes::Hash;
-use kaspa_muhash::MuHash;
 use kaspa_p2p_lib::{
     IncomingRoute, Router,
     common::ProtocolError,
@@ -598,11 +598,13 @@ impl IbdFlow {
         // A better solution could be to create a copy of the old utxo state for some sort of fallback rather than delete it.
         consensus.async_clear_pruning_utxo_set().await; // this deletes the old pruning utxoset and also sets the pruning utxo as invalidated
         self.sync_pruning_point_utxoset(consensus, pruning_point).await?;
-        // Only if the function has reached here, will the utxo be considered "final"
-        consensus.async_set_pruning_utxoset_stable().await;
         // Once a new utxoset is stored, the utxoindex needs to be resynced as well. This happens through the reset handler mechanism.
+        // Keep virtual processing and monetary RPCs unready throughout the index's chunked
+        // read. A pruning read session alone does not exclude concurrent virtual updates.
         let consensus_manager = self.ctx.consensus_manager.clone();
         spawn_blocking(move || consensus_manager.invoke_consensus_reset_handlers()).await.unwrap();
+        // Publish readiness only after every synchronous reset handler has completed.
+        consensus.async_set_pruning_utxoset_stable().await;
         self.ctx.on_pruning_point_utxoset_override();
         Ok(())
     }
@@ -680,13 +682,13 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             ))
             .await?;
         let mut chunk_stream = PruningPointUtxosetChunkStream::new(&self.router, &mut self.incoming_route);
-        let mut multiset = MuHash::new();
+        let mut multiset = consensus.clone().spawn_blocking(move |c| c.begin_pruning_point_utxo_import(pruning_point)).await?;
         while let Some(chunk) = chunk_stream.next().await? {
             multiset = consensus
                 .clone()
                 .spawn_blocking(move |c| {
                     c.append_imported_pruning_point_utxos(&chunk, &mut multiset)?;
-                    Ok::<MuHash, kaspa_consensus_core::errors::pruning::PruningImportError>(multiset)
+                    Ok::<ImportedUtxoState, kaspa_consensus_core::errors::pruning::PruningImportError>(multiset)
                 })
                 .await?;
         }

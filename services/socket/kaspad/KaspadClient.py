@@ -24,12 +24,15 @@ class KaspadClient(object):
             return info
 
         except Exception as exc:
+            # an unreachable node is not synced: never keep serving from it on a stale answer
+            self.is_synced = False
             return False
 
     async def request(self, command, params=None, timeout=5):
-        with KaspadThread(self.kaspad_host, self.kaspad_port) as t:
+        async with KaspadThread(self.kaspad_host, self.kaspad_port) as t:
             return await t.request(command, params, wait_for_response=True, timeout=timeout)
 
     async def notify(self, command, params, callback):
-        t = KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True)
-        return await t.notify(command, params, callback)
+        # the channel is closed when the stream ends or fails, so a resubscription never leaks the previous one
+        async with KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True) as t:
+            return await t.notify(command, params, callback)

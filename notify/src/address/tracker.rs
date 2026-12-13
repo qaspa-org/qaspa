@@ -463,7 +463,8 @@ impl Tracker {
     }
 
     /// Reconstruct a script-based internal subscription scope, not an address on a caller-specified network.
-    /// Keep the legacy canonical prefix while preserving the compact PQ class's only valid prefix.
+    /// Keep one canonical prefix per script class. The tracker indexes scripts, not networks;
+    /// caller-facing addresses use `get_address_at_index` with the selected profile's prefix.
     pub(crate) fn canonical_address_at_index(&self, index: Index) -> Option<Address> {
         let inner = self.inner.read();
         let spk = inner.get_index(index)?;
@@ -650,6 +651,18 @@ impl<'a> TrackerReadGuard<'a> {
 mod tests {
     use super::*;
     use kaspa_math::Uint256;
+
+    #[test]
+    fn compact_profile_scopes_share_script_indexes_but_render_the_selected_prefix() {
+        let old = Address::new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]);
+        let t32 = Address::new(Prefix::PqT32Devnet, Version::PubKeyMLDSAHash, &[7; 32]);
+        let tracker = Tracker::with_addresses(std::slice::from_ref(&t32));
+        let (index, _) = tracker.get_address(&t32).unwrap();
+        assert_eq!(tracker.get_address(&old).unwrap().0, index);
+        assert_eq!(tracker.canonical_address_at_index(index), Some(old));
+        assert_eq!(tracker.get_address_at_index(index, Prefix::PqT32Devnet), Some(t32));
+        assert!(tracker.get_address_at_index(index, Prefix::Mainnet).is_none());
+    }
 
     fn create_addresses(start: usize, count: usize) -> Vec<Address> {
         (start..start + count)

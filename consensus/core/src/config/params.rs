@@ -7,6 +7,7 @@ use crate::{
     BlockLevel, KType,
     constants::STORAGE_MASS_PARAMETER,
     network::{NetworkId, NetworkType},
+    utxo::state_commitment::StateCommitmentScheme,
 };
 use kaspa_addresses::Prefix;
 use kaspa_math::Uint256;
@@ -267,6 +268,8 @@ pub struct Params {
     pub genesis: GenesisBlock,
     /// Explicit compact-payment replay domain; None retains inherited profiles.
     pub pq_chain_id: Option<[u8; 32]>,
+    /// Fixed by the known profile, never by an override file or peer negotiation.
+    pub utxo_commitment_scheme: StateCommitmentScheme,
 
     /// Timestamp deviation tolerance (in seconds)
     pub timestamp_deviation_tolerance: u64,
@@ -438,7 +441,10 @@ impl Params {
     }
 
     pub fn prefix(&self) -> Prefix {
-        if self.pq_chain_id.is_some() { Prefix::PqDevnet } else { self.net.into() }
+        match self.pq_chain_id {
+            Some(chain) => PqProfile::from_chain_id(&chain).expect("unknown PQ profile has no supported address prefix").prefix(),
+            None => self.net.into(),
+        }
     }
 
     pub fn default_p2p_port(&self) -> u16 {
@@ -455,6 +461,7 @@ impl Params {
             net: self.net,
             genesis: self.genesis.clone(),
             pq_chain_id: self.pq_chain_id,
+            utxo_commitment_scheme: self.utxo_commitment_scheme,
 
             timestamp_deviation_tolerance: overrides.timestamp_deviation_tolerance.unwrap_or(self.timestamp_deviation_tolerance),
 
@@ -536,10 +543,12 @@ impl From<NetworkId> for Params {
         match value.network_type {
             NetworkType::Mainnet => MAINNET_PARAMS,
             NetworkType::Testnet => match value.suffix {
+                Some(1) => pq_testnet_params(),
                 Some(10) => TESTNET_PARAMS,
-                // Default testnet params are defined for testnet-10; other suffixes are treated as testnet-10.
+                // Legacy fallback remains testnet-10; the exact independent testnet-1 mapping is above.
                 Some(_) | None => TESTNET_PARAMS,
             },
+            NetworkType::Devnet if value.suffix == Some(32) => pq_t32_devnet_params(),
             NetworkType::Devnet => DEVNET_PARAMS,
             NetworkType::Simnet => SIMNET_PARAMS,
         }
@@ -570,6 +579,7 @@ pub const MAINNET_PARAMS: Params = Params {
     net: NetworkId::new(NetworkType::Mainnet),
     genesis: GENESIS,
     pq_chain_id: None,
+    utxo_commitment_scheme: StateCommitmentScheme::MuHash,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -633,6 +643,7 @@ pub const TESTNET_PARAMS: Params = Params {
     net: NetworkId::with_suffix(NetworkType::Testnet, 10),
     genesis: TESTNET_GENESIS,
     pq_chain_id: None,
+    utxo_commitment_scheme: StateCommitmentScheme::MuHash,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -688,6 +699,7 @@ pub const SIMNET_PARAMS: Params = Params {
     net: NetworkId::new(NetworkType::Simnet),
     genesis: SIMNET_GENESIS,
     pq_chain_id: None,
+    utxo_commitment_scheme: StateCommitmentScheme::MuHash,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -734,6 +746,7 @@ pub const DEVNET_PARAMS: Params = Params {
     net: NetworkId::new(NetworkType::Devnet),
     genesis: DEVNET_GENESIS,
     pq_chain_id: None,
+    utxo_commitment_scheme: StateCommitmentScheme::MuHash,
     timestamp_deviation_tolerance: TIMESTAMP_DEVIATION_TOLERANCE,
     max_difficulty_target: MAX_DIFFICULTY_TARGET,
     max_difficulty_target_f64: MAX_DIFFICULTY_TARGET_AS_F64,
@@ -783,6 +796,111 @@ pub fn pq_devnet_params() -> Params {
     params
 }
 
+/// Fixed PQ identities. Public Testnet selection is separate from the two local qualification instances.
+/// This is not a runtime-configurable network registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqProfile {
+    Devnet1,
+    T32Devnet1,
+    Testnet1,
+}
+
+impl PqProfile {
+    /// Distinguishes a public software candidate from disposable local qualification instances.
+    /// It is not evidence that a deployment or release has been qualified.
+    pub const fn is_public(self) -> bool {
+        matches!(self, Self::Testnet1)
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Devnet1 => "pq-devnet-1",
+            Self::T32Devnet1 => "pq-t32-devnet-1",
+            Self::Testnet1 => "pq-testnet-1",
+        }
+    }
+
+    pub const fn prefix(self) -> Prefix {
+        match self {
+            Self::Devnet1 => Prefix::PqDevnet,
+            Self::T32Devnet1 => Prefix::PqT32Devnet,
+            Self::Testnet1 => Prefix::PqTestnet,
+        }
+    }
+
+    pub const fn from_prefix(prefix: Prefix) -> Option<Self> {
+        match prefix {
+            Prefix::PqDevnet => Some(Self::Devnet1),
+            Prefix::PqT32Devnet => Some(Self::T32Devnet1),
+            Prefix::PqTestnet => Some(Self::Testnet1),
+            _ => None,
+        }
+    }
+
+    pub const fn network_id(self) -> NetworkId {
+        match self {
+            Self::Devnet1 => NetworkId::new(NetworkType::Devnet),
+            Self::T32Devnet1 => NetworkId::with_suffix(NetworkType::Devnet, 32),
+            Self::Testnet1 => NetworkId::with_suffix(NetworkType::Testnet, 1),
+        }
+    }
+
+    /// Resolve an exact identifier inside a PQ workflow; no legacy-category fallback.
+    pub const fn from_network_id(network: NetworkId) -> Option<Self> {
+        match network {
+            NetworkId { network_type: NetworkType::Devnet, suffix: None } => Some(Self::Devnet1),
+            NetworkId { network_type: NetworkType::Devnet, suffix: Some(32) } => Some(Self::T32Devnet1),
+            NetworkId { network_type: NetworkType::Testnet, suffix: Some(1) } => Some(Self::Testnet1),
+            _ => None,
+        }
+    }
+
+    /// Unknown domains cannot be adopted as a known signing/storage profile.
+    pub fn from_chain_id(chain: &[u8; 32]) -> Option<Self> {
+        match *chain {
+            super::genesis::PQ_DEVNET_CHAIN_ID => Some(Self::Devnet1),
+            super::genesis::PQ_T32_DEVNET_CHAIN_ID => Some(Self::T32Devnet1),
+            super::genesis::PQ_TESTNET_CHAIN_ID => Some(Self::Testnet1),
+            _ => None,
+        }
+    }
+
+    pub fn params(self) -> Params {
+        match self {
+            Self::Devnet1 => pq_devnet_params(),
+            Self::T32Devnet1 => pq_t32_devnet_params(),
+            Self::Testnet1 => pq_testnet_params(),
+        }
+    }
+}
+
+/// Fresh local T32 candidate. The existing PQ pilot's identity and rules remain unchanged.
+pub fn pq_t32_devnet_params() -> Params {
+    let mut params = pq_devnet_params();
+    params.net = PqProfile::T32Devnet1.network_id();
+    params.genesis = super::genesis::pq_t32_devnet_genesis();
+    params.pq_chain_id = Some(super::genesis::PQ_T32_DEVNET_CHAIN_ID);
+    params.utxo_commitment_scheme = StateCommitmentScheme::CanonicalT32V1;
+    params
+}
+
+/// Owner-selected Testnet rules: 10 BPS from genesis, ordinary 1000-DAA maturity,
+/// the existing test emission, T32 state and no inherited DNS seeds or premine.
+pub fn pq_testnet_params() -> Params {
+    let mut params = DEVNET_PARAMS;
+    params.net = PqProfile::Testnet1.network_id();
+    params.genesis = super::genesis::pq_testnet_genesis();
+    params.pq_chain_id = Some(super::genesis::PQ_TESTNET_CHAIN_ID);
+    params.utxo_commitment_scheme = StateCommitmentScheme::CanonicalT32V1;
+    params.blockrate = BlockrateParams::new::<10>();
+    params.pre_crescendo_target_time_per_block = TenBps::target_time_per_block();
+    params.crescendo_activation = ForkActivation::always();
+    params.mldsa_master_activation = ForkActivation::never();
+    params.skip_proof_of_work = false;
+    params.dns_seeders = &[];
+    params
+}
+
 #[cfg(test)]
 mod tests {
     /// Override files reject unknown keys so a misspelled or obsolete field fails startup instead
@@ -803,6 +921,54 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn known_pq_profiles_resolve_exactly_without_legacy_category_fallback() {
+        for profile in [PqProfile::Devnet1, PqProfile::T32Devnet1, PqProfile::Testnet1] {
+            let params = profile.params();
+            assert_eq!(PqProfile::from_chain_id(&params.pq_chain_id.unwrap()), Some(profile));
+            assert_eq!(PqProfile::from_network_id(params.net), Some(profile));
+            assert_eq!(PqProfile::from_prefix(params.prefix()), Some(profile));
+            assert_eq!(params.net, profile.network_id());
+            assert_eq!(params.prefix(), profile.prefix());
+            assert_eq!(params.target_time_per_block(), 100);
+            assert_eq!(params.coinbase_maturity(), if profile.is_public() { 1000 } else { 10 });
+            assert!(!params.skip_proof_of_work && params.dns_seeders.is_empty());
+            assert!(!params.mldsa_master_enabled(u64::MAX));
+        }
+        let t32 = pq_t32_devnet_params();
+        assert_eq!(Params::from(t32.net).genesis.hash, t32.genesis.hash);
+        assert_eq!(Prefix::from(t32.net), Prefix::PqT32Devnet);
+        assert_eq!(t32.utxo_commitment_scheme, StateCommitmentScheme::CanonicalT32V1);
+        assert_eq!(Params::from(NetworkType::Devnet).pq_chain_id, None);
+        assert_eq!(PqProfile::from_chain_id(&[0x42; 32]), None);
+        assert_eq!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Devnet, 33)), None);
+        assert_eq!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Testnet, 2)), None);
+        assert_eq!(PqProfile::from_prefix(Prefix::Testnet), None);
+        assert_eq!(serde_json::from_str::<NetworkId>("\"devnet-32\"").unwrap(), t32.net);
+        let public = pq_testnet_params();
+        assert!(PqProfile::Testnet1.is_public());
+        assert!(!PqProfile::Devnet1.is_public() && !PqProfile::T32Devnet1.is_public());
+        assert_eq!(Params::from(public.net).genesis.hash, public.genesis.hash);
+        assert_eq!(Prefix::from(public.net), Prefix::PqTestnet);
+        assert_eq!(public.utxo_commitment_scheme, StateCommitmentScheme::CanonicalT32V1);
+        assert_eq!(public.deflationary_phase_daa_score, DEVNET_PARAMS.deflationary_phase_daa_score);
+        assert_eq!(public.pre_deflationary_phase_base_subsidy, DEVNET_PARAMS.pre_deflationary_phase_base_subsidy);
+        assert_eq!(Params::from(NetworkType::Testnet).pq_chain_id, None);
+        assert_eq!(serde_json::from_str::<NetworkId>("\"testnet-1\"").unwrap(), public.net);
+    }
+
+    #[test]
+    fn state_scheme_is_profile_owned_and_existing_profiles_keep_muhash() {
+        for params in [MAINNET_PARAMS, TESTNET_PARAMS, SIMNET_PARAMS, DEVNET_PARAMS, pq_devnet_params()] {
+            assert_eq!(params.utxo_commitment_scheme, StateCommitmentScheme::MuHash);
+        }
+        let mut candidate = DEVNET_PARAMS;
+        candidate.utxo_commitment_scheme = StateCommitmentScheme::CanonicalT32V1;
+        let overrides: OverrideParams = serde_json::from_str("{}").unwrap();
+        assert_eq!(candidate.override_params(overrides).utxo_commitment_scheme, StateCommitmentScheme::CanonicalT32V1);
+        assert!(serde_json::from_str::<OverrideParams>(r#"{"utxo_commitment_scheme":"CanonicalT32V1"}"#).is_err());
+    }
 
     #[test]
     fn pq_network_name_binds_chain_id_and_genesis() {

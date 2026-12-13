@@ -86,28 +86,14 @@ function StatCard({
 
 function NetworkStatsSection({
   hashrate,
-  circulatingSupply,
-  maxSupply,
+  circulatingSompi,
 }: {
   hashrate?: { hashrate_formatted?: string; difficulty?: number };
-  circulatingSupply?: number;
-  maxSupply?: number;
+  circulatingSompi?: string;
 }) {
-  const minedPercent = circulatingSupply && maxSupply
-    ? ((circulatingSupply / maxSupply) * 100).toFixed(2)
-    : "0";
-
-  const supplyData = [
-    { name: "Mined", value: circulatingSupply || 0 },
-    { name: "Remaining", value: (maxSupply || 0) - (circulatingSupply || 0) },
-  ];
-
-  const supplyColors = [COLORS.purple, "#e5e7eb"];
-
   return (
     <div className="bg-white dark:bg-slate-800 rounded-xl shadow-md p-6 mb-6">
       <h2 className="text-xl font-bold mb-6 dark:text-gray-100">Network Statistics</h2>
-
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
         <StatCard
           title="Network Hashrate"
@@ -120,44 +106,12 @@ function NetworkStatsSection({
           color="purple"
         />
         <StatCard
-          title="Supply Mined"
-          value={`${minedPercent}%`}
-          subtitle={`${((circulatingSupply || 0) / 1_000_000_000).toFixed(2)}B / ${((maxSupply || 0) / 1_000_000_000).toFixed(0)}B QAS`}
+          title="Indexed Unspent Supply"
+          value={circulatingSompi === undefined ? "Unavailable" : `${formatSompi(parseSompi(circulatingSompi), { group: true })} QAS`}
+          subtitle="Indexed UTXOs; total emission and remaining supply are unavailable"
           color="green"
         />
       </div>
-
-      {maxSupply && maxSupply > 0 && (
-        <div className="bg-gray-50 dark:bg-slate-700 rounded-lg p-4">
-          <div className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">Supply Distribution</div>
-          <ResponsiveContainer width="100%" height={200}>
-            <PieChart>
-              <Pie
-                data={supplyData}
-                cx="50%"
-                cy="50%"
-                innerRadius={50}
-                outerRadius={80}
-                paddingAngle={2}
-                dataKey="value"
-              >
-                {supplyData.map((entry, index) => (
-                  <Cell key={`cell-${index}`} fill={supplyColors[index]} />
-                ))}
-              </Pie>
-              <Tooltip
-                formatter={(value) => typeof value === "number" ? `${(value / 1_000_000_000).toFixed(2)}B QAS` : "N/A"}
-                contentStyle={{
-                  backgroundColor: "white",
-                  border: "1px solid #e5e7eb",
-                  borderRadius: "8px",
-                }}
-              />
-              <Legend />
-            </PieChart>
-          </ResponsiveContainer>
-        </div>
-      )}
     </div>
   );
 }
@@ -375,7 +329,7 @@ function HistoricalChartsSection() {
   );
 
   const { data: feeHistory } = useFeeHistory(
-    "analytics-fee-history",
+    "analytics-fee-history-observed-v2",
     feeFetcher,
     30_000
   );
@@ -455,8 +409,7 @@ export default function Analytics() {
         <>
           <NetworkStatsSection
             hashrate={hashrate}
-            circulatingSupply={coinSupply?.circulatingSupply}
-            maxSupply={coinSupply?.maxSupply}
+            circulatingSompi={coinSupply?.circulatingSompi}
           />
 
           <HistoricalChartsSection />

@@ -1,0 +1,293 @@
+# Sourced by the RUNBOOK.md steps: the documented single-host layout, the loopback topology and three helpers.
+# Non-secret. Requires QASPA_HOME (the operator state directory; never inside the bundle).
+: "${QASPA_HOME:?set QASPA_HOME to the operator state directory}"
+B=$QASPA_HOME/bundle                 # the verified, read-only release bundle
+RUN=$QASPA_HOME/run                  # pid files
+LOGS=$QASPA_HOME/logs                # every service log; preserve on incident
+BACKUPS=$QASPA_HOME/backups          # PostgreSQL dumps and service configuration copies (never wallet files)
+NODE_RPC=127.0.0.1:16610             # gRPC: indexer, API, Socket.IO, miner, preflight
+NODE_BORSH=127.0.0.1:17610           # wRPC Borsh: the wallet CLI
+NODE_P2P=127.0.0.1:16611             # P2P; may be public in a multi-node topology, loopback in the single-host demo
+API_URL=http://127.0.0.1:8080        # must match HOST/PORT in services.env and the Explorer build (release-manifest.json)
+SOCKET_HOST=127.0.0.1
+SOCKET_PORT=8081
+EXPLORER_HOST=127.0.0.1
+EXPLORER_PORT=3000
+PY_INDEXER=$QASPA_HOME/venv-indexer/bin/python
+export PYTHONDONTWRITEBYTECODE=1     # the bundle is read-only; Python must not try to write caches into it
+# --enable-unsynced-mining: a lone controlled devnet node has no synced peer to follow (preflight override
+# `unsynced-mining`). Omit it once the node follows other synced nodes.
+NODE_ARGS=(--pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed --appdir="$QASPA_HOME/node"
+    --rpclisten="$NODE_RPC" --rpclisten-borsh="$NODE_BORSH" --listen="$NODE_P2P")
+
+# load_services_env: export services.env (mode 600; holds the database credentials) into this shell only
+load_services_env() { set -a; . "$QASPA_HOME/services.env"; set +a; }
+
+# pg_tools_match <database url>: pg_dump and pg_restore on PATH are of that server's major version. PostgreSQL does
+# not promise that a newer client's dump restores into an older server (a PostgreSQL 17 dump sets
+# transaction_timeout, which 15 and 16 reject) nor that an older client reads a newer server. Fails closed.
+pg_tools_match() {
+    local server tool client
+    server=$(psql "$1" -X -tAc 'SHOW server_version_num') \
+        || { echo "cannot read the PostgreSQL server version" >&2; return 1; }
+    server=$((server / 10000))
+    for tool in pg_dump pg_restore; do
+        client=$("$tool" --version | sed -nE 's/^[^0-9]* ([0-9]+).*/\1/p')
+        [ "$client" = "$server" ] && continue
+        echo "$tool major version ${client:-unknown} differs from the server's major version $server; put the" \
+            "PostgreSQL $server client tools first on PATH (e.g. /usr/lib/postgresql/$server/bin)" >&2
+        return 1
+    done
+}
+
+# verify_bundle <tar> <new directory> <expected seal> <expected commit>: the one verified extraction of a release
+# bundle (RUNBOOK.md §1 `fetch` and the CI jobs carry the same text, checked by test_runbook_steps.py). Only regular
+# files and directories inside the new directory are written; then the seal against the out-of-band value, every file
+# against the seal, no file the seal does not list (before any bundle Python runs), and the bundled verifier in
+# isolated mode. On any failure the new directory is removed, so nothing unverified can
+# be used by a later command even in a shell without `set -e`. Used here for a compatible update (PILOT.md).
+verify_bundle() (
+    set -euo pipefail
+    archive=$1 destination=$2 seal=$3 commit=$4
+    [ ! -e "$destination" ] || { echo "$destination already exists; nothing extracted" >&2; exit 1; }
+    trap 'status=$?; if [ "$status" != 0 ]; then chmod -R u+w "$destination" 2>/dev/null; rm -rf "$destination"
+        echo "BUNDLE REJECTED: $archive is not release $commit with seal $seal; nothing installed, stop here" >&2; fi' EXIT
+    mkdir -p "$destination" || exit 1
+    python3.11 -I - "$archive" "$destination" <<'PY' || exit 1
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import sys
+import tarfile
+
+archive, destination = sys.argv[1:]
+root = Path(destination).resolve()
+seen = set()
+with tarfile.open(archive, "r:*") as bundle:
+    for member in bundle.getmembers():
+        name = PurePosixPath(member.name)
+        if name.is_absolute() or ".." in name.parts:
+            raise SystemExit(f"unsafe bundle path: {member.name}")
+        parts = tuple(part for part in name.parts if part not in ("", "."))
+        if not parts:
+            if member.isdir():
+                continue
+            raise SystemExit(f"invalid bundle path: {member.name}")
+        if member.issym() or member.islnk() or not (member.isdir() or member.isfile()):
+            raise SystemExit(f"unsupported bundle entry: {member.name}")
+        relative = Path(*parts)
+        if relative in seen:
+            raise SystemExit(f"duplicate bundle path: {member.name}")
+        seen.add(relative)
+        target = root / relative
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source = bundle.extractfile(member)
+        if source is None:
+            raise SystemExit(f"missing bundle bytes: {member.name}")
+        with source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
+PY
+    [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
+        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
+    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
+    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
+    other=$(find "$destination" ! -type d ! -type f -print) || exit 1
+    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
+    unlisted=$(cd "$destination" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
+        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
+    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
+    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
+    python3.11 -I -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+)
+
+# proc_identity <pid>: "<boot id> <start time in clock ticks>" of that live process (Linux /proc), else fails.
+# Within one boot a pid and its start time name exactly one process, so a reused pid has another start time.
+proc_identity() {
+    local stat boot
+    case $1 in '' | *[!0-9]*) return 1 ;; esac
+    stat=$(cat "/proc/$1/stat" 2>/dev/null) && boot=$(cat /proc/sys/kernel/random/boot_id) || return 1
+    set -- ${stat##*") "}   # the fields after "(comm)"; comm may contain spaces
+    case $1 in Z | X) return 1 ;; esac   # field 3, state: a zombie has exited
+    echo "$boot ${20}"    # field 22, starttime
+}
+
+# pidfd_signal <pid> <boot id> <start time> <TERM|KILL> <seconds>: signal that process through a stable handle and
+# wait for its exit. The pidfd is opened first and the identity checked after: a pid that exited and was reused
+# before the open fails the check, and once open the handle can only ever name that one process. Exit status:
+#   0 signalled, exit observed   1 signalled, still running after <seconds>   2 no pidfd support (nothing signalled)
+#   3 already exited (nothing signalled)   4 the pid names another process (nothing signalled)
+pidfd_signal() {
+    python3.11 -I - "$@" <<'PY'
+import os, select, signal, sys
+pid, boot, start, name, timeout = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
+try:
+    fd = os.pidfd_open(pid)
+except ProcessLookupError:
+    sys.exit(3)
+except (AttributeError, OSError) as error:
+    print(f"pidfd_open: {error}", file=sys.stderr)
+    sys.exit(2)
+try:
+    if select.select([fd], [], [], 0)[0]:
+        sys.exit(3)
+    try:
+        state, *fields = open(f"/proc/{pid}/stat").read().rsplit(") ", 1)[1].split()
+        now = open("/proc/sys/kernel/random/boot_id").read().strip(), fields[18]
+    except OSError:
+        sys.exit(3)
+    if state in ("Z", "X"):
+        sys.exit(3)
+    if now != (boot, start):
+        sys.exit(4)
+    try:
+        signal.pidfd_send_signal(fd, getattr(signal, "SIG" + name))
+    except ProcessLookupError:
+        sys.exit(3)
+    sys.exit(0 if select.select([fd], [], [], timeout)[0] else 1)
+finally:
+    os.close(fd)
+PY
+}
+
+# service_state <name>: whether $RUN/<name>.pid names the process start_service started (identity in <name>.id).
+#   running     the same process: same boot, same pid, same start time
+#   stopped     no pid file, or a stale one: the process is gone, the host rebooted, or the pid now names another process
+#   unverified  a live pid without a matching identity record (e.g. written by hand or an older ops.sh); never signalled
+service_state() {
+    local name=$1 pid now
+    [ -f "$RUN/$name.pid" ] || { echo stopped; return 0; }
+    [ -r /proc/sys/kernel/random/boot_id ] || { echo unverified; return 0; }
+    pid=$(cat "$RUN/$name.pid")
+    now=$(proc_identity "$pid") || { echo stopped; return 0; }
+    # shellcheck disable=SC2046  # split on purpose: name pid boot start
+    set -- $(cat "$RUN/$name.id" 2>/dev/null)
+    if [ "$#" != 4 ] || [ "$1" != "$name" ] || [ "$2" != "$pid" ]; then
+        echo unverified
+    elif [ "$3 $4" = "$now" ]; then
+        echo running
+    else
+        echo stopped
+    fi
+}
+
+# start_service <name> <workdir> <command...>: detached, logs appended to $LOGS/<name>.log, pid in $RUN/<name>.pid and
+# its identity in $RUN/<name>.id. A stale pid file is replaced; a running or unverified one is refused.
+start_service() {
+    local name=$1 dir=$2 pid id
+    shift 2
+    case $(service_state "$name") in
+        running) echo "$name is already running (pid $(cat "$RUN/$name.pid"))" >&2; return 1 ;;
+        unverified)
+            echo "$name: $RUN/$name.pid names live pid $(cat "$RUN/$name.pid") that this instance cannot verify as its" \
+                "$name; refusing to start a second copy (check it with ps -fp; remove the pid file only once it is not $name)" >&2
+            return 1 ;;
+    esac
+    rm -f "$RUN/$name.pid" "$RUN/$name.id"
+    # fd 9 is pilot.sh's lifecycle lock: a service must not inherit (and so hold) it
+    (cd "$dir" && exec setsid nohup "$@" >>"$LOGS/$name.log" 2>&1 </dev/null 9>&-) &
+    pid=$!
+    if id=$(proc_identity "$pid"); then echo "$name $pid $id" >"$RUN/$name.id"; fi
+    echo "$pid" >"$RUN/$name.pid"
+    echo "started $name pid $pid"
+}
+
+# stop_service <name> [seconds] [kill]: SIGTERM, wait; reports success only once the exit is observed.
+# `kill` escalates to SIGKILL after the wait; only for the stateless Explorer server (see RUNBOOK.md §4.5).
+# Only a verified process (service_state running) is ever signalled, and only through a pidfd that pidfd_signal checks
+# against the identity record again: a pid that is reused between the check and the signal is never signalled.
+# A stale pid file is removed, an unverified one kept; the records are kept while the process may still run.
+stop_service() {
+    local name=$1 t=${2:-60} escalate=${3:-} pid rc=0 how=
+    [ -f "$RUN/$name.pid" ] || { echo "$name: no pid file" >&2; return 0; }
+    pid=$(cat "$RUN/$name.pid")
+    case $(service_state "$name") in
+        stopped)
+            rm -f "$RUN/$name.pid" "$RUN/$name.id"
+            echo "$name: not running (stale pid $pid: process gone, host restarted or pid reused); nothing signalled"
+            return 0 ;;
+        unverified)
+            echo "$name: pid $pid is alive but not verifiably the $name this instance started; nothing signalled" \
+                "(check it with ps -fp $pid)" >&2
+            return 1 ;;
+    esac
+    # shellcheck disable=SC2046  # split on purpose: name pid boot start (checked by service_state)
+    set -- $(cat "$RUN/$name.id")
+    pidfd_signal "$pid" "$3" "$4" TERM "$t" || rc=$?
+    if [ "$rc" = 1 ] && [ "$escalate" = kill ]; then
+        rc=0
+        pidfd_signal "$pid" "$3" "$4" KILL 10 || rc=$?
+        how=" with SIGKILL after ${t}s (stateless)"
+    fi
+    case $rc in
+        0 | 3 | 4)
+            if [ "$(service_state "$name")" = running ]; then
+                echo "$name (pid $pid): no exit observed and it is still the process this instance started;" \
+                    "pid file and identity record kept" >&2
+                return 1
+            fi
+            rm -f "$RUN/$name.pid" "$RUN/$name.id"
+            if [ "$rc" = 0 ]; then echo "stopped $name$how"; else
+                echo "stopped $name: pid $pid had already exited or names another process; nothing signalled"; fi
+            return 0 ;;
+        1) echo "$name (pid $pid) did not stop within ${t}s; inspect $LOGS/$name.log before kill -KILL $pid" >&2 ;;
+        *) echo "$name: cannot signal pid $pid through a pidfd (Linux >= 5.3, Python >= 3.9); nothing signalled" >&2 ;;
+    esac
+    return 1
+}
+
+# bundle_processes: "<pid> <executable>" of every live process that runs an executable inside $B, except the verified
+# running Services (indexer, api, socket, explorer; `pilot.sh stop` ends them). The executable is /proc/<pid>/exe, or,
+# for a process of another account whose exe is unreadable, its absolute argv[0]. Nodes and miners belong outside the
+# bundle (PILOT.md §3, node binaries): a bundle update moves the bundle away under them.
+bundle_processes() {
+    local root own=" " s d pid exe
+    root=$(realpath -e "$B") || return 1
+    for s in indexer api socket explorer; do
+        [ "$(service_state "$s")" = running ] && own+="$(cat "$RUN/$s.pid") "
+    done
+    for d in /proc/[0-9]*; do
+        pid=${d#/proc/}
+        case $own in *" $pid "*) continue ;; esac
+        if ! exe=$(readlink "$d/exe" 2>/dev/null); then
+            exe=$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | head -n 1) || continue
+            case $exe in /*) exe=$(realpath -m -- "$exe") ;; *) continue ;; esac
+        fi
+        case $exe in "$root"/*) echo "$pid $exe" ;; esac
+    done
+}
+
+# require_bundle_unused: fails, naming each pid and binary, while any process other than the Services runs from $B
+require_bundle_unused() {
+    local found pid exe
+    found=$(bundle_processes) || { echo "cannot resolve the bundle $B; update refused" >&2; return 1; }
+    [ -z "$found" ] && return 0
+    while read -r pid exe; do
+        echo "update refused: pid $pid runs $exe from inside the Services bundle $B" >&2
+    done <<<"$found"
+    echo "A bundle update would move $B away under these processes (nodes, miners or a wallet CLI). Point the" \
+        "pilot's binary_dir at a verified directory outside the bundle and restart them from there first" \
+        "(PILOT.md §3, node binaries)." \
+        "The installed bundle was not moved." >&2
+    return 1
+}
+
+# wait_until <seconds> <description> <command...>
+wait_until() {
+    local t=$1 d=$2
+    shift 2
+    for _ in $(seq "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
+    echo "timeout after ${t}s waiting for $d" >&2
+    return 1
+}
+
+# node_dag: "<network> <blockCount> <virtualDaaScore> <pruningPointHash>" from the node itself (not from the index)
+node_dag() {
+    (cd "$B/services/indexer" && INDEXER_LIVE_RPC=$NODE_RPC "$PY_INDEXER" -c 'from tests.live_check import rpc
+d = rpc("getBlockDagInfoRequest")["getBlockDagInfoResponse"]
+assert not d.get("error"), d
+print(d["networkName"], d["blockCount"], d["virtualDaaScore"], d["pruningPointHash"])')
+}

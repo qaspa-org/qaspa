@@ -1244,6 +1244,15 @@ impl Wallet {
         Ok(self.network_id()?.into())
     }
 
+    /// Ordinary accounts do not implement the compact PQ payment contract.
+    /// Refuse before key derivation or storage mutation; PQ inventory commands have their own path.
+    pub(crate) fn ensure_ordinary_account_profile(&self) -> Result<()> {
+        if self.address_prefix().is_ok_and(|prefix| prefix.is_compact_pq()) {
+            return Err(Error::custom("ordinary accounts are not supported on this compact PQ profile; use pq inventory payments"));
+        }
+        Ok(())
+    }
+
     pub fn default_port(&self) -> Result<Option<u16>> {
         let network_type = self.network_id()?;
         if let Some(wrpc_client) = self.try_wrpc_client() {
@@ -1264,6 +1273,7 @@ impl Wallet {
         notify: bool,
         _guard: &WalletGuard<'_>,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account = match account_create_args {
             AccountCreateArgs::Bip32 { prv_key_data_args, account_args } => {
                 let PrvKeyDataArgs { prv_key_data_id, payment_secret } = prv_key_data_args;
@@ -1305,6 +1315,7 @@ impl Wallet {
         account_name: Option<String>,
         minimum_signatures: u16,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let account: Arc<dyn Account> = if prv_key_data_args.is_not_empty() {
@@ -1380,6 +1391,7 @@ impl Wallet {
         payment_secret: Option<&Secret>,
         account_args: AccountCreateArgsBip32,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -1432,6 +1444,7 @@ impl Wallet {
         account_name: Option<String>,
         account_index: Option<u64>,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -1501,6 +1514,7 @@ impl Wallet {
         wallet_secret: &Secret,
         account_args: AccountCreateArgsBip32Watch,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let AccountCreateArgsBip32Watch { account_name, xpub_keys } = account_args;
@@ -1532,6 +1546,7 @@ impl Wallet {
         prv_key_data_id: PrvKeyDataId,
         account_name: Option<String>,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -1568,6 +1583,7 @@ impl Wallet {
         account_name: Option<String>,
         ecdsa: bool,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -1606,6 +1622,7 @@ impl Wallet {
         level: MlDsaLevel,
         account_name: Option<String>,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -2102,6 +2119,7 @@ impl Wallet {
         mnemonic_phrase_word_count: WordCount,
         payment_secret: Option<Secret>,
     ) -> Result<(WalletDescriptor, StorageDescriptor, Mnemonic, Arc<dyn Account>)> {
+        self.ensure_ordinary_account_profile()?;
         self.close().await?;
 
         let encryption_kind = wallet_args.encryption_kind;

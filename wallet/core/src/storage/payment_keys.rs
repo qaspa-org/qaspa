@@ -26,13 +26,15 @@ fn mldsa(err: kaspa_mldsa::MlDsaError) -> Error {
 pub const MATERIAL_ML_DSA_SEED: u8 = 1;
 /// Keys in one generated batch.
 pub const MAX_BATCH_KEYS: usize = 64;
-/// Keys in one wallet. One record is about 110 bytes, so a full inventory adds about 110 KiB to the snapshot. Spent
-/// and allocated keys are never removed; generation stops here instead.
-pub const MAX_INVENTORY_KEYS: usize = 1024;
+/// Retained keys in one wallet. Receive, change and payout share this finite budget; it is not a promised number of
+/// payments. Allocated and retired keys are never removed; generation stops here instead. The native encrypted
+/// snapshot and CLI continuation fixtures are used to qualify growth from the original 1024-key envelope.
+pub const MAX_INVENTORY_KEYS: usize = 2048;
 /// Payment operation records in one wallet, resolved ones included: they keep the original signed bytes for reorgs
 /// and are never dropped to make room. At the limit new payments stop (existing ones can still be resumed, reconciled
-/// and cancelled). Measured by `snapshot_bounds_are_measured`.
-pub const MAX_OPERATIONS: usize = 1024;
+/// and cancelled). The serialized shape and full encrypted LocalStore have separate measurement fixtures; neither
+/// this count nor the fixture byte budget is a universal bound on every possible imported wallet.
+pub const MAX_OPERATIONS: usize = 2048;
 
 /// Admission capacity derived from the retained inventory, never separately persisted. These are finite product
 /// limits, not deserialization bounds: an older reader may parse a larger inventory written by a newer release.
@@ -161,22 +163,17 @@ impl PaymentKeyRecord {
     }
 }
 
-/// The one PQ network profile this wallet build consumes: Core's consensus [`Params`] (network id, genesis, chain ID,
-/// coinbase maturity) as Core/Network define them. Every wallet-side binding (key batches, destinations, the address
-/// prefix, the expected node identity, the network id) reads it from here; nothing else names a profile. Today this
-/// is the controlled `pq-devnet-1`; the owner's Testnet profile replaces this lookup, it does not add a definition.
+/// The original controlled pilot profile, retained for existing fixtures and callers that explicitly need it.
+/// Runtime wallet selection uses Core's closed `PqProfile` resolver with the wallet's exact `NetworkId`.
 pub fn pq_profile() -> kaspa_consensus_core::config::params::Params {
     kaspa_consensus_core::config::params::pq_devnet_params()
 }
 
-/// The address prefix of a supported chain: only the chain ID of [`pq_profile`], with that profile's prefix. A batch,
-/// operation or restored backup bound to any other chain is refused.
+/// The prefix of an explicitly supported chain. Existing batches and backups retain their original chain binding.
 pub fn prefix_for_chain(chain: &[u8; 32]) -> Result<Prefix> {
-    let profile = pq_profile();
-    match profile.pq_chain_id {
-        Some(expected) if &expected == chain => Ok(profile.prefix()),
-        _ => Err(Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex()))),
-    }
+    kaspa_consensus_core::config::params::PqProfile::from_chain_id(chain)
+        .map(|profile| profile.prefix())
+        .ok_or_else(|| Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex())))
 }
 
 /// An exported artifact that was imported into an isolated profile and held exactly this batch.
@@ -357,13 +354,16 @@ impl PaymentKeyInventory {
         roles: &[(KeyRole, usize)],
         mut generate: impl FnMut() -> Result<PaymentKey>,
     ) -> Result<u32> {
-        prefix_for_chain(chain)?;
+        self.ensure_chain(chain)?;
         let count: usize = roles.iter().map(|(_, n)| n).sum();
         if count == 0 || count > MAX_BATCH_KEYS {
             return Err(Error::custom(format!("a payment key batch holds 1 to {MAX_BATCH_KEYS} keys, not {count}")));
         }
         if self.keys.len() + count > MAX_INVENTORY_KEYS {
-            return Err(Error::custom(format!("the wallet holds at most {MAX_INVENTORY_KEYS} payment keys")));
+            return Err(Error::custom(format!(
+                "the wallet holds {} retained payment keys (limit {MAX_INVENTORY_KEYS}); new key generation is stopped; existing keys, original payments and backup export remain available",
+                self.keys.len()
+            )));
         }
         let id = self.batches.iter().map(|b| b.id + 1).max().unwrap_or(0);
         let mut keys = Vec::with_capacity(count);
@@ -378,8 +378,23 @@ impl PaymentKeyInventory {
         Ok(id)
     }
 
-    /// Checks every key and batch: material, reconstruction, unique commitments and unchanged batch digests.
+    /// An inventory belongs to one known chain. Opening another profile never relabels existing keys or originals.
+    pub fn ensure_chain(&self, chain: &[u8; 32]) -> Result<()> {
+        prefix_for_chain(chain)?;
+        if self.batches.iter().any(|batch| &batch.chain != chain) || self.operations.iter().any(|op| &op.chain != chain) {
+            return Err(Error::custom(format!(
+                "this wallet retains payment keys or operations of another PQ chain; use its original profile instead of {}",
+                chain.as_slice().to_hex()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Checks the single-chain binding, material, reconstruction, unique commitments and unchanged batch digests.
     pub fn validate(&self) -> Result<()> {
+        if let Some(chain) = self.batches.first().map(|batch| &batch.chain).or_else(|| self.operations.first().map(|op| &op.chain)) {
+            self.ensure_chain(chain)?;
+        }
         let mut seen = std::collections::HashSet::new();
         for key in &self.keys {
             key.reconstruct()?;
@@ -600,6 +615,49 @@ mod tests {
         let digest = inv.batch(id).unwrap().digest;
         inv.record_coverage(id, &digest, [id as u8; 32], 1).unwrap();
         inv.acknowledge_custody(id, &[id as u8; 32], "kept offline", 2).unwrap();
+    }
+
+    #[test]
+    fn known_profiles_keep_separate_inventory_bindings_and_refuse_mixing_without_mutation() {
+        use kaspa_consensus_core::config::params::PqProfile;
+        for (profile, other) in [
+            (PqProfile::Devnet1, PqProfile::T32Devnet1),
+            (PqProfile::T32Devnet1, PqProfile::Devnet1),
+            (PqProfile::Testnet1, PqProfile::Devnet1),
+            (PqProfile::Testnet1, PqProfile::T32Devnet1),
+            (PqProfile::Devnet1, PqProfile::Testnet1),
+            (PqProfile::T32Devnet1, PqProfile::Testnet1),
+        ] {
+            let chain = profile.params().pq_chain_id.unwrap();
+            let foreign = other.params().pq_chain_id.unwrap();
+            let mut inv = PaymentKeyInventory::default();
+            let batch =
+                inv.generate_batch_with(&chain, &[(KeyRole::Change, 1)], || PaymentKey::from_seed(&[1; 32]).map_err(mldsa)).unwrap();
+            cover(&mut inv, batch);
+            let address = inv.keys()[0].address(&chain).unwrap();
+            assert_eq!(address.prefix, profile.prefix());
+            inv.begin_operation("original", &chain, &address.to_string(), 10, 1).unwrap();
+            inv.validate().unwrap();
+            let original = borsh::to_vec(&inv).unwrap();
+
+            assert!(inv.generate_batch_with(&foreign, &[(KeyRole::Receive, 1)], || unreachable!()).is_err());
+            assert!(inv.begin_operation("foreign", &foreign, &address.to_string(), 10, 1).is_err());
+            assert!(inv.begin_sweep("foreign", &foreign, &address.to_string(), 10, 1).is_err());
+            assert_eq!(borsh::to_vec(&inv).unwrap(), original, "wrong-profile admission must not change a retained wallet");
+            assert!(inv.ensure_chain(&foreign).is_err());
+
+            // A known foreign operation is just as invalid as a foreign batch; restore must not normalize either.
+            let mut mixed = inv.clone();
+            mixed.operations[0].chain = foreign;
+            assert!(mixed.validate().is_err());
+            let mut restored = PaymentKeyInventory::try_from_slice(&original).unwrap();
+            restored.retire_fresh_keys();
+            restored.restore_operations(2);
+            restored.validate().unwrap();
+            assert_eq!(restored.batches()[0].chain, chain);
+            assert_eq!(restored.operations()[0].chain, chain);
+            assert_eq!(restored.keys()[0].address(&chain).unwrap(), address);
+        }
     }
 
     #[test]
@@ -1244,9 +1302,9 @@ mod tests {
         assert_eq!(migrated.operation_chain("new").unwrap().anchor, Some([6; 32]));
     }
 
-    /// Measures the encrypted-payload size of a full wallet: MAX_INVENTORY_KEYS keys and MAX_OPERATIONS operations of
-    /// the largest supported shape (6 inputs with full 3,739-byte witnesses, 2 outputs). Every write re-encrypts the
-    /// whole payload, so this is also the per-write cost bound.
+    /// Checks the serialized PQ payload budget for a synthetic six-input shape at the admitted key/operation caps.
+    /// Variable metadata and other wallet records are not universally bounded by this fixture. The native LocalStore
+    /// measurement separately covers the full encrypted file, durable replacement and restore.
     #[test]
     fn snapshot_bounds_are_measured() {
         use crate::storage::local::Payload;
@@ -1262,8 +1320,11 @@ mod tests {
             })
             .unwrap();
         }
-        assert!(inv.generate_batch_with(&devnet(), &[(KeyRole::Receive, 1)], || unreachable!()).is_err(), "key limit");
-        let keys_only = borsh::to_vec(&inv).unwrap().len();
+        let before = borsh::to_vec(&inv).unwrap();
+        let error = inv.generate_batch_with(&devnet(), &[(KeyRole::Receive, 1)], || unreachable!()).unwrap_err();
+        assert!(error.to_string().contains("retained payment keys"), "{error}");
+        assert_eq!(borsh::to_vec(&inv).unwrap(), before, "key-cap refusal changed the retained inventory");
+        let keys_only = before.len();
         let largest = Transaction::new(
             0,
             (0..6u8)
@@ -1305,10 +1366,13 @@ mod tests {
         let elapsed = start.elapsed();
         drop(encrypted);
         println!(
-            "snapshot bounds: {MAX_INVENTORY_KEYS} keys = {keys_only} bytes; + {MAX_OPERATIONS} largest operations = {full} bytes; serialize+encrypt {elapsed:?}"
+            "snapshot bounds: {MAX_INVENTORY_KEYS} keys = {keys_only} bytes; + {MAX_OPERATIONS} synthetic six-input operations = {full} bytes; serialize+encrypt {elapsed:?}"
         );
-        assert!(keys_only < 200 * 1024, "{keys_only}");
-        assert!(full < 32 * 1024 * 1024, "{full}");
+        // Native 1024-key/2048-record calibration measured 48,362,699 outer bytes. Another 1024 fresh keys with
+        // sixteen uncovered batches add 75,856 serialized bytes. Keep explicit headroom and remeasure the full
+        // 2048-by-2048 corner in LocalStore; this arithmetic is a projection, not a new native timing result.
+        assert!(keys_only < 256 * 1024, "{keys_only}");
+        assert!(full < 64 * 1024 * 1024, "{full}");
     }
 
     #[test]
@@ -1517,6 +1581,7 @@ impl PaymentKeyInventory {
     /// Starts (or finds) the operation `id` for this exact intent and reserves its change key. Returns the change
     /// destination. The same id with a different intent is refused: a changed intent is a new operation.
     pub fn begin_operation(&mut self, id: &str, chain: &[u8; 32], destination: &str, amount: u64, max_fee: u64) -> Result<Address> {
+        self.ensure_chain(chain)?;
         match self.operations.iter().find(|o| o.id == id) {
             Some(op) if (&op.chain, op.destination.as_str(), op.amount, op.max_fee) != (chain, destination, amount, max_fee) => {
                 return Err(Error::custom(format!("payment operation {id} was confirmed with a different intent")));
@@ -1566,6 +1631,7 @@ impl PaymentKeyInventory {
 
     /// Starts (or finds) the send-all `id` of `total` sompi of selected outputs to `destination`. It has no change.
     pub fn begin_sweep(&mut self, id: &str, chain: &[u8; 32], destination: &str, total: u64, max_fee: u64) -> Result<()> {
+        self.ensure_chain(chain)?;
         match self.operations.iter().find(|o| o.id == id) {
             Some(op)
                 if (&op.chain, op.destination.as_str(), op.amount, op.max_fee, op.sweep)

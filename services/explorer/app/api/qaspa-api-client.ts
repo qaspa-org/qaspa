@@ -1,5 +1,6 @@
 import { api } from "./http";
 import { config } from "../config";
+import { parseSompi } from "../utils/sompi";
 
 // === TYPES ===
 
@@ -105,28 +106,31 @@ export interface StealthStats {
 }
 
 export interface BlockDagInfo {
-  virtual_daa_score: number;
-  blue_score: number;
-  header_count: number;
-  block_count: number;
-  tip_hashes: string[];
-  difficulty: number;
-  network_name: string;
+  source: "index";
+  blockCount: string;
+  indexedChainBlockHash?: string;
+  indexedChainDaaScore?: string;
+  difficulty?: number;
+  indexedPruningPointHash?: string;
+  readinessEndpoint: "/ready";
 }
 
 export interface CoinSupply {
-  circulating_supply: number;
-  total_supply: number;
-  max_supply: number;
+  circulatingSompi: string;
+  circulatingSupply: number; // Legacy floored whole coins; never use for accounting.
+  circulatingSupplyRounding: "floor-whole-coins";
+  maxSupplyAvailable: false;
+  source: "indexed-utxos";
+  readinessEndpoint: "/ready";
 }
 
-export interface NetworkInfo {
-  network_name: string;
-  node_version: string;
-  protocol_version: number;
-  utxo_index: boolean;
-  connected_peers: number;
+export interface UnavailableInfo {
+  available: false;
+  reason: string;
+  readinessEndpoint?: "/ready";
 }
+
+export type NetworkInfo = UnavailableInfo;
 
 export interface MempoolTransaction {
   transaction_id: string;
@@ -148,6 +152,7 @@ export interface MempoolInfo {
 }
 
 export interface FeeEstimate {
+  available: true;
   priority_bucket: {
     low: number;
     normal: number;
@@ -325,12 +330,16 @@ export async function getCoinSupply(): Promise<CoinSupply> {
   return data;
 }
 
-export async function getCirculatingSupply(): Promise<number> {
-  const { data } = await api.get("/info/coinsupply/circulating");
-  return data;
+export async function getCirculatingSupply(): Promise<string> {
+  // The legacy endpoint is plain text. Disable Axios' JSON-number conversion.
+  const { data } = await api.get<string>("/info/coinsupply/circulating", {
+    responseType: "text",
+    transformResponse: [(body: string) => body],
+  });
+  return parseSompi(data).toString();
 }
 
-export async function getTotalSupply(): Promise<number> {
+export async function getTotalSupply(): Promise<UnavailableInfo> {
   const { data } = await api.get("/info/coinsupply/total");
   return data;
 }
@@ -340,10 +349,7 @@ export async function getNetworkInfo(): Promise<NetworkInfo> {
   return data;
 }
 
-export async function getHalving(): Promise<{
-  next_halving_daa_score: number;
-  next_halving_timestamp: number;
-}> {
+export async function getHalving(): Promise<UnavailableInfo> {
   const { data } = await api.get("/info/halving");
   return data;
 }
@@ -394,7 +400,8 @@ export async function getMempoolSize(): Promise<{ size: number }> {
 }
 
 export async function getFeeEstimate(): Promise<FeeEstimate> {
-  const { data } = await api.get<FeeEstimate>("/info/fee-estimate");
+  const { data } = await api.get<FeeEstimate | UnavailableInfo>("/info/fee-estimate");
+  if (!data.available) throw new Error(data.reason);
   return data;
 }
 

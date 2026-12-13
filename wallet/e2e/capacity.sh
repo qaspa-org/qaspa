@@ -1,0 +1,353 @@
+#!/usr/bin/env bash
+# Finite wallet capacity through the real CLI and ordinary mined funding. The native measurement test supplies
+# public disposable keys and 1024 explicitly synthetic Cancelled records, not 1024 real on-chain payments.
+# refusal: qualify the current stop/export behaviour only. continuation: requires a separately measured larger cap,
+# proves new spending beyond 1024, then old-address late funds after loss of the working copy and a stale restore.
+# No production keys, live user wallets, journal deletion, hidden rotation or admission bypasses are used.
+set -euo pipefail
+unset PYTHONOPTIMIZE
+: "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}" "${QASPA_CAPACITY_FIXTURE_DIR:?}"
+mode=${1:?usage: capacity.sh refusal|continuation}
+case "$mode" in refusal|continuation) ;; *) echo "unknown capacity mode: $mode" >&2; exit 2 ;; esac
+if [ "$mode" = continuation ]; then
+    # The caller supplies either an older CLI rebuilt from the named pinned source (recording its locked toolchain
+    # and build log), or a complete artifact checked by the existing release-bundle verifier. A rebuild is not
+    # claimed identical to a historical sealed binary; full installed-release qualification remains separate.
+    : "${QASPA_OLD_CLI_BIN:?}" "${QASPA_OLD_CLI_SOURCE:?}" "${QASPA_OLD_CLI_SHA256:?}" "${QASPA_OLD_CLI_KIND:?}"
+    case "$QASPA_OLD_CLI_KIND" in pinned-source-build|verified-release-bundle) ;; *) echo "unsupported older CLI input kind" >&2; exit 2 ;; esac
+    [[ "$QASPA_OLD_CLI_SOURCE" =~ ^[0-9a-f]{40}$ ]] || exit 2
+    [[ "$QASPA_OLD_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || exit 2
+    [ "$(sha256sum "$QASPA_OLD_CLI_BIN" | cut -d' ' -f1)" = "$QASPA_OLD_CLI_SHA256" ] || exit 2
+    [ "$(sha256sum "$CLI_LINUX_BIN" | cut -d' ' -f1)" != "$QASPA_OLD_CLI_SHA256" ] || exit 2
+fi
+here="$(cd "$(dirname "$0")" && pwd)"
+RPC_PORT=${RPC_PORT:-26830}
+BORSH_PORT=${BORSH_PORT:-27830}
+P2P_PORT=${P2P_PORT:-26831}
+PW=a # public fixture password, never a user credential
+work="$(mktemp -d)"
+ctr="qaspa-wallet-capacity-$$"
+pids=()
+cleanup() {
+    local status=$?
+    if [ "$status" -ne 0 ] && [ -f "$work/node.log" ]; then tail -n 100 "$work/node.log" || true; fi
+    for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
+    docker rm -f "$ctr" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+NODE_GRPC="127.0.0.1:$RPC_PORT"
+# shellcheck source=lib.sh
+source "$here/lib.sh"
+mkdir -p "$work/input"
+cp "$QASPA_CAPACITY_FIXTURE_DIR/capacity.wallet" "$QASPA_CAPACITY_FIXTURE_DIR/capacity.json" "$work/input/"
+"$OBSERVER_PYTHON" - "$work/input/capacity.json" "$mode" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m['synthetic_cancelled_records'] == 1024
+assert m['key_count'] == (5 if sys.argv[2] == 'refusal' else 1024), 'continuation must cross both original caps'
+assert m['password'] == 'a' and m['format']['payload_write'] == 3
+assert m['payout'].startswith('qaspa-dev1') and m['old_receive'].startswith('qaspa-dev1')
+PY
+INITIAL_KEYS=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["key_count"])' "$work/input/capacity.json")
+NEXT_BATCH=$("$OBSERVER_PYTHON" -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["next_batch"] if "next_batch" in m else 1)' "$work/input/capacity.json")
+GROWN_KEYS=$((INITIAL_KEYS + 4))
+RESTORE_BATCH=$((NEXT_BATCH + 1))
+echo "== wallet capacity $mode: disposable work $work; synthetic cancelled history only"
+"$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+    --appdir="$work/node" --rpclisten="127.0.0.1:$RPC_PORT" --rpclisten-borsh="127.0.0.1:$BORSH_PORT" \
+    --listen="127.0.0.1:$P2P_PORT" >"$work/node.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
+observe dag >/dev/null || fail "node did not start"
+start_cli_container
+NODE_URL="ws://host.docker.internal:$BORSH_PORT"
+
+session a0 alice "$NODE_URL" "pq restore /work/input/capacity.wallet" "restored a" \
+    "pq keys list" "^capacity keys=$INITIAL_KEYS/" "pq payout" "^(qaspa-dev1[0-9a-z]+)"
+PAYOUT=$(grab a0 '^(qaspa-dev1[0-9a-z]+)')
+EXPECTED_PAYOUT=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout"])' "$work/input/capacity.json")
+[ "$PAYOUT" = "$EXPECTED_PAYOUT" ] || fail "restored payout differs from the fixture"
+OLD_RECEIVE=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["old_receive"])' "$work/input/capacity.json")
+LIMIT=$(grab a0 "^capacity keys=$INITIAL_KEYS/[0-9]+ payments=1024/([0-9]+)")
+KEY_LIMIT=$(grab a0 "^capacity keys=$INITIAL_KEYS/([0-9]+)")
+if [ "$mode" = refusal ]; then
+    [ "$KEY_LIMIT" -eq 1024 ] && [ "$LIMIT" -eq 1024 ] || fail "refusal requires the original 1024/1024 caps"
+else
+    [ "$KEY_LIMIT" -eq 2048 ] && [ "$LIMIT" -eq 2048 ] || fail "continuation requires the finite 2048/2048 candidate"
+fi
+
+publish_capacity_evidence() {
+    "$OBSERVER_PYTHON" - "$work" "$mode" "$KEY_LIMIT" "$LIMIT" "$(sha256sum "$CLI_LINUX_BIN" | cut -d' ' -f1)" \
+        "${QASPA_OLD_CLI_KIND:-}" "${QASPA_OLD_CLI_SOURCE:-}" "${QASPA_OLD_CLI_SHA256:-}" "${OLD_OPENED:-}" \
+        "${FIRST_TX:-}" "${FIRST_HASH:-}" "${LATE_TX:-}" "${LATE_REWARD:-}" <<'PY'
+import hashlib, json, pathlib, sys
+work = pathlib.Path(sys.argv[1])
+fixture = json.loads((work / 'input/capacity.json').read_text())
+receipt = {
+    'mode': sys.argv[2], 'profile': 'pq-devnet-1',
+    'key_limit': int(sys.argv[3]), 'payment_limit': int(sys.argv[4]), 'new_cli_sha256': sys.argv[5],
+    'fixture_sha256': hashlib.sha256((work / 'input/capacity.wallet').read_bytes()).hexdigest(),
+    'fixture_synthetic_cancelled_records': fixture['synthetic_cancelled_records'],
+    'fixture_originals_sha256': fixture['originals_sha256'],
+    'fixture_cli_originals_sha256': fixture['cli_originals_sha256'],
+    'initial_cli_restore_originals_verified': True,
+    'scope': 'public disposable keys and synthetic history; finite CLI qualification, not a release or unlimited lifetime',
+}
+if receipt['mode'] == 'continuation':
+    opened = sys.argv[9] == '1'
+    resources = 'old-reader-resources.json' if opened else 'old-open-resources.json'
+    receipt.update({
+        'old_cli': {'kind': sys.argv[6], 'source': sys.argv[7], 'sha256': sys.argv[8],
+                    'result': 'finite-read-export-and-admission-refusal' if opened else 'explicit-no-write-capacity-refusal',
+                    'resources': json.loads((work / resources).read_text())},
+        'first_real_payment_after_old_caps': {'txid': sys.argv[10], 'full_hash': sys.argv[11]},
+        'late_receive_funding_txid': sys.argv[12], 'late_payout_reward': sys.argv[13],
+        'recovered_payments': [dict(zip(('operation', 'txid'), line.split()))
+                               for line in (work / 'recovered-ids').read_text().splitlines()],
+        'retained_originals_checked': 1024, 'stale_restore_then_late_funds_spent': True,
+    })
+else:
+    receipt['continuation_qualified'] = False
+    receipt['refused_send_preserved_working_file_and_node_utxos'] = True
+(work / 'capacity-receipt.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
+PY
+    cat "$work"/*.out >"$work/capacity-transcript.jsonl"
+    if [ -n "${WALLET_E2E_OUTPUT_DIR:-}" ]; then
+        mkdir -p "$WALLET_E2E_OUTPUT_DIR"
+        cp "$work/capacity-receipt.json" "$work/capacity-transcript.jsonl" "$WALLET_E2E_OUTPUT_DIR/"
+    fi
+}
+
+mine() {
+    "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT" --threads 2 --target-bps 1 \
+        --stats-port 0 >>"$work/miner.log" 2>&1 &
+    local miner=$!
+    pids+=($miner)
+    sleep "$1"
+    kill "$miner"; wait "$miner" 2>/dev/null || true
+    local active=()
+    for pid in "${pids[@]}"; do [ "$pid" = "$miner" ] || active+=("$pid"); done
+    pids=("${active[@]}")
+    sleep 2
+}
+
+# Restoring retires unused keys. Generate and cover new change keys rather than recycling any old destination.
+session a1 alice "$NODE_URL" "pq open a" "opened a" "pq keys generate 0 4 0" "batch $NEXT_BATCH generated" \
+    "pq backup export /work/alice-covered.wallet" "sha256 [0-9a-f]{64}"
+SHA_A=$(grab a1 'sha256 ([0-9a-f]{64})')
+cp "$work/alice-covered.wallet" "$work/offline/alice-covered.wallet"
+session a2 alice "$NODE_URL" "pq open a" "opened a" \
+    "pq backup verify $NEXT_BATCH /work/offline/alice-covered.wallet" "restores exactly" \
+    "pq backup custody $NEXT_BATCH $SHA_A disposable test copy in separate directory" "batch $NEXT_BATCH covered" \
+    "pq keys list" "^capacity keys=$GROWN_KEYS/"
+session b1 bob "$NODE_URL" "pq create bob" "created wallet" "pq keys generate 1 2 0" "batch 0 generated" \
+    "pq backup export /work/bob.wallet" "sha256 [0-9a-f]{64}"
+SHA_B=$(grab b1 'sha256 ([0-9a-f]{64})')
+cp "$work/bob.wallet" "$work/offline/bob.wallet"
+session b2 bob "$NODE_URL" "pq open bob" "opened bob" \
+    "pq backup verify 0 /work/offline/bob.wallet" "restores exactly" \
+    "pq backup custody 0 $SHA_B disposable test copy in separate directory" "batch 0 covered" \
+    "pq receive receiver" "^(qaspa-dev1[0-9a-z]+)"
+BOB=$(grab b2 '^(qaspa-dev1[0-9a-z]+)')
+mine 25
+SYNTHETIC_LAST='^operation 0000000000000001-1024 cancelled'
+session before alice "$NODE_URL" "pq open a" "opened a" "pq keys list" "^capacity keys=" "pq balance" "^balance total=" \
+    "pq status" "$SYNTHETIC_LAST"
+balance_matches_node before
+observe utxos "$PAYOUT" "$OLD_RECEIVE" "$BOB" >"$work/before-utxos.json"
+
+# Compare existing CLI output directly with the pre-restore native fixture, including the first baseline.
+# Restore may change the stale flag; IDs, transaction hashes and witness hashes must survive every write.
+originals_match_fixture() {
+    "$OBSERVER_PYTHON" - "$work/input/capacity.json" "$work/$1.out" <<'PY' || fail "retained originals differ in $1"
+import hashlib, json, re, sys
+def originals(path):
+    out = '\n'.join(json.loads(line)['output'] for line in open(path))
+    records = re.findall(r'^operation (0000000000000001-[0-9]+) cancelled(?: \[restored\])?: '
+                         r'txid=([0-9a-f]{64}) .* full_hash=([0-9a-f]{64}) witness_sha256=([0-9a-f]{64})$', out, re.M)
+    values = {record[0]: record[1:] for record in records}
+    assert len(records) == len(values), 'duplicate synthetic original'
+    assert set(values) == {f'0000000000000001-{i}' for i in range(1, 1025)}, 'missing synthetic original'
+    return values
+expected = json.load(open(sys.argv[1]))['cli_originals_sha256']
+assert re.fullmatch(r'[0-9a-f]{64}', expected), 'invalid CLI-original fixture digest'
+values = originals(sys.argv[2])
+# Same ASCII/LF encoding as cli_originals_digest in the native fixture generator.
+rows = ''.join(' '.join((operation, *values[operation])) + '\n' for operation in sorted(values))
+assert hashlib.sha256(rows.encode('ascii')).hexdigest() == expected, 'CLI originals differ from the pre-restore fixture'
+PY
+}
+originals_match_fixture before
+
+if [ "$mode" = refusal ]; then
+    before_sha=$(sha256sum "$work/alice/.kaspa/a.wallet" | cut -d' ' -f1)
+    session refused alice "$NODE_URL" "pq open a" "opened a" \
+        "pq send $BOB 10000000 1000000" "retained payment records.*new payments" \
+        "pq keys list" "^capacity keys=[0-9]+/[0-9]+ payments=1024/1024" \
+        "pq backup export /work/refused-export.wallet" "sha256 [0-9a-f]{64}"
+    after_sha=$(sha256sum "$work/alice/.kaspa/a.wallet" | cut -d' ' -f1)
+    [ "$before_sha" = "$after_sha" ] || fail "refused send changed the wallet"
+    observe utxos "$PAYOUT" "$OLD_RECEIVE" "$BOB" >"$work/after.json"
+    "$OBSERVER_PYTHON" - "$work/before-utxos.json" "$work/after.json" <<'PY' || fail "refused payment changed node UTXOs"
+import json, sys
+assert json.load(open(sys.argv[1])) == json.load(open(sys.argv[2]))
+PY
+    publish_capacity_evidence
+    echo "== CAPACITY_REFUSAL_PASS: current stop and backup export only; continuation NOT qualified (transcript $work)"
+    exit 0
+fi
+
+echo "== first real new payment with $GROWN_KEYS retained keys beyond both former 1024 boundaries"
+session first alice "$NODE_URL" "pq open a" "opened a" "pq send $BOB 10000000 1000000" "^operation $ID submitted" \
+    "pq keys list" "^capacity keys=$GROWN_KEYS/[0-9]+ payments=1025/"
+FIRST_ID=$(grab first "^operation ($ID) submitted")
+FIRST_TX=$(grab first 'submitted: txid=([0-9a-f]+)')
+FIRST_HASH=$(grab first 'full_hash=([0-9a-f]+)')
+mine 8
+session first_accepted alice "$NODE_URL" "pq open a" "opened a" "pq status $FIRST_ID" "^operation $FIRST_ID accepted" \
+    "pq status" "$SYNTHETIC_LAST"
+originals_match_fixture first_accepted
+observe utxos "$BOB" >"$work/bob-first.json"
+"$OBSERVER_PYTHON" - "$work/bob-first.json" "$FIRST_TX" <<'PY'
+import json, sys
+assert json.load(open(sys.argv[1]))[sys.argv[2] + ':0'][0] == 10000000
+PY
+
+echo "== actual older CLI: qualify finite read/export or explicit no-write capacity refusal"
+cp "$work/cli/kaspa-cli" "$work/cli/current-kaspa-cli"
+cp "$QASPA_OLD_CLI_BIN" "$work/cli/kaspa-cli"
+before_sha=$(sha256sum "$work/alice/.kaspa/a.wallet" | cut -d' ' -f1)
+"$OBSERVER_PYTHON" - "$work/before.json" "$work/old-reader.json" "$BOB" "$work/old-open.json" <<'PY'
+import json, sys
+steps = json.load(open(sys.argv[1]))
+for step in steps:
+    if step[0] == 'pq keys list': step[1] = 'batch 0'
+steps += [[f'pq send {sys.argv[3]} 11000000 1000000', 'payment records.*new payments'],
+          ['pq backup export /work/old-reader-export.wallet', 'sha256 [0-9a-f]{64}']]
+json.dump(steps, open(sys.argv[2], 'w'))
+opening = steps[:3]
+assert opening[-1][0] == 'pq open a'
+opening[-1][1] = 'opened a|the wallet holds at most 1024 payment keys'
+json.dump(opening, open(sys.argv[4], 'w'))
+PY
+# Run the existing PTY driver unchanged. Measure its actual native CLI child, not Docker's client or Python's RSS.
+cat >"$work/reader_resources.py" <<'PY'
+import json, resource, runpy, sys, time
+started = time.monotonic()
+code = 1
+try:
+    runpy.run_path('/drv/cli_session.py', run_name='__main__')
+except SystemExit as result:
+    code = result.code or 0
+finally:
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    json.dump({'session_elapsed_ms': round((time.monotonic() - started) * 1000),
+               'cli_peak_rss_kib': usage.ru_maxrss, 'cli_user_seconds': usage.ru_utime,
+               'cli_system_seconds': usage.ru_stime, 'retained_records': 1025,
+               'retained_keys': int(sys.argv[6]), 'scope': sys.argv[7]},
+              open(sys.argv[5], 'w'))
+sys.exit(code if code else (0 if usage.ru_maxrss > 0 else 1))
+PY
+docker exec "$ctr" python3 /work/reader_resources.py /work/cli/kaspa-cli /work/alice "$PW" \
+    /work/old-open.json /work/old-open-resources.json "$GROWN_KEYS" "open attempt; no full downgrade support" >"$work/old_open.out" 2>&1 \
+    || { cat "$work/old_open.out"; fail "older CLI did not open or report an explicit capacity refusal"; }
+OLD_OPENED=$("$OBSERVER_PYTHON" - "$work/old_open.out" <<'PY'
+import json, re, sys
+out = '\n'.join(json.loads(line)['output'] for line in open(sys.argv[1]))
+print(1 if re.search(r'^opened a\b', out, re.M) else 0)
+PY
+)
+if [ "$OLD_OPENED" -eq 1 ]; then
+    docker exec "$ctr" python3 /work/reader_resources.py /work/cli/kaspa-cli /work/alice "$PW" \
+        /work/old-reader.json /work/old-reader-resources.json "$GROWN_KEYS" \
+        "read/export and capacity refusal; no full downgrade support" >"$work/old_reader.out" 2>&1 \
+        || { cat "$work/old_reader.out"; fail "older CLI read/export/capacity check"; }
+fi
+after_sha=$(sha256sum "$work/alice/.kaspa/a.wallet" | cut -d' ' -f1)
+[ "$before_sha" = "$after_sha" ] || fail "older CLI mutated the working wallet on read/refusal/export"
+cp "$work/cli/current-kaspa-cli" "$work/cli/kaspa-cli"
+if [ "$OLD_OPENED" -eq 1 ]; then
+    balance_matches_node old_reader
+    originals_match_fixture old_reader
+    session old_export_restored old-reader-restored "$NODE_URL" "pq restore /work/old-reader-export.wallet" "restored a" \
+        "pq keys list" "^capacity keys=$GROWN_KEYS/[0-9]+ payments=1025/" \
+        "pq status $FIRST_ID" "^operation $FIRST_ID accepted" "pq status" "$SYNTHETIC_LAST"
+    originals_match_fixture old_export_restored
+    [ "$(grab old_export_restored 'full_hash=([0-9a-f]+)')" = "$FIRST_HASH" ] || fail "old/new export changed the real original"
+    echo "== OLD_READER_RECOVERY_PASS: kind=$QASPA_OLD_CLI_KIND source=$QASPA_OLD_CLI_SOURCE sha256=$QASPA_OLD_CLI_SHA256; finite read/export only"
+    cat "$work/old-reader-resources.json"
+else
+    session new_reader_after_refusal alice "$NODE_URL" "pq open a" "opened a" \
+        "pq status $FIRST_ID" "^operation $FIRST_ID accepted" \
+        "pq backup export /work/qualified-reader-export.wallet" "sha256 [0-9a-f]{64}"
+    [ "$(grab new_reader_after_refusal 'full_hash=([0-9a-f]+)')" = "$FIRST_HASH" ] || fail "old refusal changed the original"
+    echo "== OLD_READER_REFUSAL_PASS: kind=$QASPA_OLD_CLI_KIND source=$QASPA_OLD_CLI_SOURCE sha256=$QASPA_OLD_CLI_SHA256; unchanged; qualified new reader required"
+    cat "$work/old-open-resources.json"
+fi
+echo
+
+echo "== lose only the disposable working copy; send late funds to its old receive and payout destinations"
+rm -rf "$work/alice"
+session late bob "$NODE_URL" "pq open bob" "opened bob" "pq send $OLD_RECEIVE 2000000 1000000" "^operation $ID submitted"
+LATE_TX=$(grab late 'submitted: txid=([0-9a-f]+)')
+observe utxos "$PAYOUT" >"$work/payout-before-late.json"
+mine 25
+observe utxos "$PAYOUT" >"$work/payout-after-late.json"
+observe dag >"$work/late-dag.json"
+LATE_REWARD=$("$OBSERVER_PYTHON" - "$work/payout-before-late.json" "$work/payout-after-late.json" "$work/late-dag.json" <<'PY'
+import json, sys
+before, after, dag = [json.load(open(p)) for p in sys.argv[1:]]
+eligible = [outpoint for outpoint, entry in after.items()
+            if outpoint not in before and entry[2] and entry[1] + 10 <= dag['virtual_daa']]
+assert eligible, 'no new mature payout reward'
+print(sorted(eligible)[0])
+PY
+)
+session restored restored "$NODE_URL" "pq restore /work/offline/alice-covered.wallet" "restored a" \
+    "pq keys list" "^capacity keys=[0-9]+/[0-9]+ payments=1024/" \
+    "pq balance" "^balance total=" "pq resume $FIRST_ID" "no payment operation" "pq status" "$SYNTHETIC_LAST"
+balance_matches_node restored
+originals_match_fixture restored
+observe utxos "$OLD_RECEIVE" >"$work/late-receive.json"
+"$OBSERVER_PYTHON" - "$work/late-receive.json" "$LATE_TX" <<'PY'
+import json, sys
+assert json.load(open(sys.argv[1]))[sys.argv[2] + ':0'][0] == 2000000
+PY
+
+session new_change restored "$NODE_URL" "pq open a" "opened a" "pq keys generate 0 3 0" "batch $RESTORE_BATCH generated" \
+    "pq backup export /work/restored-covered.wallet" "sha256 [0-9a-f]{64}"
+SHA_R=$(grab new_change 'sha256 ([0-9a-f]{64})')
+cp "$work/restored-covered.wallet" "$work/offline/restored-covered.wallet"
+session recovered_spends restored "$NODE_URL" "pq open a" "opened a" \
+    "pq backup verify $RESTORE_BATCH /work/offline/restored-covered.wallet" "restores exactly" \
+    "pq backup custody $RESTORE_BATCH $SHA_R disposable test copy in separate directory" "batch $RESTORE_BATCH covered" \
+    "pq send $BOB 1500000 500000 from=$LATE_TX:0" "^operation $ID submitted" \
+    "pq send $BOB 3000000 1000000 from=$LATE_REWARD" "^operation $ID submitted" \
+    "pq keys list" "^capacity keys=[0-9]+/[0-9]+ payments=1026/"
+"$OBSERVER_PYTHON" - "$work/recovered_spends.out" <<'PY' >"$work/recovered-ids"
+import json, re, sys
+found = []
+for line in open(sys.argv[1]):
+    record = json.loads(line)
+    match = re.search(r'^operation ([0-9a-f]{16}-[0-9]+) submitted: txid=([0-9a-f]+)', record['output'], re.M)
+    if match:
+        found.append(match.groups())
+assert len(found) == 2
+for operation, transaction in found: print(operation, transaction)
+PY
+mine 8
+while read -r operation transaction; do
+    session "accepted-$operation" restored "$NODE_URL" "pq open a" "opened a" \
+        "pq status $operation" "^operation $operation accepted"
+done <"$work/recovered-ids"
+observe utxos "$BOB" >"$work/bob-recovered.json"
+"$OBSERVER_PYTHON" - "$work/bob-recovered.json" "$work/recovered-ids" <<'PY'
+import json, sys
+utxos = json.load(open(sys.argv[1]))
+transactions = [line.split()[1] for line in open(sys.argv[2])]
+assert [utxos[transaction + ':0'][0] for transaction in transactions] == [1500000, 3000000]
+PY
+session retained restored "$NODE_URL" "pq open a" "opened a" "pq status" "$SYNTHETIC_LAST"
+originals_match_fixture retained
+publish_capacity_evidence
+echo "== CAPACITY_CONTINUATION_PASS: new spend after both 1024 caps, stale lost-copy restore, old receive/payout late funds spent (transcript $work)"

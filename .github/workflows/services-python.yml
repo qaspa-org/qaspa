@@ -2,9 +2,9 @@ name: Services Python
 on:
   push:
     branches: [master, mvp/services]
-    paths: ['services/indexer/**', 'services/socket/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   pull_request:
-    paths: ['services/indexer/**', 'services/socket/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,14 +41,77 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest
       # -rs lists skips; the DB module must run here, not skip
-      - run: python -m pytest -rs tests
+      # G7.6 runs pg_dump/pg_restore of the server's own version inside the service container
+      - env:
+          INDEXER_TEST_PG_TOOLS: docker exec -i ${{ job.services.postgres.id }}
+          INDEXER_TEST_PG_TOOLS_URL: postgresql://test:test@localhost:5432/qaspa_indexer_test
+        # pipefail: a failing pytest must fail the step even though tee succeeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest -rs tests 2>&1 | tee pytest.log
+          if grep -E '^SKIPPED' pytest.log | grep -v 'tests/test_live_'; then echo 'only live-node modules may skip here' >&2; exit 1; fi
+  release-bundle:
+    name: Release bundle manifest, verifier and preflight (real PostgreSQL)
+    runs-on: ubuntu-24.04   # the bundle's documented host (RUNBOOK.md); PGDG publishes PostgreSQL 15 clients for it
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: qaspa_preflight_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test -d qaspa_preflight_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      PREFLIGHT_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/qaspa_preflight_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r services/indexer/requirements.txt
+      # RUNBOOK.md backup/restore refuse pg_dump/pg_restore of another major version than the server's (15 here);
+      # the runner's own client tools are newer, so the PostgreSQL 15 ones come from PGDG and go first on PATH
+      - name: PostgreSQL 15 client tools
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSLo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends postgresql-client-15
+          echo /usr/lib/postgresql/15/bin >>"$GITHUB_PATH"
+      - run: pg_dump --version | grep -q ' 15\.' && pg_restore --version | grep -q ' 15\.' && pg_dump --version
+      # every case must run: a skipped PostgreSQL case fails the job
+      # pipefail: a failing unittest must fail the step even though tee succeeds
+      - shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m unittest discover -s services/release-bundle -p 'test_*.py' -v 2>&1 | tee release-tests.log
+          grep -Eq '^Ran [1-9][0-9]* tests' release-tests.log
+          if grep -Eq 'skipped|^OK \(skipped' release-tests.log; then echo 'release-bundle tests skipped a case' >&2; exit 1; fi
   socket:
-    name: Socket syntax only (no behavioral suite)
+    name: Socket syntax and node-restart tests (in-process gRPC node)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
       - run: python -m compileall -q services/socket
+      # psycopg2 in the pinned requirements builds from source (as in services/socket/Dockerfile)
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libpq-dev
+      - run: python -m pip install --require-hashes -r services/socket/requirements.txt
+      - working-directory: services/socket
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -t . -v 2>&1 | tee socket-tests.log
+          grep -Eq '^Ran [1-9][0-9]* tests' socket-tests.log
+          if grep -Eq 'skipped' socket-tests.log; then echo 'socket tests skipped a case' >&2; exit 1; fi

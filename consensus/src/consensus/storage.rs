@@ -21,13 +21,14 @@ use crate::{
         tips::DbTipsStore,
         utxo_diffs::DbUtxoDiffsStore,
         utxo_multisets::DbUtxoMultisetsStore,
+        utxo_tree::DbUtxoTreeStore,
         virtual_state::{LkgVirtualState, VirtualStores},
     },
     processes::{ghostdag::ordering::SortableBlock, reachability::inquirer as reachability, relations},
 };
 
 use super::cache_policy_builder::CachePolicyBuilder as PolicyBuilder;
-use kaspa_consensus_core::{BlockHashSet, blockstatus::BlockStatus};
+use kaspa_consensus_core::{BlockHashSet, blockstatus::BlockStatus, utxo::state_commitment::StateCommitmentScheme};
 use kaspa_database::registry::DatabaseStorePrefixes;
 use kaspa_hashes::Hash;
 use parking_lot::RwLock;
@@ -61,6 +62,7 @@ pub struct ConsensusStorage {
     // Utxo-related stores
     pub utxo_diffs_store: Arc<DbUtxoDiffsStore>,
     pub utxo_multisets_store: Arc<DbUtxoMultisetsStore>,
+    pub utxo_tree_store: Arc<DbUtxoTreeStore>,
     pub acceptance_data_store: Arc<DbAcceptanceDataStore>,
 
     // Block window caches
@@ -209,6 +211,10 @@ impl ConsensusStorage {
         let block_transactions_store = Arc::new(DbBlockTransactionsStore::new(db.clone(), transactions_builder.build()));
         let utxo_diffs_store = Arc::new(DbUtxoDiffsStore::new(db.clone(), utxo_diffs_builder.build()));
         let utxo_multisets_store = Arc::new(DbUtxoMultisetsStore::new(db.clone(), block_data_builder.build()));
+        let utxo_tree_store = Arc::new(DbUtxoTreeStore::new(db.clone()));
+        if params.utxo_commitment_scheme == StateCommitmentScheme::CanonicalT32V1 {
+            utxo_tree_store.collect_garbage().expect("T32 reclamation must recover before state initialization");
+        }
         let acceptance_data_store = Arc::new(DbAcceptanceDataStore::new(db.clone(), acceptance_data_builder.build()));
 
         // Tips
@@ -221,8 +227,12 @@ impl ConsensusStorage {
 
         // Virtual stores
         let lkg_virtual_state = LkgVirtualState::default();
-        let virtual_stores =
-            Arc::new(RwLock::new(VirtualStores::new(db.clone(), lkg_virtual_state.clone(), utxo_set_builder.build())));
+        let virtual_stores = Arc::new(RwLock::new(VirtualStores::new(
+            db.clone(),
+            lkg_virtual_state.clone(),
+            utxo_set_builder.build(),
+            (params.utxo_commitment_scheme == StateCommitmentScheme::CanonicalT32V1).then(|| utxo_tree_store.clone()),
+        )));
 
         // Ensure that reachability stores are initialized
         reachability::init(reachability_store.write().deref_mut()).unwrap();
@@ -250,6 +260,7 @@ impl ConsensusStorage {
             pruning_samples_store,
             utxo_diffs_store,
             utxo_multisets_store,
+            utxo_tree_store,
             block_window_cache_for_difficulty,
             block_window_cache_for_past_median_time,
             lkg_virtual_state,
