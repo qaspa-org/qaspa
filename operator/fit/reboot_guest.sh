@@ -5,8 +5,9 @@
 #   install-cut|install-after EVIDENCE TAR SEAL COMMIT [A_KASPAD]
 #        the install of A paused (test-only QASPA_OPERATOR_FAULT=pause:published) right after its node-bin was placed
 #        and the unit published and enabled, record at `placed`; the controller cuts the power (QEMU SIGKILL) there.
-#        After it: the canary lost its unsynced payload, the placed node-bin is intact, the boot starts the sealed
-#        kaspad, the cut operation is uncertain, and rerunning the same install finishes it; then a fixture miner run
+#        After it: the canary lost its unsynced payload, the placed node-bin and the page are intact, the boot starts the
+#        sealed kaspad if the (unsynced) enablement symlink was already committed, the cut operation is uncertain, and
+#        rerunning the same install finishes it (enabled, sealed kaspad running); then a fixture miner run
 #        leaves the chain past genesis (then stopped)
 # then, around each reboot or power cut of the same guest, one pair of modes per round:
 #   upd-cut|upd-cut-after EVIDENCE switching A_COMMIT A_SEAL A_KASPAD B_TAR B_SEAL B_COMMIT B_KASPAD
@@ -375,15 +376,27 @@ install-after)
     r=$(rec); echo "$r" > "$EVIDENCE/instance-after-cut.json"
     [ "$(field stage <<<"$r")" = placed ] && [ "$(field id <<<"$r")" = "$(cutv record_id)" ] && [ "$(field artifact.commit <<<"$r")" = "$COMMIT" ] \
         && [ "$(field artifact.node_bin <<<"$r")" = "$NODE_BINS/$COMMIT" ] || fail "instance record after the cut: $r"
-    [ "$(unit_kaspad)" = "$NODE_BINS/$COMMIT/kaspad" ] && [ "$(systemctl is-enabled "$UNIT")" = enabled ] \
-        || fail "unit after the cut: starts $(unit_kaspad), $(systemctl is-enabled "$UNIT" || true)"
-    # The unit was published and enabled before the cut, so the boot starts the node from the placed node-bin.
-    wait_ready after-boot 300
-    [ "$(prop NRestarts)" = 0 ] && [ "$(exe_sha)" = "$A_KASPAD" ] && [ "$(exe_path)" = "$NODE_BINS/$COMMIT/kaspad" ] \
-        || fail "$UNIT after the cut: exe $(exe_path) sha256 $(exe_sha) (sealed $A_KASPAD), restarts $(prop NRestarts)"
+    [ "$(unit_kaspad)" = "$NODE_BINS/$COMMIT/kaspad" ] || fail "unit after the cut starts $(unit_kaspad)"
+    # The unit file is fsynced (write_atomic); its enablement symlink is not, and becomes durable with the next ext4
+    # journal commit (at the latest the final record's fsync). The cut may come before that: then the boot does not
+    # start the node and the resumed install enables and starts it. Both are checked; which one happened is recorded.
+    enabled=$(systemctl is-enabled "$UNIT" 2>/dev/null || true)
+    echo "enablement_after_cut=$enabled" >> "$EVIDENCE/cut.env"
+    if [ "$enabled" = enabled ]; then
+        wait_ready after-boot 300
+        [ "$(prop NRestarts)" = 0 ] && [ "$(exe_sha)" = "$A_KASPAD" ] && [ "$(exe_path)" = "$NODE_BINS/$COMMIT/kaspad" ] \
+            || fail "$UNIT after the cut: exe $(exe_path) sha256 $(exe_sha) (sealed $A_KASPAD), restarts $(prop NRestarts)"
+        booted="the boot started $UNIT from the placed node-bin: /proc/$(prop MainPID)/exe = $(exe_path), sha256 = sealed kaspad, 0 restarts"
+    elif [ "$enabled" = disabled ]; then
+        [ "$(prop ActiveState)" = inactive ] || fail "$UNIT is $(prop ActiveState) after the cut although it is not enabled"
+        "$H" status > "$EVIDENCE/status-after-boot.json" || fail "status after the cut failed"
+        booted="the enablement symlink was not yet durable at the cut (unit disabled, not started by the boot)"
+    else
+        fail "unit enablement after the cut: '$enabled'"
+    fi
     st=$(cat "$EVIDENCE/status-after-boot.json")
     [ "$(field install.stage <<<"$st")" = placed ] || fail "status install after the cut: $(field install <<<"$st"), expected stage placed"
-    pass "after the cut: record parses at stage placed (id $(field id <<<"$r")), unit enabled; the boot started $UNIT from the placed node-bin: /proc/$(prop MainPID)/exe = $(exe_path), sha256 = sealed kaspad, 0 restarts; status reports install stage placed"
+    pass "after the cut: record parses at stage placed (id $(field id <<<"$r")), the unit file starts the placed node-bin; $booted; status reports install stage placed"
     sudo -n cp "$OPS" "$EVIDENCE/operations-after-boot.json"
     echo '{"recent": []}' > "$EVIDENCE/operations-empty.json"
     store_check "$EVIDENCE/operations-empty.json" "$EVIDENCE/operations-after-boot.json" "" "$x"
@@ -403,7 +416,9 @@ install-after)
     [ "$code" = 5 ] && [ "$(field result <<<"$out")" = existing ] || fail "repeating $x after the resume: exit $code $out"
     pass "resumed the same install ($y): final/succeeded, '$(field operation.message <<<"$(cat "$EVIDENCE/install-result.json")" | cut -c1-160)'; record final; the cut operation's ID returns existing (exit 5)"
     wait_ready installed 180
-    [ "$(exe_sha)" = "$A_KASPAD" ] || fail "after the resumed install kaspad sha256 $(exe_sha), sealed $A_KASPAD"
+    [ "$(exe_sha)" = "$A_KASPAD" ] && [ "$(exe_path)" = "$NODE_BINS/$COMMIT/kaspad" ] && [ "$(systemctl is-enabled "$UNIT")" = enabled ] \
+        || fail "after the resumed install: $UNIT $(systemctl is-enabled "$UNIT" || true), kaspad $(exe_path) sha256 $(exe_sha), sealed $A_KASPAD"
+    pass "after the resumed install $UNIT is enabled and runs the sealed kaspad from the placed node-bin ($(exe_path))"
 
     # Fixture miner (outside the node role): move the chain past genesis so the reboot can show the chain data kept.
     (cd "$HOME/fixture" && sha256sum --strict --quiet -c SHA256SUMS) || fail "fixture miner hash mismatch"
