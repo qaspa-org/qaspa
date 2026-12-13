@@ -33,3 +33,10 @@ class KaspadClient(object):
     async def notify(self, command, params, callback):
         t = KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True)
         return await t.notify(command, params, callback)
+
+    async def notify_verified_devnet(self, genesis, callback):
+        thread = KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True)
+        try:
+            return await thread.notify_verified_devnet(genesis, callback)
+        finally:
+            await thread.channel.close()

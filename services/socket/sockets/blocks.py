@@ -1,8 +1,12 @@
 # encoding: utf-8
 import asyncio
+import os
+import re
+import uuid
 from collections import deque
 
 from server import kaspad_client, sio
+from kaspad.dag_observation import dag_observation
 from sockets.stealth import update_stealth_stats
 
 # Use deque for thread-safe append/pop operations with maxlen
@@ -29,6 +33,10 @@ def count_stealth_outputs(transactions):
 
 
 async def config():
+    genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
+    if genesis and not re.fullmatch(r"[a-f0-9]{64}", genesis):
+        raise RuntimeError("invalid expected genesis for block stream")
+    session = uuid.uuid4().hex
     async def on_new_block(e):
         try:
             block_info = e["blockAddedNotification"]["block"]
@@ -74,13 +82,24 @@ async def config():
             } for x in block_info.get("transactions", [])[-20:]]
         }
 
+        if genesis:
+            observation = dag_observation(block_info, genesis, session)
+            if observation is not None:
+                emit_info["dag"] = observation
+
         # deque with maxlen=10 automatically removes oldest when full
         async with BLOCKS_LOCK:
             BLOCKS_CACHE.append(emit_info)
 
         await sio.emit("new-block", emit_info, room="blocks")
 
-    await kaspad_client.notify("notifyBlockAddedRequest", None, on_new_block)
+    if not genesis:
+        await kaspad_client.notify("notifyBlockAddedRequest", None, on_new_block)
+        return
+    try:
+        await kaspad_client.notify_verified_devnet(genesis, on_new_block)
+    finally:
+        await sio.emit("dag-reset", {}, room="blocks")
 
 
 @sio.on("last-blocks")
