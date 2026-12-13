@@ -178,9 +178,13 @@ def check_payload_bytes_at_checkpoint(cp):
     # including real coinbase payloads and ordinary payments, at every existing restart/reorg/backfill checkpoint.
     expected = {txid: bytes.fromhex(tx["payload"]).hex() for txid, tx in cp["oracle"].txs.items()}
     assert cp["sql"]["payloads"] == expected
-    reward = next(txid for txid, tx in cp["oracle"].txs.items()
-                  if txid in cp["oracle"].accepted and
-                  tx["subnetworkId"] == "0100000000000000000000000000000000" and expected[txid])
+    # Protocol subnetwork IDs are exactly 20 bytes. Keep the oracle independent of the indexer implementation.
+    coinbase_subnetwork = bytes([1] + [0] * 19).hex()
+    rewards = [txid for txid, tx in cp["oracle"].txs.items()
+               if txid in cp["oracle"].accepted and
+               tx["subnetworkId"] == coinbase_subnetwork and expected[txid]]
+    assert rewards, "checkpoint must contain an accepted coinbase with a nonempty payload"
+    reward = rewards[0]
     status, body = get(f"/transactions/{reward}")
     assert status == 200, body
     assert body["payload_available"] is True and body["payload"] == expected[reward]
