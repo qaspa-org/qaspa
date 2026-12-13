@@ -95,7 +95,9 @@ const AnimatedContent = ({
 }: AnimatedContentProps) => {
   const ref = useRef<HTMLDivElement>(null);
   const callbacksRef = useRef({ onStart, onComplete, onDisappearanceComplete });
-  callbacksRef.current = { onStart, onComplete, onDisappearanceComplete };
+  useIsomorphicLayoutEffect(() => {
+    callbacksRef.current = { onStart, onComplete, onDisappearanceComplete };
+  }, [onStart, onComplete, onDisappearanceComplete]);
 
   useIsomorphicLayoutEffect(() => {
     const el = ref.current;
@@ -104,7 +106,8 @@ const AnimatedContent = ({
     let scroller: Element | string | null = container || document.getElementById('snap-main-container') || null;
     if (typeof scroller === 'string') scroller = document.querySelector(scroller);
 
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const reduce = motion?.matches ?? false;
 
     const ctx = gsap.context(() => {
       const targets: Element[] = stagger > 0 && el.children.length ? Array.from(el.children) : [el];
@@ -123,12 +126,12 @@ const AnimatedContent = ({
       const from: gsap.TweenVars = {
         [axis]: distance * sign,
         scale,
-        opacity: animateOpacity ? initialOpacity : 1
+        ...(animateOpacity ? { opacity: initialOpacity } : {})
       };
       const to: gsap.TweenVars = {
         [axis]: 0,
         scale: 1,
-        opacity: 1,
+        ...(animateOpacity ? { opacity: 1 } : {}),
         duration,
         ease
       };
@@ -157,7 +160,7 @@ const AnimatedContent = ({
 
       const settle = () => {
         if (scrub) return;
-        gsap.set(targets, { clearProps: mask ? 'filter,transform,maskImage,webkitMaskImage' : 'filter,transform' });
+        gsap.set(targets, { clearProps: ['transform', ...(blur > 0 ? ['filter'] : []), ...(mask ? ['maskImage', 'webkitMaskImage'] : [])].join(',') });
       };
 
       const disappear = () => {
@@ -199,7 +202,7 @@ const AnimatedContent = ({
           trigger: el,
           scroller,
           start,
-          end: `top ${Math.max((1 - threshold) * 100 - 45, 5)}%`,
+          end: `top ${Math.min((1 - threshold) * 100 - 1, Math.max((1 - threshold) * 100 - 45, 5))}%`,
           scrub: scrub === true ? true : Math.max(Number(scrub) || 0, 0.01),
           animation: tl
         });
@@ -221,7 +224,9 @@ const AnimatedContent = ({
       });
     }, el);
 
-    return () => ctx.revert();
+    const stopMotion = () => { if (motion?.matches) ctx.revert(); };
+    motion?.addEventListener?.('change', stopMotion);
+    return () => { motion?.removeEventListener?.('change', stopMotion); ctx.revert(); };
   }, [
     container,
     distance,

@@ -11,23 +11,24 @@ export function HomeBenchmark(): React.ReactElement {
 
   useEffect(() => {
     if (!root || !("IntersectionObserver" in window)) return;
-    if (
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (motion?.matches) return;
 
     setPhase("armed");
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (motion?.matches || !entries.some((entry) => entry.isIntersecting)) return;
         observer.disconnect();
         setPhase("playing");
       },
       { threshold: 0.4 },
     );
+    const stopMotion = () => {
+      if (motion?.matches) { observer.disconnect(); setPhase("static"); }
+    };
+    motion?.addEventListener?.("change", stopMotion);
     observer.observe(root);
-    return () => observer.disconnect();
+    return () => { motion?.removeEventListener?.("change", stopMotion); observer.disconnect(); };
   }, [root]);
 
   return (

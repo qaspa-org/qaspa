@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { evidenceDirectory } from "./evidence-dir.mjs";
 import { chromium } from "playwright-core";
 import { startServer } from "./serve-export.mjs";
@@ -60,8 +61,8 @@ async function capture(page, name) {
   assert(dimensions.document <= dimensions.width + 1, name + ": horizontal overflow " + JSON.stringify(dimensions));
   const failedImages = await page.evaluate(() => [...document.images].filter(i => !i.complete || !i.naturalWidth).map(i => i.src));
   assert.deepEqual(failedImages, []);
-  await page.screenshot({ path: new URL(name + "-hero.png", out).pathname, animations: "disabled" });
-  await page.screenshot({ path: new URL(name + "-full.png", out).pathname, fullPage: true, animations: "disabled" });
+  await page.screenshot({ path: fileURLToPath(new URL(name + "-hero.png", out)), animations: "disabled" });
+  await page.screenshot({ path: fileURLToPath(new URL(name + "-full.png", out)), fullPage: true, animations: "disabled" });
   evidence.push({ name, ...dimensions });
   console.log("Captured " + name, dimensions);
 }
