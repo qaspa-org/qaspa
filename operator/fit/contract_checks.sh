@@ -18,6 +18,18 @@ field() { python3 -c 'import json,sys; v=json.loads(sys.stdin.read().strip().spl
 for k in sys.argv[1].split("."): v = v.get(k) if isinstance(v, dict) else None
 print("" if v is None else v)' "$1"; }
 run() { set +e; out=$("$@" 2>>"$EVIDENCE/contract-checks.stderr"); code=$?; set -e; echo "$out" >> "$EVIDENCE/contract-checks.jsonl"; }
+# An explicitly owned disposable fixture (review 4904932718): node lifecycle and settings act only on an installation
+# the helper owns, so each fixture gets its own installation record naming exactly its config's target, its own data
+# marker and a unit in /etc/systemd/system carrying that marker. It never borrows the product's record or data.
+# Usage: fixture_owned FIXTURE_DIR ID (FIXTURE_DIR/config.json written, its appdir existing).
+fixture_owned() {
+    mkdir -p "$1/state"
+    python3 -c 'import json,sys; c=json.load(open(sys.argv[1]+"/config.json"))
+r={"schema":"qaspa.operator.instance.v1","id":sys.argv[2],"instance":c["instance"],"role":"node","profile":c["profile"],
+   "unit":c["unit"],"appdir":c["appdir"],"stage":"final","artifact":None,"fixture":"contract_checks.sh disposable fixture"}
+json.dump(r, open(sys.argv[1]+"/state/instance.json","w"))' "$1" "$2"
+    printf '%s\n' "$2" | sudo -n tee "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["appdir"])' "$1/config.json")/.qaspa-instance" >/dev/null
+}
 
 run "$H" status
 [ "$code" = 0 ] && [ "$(field schema <<<"$out")" = qaspa.operator.status.v1 ] && [ "$(field chain.identity.match <<<"$out")" = True ] \
@@ -91,7 +103,8 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
     fixture=$(mktemp -d /var/tmp/qaspa-fit-contract.XXXXXXXX)
     rec dir "$fixture"
     slow="qaspa-fit-pending-$(cat /proc/sys/kernel/random/uuid).service"
-    unit_file="/run/systemd/system/$slow"
+    unit_file="/etc/systemd/system/$slow"
+    slow_owner=$(cat /proc/sys/kernel/random/uuid)
     cleanup() {
         sudo -n systemctl stop "$slow" >/dev/null 2>&1 || true
         sudo -n rm -f "$unit_file"
@@ -100,12 +113,14 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
         sudo -n rm -rf "$fixture" && unrec dir "$fixture"
     }
     trap cleanup EXIT
-    printf '[Service]\nType=simple\nExecStartPre=/bin/sleep 240\nExecStart=/bin/sleep infinity\nTimeoutStartSec=300s\n' \
-        | sudo -n tee "$unit_file" >/dev/null
+    printf '# qaspa-operator: owned instance %s\n[Service]\nType=simple\nExecStartPre=/bin/sleep 240\nExecStart=/bin/sleep infinity\nTimeoutStartSec=300s\n' \
+        "$slow_owner" | sudo -n tee "$unit_file" >/dev/null
     sudo -n systemctl daemon-reload
     rec unit "$slow"
-    python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c.update(unit=sys.argv[1], state_dir=sys.argv[2]); json.dump(c, open(sys.argv[3],"w"))' \
-        "$slow" "$fixture/state" "$fixture/config.json"
+    mkdir "$fixture/node"
+    python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c.update(unit=sys.argv[1], state_dir=sys.argv[2], appdir=sys.argv[4]); json.dump(c, open(sys.argv[3],"w"))' \
+        "$slow" "$fixture/state" "$fixture/config.json" "$fixture/node"
+    fixture_owned "$fixture" "$slow_owner"
     slow_id=$(cat /proc/sys/kernel/random/uuid)
     run sudo -n "$H" --config "$fixture/config.json" act start --op-id "$slow_id"
     [ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] \
@@ -132,7 +147,8 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
     fixture=$(mktemp -d /var/tmp/qaspa-fit-contract.XXXXXXXX)
     rec dir "$fixture"
     wrong="qaspa-fit-identity-$(cat /proc/sys/kernel/random/uuid).service"
-    unit_file="/run/systemd/system/$wrong"
+    unit_file="/etc/systemd/system/$wrong"
+    wrong_owner=$(cat /proc/sys/kernel/random/uuid)
     # The installed node-bin comes from the helper's install record, not from the test checkout.
     run "$H" status
     installed_bin=$(field install.artifact.node_bin <<<"$out")
@@ -152,9 +168,10 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
     [ -x "$node_bin" ] || fail "wrong-network fixture node binary missing"
     chmod 0755 "$fixture"
     sudo -n install -d -o qaspa -g qaspa -m 0750 "$fixture/node"
-    printf '[Service]\nType=simple\nUser=qaspa\nGroup=qaspa\nExecStart=%s --simnet --nodnsseed --disable-upnp --appdir=%s/node --rpclisten=127.0.0.1:19610 --listen=127.0.0.1:19611 --connect=127.0.0.1:19612 --ram-scale=0.1 --async-threads=2\nTimeoutStopSec=120s\n' "$node_bin" "$fixture" \
+    printf '# qaspa-operator: owned instance %s\n[Service]\nType=simple\nUser=qaspa\nGroup=qaspa\nExecStart=%s --simnet --nodnsseed --disable-upnp --appdir=%s/node --rpclisten=127.0.0.1:19610 --listen=127.0.0.1:19611 --connect=127.0.0.1:19612 --ram-scale=0.1 --async-threads=2\nTimeoutStopSec=120s\n' "$wrong_owner" "$node_bin" "$fixture" \
         | sudo -n tee "$unit_file" >/dev/null
     python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c.update(unit=sys.argv[1], appdir=sys.argv[2]+"/node", state_dir=sys.argv[2]+"/state", rpc_url="grpc://127.0.0.1:19610"); json.dump(c, open(sys.argv[2]+"/config.json","w"))' "$wrong" "$fixture"
+    fixture_owned "$fixture" "$wrong_owner"
     sudo -n systemctl daemon-reload
     rec unit "$wrong"
     sudo -n systemctl start "$wrong"
@@ -188,6 +205,73 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
     pass "real wrong-network restart succeeds only at lifecycle level; RPC readiness remains unverified"
 )
 
+
+# Review 4904932718: node lifecycle and settings refuse a replaced or unrecognised installation of the product itself.
+# Two replacements of the installed instance, each restored afterwards: the unit at the same name no longer carrying
+# this installation's marker (loaded by systemd), and the data directory's marker naming another installation. Every
+# mutation (act start/stop/restart, a detached act as the page sends it, config set --restart) is refused with exit 3;
+# the unit file, the data marker and node.env stay byte-identical and the node keeps the same running invocation.
+UNIT_FILE=/etc/systemd/system/$UNIT
+MARKER=/var/lib/qaspa/node/.qaspa-instance
+snapshot() { sudo -n sha256sum "$UNIT_FILE" "$MARKER" /etc/qaspa/node.env | awk '{print $1}' | tr '\n' ' '; }
+foreign_refused() {
+    local label=$1 snap inv0 rev a id
+    snap=$(snapshot)
+    inv0=$(inv)
+    rev=$("$H" config show | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
+    for a in start stop restart; do
+        run sudo -n "$H" act "$a" --op-id "$(cat /proc/sys/kernel/random/uuid)"
+        [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] \
+            && [[ "$(field operation.message <<<"$out")" == *"foreign or unrecognised node installation"* ]] \
+            || fail "$label: act $a was not refused: $code $out"
+    done
+    id=$(cat /proc/sys/kernel/random/uuid)
+    run sudo -n "$H" act stop --op-id "$id" --detach
+    [ "$code" = 0 ] || fail "$label: detached act stop submission: $code $out"
+    for _ in $(seq 1 60); do
+        run sudo -n "$H" op --id "$id"
+        [ "$(field operation.state <<<"$out")" = pending ] || break
+        sleep 1
+    done
+    [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] || fail "$label: detached act stop was not refused: $code $out"
+    run sudo -n "$H" config set outpeers=13 --base-revision "$rev" --restart --op-id "$(cat /proc/sys/kernel/random/uuid)"
+    [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] \
+        && [[ "$(field operation.message <<<"$out")" == *"foreign or unrecognised node installation"* ]] \
+        || fail "$label: config set was not refused: $code $out"
+    [ "$(snapshot)" = "$snap" ] && [ "$(inv)" = "$inv0" ] && [ "$(systemctl is-active "$UNIT")" = active ] \
+        || fail "$label: the refused mutations changed the host: $snap -> $(snapshot), invocation $inv0 -> $(inv)"
+    pass "$label: act start/stop/restart, a detached act and config set --restart are refused (exit 3); unit file, data marker and node.env byte-identical, same running invocation $inv0"
+}
+(
+    unit_orig=$(mktemp /var/tmp/qaspa-fit-unit.XXXXXXXX)
+    marker_orig=$(mktemp /var/tmp/qaspa-fit-marker.XXXXXXXX)
+    rec file "$unit_orig"
+    rec file "$marker_orig"
+    sudo -n cat "$UNIT_FILE" | tee "$unit_orig" >/dev/null
+    sudo -n cat "$MARKER" | tee "$marker_orig" >/dev/null
+    restore() {
+        sudo -n tee "$UNIT_FILE" < "$unit_orig" >/dev/null
+        sudo -n tee "$MARKER" < "$marker_orig" >/dev/null
+        sudo -n systemctl daemon-reload
+        rm -f "$unit_orig" "$marker_orig" && unrec file "$unit_orig" && unrec file "$marker_orig"
+    }
+    trap restore EXIT
+    grep -q '^# qaspa-operator: owned instance ' "$unit_orig" || fail "the installed unit has no installation marker"
+    sed "s/^# qaspa-operator: owned instance .*/# qaspa-operator: owned instance $(cat /proc/sys/kernel/random/uuid)/" "$unit_orig" \
+        | sudo -n tee "$UNIT_FILE" >/dev/null
+    sudo -n systemctl daemon-reload
+    foreign_refused "a replaced unit at $UNIT (marker of another installation, loaded)"
+    sudo -n tee "$UNIT_FILE" < "$unit_orig" >/dev/null
+    sudo -n systemctl daemon-reload
+    cat /proc/sys/kernel/random/uuid | sudo -n tee "$MARKER" >/dev/null
+    foreign_refused "a data directory whose marker names another installation"
+)
+id=$(cat /proc/sys/kernel/random/uuid)
+before=$(inv)
+run sudo -n "$H" act restart --op-id "$id"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(inv)" != "$before" ] \
+    || fail "the restored installation is not owned again: $code $out"
+pass "after restoring the unit and the data marker the installation is owned again: act restart succeeds with a new invocation"
 
 bad=$(mktemp /var/tmp/qaspa-fit-config.XXXXXXXX)
 rec file "$bad"

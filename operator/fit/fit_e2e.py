@@ -392,10 +392,88 @@ class Fit:
         self.wait_text(frame, "chain-identity", lambda v: v.startswith("matches expected"), timeout=60, what="identity after start")
         self.screenshot(page, "started-by-cli")
 
+        self.page_lifecycle(page, frame)
         self.installation_section(frame)
+        self.retained_update_render(page, frame)
         self.settings_journey(page, frame)
         self.bridge_journey(page, frame)
         page.close()
+
+    def page_action(self, frame, verb):
+        """Press the page's node VERB button once; wait for the page's receipt; return the helper's record for its ID."""
+        previous = self.text(frame, "op-id")
+        frame.locator(f'[data-qa="{verb}"]').click()
+        op_id = self.wait_text(frame, "op-id", lambda v: v not in ("-", previous), timeout=30, what=f"{verb} operation ID")
+        self.wait_text(frame, "op-state", lambda v: v in ("final", "uncertain"), timeout=240, what=f"{verb} receipt")
+        code, op = self.helper("op", "--id", op_id)
+        record = op["operation"]
+        self.check(f"page {verb}: the helper record for the page's operation ID is the node {verb}",
+                   record["id"] == op_id and record["action"] == verb and "service" not in (record.get("params") or {}),
+                   [op_id, record["action"], record.get("params")])
+        return code, record
+
+    def page_lifecycle(self, page, frame):
+        """Node Stop -> refused Restart -> Start -> Restart, each pressed on the installed page (review 4904932723)."""
+        self.wait_text(frame, "service-state", lambda v: v == "running", timeout=60, what="running before the page lifecycle")
+        first = self.invocation()
+        code, op = self.page_action(frame, "stop")
+        self.check("page Stop node: final/succeeded (exit 0) and systemd reports the unit inactive",
+                   code == 0 and (op["state"], op["outcome"]) == ("final", "succeeded") and self.active() in ("inactive", "failed"),
+                   [code, op["message"], self.active()])
+        self.wait_text(frame, "service-state", lambda v: v == "stopped", timeout=30, what="stopped after the page Stop")
+        self.check("the page shows the Stop outcome", self.text(frame, "op-outcome") == "succeeded"
+                   and self.text(frame, "op-action") == "stop", [self.text(frame, "op-action"), self.text(frame, "op-outcome")])
+        stopped = self.invocation()
+        code, op = self.page_action(frame, "restart")
+        self.check("page Restart of the stopped node: refused (exit 3), shown on the page; the unit stays stopped, same invocation",
+                   code == 3 and (op["state"], op["outcome"]) == ("final", "refused")
+                   and self.text(frame, "op-outcome") == "refused" and "not running" in self.text(frame, "op-message")
+                   and self.active() in ("inactive", "failed") and self.invocation() == stopped,
+                   [code, op["message"], self.text(frame, "op-message"), self.active(), stopped, self.invocation()])
+        self.screenshot(page, "page-restart-refused")
+        code, op = self.page_action(frame, "start")
+        started = self.invocation()
+        self.check("page Start node: final/succeeded with RPC ready; systemd active with a new invocation",
+                   code == 0 and (op["state"], op["outcome"]) == ("final", "succeeded") and op["rpc_ready_after_ms"] is not None
+                   and self.active() == "active" and started not in ("", first, stopped),
+                   [code, op["message"], first, started])
+        self.wait_text(frame, "service-invocation", lambda v: v == started, timeout=30, what="the page Start's invocation")
+        code, op = self.page_action(frame, "restart")
+        restarted = self.invocation()
+        self.check("page Restart node: final/succeeded with RPC ready; systemd active with another new invocation",
+                   code == 0 and (op["state"], op["outcome"]) == ("final", "succeeded") and op["rpc_ready_after_ms"] is not None
+                   and self.active() == "active" and restarted not in ("", started),
+                   [code, op["message"], started, restarted])
+        self.wait_text(frame, "service-invocation", lambda v: v == restarted, timeout=30, what="the page Restart's invocation")
+        self.wait_text(frame, "chain-identity", lambda v: v.startswith("matches expected"), timeout=60, what="identity after the page lifecycle")
+        self.receipt["page_lifecycle"] = {"before": first, "stopped": stopped, "started": started, "restarted": restarted}
+        self.screenshot(page, "page-lifecycle")
+
+    def retained_update_render(self, page, frame):
+        """The installed page's renderer shows a retained update transition from status.install.update (stage, target,
+        error, CLI recovery), and a later unrelated operation does not displace it. Rendered from an injected status
+        record; a real retained stage on the page is not produced in this job (README §5, RUNBOOK §5)."""
+        shown = page.frame(name=FRAME).evaluate("""() => {
+            const inst = { ...lastStatus.install, stage: "final",
+                           update: { to: "b".repeat(40), stage: "restoring", error: "injected: A is not verified" },
+                           running: { status: "ok", path: "/opt/qaspa/node-bin/" + "b".repeat(40) + "/kaspad",
+                                      node_bin: "/opt/qaspa/node-bin/" + "b".repeat(40), commit: "b".repeat(40),
+                                      verified: true, matches_record: false } };
+            renderInstall(inst);
+            renderOperation({ id: "later-unrelated", action: "restart", state: "final", outcome: "succeeded",
+                              message: "a later restart", requested_at: "-", updated_at: "-" });
+            const read = n => $(n).textContent;
+            const result = { update: read("install-update"), recovery: read("install-recovery"), running: read("install-running"),
+                             op: read("op-id") };
+            renderInstall(lastStatus.install);
+            renderOperation(lastStatus.operation);
+            return result;
+        }""")
+        b = "b" * 40
+        self.check("page renders a retained update stage, target and error with the CLI recovery, after a later operation",
+                   shown["update"].startswith(f"restoring: update to {b}") and "injected: A is not verified" in shown["update"]
+                   and f"--expect-commit {b}" in shown["recovery"] and "Retry restoring" in shown["recovery"]
+                   and "NOT the recorded artifact" in shown["running"] and shown["op"] == "later-unrelated", shown)
 
     def installation_section(self, frame):
         code, status = self.helper("status", root=False)
@@ -413,6 +491,14 @@ class Fit:
             self.receipt["install_commit_expectation"] = "not checked: no --expect-commit given"
         self.check("Installation section shows the installed node-bin",
                    self.text(frame, "install-node-bin") == install["artifact"]["node_bin"], self.receipt["install_page"])
+        running = self.wait_text(frame, "install-running", lambda v: v.endswith("(sealed; the recorded artifact)"), timeout=60,
+                                 what="the observed running node binary")
+        pid = self.sh("systemctl", "show", UNIT, "-p", "MainPID", "--value").stdout.strip()
+        exe = self.sh("sudo", "-n", "readlink", f"/proc/{pid}/exe").stdout.strip()
+        self.check("Installation section shows the observed running kaspad (= /proc exe) as the recorded artifact; no update transition",
+                   running.startswith(exe + " ") and exe == install["artifact"]["node_bin"] + "/kaspad"
+                   and self.text(frame, "install-update") == "none" and self.text(frame, "install-recovery") == "none needed",
+                   [running, exe, self.text(frame, "install-update")])
 
     def settings_journey(self, page, frame):
         """Settings table equals `config show`; outpeers 11 with restart now, then back to 8, each observed independently."""
