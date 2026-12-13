@@ -1,9 +1,9 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import { useDag, type DagState } from "../application/use-dag";
-import { formatUnsigned, type DagSource, type DagBlock } from "../domain/snapshot";
-import { DagStatus, DagMetrics, EmptyGraph, LiveDagPreview } from "../../../../shared/live-ui/interface/live-dag-view";
+import { useDag } from "../application/use-dag";
+import type { DagSource } from "../domain/snapshot";
+import { LiveDagPreview } from "../../../../shared/live-ui/interface/live-dag-view";
+import { LiveDagFull } from "../../../../shared/live-ui/interface/live-dag-full";
 import { LatestTransactions } from "../../../../shared/live-ui/interface/latest-transactions";
 import { fetchDagSnapshot } from "../infrastructure/http-source";
 import { ThemeToggle } from "../../site-chrome/interface/components/theme-toggle";
@@ -12,17 +12,6 @@ import "./live-dag.css";
 const KgiGraph = dynamic(() => import("./kgi-graph").then(module => module.KgiGraph), {
   ssr:false, loading:()=><div className="qaspa-dag__empty">Loading BlockDAG…</div>,
 });
-function BlockDetails({block}:{block:DagBlock}) {
-  return <div className="qaspa-dag__details" data-testid="dag-details">
-    <h2>Selected block</h2>
-    <dl>
-      <dt>Hash</dt><dd><code>{block.hash}</code></dd>
-      <dt>DAA score</dt><dd>{formatUnsigned(block.daaScore)}</dd>
-      <dt>Timestamp</dt><dd>{new Date(Number(block.timestampMs)).toISOString()}</dd>
-      <dt>Direct parents</dt><dd>{block.parents.length===0?"None":block.parents.map(p=><code key={p}>{p}</code>)}</dd>
-    </dl>
-  </div>;
-}
 export function LiveDagPanel({source=fetchDagSnapshot}:{source?:DagSource}={}) {
   const state=useDag(source);
   return <section className="rr-home-section qaspa-dag" id="live-blockdag" aria-labelledby="qaspa-dag-title">
@@ -34,48 +23,5 @@ export function LiveDagPanel({source=fetchDagSnapshot}:{source?:DagSource}={}) {
 }
 export function LiveDagPage({source=fetchDagSnapshot}:{source?:DagSource}={}) {
   const state=useDag(source);
-  const {snapshot,status}=state;
-  const [scale,setScale]=useState(0.6);
-  const [offset,setOffset]=useState(0);
-  const [selection,setSelection]=useState<{genesis:string;hash:string}|null>(null);
-  const selected=snapshot&&selection?.genesis===snapshot.genesis?snapshot.blocks.find(b=>b.hash===selection.hash):undefined;
-  const genesis=snapshot?.genesis;
-  const select=useCallback((hash:string)=>{
-    if(genesis) { setSelection(hash?{genesis,hash}:null); setOffset(0); }
-  },[genesis]);
-  useEffect(()=>{
-    if(selection&&!selected){setSelection(null);setOffset(0);}
-  },[selection,selected]);
-  const zoom=(delta:number)=>setScale(s=>Math.max(0.1,Math.min(1.2,Math.round((s+delta)*10)/10)));
-  const pan=(delta:number)=>setOffset(n=>Math.max(-64,Math.min(64,n+delta)));
-  return <main id="content" className="rr-landing qaspa-dag-full qaspa-dag" aria-labelledby="qaspa-dag-page-title">
-    <header className="qaspa-dag-full__header">
-      <a href="/" className="qaspa-dag__control">← Qaspa</a>
-      <h1 id="qaspa-dag-page-title">Live BlockDAG</h1>
-      <ThemeToggle/>
-    </header>
-    <DagStatus {...state}/>
-    <div className="qaspa-dag__toolbar" aria-label="Graph controls">
-      <button onClick={()=>zoom(.1)} type="button" aria-label="Zoom in">＋</button>
-      <button onClick={()=>zoom(-.1)} type="button" aria-label="Zoom out">−</button>
-      <button onClick={()=>pan(-3)} type="button" aria-label="Pan left">←</button>
-      <button onClick={()=>pan(3)} type="button" aria-label="Pan right">→</button>
-      <button onClick={()=>{setOffset(0);setSelection(null);}} type="button">Back to latest</button>
-      <label className="qaspa-dag__select">Inspect block
-        <select value={selected?.hash??""} onChange={e=>select(e.target.value)} aria-label="Inspect block">
-          <option value="">Select a block</option>
-          {snapshot?.blocks.map(block=><option key={block.hash} value={block.hash}>{block.hash.slice(0,12)}… · DAA {formatUnsigned(block.daaScore)}</option>)}
-        </select>
-      </label>
-    </div>
-    <div className="qaspa-dag-full__scene">
-      {snapshot?<KgiGraph snapshot={snapshot} interactive scale={scale} offset={offset} selected={selected?.hash??null} onSelect={select}/>:<EmptyGraph status={status}/>}
-      {selected&&<aside className="qaspa-dag-full__details">
-        <button type="button" onClick={()=>setSelection(null)} aria-label="Close block details">×</button>
-        <BlockDetails block={selected}/>
-      </aside>}
-    </div>
-    <DagMetrics {...state}/>
-    <p className="qaspa-dag__note">DevNet · Neutral block color: consensus color is not reported · <a href="https://github.com/kaspa-live/kaspa-graph-inspector" rel="noopener noreferrer" target="_blank">Kaspa Graph Inspector (ISC)</a></p>
-  </main>;
+  return <div className="rr-landing"><LiveDagFull state={state} Graph={KgiGraph} themeControl={<ThemeToggle/>}/></div>;
 }

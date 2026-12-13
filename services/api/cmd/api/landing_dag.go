@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -54,6 +55,7 @@ type landingSnapshot struct {
 	IndexedBPS *float64 `json:"indexedBps,omitempty"`
 	HashrateHPS *string `json:"hashrateHps,omitempty"`
 	IndexedSupplySompi *string `json:"indexedSupplySompi,omitempty"`
+	SupplyCheckpoint string `json:"supplyCheckpoint,omitempty"`
 	MetricsObservedAt *time.Time `json:"metricsObservedAt,omitempty"`
 }
 
@@ -123,7 +125,7 @@ func metricBudgetAvailable(ctx context.Context) bool {
 	return !ok || time.Until(deadline) > 2500*time.Millisecond
 }
 
-func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, epoch func() uint64, hashrate, supply landingMetricReader, logger *zap.Logger) http.HandlerFunc {
+func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, epoch func() uint64, hashrate landingMetricReader, logger *zap.Logger) http.HandlerFunc {
 	cache := &landingCache{now: time.Now, epoch: epoch, load: func(ctx context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
 		connection := epoch()
 		observation, status := ready(ctx)
@@ -141,6 +143,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 		if previous != nil && previous.CountObservedAt.Equal(snapshot.CountObservedAt) {
 			snapshot.HashrateHPS = previous.HashrateHPS
 			snapshot.IndexedSupplySompi = previous.IndexedSupplySompi
+			snapshot.SupplyCheckpoint = previous.SupplyCheckpoint
 			snapshot.MetricsObservedAt = previous.MetricsObservedAt
 		} else {
 			if hashrate != nil && metricBudgetAvailable(ctx) {
@@ -149,11 +152,12 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 				cancel()
 				if err == nil { value := strconv.FormatUint(rate, 10); snapshot.HashrateHPS = &value }
 			}
-			if supply != nil && verifiedFunds(observation) && metricBudgetAvailable(ctx) {
+			if verifiedFunds(observation) && metricBudgetAvailable(ctx) {
 				metricCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-				amount, err := supply(metricCtx)
+				cursor, _ := observation.Coverage["cursor"].(string)
+				amount, err := readVerifiedLandingSupply(metricCtx, pool, genesis, cursor)
 				cancel()
-				if err == nil { value := strconv.FormatUint(amount, 10); snapshot.IndexedSupplySompi = &value }
+				if err == nil { value := strconv.FormatUint(amount, 10); snapshot.IndexedSupplySompi = &value; snapshot.SupplyCheckpoint = cursor }
 			}
 			// Observation start, never a fabricated timestamp for an old result.
 			snapshot.MetricsObservedAt = &snapshot.ObservedAt
@@ -162,11 +166,12 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 		if status != http.StatusOK || after.Coverage["network_name"] != "kaspa-devnet" || epoch() != connection {
 			return nil, errors.New("index no longer ready")
 		}
-		// Only a verified funds sample may be published; while a newly sampled
-		// query crosses an index checkpoint, omit it rather than guessing.
-		if !verifiedFunds(after) || !verifiedFunds(observation) ||
-			((previous == nil || !previous.CountObservedAt.Equal(snapshot.CountObservedAt)) && observation.Coverage["cursor"] != after.Coverage["cursor"]) {
+		// The amount is sampled atomically at its reported checkpoint. A later
+		// checkpoint does not invalidate the historical sample, but loss of
+		// validated coverage does.
+		if !verifiedFunds(after) || !verifiedFunds(observation) {
 			snapshot.IndexedSupplySompi = nil
+			snapshot.SupplyCheckpoint = ""
 		}
 		return snapshot, nil
 	}}
@@ -278,4 +283,33 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 	if err := txRows.Err(); err != nil { return nil, err }
 	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return snapshot, nil
+}
+
+// Read the exact UTXO sum in a separate bounded transaction. The previously
+// validated capability and checkpoint must still be present in this snapshot.
+// A timeout or an incomplete sample cannot invalidate the graph transaction.
+func readVerifiedLandingSupply(ctx context.Context, pool *pgxpool.Pool, genesis, cursor string) (uint64, error) {
+    if !validDAGHash(cursor) { return 0, errors.New("funds checkpoint unavailable") }
+    tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+    if err != nil { return 0, err }
+    defer tx.Rollback(ctx)
+    var valid bool
+    var raw string
+    err = tx.QueryRow(ctx, `SELECT
+        EXISTS (SELECT 1 FROM vars WHERE key='history_start_hash' AND value=$1)
+        AND EXISTS (SELECT 1 FROM vars WHERE key='history_from_genesis' AND value='true')
+        AND EXISTS (SELECT 1 FROM vars WHERE key='network_name' AND value='kaspa-devnet')
+        AND EXISTS (SELECT 1 FROM vars WHERE key='vspc_last_start_hash' AND value=$2)
+        AND NOT EXISTS (SELECT 1 FROM vars WHERE key='index_incomplete_reason' AND value <> ''),
+        COALESCE((SELECT value FROM vars WHERE key='history_capabilities'), '')`,genesis,cursor).Scan(&valid,&raw)
+    if err != nil { return 0, err }
+    var capability struct { CurrentFunds string `json:"current_funds"` }
+    if !valid || json.Unmarshal([]byte(raw),&capability)!=nil || capability.CurrentFunds!="indexed" {
+        return 0, errors.New("funds checkpoint changed")
+    }
+    amount, err := sqlcdb.New(tx).GetCirculatingSompi(ctx)
+    if err != nil { return 0,err }
+    if amount<0 { return 0,errors.New("negative indexed supply") }
+    if err:=tx.Commit(ctx);err!=nil{return 0,err}
+    return uint64(amount),nil
 }

@@ -142,3 +142,7 @@ On pilot service host, enable only when configured expected DevNet genesis and a
 ## Historical initial plan
 
 The prior plan is retained in the PR's first commit. It established the same source/renderer separation and verified pilot context as of 13 December; its implementation choices are superseded by the above.
+
+## Shared source implementation increment
+
+Canonical source now lives in `services/explorer/shared/live-ui`. The landing stages this exact source through its existing frozen KGI install command; the generated directory is ignored. Explorer builds in its existing context and installs the same isolated KGI lock. No independent graph geometry or duplicate source. Shared preview, full-page controls, metric cards, transaction table, validated snapshot and bounded polling are framework-neutral. Next and React Router own their routes and link adapters. The recent transaction projection is a single bounded read-only SQL view within the graph snapshot; exact output sums, stable IDs, included-block time, and acceptance are separate. A separate atomic supply query requires the validated funds capability and the observed accepted checkpoint; a failed sample does not poison the graph. Full cross-application qualification requires #55 capability baseline and reconciliation of #97/#99; no fake funds claim on legacy master. 

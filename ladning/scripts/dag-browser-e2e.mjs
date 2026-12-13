@@ -103,6 +103,7 @@ try {
       assert.equal(await activity.locator("tbody tr").count(),1);
       step=0;
       await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")===old,first,{timeout:20_000});
+      await preview.waitForFunction(old=>document.querySelector('[data-testid="dag-count"]')?.textContent===old,initialPreview.count,{timeout:20_000});
       await verifyGraph(preview);
     }
     await settled(preview);

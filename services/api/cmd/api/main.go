@@ -346,13 +346,8 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 				return kaspadClient.GetVerifiedNetworkHashRate(ctx, "kaspa-devnet", cfg.Readiness.ExpectedGenesisHash, infoApp.DefaultHashRateWindowSize)
 			}
 		}
-		readSupply := func(ctx context.Context) (uint64, error) {
-			value, err := getCoinSupplyUC.Execute(ctx)
-			if err != nil { return 0, err }
-			return value.CirculatingSompi, nil
-		}
 		r.Get("/api/landing-dag", newLandingDAGHandler(database.Pool, cfg.Readiness.ExpectedGenesisHash, checkReadiness,
-			epoch, readRate, readSupply, logger.Named("landing-dag")))
+			epoch, readRate, logger.Named("landing-dag")))
 	}
 
 	// Wire up Search feature
