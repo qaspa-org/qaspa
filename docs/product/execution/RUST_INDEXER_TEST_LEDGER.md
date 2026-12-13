@@ -144,3 +144,145 @@ Independent helper symbols: `__init__` (L19), `observe_blocks` (L30), `observe_c
 | 130 | `test_top_addresses_amount_is_exact_sompi` | F27,F47,F48,F56 |
 
 Part 1 subtotal: **69 definitions in 8 files.**
+
+## 3. Named test inventory (part 2)
+
+### test_live_h4.py — 1 definitions
+
+| Line | Exact test name | Capability IDs |
+|---:|---|---|
+| 22 | `test_h4_money_checkpoint` | F34,F56 |
+
+### test_live_integrated.py — 6 definitions
+
+| Line | Exact test name | Capability IDs |
+|---:|---|---|
+| 174 | `test_plan_transactions_on_the_selected_chain` | F35–F39,F56 |
+| 209 | `test_other_nodes_agree_with_node_a` | F35–F39,F56 |
+| 223 | `test_node_utxos_by_address_equal_the_selected_chain_view` | F37,F38,F56 |
+| 244 | `test_postgresql_equals_the_oracle` | F35–F39,F56 |
+| 291 | `test_rest_equals_the_oracle` | F27,F48,F56 |
+| 296 | `test_socket_hints_name_real_blocks_and_gaps_refetch` | F49,F50,F56 |
+
+### test_live_money.py — 5 definitions
+
+| Line | Exact test name | Capability IDs |
+|---:|---|---|
+| 41 | `test_payments_are_accepted_and_spent_outputs_are_gone` | F35–F39,F56 |
+| 54 | `test_node_and_database_hold_the_same_utxos` | F37,F38,F56 |
+| 59 | `test_recipient_and_change_outputs_are_exact` | F35–F39,F56 |
+| 69 | `test_rest_balances_and_transaction_detail_are_exact` | F27,F48,F56 |
+| 88 | `test_rest_history_shows_received_and_spent_per_transaction` | F27,F48,F56 |
+
+### test_live_node.py — 1 definitions
+
+| Line | Exact test name | Capability IDs |
+|---:|---|---|
+| 38 | `test_checkpoint_matches_node` | F34,F56 |
+
+### test_live_reorg.py — 2 definitions
+
+| Line | Exact test name | Capability IDs |
+|---:|---|---|
+| 45 | `test_index_equals_node_view` | F35–F39,F56 |
+| 63 | `test_pay3_state` | F35–F39,F56 |
+
+### test_models.py — 13 definitions
+
+| Line | Exact test name | Capability IDs |
+|---:|---|---|
+| 11 | `test_requires_selected_chain_stealth_migration` | F02,F30 |
+| 20 | `test_script_version_stealth_value` | F28,F29,F30 |
+| 26 | `test_coinbase_subnetwork_value` | F26 |
+| 35 | `test_stealth_output_dict_structure` | F28,F29,F30 |
+| 65 | `test_utxo_dict_structure` | F37 |
+| 84 | `test_address_tx_dict_structure` | F39 |
+| 104 | `test_build_lookup_empty_list` | F28,F29,F30 |
+| 111 | `test_build_lookup_single_output` | F28,F29,F30 |
+| 124 | `test_build_lookup_multiple_outputs` | F28,F29,F30 |
+| 141 | `test_build_lookup_preserves_all_fields` | F28,F29,F30 |
+| 167 | `test_script_type_mapping` | F25 |
+| 184 | `test_view_tag_valid_range` | F28,F29,F30 |
+| 191 | `test_view_tag_hex_parsing` | F28,F29,F30 |
+
+### test_recovery_db.py — 40 definitions
+
+| Line | Exact test name | Capability IDs |
+|---:|---|---|
+| 207 | `test_crash_before_raw_commit` | F17,F18 |
+| 231 | `test_crash_while_reobserving_accepted_blocks_keeps_their_rows` | F17,F18 |
+| 248 | `test_crash_after_raw_before_accepted_effects` | F17,F18 |
+| 263 | `test_crash_after_accepted_effects_before_cursor` | F34 |
+| 279 | `test_crash_after_cursor_commit_attempt` | F34 |
+| 300 | `test_duplicate_delta_and_duplicate_appearance` | F21,F34 |
+| 315 | `test_empty_delta_changes_nothing` | F31–F38,F56 |
+| 329 | `test_removed_then_reaccepted_transaction` | F35,F36,F38 |
+| 347 | `test_accepted_spend_then_conflicting_reorg` | F35,F36,F38 |
+| 368 | `test_missing_previous_output` | F38,F42 |
+| 404 | `test_missing_address_mapping_prerequisite` | F41,F42 |
+| 440 | `test_unresolved_overflow_is_kept_until_the_omitted_inputs_are_reconciled` | F43 |
+| 469 | `test_unresolved_overflow_clears_only_when_every_omitted_input_resolves` | F43 |
+| 485 | `test_unaccepted_junk_spend_does_not_hold_readiness` | F43 |
+| 500 | `test_partial_history_does_not_track_pre_history_predecessors` | F43 |
+| 510 | `test_output_without_address_does_not_stall_the_mapping` | F41,F42 |
+| 516 | `test_mapping_backlog_and_coverage_views_join_in_the_readiness_reason` | F41,F44 |
+| 532 | `test_two_batches_completing_out_of_order` | F32,F33 |
+| 553 | `test_second_updater_waits_for_the_first` | F32,F33 |
+| 568 | `test_acceptance_refuses_a_snapshot_that_could_predate_the_lock` | F32,F33 |
+| 578 | `test_a_second_indexer_process_is_refused` | F04 |
+| 653 | `test_a_stale_writer_never_commits_after_its_replacement_started` | F05 |
+| 673 | `test_a_replacement_waits_for_a_write_already_past_its_ownership_check` | F05 |
+| 717 | `test_overlapping_mapper_and_raw_writers_never_share_the_lock_connection` | F05 |
+| 748 | `test_schema_outside_the_known_range_is_refused` | F02 |
+| 773 | `test_small_batches_match_one_batch` | F16,F31 |
+| 782 | `test_final_batch_below_threshold_reaches_accepted_state` | F16,F31 |
+| 848 | `test_failover_never_mixes_chains_or_resets_the_cursor` | F11,F14 |
+| 869 | `test_source_replaced_while_a_batch_is_in_flight` | F11,F14 |
+| 942 | `test_final_payment_is_applied_within_the_flush_bound` | F16,F31 |
+| 961 | `test_anticone_order_and_tip_lag_never_report_a_gap` | F15,F33,F46 |
+| 988 | `test_acceptance_change_during_backfill` | F15,F33,F46 |
+| 1011 | `test_stationary_tip_backfill_uses_reachable_sink_daa_below_virtual_daa` | F15,F33,F46 |
+| 1032 | `test_restart_during_cutover_and_duplicate_overlap` | F21,F34 |
+| 1060 | `test_genesis_backed_history_claims_every_capability` | F44,F45 |
+| 1071 | `test_pruned_start_declares_its_range_and_never_invents_balances` | F44,F45 |
+| 1097 | `test_unusable_archive_keeps_the_verified_index_and_cursor` | F44,F45 |
+| 1129 | `test_source_loss_reconnects_with_bounded_backoff_and_resumes_from_the_cursor` | F11,F14 |
+| 1256 | `test_a_refused_start_mutates_nothing_before_the_binding_is_checked` | F06,F07 |
+| 1281 | `test_a_disabled_projection_is_refused_before_anything_is_written` | F03 |
+
+### test_stealth_enricher.py — 15 definitions
+
+| Line | Exact test name | Capability IDs |
+|---:|---|---|
+| 17 | `test_script_version_constant` | F28,F29,F30 |
+| 21 | `test_coinbase_subnetwork_constant` | F26 |
+| 25 | `test_parse_valid_stealth_script` | F28,F29,F30 |
+| 51 | `test_parse_stealth_script_with_anchor_hint` | F28,F29,F30 |
+| 71 | `test_parse_short_script_returns_none` | F28,F29,F30 |
+| 82 | `test_parse_empty_script_returns_none` | F28,F29,F30 |
+| 95 | `test_stealth_output_detected` | F28,F29,F30 |
+| 105 | `test_regular_output_not_stealth` | F28,F29,F30 |
+| 115 | `test_missing_version_defaults_to_zero` | F28,F29,F30 |
+| 128 | `test_stealth_type` | F28,F29,F30 |
+| 136 | `test_pubkey_type` | F28,F29,F30 |
+| 144 | `test_pubkey_ecdsa_type` | F28,F29,F30 |
+| 152 | `test_script_hash_type` | F28,F29,F30 |
+| 160 | `test_unknown_type_returns_non_standard` | F28,F29,F30 |
+| 172 | `test_view_tag_values` | F28,F29,F30 |
+
+Part 2 subtotal: **83 definitions in 8 files.** Total: **152 named test definitions in 16 Python files**, including three helper/package files. Not an executed test count.
+
+## 4. External acceptance inventory (do not omit)
+
+| Existing test consumer | Retained evidence / transfer |
+|---|---|
+| services/api Go tests and cmd/api/ready.go | strict genesis/profile/schema/capability/cursor/freshness, exact amount/script DTO and REST recovery; actual Rust-written DB. F27,F47,F48. |
+| services/socket/tests/ and existing socket workflow | actual source reconnect/readiness; consume final #55 wrong-chain rejection fix; REST remains authoritative. F49. |
+| services/explorer/tests/e2e/live-chain.spec.ts and existing browser tests | delayed/out-of-order/duplicate events, missed-event refetch, current-cursor certificate, wrong chain/unavailable, exact amounts. F50. |
+| services/e2e-tests/live-chain/run.sh and integrated.sh | reuse existing real node/Wallet/PQ money fixture and independent oracle; adapt actual indexer start/stop/restore commands; H3→H4 (+ supplement)→H5 on final same source. F56. |
+| services/release-bundle tests, RUNBOOK.md/PILOT.md/rehearsal | verified artifact, one schema owner, native install, distinct A→B with node/miners continuing, backup/restore, reset guard, non-author runbook; no loss of external node-bin/process ownership. F52–F55. |
+| All current supported indexer entrypoints (Compose, both Dockerfiles, CI and sealed release) | confirm Rust writer actually runs; no Python production writer; retained diagnostic/test helpers remain explicitly read-only. F55. |
+
+For each final test record: exact old and new identifier; F-ID; retained/adapted/equivalent/N/A decision and reason; test source and executed implementation; command; actual run/job/receipt; executed assertions/parameter cases; source/binary SHA; result. No reduction in accepted assertions merely because the implementation language changed. An independent comparison of the actual node and two isolated DBs at the same checkpoint remains required; equality between two potentially incorrect writers alone is insufficient.
+
+**Refresh rule:** the complete ledger is for #84 at 4a40e1d960ff24ba6ec89d2a086ad6bba7cad76e. Before implementation inspect final #55/#84 merge trees and new review/test changes in all affected paths, including newer regressions after this snapshot. Amend this inventory before deleting the old runtime. No claim of Rust execution, parity, speed or release approval is made here.
