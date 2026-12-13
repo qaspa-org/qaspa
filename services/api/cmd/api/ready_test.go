@@ -151,3 +151,61 @@ func TestDAACacheRefreshWhenCursorAdvances(t *testing.T) {
     if v := c.getAtLeast(context.Background(), key, 102, fetch); v == nil || *v != 102 || calls != 2 { t.Fatal("cursor advance did not refresh") }
     if v := c.getAtLeast(context.Background(), key, 102, fetch); v == nil || *v != 102 || calls != 2 { t.Fatal("current observation not reused") }
 }
+
+func TestDAACacheWaiterHonorsDeadline(t *testing.T) {
+	c := &daaCache{ttl: 2 * time.Second, now: time.Now}
+	key := daaCacheKey{network: "kaspa-devnet", genesis: genesis, epoch: 1}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	owner := make(chan *uint64, 1)
+	go func() {
+		owner <- c.get(context.Background(), key, func(context.Context) (uint64, error) {
+			close(entered)
+			<-release
+			return 100, nil
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh did not start")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	waiter := make(chan *uint64, 1)
+	go func() {
+		waiter <- c.get(ctx, key, func(context.Context) (uint64, error) {
+			return 999, nil
+		})
+	}()
+	select {
+	case v := <-waiter:
+		if v != nil || ctx.Err() == nil {
+			t.Fatalf("canceled waiter must return unknown: %v (%v)", v, ctx.Err())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter exceeded its deadline behind a concurrent refresh")
+	}
+	close(release)
+	select {
+	case v := <-owner:
+		if v == nil || *v != 100 {
+			t.Fatalf("owner refresh was affected: %v", v)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("owner refresh did not finish")
+	}
+	if v := c.get(context.Background(), key, func(context.Context) (uint64, error) {
+		t.Error("canceled waiter must not invalidate the cached observation")
+		return 999, nil
+	}); v == nil || *v != 100 {
+		t.Fatalf("cached observation changed: %v", v)
+	}
+}
