@@ -104,6 +104,10 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] D18: publish a measured capacity profile: transaction shapes, valid/invalid verification CPU, p50/p95/p99, bandwidth, storage/RSS, sustained block rate and reward-consolidation workload.
 - [ ] D19: preserve reserved identifiers and a future-upgrade boundary without introducing an unneeded activation framework into B. Review offline-owner/backup access, historical output meanings and pre-compromise migration capacity; 10/20/100-year planning horizons are not algorithm warranties.
 
+### Mainnet wallet recovery — existing D08–D10/G4
+
+- [ ] Qualify [native PQ root/mnemonic recovery](execution/PQ_ROOT_WALLET_PLAN.md): reviewed derivation vectors, bounded complete mnemonic-only discovery, real restored ordinary spend with change and continued use, old random-backup spend, exact original recovery where available, supported format transition, resources and explicit recovery limits. Required before monetary genesis, not a new Testnet gate.
+
 ### Fair launch, early hashrate and 51% risk — D07/D17, R19, RQ-18
 
 - [ ] Reproduce the final genesis and full supply from public source/parameters; no hidden premine or unaccounted spendable allocation.
