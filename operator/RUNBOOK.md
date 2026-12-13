@@ -7,8 +7,10 @@ update job runs (`.github/workflows/operator-fit.yml`, `operator/fit/`), unless 
 (CI cannot check it for you). Record your run with the form in section 11.
 
 Supported target: Ubuntu 24.04, x86_64, systemd, one host, one administrator. The browser is only a client of that host.
-Mining: the node + Bridge role is in section 9. Accepted **software-mining shares are NOT RUN**: the software miner and
-the Bridge speak different Stratum dialects (the C/N junction recorded in PR #91). ASIC is out of scope here.
+Mining: the node + Bridge role is in section 9. The installed fit proves the software route with `miner-agent
+--mining-mode bridge` and a node-template oracle: a submit that the Bridge accepted, a block that the node has, and
+matching API and page counters. That is a **network-valid fixture block**, not an ordinary CPU share at the Bridge's
+difficulty (still **NOT RUN**), not physical-device qualification and not a spendable reward. ASIC is out of scope here.
 
 ## 0. Prerequisites
 
@@ -213,7 +215,9 @@ commands, but never with Cockpit stopped.
 
 **Node + Bridge (optional).** On the page: **Set up Bridge**, then **Start Bridge**. Expected: the Bridge is `running`,
 its stats are observed, and the payout addresses are shown in full. The Stratum listener opens only when the node is
-synced. Accepted software shares: **NOT RUN** (see the top). ASIC: out of scope.
+synced. Software mining through the Bridge is proved in the fit only as a network-valid fixture block with the
+node-template oracle (see the top); an ordinary CPU share at the Bridge's difficulty is **NOT RUN**. ASIC: out of
+scope.
 
 ## 10. Remove only your own test resources
 
