@@ -287,12 +287,22 @@ pub fn place_node_bin(art: &Artifact) -> Result<PathBuf, String> {
         fs::copy(art.dir.join(path), tmp.join(name)).map_err(io(path))?;
         let mode = if name.ends_with(".json") { 0o444 } else { 0o555 };
         fs::set_permissions(tmp.join(name), fs::Permissions::from_mode(mode)).map_err(io(name))?;
+        sync(&tmp.join(name))?;
     }
+    // SHA256SUMS last: write_atomic also syncs the staging directory, so every entry above is durable with it.
     write_atomic(&tmp.join("SHA256SUMS"), sums.as_bytes(), 0o444).map_err(io("SHA256SUMS"))?;
     check(&tmp)?;
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o555)).map_err(io(tmp.display()))?;
     fs::rename(&tmp, &dst).map_err(io(dst.display()))?;
+    sync(Path::new(NODE_BIN_ROOT))?;
     Ok(dst)
+}
+
+/// fsync a file or directory. Copied payload must be on disk before the rename that publishes it: otherwise a power
+/// loss can keep the renamed directory with empty or short files (delayed allocation), which the next run then
+/// refuses as "differs from the sealed" while the unit already points at it.
+fn sync(path: &Path) -> Result<(), String> {
+    fs::File::open(path).and_then(|f| f.sync_all()).map_err(io(format!("sync {}", path.display())))
 }
 
 fn ensure_user() -> Result<(u32, u32), String> {
@@ -358,9 +368,12 @@ pub fn publish_cockpit(art: &Artifact) -> Result<(), String> {
         let name = entry.map_err(|e| e.to_string())?.file_name();
         fs::copy(src.join(&name), stage.join(&name)).map_err(io(stage.display()))?;
         fs::set_permissions(stage.join(&name), fs::Permissions::from_mode(0o644)).map_err(io("cockpit mode"))?;
+        sync(&stage.join(&name))?;
     }
     fs::set_permissions(&stage, fs::Permissions::from_mode(0o755)).map_err(io("cockpit dir"))?;
-    swap_dir(&stage, Path::new(COCKPIT_DIR), &old)
+    sync(&stage)?;
+    swap_dir(&stage, Path::new(COCKPIT_DIR), &old)?;
+    sync(Path::new(COCKPIT_DIR).parent().unwrap_or(Path::new("/")))
 }
 
 /// Replace `dst` by `stage`, keeping the previous `dst` as `old` until the new one is in place. If the second rename
@@ -739,6 +752,20 @@ mod tests {
         assert_eq!(fs::read(record_path(&dir)).unwrap(), before);
         // The same A resumes or reinstalls.
         assert!(admit(authoritative.as_ref(), &a, "pq-devnet").is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Power loss after placement: copied payload is synced before it is published, and a missing path is an error.
+    #[test]
+    fn sync_covers_files_and_directories() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("kaspad"), b"payload").unwrap();
+        fs::set_permissions(dir.join("kaspad"), fs::Permissions::from_mode(0o555)).unwrap();
+        sync(&dir.join("kaspad")).unwrap();
+        sync(&dir).unwrap();
+        assert!(sync(&dir.join("missing")).unwrap_err().contains("sync "));
         let _ = fs::remove_dir_all(&dir);
     }
 }
