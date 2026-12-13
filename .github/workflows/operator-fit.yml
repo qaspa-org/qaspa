@@ -333,12 +333,13 @@ jobs:
   # this hosted runner. The runner is the external controller: it keeps running while the guest reboots, records the
   # same guest (SMBIOS UUID, machine-id, root fs, host keys) with a new boot ID, and runs the checks after it. A (the
   # parent, from build-a) is installed first so that an update A -> B can be interrupted by a reboot; the later rounds
-  # run on B. One round cuts the power (SIGKILL of QEMU) instead of rebooting.
+  # run on B. Four rounds cut the power (SIGKILL of QEMU) instead of rebooting: three of them with the helper paused
+  # in the middle of a write (install, update, settings). The last step drives the guest's Cockpit with Playwright.
   reboot:
     needs: [build, build-a]
     if: needs.build-a.outputs.ready == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       EVIDENCE: ${{ github.workspace }}/reboot-evidence
       QASPA_EXPECT_COMMIT: ${{ needs.build.outputs.commit }}
@@ -388,9 +389,15 @@ jobs:
             echo "kvm=$(ls -l /dev/kvm 2>&1)"
             dpkg-query -W -f='${Package}=${Version}\n' qemu-system-x86 qemu-utils cloud-image-utils
           } | tee "$EVIDENCE/environment.txt"
+      - name: Playwright on the runner for the browser journey after the reboot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -q playwright==1.49.1
+          python -m playwright install --with-deps chromium > "$EVIDENCE/playwright-install.log" 2>&1
       - name: Boot the disposable guest (verified Ubuntu 24.04 cloud image)
         run: bash operator/fit/reboot_fit.sh up "$GUEST_STATE" "$EVIDENCE"
-      - name: In the guest, stock Cockpit, the first trusted step for A (A's own verifier) and install of A
+      - name: In the guest, stock Cockpit, the first trusted step for A (A's own verifier) and install of A with a power cut during it
         shell: bash
         run: |
           set -euo pipefail
@@ -399,9 +406,12 @@ jobs:
           bash operator/fit/reboot_fit.sh install "$GUEST_STATE" "$EVIDENCE" \
             "$RUNNER_TEMP/a/qaspa-node-role-$A_COMMIT.tar" "$A_SEAL" "$A_COMMIT" "$RUNNER_TEMP/verify-a.sh" \
             "$RUNNER_TEMP/download/qaspa-node-role-$QASPA_EXPECT_COMMIT.tar" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT" "$RUNNER_TEMP/fixture"
-      - name: Reboot rounds (update switching/finalizing, operations in flight, power loss, Bridge) and the checks after each
-        timeout-minutes: 30
+      - name: Reboot rounds (power cut during an update, update switching/finalizing, operations in flight, power loss, power cut during a settings write, Bridge) and the checks after each
+        timeout-minutes: 35
         run: bash operator/fit/reboot_fit.sh reboot "$GUEST_STATE" "$EVIDENCE"
+      - name: Browser journey after the last reboot (Playwright on the runner through the forwarded Cockpit port)
+        timeout-minutes: 10
+        run: bash operator/fit/reboot_fit.sh browser "$GUEST_STATE" "$EVIDENCE"
       - name: Collect the guest's evidence and power it off
         if: always()
         timeout-minutes: 5

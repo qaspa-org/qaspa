@@ -1,31 +1,47 @@
 #!/usr/bin/env bash
 # Guest side of the Operator fit reboot job: runs inside a disposable Ubuntu 24.04 guest VM as the guest's
 # administrator (sudo -n). The controller (operator/fit/reboot_fit.sh, on the runner) copies the files in and runs
-#   reboot_guest.sh install EVIDENCE TAR SEAL COMMIT   stock Cockpit, the documented first trusted step, install of A, and
-#                                                      a fixture miner run that leaves the chain past genesis (then stopped)
-# then, around each reboot of the same guest, one pair of modes per round:
+#   reboot_guest.sh install EVIDENCE TAR SEAL COMMIT   stock Cockpit and the documented first trusted step for A
+#   install-cut|install-after EVIDENCE TAR SEAL COMMIT [A_KASPAD]
+#        the install of A paused (test-only QASPA_OPERATOR_FAULT=pause:published) right after its node-bin was placed
+#        and the unit published and enabled, record at `placed`; the controller cuts the power (QEMU SIGKILL) there.
+#        After it: the canary lost its unsynced payload, the placed node-bin is intact, the boot starts the sealed
+#        kaspad, the cut operation is uncertain, and rerunning the same install finishes it; then a fixture miner run
+#        leaves the chain past genesis (then stopped)
+# then, around each reboot or power cut of the same guest, one pair of modes per round:
+#   upd-cut|upd-cut-after EVIDENCE switching A_COMMIT A_SEAL A_KASPAD B_TAR B_SEAL B_COMMIT B_KASPAD
+#        power cut during an update A -> B paused (pause:switched) right after B's node-bin was placed, the record
+#        saved at `switching` and B's unit rendered and loaded, before the restart. After it: canary lost, B's node-bin
+#        intact, the boot runs sealed B, record and status at switching, the cut operation uncertain; the retry with a
+#        new ID finishes the update; then an update B -> A restores the starting point of the next rounds.
 #   upd-before|upd-after EVIDENCE STAGE A_COMMIT A_SEAL A_KASPAD B_TAR B_SEAL B_COMMIT B_KASPAD
-#        STAGE `switching`: an update A -> B submitted detached, its worker frozen once the record says switching; after
+#        STAGE `switching`: an update A -> B submitted detached, its worker parked at `switched` (test-only pause); after
 #        the reboot the unfinished update is reported, a reinstall is refused, and the retry resumes it (its publication
 #        failed on purpose with the test-only QASPA_OPERATOR_FAULT=publish-cockpit, which leaves the record at finalizing).
 #        STAGE `finalizing`: the reboot with the record at finalizing; after it the same checks, then the retry finishes
 #        the update and the record, the unit and the running executable all name B.
 #   before|after EVIDENCE COMMIT KASPAD_SHA STAGE   a finished operation, the recorded state, and one operation in flight
-#        at the reboot: `submitted` (a durable reservation, not yet taken by its worker) or `running` (taken: the worker
-#        holds the host lock mid-restart), both frozen; `power`: `before` stops after the finished operation and
-#        `inflight EVIDENCE` submits a detached restart and prints QASPA-POWER-CUT <result> at once, on which the
-#        controller kills QEMU (power loss). After the reboot: units, sealed binary, status, the operations store and a
-#        new operation that is not blocked.
+#        at the reboot: `submitted` (a durable reservation, its worker parked at worker-started before taking it) or
+#        `running` (taken: the worker parked at op-running, holding the host lock, before its systemctl restart), both
+#        parked by the test-only fault hook, which the detached submission passes on to its worker; `power`: `before`
+#        stops after the finished operation and `inflight EVIDENCE` submits a detached restart parked at op-running and
+#        prints QASPA-POWER-CUT <result>, on which the controller kills QEMU (power loss). After the reboot: units,
+#        sealed binary, status, the operations store and a new operation that is not blocked.
+#   cfg-cut|cfg-cut-after EVIDENCE COMMIT KASPAD_SHA   power cut during `config set outpeers=N --restart`, paused
+#        (pause:settings-saved) right after node.env was written, before the restart and the final record. After it:
+#        canary lost, node.env is the new revision with the previous one kept, the boot applied it (saved = effective =
+#        /proc cmdline), the cut operation uncertain, and a new change on the current revision applies.
 #   bridge-before|bridge-after EVIDENCE COMMIT KASPAD_SHA   the Bridge set up with `bridge setup` and started with
 #        `act start --service bridge`, Stratum listening; after the reboot it is enabled and running again (README §6:
 #        setup enables it at boot), with the same settings, status and listener.
 # KASPAD_SHA / A_KASPAD / B_KASPAD are sha256 of built-cli/kaspad from each sealed artifact's artifact-inputs.sha256 (the
 # controller checks those lists against the seals). EVIDENCE is on the guest's disk, so the state recorded before the
-# reboot is read back after it (after a power loss the controller restores it). Every wait is bounded; a failure stops
+# reboot is read back after it (after the power loss of `before power` the controller restores it; the cut modes
+# `sync` before the window under test, and the controller hands the cut point back as cut.env). Every wait is bounded; a failure stops
 # the script with a FAIL line in $EVIDENCE/reboot-checks.log.
 # shellcheck disable=SC2024  # redirects write the admin's own evidence files, not root's
 set -euo pipefail
-MODE=${1:?usage: reboot_guest.sh install|upd-before|upd-after|before|inflight|after|bridge-before|bridge-after EVIDENCE ...}
+MODE=${1:?usage: reboot_guest.sh install|install-cut|install-after|upd-cut|upd-cut-after|upd-before|upd-after|before|inflight|after|cfg-cut|cfg-cut-after|bridge-before|bridge-after EVIDENCE ...}
 EVIDENCE=${2:?evidence dir}
 shift 2
 mkdir -p "$EVIDENCE"
@@ -169,6 +185,131 @@ miner_daa() { # DEADLINE_S MIN_DAA: run the fixture miner until the DAA score re
     echo "$daa"
 }
 
+# --- Power cuts during writes (install, update, settings) ------------------------------------------------------------
+# The controller kills QEMU (SIGKILL) while the helper is paused at a chosen stage by the test-only
+# QASPA_OPERATOR_FAULT=pause:<stage>. What the guest had not yet handed to its disk is then lost: its page cache.
+# lazy_writeback keeps dirty pages in that cache (no periodic or background writeback) for the cut, so a write the
+# helper did not fsync is lost at the cut however long the helper took; the canary shows that this holds.
+CANARY_ROOT=/var/tmp/qaspa-fit-canary
+lazy_writeback() {
+    sudo -n sysctl -q -w vm.dirty_writeback_centisecs=0 vm.dirty_expire_centisecs=360000 vm.dirty_background_ratio=50 vm.dirty_ratio=80
+    { echo "vm.dirty_writeback_centisecs=$(sysctl -n vm.dirty_writeback_centisecs) vm.dirty_expire_centisecs=$(sysctl -n vm.dirty_expire_centisecs) vm.dirty_background_ratio=$(sysctl -n vm.dirty_background_ratio) vm.dirty_ratio=$(sysctl -n vm.dirty_ratio)"
+      echo "root: $(findmnt -n -o SOURCE,FSTYPE,OPTIONS /)"; } > "$EVIDENCE/writeback.txt"
+}
+# The canary repeats the node-bin placement as it was before a8748706, i.e. without its syncs: payload copied with no
+# fsync, SHA256SUMS written and fsynced with its directory, the directory renamed into place and its parent fsynced
+# (in the helper the record's fsync made that rename durable). It is written before the helper starts, so it had more
+# time to reach the disk than the helper's own files when the power is cut.
+canary_write() { # NAME SRC-FILE...
+    local name=$1; shift
+    sudo -n python3 -I - "$CANARY_ROOT/.$name.partial" "$CANARY_ROOT/$name" "$@" <<'PY' || fail "canary $name could not be written"
+import hashlib, os, shutil, sys
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+part, dst, *srcs = sys.argv[1:]
+os.makedirs(os.path.dirname(dst), exist_ok=True)
+for d in (part, dst):
+    shutil.rmtree(d, ignore_errors=True)
+os.mkdir(part)
+sums = []
+for src in srcs:
+    name = os.path.basename(src)
+    shutil.copyfile(src, os.path.join(part, name))  # no fsync, as before a8748706
+    sums.append(f"{hashlib.sha256(open(src, 'rb').read()).hexdigest()}  {name}\n")
+with open(os.path.join(part, "SHA256SUMS.tmp"), "w") as f:
+    f.write("".join(sums))
+    f.flush()
+    os.fsync(f.fileno())
+os.rename(os.path.join(part, "SHA256SUMS.tmp"), os.path.join(part, "SHA256SUMS"))
+fsync_dir(part)
+os.rename(part, dst)
+fsync_dir(os.path.dirname(dst))
+PY
+}
+# After the cut: the canary's directory and its fsynced SHA256SUMS are there, and its unsynced payload is not.
+canary_check() { # NAME
+    local res
+    res=$(sudo -n python3 -I - "$CANARY_ROOT/$1" 2>&1 <<'PY'
+import hashlib, os, sys
+dst = sys.argv[1]
+if not os.path.isdir(dst):
+    sys.exit(f"{dst} is missing after the cut: its rename was not durable, so this cut shows nothing about unsynced payload")
+try:
+    rows = [line.split("  ", 1) for line in open(os.path.join(dst, "SHA256SUMS")).read().splitlines()]
+except OSError as e:
+    sys.exit(f"the canary's fsynced SHA256SUMS is unreadable after the cut: {e}")
+if not rows:
+    sys.exit("the canary's fsynced SHA256SUMS is empty after the cut")
+lost, seen = [], []
+for want, name in rows:
+    path = os.path.join(dst, name)
+    size = os.path.getsize(path) if os.path.exists(path) else None
+    ok = size is not None and hashlib.sha256(open(path, "rb").read()).hexdigest() == want
+    seen.append(f"{name}:{'missing' if size is None else size}")
+    if not ok:
+        lost.append(name)
+if not lost:
+    sys.exit(f"the unsynced canary payload survived the cut ({' '.join(seen)}): this cut could not have shown a missing fsync")
+print(f"{len(lost)}/{len(rows)} unsynced payload files lost, SHA256SUMS intact (bytes after the cut: {' '.join(seen)})")
+PY
+    ) || fail "canary $1: $res"
+    echo "$res" > "$EVIDENCE/canary-$1.txt"
+    pass "canary $1 (the node-bin placement without a8748706's syncs, written before the helper started): $res; a missing fsync in the helper would have lost its files the same way"
+}
+# Whether a worker unit's journal says the test-only fault hook paused it at STAGE.
+worker_paused() { # UNIT STAGE
+    local j
+    j=$(sudo -n journalctl -u "$1" -o cat --no-pager 2>/dev/null || true)
+    grep -q "injected pause after stage $2 " <<<"$j"
+}
+# Submit a detached restart whose worker the test-only fault hook parks at STAGE; wait (bounded) until the worker's
+# journal says it is parked there. Sets PARKED to the worker's PID.
+park_inflight() { # OP-ID STAGE
+    local worker=qaspa-operator-op-$1.service deadline=$((SECONDS + 60))
+    sudo -n env "QASPA_OPERATOR_FAULT=pause:$2" "$H" act restart --op-id "$1" --detach > "$EVIDENCE/op-inflight-submit.json" 2>&1 \
+        || fail "detached submit of $1: $(cat "$EVIDENCE/op-inflight-submit.json")"
+    until worker_paused "$worker" "$2"; do
+        [ "$(systemctl show "$worker" -p ActiveState --value)" = active ] || fail "worker $worker is $(systemctl show "$worker" -p ActiveState --value) before pausing at $2"
+        [ $SECONDS -lt $deadline ] || fail "worker $worker did not pause at $2 within 60 s"
+        sleep 0.2
+    done
+    PARKED=$(systemctl show "$worker" -p MainPID --value)
+}
+alive() { local st; st=$(ps -o stat= -p "$1" 2>/dev/null || true); [ -n "$st" ] && [[ "$st" != *Z* ]]; }
+# Start a helper command paused at STAGE (test-only fault hook) in the background and wait until it is paused there.
+# The helper's output goes to /dev/shm (tmpfs), not to the disk under test.
+start_paused() { # NAME STAGE DEADLINE_S COMMAND...
+    local name=$1 stage=$2 deadline=$((SECONDS + $3)); shift 3
+    PAUSE_ERR=/dev/shm/qaspa-cut-$name.err; PAUSE_OUT=/dev/shm/qaspa-cut-$name.out
+    rm -f "$PAUSE_ERR" "$PAUSE_OUT"
+    sudo -n env "QASPA_OPERATOR_FAULT=pause:$stage" "$@" > "$PAUSE_OUT" 2> "$PAUSE_ERR" &
+    PAUSED=$!
+    until grep -q "injected pause after stage $stage " "$PAUSE_ERR" 2>/dev/null; do
+        alive "$PAUSED" || fail "$name: the helper ended before pausing at $stage: $(tail -n 3 "$PAUSE_ERR") $(cut -c1-400 "$PAUSE_OUT")"
+        [ $SECONDS -lt $deadline ] || fail "$name: the helper did not pause at $stage within the deadline: $(tail -n 3 "$PAUSE_ERR")"
+        sleep 0.1
+    done
+}
+# Kernel evidence of the unclean stop on this boot: the root file system's journal was replayed.
+fs_recovery() {
+    sudo -n journalctl -k -b 0 --no-pager | grep -E 'EXT4-fs .*(recovery|orphan|clean)' > "$EVIDENCE/fs-recovery.txt" || true
+    log "kernel on this boot: $(tr '\n' '|' < "$EVIDENCE/fs-recovery.txt" | cut -c1-300)"
+}
+# The cut point as the controller recorded it from the marker line (one KEY=VALUE per line).
+cutv() { grep "^$1=" "$EVIDENCE/cut.env" | head -n 1 | cut -d= -f2-; }
+# Every file of a placed node-bin equals its SHA256SUMS, and its kaspad is the sealed one.
+node_bin_intact() { # NAME DIR SEALED-KASPAD
+    local res
+    res=$(cd "$2" && sudo -n sha256sum --strict -c SHA256SUMS 2>&1) \
+        || fail "$1: $2 after the cut does not match its SHA256SUMS: $(tr '\n' ' ' <<<"$res" | cut -c1-400)"
+    [ "$(rsha "$2/kaspad")" = "$3" ] || fail "$1: $2/kaspad sha256 $(rsha "$2/kaspad"), the sealed kaspad is $3"
+    pass "$1: $2 intact after the cut: $(grep -c ': OK$' <<<"$res") files match its SHA256SUMS, kaspad = sealed ($3)"
+}
+
 case "$MODE" in
 install)
     TAR=${1:?tar}; SEAL=${2:?seal}; COMMIT=${3:?commit}
@@ -191,16 +332,78 @@ install)
     dest=/var/tmp/qaspa-node-role-$COMMIT
     sudo -n bash "$HOME/verify-node-role.sh" "$TAR" "$dest" "$SEAL" "$COMMIT" pq-devnet > "$EVIDENCE/bootstrap-verify.log" 2>&1 \
         || fail "verify-node-role.sh: $(tail -n 3 "$EVIDENCE/bootstrap-verify.log")"
-    set +e
-    sudo -n "$dest/built-cli/qaspa-operator" install --from "$dest" --expect-seal "$SEAL" --expect-commit "$COMMIT" \
-        > "$EVIDENCE/install-result.json"
-    code=$?
-    set -e
-    r=$(field operation <<<"$(cat "$EVIDENCE/install-result.json")")
-    [ "$code" = 0 ] && [ "$(field action <<<"$r")/$(field state <<<"$r")/$(field outcome <<<"$r")" = install/final/succeeded ] \
-        || fail "install: exit $code $(cat "$EVIDENCE/install-result.json")"
-    pass "first trusted step for ${COMMIT:0:12} ($(tail -n 1 "$EVIDENCE/bootstrap-verify.log" | cut -c1-60)…), then install: final/succeeded"
+    pass "first trusted step for ${COMMIT:0:12} ($(tail -n 1 "$EVIDENCE/bootstrap-verify.log" | cut -c1-60)…)"
+    ;;
+
+install-cut)
+    # The install, paused right after node-bin placement and publication (record at `placed`, unit published and
+    # enabled at boot, not yet started, record not final); the controller cuts the power there.
+    TAR=${1:?tar}; SEAL=${2:?seal}; COMMIT=${3:?commit}
+    dest=/var/tmp/qaspa-node-role-$COMMIT
+    if sudo -n test -e "$INSTANCE" || sudo -n test -e "$NODE_BINS/$COMMIT"; then fail "precondition: an installation or $NODE_BINS/$COMMIT already exists"; fi
+    lazy_writeback
+    guest_ids > "$STATE"
+    sync
+    mapfile -t payload < <(sudo -n find "$dest/built-cli" -maxdepth 1 -type f | sort)
+    canary_write install "${payload[@]}"
+    x=$(new_id)
+    start_paused install published 300 "$dest/built-cli/qaspa-operator" install --from "$dest" --expect-seal "$SEAL" --expect-commit "$COMMIT" --op-id "$x"
+    r=$(rec)
+    [ "$(field stage <<<"$r")" = placed ] && [ "$(field artifact.commit <<<"$r")" = "$COMMIT" ] || fail "install paused at published: record $r"
+    sudo -n test -d "$NODE_BINS/$COMMIT" || fail "install paused at published: $NODE_BINS/$COMMIT is not placed"
+    [ "$(unit_kaspad)" = "$NODE_BINS/$COMMIT/kaspad" ] && [ "$(systemctl is-enabled "$UNIT")" = enabled ] && [ "$(prop ActiveState)" = inactive ] \
+        || fail "install paused at published: unit starts $(unit_kaspad), $(systemctl is-enabled "$UNIT" || true), $(prop ActiveState)"
+    [ "$(readlink "$H")" = "$NODE_BINS/$COMMIT/qaspa-operator" ] || fail "install paused at published: helper link $(readlink "$H" || true)"
+    echo "QASPA-POWER-CUT op=$x stage=published record_stage=placed record_id=$(field id <<<"$r") unit_exec=$(unit_kaspad) enabled=$(systemctl is-enabled "$UNIT") active=$(prop ActiveState)"
+    sleep 120
+    fail "the power was not cut within 120 s"
+    ;;
+
+install-after)
+    TAR=${1:?tar}; SEAL=${2:?seal}; COMMIT=${3:?commit}; A_KASPAD=${4:?sealed kaspad}
+    dest=/var/tmp/qaspa-node-role-$COMMIT
+    same_guest
+    fs_recovery
+    canary_check install
+    node_bin_intact "install cut" "$NODE_BINS/$COMMIT" "$A_KASPAD"
+    # The Cockpit page published before the cut (checked before the resume, which would republish a damaged one).
+    page=$(sudo -n diff -r "$dest/operator/cockpit/qaspa" /usr/local/share/cockpit/qaspa 2>&1) \
+        || fail "install cut: the Cockpit page published before the cut differs from the sealed extraction: $(cut -c1-400 <<<"$page")"
+    [ "$(readlink "$H")" = "$NODE_BINS/$COMMIT/qaspa-operator" ] || fail "install cut: helper link $(readlink "$H" || true) after the cut"
+    pass "install cut: the published Cockpit page ($(sudo -n ls /usr/local/share/cockpit/qaspa | tr '\n' ' ')) equals the sealed extraction byte for byte, and the helper link names the placed node-bin"
+    x=$(cutv op)
+    r=$(rec); echo "$r" > "$EVIDENCE/instance-after-cut.json"
+    [ "$(field stage <<<"$r")" = placed ] && [ "$(field id <<<"$r")" = "$(cutv record_id)" ] && [ "$(field artifact.commit <<<"$r")" = "$COMMIT" ] \
+        && [ "$(field artifact.node_bin <<<"$r")" = "$NODE_BINS/$COMMIT" ] || fail "instance record after the cut: $r"
+    [ "$(unit_kaspad)" = "$NODE_BINS/$COMMIT/kaspad" ] && [ "$(systemctl is-enabled "$UNIT")" = enabled ] \
+        || fail "unit after the cut: starts $(unit_kaspad), $(systemctl is-enabled "$UNIT" || true)"
+    # The unit was published and enabled before the cut, so the boot starts the node from the placed node-bin.
+    wait_ready after-boot 300
+    [ "$(prop NRestarts)" = 0 ] && [ "$(exe_sha)" = "$A_KASPAD" ] && [ "$(exe_path)" = "$NODE_BINS/$COMMIT/kaspad" ] \
+        || fail "$UNIT after the cut: exe $(exe_path) sha256 $(exe_sha) (sealed $A_KASPAD), restarts $(prop NRestarts)"
+    st=$(cat "$EVIDENCE/status-after-boot.json")
+    [ "$(field install.stage <<<"$st")" = placed ] || fail "status install after the cut: $(field install <<<"$st"), expected stage placed"
+    pass "after the cut: record parses at stage placed (id $(field id <<<"$r")), unit enabled; the boot started $UNIT from the placed node-bin: /proc/$(prop MainPID)/exe = $(exe_path), sha256 = sealed kaspad, 0 restarts; status reports install stage placed"
+    sudo -n cp "$OPS" "$EVIDENCE/operations-after-boot.json"
+    echo '{"recent": []}' > "$EVIDENCE/operations-empty.json"
+    store_check "$EVIDENCE/operations-empty.json" "$EVIDENCE/operations-after-boot.json" "" "$x"
+    op_view "$x"; echo "$OP_OUT" > "$EVIDENCE/install-at-cut.json"
+    running_msg="the operation worker ended before recording a final result; re-observe the unit state"
+    [ "$OP_CODE" = 5 ] && [ "$(field operation.state <<<"$OP_OUT")" = uncertain ] && [ "$(field operation.message <<<"$OP_OUT")" = "$running_msg" ] \
+        && [ "$(field operation.boot_id <<<"$OP_OUT")" = "$(b boot_id)" ] || fail "install $x after the cut: exit $OP_CODE $OP_OUT"
+    pass "the install cut at stage published is uncertain (exit 5) bound to the previous boot: \"$running_msg\""
+    # The documented path: rerun the same install (README §2: re-running it resumes). It verifies the placed node-bin, never rewrites it.
+    y=$(new_id)
+    run sudo -n "$dest/built-cli/qaspa-operator" install --from "$dest" --expect-seal "$SEAL" --expect-commit "$COMMIT" --op-id "$y"
+    echo "$out" > "$EVIDENCE/install-result.json"
+    [ "$code" = 0 ] && [ "$(field operation.action <<<"$out")/$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = install/final/succeeded ] \
+        && [[ "$(field operation.message <<<"$out")" != *differs* ]] || fail "install resume $y after the cut: exit $code $out"
+    [ "$(field stage <<<"$(rec)")" = final ] || fail "record after the resumed install: $(rec)"
+    run sudo -n "$H" install --from "$dest" --expect-seal "$SEAL" --expect-commit "$COMMIT" --op-id "$x"
+    [ "$code" = 5 ] && [ "$(field result <<<"$out")" = existing ] || fail "repeating $x after the resume: exit $code $out"
+    pass "resumed the same install ($y): final/succeeded, '$(field operation.message <<<"$(cat "$EVIDENCE/install-result.json")" | cut -c1-160)'; record final; the cut operation's ID returns existing (exit 5)"
     wait_ready installed 180
+    [ "$(exe_sha)" = "$A_KASPAD" ] || fail "after the resumed install kaspad sha256 $(exe_sha), sealed $A_KASPAD"
 
     # Fixture miner (outside the node role): move the chain past genesis so the reboot can show the chain data kept.
     (cd "$HOME/fixture" && sha256sum --strict --quiet -c SHA256SUMS) || fail "fixture miner hash mismatch"
@@ -215,7 +418,7 @@ install)
     pass "fixture miner moved the chain to DAA score $daa, then stopped; it is not enabled at boot"
     ;;
 
-upd-before | upd-after)
+upd-before | upd-after | upd-cut | upd-cut-after)
     STAGE=${1:?stage}; A_COMMIT=${2:?}; A_SEAL=${3:?}; A_KASPAD=${4:?}; B_TAR=${5:?}; B_SEAL=${6:?}; B_COMMIT=${7:?}; B_KASPAD=${8:?}
     [[ "$STAGE" == switching || "$STAGE" == finalizing ]] || fail "stage must be switching or finalizing"
     UPD=$EVIDENCE/../update.env  # shared by the two update rounds
@@ -249,6 +452,87 @@ upd-before | upd-after)
             || fail "$1: same-A reinstall during the unfinished update: exit $code $out"
         pass "$1: same-A reinstall is refused (exit 3, '$(cut -c1-110 <<<"${msg# }")…'); unit, record and invocation unchanged"
     }
+    # Power cut during an update at `switching` (STAGE switching): A's helper paused right after B's node-bin was
+    # placed, the record saved at `switching` and B's unit rendered and loaded, before the restart onto B.
+    if [ "$MODE" = upd-cut ]; then
+        wait_ready before-cut 120
+        st=$(cat "$EVIDENCE/status-before-cut.json")
+        [ "$(field artifact.commit <<<"$(rec)")" = "$A_COMMIT" ] && [ -z "$(field update <<<"$(rec)")" ] \
+            || fail "precondition: A installed with no update, got $(rec)"
+        [ "$(which_runs before)" = A ] || fail "precondition: A's sealed kaspad is not running"
+        ! sudo -n test -e "$B_BIN" || fail "precondition: $B_BIN exists, so the update would not place B's files"
+        lazy_writeback
+        record_state "$st" > "$STATE"
+        echo "unit_exec=$(unit_kaspad)" >> "$STATE"
+        sudo -n cp "$OPS" "$EVIDENCE/operations-before-cut.json"
+        sync
+        mapfile -t payload < <(sudo -n find "/var/tmp/qaspa-node-role-$A_COMMIT/built-cli" -maxdepth 1 -type f | sort)
+        canary_write update "${payload[@]}"
+        x=$(new_id)
+        start_paused update switched 300 "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$x"
+        r=$(rec)
+        [ "$(field artifact.commit <<<"$r")/$(field update.stage <<<"$r")/$(field update.to <<<"$r")" = "$A_COMMIT/switching/$B_COMMIT" ] \
+            || fail "update paused at switched: record $r"
+        sudo -n test -d "$B_BIN" && [ "$(unit_kaspad)" = "$B_BIN/kaspad" ] \
+            || fail "update paused at switched: $B_BIN $(sudo -n test -d "$B_BIN" && echo placed || echo absent), the unit starts $(unit_kaspad)"
+        [ "$(exe_path)" = "$A_BIN/kaspad" ] || fail "update paused at switched: the node already runs $(exe_path); the cut must come before the restart onto B"
+        echo "QASPA-POWER-CUT op=$x stage=switched record_stage=switching unit_exec=$(unit_kaspad) running=$(exe_path)"
+        sleep 120
+        fail "the power was not cut within 120 s"
+    fi
+    if [ "$MODE" = upd-cut-after ]; then
+        same_guest
+        fs_recovery
+        canary_check update
+        node_bin_intact "update cut" "$B_BIN" "$B_KASPAD"
+        wait_ready after-boot-cut 300
+        [ "$(prop UnitFileState)" = enabled ] && [ "$(prop ActiveState)/$(prop SubState)" = active/running ] \
+            && [ "$(prop InvocationID)" != "$(b invocation)" ] && [ "$(prop NRestarts)" = 0 ] \
+            || fail "$UNIT after the cut: $(prop UnitFileState) $(prop ActiveState)/$(prop SubState), invocation $(prop InvocationID) (before $(b invocation)), restarts $(prop NRestarts)"
+        runs=$(which_runs after-boot-cut)
+        [ "$runs" = B ] || fail "after the cut the boot started $runs; the unit switched before the cut starts B"
+        unfinished after-boot-cut switching
+        [ "$(sudo -n cat "$MARKER")" = "$(b marker)" ] && [ "$(rsha "$NODE_ENV")" = "$(b node_env_sha)" ] \
+            || fail "data marker or node.env changed across the cut"
+        st=$(cat "$EVIDENCE/status-after-boot-cut.json")
+        [ "$(field chain.dag.sink <<<"$st")" = "$(b sink)" ] && [ "$(field chain.dag.virtual_daa_score <<<"$st")" = "$(b daa)" ] \
+            || fail "chain data: sink $(field chain.dag.sink <<<"$st") DAA $(field chain.dag.virtual_daa_score <<<"$st"), before the cut $(b sink) DAA $(b daa)"
+        pass "after the cut the boot started $UNIT (new invocation, 0 restarts) on sealed B from the placed node-bin ($(exe_path)); record and status: A at update stage switching to B; chain sink $(b sink) at DAA $(b daa) kept"
+        sudo -n cp "$OPS" "$EVIDENCE/operations-after-boot.json"
+        x=$(cutv op)
+        store_check "$EVIDENCE/operations-before-cut.json" "$EVIDENCE/operations-after-boot.json" "$x" "$x"
+        op_view "$x"; echo "$OP_OUT" > "$EVIDENCE/update-at-cut.json"
+        want="the operation worker ended before recording a final result; re-observe the unit state"
+        [ "$OP_CODE" = 5 ] && [ "$(field operation.state <<<"$OP_OUT")" = uncertain ] && [ "$(field operation.message <<<"$OP_OUT")" = "$want" ] \
+            && [ "$(field operation.boot_id <<<"$OP_OUT")" = "$(b boot_id)" ] || fail "update $x after the cut: exit $OP_CODE $OP_OUT"
+        pass "the update cut at switched is uncertain (exit 5) bound to the previous boot: \"$want\""
+        # The documented path: the update to B again with a new ID resumes from the recorded stage (RUNBOOK §9, README §5).
+        y=$(new_id)
+        run sudo -n "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$y"
+        echo "$out" > "$EVIDENCE/update-retry-after-cut.json"
+        [ "$code" = 0 ] && [ "$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = final/succeeded ] \
+            && [[ "$(field operation.message <<<"$out")" != *differs* ]] || fail "update retry $y after the cut: exit $code $out"
+        wait_ready after-retry-cut 120
+        r=$(rec)
+        [ "$(field artifact.commit <<<"$r")" = "$B_COMMIT" ] && [ "$(field previous_artifact.commit <<<"$r")" = "$A_COMMIT" ] \
+            && [ -z "$(field update <<<"$r")" ] || fail "record after the retry: $r"
+        [ "$(readlink -f "$H")" = "$B_BIN/qaspa-operator" ] && [ "$(which_runs after-retry-cut)" = B ] \
+            || fail "after the retry: helper link $(readlink -f "$H"), running $(exe_path)"
+        ! sudo -n test -e "/var/lib/qaspa-operator/staging/$B_COMMIT" || fail "staging for B left behind"
+        pass "retry $y finished the update after the cut: '$(field operation.message <<<"$out" | cut -c1-140)'; record B with previous A and no update, helper link B, sealed B running"
+        # Back to A for the rounds that start from A: the update B -> A (A's node-bin is already placed; it is verified).
+        z=$(new_id)
+        run sudo -n "$H" update --artifact "$HOME/qaspa-node-role-$A_COMMIT.tar" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" --op-id "$z"
+        echo "$out" > "$EVIDENCE/update-back-to-a.json"
+        [ "$code" = 0 ] && [ "$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = final/succeeded ] \
+            || fail "update B -> A ($z) to restore the starting point: exit $code $out"
+        wait_ready back-to-a 120
+        r=$(rec)
+        [ "$(field artifact.commit <<<"$r")" = "$A_COMMIT" ] && [ -z "$(field update <<<"$r")" ] && [ "$(readlink -f "$H")" = "$A_BIN/qaspa-operator" ] \
+            && [ "$(which_runs back-to-a)" = A ] || fail "after the update B -> A: record $r, helper link $(readlink -f "$H"), running $(exe_path)"
+        pass "update B -> A ($z) restored the starting point for the next rounds: record A with no update, helper link A, sealed A running"
+        exit 0
+    fi
     if [ "$MODE" = upd-before ]; then
         wait_ready "before-$STAGE" 120
         st=$(cat "$EVIDENCE/status-before-$STAGE.json")
@@ -265,30 +549,26 @@ upd-before | upd-after)
         sudo -n cp "$INSTANCE" "$EVIDENCE/instance-before.json"
         if [ "$STAGE" = switching ]; then
             x=$(new_id); worker=qaspa-operator-op-$x.service
-            run sudo -n "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$x" --detach
+            # The worker is parked by the test-only fault hook at `switched` (record at switching, B's node-bin placed,
+            # B's unit rendered and loaded, before the restart): deterministic, no race against the worker.
+            run sudo -n env QASPA_OPERATOR_FAULT=pause:switched "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$x" --detach
             echo "$out" > "$EVIDENCE/update-submit.json"
             [ "$code" = 0 ] || fail "detached update A -> B: exit $code $out"
-            deadline=$((SECONDS + 300)); frozen=""; polls=0
-            while [ $SECONDS -lt $deadline ]; do
-                if [ "$(rec | field update.stage)" = switching ]; then
-                    pid=$(systemctl show "$worker" -p MainPID --value)
-                    sudo -n systemctl kill --signal=SIGSTOP "$worker" || fail "could not freeze $worker at stage switching"
-                    frozen=$pid; break
-                fi
-                polls=$((polls + 1))
-                if [ $((polls % 20)) = 0 ]; then
-                    op_view "$x"; [ "$(field operation.state <<<"$OP_OUT")" != final ] || fail "update $x final before switching was observed: $OP_OUT"
-                fi
-                sleep 0.05
+            deadline=$((SECONDS + 300))
+            until worker_paused "$worker" switched; do
+                [ "$(systemctl show "$worker" -p ActiveState --value)" = active ] || fail "worker $worker ended before pausing at switched: $(sudo -n journalctl -u "$worker" -o cat --no-pager | tail -n 3 | tr '\n' ' ')"
+                [ $SECONDS -lt $deadline ] || fail "worker $worker did not pause at switched within 300 s"
+                sleep 0.2
             done
-            [ -n "$frozen" ] || fail "instance.json never showed update.stage=switching within 300 s"
+            frozen=$(systemctl show "$worker" -p MainPID --value)
+            [ "$(rec | field update.stage)" = switching ] || fail "worker parked at switched but the record says $(rec | field update)"
             op_view "$x"; echo "$OP_OUT" > "$EVIDENCE/update-at-reboot.json"
             [ "$OP_CODE" = 0 ] && [ "$(field operation.state <<<"$OP_OUT")" = pending ] \
                 || fail "update $x was not in flight when frozen at switching (the interruption was not exercised): exit $OP_CODE $OP_OUT"
             { echo "x=$x"; echo "x_worker=$worker"; echo "x_op=$(field operation <<<"$OP_OUT")"; echo "unit_exec_at_reboot=$(unit_kaspad)"; } >> "$STATE"
             sudo -n cp "$INSTANCE" "$EVIDENCE/instance-at-reboot.json"
             sudo -n cp "$OPS" "$EVIDENCE/operations-at-reboot.json"
-            pass "update $x A ${A_COMMIT:0:7} -> B ${B_COMMIT:0:7} in flight: record at update.stage=switching, worker $worker frozen (pid $frozen), operation pending; installed unit then starts $(unit_kaspad), running $(exe_path)"
+            pass "update $x A ${A_COMMIT:0:7} -> B ${B_COMMIT:0:7} in flight: record at update.stage=switching, worker $worker parked at switched (pid $frozen, test-only pause), operation pending; installed unit then starts $(unit_kaspad), running $(exe_path)"
         else
             sudo -n cp "$OPS" "$EVIDENCE/operations-at-reboot.json"
             pass "record at update.stage=finalizing (A recorded, B running verified): $(grep -E '^(boot_id|invocation|exe_path|daa|sink)=' "$STATE" | tr '\n' ' ')"
@@ -408,50 +688,34 @@ before)
     # power: the in-flight operation is submitted by `inflight`, right before the controller cuts the power.
     [ "$STAGE" != power ] || exit 0
 
-    # An operation in flight at the reboot: submit a detached restart, then freeze its worker unit (SIGSTOP; the reboot's
-    # SIGTERM+SIGCONT ends it) as soon as it has a process (`submitted`), or once it has taken the reservation and
-    # recorded it as running under the host lock (`running`). The record is then pending, as at a reboot during an
-    # operation.
+    # An operation in flight at the reboot: a detached restart whose worker is parked by the test-only fault hook (the
+    # submission passes QASPA_OPERATOR_FAULT to its worker), deterministically: `submitted` at worker-started (the
+    # worker runs but has not taken the reservation), `running` at op-running (taken and recorded as running under the
+    # host lock, before its systemctl restart). The reboot's SIGTERM ends the parked worker; the record stays pending.
     inf=$(new_id); worker=qaspa-operator-op-$inf.service
-    sudo -n "$H" act restart --op-id "$inf" --detach > "$EVIDENCE/op-inflight-submit.json" 2>&1 &
-    submitter=$!
-    deadline=$((SECONDS + 30)); frozen=""
-    while [ $SECONDS -lt $deadline ]; do
-        pid=$(systemctl show "$worker" -p MainPID --value 2>/dev/null || echo 0)
-        if [ "$STAGE" = running ] && [ -n "$pid" ] && [ "$pid" != 0 ]; then
-            op_view "$inf"
-            case "$(field operation.state <<<"$OP_OUT")/$(field operation.submitted <<<"$OP_OUT")" in
-            pending/False) ;;
-            pending/*|/*) sleep 0.01; continue ;;
-            *) fail "operation $inf finished before its worker could be frozen while running: $OP_OUT" ;;
-            esac
-        fi
-        if [ -n "$pid" ] && [ "$pid" != 0 ] && sudo -n systemctl kill --signal=SIGSTOP "$worker" 2>/dev/null; then
-            frozen=$pid; break
-        fi
-        sleep 0.02
-    done
-    wait "$submitter" || fail "detached submit of $inf: $(cat "$EVIDENCE/op-inflight-submit.json")"
-    [ -n "$frozen" ] || fail "worker $worker of the in-flight operation never had a process within 30 s"
+    pause="worker-started"; [ "$STAGE" = submitted ] || pause="op-running"
+    park_inflight "$inf" "$pause"
+    frozen=$PARKED
     op_view "$inf"; echo "$OP_OUT" > "$EVIDENCE/op-inflight-before.json"
     inf_op=$(field operation <<<"$OP_OUT")
     want_submitted=True; [ "$STAGE" = submitted ] || want_submitted=False
     [ "$OP_CODE" = 0 ] && [ "$(field state <<<"$inf_op")" = pending ] && [ "$(field submitted <<<"$inf_op")" = "$want_submitted" ] \
-        || fail "operation $inf was not in flight at stage $STAGE before the reboot (it finished before its worker was frozen): exit $OP_CODE $OP_OUT"
+        || fail "operation $inf was not in flight at stage $STAGE (submitted=$want_submitted) with its worker parked at $pause: exit $OP_CODE $OP_OUT"
     # While it is in flight, a new mutation is refused as a conflict.
     set +e; sudo -n "$H" act restart --op-id "$(new_id)" > "$EVIDENCE/act-during-inflight.json"; code=$?; set -e
     [ "$code" = 4 ] || fail "a new act while $inf is in flight: exit $code, expected 4 (conflict): $(cat "$EVIDENCE/act-during-inflight.json")"
     { echo "inf=$inf"; echo "inf_worker=$worker"; echo "inf_op=$inf_op"; echo "inf_submitted=$(field submitted <<<"$inf_op")"; } >> "$STATE"
     sudo -n cp "$OPS" "$EVIDENCE/operations-at-reboot.json"
-    pass "in-flight operation $inf: pending (submitted=$(field submitted <<<"$inf_op")), worker $worker frozen (pid $frozen); a new act is refused with exit 4 meanwhile"
+    pass "in-flight operation $inf: pending (submitted=$(field submitted <<<"$inf_op")), worker $worker parked at $pause (pid $frozen, test-only pause); a new act is refused with exit 4 meanwhile"
     ;;
 
 inflight)
-    # Power loss with an operation in flight: a detached restart, not frozen. The marker line goes out the moment the
-    # submission returns (the reservation is durable then); the controller kills QEMU on it. Nothing after it matters.
+    # Power loss with an operation in flight: a detached restart whose worker is parked at op-running (taken, recorded
+    # as running under the host lock, before its systemctl restart). The marker line goes out once it is parked there;
+    # the controller kills QEMU on it. Nothing after it matters.
     inf=$(new_id)
-    out=$(sudo -n "$H" act restart --op-id "$inf" --detach 2>&1) || fail "detached submit of $inf: $out"
-    echo "QASPA-POWER-CUT $(tr -d '\n' <<<"$out")"
+    park_inflight "$inf" op-running
+    echo "QASPA-POWER-CUT $(tr -d '\n' < "$EVIDENCE/op-inflight-submit.json")"
     sleep 60
     ;;
 
@@ -520,14 +784,12 @@ print(" ".join(ids))' || true)
     case "$STAGE" in
     submitted) wants=("$submitted_msg") ;;
     running) wants=("$running_msg") ;;
-    power) wants=("$submitted_msg" "$running_msg") ;;
+    power) wants=("$running_msg") ;;
     esac
     msg=$(field message <<<"$o")
     if [ "$inf_code" = 5 ] && [ "$(field state <<<"$o")" = uncertain ] && [ -z "$(field outcome <<<"$o")" ] \
         && grep -qxF -- "$msg" < <(printf '%s\n' "${wants[@]}"); then
         pass "in-flight operation $inf ($STAGE): uncertain (exit 5) with the previous boot ID, message \"$msg\""
-    elif [ "$STAGE" = power ] && [ "$inf_code" = 0 ] && [ "$(field state <<<"$o")/$(field outcome <<<"$o")" = final/succeeded ]; then
-        pass "in-flight operation $inf (power): it had finished before the power cut, and its final/succeeded record survived (exit 0)"
     else
         fail "in-flight operation $inf after the reboot: exit $inf_code, state $(field state <<<"$o"), message \"$msg\"; expected uncertain (exit 5) with one of: ${wants[*]}"
     fi
@@ -563,6 +825,86 @@ print(" ".join(ids))' || true)
     [ "$latest" = "$det" ] || fail "status reports latest operation $latest, expected $det"
     sudo -n cp "$OPS" "$EVIDENCE/operations-final.json"
     pass "no stale lock or reservation: new restart $new and detached restart $det both final/succeeded (new invocations, sealed kaspad); status shows $det as latest; $inf stays $(field state <<<"$o")"
+    ;;
+
+cfg-cut | cfg-cut-after)
+    # Power cut during a settings write: `config set outpeers=N --restart` paused right after the new node.env was
+    # written (stage settings-saved), before the restart and before the operation's final record.
+    COMMIT=${1:?commit}; KASPAD_SHA=${2:?kaspad sha256}
+    setting() { python3 -I -c 'import json,sys
+v=json.load(sys.stdin); r=[f for f in v["fields"] if f["key"]==sys.argv[1]]
+print("" if len(r)!=1 or r[0][sys.argv[2]] is None else r[0][sys.argv[2]])' "$1" "$2"; }
+    cmdline_outpeers() { sudo -n cat "/proc/$(prop MainPID)/cmdline" | tr '\0' '\n' | sed -n 's/^--outpeers=//p' | tr '\n' ' ' | sed 's/ $//'; }
+    if [ "$MODE" = cfg-cut ]; then
+        wait_ready before-cut 120
+        st=$(cat "$EVIDENCE/status-before-cut.json")
+        [ "$(exe_sha)" = "$KASPAD_SHA" ] || fail "precondition: the node does not run the sealed kaspad"
+        view=$("$H" config show); echo "$view" > "$EVIDENCE/config-before-cut.json"
+        rev0=$(field revision <<<"$view"); v0=$(setting outpeers saved <<<"$view")
+        [ "$(field status <<<"$view")" = ok ] && [ "$(field restart_required <<<"$view")" = False ] && [ "$rev0" = "$(rsha "$NODE_ENV")" ] \
+            || fail "precondition: config view $view"
+        v=9; [ "$v0" != 9 ] || v=10
+        lazy_writeback
+        { record_state "$st"; echo "rev0=$rev0"; echo "v0=$v0"; } > "$STATE"
+        sudo -n cp "$OPS" "$EVIDENCE/operations-before-cut.json"
+        sync
+        canary_write settings "$NODE_ENV"
+        x=$(new_id)
+        start_paused settings settings-saved 120 "$H" config set "outpeers=$v" --base-revision "$rev0" --restart --op-id "$x"
+        view=$("$H" config show)
+        rev1=$(field revision <<<"$view")
+        [ "$rev1" = "$(rsha "$NODE_ENV")" ] && [ "$rev1" != "$rev0" ] && [ "$(field previous_revision <<<"$view")" = "$rev0" ] \
+            && [ "$(setting outpeers saved <<<"$view")" = "$v" ] && [ "$(field restart_required <<<"$view")" = True ] \
+            || fail "config set paused at settings-saved: view $view"
+        [ "$(cmdline_outpeers)" = "$v0" ] || fail "config set paused at settings-saved: the node already runs --outpeers=$(cmdline_outpeers)"
+        echo "QASPA-POWER-CUT op=$x stage=settings-saved outpeers=$v outpeers_before=$v0 rev0=$rev0 rev1=$rev1 restart_required=True running_outpeers=$(cmdline_outpeers)"
+        sleep 120
+        fail "the power was not cut within 120 s"
+    fi
+    same_guest
+    fs_recovery
+    canary_check settings
+    x=$(cutv op); v=$(cutv outpeers); rev0=$(cutv rev0); rev1=$(cutv rev1)
+    wait_ready after-boot 300
+    [ "$(prop UnitFileState)" = enabled ] && [ "$(prop ActiveState)/$(prop SubState)" = active/running ] \
+        && [ "$(prop InvocationID)" != "$(b invocation)" ] && [ "$(prop NRestarts)" = 0 ] && [ "$(exe_sha)" = "$KASPAD_SHA" ] \
+        && [ "$(exe_path)" = "$NODE_BINS/$COMMIT/kaspad" ] \
+        || fail "$UNIT after the cut: $(prop ActiveState)/$(prop SubState), restarts $(prop NRestarts), exe $(exe_path) $(exe_sha)"
+    # The settings write was complete (fsynced) when the power went: node.env is the new revision, node.env.prev the
+    # old one, and the boot applied the saved value.
+    view=$("$H" config show); echo "$view" > "$EVIDENCE/config-after-cut.json"
+    [ "$(rsha "$NODE_ENV")" = "$rev1" ] && [ "$(field revision <<<"$view")" = "$rev1" ] && [ "$(field previous_revision <<<"$view")" = "$rev0" ] \
+        && [ "$(field status <<<"$view")" = ok ] || fail "settings after the cut: node.env $(rsha "$NODE_ENV"), view $view; expected revision $rev1 (previous $rev0)"
+    [ "$(setting outpeers saved <<<"$view")" = "$v" ] && [ "$(setting outpeers effective <<<"$view")" = "$v" ] \
+        && [ "$(field restart_required <<<"$view")" = False ] && [ "$(cmdline_outpeers)" = "$v" ] \
+        || fail "settings after the cut: saved $(setting outpeers saved <<<"$view"), effective $(setting outpeers effective <<<"$view"), restart_required $(field restart_required <<<"$view"), /proc cmdline --outpeers=$(cmdline_outpeers); expected $v everywhere"
+    st=$(cat "$EVIDENCE/status-after-boot.json")
+    [ "$(field config.status <<<"$st")" = ok ] && [ "$(field config.restart_required <<<"$st")" = False ] \
+        && [ "$(field install.status <<<"$st")/$(field install.stage <<<"$st")" = ok/final ] && [ "$(rsha "$INSTANCE")" = "$(b instance_sha)" ] \
+        && [ "$(rsha "$UNIT_FILE")" = "$(b unit_sha)" ] || fail "after the cut: status config $(field config <<<"$st"), install $(field install <<<"$st"), record or unit changed"
+    pass "after the cut node.env is the saved revision ${rev1:0:12} (node.env.prev = the previous ${rev0:0:12}), config show ok; the boot applied it: saved = effective = /proc cmdline --outpeers=$v, restart_required false; record and unit byte-identical; sealed kaspad from the boot (0 restarts)"
+    sudo -n cp "$OPS" "$EVIDENCE/operations-after-boot.json"
+    store_check "$EVIDENCE/operations-before-cut.json" "$EVIDENCE/operations-after-boot.json" "$x" "$x"
+    op_view "$x"; echo "$OP_OUT" > "$EVIDENCE/config-at-cut.json"
+    want="the operation worker ended before recording a final result; re-observe the unit state"
+    [ "$OP_CODE" = 5 ] && [ "$(field operation.state <<<"$OP_OUT")" = uncertain ] && [ "$(field operation.message <<<"$OP_OUT")" = "$want" ] \
+        && [ "$(field operation.boot_id <<<"$OP_OUT")" = "$(b boot_id)" ] || fail "config set $x after the cut: exit $OP_CODE $OP_OUT"
+    inv=$(prop InvocationID)
+    run sudo -n "$H" config set "outpeers=$v" --base-revision "$rev0" --restart --op-id "$x"
+    [ "$code" = 5 ] && [ "$(field result <<<"$out")" = existing ] && [ "$(prop InvocationID)" = "$inv" ] && [ "$(rsha "$NODE_ENV")" = "$rev1" ] \
+        || fail "repeating config set $x after the cut: exit $code $out"
+    pass "the config set cut at settings-saved is uncertain (exit 5) bound to the previous boot; repeating its ID returns existing and changes nothing"
+    # Not blocked: a new change based on the current revision applies (back to the value before the cut).
+    v0=$(b v0)
+    run sudo -n "$H" config set "outpeers=$v0" --base-revision "$rev1" --restart --op-id "$(new_id)"
+    echo "$out" > "$EVIDENCE/config-after-cut-restore.json"
+    [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(prop InvocationID)" != "$inv" ] \
+        || fail "a new config set after the cut: exit $code $out"
+    wait_ready after-restore 120
+    view=$("$H" config show)
+    [ "$(setting outpeers effective <<<"$view")" = "$v0" ] && [ "$(field restart_required <<<"$view")" = False ] && [ "$(cmdline_outpeers)" = "$v0" ] \
+        || fail "after the new config set: view $view, /proc cmdline --outpeers=$(cmdline_outpeers)"
+    pass "a new config set on revision ${rev1:0:12} is not blocked: outpeers back to $v0 with a restart (effective = /proc cmdline), restart_required false"
     ;;
 
 bridge-before)
@@ -645,5 +987,5 @@ bridge-after)
     sudo -n journalctl -b 0 -u "$BUNIT" --no-pager -n 200 > "$EVIDENCE/journal-bridge-this-boot.txt" 2>&1 || true
     pass "after the reboot $BUNIT is enabled and active/running from the boot (invocation $(b b_invocation) -> $(bprop InvocationID), $(bprop NRestarts) automatic restarts while the node came up; latest operation still $(b b_start)); sealed stratum-bridge sha256 $bsha; unit and bridge.yaml byte-identical, config revision $(b b_revision) ok, restart_required false; status ownership owned, matches_installed true, /api/stats ok, Stratum listening on $listen; node sealed kaspad, chain sink and DAA $(b daa) kept"
     ;;
-*) fail "mode must be install, upd-before, upd-after, before, inflight, after, bridge-before or bridge-after" ;;
+*) fail "mode must be install, install-cut, install-after, upd-cut, upd-cut-after, upd-before, upd-after, before, inflight, after, cfg-cut, cfg-cut-after, bridge-before or bridge-after" ;;
 esac

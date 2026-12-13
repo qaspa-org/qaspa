@@ -4,21 +4,41 @@
 # reboots it and stays alive across that reboot. Nothing is installed on the runner beyond QEMU and the KVM udev rule.
 #   reboot_fit.sh up      STATE EVIDENCE        verify the cloud image, boot the guest, wait for SSH
 #   reboot_fit.sh install STATE EVIDENCE A_TAR A_SEAL A_COMMIT A_VERIFIER B_TAR B_SEAL B_COMMIT FIXTURE
-#                                               Cockpit, the first trusted step for A (A's own verifier) and install of A
-#   reboot_fit.sh reboot  STATE EVIDENCE        six rounds on the same guest and disk, each checked after the guest is back:
-#       switching   `systemctl reboot` with an update A -> B frozen at update.stage=switching; then its retry
+#                                               Cockpit, the first trusted step for A (A's own verifier) and install of A,
+#                                               with a power cut during that install (after node-bin placement and
+#                                               publication, before the start and the final record), then its resume
+#   reboot_fit.sh reboot  STATE EVIDENCE        eight rounds on the same guest and disk, each checked after the guest is back:
+#       update-cut  power cut during an update A -> B, right after B's node-bin is placed and the unit switched to it
+#                   (record at switching, before the restart); then the retry finishes it and an update B -> A
+#                   restores the starting point of the next round
+#       switching   `systemctl reboot` with an update A -> B parked at update.stage=switching; then its retry
 #       finalizing  `systemctl reboot` with the record at update.stage=finalizing; then the retry finishes it on B
-#       submitted   `systemctl reboot` with a detached restart reserved, not yet taken by its worker (frozen)
-#       running     `systemctl reboot` with a detached restart taken by its worker, mid-restart (frozen)
+#       submitted   `systemctl reboot` with a detached restart reserved, not yet taken by its worker (parked)
+#       running     `systemctl reboot` with a detached restart taken by its worker, before its systemctl call (parked)
 #       power       power loss: SIGKILL of the QEMU process right after a finished restart, with a detached restart in
-#                   flight (not frozen), then QEMU started again on the same overlay disk
+#                   flight (its worker parked at op-running), then QEMU started again on the same overlay disk
+#       (the in-flight workers are parked by the test-only QASPA_OPERATOR_FAULT=pause:<stage>, passed on to the worker by
+#       the detached submission; nothing races SIGSTOP against a worker)
+#       settings-cut power cut during `config set --restart`, right after node.env is written (before the restart)
 #       bridge      `systemctl reboot` with the Bridge set up (`bridge setup`) and running
+#   reboot_fit.sh browser STATE EVIDENCE        Playwright on the runner through the forwarded Cockpit port, on the boot
+#                                               after the last reboot: login, administrative access, status and identity,
+#                                               installation, one restart through the page
 #   reboot_fit.sh down    STATE EVIDENCE        collect the guest's evidence and power it off
+# A power cut during a write: the guest pauses the helper at the chosen stage (test-only QASPA_OPERATOR_FAULT=pause:..)
+# and prints QASPA-POWER-CUT; the controller kills QEMU with SIGKILL on that line. The guest disk is the qcow2 overlay
+# with cache=writeback: QEMU's SIGKILL loses nothing the host kernel already has, so what is lost is what the guest had
+# not written out (its page cache) and qcow2 metadata QEMU had not flushed. With writeback (as with none/directsync)
+# QEMU flushes that metadata on every guest flush, so fsynced data survives and unsynced data may not: a disk with a
+# volatile write cache that honours flushes. cache=unsafe would drop flushes and lose fsynced data too (false failures);
+# cache=none only bypasses the host page cache, which the SIGKILL does not touch. The guest also turns off its periodic
+# and background writeback for the cut, and a canary written the way node-bin was placed before a8748706 (no fsync of
+# the payload) must lose its payload at every cut, which shows that a missing fsync in the helper would have shown.
 # STATE (on the runner, outside the checkout) holds the image, the guest disk, the SSH key and the generated admin
 # password; it is never uploaded. The guest's checks are operator/fit/reboot_guest.sh. Every wait is bounded and a
 # failure stops with a FAIL line in $EVIDENCE/reboot-controller.log.
 set -euo pipefail
-MODE=${1:?usage: reboot_fit.sh up|install|reboot|down STATE EVIDENCE ...}
+MODE=${1:?usage: reboot_fit.sh up|install|reboot|browser|down STATE EVIDENCE ...}
 STATE=${2:?state dir}
 EVIDENCE=${3:?evidence dir}
 shift 3
@@ -62,7 +82,7 @@ wait_ssh() { # DEADLINE_S
 boot_qemu() { # UUID
     rm -f "$STATE/qemu.pid"
     qemu-system-x86_64 -name qaspa-reboot-guest -machine q35,accel=kvm -cpu host -smp 3 -m 6144 -uuid "$1" \
-        -drive "if=virtio,file=$STATE/guest.qcow2,format=qcow2" -drive "if=virtio,file=$STATE/seed.img,format=raw,readonly=on" \
+        -drive "if=virtio,file=$STATE/guest.qcow2,format=qcow2,cache=writeback" -drive "if=virtio,file=$STATE/seed.img,format=raw,readonly=on" \
         -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:$WEB_PORT-:9090" -device virtio-net-pci,netdev=n0 \
         -display none -chardev "file,id=serial0,path=$STATE/serial.log,append=on" -serial chardev:serial0 \
         -pidfile "$STATE/qemu.pid" -daemonize
@@ -130,6 +150,32 @@ cycle() { # NAME KIND BOOT-ID-BEFORE
     fi
 }
 summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- guest reboot ($1): PASS ($2)" >> "$GITHUB_STEP_SUMMARY"; }
+# Cut the power where the guest says (QASPA-POWER-CUT KEY=VALUE..., printed with the helper paused there): SIGKILL of
+# QEMU at once, then `cycle` checks the overlay and boots the same disk again. The marker goes back to the guest as
+# GUEST-EVIDENCE/cut.env.
+power_cut() { # NAME GUEST-EVIDENCE DEADLINE_S GUEST-MODE ARGS...
+    local name=$1 ev=$2 dl=$3 mode=$4 out=$STATE/cut-$1.out before sub deadline mark
+    shift 4
+    before=$(g cat /proc/sys/kernel/random/boot_id)
+    g bash "$GHOME/reboot_guest.sh" "$mode" "$ev" "$@" > "$out" 2>&1 &
+    sub=$!
+    deadline=$((SECONDS + dl))
+    until grep -q '^QASPA-POWER-CUT ' "$out"; do
+        if ! kill -0 "$sub" 2>/dev/null; then
+            cp "$out" "$EVIDENCE/cut-$name.out"
+            fail "$name: the guest side ended before the cut point: $(grep -m 1 '^FAIL' "$out" || tail -n 3 "$out")"
+        fi
+        [ $SECONDS -lt $deadline ] || fail "$name: the cut point was not reached within $dl s: $(tail -n 3 "$out")"
+        sleep 0.05
+    done
+    kill -9 "$QEMU_PID"
+    mark=$(sed -n 's/^QASPA-POWER-CUT //p' "$out" | head -n 1)
+    log "$name: SIGKILL sent to QEMU $QEMU_PID with the helper paused at the cut point (boot ID before $before): $mark"
+    pkill -P "$sub" 2>/dev/null || true; kill "$sub" 2>/dev/null || true; wait "$sub" 2>/dev/null || true
+    cp "$out" "$EVIDENCE/cut-$name.out"
+    cycle "$name" power "$before"
+    tr ' ' '\n' <<<"$mark" | g "cat > '$ev/cut.env'" || fail "$name: could not hand the cut point back to the guest"
+}
 
 # shellcheck disable=SC2153  # COMMIT, KASPAD_SHA, PAGE_SHA, B_SEAL and A_* come from guest.env (written by `install`)
 case "$MODE" in
@@ -185,7 +231,7 @@ EOF
     echo "HOSTKEY_FP=\"$fp\"" >> "$STATE/guest.env"
     [ "$(g sudo -n cat /sys/class/dmi/id/product_uuid)" = "$uuid" ] || fail "the guest's SMBIOS UUID is not the $uuid given to QEMU"
     { echo "qemu=$(qemu-system-x86_64 --version | head -n 1)"; echo "qemu_pid=$QEMU_PID"; echo "guest_uuid=$uuid"
-      echo "guest_host_keys=$fp"; echo "guest_resources=3 vCPU, 6144 MiB, 16 GiB qcow2 overlay (default cache=writeback: guest flushes reach the host file), KVM, user-mode network"
+      echo "guest_host_keys=$fp"; echo "guest_resources=3 vCPU, 6144 MiB, 16 GiB qcow2 overlay (cache=writeback: guest flushes reach the host file, unflushed guest writes may be lost at a SIGKILL), KVM, user-mode network"
       echo "ssh_after_s=$((SECONDS - t0))"; } | tee "$EVIDENCE/guest-controller.txt"
     pass "guest booted under KVM (QEMU pid $QEMU_PID, SMBIOS UUID $uuid); SSH after $((SECONDS - t0)) s"
     ;;
@@ -210,8 +256,16 @@ install)
     put "$A_TAR" "$B_TAR" "$STATE/verify-node-role.sh" "$REPO/operator/fit/reboot_guest.sh" \
         "$REPO/operator/fit/qaspa-fit-miner.service" "$REPO/testing/fixtures/pq_mining_h2_payout.json" "$ADMIN@127.0.0.1:"
     put "$FIXTURE" "$ADMIN@127.0.0.1:fixture"
-    g bash "$GHOME/reboot_guest.sh" install "$GHOME/reboot-evidence" "$GHOME/$(basename "$A_TAR")" "$A_SEAL" "$A_COMMIT" \
+    a_guest_tar=$GHOME/$(basename "$A_TAR")
+    g bash "$GHOME/reboot_guest.sh" install "$GHOME/reboot-evidence" "$a_guest_tar" "$A_SEAL" "$A_COMMIT" \
         || fail "guest install checks failed (see guest/reboot-checks.log)"
+    # Power cut during the install of A, right after its node-bin is placed and the unit published, then the resume.
+    ev=$GHOME/reboot-evidence/install-cut; t1=$SECONDS
+    power_cut install-cut "$ev" 300 install-cut "$a_guest_tar" "$A_SEAL" "$A_COMMIT"
+    g bash "$GHOME/reboot_guest.sh" install-after "$ev" "$a_guest_tar" "$A_SEAL" "$A_COMMIT" "$a_kaspad" \
+        || fail "install-cut: guest checks after the power cut failed (see guest/install-cut/reboot-checks.log)"
+    echo "[install-cut] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
+    summary "power cut during the install of A (node-bin placed, unit published, record not final)" "back in ${BACK} s; node-bin intact, the resumed install finished"
     cockpit_probe before-reboot "$a_page" "A"
     pass "A ${A_COMMIT:0:12} installed (sealed kaspad $a_kaspad, page $a_page); B ${B_COMMIT:0:12} (sealed kaspad $kaspad, page $page) copied for the update"
     ;;
@@ -222,7 +276,15 @@ reboot)
     B_GUEST_TAR=$GHOME/qaspa-node-role-$COMMIT.tar
     upd_args=("$A_COMMIT" "$A_SEAL" "$A_KASPAD" "$B_GUEST_TAR" "$B_SEAL" "$COMMIT" "$KASPAD_SHA")
 
-    # 1-2. An update A -> B unfinished at the reboot: switching (worker frozen), then finalizing (record), each retried.
+    # 0. Power cut during an update A -> B: B's node-bin just placed, the record at switching, the unit switched to B.
+    ev=$GHOME/reboot-evidence/update-cut; t1=$SECONDS
+    power_cut update-cut "$ev" 300 upd-cut switching "${upd_args[@]}"
+    g bash "$GHOME/reboot_guest.sh" upd-cut-after "$ev" switching "${upd_args[@]}" || fail "update-cut: guest checks after the power cut failed"
+    cockpit_probe after-update-cut "$A_PAGE" "A: published again by the update B -> A"
+    echo "[update-cut] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
+    summary "power cut during an update at switching (B's node-bin just placed)" "back in ${BACK} s; B intact and running from the boot, the retry finished the update"
+
+    # 1-2. An update A -> B unfinished at the reboot: switching (worker parked), then finalizing (record), each retried.
     for stage in switching finalizing; do
         ev=$GHOME/reboot-evidence/update-$stage
         g bash "$GHOME/reboot_guest.sh" upd-before "$ev" "$stage" "${upd_args[@]}" || fail "update-$stage: guest checks before the reboot failed"
@@ -236,7 +298,7 @@ reboot)
         summary "update interrupted at $stage" "back in ${BACK} s; retry completed, node on sealed B"
     done
 
-    # 3-4. An operation frozen in flight at a clean reboot.
+    # 3-4. An operation parked in flight at a clean reboot.
     for stage in submitted running; do
         ev=$GHOME/reboot-evidence/$stage
         g bash "$GHOME/reboot_guest.sh" before "$ev" "$COMMIT" "$KASPAD_SHA" "$stage" || fail "$stage: guest checks before the reboot failed"
@@ -259,14 +321,14 @@ reboot)
     cut=$STATE/power-inflight.out
     g bash "$GHOME/reboot_guest.sh" inflight "$ev" > "$cut" 2>&1 &
     submitter=$!
-    deadline=$((SECONDS + 60))
+    deadline=$((SECONDS + 120))
     until grep -q '^QASPA-POWER-CUT ' "$cut"; do
         kill -0 "$submitter" 2>/dev/null || fail "power: the detached submission ended without its marker: $(tail -n 3 "$cut")"
-        [ $SECONDS -lt $deadline ] || fail "power: no detached submission within 60 s"
+        [ $SECONDS -lt $deadline ] || fail "power: no parked in-flight submission within 120 s"
         sleep 0.02
     done
     kill -9 "$QEMU_PID"
-    log "power: SIGKILL sent to QEMU $QEMU_PID the moment the detached submission returned (boot ID before $before)"
+    log "power: SIGKILL sent to QEMU $QEMU_PID with the detached restart in flight, its worker parked at op-running (boot ID before $before)"
     pkill -P "$submitter" 2>/dev/null || true; kill "$submitter" 2>/dev/null || true; wait "$submitter" 2>/dev/null || true
     submit=$(sed -n 's/^QASPA-POWER-CUT //p' "$cut" | head -n 1)
     inf_op=$(python3 -I -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["operation"],sort_keys=True,separators=(",",":")))' "$submit") \
@@ -277,7 +339,7 @@ reboot)
     g "rm -rf '$ev' && mkdir -p '$ev' && tar -C '$ev' -xf -" < "$STATE/power-evidence.tar" || fail "power: could not restore the recorded state"
     printf '%s
 ' "$submit" | g "cat > '$ev/op-inflight-submit.json'"
-    { echo "inf=$inf"; echo "inf_worker=qaspa-operator-op-$inf.service"; echo "inf_op=$inf_op"; echo "inf_submitted=True"; } \
+    { echo "inf=$inf"; echo "inf_worker=qaspa-operator-op-$inf.service"; echo "inf_op=$inf_op"; echo "inf_submitted=False"; } \
         | g "cat >> '$ev/before.env'"
     g bash "$GHOME/reboot_guest.sh" after "$ev" "$COMMIT" "$KASPAD_SHA" power || fail "power: guest checks after the power cut failed"
     [ "$(g systemctl is-enabled cockpit.socket)" = enabled ] || fail "power: cockpit.socket is not enabled after the power cut"
@@ -285,7 +347,15 @@ reboot)
     echo "[power] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
     summary "power loss (QEMU SIGKILL) after a finished operation, one in flight" "back in ${BACK} s; in-flight $(g "sed -n 's/^inflight_result=//p' '$ev/after.env'")"
 
-    # 6. The Bridge set up and running.
+    # 6. Power cut during a settings write: node.env written, before the restart and the final record.
+    ev=$GHOME/reboot-evidence/settings-cut; t1=$SECONDS
+    power_cut settings-cut "$ev" 180 cfg-cut "$COMMIT" "$KASPAD_SHA"
+    g bash "$GHOME/reboot_guest.sh" cfg-cut-after "$ev" "$COMMIT" "$KASPAD_SHA" || fail "settings-cut: guest checks after the power cut failed"
+    cockpit_probe after-settings-cut "$PAGE_SHA" B
+    echo "[settings-cut] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
+    summary "power cut during config set (node.env written, before the restart)" "back in ${BACK} s; new revision kept and applied by the boot"
+
+    # 7. The Bridge set up and running.
     ev=$GHOME/reboot-evidence/bridge
     g bash "$GHOME/reboot_guest.sh" bridge-before "$ev" "$COMMIT" "$KASPAD_SHA" || fail "bridge: guest checks before the reboot failed"
     before=$(boot_id); t1=$SECONDS
@@ -297,11 +367,33 @@ reboot)
     summary "Bridge set up and running" "back in ${BACK} s; Bridge active from the boot, Stratum listening"
     ;;
 
+browser)
+    qemu_alive || fail "the guest is not running"
+    boot=$(g cat /proc/sys/kernel/random/boot_id)
+    last=$(sed -n 's/^\[bridge\] boot_id_after=//p' "$EVIDENCE/reboot-controller.txt" | tail -n 1)
+    [ -n "$last" ] && [ "$boot" = "$last" ] || fail "the guest is on boot $boot, not on the boot after the last reboot (${last:-none recorded})"
+    t1=$SECONDS
+    ssh_cmd=$(printf '%q ' ssh "${OPTS[@]}" -p "$SSH_PORT" "$ADMIN@127.0.0.1")
+    set +e
+    FIT_ADMIN_PASSWORD=$ADMIN_PW python "$REPO/operator/fit/reboot_browser.py" --url "https://127.0.0.1:$WEB_PORT" --admin-user "$ADMIN" \
+        --expect-commit "$COMMIT" --boot-id "$boot" --ssh "$ssh_cmd" --evidence "$EVIDENCE/browser" > "$EVIDENCE/browser-after-reboot.log" 2>&1
+    rc=$?
+    set -e
+    cat "$EVIDENCE/browser-after-reboot.log"
+    [ "$rc" = 0 ] || fail "browser journey after the reboot: exit $rc, $(grep -m 1 '^FAIL' "$EVIDENCE/browser-after-reboot.log" || tail -n 3 "$EVIDENCE/browser-after-reboot.log")"
+    result=$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["result"], r["browser"], r.get("admin_access_path"))' "$EVIDENCE/browser/fit-receipt.json") \
+        || fail "browser journey after the reboot: no readable receipt"
+    [[ "$result" == PASS* ]] || fail "browser journey after the reboot: receipt $result"
+    echo "[browser] boot_id=$boot journey_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
+    summary "browser journey after the last reboot" "$result; $((SECONDS - t1)) s"
+    pass "browser journey on boot $boot (after the last reboot) through https://127.0.0.1:$WEB_PORT: $result ($((SECONDS - t1)) s)"
+    ;;
+
 down)
     if qemu_alive && gp true 2>/dev/null; then
         # shellcheck disable=SC2016  # expanded by the shell in the guest
         g 'sudo -n journalctl --list-boots --no-pager > reboot-evidence/journal-boots.txt 2>&1
-           for b in -6 -5 -4 -3 -2 -1; do sudo -n journalctl -b $b -u qaspa-node.service -u qaspa-bridge.service -u "qaspa-operator-op-*" --no-pager -n 400 > reboot-evidence/journal-boot$b.txt 2>&1; done
+           for b in -9 -8 -7 -6 -5 -4 -3 -2 -1; do sudo -n journalctl -b $b -u qaspa-node.service -u qaspa-bridge.service -u "qaspa-operator-op-*" --no-pager -n 400 > reboot-evidence/journal-boot$b.txt 2>&1; done
            sudo -n journalctl -b 0 -u qaspa-node.service -u qaspa-bridge.service -u "qaspa-operator-op-*" -u cockpit.service --no-pager -n 600 > reboot-evidence/journal-this-boot.txt 2>&1
            sudo -n journalctl -b 0 --no-pager -o short-monotonic | grep -E "Reached target|Started qaspa-node|Startup finished" > reboot-evidence/boot-timeline.txt 2>&1
            systemctl cat qaspa-node.service qaspa-bridge.service > reboot-evidence/units.txt 2>&1
@@ -318,5 +410,5 @@ down)
     if qemu_alive; then kill "$QEMU_PID"; log "the guest did not power off within 120 s; QEMU $QEMU_PID terminated"; fi
     pass "guest evidence collected; guest powered off"
     ;;
-*) fail "mode must be up, install, reboot or down" ;;
+*) fail "mode must be up, install, reboot, browser or down" ;;
 esac
