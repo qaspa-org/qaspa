@@ -151,7 +151,7 @@ impl TryFrom<&NetworkTypeT> for Prefix {
     type Error = NetworkIdError;
     fn try_from(value: &NetworkTypeT) -> Result<Self, Self::Error> {
         if let Ok(network) = NetworkId::try_cast_from(value) {
-            return Ok(network.into());
+            return Ok((*network).into());
         }
         if let Some(network) = value.as_string().and_then(|name| NetworkId::from_str(&name).ok()) {
             return Ok(network.into());
