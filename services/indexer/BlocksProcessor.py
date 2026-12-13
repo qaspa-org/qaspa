@@ -17,6 +17,7 @@ from models.TransactionBlock import TransactionBlock
 from models.Stealth import StealthOutput, SCRIPT_VERSION_STEALTH
 from stealth_enricher import StealthEnricher, is_stealth_output, get_script_type
 from config import config
+from kaspad.KaspadMultiClient import NoAvailableKaspadError
 from utils.Event import Event
 
 _logger = logging.getLogger(__name__)
@@ -144,6 +145,12 @@ class BlocksProcessor(object):
                                                  "includeBlocks": True
                                              },
                                              timeout=60)
+            error = resp["getBlocksResponse"].get("error")
+            if error:
+                # Not an idle poll: e.g. a replacement node that does not know this page's lowHash (raw ingestion runs
+                # ahead of the durable cursor). SourceFollower reconnects and resumes from the durable cursor.
+                raise NoAvailableKaspadError(f"getBlocks from lowHash {low_hash} failed: "
+                                             f"{error.get('message', error) if isinstance(error, dict) else error}")
 
             # if it's not synced, get the tiphash, which has to be found for getting synced
             if not self.synced:
