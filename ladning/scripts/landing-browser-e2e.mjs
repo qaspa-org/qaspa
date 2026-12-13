@@ -72,18 +72,6 @@ try {
     const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme: "dark" });
     const page = await context.newPage();
     const errors = await inspect(page, device);
-    // Reach the FAQ before the scroll-reveal has had a chance to finish.
-    const earlyFaq = page.getByRole("button", { name: "What makes Qaspa different?" });
-    await earlyFaq.focus();
-    assert(await earlyFaq.evaluate(button => {
-      const item = button.closest(".home-faq-item");
-      return document.activeElement === button && item &&
-        getComputedStyle(item).transform === "none" && Number(getComputedStyle(item).opacity) > 0;
-    }), "keyboard-focused FAQ is immediately revealed");
-    await page.keyboard.press("Enter");
-    assert.equal(await earlyFaq.getAttribute("aria-expanded"), "true");
-    await page.keyboard.press("Enter");
-    assert.equal(await earlyFaq.getAttribute("aria-expanded"), "false");
     await capture(page, device + "-dark");
     const faq = page.getByRole("button", { name: "What makes Qaspa different?" });
     await faq.click();
@@ -99,6 +87,30 @@ try {
     await page.waitForFunction(() => document.documentElement.dataset.themePreference === "system");
     assert.deepEqual(errors, [], device + ": browser errors");
     await context.close();
+  }
+  // Keep early focus/scroll from changing the animation history of the visual
+  // capture documents. Both viewport profiles still exercise keyboard access.
+  for (const [device, viewport] of [["desktop", { width: 1440, height: 1000 }], ["mobile", { width: 390, height: 844 }]]) {
+    const keyboard = await browser.newContext({viewport, colorScheme:"dark"});
+    try {
+      const page = await keyboard.newPage();
+      const errors = await inspect(page, device + "-keyboard");
+      // Reach the FAQ before the scroll-reveal has had a chance to finish.
+      const earlyFaq = page.getByRole("button", { name: "What makes Qaspa different?" });
+      await earlyFaq.focus();
+      assert(await earlyFaq.evaluate(button => {
+        const item = button.closest(".home-faq-item");
+        return document.activeElement === button && item &&
+          getComputedStyle(item).transform === "none" && Number(getComputedStyle(item).opacity) > 0;
+      }), "keyboard-focused FAQ is immediately revealed");
+      await page.keyboard.press("Enter");
+      assert.equal(await earlyFaq.getAttribute("aria-expanded"), "true");
+      await page.keyboard.press("Enter");
+      assert.equal(await earlyFaq.getAttribute("aria-expanded"), "false");
+      assert.deepEqual(errors, [], device + ": keyboard browser errors");
+    } finally {
+      await keyboard.close();
+    }
   }
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
   const page = await context.newPage();
