@@ -66,7 +66,7 @@ export function LiveDagPage({source=fetchDagSnapshot}:{source?:DagSource}={}) {
   const selected=snapshot&&selection?.genesis===snapshot.genesis?snapshot.blocks.find(b=>b.hash===selection.hash):undefined;
   const genesis=snapshot?.genesis;
   const select=useCallback((hash:string)=>{
-    if(genesis) setSelection(hash?{genesis,hash}:null);
+    if(genesis) { setSelection(hash?{genesis,hash}:null); setOffset(0); }
   },[genesis]);
   useEffect(()=>{
     if(selection&&!selected){setSelection(null);setOffset(0);}

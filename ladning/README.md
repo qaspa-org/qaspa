@@ -9,10 +9,11 @@ Use Node 22.19+ (CI uses Node 26.11.1 as in the donor) and pnpm 11.28.7.
 ```sh
 cd ladning
 pnpm install --frozen-lockfile
+pnpm kgi:install
 pnpm dev
 ```
 
-For release-like visual QA:
+For release-like visual QA (after both frozen installs above):
 
 ```sh
 pnpm typecheck
@@ -35,8 +36,11 @@ The complete original homepage component set was imported in the draft's first t
 
 ## Live BlockDAG (controlled DevNet only)
 
-The static landing requests only `GET /api/landing-dag` on its own origin. No direct node RPC, external data origin, credentials, or server-side Next runtime. The existing Go API registers the endpoint for a configured `pq-devnet-1` address profile with a valid expected genesis; it requires ready verified `kaspa-devnet` data. It returns at most 64 recent indexed blocks and level-zero parent links, a sampled indexed block count and observation timestamps. One shared API cache, three-second graph / thirty-second count sampling. The graph never claims mainnet or all-time mined blocks. Both views use the same renderer and poller.
+The static landing requests only `GET /api/landing-dag` on its own origin. No direct node RPC, external data origin, credentials, or server-side Next runtime. The existing Go API registers the endpoint for a configured `pq-devnet-1` address profile with a valid expected genesis; it requires ready verified `kaspa-devnet` data. It returns at most 64 recent indexed blocks and level-zero parent links, a sampled indexed block count and observation timestamps. One shared API cache, three-second graph / thirty-second count sampling. The graph never claims mainnet or all-time mined blocks. Both views mount the original Kaspa Graph Inspector canvas renderer: the same component and API adapter in compact preview and the separate static /dag/ page. Explore BlockDAG opens that page in a new tab. One poller per document; the shared server cache bounds node/index load.
 
 Production handoff (not a deployment): an operator must route the **exact** HTTPS path to the existing pilot API through authorized private connectivity, maintain existing request limits/TLS, verify /ready and the actual endpoint on the installed revision, then verify a newly mined block and real count. Do not expose the node or broad administrative API. Without the route/source the landing reports unavailable. Remove the route to roll back; no database migration.
 
 `pnpm e2e` uses explicit deterministic fixture HTTP only for browser qualification. The existing Services live-chain harness builds the landing, compares the real API against independent node headers and SQL, then renders the actual local DevNet stream and observes real mining. Its evidence is separate from fixture tests and from installed pilot qualification. See `../docs/plans/LANDING_LIVE_BLOCKDAG_PLAN.md`.
+
+
+Original KGI source and pinned dependencies: `vendor/kgi/UPSTREAM.json`, `vendor/kgi/README.md`, and ISC `LICENSE`. The 60-package runtime closure comes from the original npm lock; `pnpm kgi:install` installs it with `npm ci --ignore-scripts`. No CRA/MUI shell or replacement SVG renderer. The exact renderer is lazy-loaded in the browser, and the static route does not expose the node. Rust-indexer PR #95 preserves the Go API boundary; see the revised plan for candidate Explorer activity contracts.

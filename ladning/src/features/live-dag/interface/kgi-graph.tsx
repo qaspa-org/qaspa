@@ -23,16 +23,7 @@ export function KgiGraph({ snapshot, interactive, scale, offset, selected, onSel
   const projection = useRef(new KgiProjection());
   const latest = useRef<RendererFrame | null>(null);
   const select = useRef(onSelect);
-  const [dark, setDark] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
-
-  useEffect(() => {
-    const sync = () => setDark(document.documentElement.dataset.theme !== "light");
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(document.documentElement, {attributes:true, attributeFilter:["data-theme"]});
-    return () => observer.disconnect();
-  }, []);
 
   // Commit phase, not a render-phase mutation; preserve sprite IDs across polls.
   useEffect(() => {
@@ -45,9 +36,10 @@ export function KgiGraph({ snapshot, interactive, scale, offset, selected, onSel
     const element = host.current, view = canvas.current;
     if (!element || !view) return;
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const isDark = () => document.documentElement.dataset.theme !== "light";
     let instance: KgiRenderer;
     try {
-      instance = new KgiRenderer(view, interactive, dark, hash => select.current(hash), motion.matches);
+      instance = new KgiRenderer(view, interactive, isDark(), hash => select.current(hash), motion.matches);
     } catch {
       setUnavailable(true);
       return;
@@ -72,6 +64,8 @@ export function KgiGraph({ snapshot, interactive, scale, offset, selected, onSel
     });
     intersection.observe(element);
     const reduce = () => instance.setReducedMotion(motion.matches);
+    const themeObserver = new MutationObserver(() => { if (!contextLost && !disposed) instance.setTheme(isDark()); });
+    themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
     const lost = (event: Event) => {
       event.preventDefault();
       contextLost = true;
@@ -83,6 +77,7 @@ export function KgiGraph({ snapshot, interactive, scale, offset, selected, onSel
       contextLost = false;
       try {
         instance.restore();
+        instance.setTheme(isDark());
         resize();
         sync();
         setUnavailable(false);
@@ -102,13 +97,14 @@ export function KgiGraph({ snapshot, interactive, scale, offset, selected, onSel
       renderer.current = null;
       observer.disconnect();
       intersection.disconnect();
+      themeObserver.disconnect();
       document.removeEventListener("visibilitychange",sync);
       motion.removeEventListener("change",reduce);
       view.removeEventListener("webglcontextlost",lost);
       view.removeEventListener("webglcontextrestored",restored);
       instance.destroy();
     };
-  }, [interactive, dark]);
+  }, [interactive]);
 
   return <div ref={host} className="qaspa-kgi">
     <canvas ref={canvas} data-testid="dag-graph" role="img"

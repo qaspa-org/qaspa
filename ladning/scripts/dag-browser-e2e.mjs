@@ -3,141 +3,196 @@ import { writeFile } from "node:fs/promises";
 import { evidenceDirectory } from "./evidence-dir.mjs";
 import { chromium } from "playwright-core";
 import { startServer } from "./serve-export.mjs";
-import { dagFixture, hash } from "./dag-fixture.mjs";
+import { dagFixture } from "./dag-fixture.mjs";
 
 const live = process.env.LIVE_DAG_API;
 if (live && !/^http:\/\/127\.0\.0\.1:\d+$/.test(live)) throw new Error("Live qualification requires the local disposable API");
 const output = await evidenceDirectory(live?"dag-live":"dag-fixture");
 let step=0, outage=false, invalid=false, requests=0, inFlight=0, maxInFlight=0;
-let lastSnapshot=null;
+let measureSinglePage=false;
 const observed=[];
-function observe(snapshot){lastSnapshot=snapshot;observed.push(snapshot);if(observed.length>16)observed.shift();}
+function observe(snapshot){observed.push(snapshot);if(observed.length>24)observed.shift();}
 const {url,close}=await startServer({dagSource:async()=>{
-  requests++; inFlight++; maxInFlight=Math.max(maxInFlight,inFlight);
+  requests++; inFlight++;
+  if(measureSinglePage)maxInFlight=Math.max(maxInFlight,inFlight);
   try {
     if(outage) return {status:503,body:{status:"unavailable"}};
     if(invalid) return {status:200,body:{network:"wrong-network"}};
-    if(!live){observe(dagFixture(step));return {status:200,body:lastSnapshot};}
+    if(!live){const body=dagFixture(step);observe(body);return {status:200,body};}
     const r=await fetch(live+"/api/landing-dag",{signal:AbortSignal.timeout(10_000)});
     const body=await r.json();
     if(r.ok)observe(body);
     return {status:r.status,body};
   }finally{inFlight--;}
 }});
-let browser;
+const canvasSelector='canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]';
+const statusSelector='.qaspa-dag__status';
+const status=(page,value)=>page.locator(statusSelector+'[data-status="'+value+'"]');
 const evidence=[];
+const observeErrors=(page,errors)=>{
+  page.on("pageerror",error=>errors.push(error.message));
+  page.on("request",request=>{
+    if(/^https?:/.test(request.url())&&!request.url().startsWith(url+"/"))
+      errors.push("External request: "+request.url());
+  });
+};
+
+async function readGraph(page){
+  return page.evaluate(selector=>{
+    const canvas=document.querySelector(selector);
+    const count=document.querySelector('[data-testid="dag-count"]');
+    return canvas?.dataset.renderedGraph&&count
+      ? {...JSON.parse(canvas.dataset.renderedGraph), count:count.textContent, engine:canvas.dataset.engine}
+      : null;
+  },canvasSelector);
+}
+async function verifyGraph(page){
+  await page.locator(canvasSelector).waitFor({timeout:45_000});
+  for(let attempt=0;attempt<40;attempt++){
+    const graph=await readGraph(page);
+    if(graph){
+      const matching=observed.findLast(expected=>{
+        const hashes=new Set(expected.blocks.map(b=>b.hash));
+        const edges=expected.blocks.flatMap(b=>b.parents.filter(p=>hashes.has(p)).map(p=>p+":"+b.hash)).sort();
+        return JSON.stringify(graph.hashes)===JSON.stringify([...hashes].sort()) &&
+          JSON.stringify(graph.edges)===JSON.stringify(edges) &&
+          graph.count===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,",");
+      });
+      if(matching){assert.equal(graph.engine,"kaspa-graph-inspector");return graph;}
+    }
+    await page.waitForTimeout(100);
+  }
+  throw new Error("Actual KGI sprite census/count did not match a source response");
+}
+async function settled(page){
+  await page.waitForFunction(selector=>{
+    const c=document.querySelector(selector);
+    if(!c||c.dataset.animating!=="false"||!c.dataset.visibleBlocks)return false;
+    return JSON.parse(c.dataset.visibleBlocks).length>0;
+  },canvasSelector,{timeout:30_000});
+}
+let browser;
 try {
   browser=await chromium.launch({headless:true,args:["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]});
   const profiles=live?[["real-devnet",{width:1440,height:1000}]]:[["desktop",{width:1440,height:1000}],["mobile",{width:390,height:844}]];
   for(const [name,viewport] of profiles){
-    step=0;outage=false;invalid=false;
-    const context=await browser.newContext({viewport,deviceScaleFactor:1,reducedMotion:"reduce",isMobile:name==="mobile",hasTouch:name==="mobile"});
-    const page=await context.newPage();
+    step=0;outage=false;invalid=false;measureSinglePage=false;
+    const context=await browser.newContext({viewport,deviceScaleFactor:1,colorScheme:"dark",reducedMotion:"no-preference",isMobile:name==="mobile",hasTouch:name==="mobile"});
+    const preview=await context.newPage();
     const errors=[];
-    page.on("pageerror",error=>errors.push(error.message));
-    await page.goto(url,{waitUntil:"domcontentloaded"});
-    const section=page.locator("#live-blockdag");
-    const status=section.locator(".qaspa-dag__card .qaspa-dag__status");
+    observeErrors(preview,errors);
+    await preview.goto(url,{waitUntil:"domcontentloaded"});
+    const section=preview.locator("#live-blockdag");
     await section.scrollIntoViewIfNeeded();
-    await status.and(page.locator('[data-status="live"]')).waitFor({timeout:30_000});
-    const readGraph=async()=>page.evaluate(()=>({
-      count:document.querySelector('[data-testid="dag-count"]').textContent,
-      hashes:[...document.querySelectorAll("[data-block-hash]")].map(x=>x.getAttribute("data-block-hash")).sort(),
-      edges:[...document.querySelectorAll("[data-parent][data-child]")].map(x=>x.getAttribute("data-parent")+":"+x.getAttribute("data-child")).sort()
-    }));
-    async function verifyGraph(){
-      // Read exactly the response whose hashes are present in the DOM, not a racing fresh snapshot.
-      const graph=await readGraph();
-      const matching=observed.findLast(expected=>{
-        const set=new Set(expected.blocks.map(b=>b.hash));
-        const edges=expected.blocks.flatMap(b=>b.parents.filter(p=>set.has(p)).map(p=>p+":"+b.hash)).sort();
-        return JSON.stringify(graph.hashes)===JSON.stringify([...set].sort()) &&
-          JSON.stringify(graph.edges)===JSON.stringify(edges) &&
-          graph.count===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,",");
-      });
-      assert(matching,"rendered graph/count must match one actual accepted response");
-      return graph;
-    }
-    // No miner advances until the first snapshot is independently verified.
-    const initial=await verifyGraph();
+    await status(preview,"live").waitFor({timeout:30_000});
+    const initialPreview=await verifyGraph(preview);
+    await settled(preview);
+    await section.screenshot({path:new URL(name+"-kgi-preview.png",output).pathname,animations:"disabled",timeout:30_000});
+    const link=section.getByRole("link",{name:"Explore BlockDAG"});
+    assert.equal(await link.getAttribute("href"),"/dag/");
+    assert.equal(await link.getAttribute("target"),"_blank");
+    const opened=preview.waitForEvent("popup",{timeout:30_000});
+    await link.click();
+    const page=await opened;
+    observeErrors(page,errors);
+    await page.waitForURL("**/dag/");
+    await page.waitForLoadState("domcontentloaded");
+    await preview.close();
+    await page.waitForFunction(()=>document.visibilityState==="visible");
+    await status(page,"live").waitFor({timeout:30_000});
+    const initial=await verifyGraph(page);
+    assert.deepEqual(initial,initialPreview,"both documents use the same KGI snapshot while mining is paused");
+    assert.equal(await page.getByRole("dialog").count(),0);
+    assert.equal(await page.locator("header[data-global-header]").count(),0);
+    const graph=page.locator(canvasSelector);
+    assert.equal(await graph.count(),1);
+    await settled(page);
     const initialCount=BigInt(initial.count.replaceAll(",",""));
-    const expand=section.getByRole("button",{name:"Expand live BlockDAG"});
-    await expand.click();
-    const dialog=page.getByRole("dialog",{name:"Live BlockDAG explorer"});
-    await dialog.waitFor();
-    assert.equal(await page.getByTestId("dag-graph").count(),1);
-    assert.deepEqual(await readGraph(),initial);
-    await page.waitForFunction(()=> {
-      const graph=document.querySelector('[data-testid="dag-graph"]');
-      if(!graph) return false;
-      const bounds=graph.getBoundingClientRect();
-      return Math.abs(Number(graph.getAttribute("data-viewport-width"))-bounds.width)<1 &&
-        Math.abs(Number(graph.getAttribute("data-viewport-height"))-bounds.height)<1;
-    });
-    const before=await dialog.getByTestId("dag-graph").getAttribute("viewBox");
-    await dialog.getByRole("button",{name:"Zoom in",exact:true}).click();
-    assert.notEqual(await dialog.getByTestId("dag-graph").getAttribute("viewBox"),before);
-    await dialog.getByRole("button",{name:"Pan left",exact:true}).click();
-    await dialog.getByRole("button",{name:"Back to latest"}).click();
-    assert.equal(await dialog.getByTestId("dag-graph").getAttribute("viewBox"),before);
-    const block=dialog.locator('[data-block-hash][data-visible="true"][role="button"]').last();
-    const selectedHash=await block.getAttribute("data-block-hash");
-    assert(selectedHash);
-    if(name==="mobile") {
-      const bounds=await block.boundingBox();
-      assert(bounds && bounds.width>=40,"mobile block must be large enough for touch");
-      await block.tap();
-    } else {
-      await block.focus();
-      await page.keyboard.press("Enter");
-    }
-    assert.match(await dialog.getByTestId("dag-details").innerText(),new RegExp(selectedHash));
-    await page.screenshot({path:new URL(name+"-dag-expanded.png",output).pathname,animations:"disabled"});
-    await page.keyboard.press("Escape");
-    await dialog.waitFor({state:"hidden"});
-    await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Expand live BlockDAG");
-    await section.screenshot({path:new URL(name+"-dag-preview.png",output).pathname,animations:"disabled"});
+    const beforeScale=await graph.getAttribute("data-scale");
+    await page.getByRole("button",{name:"Zoom in",exact:true}).click();
+    await page.waitForFunction(s=>document.querySelector('canvas[data-engine="kaspa-graph-inspector"]').dataset.scale!==s,beforeScale);
+    await page.getByRole("button",{name:"Pan left",exact:true}).click();
+    await page.getByRole("button",{name:"Back to latest"}).click();
+    await settled(page);
+    const centers=JSON.parse(await graph.getAttribute("data-visible-blocks"));
+    const chosen=centers.find(b=>b.x>30&&b.x<viewport.width-30)??centers[0];
+    const box=await graph.boundingBox();
+    assert(box&&chosen,"actual KGI sprite positions available");
+    // Use the original Pixi hit target, not a simulated DOM node.
+    if(name==="mobile") await page.touchscreen.tap(box.x+chosen.x,box.y+chosen.y);
+    else await page.mouse.click(box.x+chosen.x,box.y+chosen.y);
+    await page.getByTestId("dag-details").waitFor();
+    assert.match(await page.getByTestId("dag-details").innerText(),new RegExp(chosen.hash));
+    await page.getByRole("button",{name:"Close block details"}).click();
+    await page.getByRole("combobox",{name:"Inspect block"}).selectOption(chosen.hash);
+    assert.match(await page.getByTestId("dag-details").innerText(),new RegExp(chosen.hash));
+    await page.getByRole("button",{name:"Back to latest"}).click();
+    await settled(page);
+    await page.screenshot({path:new URL(name+"-kgi-full-dark.png",output).pathname,animations:"disabled",timeout:30_000});
+    await page.getByRole("button",{name:"Dark theme"}).click();
+    await page.waitForFunction(s=>document.querySelector(s)?.dataset.theme==="light",canvasSelector);
+    await settled(page);
+    await verifyGraph(page);
+    await page.screenshot({path:new URL(name+"-kgi-full-light.png",output).pathname,animations:"disabled",timeout:30_000});
+    await page.getByRole("button",{name:"Light theme"}).click();
+    await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
+    await settled(page);
+    const beforeMotion=Number(await graph.getAttribute("data-motion-count"));
+    const initialX=await graph.getAttribute("data-timeline-x");
+    // Start measuring only after closing the other document. One poller per
+    // document, not a fictitious global singleton across browser tabs.
+    for(let i=0;i<100&&inFlight;i++)await page.waitForTimeout(100);
+    assert.equal(inFlight,0);
+    measureSinglePage=true;
     if(live){
       assert(process.env.LIVE_DAG_START_MINING);
       await writeFile(process.env.LIVE_DAG_START_MINING,"ready\n");
     }else step=1;
-    await page.waitForFunction(old=>[...document.querySelectorAll("[data-block-hash]")].some(n=>!old.includes(n.getAttribute("data-block-hash"))),initial.hashes,{timeout:90_000});
+    await page.waitForFunction(({s,old})=>{
+      const raw=document.querySelector(s)?.dataset.renderedGraph;
+      return raw&&JSON.parse(raw).hashes.some(h=>!old.includes(h));
+    },{s:canvasSelector,old:initial.hashes},{timeout:90_000});
+    await page.waitForFunction(({s,old})=>Number(document.querySelector(s)?.dataset.motionCount)>old,
+      {s:canvasSelector,old:beforeMotion},{timeout:20_000});
+    await settled(page);
+    if(!live)assert.notEqual(await graph.getAttribute("data-timeline-x"),initialX,"original KGI timeline moves for a new group");
     await page.waitForFunction(old=>BigInt(document.querySelector('[data-testid="dag-count"]').textContent.replaceAll(",",""))>BigInt(old),String(initialCount),{timeout:100_000});
-    const next=await verifyGraph();
-    if(!live)assert(next.hashes.includes(hash(5)));
-    const retained=await readGraph();
+    const next=await verifyGraph(page);
+    assert(next.hashes.some(h=>!initial.hashes.includes(h)));
+    const retained=await readGraph(page);
     outage=true;
-    await status.and(page.locator('[data-status="delayed"]')).waitFor({timeout:30_000});
-    // Old data is visibly delayed, not erased or silently labeled live.
-    if(!live)assert.deepEqual(await readGraph(),retained);
-    else await verifyGraph();
+    await status(page,"delayed").waitFor({timeout:30_000});
+    if(!live)assert.deepEqual(await readGraph(page),retained);
+    else await verifyGraph(page);
     outage=false;
-    await status.and(page.locator('[data-status="live"]')).waitFor({timeout:40_000});
-    await verifyGraph();
+    await status(page,"live").waitFor({timeout:40_000});
+    await verifyGraph(page);
     if(!live) {
       invalid=true;
-      await status.and(page.locator('[data-status="delayed"]')).waitFor({timeout:30_000});
-      await verifyGraph();
+      await status(page,"delayed").waitFor({timeout:30_000});
+      await verifyGraph(page);
       invalid=false;
-      await status.and(page.locator('[data-status="live"]')).waitFor({timeout:30_000});
-      // Simulate document visibility transitions in a real browser without relying on headless tab scheduling.
+      await status(page,"live").waitFor({timeout:30_000});
       await page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>true});document.dispatchEvent(new Event("visibilitychange"));});
-      await status.and(page.locator('[data-status="delayed"]')).waitFor();
+      await status(page,"delayed").waitFor();
       const pausedRequests=requests;
       await page.waitForTimeout(3500);
       assert.equal(requests,pausedRequests,"hidden page must not poll");
       await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
-      await status.and(page.locator('[data-status="live"]')).waitFor();
-      assert(requests>pausedRequests,"visible page resumes immediately");
+      await status(page,"live").waitFor();
+      assert(requests>pausedRequests);
+      await page.emulateMedia({reducedMotion:"reduce"});
+      await settled(page);
     }
     const dim=await page.evaluate(()=>({width:innerWidth,doc:document.documentElement.scrollWidth}));
     assert(dim.doc<=dim.width+1,JSON.stringify(dim));
     assert.deepEqual(errors,[]);
+    measureSinglePage=false;
     await context.close();
-    evidence.push({profile:name,initialBlocks:initial.hashes.length,initialEdges:initial.edges.length,initialCount:String(initialCount),source:live?"real loopback DevNet API":"deterministic test fixture"});
-    console.log("DAG browser PASS",name,evidence.at(-1));
+    evidence.push({profile:name,engine:initial.engine,initialBlocks:initial.hashes.length,initialEdges:initial.edges.length,initialCount:String(initialCount),source:live?"real loopback DevNet API":"deterministic test fixture",originalMotion:true,separateRoute:true});
+    console.log("KGI browser PASS",name,evidence.at(-1));
   }
-  assert.equal(maxInFlight,1,"one non-overlapping data source per active page");
+  assert.equal(maxInFlight,1,"one non-overlapping poller in a single document");
   await writeFile(new URL(live?"dag-live-result.json":"dag-result.json",output),JSON.stringify({result:"PASS",evidence,requests,maxInFlight},null,2));
 } finally {
   await browser?.close();

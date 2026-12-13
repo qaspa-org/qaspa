@@ -23,8 +23,14 @@ async function inspect(page, label) {
   await page.goto(url, { waitUntil: "networkidle" });
   await page.locator("h1").waitFor();
   await page.locator('#live-blockdag .qaspa-dag__status[data-status="live"]').waitFor();
-  assert.equal(await page.locator("[data-block-hash]").count(),4);
-  assert.equal(await page.locator("[data-parent][data-child]").count(),4);
+  await page.locator("#live-blockdag").scrollIntoViewIfNeeded();
+  const graph=page.locator('canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]');
+  await graph.waitFor({timeout:30_000});
+  const data=JSON.parse(await graph.getAttribute("data-rendered-graph"));
+  const expected=dagFixture();
+  assert.deepEqual(data.hashes,expected.blocks.map(b=>b.hash).sort());
+  assert.deepEqual(data.edges,expected.blocks.flatMap(b=>b.parents.map(p=>p+":"+b.hash)).sort());
+  assert.equal(await page.getByRole("link",{name:"Explore BlockDAG"}).getAttribute("href"),"/dag/");
   assert.match(await page.locator("h1").innerText(), /quantum era/);
   const broken = await page.evaluate(() => [...document.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute("href")).filter(href => href !== "#" && !document.getElementById(href.slice(1))));
   assert.deepEqual(broken, [], label + ": broken anchors");

@@ -593,6 +593,10 @@ export default class TimelineContainer extends PIXI.Container {
         }).sort(),
     });
 
+    isAnimating = () => Tween.hasActiveTweens(this) ||
+        Object.values(this.blockKeysToBlockSprites).some(sprite => Tween.hasActiveTweens(sprite)) ||
+        Object.values(this.edgeKeysToEdgeSprites).some(sprite => Tween.hasActiveTweens(sprite));
+
     getVisibleBlockCenters = () => Object.entries(this.blockKeysToBlockSprites).flatMap(([key, sprite]) => {
         const point = sprite.getGlobalPosition();
         return point.x >= 0 && point.x < this.getDisplayWidth() &&
