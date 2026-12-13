@@ -2,7 +2,7 @@
 // @ts-nocheck - third-party source kept unchanged; it predates our noUncheckedIndexedAccess setting.
 /**
  * FoldText from React Bits (https://reactbits.dev, registry item
- * FoldText-TS-CSS) by David Haz, copied unchanged apart from these headers.
+ * FoldText-TS-CSS) by David Haz, adapted to keep server text visible.
  * License: MIT + Commons Clause. It is used here as part of an application;
  * the component itself must not be sold or redistributed standalone. Full
  * license text: ./LICENSE.md. See also NOTICE.
@@ -133,7 +133,6 @@ const FoldText = ({
             className="fold-text-piece"
             data-fold-hinge={safeHinge}
             data-fold-style="blinds"
-            style={startsFolded ? { opacity: 0 } : undefined}
           >
             <span className="fold-text-slat" data-fold-text={content}>
               {content}
@@ -148,7 +147,6 @@ const FoldText = ({
             data-fold-hinge={safeHinge}
             data-fold-style={safeStyle}
             data-fold-text={content}
-            style={startsFolded ? { opacity: 0 } : undefined}
           >
             {content}
           </span>
@@ -188,6 +186,7 @@ const FoldText = ({
     if (!elements.length) return undefined;
 
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion) return undefined;
     const { axis, sign, origin } = hingeConfig;
     const slats = SLATS[axis];
     const unfoldEase = gsap.parseEase(reduceMotion ? 'power1.out' : ease) || gsap.parseEase('power3.out');

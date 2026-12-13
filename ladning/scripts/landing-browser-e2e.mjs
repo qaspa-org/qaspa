@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
+import { evidenceDirectory } from "./evidence-dir.mjs";
 import { chromium } from "playwright-core";
 import { startServer } from "./serve-export.mjs";
 
 const { url, close } = await startServer();
-const out = new URL("../visual-qa/", import.meta.url);
-await mkdir(out, { recursive: true });
+const out = await evidenceDirectory("landing");
 const evidence = [];
 const browser = await chromium.launch({ headless: true, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 
@@ -95,6 +95,32 @@ try {
   assert.equal(await page.locator(".rr-home-count [aria-hidden=true]").first().textContent(), "1.5M+");
   assert.deepEqual(errors, []);
   await context.close();
+  const withoutJS = await browser.newContext({javaScriptEnabled:false, viewport:{width:1440,height:1000}});
+  const staticPage = await withoutJS.newPage();
+  await staticPage.goto(url);
+  const hidden = await staticPage.evaluate(()=>[...document.querySelectorAll(".fold-text-piece, .rr-home-compare h2, .rr-home-compare__col, .rr-home-evidence h2")].filter(el=>{
+    for(let node=el;node;node=node.parentElement){
+      const style=getComputedStyle(node);
+      if(style.visibility==="hidden"||Number(style.opacity)===0||style.display==="none")return true;
+    }
+    return false;
+  }).length);
+  assert.equal(hidden,0,"server content visible without JS");
+  assert.equal(await staticPage.getByRole("navigation",{name:"Primary navigation"}).getByRole("link",{name:"Protocol",exact:true}).getAttribute("href"),"#protocol");
+  await withoutJS.close();
+  const denied = await browser.newContext({reducedMotion:"reduce",colorScheme:"dark",viewport:{width:1440,height:1000}});
+  await denied.addInitScript(()=>{Object.defineProperty(window,"localStorage",{configurable:true,get(){throw new DOMException("denied","SecurityError");}});});
+  const themePage=await denied.newPage();
+  await themePage.goto(url);
+  await themePage.getByRole("button",{name:"Dark theme"}).click();
+  await themePage.getByRole("button",{name:"Light theme"}).click();
+  await themePage.emulateMedia({colorScheme:"light"});
+  await themePage.waitForFunction(()=>document.documentElement.dataset.theme==="light"&&document.documentElement.dataset.themePreference==="system");
+  const nav=themePage.getByRole("navigation",{name:"Primary navigation"}).getByRole("link",{name:"Protocol",exact:true});
+  await nav.focus();
+  await themePage.keyboard.press("Enter");
+  await themePage.waitForURL("**/#protocol");
+  await denied.close();
   await writeFile(new URL("result.json", out), JSON.stringify({ result: "PASS", captures: evidence, checks: ["anchors", "video disabled", "headings", "donor copy", "responsive overflow", "images", "FAQ", "theme persistence and system", "reduced motion", "browser console", "no external requests"] }, null, 2));
   console.log("Landing browser E2E PASS", evidence);
 } finally {

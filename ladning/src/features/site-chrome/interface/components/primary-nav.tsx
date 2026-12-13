@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import RubberSegment from "../../../../../vendor/react-bits/rubber-segment";
+import { useEffect, useRef, useState } from "react";
 
 const items = [
   { value: "ownership", label: "Ownership" },
@@ -10,69 +9,57 @@ const items = [
   { value: "faq", label: "FAQ" },
 ] as const;
 
-function Nav({ size, className }: { size: "sm" | "md"; className?: string }): React.ReactElement {
-  // null until the first scroll-position read, so the pill never flashes on the
-  // wrong item (or all of them) before landing on the real one.
+// Real fragment links work with no JS, assistive activation, copied links and
+// modifier-clicks. The visual selection is only presentation.
+function Nav({ size }: { size: "sm" | "md" }): React.ReactElement {
   const [active, setActive] = useState<string | null>(null);
-
-  // Sections that are in page order; the active one is the last whose top has
-  // passed the reading line. Clicks lock the highlight until the scroll settles
-  // so the pill moves once instead of hopping through every section in between.
   const lockUntil = useRef(0);
-
-  useLayoutEffect(() => {
+  useEffect(() => {
     let frame = 0;
+    let settle: ReturnType<typeof setTimeout> | undefined;
     const update = () => {
       frame = 0;
-      if (performance.now() < lockUntil.current) return;
+      clearTimeout(settle);
+      const remaining = lockUntil.current - performance.now();
+      if (remaining > 0) {
+        settle = setTimeout(update, remaining);
+        return;
+      }
       const line = window.innerHeight * 0.6;
-      let current: string = items[0].value;
+      let current: string | null = null;
       for (const item of items) {
-        const el = document.getElementById(item.value);
-        if (el && el.getBoundingClientRect().top <= line) current = item.value;
+        const element = document.getElementById(item.value);
+        if (element && element.getBoundingClientRect().top <= line) current = item.value;
       }
       setActive(current);
     };
-    const onScroll = () => {
-      if (!frame) frame = requestAnimationFrame(update);
-    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
     update();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    window.addEventListener("hashchange", schedule);
     return () => {
-      window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
-      if (frame) cancelAnimationFrame(frame);
+      clearTimeout(settle);
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("hashchange", schedule);
     };
   }, []);
-
-  if (active === null) return <div aria-hidden="true" className={size === "md" ? "h-9" : "h-7"} />;
-
-  return (
-    <RubberSegment
-      className={className}
-      aria-label="Page sections"
-      items={[...items]}
-      value={active}
-      size={size}
-      radius={12}
-      trackColor="rgba(79, 216, 245, 0.08)"
-      thumbColor="#c9ff7d"
-      textColor="#cfeaf2"
-      activeTextColor="#08121c"
-      onChange={(value) => {
+  return <div className="qaspa-nav__links" data-size={size}>
+    {items.map(({value,label}) => <a key={value} href={"#" + value}
+      aria-current={active === value ? "location" : undefined}
+      onClick={event => {
+        if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
         setActive(value);
         lockUntil.current = performance.now() + 900;
-        document.getElementById(value)?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }}
-    />
-  );
+      }}>{label}</a>)}
+  </div>;
 }
 
 export function PrimaryNav(): React.ReactElement {
   return <nav aria-label="Primary navigation" className="qaspa-nav relative flex items-center"><Nav size="md" /></nav>;
 }
-
 export function CompactPrimaryNav(): React.ReactElement {
   return <nav aria-label="Mobile navigation" className="qaspa-nav flex justify-center border-t border-cyan-200/10 px-2 py-2 lg:hidden"><Nav size="sm" /></nav>;
 }
