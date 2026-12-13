@@ -100,3 +100,52 @@ These are the only Rusty Kaspa crates upstream names. Addresses, consensus-core,
 **Fix budget used:** 2 files, 21 handwritten lines added / 24 removed (`Cargo.toml` +4/−3, `mapping/src/transactions.rs` +17/−21), plus the regenerated lockfile. This is well inside the I0 budget (250–500).
 
 **I0.3 result: PASS (compiles with local crates, toolchain 1.96.0 in the nested workspace, no root upgrade, no second Kaspa graph).**
+
+## I0.5 SQL shape
+
+**Inputs.** Goose migrations `services/api/db/migrations/001..004` (tree `45f21aa2f6e8`, identical on master/#55/#84), `services/api/db/sqlc/{schema.sql,queries/*.sql}`, Go handwritten SQL under `services/api/**`, the Python writer at #84 (`BlocksProcessor.py`, `VirtualChainProcessor.py`, `TxAddrMappingUpdater.py`, `helper/KeyValueStore.py`, `models/*`), and upstream `database/migrations/schema/up.sql` (schema_version 23, unchanged v2.3.0→beta) plus `database/src/{models,query}`.
+
+**Consumer count (source query analysis at #84).** For each writer-owned relation: `git grep -w -E "(FROM|JOIN|INTO|UPDATE) +<rel>"` over the sqlc queries, plus the handwritten Go files that name it.
+
+| Relation | sqlc query refs | Go files (non-test) | Python writer refs |
+|---|---:|---:|---:|
+| blocks | 12 | 7 | 33 |
+| block_parents | 1 | 2 | 3 |
+| transactions | 13 | 4 | 34 |
+| transaction_blocks | 4 | 3 | 2 |
+| tx_inputs | 8 | 2 | 15 |
+| tx_outputs | 6 | 3 | 19 |
+| utxos | 8 | 3 | 2 |
+| address_tx | 6 | 3 | 4 |
+| stealth_outputs | 14 | 3 | 17 |
+| tx_id_address_mapping / vars | 0 / 0 (vars read by `cmd/api/ready.go`) | 0 / 1 | 4 / 1 |
+
+Every Go query keys on lowercase-hex `VARCHAR(64)` hashes and on the Qaspa column names.
+
+**Relation and field coverage (A = keep the Goose schema, adapt the SQLx writer).**
+
+| Qaspa relation (Goose) | What the Python writer stores | Upstream v2.3.x layout | A: writer adaptation required (I2/I3) |
+|---|---|---|---|
+| `blocks` | hex PK; version; daa/blue score; `blue_work` hex; merkle roots; `utxo_commitment`; `pruning_point`; `timestamp`; `bits`; `nonce NUMERIC(20,0)`; `difficulty` (verbose); `selected_parent_hash`; `is_chain_block` only from acceptance | BYTEA keys; `nonce`/`blue_work` BYTEA; no `difficulty`/`is_chain_block`; extra `transaction_ids`, `merge_set_*` arrays | Hex encoding, NUMERIC nonce, verbose `difficulty` (also read by #90's info endpoint), chain flag owned by acceptance (F19, F35) |
+| `block_parents` | `(block_hash, parent_hash, parent_level)`, all levels, PK `(block_hash,parent_hash)`, FK→blocks | `block_parent`, level 0 only, no level column, no FK | Map every level with `parent_level`, keep the first level on PK conflict (F20) |
+| `transactions` | hex txID PK; `hash` (witness/full); `subnetwork_id` full 40-hex; `mass` = verbose compute mass (gRPC tag 4) incl. 0, NOT NULL; `block_time`; `version`/`lock_time`/`gas` model defaults 0; payload not written; acceptance columns (`is_accepted`, `accepting_block_hash`, `accepting_block_blue_score`, `accepting_block_time`) | BYTEA; compressed subnetwork (NULL for native); `mass` 0→NULL INTEGER; `version` 0→NULL; one representative `block_hash`; composite `inputs[]`/`outputs[]` | Keep the current written values and defaults exactly (F21, F22, F27); acceptance columns only in the accepted unit (F34, F35) |
+| `transaction_blocks` | every `(txID, block_hash)` appearance, incl. a tx repeated in later blocks; PK + both FKs | **none**; `blocks.transaction_ids` array + single `transactions.block_hash` | Keep `transaction_blocks` as the one all-appearances relation (F21). Its 4 sqlc queries (blocks.sql:95/101, transactions.sql:38/44) stay unchanged. |
+| `tx_inputs` | `BIGSERIAL id` (the mapper's `last_id_counter_inputs` range), `input_index INT`, prevout hash/`INT` index, `signature_script`, `sig_op_count INT`, `sequence BIGINT` | Composite element: SMALLINT index/prevout index, no `sequence`, `compute_budget`/`covenant_id` | Separate rows, INT widths, `sequence`; the surrogate id ordering is a mapper contract (F24, F41) |
+| `tx_outputs` | `BIGSERIAL id`, `output_index INT`, `amount BIGINT`, script bytes, **`script_version`**, **`script_type` enum** (incl. `pubkey_mldsa_hash`), canonical address **with prefix**, spend columns only from acceptance | Composite element: SMALLINT index, script bytes **without version**, address via `payload_to_string()` (prefix stripped), covenant fields | Script version + class + prefixed canonical address (I0.4 measures this), checked amount; spend columns from acceptance (F23, F25, F38) |
+| `utxos`, `address_tx`, `stealth_outputs` (+004 `is_accepted`) | accepted-only projections, written in the acceptance transaction | **none** (`addresses_transactions` is a raw address→tx index without amounts or direction) | Ported accepted-effect SQL in the one acceptance transaction (F36–F40) |
+| `tx_id_address_mapping` | raw address lookup with durable id counters/overflow | `addresses_transactions` (closest analogue, different keys) | Keep the Qaspa table and mapper semantics (F41–F43) |
+| `vars` | Qaspa keys (identity, `raw_last_block_hash`, `vspc_last_start_hash`, coverage, capabilities, mapper counters) | `vars` with `schema_version`, `block_checkpoint`, `vcp_checkpoint` | Qaspa keys only; never write upstream `schema_version`/checkpoint keys (F06, F34, F44–F46; U08/U09) |
+| `mldsa_anchors`, `mldsa_delegations`, `network_info` | not written | none | unchanged, outside the writer |
+
+**B (upstream physical layout + minimal Qaspa fields), as estimated by source/query analysis:**
+- A new Goose schema plus a full rebuild.
+- Every hash column changes from hex `VARCHAR` to `BYTEA`, so all ~72 sqlc query references across 9 relations change, plus their Go DTO/handler encoding.
+- New columns are still needed for script version/class, `sequence`, `lock_time`/`gas`, `parent_level`, `difficulty`, chain flag and acceptance metadata.
+- The `utxos`/`address_tx`/`stealth_outputs`/`tx_id_address_mapping` projections are still needed: upstream has no analogue.
+- A GIN index on `blocks.transaction_ids` would be needed, and the four `transaction_blocks` queries rewritten as array lookups.
+
+B cannot reuse the upstream insert SQL unchanged, because the composite arrays lack Qaspa fields. It adds a Go/API change surface that the plan forbids except for "narrowly affected" queries, and it needs a fresh-DB cutover. It is neither smaller nor safer. Nothing indicates it is materially faster; that would need G6 measurement.
+
+**Decision: A** (keep the Goose schema, adapt the SQLx models/queries), the plan's default. No physical schema change and no migration. B is rejected on source/query analysis. **Isolated SQL probe: NOT RUN (not needed).** The decision does not depend on query timing, and A changes no schema. Touched upstream files under A: `database/src/models/*` (field seam: hex hash type, Qaspa rows), `database/src/query/{insert,select,upsert,misc,delete}.rs` (Qaspa tables; caller transaction), `database/src/client.rs` (no auto-DDL, schema-range check, writer lock/fence). Upstream `common.rs` batch/bind helpers and the SQLx pool are reused. `migrations/schema/*.sql` stay reference-only.
+
+**I0.5 result: PASS (decision A recorded; no schema change, single Goose owner).**
