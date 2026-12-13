@@ -6,7 +6,7 @@ import { startServer } from "./serve-export.mjs";
 import { dagFixture } from "./dag-fixture.mjs";
 
 const live = process.env.LIVE_DAG_API;
-if (live && !/^http:\/\/127\.0\.0\.1:\d+$/.test(live)) throw new Error("Live qualification requires the local disposable API");
+if (live && (!/^http:\/\/127\.0\.0\.1:\d+$/.test(live)||!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.LIVE_DAG_SOCKET??""))) throw new Error("Live qualification requires the local disposable API and Socket.IO server");
 const output = await evidenceDirectory(live?"dag-live":"dag-fixture");
 let step=0, outage=false, invalid=false, missingSupply=false, requests=0, inFlight=0, maxInFlight=0;
 let measureSinglePage=false;
@@ -158,7 +158,7 @@ try {
     await page.getByTestId("dag-details").waitFor();
     assert.match(await page.getByTestId("dag-details").innerText(),new RegExp(chosen.hash));
     await page.getByRole("button",{name:"Close block details"}).click();
-    await page.getByRole("button",{name:"Choose a block"}).click();
+    await page.locator(".qaspa-dag-full__inspect summary").click();
     await page.getByRole("combobox",{name:"Inspect block"}).selectOption(chosen.hash);
     assert.match(await page.getByTestId("dag-details").innerText(),new RegExp(chosen.hash));
     await page.getByRole("button",{name:"Back to latest"}).click();
@@ -179,6 +179,7 @@ try {
     for(let i=0;i<100&&inFlight;i++)await page.waitForTimeout(100);
     assert.equal(inFlight,0);
     measureSinglePage=true;
+    const eventsBeforeMining=socketEvents();
     if(live){
       assert(process.env.LIVE_DAG_START_MINING);
       await writeFile(process.env.LIVE_DAG_START_MINING,"ready\n");
@@ -192,7 +193,7 @@ try {
     await settled(page);
     if(!live)assert.notEqual(await graph.getAttribute("data-timeline-x"),initialX,"original KGI timeline moves for a new group");
     const next=await verifyGraph(page);
-    if(live&&process.env.LIVE_DAG_SOCKET)assert(socketEvents()>0,"real node Socket.IO block events reached browser");
+    if(live)assert(socketEvents()>eventsBeforeMining,"real node Socket.IO block events reached browser after mining started");
     assert(next.hashes.some(h=>!initial.hashes.includes(h)));
     const retained=await readGraph(page);
     outage=true;

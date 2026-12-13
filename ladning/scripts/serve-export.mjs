@@ -43,8 +43,8 @@ export async function startServer({ port = 0, dagSource, liveSocket } = {}) {
       if(liveSocket){
         const upstream=new WebSocket(liveSocket.replace(/^http/,"ws")+request.url);
         const buffered=[];
-        upstream.on("open",()=>{for(const data of buffered)upstream.send(data);buffered.length=0;});
-        client.on("message",data=>{if(upstream.readyState===WebSocket.OPEN)upstream.send(data);else if(buffered.length<8)buffered.push(data);else client.close();});
+        upstream.on("open",()=>{for(const [data,binary] of buffered)upstream.send(data,{binary});buffered.length=0;});
+        client.on("message",(data,binary)=>{if(upstream.readyState===WebSocket.OPEN)upstream.send(data,{binary});else if(buffered.length<8)buffered.push([data,binary]);else client.close();});
         upstream.on("message",(data,binary)=>{if(!binary&&String(data).startsWith('42["new-block",'))socketEvents++;if(client.readyState===WebSocket.OPEN)client.send(data,{binary});});
         upstream.on("error",()=>client.close());upstream.on("close",()=>client.close());
         client.on("close",()=>upstream.close());client.on("error",()=>upstream.close());
