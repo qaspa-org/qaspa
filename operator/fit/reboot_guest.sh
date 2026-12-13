@@ -247,7 +247,7 @@ upd-before | upd-after)
         [ "$code" = 3 ] && [[ "$msg" == *unfinished* ]] && [ "$(rsha "$UNIT_FILE")" = "$unit_before" ] \
             && [ "$(rsha "$INSTANCE")" = "$inst_before" ] && [ "$(prop InvocationID)" = "$inv_before" ] \
             || fail "$1: same-A reinstall during the unfinished update: exit $code $out"
-        pass "$1: same-A reinstall is refused (exit 3, '$(field operation.message <<<"$out" | cut -c1-90)…'); unit, record and invocation unchanged"
+        pass "$1: same-A reinstall is refused (exit 3, '$(cut -c1-110 <<<"${msg# }")…'); unit, record and invocation unchanged"
     }
     if [ "$MODE" = upd-before ]; then
         wait_ready "before-$STAGE" 120

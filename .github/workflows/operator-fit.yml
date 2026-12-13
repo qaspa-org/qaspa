@@ -133,8 +133,6 @@ jobs:
             echo "controller_tree=$(git rev-parse 'HEAD^{tree}')"
             echo "artifact_commit=$QASPA_EXPECT_COMMIT"
             echo "artifact_seal=$QASPA_EXPECT_SEAL"
-            echo "artifact_a_commit=$A_COMMIT"
-            echo "artifact_a_seal=$A_SEAL"
             echo "image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
             echo "virt=$(systemd-detect-virt || true)"
             echo "kernel=$(uname -srm)"
