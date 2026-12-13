@@ -425,6 +425,7 @@ export default class TimelineContainer extends PIXI.Container {
 
                 // Exit early if the y coordinates are exactly the same
                 if (toY === previousToY && fromY === previousFromY) {
+                    this.updateEdgeSprite(edgeSprite, blockSize, marginX, fromX, toX, fromY, toY);
                     return;
                 }
 
@@ -592,10 +593,18 @@ export default class TimelineContainer extends PIXI.Container {
         }).sort(),
     });
 
+    getVisibleBlockCenters = () => Object.entries(this.blockKeysToBlockSprites).flatMap(([key, sprite]) => {
+        const point = sprite.getGlobalPosition();
+        return point.x >= 0 && point.x < this.getDisplayWidth() &&
+            point.y >= 0 && point.y < this.getDisplayHeight()
+            ? [{hash: this.blockKeysToBlocks[key].blockHash, x: point.x, y: point.y}]
+            : [];
+    });
+
     getDisplayHeight = () => this.application.renderer.screen.height;
     getDisplayWidth = () => this.application.renderer.screen.width;
 
-    setTargetDAAScore = (targetDAAScore: number) => {
+    setTargetDAAScore = (targetDAAScore: bigint) => {
         this.targetDAAScore = targetDAAScore;
         this.recalculateTargetHeight();
         this.moveTimelineContainer();

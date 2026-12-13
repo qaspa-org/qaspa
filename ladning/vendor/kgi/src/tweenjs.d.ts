@@ -1,4 +1,4 @@
-/// <reference types="createjs-lib" />
+// Original KGI declaration; independent of the discarded application shell.
 
 declare module '@createjs/tweenjs' {
     export class Ease {

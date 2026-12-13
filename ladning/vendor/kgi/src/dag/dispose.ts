@@ -10,7 +10,8 @@ export function disposeObject(object: PIXI.DisplayObject): void {
         for (const child of object.removeChildren()) disposeObject(child);
     }
     if (object instanceof PIXI.Text) object.destroy({ children: false, texture: true, baseTexture: true });
-    else object.destroy({ children: false });
+    else if (object instanceof PIXI.Container) object.destroy({ children: false });
+    else object.destroy();
 }
 export function disposeChildren(container: PIXI.Container): void {
     for (const child of container.removeChildren()) disposeObject(child);

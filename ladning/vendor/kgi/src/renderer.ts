@@ -1,0 +1,179 @@
+// Hosting adapter for the original KGI renderer, not an alternative renderer.
+import * as PIXI from "pixi.js-legacy";
+import { Ticker } from "@createjs/core";
+import { Tween } from "@createjs/tweenjs";
+import TimelineContainer from "./dag/TimelineContainer";
+import { releaseBlockTextures } from "./dag/BlockSprite";
+import { releaseHeightTextures } from "./dag/HeightSprite";
+import { updateTheme } from "./dag/EdgeSprite";
+import { disposeObject } from "./dag/dispose";
+import { setTheme, theme } from "./dag/Theme";
+import type { BlocksAndEdgesAndHeightGroups } from "./model/BlocksAndEdgesAndHeightGroups";
+
+export type RendererFrame = {
+    graph: BlocksAndEdgesAndHeightGroups;
+    selected: string | null;
+    offset: number;
+    scale: number;
+};
+
+function applyQaspaTheme(dark: boolean) {
+    setTheme(dark ? "dark" : "light");
+    const palette = theme.components;
+    palette.dag.backgroundColor = dark ? 0x0a1723 : 0xf1f8fa;
+    // Neutral is deliberately not a blue/red consensus classification.
+    palette.block.gray.color.main = dark ? 0x7de7ff : 0xc3e4eb;
+    palette.block.gray.color.contrastText = 0x102033;
+    palette.block.gray.color.highlight = dark ? 0xc9ff7d : 0x187b88;
+    palette.block.gray.border.color = dark ? 0x254f63 : 0x8db7bf;
+    palette.edge.normal.color = dark ? 0x608c9c : 0x68909d;
+    palette.height.color.contrastText = dark ? 0xa8c1cd : 0x475569;
+    updateTheme();
+}
+
+/** One KGI scene per document. The source/controller belongs to the consumer. */
+export class KgiRenderer {
+    private app: PIXI.Application;
+    private timeline: TimelineContainer;
+    private frame: RendererFrame | null = null;
+    private scale: number;
+    private active = false;
+    private disposed = false;
+    private lastAnimating = false;
+    private reducedMotion: boolean;
+    private readonly canvas: HTMLCanvasElement;
+
+    constructor(canvas: HTMLCanvasElement, private readonly interactive: boolean, dark: boolean,
+        private readonly select: (hash: string) => void, reducedMotion: boolean) {
+        this.canvas = canvas;
+        this.reducedMotion = reducedMotion;
+        this.scale = interactive ? 0.6 : 0.95;
+        applyQaspaTheme(dark);
+        Ticker.timingMode = Ticker.RAF;
+        Ticker.paused = true;
+        this.app = new PIXI.Application({
+            view: canvas, width: 1, height: 1, autoStart: false,
+            autoDensity: true, resolution: Math.min(window.devicePixelRatio || 1, 2),
+            backgroundColor: theme.components.dag.backgroundColor,
+            antialias: true, sharedTicker: false,
+        });
+        this.timeline = this.makeTimeline();
+        canvas.dataset.engine = "kaspa-graph-inspector";
+        this.app.ticker.add(this.reportMotion);
+    }
+
+    private makeTimeline(): TimelineContainer {
+        const timeline = new TimelineContainer(this.app, this.interactive);
+        timeline.setScaleGetter(() => this.scale);
+        if (this.interactive) {
+            timeline.setBlockClickedListener(block => this.select(block.blockHash));
+        }
+        this.app.stage.addChild(timeline);
+        return timeline;
+    }
+
+    private reportMotion = () => {
+        const animating = Tween.hasActiveTweens(this.timeline);
+        if (animating !== this.lastAnimating) {
+            this.lastAnimating = animating;
+            this.canvas.dataset.animating = String(animating);
+        }
+        // Diagnostics come from actual sprites and transforms. Publish only
+        // while the original timeline moves, or at the final settled frame.
+        if (animating || this.canvas.dataset.timelineX !== String(this.timeline.x)) {
+            this.canvas.dataset.timelineX = String(this.timeline.x);
+        }
+    };
+
+    private destroyTimeline() {
+        Tween.removeAllTweens();
+        this.app.stage.removeChild(this.timeline);
+        disposeObject(this.timeline);
+        releaseBlockTextures(this.app);
+        releaseHeightTextures(this.app);
+    }
+
+    resize(width: number, height: number) {
+        if (this.disposed || width < 1 || height < 1) return;
+        const w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height));
+        if (w === this.app.screen.width && h === this.app.screen.height) return;
+        this.destroyTimeline();
+        this.app.renderer.resize(w, h);
+        this.timeline = this.makeTimeline();
+        this.apply();
+    }
+
+    // Pixi restores its context; KGI's generated textures need a fresh scene.
+    restore() {
+        if (this.disposed) return;
+        this.destroyTimeline();
+        this.timeline = this.makeTimeline();
+        this.apply();
+    }
+
+    setActive(active: boolean) {
+        if (this.disposed) return;
+        const changed = active !== this.active;
+        this.active = active;
+        Ticker.paused = !active || this.reducedMotion;
+        if (!active) this.app.stop();
+        else {
+            if (changed) this.apply();
+            this.app.start();
+        }
+    }
+
+    setReducedMotion(reduced: boolean) {
+        this.reducedMotion = reduced;
+        Ticker.paused = !this.active || reduced;
+        if (reduced) this.settle();
+    }
+
+    update(frame: RendererFrame) {
+        this.frame = frame;
+        this.apply();
+    }
+
+    private settle() {
+        if (this.reducedMotion) Tween.tick(1000, false);
+        this.reportMotion();
+        if (this.active) this.app.render();
+    }
+
+    private apply() {
+        if (this.disposed || !this.frame || this.app.screen.width <= 1 || this.app.screen.height <= 1) return;
+        // Keep the last frame while the preview is off screen. No per-block
+        // allocation or drawing is necessary until it is visible again.
+        if (!this.active) return;
+        const {graph, selected, offset, scale} = this.frame;
+        if (graph.blocks.length === 0) return;
+        const scaleChanged = this.scale !== scale;
+        this.scale = scale;
+        const first = graph.heightGroups[0].height;
+        const last = graph.heightGroups[graph.heightGroups.length - 1].height;
+        const rightMargin = Math.min(theme.components.dag.headMinRightMargin, this.app.screen.width / 5);
+        const slots = this.timeline.getVisibleSlotAmountAfterHalfTheScreen(rightMargin);
+        const target = Math.max(first, Math.min(last, last - slots + offset));
+        const selectedBlock = graph.blocks.find(block => block.blockHash === selected) ?? null;
+        if (scaleChanged || target !== this.timeline.getTargetHeight()) this.timeline.setTargetHeight(target, graph);
+        this.timeline.setBlocksAndEdgesAndHeightGroups(graph, selectedBlock);
+        this.timeline.setTargetBlock(selectedBlock);
+        if (scaleChanged) this.timeline.recalculatePositions();
+        this.canvas.dataset.renderedGraph = JSON.stringify(this.timeline.getRenderedGraph());
+        this.canvas.dataset.scale = String(this.scale);
+        this.settle();
+    }
+
+    destroy() {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.app.stop();
+        Ticker.paused = true;
+        this.app.ticker.remove(this.reportMotion);
+        this.destroyTimeline();
+        this.app.destroy(false, { children: true });
+        delete this.canvas.dataset.renderedGraph;
+        delete this.canvas.dataset.timelineX;
+        delete this.canvas.dataset.animating;
+    }
+}

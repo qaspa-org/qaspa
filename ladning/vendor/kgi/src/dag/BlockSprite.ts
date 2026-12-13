@@ -157,6 +157,7 @@ export default class BlockSprite extends PIXI.Container {
 
             const highlight = this.buildHighlight();
             disposeChildren(this.highlightContainer);
+            this.currentHighlight = highlight;
             this.highlightContainer.addChild(highlight);
         }
         this.isBlockSizeInitialized = true;
