@@ -218,6 +218,19 @@ def test_primary_fails_and_secondary_is_valid():
     assert used(c) == "secondary"
 
 
+def test_the_endpoint_in_use_is_logged_once_per_change(caplog):
+    """The integrated recovery check proves which source served the index from these lines (not from startup)."""
+    caplog.set_level("INFO", logger="kaspad.KaspadMultiClient")
+    primary, secondary = FakeNode("primary"), FakeNode("secondary")
+    c = client(primary, secondary)
+    assert [used(c), used(c)] == ["primary", "primary"]
+    primary.up = False
+    assert used(c) == "secondary"
+    using = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Using kaspad ")]
+    assert [m.split(" (")[0] for m in using] == ["Using kaspad primary:1", "Using kaspad secondary:1"]
+    assert "session primary-1" in using[0] and "session secondary-1" in using[1]
+
+
 def test_both_endpoints_unavailable():
     primary, secondary = FakeNode("primary"), FakeNode("secondary")
     c = client(primary, secondary)

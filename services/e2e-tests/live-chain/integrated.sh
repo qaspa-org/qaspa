@@ -685,9 +685,15 @@ same_chain_replacement() {
     wait_for "$SYNC_DEADLINE" "A, B and C share one DAG" same_dag A B C
     stop_pids "$indexer"
     start_indexer_on indexer-replace.log "127.0.0.1:$C_RPC" "127.0.0.1:$A_RPC"
-    local p=$indexer before after
+    local p=$indexer before after mark
+    local using_c="Using kaspad 127.0.0.1:$C_RPC (" using_a="Using kaspad 127.0.0.1:$A_RPC ("
     wait_for "$INDEX_DEADLINE" "indexer on C (first endpoint) at the sink" indexed
     wait_for 60 "indexer loop on C" grep -q 'Indexer loop ready' "$work/indexer-replace.log"
+    # C is the active source: the last endpoint that served a verified operation (KaspadMultiClient) is C, not A
+    wait_for 60 "a verified operation served by C" grep -Fq "$using_c" "$work/indexer-replace.log"
+    [ "$(grep -o 'Using kaspad [^ ]* (' "$work/indexer-replace.log" | tail -n 1)" = "$using_c" ] \
+        || fail "C was not the indexer's active source before it stopped: $(grep 'Using kaspad' "$work/indexer-replace.log")"
+    mark=$(wc -l <"$work/indexer-replace.log")
     before=$(cursor_daa)
     stop_node C
     mine_blocks A 5
@@ -698,6 +704,8 @@ same_chain_replacement() {
         fail "the replacement source was not used"
     fi
     [ "$(grep -c 'Indexer loop ready' "$work/indexer-replace.log")" = 1 ] || fail "the indexer restarted"
+    grep -Fq "$using_a" < <(tail -n "+$((mark + 1))" "$work/indexer-replace.log") \
+        || fail "the indexer did not switch its active source from C to A"
     after=$(cursor_daa)
     [ "$after" -gt "$before" ] || fail "the cursor did not advance on the replacement ($before -> $after)"
     echo "   C stopped under the running indexer (pid $p); continued on A, cursor DAA $before -> $after"

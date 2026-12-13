@@ -53,6 +53,7 @@ class KaspadMultiClient(object):
         self.stored_block = lambda block_hash: False  # is this block in the index (same chain up to it)?
         self.status = "unavailable"  # "" when an endpoint is usable, else the best reason none is
         self._classifications = 0  # sequence of initialize_all passes; a pass publishes only over older ones
+        self._active = None  # "host:port" of the endpoint that served the last successful operation
 
     def __get_kaspad(self):
         for k in self.kaspads:
@@ -224,6 +225,10 @@ class KaspadMultiClient(object):
                     result = await body(stream.request)
                 if getattr(k, "generation", None) != generation or k.state != "ok":
                     raise SessionChanged(f"kaspad {k.kaspad_host}:{k.kaspad_port} was reclassified")
+                endpoint = f"{k.kaspad_host}:{k.kaspad_port}"
+                if endpoint != self._active:  # the source in use changed: say which one served a verified operation
+                    self._active = endpoint
+                    _logger.info("Using kaspad %s (session %s, first verified operation: %s)", endpoint, session, what)
                 return result
             except SessionChanged as exc:
                 _logger.warning("kaspad %s:%s changed during %s (%s); reverifying", k.kaspad_host, k.kaspad_port,
