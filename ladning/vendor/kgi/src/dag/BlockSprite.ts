@@ -1,4 +1,5 @@
 import * as PIXI from "pixi.js-legacy";
+import { disposeChildren, disposeChild } from "./dispose";
 import { Ease, Tween } from "@createjs/tweenjs";
 import { Block } from "../model/Block";
 import { BlockColorConst, BlockColor } from "../model/BlockColor";
@@ -8,9 +9,19 @@ import { chunkSubstr } from "../common/tools";
 //const blockColors: { [color: string]: number } = {"gray": 0xf5faff, "red": 0xfc606f, "blue": 0xb4cfed};
 //const highlightColors: { [color: string]: number } = {"gray": 0x78869e, "red": 0x9e4949, "blue": 0x49849e};
 //const blockRoundingRadius = 10;
-const blockTextures: { [key: string]: PIXI.RenderTexture } = {};
+const textureCaches = new WeakMap<PIXI.Application, Record<string, PIXI.RenderTexture>>();
+export function releaseBlockTextures(application: PIXI.Application) {
+    const cache = textureCaches.get(application);
+    if (cache) for (const texture of Object.values(cache)) texture.destroy(true);
+    textureCaches.delete(application);
+}
 
 const blockTexture = (application: PIXI.Application, blockSize: number, blockColor: BlockColor): PIXI.RenderTexture => {
+    let blockTextures = textureCaches.get(application);
+    if (!blockTextures) {
+        blockTextures = {};
+        textureCaches.set(application, blockTextures);
+    }
     const resolution = application.renderer.resolution;
     const key = `${blockSize}-${blockColor}-${resolution}`
     if (!blockTextures[key]) {
@@ -25,6 +36,7 @@ const blockTexture = (application: PIXI.Application, blockSize: number, blockCol
             resolution: resolution,
         }
         blockTextures[key] = application.renderer.generateTexture(graphics, textureOptions);
+        graphics.destroy();
     }
 
     return blockTextures[key];
@@ -140,11 +152,11 @@ export default class BlockSprite extends PIXI.Container {
             this.currentSprite.texture = blockTexture(this.application, blockSize, this.blockColor);
 
             this.currentText = this.buildText(blockSize);
-            this.textContainer.removeChildren();
+            disposeChildren(this.textContainer);
             this.textContainer.addChild(this.currentText);
 
             const highlight = this.buildHighlight();
-            this.highlightContainer.removeChildren();
+            disposeChildren(this.highlightContainer);
             this.highlightContainer.addChild(highlight);
         }
         this.isBlockSizeInitialized = true;
@@ -168,19 +180,19 @@ export default class BlockSprite extends PIXI.Container {
             const oldText = this.currentText;
             this.currentText = this.buildText(this.blockSize);
             if (!oldText) {
-                this.textContainer.removeChildren();
+                disposeChildren(this.textContainer);
                 this.textContainer.addChild(this.currentText);
             } else {
                 this.currentText.alpha = 0.0;
                 this.textContainer.addChild(this.currentText);
                 Tween.get(this.currentText)
                     .to({alpha: 1.0}, 300)
-                    .call(() => this.textContainer.removeChild(oldText!));
+                    .call(() => disposeChild(this.textContainer, oldText!));
             }
 
             Tween.get(this.currentSprite)
                 .to({alpha: 1.0}, 500)
-                .call(() => this.spriteContainer.removeChild(oldSprite));
+                .call(() => disposeChild(this.spriteContainer, oldSprite));
         }
     }
 
@@ -196,9 +208,9 @@ export default class BlockSprite extends PIXI.Container {
             if (oldHighlight.alpha > 0.0 && this.highlightContainer.alpha > 0.0) {
                 Tween.get(oldHighlight)
                 .to({alpha: 0.0}, 300)
-                .call(() => this.highlightContainer.removeChild(oldHighlight));
+                .call(() => disposeChild(this.highlightContainer, oldHighlight));
             } else {
-                this.highlightContainer.removeChildren();
+                disposeChildren(this.highlightContainer);
             }
 
             this.currentHighlight = this.buildHighlight();

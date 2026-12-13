@@ -15,6 +15,7 @@ import { Edge } from "../model/Edge";
 import { HeightGroup } from "../model/HeightGroup";
 import { BlockColorConst } from "../model/BlockColor";
 import { theme } from "./Theme";
+import { disposeChild } from "./dispose";
 
 export default class TimelineContainer extends PIXI.Container {
     private readonly application: PIXI.Application;
@@ -26,16 +27,17 @@ export default class TimelineContainer extends PIXI.Container {
     private readonly blockKeysToBlockSprites: { [blockKey: string]: BlockSprite } = {};
     private readonly edgeKeysToEdgeSprites: { [edgeKey: string]: EdgeSprite } = {};
 
+    private readonly edgeMotionTargets = new WeakMap<EdgeSprite, { fromY: number; toY: number }>();
     private currentBlocksAndEdgesAndHeightGroups: BlocksAndEdgesAndHeightGroups | null = null;
 
     private blockKeysToBlocks: { [key: string]: Block } = {};
     private edgeKeysToEdges: { [key: string]: Edge } = {};
     private heightKeysToHeightGroups: { [key: string]: HeightGroup } = {};
     private targetHeight: number = -1;
-    private targetDAAScore: number = 0;
+    private targetDAAScore: bigint = 0n;
 
     private blockClickedListener: (block: Block) => void;
-    private daaScoreClickedListener: (daaScore: number) => void;
+    private daaScoreClickedListener: (daaScore: bigint) => void;
     private scaleGetter: () => number;
 
     constructor(application: PIXI.Application, interactive: boolean) {
@@ -43,6 +45,7 @@ export default class TimelineContainer extends PIXI.Container {
 
         this.application = application;
         this.interactive = interactive;
+        this.interactiveChildren = interactive;
 
         this.blockClickedListener = () => {
             // Do nothing
@@ -116,7 +119,7 @@ export default class TimelineContainer extends PIXI.Container {
             .filter(([heightKey, _]) => !heightKeysInBlocks[heightKey])
             .forEach(([heightKey, sprite]) => {
                 delete this.heightKeysToHeightSprites[heightKey];
-                this.heightContainer.removeChild(sprite);
+                disposeChild(this.heightContainer, sprite);
             });
 
         // Remove no-longer relevant block sprites
@@ -124,7 +127,7 @@ export default class TimelineContainer extends PIXI.Container {
             .filter(([blockKey, _]) => !this.blockKeysToBlocks[blockKey])
             .forEach(([blockKey, sprite]) => {
                 delete this.blockKeysToBlockSprites[blockKey];
-                this.blockContainer.removeChild(sprite);
+                disposeChild(this.blockContainer, sprite);
             });
 
 
@@ -133,7 +136,9 @@ export default class TimelineContainer extends PIXI.Container {
             .filter(([edgeKey, _]) => !this.edgeKeysToEdges[edgeKey])
             .forEach(([edgeKey, sprite]) => {
                 delete this.edgeKeysToEdgeSprites[edgeKey];
-                this.edgeContainer.removeChild(sprite);
+                const motion = this.edgeMotionTargets.get(sprite);
+                if (motion) Tween.removeTweens(motion);
+                disposeChild(this.edgeContainer, sprite);
             });
 
         // Update existing block sprites
@@ -364,7 +369,7 @@ export default class TimelineContainer extends PIXI.Container {
                     if (!wasBlockSpriteSizeSet || !animate) {
                         blockSprite.y = targetY;
                     } else {
-                        Tween.get(blockSprite).to({ y: targetY }, 500, Ease.quadOut);
+                        Tween.get(blockSprite, { override: true }).to({ y: targetY }, 500, Ease.quadOut);
                     }
                 }
             });
@@ -390,6 +395,8 @@ export default class TimelineContainer extends PIXI.Container {
                 const fromX = this.calculateBlockSpriteX(edge.fromHeight, blockSize, marginX);
                 const toX = this.calculateBlockSpriteX(edge.toHeight, blockSize, marginX);
 
+                const oldMotion = this.edgeMotionTargets.get(edgeSprite);
+                if (oldMotion) Tween.removeTweens(oldMotion);
                 if (!animate) {
                     this.updateEdgeSprite(edgeSprite, blockSize, marginX, fromX, toX, fromY, toY);
                     return;
@@ -431,6 +438,7 @@ export default class TimelineContainer extends PIXI.Container {
                     const toY = event.target.target.toY;
                     this.updateEdgeSprite(edgeSprite, blockSize, marginX, fromX, toX, fromY, toY);
                 };
+                this.edgeMotionTargets.set(edgeSprite, tween);
                 Tween.get(tween, { onChange: onChange }).to({ fromY: fromY, toY: toY }, 500, Ease.quadOut);
             });
     }
@@ -480,7 +488,7 @@ export default class TimelineContainer extends PIXI.Container {
     }
 
     private calculateBlockSize = (rendererHeight: number): number => {
-        return Math.floor(rendererHeight * this.scaleGetter() / theme.components.timeline.maxBlocksPerHeight);
+        return Math.max(1, Math.floor(rendererHeight * this.scaleGetter() / theme.components.timeline.maxBlocksPerHeight));
     }
 
     private calculateMarginX = (blockSize: number): number => {
@@ -522,9 +530,10 @@ export default class TimelineContainer extends PIXI.Container {
             // screen-length. Otherwise, just set it the x
             const targetX = rendererWidth / 2 - blockSpriteXForTargetHeight;
             if (Math.abs(this.x - targetX) < rendererWidth) {
-                Tween.get(this).to({ x: targetX }, 500, Ease.quadOut);
+                Tween.get(this, { override: true }).to({ x: targetX }, 500, Ease.quadOut);
                 return;
             }
+            Tween.removeTweens(this);
             this.x = targetX;
         }
     }
@@ -572,6 +581,17 @@ export default class TimelineContainer extends PIXI.Container {
 
     getTargetHeight = () => this.targetHeight;
 
+    // Read the actual scene objects, not the input DTO. Useful for QA and
+    // accessible diagnostics without exposing a mutable renderer singleton.
+    getRenderedGraph = () => ({
+        hashes: Object.keys(this.blockKeysToBlockSprites).map(key => this.blockKeysToBlocks[key].blockHash).sort(),
+        edges: Object.keys(this.edgeKeysToEdgeSprites).map(key => {
+            const edge = this.edgeKeysToEdges[key];
+            return this.blockKeysToBlocks[this.buildBlockKey(edge.toBlockId)].blockHash + ":" +
+                this.blockKeysToBlocks[this.buildBlockKey(edge.fromBlockId)].blockHash;
+        }).sort(),
+    });
+
     getDisplayHeight = () => this.application.renderer.screen.height;
     getDisplayWidth = () => this.application.renderer.screen.width;
 
@@ -587,7 +607,7 @@ export default class TimelineContainer extends PIXI.Container {
         this.blockClickedListener = blockClickedListener;
     }
 
-    setDAAScoreClickedListener = (daaScoreClickedListener: (daaScore: number) => void) => {
+    setDAAScoreClickedListener = (daaScoreClickedListener: (daaScore: bigint) => void) => {
         this.daaScoreClickedListener = daaScoreClickedListener;
     }
 

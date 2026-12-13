@@ -1,6 +1,7 @@
 import { TextStyleFontWeight } from "pixi.js-legacy";
 import { ThemeType, ThemeTypeConst } from "../model/ThemeType";
-import { ThemeOptions } from "@mui/material";
+// The landing consumes the original renderer theme, not the MUI application shell.
+type ThemeOptions = Record<string, unknown>;
 
 export interface BasePaletteColor {
     main: number;

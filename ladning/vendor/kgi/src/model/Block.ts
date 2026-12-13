@@ -6,7 +6,7 @@ export type Block = {
     timestamp: number,
     parentIds: number[],
     height: number,
-    daaScore: number,
+    daaScore: bigint,
     heightGroupIndex: number,
     selectedParentId: number | null,
     color: BlockColor,

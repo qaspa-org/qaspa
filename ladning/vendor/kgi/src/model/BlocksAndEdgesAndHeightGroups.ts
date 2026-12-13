@@ -54,11 +54,11 @@ function getMaxHeight(data: BlocksAndEdgesAndHeightGroups): number {
     return height;
 }
 
-export function getHeightGroupDAAScore(data: BlocksAndEdgesAndHeightGroups, height: number): number {
-  var score = 0;
+export function getHeightGroupDAAScore(data: BlocksAndEdgesAndHeightGroups, height: number): bigint {
+  var score = 0n;
   for (let block of data.blocks) {
     if (block.height === height) {
-        if (block.isInVirtualSelectedParentChain || score === 0) {
+        if (block.isInVirtualSelectedParentChain || score === 0n) {
           score = block.daaScore;
         }
     }
@@ -66,7 +66,7 @@ export function getHeightGroupDAAScore(data: BlocksAndEdgesAndHeightGroups, heig
   return score;
 }
 
-export function getDAAScoreGroupHeight(data: BlocksAndEdgesAndHeightGroups, daaScore: number): number {
+export function getDAAScoreGroupHeight(data: BlocksAndEdgesAndHeightGroups, daaScore: bigint): number {
     const minHeight = getMinHeight(data);
     const maxHeight = getMaxHeight(data);
     for (let i =  minHeight; i <= maxHeight; i++) {
