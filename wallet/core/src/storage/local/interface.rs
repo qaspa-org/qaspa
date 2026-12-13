@@ -1512,8 +1512,31 @@ mod tests {
             let artifact = store.wallet_export(secret, WalletExportOptions { include_transactions: false }).await?;
             super::super::super::wallet::durable::publish_new(&folder.join("capacity.wallet"), |file| Ok(file.write_all(&artifact)?))?;
             let inventory = store.payment_keys(secret).await?;
+            let keys = inventory
+                .keys()
+                .iter()
+                .map(|key| {
+                    let state = match key.state() {
+                        KeyState::Fresh => "fresh".to_string(),
+                        KeyState::Retired => "retired".to_string(),
+                        KeyState::Allocated(operation) => format!("allocated to {operation}"),
+                    };
+                    Ok(serde_json::json!([
+                        key.address(&inventory.batch(key.batch)?.chain)?.to_string(),
+                        format!("{:?}", key.role),
+                        key.batch,
+                        state
+                    ]))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let batches = inventory
+                .batches()
+                .iter()
+                .map(|batch| serde_json::json!([batch.id, batch.digest().as_slice().to_hex()]))
+                .collect::<Vec<_>>();
             let manifest = serde_json::json!({
                 "profile": payment_keys::pq_profile().network_name(),
+                "cli_keys_projection": { "keys": keys, "batches": batches },
                 "synthetic_cancelled_records": 1024,
                 "key_count": inventory.keys().len(),
                 "next_batch": inventory.batches().iter().map(|batch| batch.id + 1).max().unwrap_or(0),
@@ -1541,7 +1564,7 @@ mod tests {
                     let store = create_a(dir.path()).await?;
                     let secret = pw("a");
                     let inventory = payment_keys::capacity_fixture(keys, payments);
-                    let commitments = inventory.keys().iter().map(|key| key.commitment).collect::<Vec<_>>();
+                    let expected_keys = summary(&inventory);
                     let originals = originals_digest(&inventory);
                     let start = Instant::now();
                     store
@@ -1569,7 +1592,7 @@ mod tests {
                     let store = open(dir.path(), &secret).await?;
                     let reopen_ms = start.elapsed().as_millis();
                     let reopened = store.payment_keys(&secret).await?;
-                    assert_eq!(reopened.keys().iter().map(|key| key.commitment).collect::<Vec<_>>(), commitments);
+                    assert_eq!(summary(&reopened), expected_keys);
                     assert_eq!(originals_digest(&reopened), originals);
                     drop(reopened);
                     let start = Instant::now();
@@ -1583,7 +1606,13 @@ mod tests {
                     restored.open(&secret, OpenArgs::new(Some(descriptor.filename))).await?;
                     let import_open_ms = start.elapsed().as_millis();
                     let recovered = restored.payment_keys(&secret).await?;
-                    assert_eq!(recovered.keys().iter().map(|key| key.commitment).collect::<Vec<_>>(), commitments);
+                    let mut expected_restored = expected_keys.clone();
+                    for (_, _, _, state) in &mut expected_restored.0 {
+                        if *state == KeyState::Fresh {
+                            *state = KeyState::Retired;
+                        }
+                    }
+                    assert_eq!(summary(&recovered), expected_restored);
                     assert_eq!(originals_digest(&recovered), originals);
                     assert!(recovered.keys().iter().all(|key| key.state == KeyState::Retired));
                     assert!(

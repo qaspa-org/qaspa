@@ -33,7 +33,7 @@ cleanup() {
     if [ "$status" -ne 0 ] && [ -f "$work/node.log" ]; then tail -n 100 "$work/node.log" || true; fi
     if [ -n "${WALLET_E2E_OUTPUT_DIR:-}" ]; then
         mkdir -p "$WALLET_E2E_OUTPUT_DIR"
-        for name in scan-keys-scan-receipt.json scan-keys-resources.json scan-keys.stderr; do
+        for name in scan-keys-scan-receipt.json scan-keys-resources.json scan-keys.stderr key-preservation.json; do
             [ ! -f "$work/$name" ] || cp "$work/$name" "$WALLET_E2E_OUTPUT_DIR/"
         done
     fi
@@ -108,6 +108,7 @@ if receipt['mode'] == 'continuation':
                     'resources': json.loads((work / resources).read_text()),
                     'open_resources': json.loads((work / 'old-open-resources.json').read_text())},
         'key_heavy_scan': json.loads((work / 'scan-keys-scan-receipt.json').read_text()),
+        'all_key_preservation': json.loads((work / 'key-preservation.json').read_text()),
         'first_real_payment_after_old_caps': {'txid': sys.argv[10], 'full_hash': sys.argv[11]},
         'late_receive_funding_txid': sys.argv[12], 'late_payout_reward': sys.argv[13],
         'recovered_payments': [dict(zip(('operation', 'txid'), line.split()))
@@ -141,7 +142,8 @@ mine() {
 
 # Restoring retires unused keys. Generate and cover new change keys rather than recycling any old destination.
 session a1 alice "$NODE_URL" "pq open a" "opened a" "pq keys generate 0 4 0" "batch $NEXT_BATCH generated" \
-    "pq backup export /work/alice-covered.wallet" "sha256 [0-9a-f]{64}"
+    "pq backup export /work/alice-covered.wallet" "sha256 [0-9a-f]{64}" \
+    "pq keys list" "^capacity keys=$GROWN_KEYS/"
 SHA_A=$(grab a1 'sha256 ([0-9a-f]{64})')
 cp "$work/alice-covered.wallet" "$work/offline/alice-covered.wallet"
 session a2 alice "$NODE_URL" "pq open a" "opened a" \
@@ -205,8 +207,9 @@ PY
     exit 0
 fi
 
+# Ordinary payment and change amounts leave headroom under the unchanged 100,000 storage-mass limit.
 echo "== first real new payment with $GROWN_KEYS retained keys beyond both former 1024 boundaries"
-session first alice "$NODE_URL" "pq open a" "opened a" "pq send $BOB 10000000 1000000" "^operation $ID submitted" \
+session first alice "$NODE_URL" "pq open a" "opened a" "pq send $BOB 100000000 1000000" "^operation $ID submitted" \
     "pq keys list" "^capacity keys=$GROWN_KEYS/[0-9]+ payments=1025/"
 FIRST_ID=$(grab first "^operation ($ID) submitted")
 FIRST_TX=$(grab first 'submitted: txid=([0-9a-f]+)')
@@ -218,7 +221,7 @@ originals_match_fixture first_accepted
 observe utxos "$BOB" >"$work/bob-first.json"
 "$OBSERVER_PYTHON" - "$work/bob-first.json" "$FIRST_TX" <<'PY'
 import json, sys
-assert json.load(open(sys.argv[1]))[sys.argv[2] + ':0'][0] == 10000000
+assert json.load(open(sys.argv[1]))[sys.argv[2] + ':0'][0] == 100000000
 PY
 
 echo "== actual older CLI: qualify finite read/export or explicit no-write capacity refusal"
@@ -284,7 +287,7 @@ echo
 
 echo "== lose only the disposable working copy; send late funds to its old receive and payout destinations"
 rm -rf "$work/alice"
-session late bob "$NODE_URL" "pq open bob" "opened bob" "pq send $OLD_RECEIVE 2000000 1000000" "^operation $ID submitted"
+session late bob "$NODE_URL" "pq open bob" "opened bob" "pq send $OLD_RECEIVE 50000000 1000000" "^operation $ID submitted"
 LATE_TX=$(grab late 'submitted: txid=([0-9a-f]+)')
 observe utxos "$PAYOUT" >"$work/payout-before-late.json"
 mine 25
@@ -307,7 +310,7 @@ originals_match_fixture restored
 observe utxos "$OLD_RECEIVE" >"$work/late-receive.json"
 "$OBSERVER_PYTHON" - "$work/late-receive.json" "$LATE_TX" <<'PY'
 import json, sys
-assert json.load(open(sys.argv[1]))[sys.argv[2] + ':0'][0] == 2000000
+assert json.load(open(sys.argv[1]))[sys.argv[2] + ':0'][0] == 50000000
 PY
 
 session new_change restored "$NODE_URL" "pq open a" "opened a" "pq keys generate 0 3 0" "batch $RESTORE_BATCH generated" \
@@ -317,8 +320,8 @@ cp "$work/restored-covered.wallet" "$work/offline/restored-covered.wallet"
 session recovered_spends restored "$NODE_URL" "pq open a" "opened a" \
     "pq backup verify $RESTORE_BATCH /work/offline/restored-covered.wallet" "restores exactly" \
     "pq backup custody $RESTORE_BATCH $SHA_R disposable test copy in separate directory" "batch $RESTORE_BATCH covered" \
-    "pq send $BOB 1500000 500000 from=$LATE_TX:0" "^operation $ID submitted" \
-    "pq send $BOB 3000000 1000000 from=$LATE_REWARD" "^operation $ID submitted" \
+    "pq send $BOB 20000000 500000 from=$LATE_TX:0" "^operation $ID submitted" \
+    "pq send $BOB 30000000 1000000 from=$LATE_REWARD" "^operation $ID submitted" \
     "pq keys list" "^capacity keys=[0-9]+/[0-9]+ payments=1026/"
 "$OBSERVER_PYTHON" - "$work/recovered_spends.out" <<'PY' >"$work/recovered-ids"
 import json, re, sys
@@ -341,7 +344,7 @@ observe utxos "$BOB" >"$work/bob-recovered.json"
 import json, sys
 utxos = json.load(open(sys.argv[1]))
 transactions = [line.split()[1] for line in open(sys.argv[2])]
-assert [utxos[transaction + ':0'][0] for transaction in transactions] == [1500000, 3000000]
+assert [utxos[transaction + ':0'][0] for transaction in transactions] == [20000000, 30000000]
 PY
 session retained restored "$NODE_URL" "pq open a" "opened a" "pq status" "$SYNTHETIC_LAST"
 originals_match_fixture retained
@@ -372,6 +375,9 @@ print(json.dumps({'elapsed_seconds': int(sys.argv[1]), 'initial_keys': int(sys.a
                   'scope': 'ordinary key generation on a disposable copy, excluded from read-only scan timing'}))
 PY
 "$OBSERVER_PYTHON" "$here/scan_resources.py" keys "$ctr" "$work" scan-capacity a "$NODE_URL" "$NODE_GRPC" "$PW" "$PAYOUT" "${pids[0]}" "$KASPAD_BIN"
+
+# Compare every key, not only counts and the two funded destinations, across the real old/new and stale restores.
+"$OBSERVER_PYTHON" "$here/key_projection.py" "$work" "$FIRST_ID" "$NEXT_BATCH" "$OLD_OPENED"
 
 publish_capacity_evidence
 echo "== CAPACITY_CONTINUATION_PASS: new spend after both 1024 caps, stale lost-copy restore, old receive/payout late funds spent (transcript $work)"
