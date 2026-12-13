@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Closed shared pilot rehearsal (PILOT.md), CI only. Installs the verified bundle with the RUNBOOK.md steps
-# (literally, as rehearse.sh does), starts three nodes and one paced miner with the TEST HARNESS (pilot_harness.sh,
-# to be replaced by the C/N launcher), runs the services with pilot.sh, and proves on real PoW:
+# (literally, as rehearse.sh does), places the node binaries outside the bundle with the PILOT.md `node-bin` step
+# (literally), starts three nodes and one paced miner from there with the TEST HARNESS (pilot_harness.sh, to be
+# replaced by the C/N launcher), runs the services with pilot.sh, and proves on real PoW:
 #   mining (cadence recorded) -> maturity -> owner(node 1) -> Artem(node 2) payment and back, with the bundled
 #   kaspa-cli pq -> `pilot.sh stop`/`start` keeps cursor, rows and balances -> simulated host restart (SIGKILL of
 #   everything, PostgreSQL restarted) keeps them too -> wallet restore from backup -> another real payment ->
+#   the PILOT.md compatible update (literally; to a fresh verified extraction of the same release) with the nodes
+#   running: the same node processes, the same cursor and rows ->
 #   `pilot.sh reset` on a copy of the instance: refusals (also of a start while a reset waits), a forced DDL failure
 #   rolled back, pg_dump first, wallet backups untouched, re-index from Genesis to the same state.
 #
@@ -13,10 +16,12 @@
 #        EVIDENCE_DIR, MINER_PAYOUT_ADDRESS (warm-up mining before the wallets exist); optional PG_CONTAINER
 #        (docker id of PostgreSQL, restarted in the host-restart phase),
 #        PILOT_MINE_SECONDS (first mining window, default 180).
+# `pilot.sh status` must never report a process that runs from inside the Services bundle.
 # Prints `== PILOT REHEARSAL PASS` only when every phase held.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 runbook=$here/RUNBOOK.md
+NODE_BIN=$QASPA_HOME/node-bin/${QASPA_EXPECT_COMMIT:?}   # where the PILOT.md node-bin step places this release
 : "${QASPA_HOME:?}" "${EVIDENCE_DIR:?}" "${QASPA_DATABASE_URL:?}"
 mkdir -p "$EVIDENCE_DIR"
 ev=$(cd "$EVIDENCE_DIR" && pwd)
@@ -26,15 +31,15 @@ COPY=$QASPA_HOME-copy
 WS=$(mktemp -d)   # wallet homes and backups: participants' own state, never under QASPA_HOME
 t_start=$(date +%s)
 
-step() { # name: the exact RUNBOOK.md block, in a fresh bash -euo pipefail (as rehearse.sh)
-    local name=$1 file="$ev/step-$1.sh"
+step() { # name [document]: the exact block of RUNBOOK.md (or PILOT.md), in a fresh bash -euo pipefail (as rehearse.sh)
+    local name=$1 doc=${2:-$runbook} file="$ev/step-$1.sh"
     awk -v marker="<!-- step: $name -->" '
         $0 == marker { found++; armed = 1; next }
         armed && /^```bash$/ { inside = 1; armed = 0; next }
         inside && /^```$/ { inside = 0; next }
         inside { print }
-        END { if (found != 1) exit 3 }' "$runbook" >"$file" || { echo "RUNBOOK has no single step $name" >&2; exit 1; }
-    echo "== runbook step: $name"
+        END { if (found != 1) exit 3 }' "$doc" >"$file" || { echo "$(basename "$doc") has no single step $name" >&2; exit 1; }
+    echo "== $(basename "$doc" .md) step: $name"
     bash -euo pipefail "$file" 2>&1 | sed 's/^/   /'
 }
 phase() { printf '%s\t%s\n' "$1" "$(($(date +%s) - t_start))" | tee -a "$ev/steps.tsv"; }
@@ -44,7 +49,7 @@ H() { bash "$QASPA_HOME/bundle/services/release-bundle/pilot_harness.sh" "$@" 2>
 blocks() { (env_of "$QASPA_HOME"; NODE_RPC=$PILOT_NODE1_RPC; node_dag | awk '{print $2}'); }
 wallet() {
     (env_of "$QASPA_HOME"; load_services_env
-     KASPA_CLI="$B/built-cli/kaspa-cli" NODE_RPC=$PILOT_NODE1_RPC NODE_BORSH=$PILOT_NODE1_BORSH \
+     KASPA_CLI="$NODE_BIN/kaspa-cli" NODE_RPC=$PILOT_NODE1_RPC NODE_BORSH=$PILOT_NODE1_BORSH \
          OWNER_BORSH=$PILOT_NODE1_BORSH ARTEM_BORSH=$PILOT_NODE2_BORSH API_URL=$API_URL \
          PYTHONPATH="$B/services/indexer" "$PY_INDEXER" -B "$B/services/release-bundle/pilot_wallet.py" "$WS" "$@") \
         2>&1 | tee -a "$ev/wallet.txt" | sed 's/^/   /'
@@ -53,6 +58,27 @@ wait_sink() { # home: with the miner stopped, that instance's cursor is node 1's
     (env_of "$1"; load_services_env
      cd "$B/services/indexer" && INDEXER_LIVE_RPC=$PILOT_NODE1_RPC "$PY_INDEXER" -c \
          'from tests import live_check; live_check.wait_caught_up(timeout=900)')
+}
+status_clean() { # pilot.sh status of the live instance names no process that runs from inside the Services bundle
+    local out
+    out=$(bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" status 2>&1) || true
+    sed 's/^/   /' <<<"$out" | tee -a "$ev/status.txt"
+    grep -q '^instance ' <<<"$out" || { echo "pilot.sh status printed no process table" >&2; return 1; }
+    if grep -F 'from inside the Services bundle' <<<"$out" >&2; then
+        echo "pilot.sh status reports a process running from inside the Services bundle" >&2; return 1
+    fi
+    echo "   STATUS: no process runs from inside the Services bundle"
+}
+on_node_bin() { # harness process names: each runs its binary from the node-bin directory, outside the bundle
+    (env_of "$QASPA_HOME"; bin=$(realpath -e "$NODE_BIN"); for s in "$@"; do
+         pid=$(cat "$RUN/$s.pid"); exe=$(readlink "/proc/$pid/exe")
+         case $exe in "$bin"/*) echo "   $s pid $pid runs $exe" ;;
+             *) echo "$s pid $pid runs $exe, not from $bin" >&2; exit 1 ;; esac
+     done)
+}
+node_ids() { # "name pid boot start" of each running node; empty for a node that is not running
+    (env_of "$QASPA_HOME"; for n in node1 node2 node3; do
+         [ "$(service_state "$n")" = running ] && cat "$RUN/$n.id"; done)
 }
 settle() { H miner-stop; H wait-synced 300; wait_sink "${HOME_OF:-$QASPA_HOME}"; }
 mine_for() { # seconds: one paced mining window to the owner's payout; records the cadence
@@ -128,9 +154,16 @@ sed 's/^PILOT_INSTANCE=.*/PILOT_INSTANCE=pilot-ci/' "$QASPA_HOME/bundle/services
 P configure
 phase installed
 
+echo "== node binaries outside the bundle (PILOT.md node-bin, literally); the harness runs them as binary_dir"
+step node-bin "$here/PILOT.md"
+(cd "$NODE_BIN" && sha256sum --strict -c SHA256SUMS) | sed 's/^/   /'
+test ! -w "$NODE_BIN" && test ! -w "$NODE_BIN/kaspad"
+phase node-bin-placed
+
 echo "== test harness (replaced by the C/N launcher): three nodes"
 H nodes-start
 H wait-synced 120
+on_node_bin node1 node2 node3
 phase nodes-started
 
 services_up=0
@@ -147,6 +180,7 @@ phase mined
 echo "== pilot.sh start on an empty database"
 P start
 services_up=1
+status_clean
 phase services-started
 MAIN_URL=$(env_of "$QASPA_HOME"; load_services_env; echo "$DATABASE_URL")
 echo "== maturity, then owner -> Artem (p1) and Artem -> owner (p2) through different nodes"
@@ -179,7 +213,9 @@ fi
 (. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"; wait_until 120 PostgreSQL pg_ready)
 H nodes-start
 H wait-synced 300
+on_node_bin node1 node2 node3
 P start
+status_clean
 fingerprint "$MAIN_URL" | diff "$ev/fingerprint-before.txt" -
 wallet snapshot "$ev/balances-after-host-restart.json"
 diff "$ev/balances-before.json" "$ev/balances-after-host-restart.json"
@@ -191,6 +227,27 @@ mine_for 20   # a recent sink again: nodes relay transactions only while nearly 
 wallet restore-and-pay
 confirm_mined p3
 phase restored-and-paid
+
+echo "== compatible bundle update (PILOT.md update, literally) with the nodes running"
+H miner-start "$payout"
+sleep 5
+on_node_bin miner
+status_clean   # nodes and the miner run, none of them from the bundle
+settle
+fingerprint "$MAIN_URL" >"$ev/fingerprint-before-update.txt"
+node_ids >"$ev/nodes-before-update.txt"
+test "$(wc -l <"$ev/nodes-before-update.txt")" = 3
+# A' = a fresh verified extraction of this job's own build (same commit and seal): a compatible update by definition
+NEW_BUNDLE_TAR=${QASPA_BUNDLE_TAR:?} NEW_SEAL=$QASPA_EXPECT_SEAL NEW_COMMIT=$QASPA_EXPECT_COMMIT step update "$here/PILOT.md"
+test "$(ls -d "$QASPA_HOME"/bundle.prev-* | wc -l)" = 1 && test ! -e "$QASPA_HOME/bundle.next"
+node_ids | diff "$ev/nodes-before-update.txt" -
+on_node_bin node1 node2 node3
+wait_sink "$QASPA_HOME"
+fingerprint "$MAIN_URL" | diff "$ev/fingerprint-before-update.txt" -
+status_clean
+echo "   UPDATED with the nodes running: the same node processes ($(cut -d' ' -f1,2 "$ev/nodes-before-update.txt" | tr '\n' ' '))," \
+    "the same cursor and rows: $(head -1 "$ev/fingerprint-before-update.txt")"
+phase update-nodes-kept
 
 echo "== reset, on a copy of the instance (same nodes; a restored copy of the service database)"
 settle

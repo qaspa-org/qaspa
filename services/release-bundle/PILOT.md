@@ -10,6 +10,11 @@ miner, their data directories, H3 evidence) belongs to the C/N launcher supplied
 only the CI test harness that stands in for that launcher. Its node arguments are the bundle's documented ones from
 `ops.sh`. It is not the supported node lifecycle.
 
+Nodes and miners never run from the Services bundle. They run verified copies of the node binaries in their own
+versioned directory, `$QASPA_HOME/node-bin/<commit>`, which the C/N launcher's `binary_dir` names (§3, node
+binaries). A Services bundle update never stops, restarts or replaces a node or a miner. A node binary update is a
+separate, controlled procedure of the C/N launcher.
+
 | File | Role |
 |---|---|
 | `pilot.env.example` | The one pilot configuration: instance name, node endpoints, log directory, harness pacing |
@@ -22,6 +27,7 @@ only the CI test harness that stands in for that launcher. Its node arguments ar
 | State | Location | Owner | Kept by stop, crash, host restart, compatible bundle update | Touched by `pilot.sh reset` |
 |---|---|---|---|---|
 | Node databases | the C/N launcher's appdirs (`PILOT_NODE1_APPDIR`, ...) | owner (C/N) | yes | never |
+| Node and miner binaries | `$QASPA_HOME/node-bin/<commit>` (read-only), never inside `$QASPA_HOME/bundle` | owner (C/N) | yes; a bundle update never touches them | never |
 | Service database and index cursor | PostgreSQL (`services.env`) | services operator | yes | emptied, after a `pg_dump` |
 | Service logs | `PILOT_LOGS` (default `$QASPA_HOME/logs`) | services operator | yes, append-only | copied first, then kept |
 | PostgreSQL dumps, config copies | `$QASPA_HOME/backups` | services operator | yes | a new dump is added |
@@ -94,17 +100,73 @@ the process state and the indexer log of that start.
 - **Node replacement:** follow RUNBOOK.md §9. `$P start` reruns the identity preflight.
 - **Backup of the service database:** RUNBOOK.md §6 `backup` (the indexer may keep running).
 
+**Node binaries.** Place the node binaries of a verified bundle once per release, then set the C/N launcher's
+`binary_dir` to the printed directory. The block checks the bundle against its seal, copies `kaspad`, `miner-agent`
+and `kaspa-cli` into a new versioned directory outside the bundle, and checks each copy against the sealed checksum
+(kept beside them as `SHA256SUMS`). `QASPA_EXPECT_SEAL` and `QASPA_EXPECT_COMMIT` are the release's out-of-band
+values (RUNBOOK.md §0). `NODE_BUNDLE` defaults to the installed bundle. For a release that is not installed yet, set
+it to a directory that `verify_bundle` (`ops.sh`) extracted. A placed directory is never rewritten.
+
+<!-- step: node-bin -->
+```bash
+( set -euo pipefail
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+src=${NODE_BUNDLE:-$B} dst=$QASPA_HOME/node-bin/$QASPA_EXPECT_COMMIT
+[ "$(sha256sum <"$src/artifact-inputs.sha256" | cut -d' ' -f1)" = "$QASPA_EXPECT_SEAL" ] || { echo "seal mismatch" >&2; exit 1; }
+(cd "$src" && sha256sum --strict --quiet -c artifact-inputs.sha256)
+[ "$(cat "$src/source.txt")" = "$QASPA_EXPECT_COMMIT" ] || { echo "not release $QASPA_EXPECT_COMMIT" >&2; exit 1; }
+[ ! -e "$dst" ] || { echo "$dst already exists; placed binaries are never rewritten" >&2; exit 1; }
+mkdir -p "$QASPA_HOME/node-bin"
+tmp=$(mktemp -d "$dst.XXXXXX")
+trap 'if [ -e "$tmp" ]; then chmod -R u+w "$tmp"; rm -rf "$tmp"; fi' EXIT   # a failed placement leaves nothing
+grep -E '^[0-9a-f]{64}  built-cli/(kaspad|miner-agent|kaspa-cli)$' "$src/artifact-inputs.sha256" \
+    | sed 's|  built-cli/|  |' >"$tmp/SHA256SUMS"
+[ "$(wc -l <"$tmp/SHA256SUMS")" = 3 ] || { echo "the seal does not list the three node binaries" >&2; exit 1; }
+cp "$src/built-cli/kaspad" "$src/built-cli/miner-agent" "$src/built-cli/kaspa-cli" "$tmp/"
+(cd "$tmp" && sha256sum --strict --quiet -c SHA256SUMS)
+chmod 0555 "$tmp" "$tmp/kaspad" "$tmp/miner-agent" "$tmp/kaspa-cli" && chmod 0444 "$tmp/SHA256SUMS"
+mv -T "$tmp" "$dst"
+echo "binary_dir: $dst"
+)
+```
+
+Re-check a placed directory at any time with `(cd "$QASPA_HOME/node-bin/<commit>" && sha256sum -c SHA256SUMS)`.
+Participants may run `kaspa-cli` from there too.
+
+**Node binary update** (owner, C/N launcher). It is never part of a Services bundle update:
+1. Place and verify the new release's node binaries with the `node-bin` block above.
+2. Point `binary_dir` in the C/N launcher's configuration at the new directory.
+3. Restart through the C/N launcher's own controlled restart (`pilot restart`). It stops the miners first and keeps
+   the node data directories.
+4. Check `pilot status` and `$P status`. Keep the previous `node-bin` directory until the new binaries have run well.
+   To roll back, point `binary_dir` back and restart the same way.
+
 **Compatible bundle update.** "Compatible" means the same profile, Genesis and Chain ID, and the same or a newer
 `db_schema` that `api migrate` upgrades. Anything else is a new instance (§4).
 
-The block runs in its own `set -euo pipefail` subshell: a rejected bundle (`BUNDLE REJECTED`) or a failed check ends
-it before anything is stopped or moved, whatever the options of your shell. `verify_bundle` is the verified
+The block runs in its own `set -euo pipefail` subshell: a rejected bundle (`BUNDLE REJECTED`) or a failed initial
+check ends it before anything is stopped or moved, whatever the options of your shell. `verify_bundle` is the verified
 extraction of RUNBOOK.md §1, taken from the installed (verified, read-only) bundle.
+
+The update stops only the Services. Nodes and miners keep running. `require_bundle_unused` refuses the update, before
+anything is stopped or moved, while any process other than the Services' own runs an executable from inside
+`$QASPA_HOME/bundle`, for example a node whose `binary_dir` still points into the bundle, or a `kaspa-cli` session
+started from `$B/built-cli`. The refusal names each pid and binary. Move `binary_dir` to a `node-bin` directory and
+restart the nodes there first. `$P status` warns about such processes.
+
+Coordinate one operator maintenance window with C/N: serialize this update with other Services lifecycle, bundle,
+and node-binary operations; do not launch any executable from the legacy bundle during the window. The process
+scan is a defensive check, not a kernel-level launch lock. After verification and the Services stop, the block
+checks again immediately before the first rename. If this late check refuses, the installed bundle and node
+processes are untouched, but Services stop has already run and `bundle.next` remains staged for inspection.
+Inspect status, remove the staged candidate after inspection (not the installed bundle), and restart the old
+Services through `$P start` if needed before retrying with the maintenance window in place.
 
 <!-- step: update -->
 ```bash
 ( set -euo pipefail
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+require_bundle_unused   # no node, miner or other process may run from the bundle that is about to be moved
 verify_bundle "$NEW_BUNDLE_TAR" "$QASPA_HOME/bundle.next" "$NEW_SEAL" "$NEW_COMMIT"
 python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-manifest.json"))["profile"] for d in sys.argv[1:])
 assert (a["genesis_hash"], a["chain_id"]) == (b["genesis_hash"], b["chain_id"]), "not compatible: new instance"' \
@@ -112,6 +174,16 @@ assert (a["genesis_hash"], a["chain_id"]) == (b["genesis_hash"], b["chain_id"]),
 bash "$B/services/release-bundle/pilot.sh" stop
 # RUNBOOK §6 `backup` here
 chmod -R a-w "$QASPA_HOME/bundle.next"
+for service in indexer api socket explorer; do
+    [ "$(service_state "$service")" = stopped ] || {
+        echo "update refused: $service not confirmed stopped; installed bundle unchanged, inspect status" >&2
+        exit 1
+    }
+done
+if ! require_bundle_unused; then
+    echo "late update refusal: Services stop already ran; installed bundle unchanged; inspect status and bundle.next" >&2
+    exit 1
+fi
 mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.prev-$(date -u +%Y%m%dT%H%M%SZ)"
 mv "$QASPA_HOME/bundle.next" "$QASPA_HOME/bundle"
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
@@ -122,7 +194,8 @@ bash "$B/services/release-bundle/pilot.sh" start   # migrates, resumes from the 
 )
 ```
 
-The node binaries in the new bundle are the C/N launcher's to roll out. Wallets are not affected.
+Nodes, miners and wallets are not affected. The new bundle's node binaries are rolled out only through the node
+binary update above.
 
 ## 4. Reset
 
