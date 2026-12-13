@@ -329,6 +329,75 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Guest reboot: the sealed node role installed in a disposable Ubuntu 24.04 cloud-image guest under QEMU/KVM, nested in
+  # this hosted runner. The runner is the external controller: it keeps running while the guest reboots, records the
+  # same guest (QEMU process, SMBIOS UUID, machine-id, host keys) with a new boot ID, and runs the checks after it.
+  reboot:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EVIDENCE: ${{ github.workspace }}/reboot-evidence
+      QASPA_EXPECT_COMMIT: ${{ needs.build.outputs.commit }}
+      QASPA_EXPECT_SEAL: ${{ needs.build.outputs.seal }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: node-role-${{ github.sha }}
+          path: ${{ runner.temp }}/download
+      - uses: actions/download-artifact@v4
+        with:
+          name: fit-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/fixture
+      - name: KVM for the runner user, QEMU and the cloud-image keyring
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          echo "GUEST_STATE=$RUNNER_TEMP/guest" >> "$GITHUB_ENV"
+          [ "$(git rev-parse HEAD)" = "$QASPA_EXPECT_COMMIT" ]
+          # Standard hosted Linux runners expose /dev/kvm; this udev rule makes it usable without root.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            qemu-system-x86 qemu-utils cloud-image-utils ubuntu-cloudimage-keyring
+          {
+            echo "controller_source=$(git rev-parse HEAD)"
+            echo "artifact_commit=$QASPA_EXPECT_COMMIT"
+            echo "artifact_seal=$QASPA_EXPECT_SEAL"
+            echo "runner_image=${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "runner_kernel=$(uname -srm)"
+            echo "runner_cpus=$(nproc) mem_mb=$(free -m | awk '/Mem:/{print $2}')"
+            echo "kvm=$(ls -l /dev/kvm 2>&1)"
+            dpkg-query -W -f='${Package}=${Version}\n' qemu-system-x86 qemu-utils cloud-image-utils
+          } | tee "$EVIDENCE/environment.txt"
+      - name: Boot the disposable guest (verified Ubuntu 24.04 cloud image)
+        run: bash operator/fit/reboot_fit.sh up "$GUEST_STATE" "$EVIDENCE"
+      - name: In the guest, stock Cockpit, the first trusted step and install from the sealed artifact
+        run: |
+          bash operator/fit/reboot_fit.sh install "$GUEST_STATE" "$EVIDENCE" \
+            "$RUNNER_TEMP/download/qaspa-node-role-$QASPA_EXPECT_COMMIT.tar" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT" "$RUNNER_TEMP/fixture"
+      - name: Reboot the guest (an operation in flight) and check units, sealed binary, status, operations and Cockpit
+        timeout-minutes: 20
+        run: bash operator/fit/reboot_fit.sh reboot "$GUEST_STATE" "$EVIDENCE"
+      - name: Collect the guest's evidence and power it off
+        if: always()
+        timeout-minutes: 5
+        run: bash operator/fit/reboot_fit.sh down "${GUEST_STATE:-$RUNNER_TEMP/guest}" "$EVIDENCE"
+      - name: Upload reboot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: operator-reboot-${{ github.sha }}
+          path: reboot-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
   # Artifact A for the update A -> B: the parent commit, built and sealed with its own tooling.
   build-a:
     runs-on: ubuntu-24.04
