@@ -198,6 +198,83 @@ pub fn inspect_host(config: &Config) -> Result<Option<Value>, Vec<String>> {
     if foreign.is_empty() { Ok(record) } else { Err(foreign) }
 }
 
+/// Node lifecycle and settings mutations act only on this package's installation (review 4904932718): the same
+/// inspection install and update use (installation record, unit and data carrying the record's marker, unit loaded
+/// from the canonical path), plus the record's canonical target equal to this configuration. Anything else is refused
+/// before the unit or the settings are touched; nothing foreign is adopted.
+pub fn node_owned(config: &Config) -> Result<(), String> {
+    match inspect_host(config) {
+        Ok(Some(record)) => canonical_target(&record, config),
+        Ok(None) => Err(format!(
+            "no installation record in {}: the node is not installed by this package (use install); nothing changed",
+            config.state_dir.display()
+        )),
+        Err(foreign) => Err(format!(
+            "a foreign or unrecognised node installation is present ({}); it is not adopted or changed",
+            foreign.join("; ")
+        )),
+    }
+}
+
+/// The record names this configuration's instance, unit, profile and data directory, and has an installation ID.
+pub fn canonical_target(record: &Value, config: &Config) -> Result<(), String> {
+    if record["id"].as_str().is_none_or(str::is_empty) {
+        return Err("the installation record has no installation ID; it is not adopted or changed".into());
+    }
+    let expected = [
+        ("instance", json!(config.instance)),
+        ("unit", json!(config.unit)),
+        ("profile", json!(config.profile)),
+        ("appdir", json!(config.appdir)),
+    ];
+    for (key, want) in expected {
+        if record[key] != want {
+            return Err(format!(
+                "the installation record names {key} {} but this configuration names {want}; it is not adopted or changed",
+                record[key]
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The executable a running unit actually runs: the path and SHA-256 of `/proc/<MainPID>/exe`, verified against the
+/// SHA256SUMS of the node-bin it runs from. Reading another user's process image needs administrative access;
+/// without it the observation is unavailable, never guessed.
+pub fn running_exe(service: &Value, binary: &str, what: &str) -> Value {
+    let Some(pid) = service["main_pid"].as_u64().filter(|_| service["state"] == "running") else {
+        return unavailable(format!("the {what} unit is not running"));
+    };
+    let exe = PathBuf::from(format!("/proc/{pid}/exe"));
+    let observed = fs::read_link(&exe).and_then(|path| settings::sha256_file(&exe).map(|sha| (path, sha)));
+    let (path, sha) = match observed {
+        Ok(v) => v,
+        Err(e) => {
+            return unavailable(format!("{}: {e} (observing the running executable needs administrative access)", exe.display()));
+        }
+    };
+    let node_bin = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let listed = listed_sum(&node_bin, binary);
+    json!({
+        "status": "ok", "source": exe, "main_pid": pid, "invocation_id": service["invocation_id"], "path": path,
+        "sha256": sha, "node_bin": node_bin, "verified": listed.as_deref() == Ok(sha.as_str()),
+        "listed_sha256": listed.as_ref().ok(), "reason": listed.err(),
+    })
+}
+
+/// `status.install.running` (review 4904932723): the node executable actually running, separate from the recorded
+/// artifact. During an update at `switching` or `finalizing` the record still names A while B may run; `commit` is the
+/// node-bin directory it runs from and `matches_record` says whether that is the recorded artifact's verified kaspad.
+pub fn running_view(service: &Value, recorded: &Value) -> Value {
+    let mut run = running_exe(service, "kaspad", "node");
+    if run["status"] == "ok" {
+        let node_bin = run["node_bin"].as_str().unwrap_or_default().to_owned();
+        run["commit"] = Path::new(&node_bin).file_name().map(|n| n.to_string_lossy().into_owned()).into();
+        run["matches_record"] = (run["verified"] == true && recorded["node_bin"].as_str() == Some(node_bin.as_str())).into();
+    }
+    run
+}
+
 pub(crate) fn listening_ports() -> Vec<u16> {
     let mut ports = Vec::new();
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
@@ -839,6 +916,52 @@ mod tests {
         sync(&dir).unwrap();
         assert!(sync(&dir.join("missing")).unwrap_err().contains("sync "));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4904932718: node lifecycle and settings act only on this package's installation. A missing record, a data
+    /// marker of another installation or a record naming another target is refused; the files are left as they were.
+    #[test]
+    fn node_mutations_require_the_owned_installation() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-owned-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).unwrap();
+        fs::create_dir_all(dir.join("node")).unwrap();
+        let mut config = test_config(&dir.join("state"));
+        config.appdir = dir.join("node");
+        config.unit = "qaspa-operator-test-absent.service".into();
+        assert!(node_owned(&config).is_err(), "no installation record");
+        let mut record = new_record(&config, &art('a', '1', 6));
+        let id = record["id"].as_str().unwrap().to_owned();
+        save_record(&config, &mut record, "final").unwrap();
+        fs::write(config.appdir.join(MARKER), format!("{id}\n")).unwrap();
+        assert_eq!(node_owned(&config), Ok(()));
+        // A replaced data directory: the marker names another installation.
+        fs::write(config.appdir.join(MARKER), "another-installation\n").unwrap();
+        let foreign = node_owned(&config).unwrap_err();
+        assert!(foreign.contains("foreign") && foreign.contains("data directory"), "{foreign}");
+        assert_eq!(fs::read_to_string(config.appdir.join(MARKER)).unwrap(), "another-installation\n", "left as it was");
+        fs::write(config.appdir.join(MARKER), format!("{id}\n")).unwrap();
+        // The record names another target than this configuration.
+        for (key, value) in [("unit", json!("qaspa-other.service")), ("appdir", json!("/var/lib/other")), ("profile", json!("x"))] {
+            let mut other = record.clone();
+            other[key] = value;
+            assert!(canonical_target(&other, &config).unwrap_err().contains(&format!("names {key}")), "{key}");
+        }
+        let mut no_id = record.clone();
+        no_id["id"] = Value::Null;
+        assert!(canonical_target(&no_id, &config).is_err());
+        assert!(canonical_target(&record, &config).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn running_view_compares_the_running_node_bin_with_the_record() {
+        assert_eq!(running_view(&json!({ "state": "stopped", "main_pid": null }), &json!({}))["status"], "unavailable");
+        let own = running_view(&json!({ "state": "running", "main_pid": std::process::id() }), &json!({ "node_bin": "/x" }));
+        if own["status"] == "ok" {
+            assert_eq!(own["matches_record"], false, "the test binary is not a sealed kaspad of the recorded node-bin");
+            assert!(own["commit"].is_string());
+        }
     }
 
     /// Status shows an unfinished update: the record names A while the unit may already run B.

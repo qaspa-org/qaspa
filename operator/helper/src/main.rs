@@ -241,10 +241,10 @@ impl Service {
         }
     }
 
-    /// Bridge actions and settings act only on the Bridge this installation set up.
+    /// Node actions and settings act only on this package's installation; Bridge ones only on the Bridge it set up.
     fn owned(self, config: &Config) -> Result<(), String> {
         match self {
-            Service::Node => Ok(()),
+            Service::Node => install::node_owned(config),
             Service::Bridge => bridge::owned(config),
         }
     }
@@ -1031,6 +1031,10 @@ async fn status(config: &Config) -> Value {
     let observed = now_ms();
     let latest = view_store(config).map(|s| json!(s.recent.first())).unwrap_or_else(observe::unavailable);
     let service = observe::service_view(&config.unit);
+    let mut install = install::status_view(&config.state_dir);
+    if install["status"] == "ok" {
+        install["running"] = install::running_view(&service, &install["artifact"]);
+    }
     json!({
         "schema": "qaspa.operator.status.v1",
         "helper_version": env!("CARGO_PKG_VERSION"),
@@ -1046,7 +1050,7 @@ async fn status(config: &Config) -> Value {
             "expected_identity": { "network_id": "devnet", "pq_chain_id": chain_id.to_string(), "genesis_hash": genesis.to_string(), "pq_payment_version": 1 },
         },
         "config": config_view(config, &service),
-        "install": install::status_view(&config.state_dir),
+        "install": install,
         "service": service,
         "chain": observe::chain_view(&config.rpc_url, &config.profile).await,
         "disk": observe::disk_view(&config.appdir),

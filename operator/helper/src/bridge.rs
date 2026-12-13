@@ -319,24 +319,7 @@ fn verified_binary(node_bin: &Path) -> Result<PathBuf, String> {
 /// and SHA-256 of `/proc/<MainPID>/exe`, verified against the SHA256SUMS of the node-bin it runs from. Reading another
 /// user's process image needs administrative access; without it the observation is unavailable, never guessed.
 fn running_binary(service: &Value) -> Value {
-    let Some(pid) = service["main_pid"].as_u64().filter(|_| service["state"] == "running") else {
-        return unavailable("the Bridge unit is not running");
-    };
-    let exe = PathBuf::from(format!("/proc/{pid}/exe"));
-    let observed = fs::read_link(&exe).and_then(|path| settings::sha256_file(&exe).map(|sha| (path, sha)));
-    let (path, sha) = match observed {
-        Ok(v) => v,
-        Err(e) => {
-            return unavailable(format!("{}: {e} (observing the running executable needs administrative access)", exe.display()));
-        }
-    };
-    let node_bin = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let listed = install::listed_sum(&node_bin, BINARY);
-    json!({
-        "status": "ok", "source": exe, "main_pid": pid, "invocation_id": service["invocation_id"], "path": path,
-        "sha256": sha, "node_bin": node_bin, "verified": listed.as_deref() == Ok(sha.as_str()),
-        "listed_sha256": listed.as_ref().ok(), "reason": listed.err(),
-    })
+    install::running_exe(service, BINARY, "Bridge")
 }
 
 /// `status.bridge.binary`: the next-start artifact (the unit's ExecStart) and the running one, reported separately.
