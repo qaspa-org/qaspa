@@ -31,3 +31,5 @@
 .qaspa-explorer-live .qaspa-live-blocks th:nth-child(2) { width:25%; }
 .qaspa-explorer-live .qaspa-live-blocks th:nth-child(3) { width:15%; }
 .qaspa-explorer-live .qaspa-live-blocks th:nth-child(4) { width:25%; }
+
+.qaspa-explorer-live .qaspa-live-txs__scroll { min-height:23.5rem; }
