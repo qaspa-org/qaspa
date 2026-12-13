@@ -1,6 +1,6 @@
 "use client";
 import { useCallback,useEffect,useState,type ComponentType,type ReactNode } from "react";
-import { formatUnsigned,type DagBlock,type DagSnapshot } from "../domain/snapshot";
+import { formatUnsigned,type DagBlock,type DagGraph } from "../domain/snapshot";
 import type { DagState } from "../application/use-dag";
 import type { KgiGraphProps } from "./kgi-graph";
 import { EmptyGraph } from "./live-dag-view";
@@ -21,9 +21,9 @@ function BlockDetails({block}:{block:DagBlock}) {
 export function LiveDagFull({state,Graph,themeControl,homeHref="/"}:{state:DagState;Graph:ComponentType<KgiGraphProps>;themeControl:ReactNode;homeHref?:string}) {
   const [scale,setScale]=useState(.4);
   const [offset,setOffset]=useState(0);
-  const [frozen,setFrozen]=useState<DagSnapshot|null>(null);
+  const [frozen,setFrozen]=useState<DagGraph|null>(null);
   const [selection,setSelection]=useState<string|null>(null);
-  const live=state.snapshot;
+  const live=state.graph??state.snapshot;
   const snapshot=frozen&&live?.genesis===frozen.genesis?frozen:live;
   const selected=snapshot?.blocks.find(b=>b.hash===selection);
   const tracking=!frozen;

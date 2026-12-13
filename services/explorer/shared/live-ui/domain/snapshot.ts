@@ -16,6 +16,7 @@ export type DagSnapshot = {
   metricsObservedAt?: string;
   transactions?: readonly ActivityTransaction[];
 };
+export type DagGraph = Pick<DagSnapshot,"genesis"|"blocks">;
 export type DagSource = (signal: AbortSignal) => Promise<DagSnapshot>;
 const hash = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 const uint = (v: unknown): v is string =>
@@ -45,6 +46,15 @@ export function windowHeights(blocks: readonly DagBlock[]): Map<string, number> 
   return heights;
 }
 
+export function parseDagBlock(b: unknown, genesis: string): DagBlock {
+  if (!record(b) || !hash(b.hash) || !uint(b.daaScore) || !uint(b.timestampMs) ||
+      BigInt(b.timestampMs) > 8640000000000000n || !Array.isArray(b.parents) ||
+      b.parents.length > DAG_PARENT_LIMIT || (b.hash !== genesis && b.parents.length === 0) ||
+      !b.parents.every(hash) || b.parents.includes(b.hash) || new Set(b.parents).size !== b.parents.length)
+    throw new Error("Invalid DAG block");
+  return {hash:b.hash,daaScore:b.daaScore,timestampMs:b.timestampMs,parents:b.parents};
+}
+
 export function parseDagSnapshot(value: unknown): DagSnapshot {
   if (!record(value) || value.network !== "qaspa-devnet" || !hash(value.genesis) ||
       !instant(value.observedAt) || !instant(value.countObservedAt) || !uint(value.indexedBlocks) ||
@@ -52,13 +62,10 @@ export function parseDagSnapshot(value: unknown): DagSnapshot {
       Date.parse(value.countObservedAt) > Date.parse(value.observedAt)) throw new Error("Invalid DAG snapshot");
   const seen = new Set<string>();
   const blocks: DagBlock[] = value.blocks.map((b: unknown) => {
-    if (!record(b) || !hash(b.hash) || seen.has(b.hash) || !uint(b.daaScore) || !uint(b.timestampMs) ||
-        BigInt(b.timestampMs) > 8640000000000000n || !Array.isArray(b.parents) ||
-        b.parents.length > DAG_PARENT_LIMIT || (b.hash !== value.genesis && b.parents.length === 0) ||
-        !b.parents.every(hash) || b.parents.includes(b.hash) || new Set(b.parents).size !== b.parents.length)
-      throw new Error("Invalid DAG block");
-    seen.add(b.hash);
-    return { hash: b.hash, daaScore: b.daaScore, timestampMs: b.timestampMs, parents: b.parents };
+    const block=parseDagBlock(b,value.genesis as string);
+    if(seen.has(block.hash))throw new Error("Duplicate DAG block");
+    seen.add(block.hash);
+    return block;
   });
   windowHeights(blocks);
   const {indexedBps, hashrateHps, indexedSupplySompi, metricsObservedAt} = value;
