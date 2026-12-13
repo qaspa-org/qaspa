@@ -2254,7 +2254,10 @@ impl Wallet {
             *slot = Some(watcher.clone());
         }
         let watcher_events = self.multiplexer().channel();
-        let watcher_task_ctl = task_ctl_receiver.clone();
+        // The watcher has its own stop request; cloned receivers compete for messages.
+        let watcher_ctl = DuplexChannel::oneshot();
+        let watcher_task_ctl = watcher_ctl.request.receiver.clone();
+        let watcher_task_done = watcher_ctl.response.sender.clone();
         spawn(async move {
             loop {
                 select! {
@@ -2275,6 +2278,7 @@ impl Wallet {
                     }
                 }
             }
+            let _ = watcher_task_done.send(()).await;
         });
 
         // let this_clone = self.clone();
@@ -2323,6 +2327,9 @@ impl Wallet {
                 }
             }
 
+            // Join the watcher before acknowledging that all wallet tasks stopped.
+            let _ = watcher_ctl.signal(()).await;
+            *this.inner.delegation_watcher.lock().unwrap() = None;
             let _ = task_ctl_sender.send(()).await;
         });
         Ok(())
@@ -3183,6 +3190,33 @@ fn ensure_response_versions(response: &MasterDelegationResponseBodyV1) -> Result
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod test {
+    use super::Wallet;
+    use crate::imports::{Arc, NetworkId, NetworkType};
+    use crate::result::Result;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn wallet_task_shutdown_joins_watcher_and_releases_wallet() -> Result<()> {
+        let network_id = NetworkId::with_suffix(NetworkType::Testnet, 10);
+        let wallet = Arc::new(Wallet::try_with_rpc(None, Wallet::resident_store()?, Some(network_id))?);
+        let weak = Arc::downgrade(&wallet);
+        for _ in 0..2 {
+            wallet.start_task().await?;
+            tokio::task::yield_now().await;
+            tokio::time::timeout(Duration::from_secs(2), wallet.stop_task()).await.expect("wallet task shutdown must finish")?;
+            assert!(wallet.inner.delegation_watcher.lock().unwrap().is_none());
+        }
+        drop(wallet);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while weak.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("wallet tasks and watcher must release ownership");
+        Ok(())
+    }
+
     // use hex_literal::hex;
 
     // use super::*;

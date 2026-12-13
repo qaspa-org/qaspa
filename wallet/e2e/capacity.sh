@@ -99,7 +99,8 @@ if receipt['mode'] == 'continuation':
     receipt.update({
         'old_cli': {'kind': sys.argv[6], 'source': sys.argv[7], 'sha256': sys.argv[8],
                     'result': 'finite-read-export-and-admission-refusal' if opened else 'explicit-no-write-capacity-refusal',
-                    'resources': json.loads((work / resources).read_text())},
+                    'resources': json.loads((work / resources).read_text()),
+                    'open_resources': json.loads((work / 'old-open-resources.json').read_text())},
         'first_real_payment_after_old_caps': {'txid': sys.argv[10], 'full_hash': sys.argv[11]},
         'late_receive_funding_txid': sys.argv[12], 'late_payout_reward': sys.argv[13],
         'recovered_payments': [dict(zip(('operation', 'txid'), line.split()))
@@ -230,27 +231,11 @@ assert opening[-1][0] == 'pq open a'
 opening[-1][1] = 'opened a|the wallet holds at most 1024 payment keys'
 json.dump(opening, open(sys.argv[4], 'w'))
 PY
-# Measure the PTY driver's reaped native CLI child, not Docker's client or Python's RSS.
-cat >"$work/reader_resources.py" <<'PY'
-import json, resource, runpy, sys, time
-started = time.monotonic()
-code = 1
-try:
-    runpy.run_path('/drv/cli_session.py', run_name='__main__')
-except SystemExit as result:
-    code = result.code or 0
-finally:
-    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-    json.dump({'session_elapsed_ms': round((time.monotonic() - started) * 1000),
-               'driver_exit_code': code, 'cli_peak_rss_kib': usage.ru_maxrss, 'cli_user_seconds': usage.ru_utime,
-               'cli_system_seconds': usage.ru_stime, 'retained_records': 1025,
-               'retained_keys': int(sys.argv[6]), 'scope': sys.argv[7]},
-              open(sys.argv[5], 'w'))
-sys.exit(code if code else (0 if usage.ru_maxrss > 0 else 1))
-PY
-docker exec "$ctr" python3 /work/reader_resources.py /work/cli/kaspa-cli /work/alice "$PW" \
-    /work/old-open.json /work/old-open-resources.json "$GROWN_KEYS" "open attempt; no full downgrade support" >"$work/old_open.out" 2>&1 \
-    || { cat "$work/old_open.out";
+# Measure the actual reaped historical CLI. The source-specific helper records owned timeout cleanup
+# separately; unchanged-wallet and export/restore checks below still decide finite data compatibility.
+docker exec "$ctr" python3 /drv/reader_resources.py /work/cli/kaspa-cli /work/alice "$PW" \
+    /work/old-open.json /work/old-open-resources.json "$GROWN_KEYS" "open attempt; no full downgrade support" "$QASPA_OLD_CLI_SOURCE" >"$work/old_open.out" 2>"$work/old_open.stderr" \
+    || { cat "$work/old_open.out"; cat "$work/old_open.stderr";
          if [ -f "$work/old-open-resources.json" ]; then cat "$work/old-open-resources.json"; fi
          fail "older CLI did not open or report an explicit capacity refusal"; }
 OLD_OPENED=$("$OBSERVER_PYTHON" - "$work/old_open.out" <<'PY'
@@ -260,10 +245,10 @@ print(1 if re.search(r'^opened a\b', out, re.M) else 0)
 PY
 )
 if [ "$OLD_OPENED" -eq 1 ]; then
-    docker exec "$ctr" python3 /work/reader_resources.py /work/cli/kaspa-cli /work/alice "$PW" \
+    docker exec "$ctr" python3 /drv/reader_resources.py /work/cli/kaspa-cli /work/alice "$PW" \
         /work/old-reader.json /work/old-reader-resources.json "$GROWN_KEYS" \
-        "read/export and capacity refusal; no full downgrade support" >"$work/old_reader.out" 2>&1 \
-        || { cat "$work/old_reader.out";
+        "read/export and capacity refusal; no full downgrade support" "$QASPA_OLD_CLI_SOURCE" >"$work/old_reader.out" 2>"$work/old_reader.stderr" \
+        || { cat "$work/old_reader.out"; cat "$work/old_reader.stderr";
              if [ -f "$work/old-reader-resources.json" ]; then cat "$work/old-reader-resources.json"; fi
              fail "older CLI read/export/capacity check"; }
 fi

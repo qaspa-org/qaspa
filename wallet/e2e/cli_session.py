@@ -22,8 +22,8 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\r")
 PASSWORD = re.compile(r"(?:Enter|Re-enter) wallet password:")
 
 
-def main():
-    cli, home, password, script_path = sys.argv[1:5]
+def run_session(cli, home, password, script_path):
+    """Run one owned child and report command, exit and cleanup evidence without accepting a failed exit."""
     script = json.load(open(script_path))
     os.makedirs(home, exist_ok=True)
     pid, fd = pty.fork()
@@ -35,6 +35,7 @@ def main():
     dead = False
     child_status = None
     child_owned = True
+    cleanup_signals = []
 
     def read(timeout):
         nonlocal buf, dead
@@ -119,6 +120,7 @@ def main():
             # An unreaped direct child still owns this PID. Do not target a process group.
             try:
                 os.kill(pid, sig)
+                cleanup_signals.append(int(sig))
             except ProcessLookupError:
                 pass
             if wait_child(timeout):
@@ -168,7 +170,19 @@ def main():
                   and os.WIFEXITED(child_status) and os.WEXITSTATUS(child_status) == 0)
     if not clean_exit and child_status is not None:
         print(f"CLI exit status: {os.waitstatus_to_exitcode(child_status)}", file=sys.stderr)
-    sys.exit(0 if ok_all and clean_exit else 1)
+    return {
+        "expectations_complete": bool(ok_all),
+        "clean_exit": clean_exit,
+        "reaped": child_status is not None,
+        "exit_status": os.waitstatus_to_exitcode(child_status) if child_status is not None else None,
+        "shutdown_timed_out": not graceful_exit,
+        "cleanup_signals": cleanup_signals,
+    }
+
+
+def main():
+    outcome = run_session(*sys.argv[1:5])
+    sys.exit(0 if outcome["expectations_complete"] and outcome["clean_exit"] else 1)
 
 
 if __name__ == "__main__":

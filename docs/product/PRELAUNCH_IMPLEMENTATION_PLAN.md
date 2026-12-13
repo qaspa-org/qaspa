@@ -754,7 +754,7 @@ Three internal reviewers inspected independent lanes and then each other's plans
 
 ### Further review passes
 
-The second pass covered the integrated implementation and its actual test oracles. The dedicated mathematical/codec/assumption review is recorded in [the internal cryptographic review](execution/PRELAUNCH_CRYPTO_REVIEW_2026-12-13.md), with 25 source fingerprints, primary references and explicit unverified assumptions. The implementation findings below are closed in source unless marked pending; none is a claim that the new native candidate has already passed.
+The second pass covered the integrated implementation and its actual test oracles. The dedicated mathematical/codec/assumption review is recorded in [the internal cryptographic review](execution/PRELAUNCH_CRYPTO_REVIEW_2026-12-13.md), with 27 source fingerprints, primary references and explicit unverified assumptions. The implementation findings below are closed in source unless marked pending; none is a claim that the new native candidate has already passed.
 
 | Finding in implementation review | Bounded correction | Evidence boundary |
 |---|---|---|
@@ -791,6 +791,16 @@ All automatic jobs for source `955a919984d86a2421cf27321a4d7fe28a2b37ed`, tree `
 During arrivals and drain, the resource report's sampled aggregate process RSS peak was 3,891,834,880 bytes, with no sampled swap; this is not a peak over the entire job. It is not a per-node or certified minimum-hardware result. The original report and exact subsequent spend are retained by the linked hour job.
 
 The bounded corrections preserve the original acceptance: pruning still recomputes every transition and compares its root with the accepted block; ownership adopts already-retained nodes without redundant overlay insertion. Pruning progress is now visible, and its catch-up phase may use up to one hour within the same four-hour overall budget. No chain depth, state validation, fee/signature, recovery, wallet-original or installed-update assertion is removed. The PTY driver additionally requires a reaped successful child exit and cleans up a timed-out owned child as failure. Current-source runtime execution remains necessary.
+
+### Wallet lifecycle follow-through at 55a04865 — 13 December 2026
+
+The [full Clippy job](https://github.com/qaspa-org/qaspa/actions/runs/49115777164/job/151085692903) passed. The [release workflow](https://github.com/qaspa-org/qaspa/actions/runs/49115777173) passed all five jobs: independent builds, 209/209 identical files, clean installation and installed historical A→B. The installed path completed interruption/restore, preserved the cursor, reconnected the retained browser/socket and accepted a new post-update payment, `7b58f763d462ceec71f5b0248fd7fae14f864563d78cbfe78aab4380d52c8cd0`, consistently in the wallet, selected chain, SQL and REST. These results belong to `55a04865`; they do not qualify the subsequent wallet lifecycle correction.
+
+The [real Wallet job](https://github.com/qaspa-org/qaspa/actions/runs/49115777201/job/151085684247) completed Bob's create/key-generation/backup commands, then the CLI failed to exit within the ten-second bound. Source review found that main and delegation-watcher loops competed for one stop request, but only main acknowledged it. The stored watcher also retained a Wallet reference. The correction gives the watcher its own local stop/ack channel; main joins it and clears the stored reference before acknowledging shutdown. A native two-cycle regression checks shutdown and eventual ownership release. Its execution remains pending.
+
+The pinned predecessor used for actual old-reader compatibility contains the same historical shutdown defect. The default current-CLI driver still requires clean exit zero. Only the separate finite old-reader resource helper may accept completed expectations followed by bounded owned cleanup for that named old source. It records actual signals and terminal status and rejects failed expectations and nonzero process failures. Both opening and reading lifecycles remain visible. Unchanged wallet bytes, positive child RSS and exported-backup restore/original checks are still mandatory. This does not qualify historical graceful shutdown or general downgrade behavior.
+
+The full-depth/hour/current-wallet/installed-update and post-merge combined provenance requirements remain unchanged. The current-source outcome belongs in PR #90 after the corrected native run.
 
 ### Completion ledger
 
