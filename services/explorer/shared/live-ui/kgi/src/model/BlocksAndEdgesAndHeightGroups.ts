@@ -1,6 +1,6 @@
-import {areBlocksEqual, Block} from "./Block";
-import {areEdgesEqual, Edge} from "./Edge";
-import {areHeightGroupsEqual, HeightGroup} from "./HeightGroup";
+import {areBlocksEqual, type Block} from "./Block";
+import {areEdgesEqual, type Edge} from "./Edge";
+import {areHeightGroupsEqual, type HeightGroup} from "./HeightGroup";
 
 export type BlocksAndEdgesAndHeightGroups = {
     blocks: Block[],

@@ -1,4 +1,4 @@
-import { BlockColor } from "./BlockColor";
+import type { BlockColor } from "./BlockColor";
 
 export type Block = {
     id: number,

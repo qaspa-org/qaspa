@@ -1,9 +1,9 @@
 import * as PIXI from "pixi.js-legacy";
 import { disposeChildren, disposeChild } from "./dispose";
 import { Ease, Tween } from "@createjs/tweenjs";
-import { Block } from "../model/Block";
-import { BlockColorConst, BlockColor } from "../model/BlockColor";
-import { HighlightFrame, theme } from "./Theme";
+import type { Block } from "../model/Block";
+import { BlockColorConst, type BlockColor } from "../model/BlockColor";
+import { type HighlightFrame, theme } from "./Theme";
 import { chunkSubstr } from "../common/tools";
 
 //const blockColors: { [color: string]: number } = {"gray": 0xf5faff, "red": 0xfc606f, "blue": 0xb4cfed};

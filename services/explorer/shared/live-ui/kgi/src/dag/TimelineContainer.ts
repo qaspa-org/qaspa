@@ -1,18 +1,18 @@
 import * as PIXI from "pixi.js-legacy";
-import { Block } from "../model/Block";
+import type { Block } from "../model/Block";
 import BlockSprite from "./BlockSprite";
 import EdgeSprite from "./EdgeSprite";
 import { Ease, Tween } from "@createjs/tweenjs";
 import HeightSprite from "./HeightSprite";
 import {
     areBlocksAndEdgesAndHeightGroupsEqual,
-    BlocksAndEdgesAndHeightGroups,
+    type BlocksAndEdgesAndHeightGroups,
     getHeightGroupDAAScore,
     getDAAScoreGroupHeight,
     getBlockChildIds
 } from "../model/BlocksAndEdgesAndHeightGroups";
-import { Edge } from "../model/Edge";
-import { HeightGroup } from "../model/HeightGroup";
+import type { Edge } from "../model/Edge";
+import type { HeightGroup } from "../model/HeightGroup";
 import { BlockColorConst } from "../model/BlockColor";
 import { theme } from "./Theme";
 import { disposeChild } from "./dispose";

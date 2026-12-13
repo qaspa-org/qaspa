@@ -1,4 +1,4 @@
-import { BlockColor as BaseBlockColor } from "../types/Base";
+import type { BlockColor as BaseBlockColor } from "../types/Base";
 
 export type BlockColor = BaseBlockColor;
 

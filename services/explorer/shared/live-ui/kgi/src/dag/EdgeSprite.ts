@@ -1,7 +1,7 @@
 import '@pixi/graphics-extras';
 import * as PIXI from "pixi.js-legacy";
 import { Tween } from "@createjs/tweenjs";
-import { EdgeLayout, theme, Theme } from "./Theme";
+import { type EdgeLayout, theme, type Theme } from "./Theme";
 
 class EdgeGraphicsDefinition {
     readonly color;

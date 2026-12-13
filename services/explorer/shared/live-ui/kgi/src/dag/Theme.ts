@@ -1,5 +1,5 @@
-import { TextStyleFontWeight } from "pixi.js-legacy";
-import { ThemeType, ThemeTypeConst } from "../model/ThemeType";
+import type { TextStyleFontWeight } from "pixi.js-legacy";
+import { type ThemeType, ThemeTypeConst } from "../model/ThemeType";
 // The landing consumes the original renderer theme, not the MUI application shell.
 type ThemeOptions = Record<string, unknown>;
 

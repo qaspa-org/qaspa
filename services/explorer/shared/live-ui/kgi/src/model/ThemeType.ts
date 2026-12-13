@@ -1,4 +1,4 @@
-import { ThemeType as BaseThemeType } from "../types/Base";
+import type { ThemeType as BaseThemeType } from "../types/Base";
 
 export type ThemeType = BaseThemeType;
 
