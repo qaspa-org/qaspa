@@ -149,16 +149,42 @@ instance and identity, and the page logs in again. An operation that was in flig
 (exit 5); repeating its ID returns it and runs nothing; a new `act` is not blocked.
 
 CI proves this in the `reboot` job: a disposable Ubuntu 24.04 cloud-image guest under QEMU/KVM on the hosted runner,
-installed with stock Cockpit, the first trusted step and the helper from the sealed artifact, then rebooted twice with
-`systemctl reboot` — once with a detached restart reserved but not yet taken by its worker, once with the worker
-recording it as running ([49097521403](https://github.com/qaspa-org/qaspa/actions/runs/49097521403) on `e7cd8a3f`, the
-first round; [49099327765](https://github.com/qaspa-org/qaspa/actions/runs/49099327765) on `a003dba4`, both rounds).
-After each reboot: same guest (disk UUID, host keys) with a new boot ID; the node unit enabled, active, started by the
-boot, running the sealed `kaspad` (`/proc/<pid>/exe` hash); `status`, `instance.json`, the data marker, unit file and
-`node.env` unchanged; the finished operation's record unchanged; the in-flight one `uncertain` and idempotent on
-repeat; new synchronous and detached restarts `final`/`succeeded`; Cockpit PAM login and the sealed page served.
-**NOT RUN:** a reboot with the Bridge set up or running, during an update's switching or finalizing stage, a hard power
-loss, a browser (Playwright) journey after the reboot, and real hardware or another hypervisor.
+with stock Cockpit, the first trusted step for A (the parent commit, A's own verifier) and the helper from the sealed
+artifact, then six rounds on the same guest and the same overlay disk
+([49106048053](https://github.com/qaspa-org/qaspa/actions/runs/49106048053) on `d4175997`, all six rounds; earlier
+[49099327765](https://github.com/qaspa-org/qaspa/actions/runs/49099327765) on `a003dba4`, the two operation rounds):
+
+- **Reboot during an update, stage `switching`:** a detached update A → B frozen once `instance.json` says
+  `switching`, then `systemctl reboot`. After it: the node runs the sealed binary the installed unit starts; the
+  operation is `uncertain` (exit 5) and its ID returns `existing`; `status` shows `install.update` (`switching`, to B)
+  with `install.artifact` A; a same-A reinstall is refused as "unfinished" with unit, record and invocation unchanged;
+  the retry with a new ID resumes onto verified B (its publication failed on purpose with the test-only
+  `QASPA_OPERATOR_FAULT=publish-cockpit`, which leaves stage `finalizing`).
+- **Reboot at stage `finalizing`:** after it B runs, `status` shows `install.update` (`finalizing`), the reinstall is
+  refused again, and the retry finishes without a restart: record B with previous A and no `update`, helper link and
+  Cockpit page B, `/proc/<pid>/exe` = sealed B `kaspad` = the recorded node-bin's `kaspad`, also after a new restart.
+- **Operations in flight:** `systemctl reboot` once with a detached restart reserved but not yet taken by its worker,
+  once with the worker recording it as running.
+- **Hard power loss:** right after a finished restart, a detached restart is submitted and the QEMU process is killed
+  with SIGKILL the moment the submission returns (the guest's page cache is lost; the kernel replays the ext4 journal
+  on the next boot); `qemu-img check` of the overlay is clean, and QEMU starts again on the same disk. After it the
+  operations store parses with unique IDs and every record it shares with the snapshot before the cut unchanged, the
+  finished record identical, the in-flight one `uncertain`, `instance.json`, unit, `node.env` and the data marker
+  byte-identical, the node back on the sealed `kaspad` with the same sink and DAA score, and new synchronous and
+  detached restarts not blocked.
+- **The Bridge set up and running:** `bridge setup` (enabled at boot, not started), `act start --service bridge`,
+  Stratum listening; after `systemctl reboot` the Bridge is enabled and running from the boot (no operation started
+  it), the same sealed `stratum-bridge`, unit and `bridge.yaml` byte-identical, `config show --service bridge` ok
+  with `restart_required` false, `status` ownership `owned`, `matches_installed` true, `/api/stats` ok and
+  `127.0.0.1:5555` listening.
+
+After every reboot: same guest (machine-id, SMBIOS UUID, root file system, host keys) with a new boot ID; the node
+unit enabled, active, started by the boot, running a sealed `kaspad` (`/proc/<pid>/exe` hash); the operations store
+consistent; Cockpit PAM login and the expected sealed page. The power-loss round is one cut at one moment (after the
+submission returned), not a sweep over every point of a write; QEMU's default write-back cache honours the guest's
+flushes, so it models a disk that keeps flushed data. **NOT RUN:** a power loss during or shortly after an update,
+install or settings write (the helper syncs the placed node-bin and page before publishing them, but no round cuts
+the power there), a browser (Playwright) journey after the reboot, and real hardware or another hypervisor.
 
 ## 6. Diagnose
 
