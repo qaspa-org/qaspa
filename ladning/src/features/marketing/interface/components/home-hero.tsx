@@ -28,7 +28,7 @@ export function HomeHero(): React.ReactElement {
             <HomeCtaCluster className="rr-home-hero__install" />
             <a
               href={repoUrl}
-              className="rr-home-source"
+              className="qaspa-action"
               target="_blank"
               rel="noopener noreferrer"
             >

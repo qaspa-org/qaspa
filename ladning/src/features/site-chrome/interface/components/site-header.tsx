@@ -37,7 +37,8 @@ export function SiteHeader(): React.ReactElement {
         </div>
         <div className="flex min-w-0 items-center justify-end gap-2 lg:justify-end">
           <ThemeToggle />
-          <a href={repoUrl} aria-label="Qaspa on GitHub" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-cyan-200/15 px-3 text-cyan-100 transition hover:border-cyan-200/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"><GithubMark size={17} /><span className="hidden sm:inline text-xs font-semibold">GitHub</span></a>
+          <a href={process.env.NEXT_PUBLIC_EXPLORER_URL || "https://explorer.qaspa.tech"} className="qaspa-header-action">Explorer</a>
+          <a href={repoUrl} aria-label="Qaspa on GitHub" className="qaspa-header-action inline-flex items-center gap-2"><GithubMark size={17} /><span className="hidden sm:inline text-xs font-semibold">GitHub</span></a>
         </div>
       </div>
       <CompactPrimaryNav />
