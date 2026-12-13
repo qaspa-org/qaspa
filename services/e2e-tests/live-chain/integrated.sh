@@ -32,9 +32,13 @@ DATABASE_URL=${DATABASE_URL%%\?*}
 RESTORED_URL="${DATABASE_URL%_test}_restored_test"
 PG_TOOLS_URL=${PG_TOOLS_URL:-$DATABASE_URL}
 read -r -a pg_tools <<<"${PG_TOOLS:-}"
+# a new or empty directory only: nothing in EVIDENCE_DIR is ever deleted (e.g. `.` or an earlier receipt)
+if [ -e "$EVIDENCE_DIR" ] && { [ ! -d "$EVIDENCE_DIR" ] || [ -n "$(ls -A "$EVIDENCE_DIR")" ]; }; then
+    echo "EVIDENCE_DIR $EVIDENCE_DIR exists and is not an empty directory; use a new one (nothing deleted)" >&2
+    exit 2
+fi
 mkdir -p "$EVIDENCE_DIR"
 evidence=$(cd "$EVIDENCE_DIR" && pwd)
-rm -rf "${evidence:?}"/*
 
 # --- deadlines, declared before the run (seconds) ---
 NODE_START_DEADLINE=60
@@ -127,8 +131,14 @@ json.dump(summary, open(f"{ev}/summary.json", "w"), indent=1)
 print(f"Integrated qualification: {summary['status']}; steps passed={steps}; tests executed={executed} "
       f"passed={passed} failed={failed} skipped={skipped}")
 PY
-    (cd "$evidence" && find . -type f ! -name MANIFEST.sha256 | LC_ALL=C sort | while read -r f; do
-        if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi; done >MANIFEST.sha256)
+    if ! (cd "$evidence" && find . -type f ! -name MANIFEST.sha256 | LC_ALL=C sort | while read -r f; do
+        if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi || exit 1; done \
+        >MANIFEST.sha256); then
+        # no usable receipt: never a success, and the scratch evidence stays for diagnosis
+        echo "== cannot write $evidence/MANIFEST.sha256; scratch evidence kept in $work" >&2
+        [ "$status" -ne 0 ] || status=1
+        exit "$status"
+    fi
     rm -rf "$work"
     exit "$status"
 }
