@@ -132,69 +132,98 @@ async fn full(grpc_host: &str, borsh_host: &str, genesis: RpcHash) {
     check("verbose_address_equals_local_extract_script_pub_key_address", addr_ok, prefix);
     println!("INFO tx_ids_in_more_than_one_block {}", appearances.values().filter(|n| **n > 1).count());
 
-    // V1 (proven Python path) vs V2 (upstream path) from the same start, same node, same moment.
+    // V1 (proven Python path) vs V2 (upstream path), paged from genesis like the indexer: each next request starts at
+    // the last added chain block of the previous response. Both versions are asked from the same start each page.
     let sink = g.get_sink().await.unwrap().sink;
-    let v1 = g.get_virtual_chain_from_block(genesis, true, None).await.unwrap();
-    let v2 = g.get_virtual_chain_from_block_v2(genesis, Some(RpcDataVerbosityLevel::Full), None).await.unwrap();
-    let sink_after = g.get_sink().await.unwrap().sink;
-    println!(
-        "INFO v1 removed={} added={} accepting={} | v2 removed={} added={} blocks={} | sink stable={}",
-        v1.removed_chain_block_hashes.len(),
-        v1.added_chain_block_hashes.len(),
-        v1.accepted_transaction_ids.len(),
-        v2.removed_chain_block_hashes.len(),
-        v2.added_chain_block_hashes.len(),
-        v2.chain_block_accepted_transactions.len(),
-        sink == sink_after
-    );
-    check("v1_v2_same_added_chain", v1.added_chain_block_hashes == *v2.added_chain_block_hashes, v1.added_chain_block_hashes.len());
-    check("v1_v2_same_removed_chain", v1.removed_chain_block_hashes == *v2.removed_chain_block_hashes, "");
-    let v1_sets: Vec<(RpcHash, BTreeSet<RpcHash>)> = v1
-        .accepted_transaction_ids
-        .iter()
-        .map(|a| (a.accepting_block_hash, a.accepted_transaction_ids.iter().copied().collect()))
-        .collect();
-    let v2_sets: Vec<(RpcHash, BTreeSet<RpcHash>)> = v2
-        .chain_block_accepted_transactions
-        .iter()
-        .map(|c| {
-            let ids = c.accepted_transactions.iter().map(|t| t.verbose_data.as_ref().unwrap().transaction_id.unwrap()).collect();
-            (c.chain_block_header.hash.unwrap(), ids)
-        })
-        .collect();
-    check("v1_v2_same_accepted_tx_sets_per_chain_block", v1_sets == v2_sets, v1_sets.iter().map(|s| s.1.len()).sum::<usize>());
-    let (mut missing, mut prevouts, mut inputs) = (BTreeSet::new(), 0, 0);
-    for c in v2.chain_block_accepted_transactions.iter() {
-        for t in &c.accepted_transactions {
-            let v = t.verbose_data.as_ref().unwrap();
-            for (name, present) in [
-                ("hash", v.hash.is_some()),
-                ("compute_mass", v.compute_mass.is_some()),
-                ("block_hash", v.block_hash.is_some()),
-                ("block_time", v.block_time.is_some()),
-                ("lock_time", t.lock_time.is_some()),
-                ("subnetwork_id", t.subnetwork_id.is_some()),
-                ("gas", t.gas.is_some()),
-                ("payload", t.payload.is_some()),
-            ] {
-                if !present {
-                    missing.insert(name);
+    let (mut start, mut pages, mut chain, mut same_added, mut same_removed, mut same_sets) = (genesis, 0, 0, true, true, true);
+    let (mut missing, mut prevouts, mut inputs, mut first_spend) = (BTreeSet::new(), 0, 0, None);
+    loop {
+        let v1 = g.get_virtual_chain_from_block(start, true, None).await.unwrap();
+        let v2 = g.get_virtual_chain_from_block_v2(start, Some(RpcDataVerbosityLevel::Full), None).await.unwrap();
+        if v1.added_chain_block_hashes.is_empty() && v2.added_chain_block_hashes.is_empty() {
+            break;
+        }
+        pages += 1;
+        chain += v1.added_chain_block_hashes.len();
+        println!(
+            "INFO page {pages} start={start} v1 added={} v2 added={} chain_blocks={}",
+            v1.added_chain_block_hashes.len(),
+            v2.added_chain_block_hashes.len(),
+            v2.chain_block_accepted_transactions.len()
+        );
+        same_added &= v1.added_chain_block_hashes == *v2.added_chain_block_hashes;
+        same_removed &= v1.removed_chain_block_hashes == *v2.removed_chain_block_hashes;
+        let v1_sets: Vec<(RpcHash, BTreeSet<RpcHash>)> = v1
+            .accepted_transaction_ids
+            .iter()
+            .map(|a| (a.accepting_block_hash, a.accepted_transaction_ids.iter().copied().collect()))
+            .collect();
+        let v2_sets: Vec<(RpcHash, BTreeSet<RpcHash>)> = v2
+            .chain_block_accepted_transactions
+            .iter()
+            .map(|c| {
+                let ids = c.accepted_transactions.iter().map(|t| t.verbose_data.as_ref().unwrap().transaction_id.unwrap()).collect();
+                (c.chain_block_header.hash.unwrap(), ids)
+            })
+            .collect();
+        same_sets &= v1_sets == v2_sets;
+        for c in v2.chain_block_accepted_transactions.iter() {
+            for t in &c.accepted_transactions {
+                let v = t.verbose_data.as_ref().unwrap();
+                for (name, present) in [
+                    ("hash", v.hash.is_some()),
+                    ("compute_mass", v.compute_mass.is_some()),
+                    ("block_hash", v.block_hash.is_some()),
+                    ("block_time", v.block_time.is_some()),
+                    ("lock_time", t.lock_time.is_some()),
+                    ("subnetwork_id", t.subnetwork_id.is_some()),
+                    ("gas", t.gas.is_some()),
+                    ("payload", t.payload.is_some()),
+                ] {
+                    if !present {
+                        missing.insert(name);
+                    }
                 }
-            }
-            for i in &t.inputs {
-                inputs += 1;
-                prevouts += i.verbose_data.as_ref().and_then(|v| v.utxo_entry.as_ref()).and_then(|u| u.amount).is_some() as usize;
-                if i.sequence.is_none() {
-                    missing.insert("input.sequence");
+                for i in &t.inputs {
+                    inputs += 1;
+                    prevouts += i.verbose_data.as_ref().and_then(|v| v.utxo_entry.as_ref()).and_then(|u| u.amount).is_some() as usize;
+                    if i.sequence.is_none() {
+                        missing.insert("input.sequence");
+                    }
+                }
+                if !t.inputs.is_empty() && first_spend.is_none() {
+                    first_spend = Some(serde_json::to_string(t).unwrap());
                 }
             }
         }
+        start = *v1.added_chain_block_hashes.last().unwrap();
     }
+    let sink_after = g.get_sink().await.unwrap().sink;
+    println!("INFO paged pages={pages} chain_blocks={chain} last_start={start} sink={sink} sink_stable={}", sink == sink_after);
+    check("v1_v2_same_added_chain_all_pages", same_added, chain);
+    check("v1_v2_same_removed_chain_all_pages", same_removed, "");
+    check("v1_v2_same_accepted_tx_sets_per_chain_block_all_pages", same_sets, "");
+    check("paged_delta_reaches_sink", start == sink, start);
     println!("INFO v2_full_missing_fields {missing:?} v2_inputs={inputs} with_resolved_prevout_amount={prevouts}");
-    if let Some(c) = v2.chain_block_accepted_transactions.iter().find(|c| c.accepted_transactions.iter().any(|t| !t.inputs.is_empty()))
-    {
-        println!("INFO v2_first_spending_chain_block {}", serde_json::to_string(c).unwrap());
+    if let Some(t) = first_spend {
+        println!("INFO v2_first_spending_tx {t}");
     }
+    if let Some(spend) = blocks.iter().flat_map(|b| &b.transactions).find(|t| !t.inputs.is_empty()) {
+        let i = &spend.inputs[0];
+        println!(
+            "INFO getBlocks_spend inputs={} sig_script_bytes={} sequence={} sig_op_count={} outputs={:?}",
+            spend.inputs.len(),
+            i.signature_script.len(),
+            i.sequence,
+            i.sig_op_count,
+            spend
+                .outputs
+                .iter()
+                .map(|o| (o.value, o.script_public_key.version(), o.script_public_key.script().len()))
+                .collect::<Vec<_>>()
+        );
+    }
+    let v2 = g.get_virtual_chain_from_block_v2(genesis, Some(RpcDataVerbosityLevel::Full), None).await.unwrap();
     let v2w = w.get_virtual_chain_from_block_v2(genesis, Some(RpcDataVerbosityLevel::Full), None).await.unwrap();
     check("v2_identical_json_both_transports", serde_json::to_string(&v2).unwrap() == serde_json::to_string(&v2w).unwrap(), "");
     let v2d = g.get_virtual_chain_from_block_v2(genesis, Some(RpcDataVerbosityLevel::Full), Some(10)).await.unwrap();
