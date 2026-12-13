@@ -1,9 +1,6 @@
 import KasLink from "./KasLink";
-import PageTable from "./PageTable";
 import { Amount } from "./components/Amount";
-import { IndexTag } from "./components/Tag";
 import { ExplorerGraphPreview, ExplorerLatestTransactions, useExplorerDag } from "./components/ExplorerLive";
-import SearchBox from "./header/SearchBox";
 import { useBlocks } from "./hooks/useBlocks";
 import { useHashrate } from "./hooks/useHashrate";
 import { useIncomingBlocks } from "./hooks/useIncomingBlocks";
@@ -11,13 +8,10 @@ import { useIndexState } from "./hooks/useIndexState";
 import Card from "./layout/Card";
 import { balanceLabel } from "./utils/indexState";
 import { useRetainedSupply } from "./hooks/useRetainedSupply";
-import { knownProfile, networkKind } from "./utils/qaspa";
-import dayjs from "dayjs";
-import relativeTime from "dayjs/plugin/relativeTime";
+import { knownProfile } from "./utils/qaspa";
 import numeral from "numeral";
 import { useEffect, useRef, useState } from "react";
 
-dayjs.extend(relativeTime);
 
 const Unavailable = ({ why }: { why: string }) => (
   <span className="text-gray-500 dark:text-gray-400" title={why}>
@@ -29,9 +23,8 @@ const count = (n: number | undefined, why: string) =>
 
 /** Every number here comes from the API or the node (via /ready); what is not reported is shown as unavailable. */
 const Dashboard = () => {
-  const [search, setSearch] = useState("");
   const { state, ready, current } = useIndexState();
-  const { data: blocks } = useBlocks(6);
+  const { data: blocks } = useBlocks(8);
   const { data: hashrate } = useHashrate();
   const { blocksPerSecond } = useIncomingBlocks();
   const coverage = ready?.coverage;
@@ -53,7 +46,7 @@ const Dashboard = () => {
   }, [identity, coverage?.history_start_hash, latestPayout?.id, latestPayout?.outputTotalSompi]);
   const payout = latestPayout?.outputTotalSompi ?? (lastPayout?.genesis === coverage?.history_start_hash ? lastPayout?.sompi : undefined);
   const graphBlocks = dag.graph?.blocks ?? dag.snapshot?.blocks ?? [];
-  const liveRows = graphBlocks.slice(0, 6);
+  const liveRows = graphBlocks.slice(0, 8);
   const indexedByHash = new Map((blocks ?? []).map(block => [block.hash, block]));
   const [newBlocks, setNewBlocks] = useState<Set<string>>(new Set());
   const previousBlocks = useRef<Set<string> | null>(null);
@@ -78,19 +71,6 @@ const Dashboard = () => {
 
   return (
     <>
-      <div className="flex w-full flex-col gap-y-4 rounded-4xl bg-white px-4 py-8 sm:px-8 md:px-14 md:py-12 dark:bg-slate-800">
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-3xl lg:text-[44px] dark:text-gray-100">Qaspa Explorer</h1>
-          <IndexTag state={state} />
-        </div>
-        <span className="text-lg text-gray-600 dark:text-gray-300" data-testid="network-identity">
-          {name
-            ? `Qaspa ${networkKind(name)} · ${profile?.profile ?? `node network ${name}`}`
-            : "Network not reported yet"}
-        </span>
-        <SearchBox value={search} onChange={setSearch} className="w-full py-3" />
-      </div>
-
       <div className="grid w-full grid-cols-1 gap-2 p-4 sm:grid-cols-2 sm:p-8 lg:grid-cols-4">
         <Card
           title="Node DAA score"
@@ -155,23 +135,22 @@ const Dashboard = () => {
 
       <ExplorerGraphPreview state={dag}/>
       <div className="grid w-full grid-cols-1 gap-2 xl:grid-cols-2">
-        <div className="p-4 sm:p-8">
-          <h2 className="mb-2 text-xl">Latest blocks</h2>
-          <PageTable
-            className="w-full"
-            headers={["Block", "Blue score", "Txs", "Time"]}
-            rowKeys={liveRows.map(block => block.hash)}
-            rowClassNames={liveRows.map(block => newBlocks.has(block.hash) ? "qaspa-block-new" : "")}
-            rows={liveRows.map((block) => {
-              const indexed = indexedByHash.get(block.hash);
-              return [
-                <KasLink linkType="block" link shorten mono to={block.hash} />,
-                indexed ? numeral(indexed.blueScore).format("0,0") : "—",
-                indexed?.txCount ?? "—",
-                dayjs(Number(block.timestampMs)).fromNow(),
-              ];
-            })}
-          />
+        <div className="qaspa-explorer-live min-w-0">
+          <section className="qaspa-live-txs qaspa-live-blocks" aria-label="Latest blocks">
+            <div className="qaspa-live-txs__header"><h2>Latest blocks</h2></div>
+            <div className="qaspa-live-txs__scroll"><table>
+              <thead><tr><th scope="col">Block</th><th scope="col">Blue score</th><th scope="col">Txs</th><th scope="col">Time (UTC)</th></tr></thead>
+              <tbody>{liveRows.map(block => {
+                const indexed = indexedByHash.get(block.hash);
+                return <tr key={block.hash} data-block-id={block.hash} className={newBlocks.has(block.hash) ? "qaspa-live-txs__new" : undefined}>
+                  <td title={block.hash}><KasLink linkType="block" link shorten mono to={block.hash}/></td>
+                  <td>{indexed ? numeral(indexed.blueScore).format("0,0") : "—"}</td>
+                  <td>{indexed?.txCount ?? "—"}</td>
+                  <td><time dateTime={new Date(Number(block.timestampMs)).toISOString()}>{new Date(Number(block.timestampMs)).toISOString().slice(11,19)}</time></td>
+                </tr>;
+              })}</tbody>
+            </table></div>
+          </section>
         </div>
         <ExplorerLatestTransactions state={dag}/>
       </div>

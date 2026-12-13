@@ -7,7 +7,7 @@ import MobileMenu from "./MobileMenu";
 import { NetworkTag } from "../components/Tag";
 import SearchBox from "./SearchBox";
 import { useState } from "react";
-import { Link, useLocation } from "react-router";
+import { Link } from "react-router";
 
 const Header = ({
   expanded,
@@ -18,7 +18,6 @@ const Header = ({
   ref?: React.RefObject<HTMLDivElement>;
 }) => {
   const [searchValue, setSearchValue] = useState("");
-  const location = useLocation();
 
   return (
     <div
@@ -33,9 +32,6 @@ const Header = ({
           <NetworkTag />
         </span>
 
-        {location.pathname !== "/" && (
-          <SearchBox value={searchValue} className="ms-auto hidden max-w-170 lg:flex" onChange={setSearchValue} />
-        )}
 
         <DesktopMenu />
         <ThemeToggle />
@@ -47,11 +43,9 @@ const Header = ({
         </div>
       </div>
 
-      {!expanded && location.pathname !== "/" && (
-        <div className="mx-6 mt-4 lg:hidden">
-          <SearchBox value={searchValue} className="w-full" onChange={setSearchValue} />
-        </div>
-      )}
+      {!expanded && <div className="mx-4 mt-4">
+        <SearchBox value={searchValue} className="w-full" onChange={setSearchValue} />
+      </div>}
 
       <MobileMenu showMenu={expanded} onCloseRequest={() => setExpanded(false)} />
     </div>
