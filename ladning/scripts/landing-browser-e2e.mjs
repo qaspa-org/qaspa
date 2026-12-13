@@ -89,6 +89,18 @@ try {
     const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme: "dark" });
     const page = await context.newPage();
     const errors = await inspect(page, device);
+    // Reach the FAQ before the scroll-reveal has had a chance to finish.
+    const earlyFaq = page.getByRole("button", { name: "What makes Qaspa different?" });
+    await earlyFaq.focus();
+    assert(await earlyFaq.evaluate(button => {
+      const item = button.closest(".home-faq-item");
+      return document.activeElement === button && item &&
+        getComputedStyle(item).transform === "none" && Number(getComputedStyle(item).opacity) > 0;
+    }), "keyboard-focused FAQ is immediately revealed");
+    await page.keyboard.press("Enter");
+    assert.equal(await earlyFaq.getAttribute("aria-expanded"), "true");
+    await page.keyboard.press("Enter");
+    assert.equal(await earlyFaq.getAttribute("aria-expanded"), "false");
     await capture(page, device + "-dark");
     const faq = page.getByRole("button", { name: "What makes Qaspa different?" });
     await faq.click();
