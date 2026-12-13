@@ -150,41 +150,77 @@ instance and identity, and the page logs in again. An operation that was in flig
 
 CI proves this in the `reboot` job: a disposable Ubuntu 24.04 cloud-image guest under QEMU/KVM on the hosted runner,
 with stock Cockpit, the first trusted step for A (the parent commit, A's own verifier) and the helper from the sealed
-artifact, then six rounds on the same guest and the same overlay disk
-([49106048053](https://github.com/qaspa-org/qaspa/actions/runs/49106048053) on `d4175997`, all six rounds; earlier
-[49099327765](https://github.com/qaspa-org/qaspa/actions/runs/49099327765) on `a003dba4`, the two operation rounds):
+artifact; then four power cuts and five reboots on the same guest and the same overlay disk, and a browser journey
+([49147417078](https://github.com/qaspa-org/qaspa/actions/runs/49147417078) on `5a32d101`, the `reboot` job, everything
+below; the run's `fit` job failed on a Cockpit page load, fixed in the next commit).
 
-- **Reboot during an update, stage `switching`:** a detached update A → B frozen once `instance.json` says
-  `switching`, then `systemctl reboot`. After it: the node runs the sealed binary the installed unit starts; the
-  operation is `uncertain` (exit 5) and its ID returns `existing`; `status` shows `install.update` (`switching`, to B)
-  with `install.artifact` A; a same-A reinstall is refused as "unfinished" with unit, record and invocation unchanged;
-  the retry with a new ID resumes onto verified B (its publication failed on purpose with the test-only
+A power cut is SIGKILL of the QEMU process, `qemu-img check` of the overlay (clean every time), and QEMU started again
+on the same disk. Three cuts come in the middle of a write: the helper is paused at that point with the test-only
+`QASPA_OPERATOR_FAULT=pause:<stage>` (inert unless set), and the controller kills QEMU once the guest reports the pause.
+The overlay uses `cache=writeback`: the SIGKILL keeps everything the host kernel already has, so what is lost is the
+guest's page cache and qcow2 metadata that QEMU had not flushed, and QEMU flushes that on every guest flush. So fsynced
+data survives and unsynced data may not, like a disk with a volatile write cache that honours flushes (`cache=unsafe`
+would drop flushes and lose fsynced data too; `cache=none` only bypasses the host page cache, which the SIGKILL does
+not touch). For each of these cuts the guest turns off its periodic and background writeback, and a canary written
+the way node-bin was placed before `a8748706` (payload not fsynced, `SHA256SUMS` and the rename fsynced) must lose its
+payload. It lost all of it at every cut (the four node-bin files and `node.env` came back as 0 bytes), so a missing
+fsync in the helper would have shown.
+
+- **Power cut during the install of A,** paused after node-bin placement and publication (record `placed`, unit
+  published and enabled, not started, record not final). After it: the placed node-bin matches its `SHA256SUMS` and
+  the sealed `kaspad`; the Cockpit page equals the sealed extraction; the record parses at `placed` and `status` shows
+  it; the operation is `uncertain` (exit 5). The `systemctl enable` symlink is not synced by the helper and was not
+  yet on disk at the cut (it is durable once the final record is written), so the boot did not start the node.
+  Rerunning the same install finishes it: `final`/`succeeded`, unit enabled and running the sealed `kaspad` from the
+  placed node-bin, no "differs from the sealed".
+- **Power cut during an update A → B,** paused at `switched`: B's node-bin placed, record at `switching`, B's unit
+  rendered and loaded, before the restart. After it: B's node-bin intact, the boot runs sealed B, record and `status`
+  report the unfinished update, the operation is `uncertain`, data marker, `node.env` and chain data are kept. The
+  update to B again with a new ID finishes it (record B with previous A, helper link B). An update B → A then restores
+  the starting point of the next round.
+- **Reboot during an update, stage `switching`:** a detached update A → B whose worker is parked at `switched`, then
+  `systemctl reboot`. After it: the node runs the sealed binary the installed unit starts; the operation is
+  `uncertain` (exit 5) and its ID returns `existing`; `status` shows `install.update` (`switching`, to B) with
+  `install.artifact` A; a same-A reinstall is refused as "unfinished" with unit, record and invocation unchanged; the
+  retry with a new ID resumes onto verified B (its publication failed on purpose with the test-only
   `QASPA_OPERATOR_FAULT=publish-cockpit`, which leaves stage `finalizing`).
 - **Reboot at stage `finalizing`:** after it B runs, `status` shows `install.update` (`finalizing`), the reinstall is
   refused again, and the retry finishes without a restart: record B with previous A and no `update`, helper link and
   Cockpit page B, `/proc/<pid>/exe` = sealed B `kaspad` = the recorded node-bin's `kaspad`, also after a new restart.
-- **Operations in flight:** `systemctl reboot` once with a detached restart reserved but not yet taken by its worker,
-  once with the worker recording it as running.
-- **Hard power loss:** right after a finished restart, a detached restart is submitted and the QEMU process is killed
-  with SIGKILL the moment the submission returns (the guest's page cache is lost; the kernel replays the ext4 journal
-  on the next boot); `qemu-img check` of the overlay is clean, and QEMU starts again on the same disk. After it the
-  operations store parses with unique IDs and every record it shares with the snapshot before the cut unchanged, the
-  finished record identical, the in-flight one `uncertain`, `instance.json`, unit, `node.env` and the data marker
-  byte-identical, the node back on the sealed `kaspad` with the same sink and DAA score, and new synchronous and
-  detached restarts not blocked.
+- **Operations in flight:** `systemctl reboot` once with a detached restart reserved but not yet taken (its worker
+  parked at `worker-started`), once with the worker holding the lock and recording it as running (parked at
+  `op-running`, before its `systemctl` call). The detached submission passes the test-only variable on to its worker.
+  Parking replaced a SIGSTOP of the worker, which lost the race in run 49108466046.
+- **Hard power loss:** right after a finished restart, with a detached restart in flight (worker parked at
+  `op-running`). After it: the operations store parses with unique IDs and every record it shares with the snapshot
+  before the cut unchanged; the finished record identical; the in-flight one `uncertain`; `instance.json`, unit,
+  `node.env` and the data marker byte-identical; the node back on the sealed `kaspad` with the same sink and DAA
+  score; new synchronous and detached restarts not blocked.
+- **Power cut during a settings write:** `config set outpeers=9 --restart` paused right after `node.env` was written
+  (before the restart and the final record). After it: `node.env` is the new revision and `node.env.prev` the previous
+  one; the boot applied it (saved = effective = `/proc` cmdline `--outpeers=9`, `restart_required` false); the
+  operation is `uncertain` and its ID returns `existing`; a new change on the current revision applies.
 - **The Bridge set up and running:** `bridge setup` (enabled at boot, not started), `act start --service bridge`,
   Stratum listening; after `systemctl reboot` the Bridge is enabled and running from the boot (no operation started
   it), the same sealed `stratum-bridge`, unit and `bridge.yaml` byte-identical, `config show --service bridge` ok
   with `restart_required` false, `status` ownership `owned`, `matches_installed` true, `/api/stats` ok and
   `127.0.0.1:5555` listening.
+- **Browser after the last reboot:** Playwright (Chromium) on the runner through the guest's forwarded Cockpit port, on
+  the boot after the Bridge reboot. It runs a real PAM login and switches to administrative access through Cockpit's
+  own dialog. It must observe that explicitly (or fail within 60 s); the guest's admin has passwordless sudo, so the
+  dialog said "You now have administrative access." Then it checks the page: administrative access, identity, network,
+  version and sync state equal to the helper's `status`, the unit's invocation, and the Installation section showing
+  the installed commit and node-bin. It then restarts the node through the page: `final`/`succeeded`, a new
+  invocation, the helper's record for the page's operation ID final with the RPC ready. No CSP violations and no
+  external requests.
 
-After every reboot: same guest (machine-id, SMBIOS UUID, root file system, host keys) with a new boot ID; the node
-unit enabled, active, started by the boot, running a sealed `kaspad` (`/proc/<pid>/exe` hash); the operations store
-consistent; Cockpit PAM login and the expected sealed page. The power-loss round is one cut at one moment (after the
-submission returned), not a sweep over every point of a write; QEMU's default write-back cache honours the guest's
-flushes, so it models a disk that keeps flushed data. **NOT RUN:** a power loss during or shortly after an update,
-install or settings write (the helper syncs the placed node-bin and page before publishing them, but no round cuts
-the power there), a browser (Playwright) journey after the reboot, and real hardware or another hypervisor.
+After every reboot or cut: same guest (machine-id, SMBIOS UUID, root file system, host keys) with a new boot ID; the
+node unit active and running a sealed `kaspad` (`/proc/<pid>/exe` hash; enabled, except right after the install
+cut as described); the operations store consistent; Cockpit PAM login and the expected sealed page. Each cut is one
+point of one write, not a sweep over every point. **NOT RUN:** a cut between the two writes of a settings change
+(`node.env.prev`, then `node.env`); a cut during the Cockpit page swap of an update (`finalizing`); a run with
+`a8748706`'s syncs reverted (the canary repeats that placement in the same guest instead); and real hardware, another
+hypervisor or another file system than the cloud image's ext4.
 
 ## 6. Diagnose
 
