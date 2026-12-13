@@ -1,14 +1,13 @@
 import type { ActivityTransaction } from "./snapshot";
 
 const MAX_PENDING = 8;
-const MAX_AGE_MS = 30_000;
 const hash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
 /** IDs observed in verified node blocks are provisional until indexed. */
 export class LiveTransactions {
-  private pending = new Map<string, { row: ActivityTransaction; until: number }>();
+  private pending = new Map<string, ActivityTransaction>();
 
-  observe(event: unknown, now: number): void {
+  observe(event: unknown, _now: number): void {
     if (typeof event !== "object" || event === null || !("dag" in event) || !("txs" in event)) return;
     const { dag, txs } = event;
     if (typeof dag !== "object" || dag === null || !("timestampMs" in dag) ||
@@ -17,17 +16,23 @@ export class LiveTransactions {
     for (const tx of txs.slice(-20)) {
       if (typeof tx !== "object" || tx === null || !("txId" in tx) || !hash(tx.txId)) continue;
       if (!this.pending.has(tx.txId)) {
-        this.pending.set(tx.txId, { row: { id: tx.txId, kind: "unknown", outputTotalSompi: null,
-          accepted: null, timestampMs: dag.timestampMs }, until: now + MAX_AGE_MS });
+        this.pending.set(tx.txId, { id: tx.txId, kind: "unknown", outputTotalSompi: null,
+          accepted: null, timestampMs: dag.timestampMs });
       }
     }
     while (this.pending.size > MAX_PENDING) this.pending.delete(this.pending.keys().next().value!);
   }
 
-  reconcile(indexed: readonly ActivityTransaction[] | undefined, now: number): ActivityTransaction[] {
-    const ids = new Set(indexed?.map(row => row.id));
-    for (const [id, entry] of this.pending) if (ids.has(id) || entry.until <= now) this.pending.delete(id);
-    return [...Array.from(this.pending.values(), entry => entry.row).reverse(), ...(indexed ?? [])].slice(0, MAX_PENDING);
+  reconcile(indexed: readonly ActivityTransaction[] | undefined, _now: number): ActivityTransaction[] {
+    // Keep the last observed rows across short index windows and reconnects.
+    // Indexed entries replace provisional details without changing row identity.
+    for (const row of indexed ?? []) this.pending.set(row.id, row);
+    const rows = [...this.pending.values()].reverse().sort((a, b) => {
+      const diff = BigInt(b.timestampMs) - BigInt(a.timestampMs);
+      return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+    }).slice(0, MAX_PENDING);
+    this.pending = new Map([...rows].reverse().map(row => [row.id, row]));
+    return rows;
   }
 
   reset(): void { this.pending.clear(); }

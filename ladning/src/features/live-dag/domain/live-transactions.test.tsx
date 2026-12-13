@@ -14,12 +14,12 @@ describe("live transaction observations", () => {
     expect(feed.reconcile([], 101)).toEqual([{ id, kind: "unknown", outputTotalSompi: null, accepted: null, timestampMs: "1700000000000" }]);
     expect(feed.reconcile([indexed(id)], 102)).toEqual([indexed(id)]);
   });
-  it("deduplicates events, expires provisional rows and clears on reset", () => {
+  it("deduplicates events, retains provisional rows and clears on reset", () => {
     const feed = new LiveTransactions();
     feed.observe(event([id]), 0);
     feed.observe(event([id, next]), 1);
     expect(feed.reconcile([], 2).map(row => row.id)).toEqual([next, id]);
-    expect(feed.reconcile([], 30002)).toEqual([]);
+    expect(feed.reconcile([], 30002).map(row => row.id)).toEqual([next, id]);
     feed.observe(event([id]), 40000);
     feed.reset();
     expect(feed.reconcile([], 40001)).toEqual([]);

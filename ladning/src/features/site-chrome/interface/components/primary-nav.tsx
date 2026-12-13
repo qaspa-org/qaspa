@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 const items = [
   { value: "ownership", label: "Ownership" },
   { value: "protocol", label: "Protocol" },
+  { value: "live-blockdag", label: "Evidence" },
   { value: "faq", label: "FAQ" },
 ] as const;
 
@@ -26,9 +27,11 @@ function Nav({ size }: { size: "sm" | "md" }): React.ReactElement {
       }
       const line = window.innerHeight * 0.6;
       let current: string | null = null;
+      let nearest = -Infinity;
       for (const item of items) {
         const element = document.getElementById(item.value);
-        if (element && element.getBoundingClientRect().top <= line) current = item.value;
+        const top = element?.getBoundingClientRect().top;
+        if (top !== undefined && top <= line && top > nearest) { current = item.value; nearest = top; }
       }
       setActive(current);
     };
