@@ -74,3 +74,62 @@ def test_successful_empty_response_is_still_an_idle_poll():
     assert items[0] == (None, None)
     assert items[1][0] == START
     assert client.low_hashes == [START, START]
+
+
+# A successful getBlocks response can serve a block without its body: the node reads every listed block with
+# get_block_even_if_header_only (rpc/service/src/service.rs), which returns no transactions for a header-only status
+# (consensus/src/consensus/mod.rs) and sets verboseData.isHeaderOnly. Before, such a block was yielded as a complete
+# observation and low_hash moved past it, so its appearances were never fetched again.
+MID, AFTER = "cc" * 32, "dd" * 32
+COINBASE_TX = {"verboseData": {"transactionId": "01" * 32}}
+
+
+def observed(blue_work, header_only=False):
+    b = block(blue_work)
+    b["verboseData"] = {"isHeaderOnly": header_only}
+    b["transactions"] = [] if header_only else [COINBASE_TX]
+    return b
+
+
+def processor_with(client, stored=(), anchor=None):
+    processor, gaps = BlocksProcessor(client), []
+    processor._body_stored = lambda block_hash: block_hash in stored
+    processor._partial_history_anchor = lambda block_hash: block_hash == anchor
+    processor._report_raw_gap = gaps.append
+    return processor, gaps
+
+
+def test_header_only_block_stops_the_walk_until_its_body_is_served():
+    gap_page = {"blockHashes": [START, MID, AFTER], "blocks": [observed("1"), observed("2", True), observed("3")]}
+    full_page = {"blockHashes": [START, MID, AFTER], "blocks": [observed("1"), observed("2"), observed("3")]}
+    client = Client(gap_page, gap_page, full_page)
+    processor, gaps = processor_with(client)
+    items = asyncio.run(drain(processor, 7))
+    # START, then the gap: nothing at or after MID, an idle event that stores the prefix, the same lowHash again
+    assert [h for h, _ in items] == [START, None, START, None, START, MID, AFTER]
+    assert client.low_hashes == [START, START, START]
+    assert gaps == [MID, MID]
+    assert items[5][1]["transactions"] == [COINBASE_TX]  # MID is yielded only with its body
+
+
+def test_empty_body_without_the_header_only_flag_is_not_a_full_observation():
+    page = {"blockHashes": [START, MID], "blocks": [observed("1"), observed("2")]}
+    page["blocks"][1]["transactions"] = []  # body store missing under a status that claims one: no coinbase
+    processor, gaps = processor_with(Client(page))
+    assert [h for h, _ in asyncio.run(drain(processor, 2))] == [START, None]
+    assert gaps == [MID]
+
+
+def test_partial_anchor_and_already_stored_bodies_do_not_stop_the_walk():
+    page = {"blockHashes": [START, MID, AFTER], "blocks": [observed("1", True), observed("2", True), observed("3")]}
+    processor, gaps = processor_with(Client(page), stored={MID}, anchor=START)
+    items = asyncio.run(drain(processor, 2))
+    assert [h for h, _ in items] == [START, AFTER]  # the anchor header is stored; MID's stored body is kept
+    assert gaps == []
+
+
+def test_header_only_start_of_a_genesis_history_is_a_gap():
+    page = {"blockHashes": [START, MID], "blocks": [observed("1", True), observed("2")]}
+    processor, gaps = processor_with(Client(page))  # START is not a partial-history anchor
+    assert [h for h, _ in asyncio.run(drain(processor, 1))] == [None]
+    assert gaps == [START]

@@ -1087,6 +1087,80 @@ def test_pruned_start_declares_its_range_and_never_invents_balances():
                               "current_funds": "unavailable", "full_history_to_checkpoint": False}
 
 
+def header_only(name):
+    """PLAN[name] as getBlocks serves it when only its header is stored (verboseData.isHeaderOnly, no body)."""
+    b = PLAN[name]
+    return {**b, "verboseData": {**b["verboseData"], "isHeaderOnly": True}, "transactions": []}
+
+
+def count_get_blocks(node):
+    calls, request = [], node.request
+
+    async def counted(command, params=None, timeout=60):
+        if command == "getBlocksRequest":
+            calls.append(params["lowHash"])
+        return await request(command, params, timeout)
+    node.request = counted
+    return calls
+
+
+def test_header_only_body_is_not_archived_and_is_recovered_with_its_exact_appearances(node, monkeypatch):
+    """
+    A successful getBlocks response served B2dup (which repeats pay, already stored from B2) header-only. Before, the
+    raw loop stored it as observed without its appearance, moved low_hash past it and acceptance reported complete
+    coverage: the (pay, B2dup) appearance was lost for good. Now the walk waits before B2dup, acceptance applies only
+    the stored prefix and reports raw_body_unavailable, and once the body is served the exact appearances are stored.
+    """
+    full = PLAN["B2dup"]
+    monkeypatch.setitem(PLAN, "B2dup", header_only("B2dup"))
+    node.observed = ["B1", "B2", "B2dup", "B3", "B4"]
+    node.select(CHAIN_SPEND)
+    gap = lambda: KeyValueStore.get(INCOMPLETE_KEY) == KeyValueStore.RAW_GAP_REASON  # noqa: E731
+    run_indexer(node, lambda: durable_cursor() == h("B2") and gap())
+    calls = count_get_blocks(node)
+    run_indexer(node, lambda: len(calls) >= 5)  # a restart polling repeatedly still waits at the gap
+    st = snapshot()
+    assert set(calls) == {h("B2")}  # every request starts at the verified boundary, never past the gap
+    assert (st["blocks"], st["cursor"], st["incomplete"]) == ({h("B1"), h("B2")}, h("B2"), "raw_body_unavailable")
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2"))}
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == h("B2dup")
+    assert capabilities()["accepted_transactions"] == "incomplete"
+
+    monkeypatch.setitem(PLAN, "B2dup", full)  # the source now serves the body
+    run_indexer(node, lambda: durable_cursor() == h("B4") and KeyValueStore.get(INCOMPLETE_KEY) == "")
+    st = snapshot()
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("pay"), h("B2dup")),
+                                 (h("spend"), h("B4"))}
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == ""
+    check(node)
+
+    # Already proven: B4 is now served header-only (pruned on this node) at the resume cursor; its stored body is
+    # kept, it is no gap, and the walk continues to later blocks.
+    monkeypatch.setitem(PLAN, "B4", header_only("B4"))
+    node.observed.append("F0")
+    run_indexer(node, lambda: h("F0") in snapshot()["blocks"])
+    accept(node)
+    st = snapshot()
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("pay"), h("B2dup")),
+                                 (h("spend"), h("B4"))}
+    assert st["incomplete"] == "" and not KeyValueStore.get(KeyValueStore.RAW_GAP_KEY)  # check() rebuilt the DB
+
+
+def test_header_only_anchor_of_a_partial_history_is_its_boundary_not_a_gap(monkeypatch):
+    """The pruning point a partial history starts at may be served header-only: its body precedes the range."""
+    reset_schema()
+    node = PlanNode(identity=("test", h("B1"), False))
+    KeyValueStore.initialize_chain_identity(*node.identity, expected_genesis=GENESIS)
+    monkeypatch.setitem(PLAN, "B1", header_only("B1"))
+    node.observed = ["B1", "B2", "B3"]
+    node.select([("B2", []), ("B3", ["pay"])])
+    run_indexer(node, lambda: durable_cursor() == h("B3"))
+    st = snapshot()
+    assert st["blocks"] == {h("B1"), h("B2"), h("B3")}  # the anchor header, for endpoint verification
+    assert st["appearances"] == {(h("pay"), h("B2"))}  # no appearance is invented for the anchor
+    assert (st["incomplete"], KeyValueStore.get(KeyValueStore.RAW_GAP_KEY)) == ("", None)
+
+
 # the reported reason is the most specific over both endpoints: wrong chain > pruned history > lag > outage
 @pytest.mark.parametrize("archive, reason", [
     (dict(up=False), "history_unavailable"),  # archive outage
