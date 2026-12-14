@@ -705,6 +705,13 @@ enum Begin {
     Done(Value, u8),
 }
 
+/// The unit a new operation records from the start, with its `before` snapshot (review 4911462610): the service the
+/// request selects, so a detached Bridge reservation, a failed dispatch and a Bridge settings save without restart
+/// never carry the node's unit and state.
+fn op_unit(config: &Config, params: &Value) -> String {
+    if params["service"] == "bridge" { bridge::UNIT.to_owned() } else { config.unit.clone() }
+}
+
 /// Take the host lock and resolve the logical operation ID: a retained ID returns its original
 /// result (or a conflict for other parameters) and never acts again; a reservation is taken over
 /// only by its own dispatched worker.
@@ -759,6 +766,7 @@ async fn begin(config: &Config, action: Action, params: Value, op: &OpArgs) -> B
         return Begin::Done(response("conflict", message, json!({ "active_operation": other })), 4);
     }
     let now = timestamp(now_ms());
+    let unit = op_unit(config, &params);
     let op = match taken {
         Some(mut reserved) => {
             reserved.submitted = false;
@@ -772,7 +780,8 @@ async fn begin(config: &Config, action: Action, params: Value, op: &OpArgs) -> B
             params,
             target: target(config),
             instance: config.instance.clone(),
-            unit: config.unit.clone(),
+            before: unit_snapshot(&unit),
+            unit,
             state: "pending".into(),
             outcome: None,
             message: "running".into(),
@@ -781,7 +790,6 @@ async fn begin(config: &Config, action: Action, params: Value, op: &OpArgs) -> B
             boot_id: boot_id(),
             submitted: false,
             worker_unit: None,
-            before: unit_snapshot(&config.unit),
             after: Value::Null,
             rpc_ready_after_ms: None,
         },
@@ -1520,6 +1528,18 @@ mod tests {
         assert_eq!((code, value["result"].as_str()), (4, Some("conflict")), "{value}");
         assert_eq!(fs::read(Paths::new(&config).store).unwrap(), before);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4911462610: a Bridge request's operation names the Bridge unit from `begin` on, so a reservation or
+    /// receipt never carries the node's unit and snapshot; node requests keep the node unit.
+    #[test]
+    fn a_bridge_operation_names_the_bridge_unit_from_the_start() {
+        let c = config();
+        assert_eq!(op_unit(&c, &Service::Bridge.params(json!({}))), bridge::UNIT);
+        assert_eq!(op_unit(&c, &config_params(Service::Bridge, &BTreeMap::new(), "r", false)), bridge::UNIT);
+        assert_eq!(op_unit(&c, &json!({ "service": "bridge" })), bridge::UNIT, "bridge setup");
+        assert_eq!(op_unit(&c, &Service::Node.params(json!({}))), c.unit);
+        assert_eq!(op_unit(&c, &config_params(Service::Node, &BTreeMap::new(), "r", true)), c.unit);
     }
 
     #[test]
