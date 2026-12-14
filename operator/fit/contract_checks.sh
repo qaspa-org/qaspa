@@ -239,7 +239,8 @@ foreign_refused() {
     done
     id=$(cat /proc/sys/kernel/random/uuid)
     run sudo -n "$H" act stop --op-id "$id" --detach
-    [ "$code" = 0 ] || fail "$label: detached act stop submission: $code $out"
+    # 0 while the worker's receipt is pending, 3 when it already recorded the refusal (review 4911462691).
+    [ "$code" = 0 ] || [ "$code" = 3 ] || fail "$label: detached act stop submission: $code $out"
     for _ in $(seq 1 60); do
         run sudo -n "$H" op --id "$id"
         [ "$(field operation.state <<<"$out")" = pending ] || break
