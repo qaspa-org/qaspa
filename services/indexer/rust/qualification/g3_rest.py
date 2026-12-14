@@ -25,8 +25,9 @@ import psycopg2
 
 # Fields whose value is the time of the request or of the API process, not index state.
 VOLATILE = {("/ready", "checked_at"), ("/ready", "timestamp"), ("/health", "timestamp")}
-# A transaction's appearance list: GetTransactionBlockHashes / GetTransactionsBlockHashes have no ORDER BY.
-UNORDERED = {"block_hash"}
+# A transaction's appearance list (GetTransactionBlockHashes / GetTransactionsBlockHashes) and a block's transaction
+# ids (GetBlockTransactionIDs / GetBlocksTransactionIDs) are read without ORDER BY.
+UNORDERED = {"block_hash", "transactionIds"}
 # Block lists ordered by one score only (`ORDER BY blue_score` / `daa_score`, no tie-breaker): blocks with equal
 # scores come in physical order. The score sequence itself is still compared; only ties are put in hash order.
 TIES = {"/blocks-from-bluescore": "blueScore", "/blocks": "daaScore"}
@@ -38,7 +39,9 @@ def order_ties(path, value):
     if not key or not isinstance(value, list):
         return value
     try:
-        scored = [(int(b["header"][key]), b["verboseData"]["hash"], b) for b in value]
+        # /blocks-from-bluescore items are RPC-shaped blocks, /blocks items are flat rows
+        scored = [(int(b["header"][key]), b["verboseData"]["hash"], b) if "header" in b else (int(b[key]), b["hash"], b)
+                  for b in value]
     except (KeyError, TypeError, ValueError):
         return value
     out, i = [], 0
