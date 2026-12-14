@@ -14,6 +14,20 @@ On 5 December 2026, the owner accepted the recommended choices and plan structur
 
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
 
+## Owner follow-up: 13 December 2026
+
+The owner reaffirmed the Testnet directions below and delegated the MuHash/T32 sequencing choice after reviewing PR #90's separate-profile proposal. The source/research review and its counterarguments are in [Testnet choices and the pre-Mainnet review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md). This update supersedes older decision-status wording for these choices; historical measurements retain their own scope and dates.
+
+| Topic | Current direction | Reconsideration boundary |
+|---|---|---|
+| Nearest standalone operational Testnet state | **MuHash**, with PQ payment authorization and an explicit unresolved PQ state/snapshot-assurance claim. Preserve the existing pilot too. T32 does not block this first operational launch. | Continue PR #90's bounded T32 candidate on an isolated chain. Reconsider the public manifest explicitly if it qualifies before the rest of the release; no silent root change or automatic fallback. Public identity/profile/recovery/release qualification still applies. |
+| Mainnet state commitment | Conditional preference for a canonical hash-based tree if its exact construction and full-node CPU/RAM/SSD/recovery profile qualify. | Deep review before monetary genesis; queue remains a serious alternative if tree cost is unacceptable. No Mainnet algorithm or whole-L1 PQ proof is settled. |
+| Signatures | **ML-DSA-44 for Testnet.** | Seriously reassess 44 versus 65 before Mainnet using fresh cryptanalysis, standards/errata, implementation and complete payment/reward-spend measurements. Retaining 44 is a valid possible outcome; 65 is not preselected. |
+| Wallet keys and lifetime | Keep backup-covered independent key batches. Qualify measured finite key/operation limits first. | Later versioned root derivation can be wallet-only if the payment contract stays unchanged; preserve old random keys/backups and original operations. Archive only if measured need justifies it. |
+| Mining | **Solo-first for Testnet**; finish the existing narrow reward/miner/recovery path. | Mainnet pool need/design remains open. Compare `services/pool` with reusable Kaspa pool components; neither is a qualified PQ pool today. No new sharechain or pool implementation is selected here. |
+
+Use 10/20/100-year horizons for custody, recovery and safe-transition scenarios, not promises of algorithm lifetime. D19 retains explicit activation/compatibility and owner-controlled migration before an authorization break, with no automatic expiry of dormant funds or generic upgrade framework. This note authorizes neither public deployment nor changing existing chain semantics. Independent useful fixes and T32 qualification in PR #90 continue; making T32 optional for the first operational launch is not cancellation of that work.
+
 ## Research overlays — 7–8 December 2026 (not accepted new decisions)
 
 **8 December RQ-18 (source collection only):** [Mining launch distribution, pool concentration and PoW attack economics](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md). No recommendation, new D-item, pool design or consensus change is selected.
@@ -116,7 +130,7 @@ Use the shared ordinary PQ key inventory from Phase 1: a small batch of independ
 
 ## 6. Pool payouts and initial mining mode
 
-**Current status (8 Dec 2026):** option C remains the accepted Stage B sequence: qualify solo PQ rewards first, then consider pool accounting after reward E2E. This does not settle whether a public Mainnet should launch solo-only. RQ-18 collects evidence on miner access, pool concentration, template authority, payouts and rented hashpower before the D17/G9 decision. No pool architecture is selected.
+**Current direction (13 Dec 2026):** the owner reaffirmed option C for Testnet: qualify solo PQ rewards first, then consider pool accounting after reward E2E. Public Mainnet solo-versus-pool remains open. [Fresh pool reuse findings](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md#6-solo-first-now-compare-pool-reuse-before-mainnet--d17rq-18) distinguish existing infrastructure from legacy signing/reward assumptions and the current bounded payment contract. RQ-18/D17 still own the comparison; no pool architecture is selected.
 
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |

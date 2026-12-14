@@ -95,72 +95,73 @@ class NodeCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                PopupMenuButton<String>(
-                  onSelected: (value) {
-                    switch (value) {
-                      case 'start':
-                        onStart();
-                        break;
-                      case 'stop':
-                        onStop();
-                        break;
-                      case 'restart':
-                        onRestart();
-                        break;
-                      case 'remove':
-                        onRemove();
-                        break;
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    if (!isRunning)
-                      const PopupMenuItem(
-                        value: 'start',
+                if (!kAdminWatchOnly)
+                  PopupMenuButton<String>(
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'start':
+                          onStart();
+                          break;
+                        case 'stop':
+                          onStop();
+                          break;
+                        case 'restart':
+                          onRestart();
+                          break;
+                        case 'remove':
+                          onRemove();
+                          break;
+                      }
+                    },
+                    itemBuilder: (context) => [
+                      if (!isRunning)
+                        const PopupMenuItem(
+                          value: 'start',
+                          child: Row(
+                            children: [
+                              Icon(Icons.play_arrow, size: 18),
+                              SizedBox(width: AdminSpacing.sm),
+                              Text('Start'),
+                            ],
+                          ),
+                        ),
+                      if (isRunning)
+                        const PopupMenuItem(
+                          value: 'stop',
+                          child: Row(
+                            children: [
+                              Icon(Icons.stop, size: 18),
+                              SizedBox(width: AdminSpacing.sm),
+                              Text('Stop'),
+                            ],
+                          ),
+                        ),
+                      if (isRunning)
+                        const PopupMenuItem(
+                          value: 'restart',
+                          child: Row(
+                            children: [
+                              Icon(Icons.refresh, size: 18),
+                              SizedBox(width: AdminSpacing.sm),
+                              Text('Restart'),
+                            ],
+                          ),
+                        ),
+                      const PopupMenuDivider(),
+                      PopupMenuItem(
+                        value: 'remove',
                         child: Row(
                           children: [
-                            Icon(Icons.play_arrow, size: 18),
-                            SizedBox(width: AdminSpacing.sm),
-                            Text('Start'),
+                            Icon(Icons.delete_outline,
+                                size: 18, color: AdminColors.error),
+                            const SizedBox(width: AdminSpacing.sm),
+                            Text('Remove',
+                                style: TextStyle(color: AdminColors.error)),
                           ],
                         ),
                       ),
-                    if (isRunning)
-                      const PopupMenuItem(
-                        value: 'stop',
-                        child: Row(
-                          children: [
-                            Icon(Icons.stop, size: 18),
-                            SizedBox(width: AdminSpacing.sm),
-                            Text('Stop'),
-                          ],
-                        ),
-                      ),
-                    if (isRunning)
-                      const PopupMenuItem(
-                        value: 'restart',
-                        child: Row(
-                          children: [
-                            Icon(Icons.refresh, size: 18),
-                            SizedBox(width: AdminSpacing.sm),
-                            Text('Restart'),
-                          ],
-                        ),
-                      ),
-                    const PopupMenuDivider(),
-                    PopupMenuItem(
-                      value: 'remove',
-                      child: Row(
-                        children: [
-                          Icon(Icons.delete_outline,
-                              size: 18, color: AdminColors.error),
-                          const SizedBox(width: AdminSpacing.sm),
-                          Text('Remove',
-                              style: TextStyle(color: AdminColors.error)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
               ],
             ),
             if (node.metrics != null && isRunning) ...[

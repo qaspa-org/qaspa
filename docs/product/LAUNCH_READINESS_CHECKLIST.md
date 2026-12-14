@@ -39,7 +39,9 @@ Current C/N source and successful #65 merge-source combined qualification eviden
 
 ## 2. Before a Public Testnet
 
-The public testnet should use the near-final B transaction/consensus candidate, but with a clearly separate testnet genesis, supply, keys and operational profile. These checks are the existing MVP/G0–G8 scope organized as a testnet milestone, not new gate IDs. The current residual implementation estimate is **900–2,500 LOC** (confidence 5/10); see [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md) for per-package LOC, complexity, owners, current evidence and exact E2E closure. This is not a launch-readiness claim.
+**13 December direction:** the nearest standalone operational Testnet uses MuHash with PQ payment authorization and an explicit unresolved PQ state/snapshot-assurance boundary. T32 continues as a separate candidate requiring its own qualification, not a prerequisite for that launch; no existing pilot is reinterpreted or reset. Keep ML-DSA-44, backup-covered key batches with measured finite growth and solo-first mining. The [owner update](OPEN_DECISIONS.md#owner-follow-up-13-december-2026) and [source review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) do not close the applicable checklist rows or authorize deployment.
+
+The first operational Testnet qualifies the selected B payment/consensus candidate with a clearly separate testnet genesis, supply, keys and operating profile. It is not assumed to use the final Mainnet state commitment. These checks are the existing MVP/G0–G8 scope organized as a testnet milestone, not new gate IDs. The earlier residual estimate of **900–2,500 LOC** (confidence 5/10) is not a fresh estimate including a state replacement; use the [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md) and each selected implementation scope for remaining work and exact E2E closure. No launch-readiness claim follows from that estimate.
 
 **Owner-approved delivery split (9 December 2026):** [owner-approved Public Testnet execution split](QASPA_MVP.md#public-testnet--owner-approved-execution-split-9-december-2026). C/N own public identity/genesis/profile/bootstrap and node-side qualification; Artem (`artemrootman`) owns Wallet (#58) and Services (#55), including Testnet deployment preparation. Controlled devnet identity already exists; public identity and bootstrap are still distinct qualification inputs. Integration coordinates #60 and final combined evidence; a non-author must independently rehearse the runbook.
 
@@ -96,11 +98,11 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 ### Monetary, protocol and cryptographic decisions
 
 - [ ] D07: final emission/supply, block rate, difficulty, maturity, fee and reward parameters; independent integer-arithmetic supply audit and boundary simulations.
-- [ ] D03–D05: final public output/address/signing/RNG contract, supported money classes, security target and required independent review findings.
-- [ ] RQ-01/D19: decide whether to retain MuHash with a deliberately limited state-security claim or select a replacement; if changed, qualify actual consensus, reorg, pruning, snapshot, IBD, rollback and migration behavior. Hash-queue is a research candidate, not an approved implementation.
-- [ ] Independent cryptographic review covers transaction authorization, state/snapshot commitment, key generation/lifecycle, header/root binding and the exact claims made about post-quantum security.
+- [ ] D03–D05: final public output/address/signing/RNG contract, supported money classes, security target and required review findings. Explicitly revisit ML-DSA-44 versus 65 with current cryptanalysis/errata and complete payment/reward-spend costs; neither upgrade nor retention is presumed for Mainnet.
+- [ ] RQ-01/D19: deeply reassess the Mainnet state commitment. The owner conditionally prefers a canonical tree if its construction and full-node CPU/RAM/SSD/recovery profile qualify; queue remains an alternative if the tree is too costly. Retaining MuHash requires a deliberately limited state-security claim. Any changed scheme needs actual consensus, reorg, pruning/GC, snapshot, IBD, rollback and migration evidence; MuHash Testnet uptime does not qualify T32.
+- [ ] Owner-assigned cryptographic review covers transaction authorization, state/snapshot commitment, key generation/lifecycle, header/root binding and the exact PQ claims. Record mathematical, implementation and composition findings separately. The existing internal/AI-assisted assignment does not claim external certification or require procuring an external auditor.
 - [ ] D18: publish a measured capacity profile: transaction shapes, valid/invalid verification CPU, p50/p95/p99, bandwidth, storage/RSS, sustained block rate and reward-consolidation workload.
-- [ ] D19: preserve reserved identifiers and a future-upgrade boundary without introducing an unneeded activation framework into B.
+- [ ] D19: preserve reserved identifiers and a future-upgrade boundary without introducing an unneeded activation framework into B. Review offline-owner/backup access, historical output meanings and pre-compromise migration capacity; 10/20/100-year planning horizons are not algorithm warranties.
 
 ### Fair launch, early hashrate and 51% risk — D07/D17, R19, RQ-18
 
@@ -112,6 +114,9 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] Model startup under low hashrate, sudden large-farm arrival, miner switching, pool concentration, external/rented hashpower, propagation delay, DAA adjustment and controlled reorganizations.
 - [ ] Close D17: publish confirmation depth/time and its explicit assumptions/limits, reorg handling and the operational boundary for withholding payment acceptance/credit. No finite depth is described as safe against sustained dominant effective hashrate.
 - [ ] Owner decision from RQ-18: decide whether public Mainnet launches solo-first or requires pooled mining from day one. Existing accepted Stage B sequencing is solo-first, with pool accounting later after reward E2E; this is not yet evidence that solo-only is the right public-Mainnet operating model.
+
+  Use the [current reuse comparison](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md#6-solo-first-now-compare-pool-reuse-before-mainnet--d17rq-18). Existing pool code and Kaspa pool donors need PQ/reward/recovery adaptation; current 1–6 input/1–2 output payments constrain payout economics. A conventional service can fit unchanged consensus, but arbitrary fan-out, direct coinbase distribution or a foreign sharechain is not promised to fit. No pool implementation is required merely to keep this later option open.
+
 - [ ] If pool support is selected for Mainnet, qualify its exact architecture and operators before launch:
   - [ ] Who builds/selects block templates, who validates shares, who can reject work and who broadcasts valid blocks.
   - [ ] Share difficulty/vardiff, stale-share treatment, duplicate/withheld shares and reorg-aware accounting.

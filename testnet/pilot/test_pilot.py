@@ -184,6 +184,37 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(sum(int(value(a, "--threads")) for a in miners), 4)
         self.assertAlmostEqual(sum(float(value(a, "--target-bps")) for a in miners), 10)
 
+    def test_status_json_endpoints_are_the_spawned_endpoints(self):
+        self.config["mining_threads"] = 3
+        self.write_config()
+        self.p = open_pilot(self.home)
+        self.call("start", count=3)
+        self.wait_running(6)
+        status = json.loads(json.dumps(self.p.status()))  # what `status --json` prints
+        def flag(argv, name):
+            return next(a.split("=", 1)[1] for a in argv if a.startswith(name + "="))
+        def component(argv):
+            if any(a.startswith("--appdir=") for a in argv):
+                return "node-a" if Path(flag(argv, "--appdir")).name == "node" else Path(flag(argv, "--appdir")).name
+            return flag(argv, "--extra-data").split("-", 2)[2]  # pilot-<instance>-miner-N
+        spawned = {component(e["argv"]): e["argv"] for e in self.events()}
+        self.assertEqual(set(spawned), {*status["nodes"], *status["miners"]})
+        for name, row in status["nodes"].items():
+            argv = spawned[name]
+            self.assertEqual(row["ports"], {"grpc": int(flag(argv, "--rpclisten").rsplit(":", 1)[1]),
+                                            "p2p": int(flag(argv, "--listen").rsplit(":", 1)[1]),
+                                            "wallet": int(flag(argv, "--rpclisten-borsh").rsplit(":", 1)[1])})
+            self.assertEqual(row["grpc"], flag(argv, "--rpclisten"))
+            self.assertEqual(row["p2p"], flag(argv, "--listen"))
+        self.assertEqual(list(status["miners"]), ["miner-1", "miner-2", "miner-3"])
+        for name, row in status["miners"].items():
+            argv = spawned[name]
+            self.assertEqual(row["stats_endpoint"], f"{flag(argv, '--stats-host')}:{flag(argv, '--stats-port')}")
+            self.assertEqual(row["ports"], {"stats": int(flag(argv, "--stats-port"))})
+            self.assertEqual("grpc://" + row["node_grpc"], flag(argv, "--node-url"))
+            self.assertEqual(row["node_grpc"], status["nodes"][row["node"]]["grpc"])
+            self.assertEqual(row["stats"]["accepted_submissions"], 1)  # read from that same stats endpoint
+
     def test_concurrent_start_creates_only_one_node_set(self):
         code = ("import sys; from test_pilot import open_pilot; p=open_pilot(sys.argv[1]); "
                 "exec('with p.locked():\\n p.start(nodes_only=True)')")
