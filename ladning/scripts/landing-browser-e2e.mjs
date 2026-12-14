@@ -144,7 +144,8 @@ try {
   const errors = await inspect(page, "reduced-motion");
   assert.equal(await page.locator(".rr-home-hero__squares canvas").count(), 0);
   assert.equal(await page.locator(".swarm-cursor").count(), 0);
-  assert.equal(await page.locator(".rr-home-evidence").count(), 0);
+  assert.equal(await page.locator(".rr-home-evidence").count(), 1);
+  assert(await page.getByRole("link", { name: "Read the report" }).isVisible(), "evidence remains accessible with reduced motion");
   assert.deepEqual(errors, []);
   await context.close();
   const withoutJS = await browser.newContext({javaScriptEnabled:false, viewport:{width:1440,height:1000}});
