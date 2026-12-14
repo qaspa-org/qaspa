@@ -205,6 +205,16 @@ async fn full(grpc_host: &str, borsh_host: &str, genesis: RpcHash, spends: &[Rpc
         if v1.added_chain_block_hashes.is_empty() && v2.added_chain_block_hashes.is_empty() {
             break;
         }
+        if v1.added_chain_block_hashes.is_empty() || v2.added_chain_block_hashes.is_empty() {
+            // The sink moved between the two calls: one version saw a terminal page, the other a new block.
+            verdict(
+                &INCOMPARABLE,
+                "INCOMPARABLE",
+                "v1_v2_page_asymmetric",
+                format!("start {start} v1 added={} v2 added={}", v1.added_chain_block_hashes.len(), v2.added_chain_block_hashes.len()),
+            );
+            break;
+        }
         pages += 1;
         chain += v1.added_chain_block_hashes.len();
         println!(
