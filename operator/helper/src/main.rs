@@ -861,11 +861,13 @@ async fn act(config: &Config, action: UnitAction, svc: Service, op: &OpArgs) -> 
         Begin::Run(run) => run,
     };
     run.op.unit = svc.unit(config);
-    // Review 4915053575: a start or restart never runs an artifact that a recorded install or update has not verified;
-    // a stop stays available. Under the lock, from the record, before anything else is inspected or touched.
+    // Reviews 4915053575, 4915559692: a start or restart never runs an artifact that a recorded install or update has
+    // not verified, nor one that disagrees with the recorded artifact; a start that would only keep a running process
+    // also needs that process to be the recorded artifact's. A stop stays available. Under the lock, before anything
+    // else is inspected or touched.
     let settled = match (svc, action) {
         (Service::Node, UnitAction::Start | UnitAction::Restart) => {
-            install::node_transition_settled(config, Action::from(action).verb())
+            install::node_transition_settled(config, Action::from(action).verb(), action == UnitAction::Start)
         }
         _ => Ok(()),
     };
@@ -892,10 +894,12 @@ async fn config_set(config: &Config, svc: Service, values: &[String], base_revis
         Begin::Run(run) => run,
     };
     run.op.unit = svc.unit(config);
-    // Review 4915053575: node settings are not saved (or applied by a restart) across an unresolved artifact transition.
+    // Reviews 4915053575, 4915559692: node settings are not saved (or applied by a restart) across an unresolved
+    // artifact transition or for a unit whose next start is not the recorded artifact; `--restart` can answer without
+    // replacing the process, so it also needs the running process to be the recorded artifact's.
     let settled = match svc {
-        Service::Node if restart => install::node_transition_settled(config, "a settings change with --restart"),
-        Service::Node => install::node_transition_settled(config, "a settings change"),
+        Service::Node if restart => install::node_transition_settled(config, "a settings change with --restart", true),
+        Service::Node => install::node_transition_settled(config, "a settings change", false),
         Service::Bridge => Ok(()),
     };
     if let Err(e) = settled.and_then(|_| svc.owned(config)) {
@@ -1205,14 +1209,14 @@ fn refused_not_root() -> (Value, u8) {
     (response("refused", "administrative access is required (Cockpit administrative access or sudo)", json!({})), 3)
 }
 
-/// The node unit's `ExecCondition=` (review 6329495519; see `install::activation_allowed`): runs as the service user,
-/// reads only the configuration and the installation record, and takes no lock. Only a readable record with an
-/// unresolved recovery refuses (exit 3: systemd skips the start, without a failure or an automatic restart); without a
-/// readable configuration or record there is no recorded decision to enforce and the start proceeds as before.
+/// The node unit's `ExecCondition=` (reviews 6329495519, 4915559692; see `install::activation_allowed`): runs as the
+/// service user, reads only the configuration and the installation record, and takes no lock. A readable record that
+/// does not admit this node-bin refuses (exit 3: systemd skips the start, without a failure or an automatic restart);
+/// without a readable configuration or record there is no recorded decision to enforce and the start proceeds as before.
 fn activation_check(config_path: &Path, node_bin: &Path) -> (Value, u8) {
     let record = load_config(config_path).and_then(|config| install::read_record(&config.state_dir));
     match record.map(|record| install::activation_allowed(&record, node_bin)) {
-        Ok(Ok(())) => (response("allowed", "no recorded transition stops this start", json!({})), 0),
+        Ok(Ok(())) => (response("allowed", "the recorded installation admits this node-bin", json!({})), 0),
         Ok(Err(e)) => (response("refused", e, json!({})), 3),
         Err(e) => (response("allowed", format!("no readable installation record ({e}); nothing recorded to enforce"), json!({})), 0),
     }
@@ -1284,6 +1288,20 @@ async fn main() -> ExitCode {
     let (value, code) = run(&cli).await;
     println!("{value}");
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+/// Tests run in parallel in one process: a child spawned by another test (systemctl) briefly shares an open host-lock
+/// descriptor until its exec, so a request can meet a momentary `conflict` that no operation holds. Retried here.
+pub(crate) async fn unlocked<F: std::future::Future<Output = (Value, u8)>>(mut request: impl FnMut() -> F) -> (Value, u8) {
+    for _ in 0..50 {
+        let result = request().await;
+        if result.0["result"] != "conflict" {
+            return result;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    request().await
 }
 
 #[cfg(test)]
@@ -1634,7 +1652,10 @@ mod tests {
             fs::write(&record_file, record.to_string()).unwrap();
             let bytes = fs::read(&record_file).unwrap();
             for action in [UnitAction::Start, UnitAction::Restart] {
-                let (value, code) = act(&config, action, Service::Node, &next_op()).await;
+                let (value, code) = {
+                    let op = next_op();
+                    unlocked(|| act(&config, action, Service::Node, &op)).await
+                };
                 let msg = value["operation"]["message"].as_str().unwrap_or_default();
                 assert_eq!((code, value["operation"]["outcome"].as_str()), (3, Some("refused")), "{label} {action:?}: {value}");
                 assert!(msg.contains(marker) && msg.contains(&format!("--expect-commit {resume}")), "{label} {action:?}: {msg}");
@@ -1643,18 +1664,27 @@ mod tests {
                     "{msg}"
                 );
             }
-            let (value, _) = act(&config, UnitAction::Stop, Service::Node, &next_op()).await;
+            let (value, _) = {
+                let op = next_op();
+                unlocked(|| act(&config, UnitAction::Stop, Service::Node, &op)).await
+            };
             let msg = value["operation"]["message"].as_str().unwrap_or_default();
             assert!(!msg.contains(marker) && !msg.contains("unfinished"), "{label}: stop is not gated: {msg}");
             for (restart, what) in [(false, "a settings change is refused"), (true, "a settings change with --restart is refused")] {
-                let (value, code) = config_set(&config, Service::Node, &changes, &rev, restart, &next_op()).await;
+                let (value, code) = {
+                    let op = next_op();
+                    unlocked(|| config_set(&config, Service::Node, &changes, &rev, restart, &op)).await
+                };
                 let msg = value["operation"]["message"].as_str().unwrap_or_default();
                 assert_eq!((code, value["operation"]["outcome"].as_str()), (3, Some("refused")), "{label} restart={restart}: {value}");
                 assert!(msg.contains(marker) && msg.contains(what), "{label}: {msg}");
                 assert_eq!(value["operation"]["action"], "config");
             }
             // A Bridge request is not gated by the node's transition (refused here by the Bridge's own ownership check).
-            let (value, _) = act(&config, UnitAction::Start, Service::Bridge, &next_op()).await;
+            let (value, _) = {
+                let op = next_op();
+                unlocked(|| act(&config, UnitAction::Start, Service::Bridge, &op)).await
+            };
             assert!(!value["operation"]["message"].as_str().unwrap_or_default().contains(marker), "{label}: {value}");
             assert_eq!(fs::read(&record_file).unwrap(), bytes, "{label}: the record is untouched");
             // Status reads the transition; journal and config show answer (exit 0) whatever the record says.
@@ -1663,17 +1693,124 @@ mod tests {
         }
         let store = load_store(&Paths::new(&config)).unwrap();
         assert!(store.recent.iter().all(|o| o.state == "final"), "every request was recorded final");
-        // Settled record, or a closed (failed) update: the gate admits start, restart and settings changes.
+        // Settled record, or a closed (failed) update, whose unit starts the recorded artifact: the gate admits start,
+        // restart and settings changes (refused here by ownership, since a unit test has no systemd unit).
+        install::NEXT_START.with(|f| *f.borrow_mut() = Some((Ok("/opt/qaspa/node-bin/a".into()), Ok("/opt/qaspa/node-bin/a".into()))));
         for (label, record) in [("settled", settled.clone()), ("failed", update("failed"))] {
             fs::write(&record_file, record.to_string()).unwrap();
             for action in [UnitAction::Start, UnitAction::Restart] {
-                let (value, code) = act(&config, action, Service::Node, &next_op()).await;
+                let (value, code) = {
+                    let op = next_op();
+                    unlocked(|| act(&config, action, Service::Node, &op)).await
+                };
                 let msg = value["operation"]["message"].as_str().unwrap_or_default();
                 assert!(code == 3 && !msg.contains("unfinished") && !msg.contains("update.stage"), "{label} {action:?}: {msg}");
             }
-            let (value, _) = config_set(&config, Service::Node, &changes, &rev, true, &next_op()).await;
+            let (value, _) = {
+                let op = next_op();
+                unlocked(|| config_set(&config, Service::Node, &changes, &rev, true, &op)).await
+            };
             assert!(!value["operation"]["message"].as_str().unwrap_or_default().contains("update.stage"), "{label}: {value}");
         }
+        install::NEXT_START.with(|f| *f.borrow_mut() = None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4915559692, unit level: a record whose unit's next start (unit file or systemd's loaded unit) is not the
+    /// recorded artifact, after a failed update or with none, refuses start, restart and config set with and without
+    /// --restart (exit 3, recorded, record and settings untouched) with the documented recovery; data bound to a newer
+    /// node DB refuses even a consistent unit and never suggests the same-A reinstall. Stop is not gated. A consistent
+    /// failed record passes the gate (and is refused here only by ownership).
+    #[tokio::test]
+    async fn a_unit_that_disagrees_with_the_record_is_not_activated() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-artifact-gate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut config = config();
+        config.state_dir = dir.join("state");
+        config.appdir = dir.join("node");
+        config.unit = "qaspa-operator-test-absent.service".into();
+        fs::create_dir_all(&config.state_dir).unwrap();
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let (bin_a, bin_b) = (format!("/opt/qaspa/node-bin/{a}"), format!("/opt/qaspa/node-bin/{b}"));
+        let settled = json!({ "id": "inst-art", "stage": "final", "max_node_db_version": 6,
+                              "artifact": { "commit": a, "node_bin": bin_a, "node_db_version": 6 } });
+        let failed = |reason: &str, max: u64| {
+            let mut r = settled.clone();
+            r["update"] = json!({ "to": b, "stage": "failed", "reason": reason });
+            r["max_node_db_version"] = max.into();
+            r
+        };
+        let next = |f: &str, l: &str| Some((Ok(PathBuf::from(f)), Ok(PathBuf::from(l))));
+        let cases = [
+            ("failed, B's unit", failed("a_unit_not_restorable", 6), next(&bin_b, &bin_b), "not the recorded artifact", true),
+            ("failed, B loaded", failed("a_unit_not_restorable", 6), next(&bin_a, &bin_b), "systemd's loaded unit starts", true),
+            ("settled, B's unit", settled.clone(), next(&bin_b, &bin_b), "not the recorded artifact", true),
+            ("failed across DB, B's unit", failed("node_db_version_changed", 7), next(&bin_b, &bin_b), "node DB v7", false),
+            ("failed across DB, A's unit", failed("node_db_version_changed", 7), next(&bin_a, &bin_a), "node DB v7", false),
+        ];
+        let mut n = 0;
+        let mut next_op = || {
+            n += 1;
+            OpArgs { op_id: Some(format!("op-art-{n:04}")), detach: false, worker: false }
+        };
+        let record_file = install::record_path(&config.state_dir);
+        let changes = ["outpeers=9".to_owned()];
+        let rev = "0".repeat(64);
+        for (label, record, observed, marker, reinstall) in &cases {
+            fs::write(&record_file, record.to_string()).unwrap();
+            let bytes = fs::read(&record_file).unwrap();
+            install::NEXT_START.with(|f| *f.borrow_mut() = observed.clone());
+            let mut refusals = Vec::new();
+            for action in [UnitAction::Start, UnitAction::Restart] {
+                let (value, code) = {
+                    let op = next_op();
+                    unlocked(|| act(&config, action, Service::Node, &op)).await
+                };
+                assert_eq!((code, value["operation"]["outcome"].as_str()), (3, Some("refused")), "{label} {action:?}: {value}");
+                refusals.push(value["operation"]["message"].as_str().unwrap_or_default().to_owned());
+            }
+            for restart in [false, true] {
+                let (value, code) = {
+                    let op = next_op();
+                    unlocked(|| config_set(&config, Service::Node, &changes, &rev, restart, &op)).await
+                };
+                assert_eq!((code, value["operation"]["outcome"].as_str()), (3, Some("refused")), "{label} {restart}: {value}");
+                refusals.push(value["operation"]["message"].as_str().unwrap_or_default().to_owned());
+            }
+            for msg in &refusals {
+                assert!(msg.contains(marker) && msg.ends_with("nothing changed"), "{label}: {msg}");
+                assert_eq!(
+                    msg.contains(&format!("install --from DIR --expect-seal S --expect-commit {a}")),
+                    *reinstall,
+                    "{label}: {msg}"
+                );
+                if record["update"]["stage"] == "failed" {
+                    assert!(msg.contains("update.stage=failed"), "{label}: {msg}");
+                }
+            }
+            let (value, _) = {
+                let op = next_op();
+                unlocked(|| act(&config, UnitAction::Stop, Service::Node, &op)).await
+            };
+            let msg = value["operation"]["message"].as_str().unwrap_or_default();
+            assert!(!msg.contains(marker), "{label}: stop is not gated: {msg}");
+            assert_eq!(fs::read(&record_file).unwrap(), bytes, "{label}: the record is untouched");
+        }
+        // The consistent failed record (A's unit, same DB) passes the gate.
+        fs::write(&record_file, failed("a_unit_not_restorable", 6).to_string()).unwrap();
+        install::NEXT_START.with(|f| *f.borrow_mut() = next(&bin_a, &bin_a));
+        for action in [UnitAction::Start, UnitAction::Restart] {
+            let (value, _) = {
+                let op = next_op();
+                unlocked(|| act(&config, action, Service::Node, &op)).await
+            };
+            let msg = value["operation"]["message"].as_str().unwrap_or_default();
+            assert!(!msg.contains("recorded artifact") && !msg.contains("update.stage"), "{action:?}: {msg}");
+            assert!(msg.contains("not adopted or changed"), "refused by ownership only: {msg}");
+        }
+        install::NEXT_START.with(|f| *f.borrow_mut() = None);
+        let store = load_store(&Paths::new(&config)).unwrap();
+        assert!(store.recent.iter().all(|o| o.state == "final"), "every request was recorded final");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1704,33 +1841,39 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Review 6329495519: the unit's activation check skips (exit 3) only a unit whose node-bin is not the recorded
-    /// artifact's while a recovery is unresolved; without a readable configuration or record it lets the start proceed.
+    /// Reviews 6329495519, 4915559692: the unit's activation check skips (exit 3) a unit whose node-bin is neither the
+    /// recorded artifact's nor, during an unfinished switch, the in-flight target's: the rejected B while restoring and
+    /// after a failed update; a consistent (A's) unit starts. Without a readable configuration or record it lets the
+    /// start proceed.
     #[test]
-    fn activation_check_skips_only_another_node_bin_during_an_unresolved_recovery() {
+    fn activation_check_skips_a_unit_the_record_does_not_admit() {
         let dir = std::env::temp_dir().join(format!("qaspa-operator-activation-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut config = config();
         config.state_dir = dir.join("state");
         fs::create_dir_all(&config.state_dir).unwrap();
         let path = dir.join("operator.json");
-        let (a, b) = (Path::new("/opt/qaspa/node-bin/a"), Path::new("/opt/qaspa/node-bin/b"));
-        assert_eq!(activation_check(&path, b).1, 0, "no configuration: nothing recorded to enforce");
+        let (ca, cb) = ("a".repeat(40), "b".repeat(40));
+        let (a, b) = (PathBuf::from(format!("/opt/qaspa/node-bin/{ca}")), PathBuf::from(format!("/opt/qaspa/node-bin/{cb}")));
+        assert_eq!(activation_check(&path, &b).1, 0, "no configuration: nothing recorded to enforce");
         fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
-        assert_eq!(activation_check(&path, b).1, 0, "no record");
-        let mut record = json!({ "id": "i", "stage": "final", "artifact": { "commit": "a".repeat(40), "node_bin": a } });
-        for stage in [None, Some("switching"), Some("finalizing"), Some("failed"), Some("restoring")] {
+        assert_eq!(activation_check(&path, &b).1, 0, "no record");
+        let mut record = json!({ "id": "i", "stage": "final", "artifact": { "commit": ca, "node_bin": a } });
+        for (stage, b_starts) in
+            [(None, false), (Some("switching"), true), (Some("finalizing"), true), (Some("failed"), false), (Some("restoring"), false)]
+        {
             if let Some(stage) = stage {
-                record["update"] = json!({ "to": "b".repeat(40), "stage": stage });
+                record["update"] = json!({ "to": cb, "stage": stage, "reason": "a_unit_not_restorable" });
             }
             fs::write(install::record_path(&config.state_dir), record.to_string()).unwrap();
-            assert_eq!(activation_check(&path, a).1, 0, "{stage:?}: A's unit starts");
-            let (value, code) = activation_check(&path, b);
-            if stage == Some("restoring") {
-                assert_eq!((code, value["result"].as_str()), (3, Some("refused")), "{value}");
-                assert!(value["message"].as_str().unwrap().contains("update.stage=restoring"), "{value}");
+            assert_eq!(activation_check(&path, &a).1, 0, "{stage:?}: A's unit starts");
+            let (value, code) = activation_check(&path, &b);
+            if b_starts {
+                assert_eq!(code, 0, "{stage:?}: the in-flight target: {value}");
             } else {
-                assert_eq!(code, 0, "{stage:?}: {value}");
+                assert_eq!((code, value["result"].as_str()), (3, Some("refused")), "{stage:?}: {value}");
+                let want = stage.map(|s| format!("update.stage={s}")).unwrap_or("not the recorded artifact".into());
+                assert!(value["message"].as_str().unwrap().contains(&want), "{value}");
             }
         }
         let cli = Cli::try_parse_from([

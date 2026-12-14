@@ -180,9 +180,20 @@ unfinished (record stage not `final`) or an update is (`update.stage` other than
 `act start`/`act restart` (CLI or Cockpit) and every node `config set`, with or without `--restart`, are refused under
 the host lock (exit 3, recorded, nothing changed) with the command that resumes the same artifact: they would start or
 restart the unit on an artifact that only the install or update verifies. `act stop`, `status`, `journal` and
-`config show` stay available. The node unit's `ExecCondition=` (`qaspa-operator activation-check`, read-only, as the
-service user) additionally skips any start of a unit whose node-bin is not the recorded artifact's while
-`update.stage=restoring`, also at boot: a rejected B is not started again before the same-B retry restores and verifies A.
+`config show` stay available. A closed `failed` update is not evidence that the unit is back on the recorded artifact
+(a failed B whose A unit cannot be restored, or a failed B across node DB versions, leaves B's unit installed): node
+start, restart and `config set` also require that the unit's next start, both the rendered unit file's and systemd's
+loaded `ExecStart`, is the recorded artifact's node-bin, and that the data is not bound to a newer node DB
+(`max_node_db_version`) than that artifact supports; `act start` and `config set --restart` on a running unit also
+require the running kaspad to be the recorded artifact's verified one (`act restart` replaces it). Otherwise they are
+refused (exit 3, recorded, nothing changed) with the recovery: a same-artifact `install` that re-renders the recorded
+unit without starting it, then `act restart`; or, on possibly migrated data, an explicit verified `update` to an
+artifact that supports that node DB, or the backup restore of A's data. The node unit's `ExecCondition=`
+(`qaspa-operator activation-check`, read-only, as the service user) applies the same rule to every start, also at boot
+and on `Restart=`: only the recorded artifact's node-bin starts (not on newer-bound data), and during an unfinished
+switch (`switching`, `finalizing`) also the update's target; any other unit is skipped, e.g. a rejected B while
+`update.stage=restoring` or after a `failed` update. A boot during `switching` still starts the target unverified, as
+before; the same-B `update` then verifies it.
 
 B is placed in its own read-only `/opt/qaspa/node-bin/<B>`, the previous unit is kept in
 `/var/lib/qaspa-operator/unit.prev`, the unit is re-rendered to B and a running unit is restarted; a stopped unit

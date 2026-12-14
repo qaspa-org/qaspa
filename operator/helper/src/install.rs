@@ -287,18 +287,30 @@ pub fn node_owned(config: &Config) -> Result<(), String> {
 /// artifact transition. While an install is unfinished (record stage not `final`) or an update is (any `update.stage`
 /// but the closed `failed`), the installed unit may start an artifact that only that install or update verifies
 /// (sealed executable, identity, DB recovery, publication); WHAT is refused, with the command that resumes the same
-/// artifact. Stop, status, journal and `config show` do not come here. Checked under the host lock from the record
-/// alone; an unreadable record is left to `node_owned`, which refuses it with its own reason.
-pub fn node_transition_settled(config: &Config, what: &str) -> Result<(), String> {
-    match read_record(&config.state_dir) {
-        Ok(record) => unresolved_transition(&record, what),
-        Err(_) => Ok(()),
+/// artifact. Review 4915559692: a closed or absent transition is not evidence either. The unit's next start (the
+/// rendered unit file's and systemd's loaded `ExecStart`) must be the recorded artifact's node-bin, and the data must
+/// not be bound to a newer node DB than that artifact supports; a `failed` update can leave the rejected successor's
+/// unit installed or the data possibly migrated. With RUNNING (a start, or `config set --restart`, which can answer
+/// without replacing the process) a running unit must also run the recorded artifact's verified kaspad. Stop, status,
+/// journal and `config show` do not come here. Checked under the host lock; an unreadable record is left to
+/// `node_owned`, which refuses it with its own reason.
+pub fn node_transition_settled(config: &Config, what: &str, running: bool) -> Result<(), String> {
+    let Ok(record) = read_record(&config.state_dir) else { return Ok(()) };
+    unresolved_transition(&record, what)?;
+    settled_artifact(&record, &observe_next_start(config), what)?;
+    if running {
+        let service = observe::service_view(&config.unit);
+        if service["state"] == "running" {
+            runs_recorded(&record, &running_view(&service, &record["artifact"]), what)?;
+        }
     }
+    Ok(())
 }
+
+const KEPT: &str = "stop, status, journal and config show stay available; nothing changed";
 
 /// The refusal for WHAT while RECORD carries an unresolved artifact transition (see `node_transition_settled`).
 pub fn unresolved_transition(record: &Value, what: &str) -> Result<(), String> {
-    const KEPT: &str = "stop, status, journal and config show stay available; nothing changed";
     let commit = record["artifact"]["commit"].as_str().unwrap_or("C");
     if record["stage"] != "final" {
         return Err(format!(
@@ -335,26 +347,202 @@ pub fn unresolved_transition(record: &Value, what: &str) -> Result<(), String> {
     })
 }
 
-/// Review 6329495519: the node unit's activation check (`ExecCondition=`), so that a recorded recovery decision also
-/// holds when systemd starts the unit without a helper request (boot, a reload, `Restart=`). While a failed update's
-/// recovery of the recorded artifact is unresolved (`update.stage=restoring`), only that artifact's node-bin may start;
-/// the unit of any other node-bin (the rejected successor, e.g. after a power loss before its unit was replaced) is
-/// skipped, and the same-B `update` retry then restores, starts and verifies A. Every other state starts as before.
-pub fn activation_allowed(record: &Value, node_bin: &Path) -> Result<(), String> {
-    if record["update"]["stage"] != "restoring" {
-        return Ok(());
+/// The node unit's next start (review 4915559692): the node-bin whose kaspad the rendered unit file starts, and the one
+/// systemd has loaded (`ExecStart`), observed separately because a unit written but not reloaded differs.
+pub struct NextStart {
+    pub unit_file: Result<PathBuf, String>,
+    pub loaded: Result<PathBuf, String>,
+}
+
+fn kaspad_node_bin(exec: &str, source: &str) -> Result<PathBuf, String> {
+    let path = Path::new(exec);
+    match path.parent() {
+        Some(dir) if path.is_absolute() && path.file_name() == Some("kaspad".as_ref()) => Ok(dir.to_path_buf()),
+        _ => Err(format!("{source} does not start a node-bin's kaspad ({exec:?})")),
     }
+}
+
+/// The node-bin of the first `ExecStart=` of a unit file.
+pub fn unit_file_node_bin(text: &str) -> Result<PathBuf, String> {
+    let exec = text
+        .lines()
+        .find_map(|l| l.trim_start().strip_prefix("ExecStart="))
+        .and_then(|l| l.split_whitespace().next())
+        .ok_or("no ExecStart")?;
+    kaspad_node_bin(exec, "its ExecStart")
+}
+
+/// The node-bin of the single `ExecStart` that `systemctl show -p ExecStart --value` reports (`{ path=… ; argv[]=… }`).
+pub fn loaded_node_bin(show: &str) -> Result<PathBuf, String> {
+    let paths: Vec<&str> = show.split("{ path=").skip(1).map(|s| s.split([' ', ';']).next().unwrap_or_default()).collect();
+    match paths[..] {
+        [exec] => kaspad_node_bin(exec, "its ExecStart"),
+        [] => Err("no ExecStart reported".into()),
+        _ => Err(format!("{} ExecStart commands reported", paths.len())),
+    }
+}
+
+/// Test-only: the unit file's and the loaded unit's next start, as `NextStart` holds them.
+#[cfg(test)]
+pub type NextStartFixture = (Result<PathBuf, String>, Result<PathBuf, String>);
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the next start a unit test observes instead of the host's.
+    pub static NEXT_START: std::cell::RefCell<Option<NextStartFixture>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The installed node unit's next start, from the unit file on disk and from systemd's loaded definition.
+pub fn observe_next_start(config: &Config) -> NextStart {
+    #[cfg(test)]
+    if let Some((unit_file, loaded)) = NEXT_START.with(|f| f.borrow().clone()) {
+        return NextStart { unit_file, loaded };
+    }
+    let path = unit_path(config);
+    let unit_file = fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| unit_file_node_bin(&t));
+    let loaded = Command::new("systemctl")
+        .args(["show", &config.unit, "--property", "ExecStart", "--value"])
+        .output()
+        .map_err(|e| format!("systemctl unavailable: {e}"))
+        .and_then(|o| if o.status.success() { Ok(o.stdout) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()) })
+        .and_then(|out| loaded_node_bin(&String::from_utf8_lossy(&out)));
+    NextStart { unit_file, loaded }
+}
+
+/// The data's node DB bound and the recorded artifact's node DB version, when the bound is higher: a failed update
+/// to a newer DB version may have migrated the data, so the recorded artifact is not started on it.
+fn db_bound(record: &Value) -> Option<(u64, u64)> {
+    let max = record["max_node_db_version"].as_u64()?;
+    let own = record["artifact"]["node_db_version"].as_u64()?;
+    (max > own).then_some((max, own))
+}
+
+/// The closed update a refusal names: ` (the update to B ended at update.stage=failed, reason R)` or nothing.
+fn closed_note(record: &Value) -> String {
+    if record["update"]["stage"] != "failed" {
+        return String::new();
+    }
+    format!(
+        " (the update to {} ended at update.stage=failed, reason {})",
+        record["update"]["to"].as_str().unwrap_or("B"),
+        record["update"]["reason"].as_str().unwrap_or("unrecorded")
+    )
+}
+
+/// The documented recovery for a unit or data that disagrees with the recorded artifact. Possibly migrated data: an
+/// explicit verified update, or the existing backup restore; never the recorded artifact on that data (a same-artifact
+/// reinstall is refused there as an unsupported DB transition). Otherwise a same-artifact reinstall re-renders and
+/// reloads the recorded unit without starting it.
+fn repair(record: &Value) -> String {
+    let commit = record["artifact"]["commit"].as_str().unwrap_or("C");
+    match db_bound(record) {
+        Some((max, own)) => format!(
+            "the data is bound to node DB v{max} and may have been migrated, which {commit} (node DB v{own}) does not \
+             support, so {commit} is not started on it. Recover with an explicit verified update to an artifact that \
+             supports node DB v{max} (sudo qaspa-operator update --artifact qaspa-node-role-<C>.tar --expect-seal S \
+             --expect-commit <C>, with a new operation ID{}), or restore {commit}'s data from a backup taken before the \
+             update (the existing restore path) before pointing the unit back",
+            record["update"]["to"].as_str().map(|to| format!("; e.g. {to} again")).unwrap_or_default()
+        ),
+        None => format!(
+            "Re-render the recorded artifact's unit with a same-artifact reinstall (it does not start the node): sudo \
+             qaspa-operator install --from DIR --expect-seal S --expect-commit {commit}; then restart it"
+        ),
+    }
+}
+
+/// Review 4915559692: WHAT starts (or keeps) the unit only when its next start is the recorded artifact (see
+/// `node_transition_settled`), and never on data bound to a newer node DB than that artifact supports.
+pub fn settled_artifact(record: &Value, next: &NextStart, what: &str) -> Result<(), String> {
+    let commit = record["artifact"]["commit"].as_str().unwrap_or("C");
     let recorded = record["artifact"]["node_bin"].as_str().unwrap_or_default();
-    if !recorded.is_empty() && Path::new(recorded) == node_bin {
+    let note = closed_note(record);
+    if db_bound(record).is_some() {
+        return Err(format!("{what} is refused{note}: {}; {KEPT}", repair(record)));
+    }
+    let mut differs = Vec::new();
+    for (source, observed) in [("the unit file", &next.unit_file), ("systemd's loaded unit", &next.loaded)] {
+        match observed {
+            Ok(dir) if !recorded.is_empty() && dir == Path::new(recorded) => {}
+            Ok(dir) => differs.push(format!("{source} starts {}/kaspad", dir.display())),
+            Err(e) => differs.push(format!("{source} cannot be read ({e})")),
+        }
+    }
+    if differs.is_empty() {
         return Ok(());
     }
-    let to = record["update"]["to"].as_str().unwrap_or("B");
     Err(format!(
-        "not started: {to} failed and the recovery of the recorded artifact (node-bin {recorded}) is unresolved \
-         (update.stage=restoring); this unit starts {}. Retry the recovery with a new operation ID: sudo qaspa-operator \
-         update --artifact qaspa-node-role-{to}.tar --expect-seal S --expect-commit {to}",
-        node_bin.display()
+        "{what} is refused: the node unit's next start is not the recorded artifact {commit} (node-bin {recorded}){note}: \
+         {}. An ordinary start would run an artifact that no install or update has verified. {}; {KEPT}",
+        differs.join("; "),
+        repair(record)
     ))
+}
+
+/// Review 4915559692: a start of a running unit changes nothing, so WHAT may report the running process as the node only
+/// when it is the recorded artifact's verified kaspad (RUNNING is `running_view`); a restart replaces it.
+pub fn runs_recorded(record: &Value, running: &Value, what: &str) -> Result<(), String> {
+    if running["status"] == "ok" && running["matches_record"] == true {
+        return Ok(());
+    }
+    let commit = record["artifact"]["commit"].as_str().unwrap_or("C");
+    let seen = if running["status"] == "ok" {
+        format!("runs {} (sealed for its node-bin: {})", running["path"].as_str().unwrap_or("?"), running["verified"])
+    } else {
+        format!("its process cannot be observed ({})", running["reason"].as_str().unwrap_or("unavailable"))
+    };
+    Err(format!(
+        "{what} is refused: the unit is running but {seen}, not the recorded artifact {commit}'s verified kaspad{}; {what} \
+         would report that process as the node. act restart replaces it with the unit's next start, which is the recorded \
+         artifact; {KEPT}",
+        closed_note(record)
+    ))
+}
+
+/// The node unit's activation check (`ExecCondition=`; reviews 6329495519, 4915559692), so that the record also decides
+/// when systemd starts the unit without a helper request (boot, a reload, `Restart=`). NODE_BIN is the unit's own
+/// rendered node-bin (the same `@NODE_BIN@` as its `ExecStart`). It may start only:
+/// - the recorded artifact's node-bin, except on data bound to a newer node DB than that artifact supports (a failed
+///   update across DB versions, record without a transition or `failed`);
+/// - during an unfinished switch (`update.stage` `switching` or `finalizing`), also the in-flight target
+///   `/opt/qaspa/node-bin/<update.to>`: the update's own restart starts it, a boot then runs it as before (the reboot
+///   job), and the same-B `update` verifies it.
+///
+/// Any other unit is skipped: the rejected successor after a `failed` update or during `restoring` (the same-B retry
+/// then restores, starts and verifies A), or anything else.
+pub fn activation_allowed(record: &Value, node_bin: &Path) -> Result<(), String> {
+    let commit = record["artifact"]["commit"].as_str().unwrap_or("C");
+    let recorded = record["artifact"]["node_bin"].as_str().unwrap_or_default();
+    let stage = record["update"]["stage"].as_str();
+    let to = record["update"]["to"].as_str().filter(|to| hex(to, 40));
+    let in_flight = record["stage"] == "final"
+        && matches!(stage, Some("switching" | "finalizing"))
+        && to.is_some_and(|to| Path::new(NODE_BIN_ROOT).join(to) == node_bin);
+    if in_flight {
+        return Ok(());
+    }
+    let is_recorded = !recorded.is_empty() && Path::new(recorded) == node_bin;
+    if stage == Some("restoring") && !is_recorded {
+        let to = to.unwrap_or("B");
+        return Err(format!(
+            "not started: {to} failed and the recovery of the recorded artifact (node-bin {recorded}) is unresolved \
+             (update.stage=restoring); this unit starts {}. Retry the recovery with a new operation ID: sudo qaspa-operator \
+             update --artifact qaspa-node-role-{to}.tar --expect-seal S --expect-commit {to}",
+            node_bin.display()
+        ));
+    }
+    let note = closed_note(record);
+    if !is_recorded {
+        return Err(format!(
+            "not started: this unit starts {}, which is not the recorded artifact {commit} (node-bin {recorded}){note}. {}",
+            node_bin.display(),
+            repair(record)
+        ));
+    }
+    if (record["update"].is_null() || stage == Some("failed")) && db_bound(record).is_some() {
+        return Err(format!("not started{note}: {}", repair(record)));
+    }
+    Ok(())
 }
 
 /// What a node mutation observes on the host besides the record: the unit file's marker (`None`: no entry at the path;
@@ -1423,23 +1611,108 @@ mod tests {
         assert!(unresolved_transition(&odd, "start").is_err(), "an update without a stage is not settled");
     }
 
-    /// Review 6329495519: during an unresolved recovery only the recorded artifact's node-bin may start.
+    /// Reviews 6329495519, 4915559692: the activation check admits the recorded artifact's node-bin (not on data bound
+    /// to a newer node DB), and during an unfinished switch also the in-flight target; anything else is skipped.
     #[test]
-    fn activation_skips_another_node_bin_only_while_restoring() {
-        let (a, b) = (Path::new("/opt/qaspa/node-bin/a"), Path::new("/opt/qaspa/node-bin/b"));
-        let mut r = json!({ "id": "i", "stage": "final", "artifact": { "commit": "a", "node_bin": a } });
-        assert!(activation_allowed(&r, b).is_ok(), "no transition");
-        for stage in ["switching", "finalizing", "failed"] {
-            r["update"] = json!({ "to": "b", "stage": stage });
-            assert!(activation_allowed(&r, b).is_ok(), "{stage}");
+    fn activation_admits_the_recorded_artifact_or_the_in_flight_target() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let bin = |c: &str| Path::new(NODE_BIN_ROOT).join(c);
+        let other = bin(&"c".repeat(40));
+        let mut r = json!({ "id": "i", "stage": "final", "max_node_db_version": 6,
+                            "artifact": { "commit": a, "node_bin": bin(&a), "node_db_version": 6 } });
+        assert!(activation_allowed(&r, &bin(&a)).is_ok(), "settled, recorded");
+        assert!(activation_allowed(&r, &bin(&format!("{a}/"))).is_ok(), "same path");
+        let e = activation_allowed(&r, &bin(&b)).unwrap_err();
+        assert!(e.contains("not the recorded artifact") && e.contains("install --from DIR") && e.contains(&a), "{e}");
+        for stage in ["switching", "finalizing"] {
+            r["update"] = json!({ "to": b, "stage": stage });
+            assert!(activation_allowed(&r, &bin(&a)).is_ok(), "{stage}: recorded");
+            assert!(activation_allowed(&r, &bin(&b)).is_ok(), "{stage}: in-flight target");
+            assert!(activation_allowed(&r, &other).is_err(), "{stage}: a third artifact");
         }
-        r["update"] = json!({ "to": "b", "stage": "restoring" });
-        assert!(activation_allowed(&r, a).is_ok());
-        assert!(activation_allowed(&r, Path::new("/opt/qaspa/node-bin/a/")).is_ok(), "same path");
-        let e = activation_allowed(&r, b).unwrap_err();
-        assert!(e.contains("update.stage=restoring") && e.contains("/opt/qaspa/node-bin/b") && e.contains("--expect-commit b"), "{e}");
+        r["update"] = json!({ "to": b, "stage": "restoring" });
+        assert!(activation_allowed(&r, &bin(&a)).is_ok());
+        let e = activation_allowed(&r, &bin(&b)).unwrap_err();
+        assert!(e.contains("update.stage=restoring") && e.contains(&format!("--expect-commit {b}")), "{e}");
+        // A closed failed update: B's unit is skipped, A's (consistent) unit starts as before.
+        for reason in ["a_unit_not_restorable", "node_db_version_changed"] {
+            r["update"] = json!({ "to": b, "stage": "failed", "reason": reason });
+            assert!(activation_allowed(&r, &bin(&a)).is_ok(), "{reason}: consistent failed record");
+            let e = activation_allowed(&r, &bin(&b)).unwrap_err();
+            assert!(e.contains("update.stage=failed") && e.contains(reason), "{e}");
+        }
+        // Possibly migrated data (bound to a newer node DB): A is not started on it, failed or settled.
+        r["max_node_db_version"] = 7.into();
+        let e = activation_allowed(&r, &bin(&a)).unwrap_err();
+        assert!(e.contains("node DB v7") && e.contains("backup") && !e.contains("install --from"), "{e}");
+        r.as_object_mut().unwrap().remove("update");
+        assert!(activation_allowed(&r, &bin(&a)).is_err(), "settled record over newer-bound data");
+        // While switching the bound is already raised to B's; A's unit (B never ran) still starts, as before.
+        r["update"] = json!({ "to": b, "stage": "switching" });
+        assert!(activation_allowed(&r, &bin(&a)).is_ok());
+        // Not a commit: no in-flight target. No recorded node-bin: only nothing.
+        r["update"] = json!({ "to": "../b", "stage": "switching" });
+        assert!(activation_allowed(&r, Path::new("/opt/qaspa/b")).is_err());
         r["artifact"]["node_bin"] = Value::Null;
-        assert!(activation_allowed(&r, a).is_err(), "no recorded node-bin: nothing but the recovery starts");
+        r.as_object_mut().unwrap().remove("update");
+        assert!(activation_allowed(&r, &bin(&a)).is_err(), "no recorded node-bin");
+    }
+
+    /// Review 4915559692: the next start must be the recorded artifact in the unit file and in systemd's loaded unit;
+    /// a mismatch, an unreadable source or newer-bound data refuses with the documented recovery.
+    #[test]
+    fn the_next_start_must_be_the_recorded_artifact() {
+        let (a, b) = ("/opt/qaspa/node-bin/a", "/opt/qaspa/node-bin/b");
+        let next = |f: &str, l: &str| NextStart { unit_file: Ok(f.into()), loaded: Ok(l.into()) };
+        let mut r = json!({ "id": "i", "stage": "final", "max_node_db_version": 6,
+                            "artifact": { "commit": "a", "node_bin": a, "node_db_version": 6 } });
+        assert_eq!(settled_artifact(&r, &next(a, a), "start"), Ok(()));
+        r["update"] = json!({ "to": "b", "stage": "failed", "reason": "a_unit_not_restorable" });
+        assert_eq!(settled_artifact(&r, &next(a, a), "start"), Ok(()), "a consistent failed record");
+        for (f, l) in [(b, b), (a, b), (b, a)] {
+            let e = settled_artifact(&r, &next(f, l), "restart").unwrap_err();
+            assert!(e.starts_with("restart is refused") && e.contains("not the recorded artifact a"), "{e}");
+            assert!(e.contains("update.stage=failed, reason a_unit_not_restorable"), "{e}");
+            assert!(e.contains("install --from DIR --expect-seal S --expect-commit a") && e.ends_with("nothing changed"), "{e}");
+        }
+        let unread = NextStart { unit_file: Ok(a.into()), loaded: Err("systemctl unavailable".into()) };
+        assert!(settled_artifact(&r, &unread, "start").unwrap_err().contains("loaded unit cannot be read"));
+        r["max_node_db_version"] = 7.into();
+        r["update"]["reason"] = "node_db_version_changed".into();
+        let e = settled_artifact(&r, &next(a, a), "a settings change").unwrap_err();
+        assert!(e.contains("node DB v7") && e.contains("--expect-commit <C>") && e.contains("b again") && e.contains("backup"), "{e}");
+        assert!(!e.contains("install --from"), "no same-A reinstall on possibly migrated data: {e}");
+        r["artifact"]["node_bin"] = Value::Null;
+        r["max_node_db_version"] = 6.into();
+        assert!(settled_artifact(&r, &next(a, a), "start").is_err(), "no recorded node-bin");
+    }
+
+    /// Review 4915559692: the node-bin of a unit file's and of systemd's reported ExecStart.
+    #[test]
+    fn next_start_is_read_from_execstart() {
+        let unit = "[Service]\nExecCondition=/opt/qaspa/node-bin/x/qaspa-operator activation-check\n\
+                    ExecStart=/opt/qaspa/node-bin/b/kaspad --pq-devnet \\\n    --appdir=/x\n";
+        assert_eq!(unit_file_node_bin(unit), Ok(PathBuf::from("/opt/qaspa/node-bin/b")));
+        assert!(unit_file_node_bin("[Service]\nExecStart=/opt/qaspa/node-bin/b/other\n").is_err());
+        assert!(unit_file_node_bin("[Service]\n").is_err());
+        let show = "{ path=/opt/qaspa/node-bin/a/kaspad ; argv[]=/opt/qaspa/node-bin/a/kaspad --pq-devnet --appdir=/x ; \
+                    ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n";
+        assert_eq!(loaded_node_bin(show), Ok(PathBuf::from("/opt/qaspa/node-bin/a")));
+        assert!(loaded_node_bin("").is_err());
+        assert!(loaded_node_bin(&format!("{show}{show}")).is_err(), "two ExecStart");
+        assert!(loaded_node_bin("{ path=kaspad ; argv[]=kaspad }").is_err(), "relative");
+    }
+
+    /// Review 4915559692: a start of a running unit needs the running process to be the recorded artifact's kaspad.
+    #[test]
+    fn a_running_process_must_be_the_recorded_artifact() {
+        let r = json!({ "artifact": { "commit": "a", "node_bin": "/opt/qaspa/node-bin/a" },
+                        "update": { "to": "b", "stage": "failed", "reason": "a_unit_not_restorable" } });
+        assert_eq!(runs_recorded(&r, &json!({ "status": "ok", "matches_record": true }), "start"), Ok(()));
+        let b = json!({ "status": "ok", "matches_record": false, "verified": true, "path": "/opt/qaspa/node-bin/b/kaspad" });
+        let e = runs_recorded(&r, &b, "start").unwrap_err();
+        assert!(e.contains("/opt/qaspa/node-bin/b/kaspad") && e.contains("act restart") && e.contains("update.stage=failed"), "{e}");
+        assert!(runs_recorded(&r, &unavailable("no access"), "start").unwrap_err().contains("cannot be observed"));
     }
 
     /// Status shows an unfinished update: the record names A while the unit may already run B.

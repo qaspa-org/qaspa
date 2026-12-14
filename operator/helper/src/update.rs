@@ -273,9 +273,11 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
     // B did not come up. Restore A only when the DB version is unchanged (no migration could have happened).
     let a_db = record["artifact"]["node_db_version"].as_u64();
     if a_db == Some(art.db_version) {
-        if let Err(e) = restorable_a(&unit_backup_path, &a_node_bin) {
-            // No restorable A unit: nothing to retry with, so the transition is closed as `failed` (a same-A install
-            // re-renders A's unit) and the result is uncertain.
+        // Test-only: A's kept unit counts as unusable (QASPA_OPERATOR_FAULT=a-unit-not-restorable).
+        if let Err(e) = injected("a-unit-not-restorable").and_then(|_| restorable_a(&unit_backup_path, &a_node_bin)) {
+            // No restorable A unit: nothing to retry with, so the transition is closed as `failed` and the result is
+            // uncertain. B's unit stays installed; the record names A, so ordinary starts and the unit's activation
+            // check refuse it (review 4915559692) until a same-A install re-renders A's unit.
             next["update"]["stage"] = "failed".into();
             next["update"]["reason"] = "a_unit_not_restorable".into();
             next["update"]["error"] = e.clone().into();
@@ -439,7 +441,8 @@ async fn recover_a(
 }
 
 /// Test-only fault injection, inert unless `QASPA_OPERATOR_FAULT` names the step exactly: the publication steps
-/// `publish-cockpit` and `link-helper`, and `restore-a-start` (starting A during the recovery after a failed B).
+/// `publish-cockpit` and `link-helper`, `restore-a-start` (starting A during the recovery after a failed B), and
+/// `a-unit-not-restorable` (A's kept unit treated as unusable after a failed B with the same node DB).
 fn injected(step: &str) -> Result<(), String> {
     injected_by(std::env::var("QASPA_OPERATOR_FAULT").ok().as_deref(), step)
 }
@@ -543,7 +546,7 @@ mod tests {
         let op = OpArgs { op_id: Some("op-inputs-0001".into()), detach: false, worker: false };
         for (s, c) in [(seal.as_str(), ".."), (seal.as_str(), "../../../.."), (seal.as_str(), upper.as_str()), ("..", &"c".repeat(40))]
         {
-            let (value, code) = update(&config, Path::new("/nonexistent.tar"), s, c, &op).await;
+            let (value, code) = crate::unlocked(|| update(&config, Path::new("/nonexistent.tar"), s, c, &op)).await;
             assert_eq!((code, value["result"].as_str()), (2, Some("invalid")), "{c}");
         }
         assert_eq!(fs::read(config.state_dir.join("instance.json")).unwrap(), b"sentinel");
@@ -560,7 +563,8 @@ mod tests {
         let config = test_config(&dir.join("state"));
         let tar = Path::new(std::ffi::OsStr::from_bytes(b"/var/tmp/qaspa-\xff.tar"));
         let op = OpArgs { op_id: Some("op-utf8-0001".into()), detach: false, worker: false };
-        let (value, code) = update(&config, tar, &"a".repeat(64), &"c".repeat(40), &op).await;
+        let (seal, commit) = ("a".repeat(64), "c".repeat(40));
+        let (value, code) = crate::unlocked(|| update(&config, tar, &seal, &commit, &op)).await;
         assert_eq!((code, value["result"].as_str()), (2, Some("invalid")), "{value}");
         assert!(value["message"].as_str().unwrap().contains("not valid UTF-8"), "{value}");
         assert!(!config.state_dir.join("operations.json").exists(), "nothing is recorded for invalid input");
@@ -577,11 +581,11 @@ mod tests {
         config.unit = "qaspa-operator-test-absent.service".into();
         let op = OpArgs { op_id: Some("op-replay-0001".into()), detach: false, worker: false };
         let (seal, commit) = ("b".repeat(64), "c".repeat(40));
-        let (first, code) = update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op).await;
+        let (first, code) = crate::unlocked(|| update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op)).await;
         assert_eq!(code, 3, "{first}");
         assert_eq!(first["operation"]["outcome"], "refused");
         assert_eq!(first["operation"]["state"], "final");
-        let (again, code) = update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op).await;
+        let (again, code) = crate::unlocked(|| update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op)).await;
         assert_eq!((code, again["result"].as_str()), (3, Some("existing")), "{again}");
         assert_eq!(again["operation"]["message"], first["operation"]["message"]);
         let _ = fs::remove_dir_all(&dir);
@@ -603,14 +607,14 @@ mod tests {
         fs::write(install::record_path(&config.state_dir), &text).unwrap();
         let (seal, commit) = ("b".repeat(64), "c".repeat(40));
         let op = OpArgs { op_id: Some("op-marker-0001".into()), detach: false, worker: false };
-        let (value, code) = update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op).await;
+        let (value, code) = crate::unlocked(|| update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op)).await;
         assert_eq!((code, value["operation"]["outcome"].as_str()), (3, Some("refused")), "{value}");
         assert!(value["operation"]["message"].as_str().unwrap().contains("no marker of this installation"), "{value}");
         assert_eq!(fs::read_to_string(install::record_path(&config.state_dir)).unwrap(), text, "record unchanged");
         // With the marker the same request gets past this check (and is refused later, for the absent unit).
         fs::write(config.appdir.join(".qaspa-instance"), "inst-marker\n").unwrap();
         let op = OpArgs { op_id: Some("op-marker-0002".into()), detach: false, worker: false };
-        let (value, _) = update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op).await;
+        let (value, _) = crate::unlocked(|| update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op)).await;
         assert!(!value["operation"]["message"].as_str().unwrap().contains("marker"), "{value}");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -655,7 +659,7 @@ mod tests {
     /// The update fault hook is inert unless its variable names exactly that step.
     #[test]
     fn update_fault_hook_is_inert_unless_it_names_the_step() {
-        for step in ["publish-cockpit", "link-helper", "restore-a-start"] {
+        for step in ["publish-cockpit", "link-helper", "restore-a-start", "a-unit-not-restorable"] {
             assert_eq!(injected_by(None, step), Ok(()), "unset");
             assert_eq!(injected_by(Some(""), step), Ok(()), "empty");
             assert_eq!(injected_by(Some(&format!("{step}x")), step), Ok(()), "a longer name");
