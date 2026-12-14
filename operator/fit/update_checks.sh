@@ -13,7 +13,7 @@
 # checks that ordinary requests (CLI, the Cockpit page's detached call, config set) are refused until the same update
 # resumes; 10 uses the test-only QASPA_OPERATOR_FAULT=a-unit-not-restorable (a failed B whose A unit cannot be restored:
 # record failed with B's unit installed), then the same-A reinstall and an explicit start; 11 uses a SYNTHETIC stalled B
-# (kaspad is a shell script that only sleeps: active, never verified) with the test-only QASPA_OPERATOR_FAULT
+# (kaspad is a minimal ELF that only waits: active, never verified) with the test-only QASPA_OPERATOR_FAULT
 # restoring-unpublished / restoring-unsynced / restoring-unconfirmed (the restoring record not replaced, not durable,
 # replaced but reported failed); in 11b the stalled B's automatic restart after a SIMULATED kill also meets a record
 # unavailable to the service user (DISPOSABLE GUEST, labelled) and is skipped. Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
@@ -107,7 +107,7 @@ trap cleanup EXIT
 mkdir "$SCR/tool"
 cat > "$SCR/tool/fixture.py" <<'PY'
 """Edits of an extracted B for negative update fixtures (stdlib only, never imports from the artifact)."""
-import hashlib, json, os, shutil, sys, tarfile
+import hashlib, json, os, shutil, struct, sys, tarfile
 
 
 def norm(name):
@@ -182,11 +182,19 @@ if __name__ == "__main__":
         print(json.dumps(manifest(args[0], edit)))
     elif cmd == "stalled-kaspad":
         root, commit = args
+        # A minimal static x86_64 ELF (the verifier requires one) that ignores its arguments and only waits:
+        # loop: mov eax, 34 (pause); syscall; jmp loop. A signal ends it, as for any process.
+        code = bytes.fromhex("b8220000000f05ebf7")
+        base, off = 0x400000, 64 + 56
+        ident = b"\x7fELF" + bytes([2, 1, 1, 0]) + bytes(8)
+        header = struct.pack("<16sHHIQQQIHHHHHH", ident, 2, 0x3E, 1, base + off, 64, 0, 0, 64, 56, 1, 64, 0, 0)
+        segment = struct.pack("<IIQQQQQQ", 1, 5, 0, base, base, off + len(code), off + len(code), 0x1000)
         target = os.path.join(root, "built-cli", "kaspad")
-        with open(target, "w") as f:
-            f.write("#!/bin/sh\n# SYNTHETIC stalled node: runs, never serves RPC\nexec /bin/sleep 2147483647\n")
+        with open(target, "wb") as f:
+            f.write(header + segment + code)
         os.chmod(target, 0o755)
-        print(json.dumps({"synthetic": "built-cli/kaspad is a shell script that only sleeps", **set_commit(root, commit)}))
+        print(json.dumps({"synthetic": "built-cli/kaspad is a 129-byte static x86_64 ELF that only waits (pause)",
+                          **set_commit(root, commit)}))
     elif cmd == "failing-kaspad":
         root, commit = args
         target = os.path.join(root, "built-cli", "kaspad")
@@ -909,7 +917,7 @@ wait_identity unit-not-restorable-restart A
 pass "10) after the repair the explicit start and the Cockpit page's detached restart succeed: sealed A running with identity match (the record keeps the closed failed update, consistent with the unit)"
 
 # --- 11. the restoring decision is durable before any rollback (review 4907402004) -----------------------------------
-# A SYNTHETIC stalled B (its kaspad only sleeps): the unit runs it, settled, but it never verifies, so the update fails
+# A SYNTHETIC stalled B (its kaspad is a minimal ELF that only waits): the unit runs it, settled, but it never verifies, so the update fails
 # after the readiness wait with the same node DB and must record restoring before it touches the unit.
 stalled=$(printf 'qaspa-fit-stalled-b' | sha1sum | cut -c1-40)
 resealed synthetic-stalled-b stalled-kaspad "$stalled"
@@ -923,7 +931,7 @@ check_unrolled() {
     obs "$1" step unrolled instance "$inst" exec "$(exec_path)" running "$exe" unit_prev_sha "$(rsha "$STATE/unit.prev")"
     [ "$(field update.stage <<<"$inst")/$(field update.to <<<"$inst")/$(field artifact.commit <<<"$inst")" = "$2/$stalled/$A_COMMIT" ] \
         && [[ "$(exec_path)" == "$NODE_BINS/$stalled/"* ]] && [ "$(rsha "$STATE/unit.prev")" = "$a_unit_sha" ] \
-        && [ "$(active)" = active ] && [[ "$exe" == */sleep ]] \
+        && [ "$(active)" = active ] && [ "$exe" = "$NODE_BINS/$stalled/kaspad" ] \
         || fail "$1: expected no rollback (record $2, unit and process the stalled B, unit.prev A's): $inst, unit $(exec_path), running $exe"
 }
 # check_check CASE CODE: the stalled B's own activation check, as the service user, against the durable record.
