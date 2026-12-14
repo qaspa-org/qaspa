@@ -152,3 +152,8 @@ Planning-only incremental investigation envelope (not implementation promise): f
 ## 12. Follow-up: stronger longevity assurance and actual primitive measurements
 
 [50-question critical review and native PQ experiments](PQ_LONGEVITY_CRITICAL_REVIEW_2026-12-14.md): 13 OpenSSL signature configurations, 39 signatures, 1,170 timed verifies and 65 negative checks; five real-hash canonical tree profiles and four T32 source vectors. Includes standardized higher-category candidates, independent-family hybrid tradeoffs, 384/512-bit width comparators and open qualification boundaries. This extends the earlier receipt: a native primitive comparison has now been executed; native full-node/DB comparison and independent Lean kernel verification remain open.
+
+
+## Follow-up: user-selected protection profiles and capacity
+
+[Selectable PQ signature profiles and blockchain capacity](PQ_SIGNATURE_PROFILES_AND_CAPACITY_2026-12-14.md) records the fixed-UTXO authorization proposal, current source-bound admission constraints, conditional TPS/mass arithmetic, newer Falcon/FAEST/SQIsign and NIST status, 66 positive and 47 negative real OpenSSL reference checks, scoped LOC estimates and Mainnet qualification. No production profile, new Testnet gate or BPS change is selected.
