@@ -215,20 +215,75 @@ mv "$QASPA_HOME/bundle.next" "$QASPA_HOME/bundle"
 "$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
 rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"
 (cd "$QASPA_HOME/explorer" && npm ci --omit=dev --no-audit --no-fund)
-bash "$B/services/release-bundle/pilot.sh" start   # migrates, resumes from the stored cursor
+bash "$B/services/release-bundle/pilot.sh" start || {   # migrates, resumes from the stored cursor
+    echo "update failed after the swap: services this start already launched may still run; run the rollback step" >&2
+    exit 1
+}
 )
 ```
 
 Nodes, miners and wallets are not affected. The new bundle's node binaries are rolled out only through the node
 binary update above.
 
-**If the update fails after the swap** (a `pip`/`npm` install or `pilot.sh start` fails): the Services stay stopped
-and the service database keeps the same schema, so the previous bundle can open it again. Roll back the runtime:
-`$P stop`; move `bundle` aside (`chmod -R u+w` first) and rename `bundle.prev-<time>` back to `bundle`; repeat the
-two `pip install` lines and the Explorer copy and `npm ci` from the block with that bundle; `$P start`. If the service
-database itself is in doubt, restore the dump this update wrote (`backups/latest.dump`) into an isolated database
-(RUNBOOK.md §7) and make it the live one (RUNBOOK.md §8). Never restore over the live database and never run an
-older bundle against a newer schema: a schema downgrade is unsupported (RUNBOOK.md §15).
+**If the update fails after the swap** (a `pip`/`npm` install or `pilot.sh start` fails), the candidate bundle is
+installed and the service database keeps the same schema, so the previous bundle can open it again. The Services are
+not necessarily stopped: `pilot.sh start` launches the indexer, then the API, Socket.IO and the Explorer one by one
+and does not stop what it already launched when a later check fails (indexer not caught up, `/ready` not reached, a
+service that does not answer). Such a candidate service runs from `$QASPA_HOME/bundle` and the shared venvs. Do not
+rename bundles or reinstall the venvs or the Explorer by hand. Run the `rollback` step below. It does the following:
+
+- It prints `pilot.sh status` of the candidate, so you can see what the failed start left running.
+- It runs `pilot.sh stop` and then checks that every service is verifiably `stopped`. If a service is `running` or
+  `unverified` (a pid file it cannot match to the process it started), it refuses and leaves both bundles where they
+  are; stop or identify that process first (`ps -fp <pid>`), then run the step again.
+- It refuses, before it moves anything, when the live service database is not at the previous bundle's
+  `db_schema.version` (same-schema boundary; never an older bundle against a newer schema), and while another process
+  runs from inside the bundle (`require_bundle_unused`).
+- Only then does it move the candidate aside to `bundle.failed-<time>` (kept read-only for inspection), rename the
+  newest `bundle.prev-<time>` back to `bundle`, repeat the two `pip install` lines and the Explorer copy and `npm ci`
+  with that bundle, and run `pilot.sh start`.
+
+<!-- step: rollback -->
+```bash
+( set -euo pipefail
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+prev=$(find "$QASPA_HOME" -maxdepth 1 -name 'bundle.prev-*' -type d | sort | tail -n 1)
+[ -n "$prev" ] || { echo "rollback refused: no bundle.prev-* to return to; nothing changed" >&2; exit 1; }
+bash "$B/services/release-bundle/pilot.sh" status || true   # what the failed start left running
+bash "$B/services/release-bundle/pilot.sh" stop || {
+    echo "rollback refused: pilot.sh stop failed; installed bundle unchanged, inspect status" >&2
+    exit 1
+}
+for service in indexer api socket explorer; do
+    [ "$(service_state "$service")" = stopped ] || {
+        echo "rollback refused: $service is $(service_state "$service"), not stopped; installed bundle unchanged" >&2
+        exit 1
+    }
+done
+schema=$(python3.11 -c 'import json, sys; print(json.load(open(sys.argv[1]))["db_schema"]["version"])' \
+    "$prev/release-manifest.json")
+load_services_env
+live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+    || { echo "rollback refused: cannot read the schema of the service database; installed bundle unchanged" >&2; exit 1; }
+[ "$live" = "$schema" ] || {
+    echo "rollback refused: the service database has schema ${live:-none}, $prev has $schema; installed bundle" \
+        "unchanged (a schema downgrade is unsupported: restore the update's backup, RUNBOOK.md §7-§8)" >&2
+    exit 1
+}
+require_bundle_unused
+mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.failed-$(date -u +%Y%m%dT%H%M%SZ)"
+mv "$prev" "$QASPA_HOME/bundle"
+"$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
+"$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
+rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"
+(cd "$QASPA_HOME/explorer" && npm ci --omit=dev --no-audit --no-fund)
+bash "$B/services/release-bundle/pilot.sh" start
+)
+```
+
+If the service database itself is in doubt, restore the dump this update wrote (`backups/latest.dump`) into an
+isolated database (RUNBOOK.md §7) and make it the live one (RUNBOOK.md §8). Never restore over the live database and
+never run an older bundle against a newer schema: a schema downgrade is unsupported (RUNBOOK.md §15).
 
 ## 4. Reset
 

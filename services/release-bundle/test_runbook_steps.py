@@ -14,7 +14,9 @@ a `node-bin` directory outside it. The PILOT.md `node-bin` step places sealed, r
 
 Same schema only: the PILOT.md compatible update refuses, before the Services stop, a candidate whose db_schema differs
 from the installed bundle's (newer or older) and a live database at another schema; it runs RUNBOOK.md `backup` after
-the stop and swaps the bundle only once that backup succeeded.
+the stop and swaps the bundle only once that backup succeeded. A candidate start that fails after it launched a service
+leaves that service running; the PILOT.md `rollback` step observes status and renames the previous bundle back only
+after every service is verifiably stopped and the live schema is the previous bundle's.
 
 Hot backup: the identity receipt of RUNBOOK.md `backup` belongs to the dump's snapshot, so `restore` accepts a dump
 taken while acceptance advances (PostgreSQL on PREFLIGHT_TEST_DATABASE_URL's server). Backup and restore refuse
@@ -74,7 +76,7 @@ def make_tar(path, files, links=(), traversal=False):
     with tarfile.open(path, "w") as tar:
         for name, data in files.items():
             info = tarfile.TarInfo(name)
-            info.size, info.mode = len(data), 0o755 if name.endswith(".py") else 0o644
+            info.size, info.mode = len(data), 0o755 if name.endswith(".py") or "/bin/" in name else 0o644
             tar.addfile(info, io.BytesIO(data))
         for name, target in links:
             info = tarfile.TarInfo(name)
@@ -224,8 +226,17 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
     from inside the bundle; with the node outside it, the update replaces the bundle under the running node."""
     COMMIT = "d" * 40
     SCHEMA = 7
+    # pilot.sh stand-in: start records which bundle started; with STUB_START_FAIL it launches the indexer from the
+    # installed bundle and then fails, like a start whose later readiness check fails
     STUB = (b'. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"\n'
-            b'case $1 in stop) stop_service api 10 ;; start) echo "$1" >>"$QASPA_HOME/pilot-start" ;; esac\n')
+            b'case $1 in\n'
+            b'stop) cat "$QASPA_HOME/bundle/marker" >>"$QASPA_HOME/pilot-stop"\n'
+            b'    for s in explorer socket api indexer; do stop_service "$s" 10 || exit 1; done ;;\n'
+            b'status) for s in indexer api socket explorer; do echo "$s $(service_state "$s")"; done ;;\n'
+            b'start) cat "$QASPA_HOME/bundle/marker" >>"$QASPA_HOME/pilot-start"\n'
+            b'    [ -z "${STUB_START_FAIL:-}" ] || { start_service indexer "$QASPA_HOME" "$B/services/bin/api" 300\n'
+            b'        echo "API /ready not reached" >&2; exit 1; } ;;\n'
+            b'esac\n')
     # RUNBOOK.md of the installed bundle: a `backup` stand-in that records which bundle was installed when it ran
     RUNBOOK = (b"<!-- step: backup -->\n```bash\n"
                b'[ -z "${STUB_BACKUP_FAIL:-}" ] || exit 1\n'
@@ -248,6 +259,9 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
             "release-manifest.json": manifest,
             "built-cli/kaspad": sleep,
             "services/bin/api": sleep,
+            "services/indexer/requirements.txt": b"",
+            "services/socket/requirements.txt": b"",
+            "services/explorer/package.json": b"{}\n",
             "marker": b"A\n",
         }
         for name, data in installed.items():
@@ -279,6 +293,7 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
             "services/release-bundle/release.py": b"pass\n",  # the verifier stand-in
             "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
             "services/release-bundle/pilot.sh": self.STUB,
+            "services/bin/api": Path(shutil.which("sleep")).read_bytes(),
             "services/indexer/requirements.txt": b"",
             "services/socket/requirements.txt": b"",
             "services/explorer/package.json": b"{}\n",
@@ -340,8 +355,8 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         # Pause the literal update in its stop step, after verification and the initial process scan.
         pilot = self.home / "bundle/services/release-bundle/pilot.sh"
         pilot.write_bytes(self.STUB.replace(
-            b"stop) stop_service api 10 ;;",
-            b'stop) stop_service api 10 || exit $?; touch "$QASPA_HOME/update-stopped"; '
+            b'    for s in explorer socket api indexer; do stop_service "$s" 10 || exit 1; done ;;',
+            b'    stop_service api 10 || exit $?; touch "$QASPA_HOME/update-stopped"; '
             b'for i in $(seq 1 600); do [ ! -e "$QASPA_HOME/continue-update" ] || exit 0; '
             b'sleep 0.05; done; exit 1 ;;'))
         update = subprocess.Popen(["bash", "-c", step(HERE / "PILOT.md", "update")],
@@ -385,7 +400,7 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.home / "bundle" / "marker").read_text(), "B\n")
         self.assertEqual(len(list(self.home.glob("bundle.prev-*"))), 1)
-        self.assertEqual((self.home / "pilot-start").read_text(), "start\n")
+        self.assertEqual((self.home / "pilot-start").read_text(), "B\n")
         self.assertEqual((self.home / "backup-ran").read_text(), "A\n", "no backup of the installed instance")
         self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
         self.assertIsNone(node.poll(), "the update stopped the node")
@@ -428,6 +443,70 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual((self.home / "bundle" / "marker").read_text(), "A\n")
         self.assertFalse(list(self.home.glob("bundle.prev-*")))
         self.assertFalse((self.home / "pilot-start").exists())
+
+    def rollback(self):
+        return subprocess.run(["bash", "-c", step(HERE / "PILOT.md", "rollback")], env=self.env, capture_output=True,
+                              text=True, timeout=120)
+
+    def failed_start_after_the_indexer(self):
+        """The literal update with a candidate whose start launches the indexer and then fails: the indexer runs on."""
+        self.env["STUB_START_FAIL"] = "1"
+        r = self.update()
+        del self.env["STUB_START_FAIL"]
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("run the rollback step", r.stderr)
+        self.assertEqual((self.home / "bundle/marker").read_text(), "B\n")
+        self.assertEqual(self.ops("service_state indexer").stdout.strip(), "running", "PILOT.md: may still run")
+        pid = int((self.home / "run/indexer.pid").read_text())
+        self.addCleanup(subprocess.run, ["kill", "-KILL", str(pid)], capture_output=True)
+        self.assertEqual(os.path.realpath(f"/proc/{pid}/exe"), str((self.home / "bundle/services/bin/api").resolve()))
+        return pid
+
+    def test_rollback_after_a_partial_start_stops_the_candidate_services_before_renaming_back(self):
+        """PILOT.md `rollback`: a start that failed after the indexer started leaves it running from the candidate.
+        The rollback observes status, stops it (verified), then returns to the previous bundle and starts it."""
+        pid = self.failed_start_after_the_indexer()
+        r = self.rollback()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("indexer running", r.stdout, "status was not observed before the stop")
+        self.assertFalse(Path(f"/proc/{pid}").exists() and
+                         Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] not in "ZX",
+                         "the candidate indexer still runs")
+        self.assertEqual(self.ops("service_state indexer").stdout.strip(), "stopped")
+        # stopped with the candidate installed (update stop: A; rollback stop: B), then renamed back and started
+        self.assertEqual((self.home / "pilot-stop").read_text(), "A\nB\n")
+        self.assertEqual((self.home / "pilot-start").read_text(), "B\nA\n")
+        self.assertEqual((self.home / "bundle/marker").read_text(), "A\n")
+        failed = list(self.home.glob("bundle.failed-*"))
+        self.assertEqual(len(failed), 1)
+        self.assertEqual((failed[0] / "marker").read_text(), "B\n")
+        self.assertFalse(list(self.home.glob("bundle.prev-*")))
+
+    def test_rollback_refuses_to_rename_back_until_every_candidate_service_is_verifiably_stopped(self):
+        pid = self.failed_start_after_the_indexer()
+        identity = self.home / "run/indexer.id"
+        record = identity.read_text()
+        identity.unlink()  # a live pid this instance cannot verify: never signalled, so never confirmed stopped
+        r = self.rollback()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("rollback refused: pilot.sh stop failed", r.stderr)
+        self.assertTrue(Path(f"/proc/{pid}").exists(), "an unverified process was signalled")
+        self.assertEqual((self.home / "bundle/marker").read_text(), "B\n")
+        self.assertEqual(len(list(self.home.glob("bundle.prev-*"))), 1)
+        self.assertFalse(list(self.home.glob("bundle.failed-*")))
+        self.assertEqual((self.home / "pilot-start").read_text(), "B\n")
+        # same-schema boundary: a live database at another schema than the previous bundle's is refused after the
+        # verified stop, before anything is moved
+        identity.write_text(record)
+        (self.home / "live-schema").write_text(f"{self.SCHEMA + 1}\n")
+        r = self.rollback()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"the service database has schema {self.SCHEMA + 1}", r.stderr)
+        self.assertEqual(self.ops("service_state indexer").stdout.strip(), "stopped")
+        self.assertEqual((self.home / "bundle/marker").read_text(), "B\n")
+        self.assertEqual(len(list(self.home.glob("bundle.prev-*"))), 1)
+        self.assertFalse(list(self.home.glob("bundle.failed-*")))
+        self.assertEqual((self.home / "pilot-start").read_text(), "B\n")
 
     def test_runbook_step_runs_the_documented_block(self):
         """ops.sh runbook_step extracts exactly the block that rehearse.sh and these tests extract."""
