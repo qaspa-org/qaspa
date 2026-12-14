@@ -119,13 +119,16 @@ cmd_configure() {
 }
 
 # caught_up SECONDS PID: the indexer stored a cursor on node 1's chain within the /ready lag bound of node 1's virtual;
-# fails at once when the indexer process PID exits
+# fails at once when the indexer process PID exits. SECONDS is a hard deadline for the whole probe: a database read
+# blocked on a lock or a stuck RPC is ended by SIGALRM (default action), so start never holds the lifecycle lock longer.
 caught_up() {
     indexer_py - "$1" "${READY_MAX_DAA_LAG:-600}" "$2" <<'PY'
-import os, sys, time
+import os, signal, sys, time
+timeout, bound, pid = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.alarm(max(timeout, 1))
 from helper import KeyValueStore
 from tests.live_check import rpc
-timeout, bound, pid = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 deadline, last = time.monotonic() + timeout, None
 while time.monotonic() < deadline:
     if not os.path.exists(f"/proc/{pid}"):
