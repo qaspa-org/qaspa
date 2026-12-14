@@ -13,6 +13,9 @@ Type=simple
 User=qaspa
 Group=qaspa
 EnvironmentFile=/etc/qaspa/node.env
+# Activation check, also at boot: while a failed update's recovery of the recorded artifact is unresolved, a unit of
+# any other node-bin is skipped (not failed, not restarted); see `qaspa-operator update`. Read-only, as User=.
+ExecCondition=@NODE_BIN@/qaspa-operator activation-check --node-bin @NODE_BIN@
 ExecStart=@NODE_BIN@/kaspad --pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed \
     --appdir=/var/lib/qaspa/node --rpclisten=127.0.0.1:16610 --rpclisten-borsh=127.0.0.1:17610 \
     --listen=127.0.0.1:16611 --async-threads=2 \

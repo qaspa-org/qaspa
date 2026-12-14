@@ -283,6 +283,80 @@ pub fn node_owned(config: &Config) -> Result<(), String> {
     })
 }
 
+/// Review 4915053575: an ordinary node start or restart, or a node settings change, never acts across a recorded
+/// artifact transition. While an install is unfinished (record stage not `final`) or an update is (any `update.stage`
+/// but the closed `failed`), the installed unit may start an artifact that only that install or update verifies
+/// (sealed executable, identity, DB recovery, publication); WHAT is refused, with the command that resumes the same
+/// artifact. Stop, status, journal and `config show` do not come here. Checked under the host lock from the record
+/// alone; an unreadable record is left to `node_owned`, which refuses it with its own reason.
+pub fn node_transition_settled(config: &Config, what: &str) -> Result<(), String> {
+    match read_record(&config.state_dir) {
+        Ok(record) => unresolved_transition(&record, what),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The refusal for WHAT while RECORD carries an unresolved artifact transition (see `node_transition_settled`).
+pub fn unresolved_transition(record: &Value, what: &str) -> Result<(), String> {
+    const KEPT: &str = "stop, status, journal and config show stay available; nothing changed";
+    let commit = record["artifact"]["commit"].as_str().unwrap_or("C");
+    if record["stage"] != "final" {
+        return Err(format!(
+            "the installation of artifact {commit} is unfinished (stage {}); {what} is refused until it completes. Resume it \
+             with the same artifact: sudo qaspa-operator install --from DIR --expect-seal S --expect-commit {commit}; {KEPT}",
+            record["stage"]
+        ));
+    }
+    let stage = match record["update"]["stage"].as_str() {
+        None if record["update"].is_null() => return Ok(()),
+        Some("failed") => return Ok(()),
+        stage => stage.unwrap_or("unknown"),
+    };
+    let to = record["update"]["to"].as_str().unwrap_or("B");
+    let resume = format!(
+        "with the same artifact and a new operation ID: sudo qaspa-operator update --artifact qaspa-node-role-{to}.tar \
+         --expect-seal S --expect-commit {to}"
+    );
+    Err(match stage {
+        "restoring" => format!(
+            "{to} failed and the recovery of {commit} is unresolved (update.stage=restoring); {what} is refused: {to} is not \
+             started again, and {commit} counts as recovered only after the update's checks (its unit, its sealed kaspad, \
+             identity). Retry the recovery {resume}; {KEPT}"
+        ),
+        "finalizing" => format!(
+            "the update to {to} is unfinished (update.stage=finalizing): {to} ran verified but its publication is incomplete \
+             and the record still names {commit}; {what} is refused until the update completes. Finish it {resume}; {KEPT}"
+        ),
+        _ => format!(
+            "the update to {to} is unfinished (update.stage={stage}): the installed unit may already start {to}, which the \
+             update has not verified (sealed executable, identity, DB recovery, publication); {what} is refused so that {to} \
+             is not started outside those checks. Finish the switch {resume}; {KEPT}"
+        ),
+    })
+}
+
+/// Review 6329495519: the node unit's activation check (`ExecCondition=`), so that a recorded recovery decision also
+/// holds when systemd starts the unit without a helper request (boot, a reload, `Restart=`). While a failed update's
+/// recovery of the recorded artifact is unresolved (`update.stage=restoring`), only that artifact's node-bin may start;
+/// the unit of any other node-bin (the rejected successor, e.g. after a power loss before its unit was replaced) is
+/// skipped, and the same-B `update` retry then restores, starts and verifies A. Every other state starts as before.
+pub fn activation_allowed(record: &Value, node_bin: &Path) -> Result<(), String> {
+    if record["update"]["stage"] != "restoring" {
+        return Ok(());
+    }
+    let recorded = record["artifact"]["node_bin"].as_str().unwrap_or_default();
+    if !recorded.is_empty() && Path::new(recorded) == node_bin {
+        return Ok(());
+    }
+    let to = record["update"]["to"].as_str().unwrap_or("B");
+    Err(format!(
+        "not started: {to} failed and the recovery of the recorded artifact (node-bin {recorded}) is unresolved \
+         (update.stage=restoring); this unit starts {}. Retry the recovery with a new operation ID: sudo qaspa-operator \
+         update --artifact qaspa-node-role-{to}.tar --expect-seal S --expect-commit {to}",
+        node_bin.display()
+    ))
+}
+
 /// What a node mutation observes on the host besides the record: the unit file's marker (`None`: no entry at the path;
 /// `Some(None)`: unreadable or no marker line), the data directory's marker, and systemd's view of the unit.
 struct NodeEvidence {
@@ -1305,6 +1379,69 @@ mod tests {
         }
     }
 
+    /// Review 4915053575: which recorded transitions refuse an ordinary start/restart/settings change, and the guidance.
+    #[test]
+    fn an_unresolved_transition_refuses_with_the_same_artifact_to_resume() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let settled = json!({ "id": "i", "stage": "final", "artifact": { "commit": a } });
+        assert_eq!(unresolved_transition(&settled, "start"), Ok(()));
+        for stage in ["reserved", "placed"] {
+            let mut r = settled.clone();
+            r["stage"] = stage.into();
+            let e = unresolved_transition(&r, "restart").unwrap_err();
+            assert!(
+                e.contains("installation of artifact")
+                    && e.contains("install --from DIR")
+                    && e.contains(&format!("--expect-commit {a}")),
+                "{e}"
+            );
+            assert!(e.contains("restart is refused") && e.ends_with("nothing changed"), "{e}");
+        }
+        let mut no_stage = settled.clone();
+        no_stage.as_object_mut().unwrap().remove("stage");
+        assert!(unresolved_transition(&no_stage, "start").is_err(), "a record without a stage is not settled");
+        for (stage, says) in [
+            ("switching", "has not verified"),
+            ("finalizing", "publication is incomplete"),
+            ("restoring", "recovery of"),
+            ("something-new", "update.stage=something-new"),
+        ] {
+            let mut r = settled.clone();
+            r["update"] = json!({ "to": b, "stage": stage });
+            let e = unresolved_transition(&r, "a settings change").unwrap_err();
+            assert!(
+                e.contains(says) && e.contains(&format!("--expect-commit {b}")) && e.contains("a settings change is refused"),
+                "{stage}: {e}"
+            );
+            assert!(e.contains("stop, status, journal and config show stay available"), "{e}");
+        }
+        let mut closed = settled.clone();
+        closed["update"] = json!({ "to": b, "stage": "failed", "reason": "node_db_version_changed" });
+        assert_eq!(unresolved_transition(&closed, "start"), Ok(()), "a closed failed update is not a pending transition");
+        let mut odd = settled.clone();
+        odd["update"] = json!({ "to": b });
+        assert!(unresolved_transition(&odd, "start").is_err(), "an update without a stage is not settled");
+    }
+
+    /// Review 6329495519: during an unresolved recovery only the recorded artifact's node-bin may start.
+    #[test]
+    fn activation_skips_another_node_bin_only_while_restoring() {
+        let (a, b) = (Path::new("/opt/qaspa/node-bin/a"), Path::new("/opt/qaspa/node-bin/b"));
+        let mut r = json!({ "id": "i", "stage": "final", "artifact": { "commit": "a", "node_bin": a } });
+        assert!(activation_allowed(&r, b).is_ok(), "no transition");
+        for stage in ["switching", "finalizing", "failed"] {
+            r["update"] = json!({ "to": "b", "stage": stage });
+            assert!(activation_allowed(&r, b).is_ok(), "{stage}");
+        }
+        r["update"] = json!({ "to": "b", "stage": "restoring" });
+        assert!(activation_allowed(&r, a).is_ok());
+        assert!(activation_allowed(&r, Path::new("/opt/qaspa/node-bin/a/")).is_ok(), "same path");
+        let e = activation_allowed(&r, b).unwrap_err();
+        assert!(e.contains("update.stage=restoring") && e.contains("/opt/qaspa/node-bin/b") && e.contains("--expect-commit b"), "{e}");
+        r["artifact"]["node_bin"] = Value::Null;
+        assert!(activation_allowed(&r, a).is_err(), "no recorded node-bin: nothing but the recovery starts");
+    }
+
     /// Status shows an unfinished update: the record names A while the unit may already run B.
     #[test]
     fn status_shows_the_unfinished_update() {
@@ -1314,7 +1451,7 @@ mod tests {
         let mut record = json!({"id": "i", "stage": "final", "artifact": {"commit": "a".repeat(40)}});
         fs::write(record_path(&dir), record.to_string()).unwrap();
         assert_eq!(status_view(&dir)["update"], Value::Null);
-        for stage in ["switching", "finalizing"] {
+        for stage in ["switching", "finalizing", "restoring"] {
             record["update"] = json!({"to": "b".repeat(40), "stage": stage});
             fs::write(record_path(&dir), record.to_string()).unwrap();
             let view = status_view(&dir);

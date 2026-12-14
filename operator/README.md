@@ -175,7 +175,14 @@ the helper link fails, the update is `failed`, the record keeps A with `update.s
 update with a new ID finishes it: it re-renders B's unit from the sealed B and reloads it (no restart of the verified
 B) before the record says B. While `update.stage` is `switching`, `finalizing` or `restoring`, `install` refuses even
 the same A ("unfinished"); finish the update first. `status` shows that transition as `install.update` (`to`, `stage`; null when
-there is none), next to `install.artifact`, which still names A until the update completes.
+there is none), next to `install.artifact`, which still names A until the update completes. While an install is
+unfinished (record stage not `final`) or an update is (`update.stage` other than the closed `failed`), an ordinary node
+`act start`/`act restart` (CLI or Cockpit) and every node `config set`, with or without `--restart`, are refused under
+the host lock (exit 3, recorded, nothing changed) with the command that resumes the same artifact: they would start or
+restart the unit on an artifact that only the install or update verifies. `act stop`, `status`, `journal` and
+`config show` stay available. The node unit's `ExecCondition=` (`qaspa-operator activation-check`, read-only, as the
+service user) additionally skips any start of a unit whose node-bin is not the recorded artifact's while
+`update.stage=restoring`, also at boot: a rejected B is not started again before the same-B retry restores and verifies A.
 
 B is placed in its own read-only `/opt/qaspa/node-bin/<B>`, the previous unit is kept in
 `/var/lib/qaspa-operator/unit.prev`, the unit is re-rendered to B and a running unit is restarted; a stopped unit
