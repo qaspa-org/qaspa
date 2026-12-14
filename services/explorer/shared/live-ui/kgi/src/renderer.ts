@@ -57,7 +57,9 @@ export class KgiRenderer {
         this.app = new PIXI.Application({
             view: canvas, width: 1, height: 1, autoStart: false,
             autoDensity: true, resolution: Math.min(window.devicePixelRatio || 1, 2),
-            backgroundColor: theme.components.dag.backgroundColor, backgroundAlpha: 0,
+            // A transparent WebGL clear must also have zero RGB: the browser
+            // composites a premultiplied canvas over the landing background.
+            backgroundColor: interactive ? theme.components.dag.backgroundColor : 0x000000, backgroundAlpha: 0,
             antialias: true, sharedTicker: false,
         });
         // The non-interactive preview must not swallow a native touch scroll.
@@ -143,7 +145,7 @@ export class KgiRenderer {
         if (this.disposed || dark === this.dark) return;
         this.dark = dark;
         applyQaspaTheme(dark);
-        this.app.renderer.backgroundColor = theme.components.dag.backgroundColor;
+        this.app.renderer.backgroundColor = this.interactive ? theme.components.dag.backgroundColor : 0x000000;
         this.canvas.dataset.theme = dark ? "dark" : "light";
         this.restore();
     }
