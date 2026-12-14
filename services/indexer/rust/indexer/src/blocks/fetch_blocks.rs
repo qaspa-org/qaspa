@@ -450,32 +450,75 @@ pub fn body_answer(hash: RpcHash, answer: Result<RpcBlock, String>, connected: b
     }
 }
 
-/// The owed-block lookup with the bounded endpoint rotation of `with_failover`: the first full body any attempt
-/// returns, or `None` once the attempts were refused (no verified endpoint served the body: the obligation stays and
-/// the page stays stopped, fail closed). A transport-only failure or no admitted endpoint is a lost source.
-pub async fn block_with_failover<F, Fut>(mut attempt: F) -> Result<Option<RpcBlock>, SourceLost>
+/// One endpoint's answer in an `across_peers` operation: its configured index, and the answer it gave (`Ok`) or the
+/// reason it refused (`Err`, another verified endpoint may answer).
+pub type PeerAnswer<R> = (usize, Result<R, String>);
+
+/// One request across distinct verified peers (review 4918394555). `pooled` asks the pool's connection; its transport
+/// failures are retried as `with_failover` does. An answer it refused moves the request to each other configured
+/// endpoint at most once, admitted on its own connection by `other(asked)` (`KaspadManager::admit_other`, the selection
+/// `page_elsewhere` uses), excluding every endpoint already asked in this operation. The pool is shared by the raw walk
+/// and acceptance and can hold several idle connections to the refusing endpoint; they are never asked again here,
+/// and no endpoint is banned beyond this one request. Returns the first answer, or the last refusal once no other
+/// verified endpoint is left (bounded by the configured endpoints).
+pub async fn across_peers<R, P, PF, O, OF>(what: &str, mut pooled: P, mut other: O) -> Result<Result<R, String>, SourceLost>
 where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<RpcBlock, Attempt>>,
+    P: FnMut() -> PF,
+    PF: Future<Output = Result<PeerAnswer<R>, Attempt>>,
+    O: FnMut(Vec<usize>) -> OF,
+    OF: Future<Output = Option<PeerAnswer<R>>>,
 {
-    let refused = std::sync::atomic::AtomicBool::new(false);
-    let result = with_failover("getBlock", || {
-        let pending = attempt();
-        let refused = &refused;
-        async move {
-            let result = pending.await;
-            if matches!(result, Err(Attempt::Rejected(_))) {
-                refused.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (first, answer) = with_failover(what, &mut pooled).await?;
+    let mut refusal = match answer {
+        Ok(r) => return Ok(Ok(r)),
+        Err(e) => e,
+    };
+    let mut asked = vec![first];
+    loop {
+        warn!("{refusal} refused {what}; trying another verified endpoint");
+        match other(asked.clone()).await {
+            None => return Ok(Err(refusal)),
+            Some((_, Ok(r))) => return Ok(Ok(r)),
+            Some((endpoint, Err(e))) => {
+                refusal = e;
+                asked.push(endpoint);
             }
-            result
         }
-    })
-    .await;
-    match result {
-        Ok(block) => Ok(Some(block)),
-        Err(_) if refused.into_inner() => Ok(None),
-        Err(lost) => Err(lost),
     }
+}
+
+/// `across_peers` for the owed-block lookup: the first full body a verified endpoint serves, or `None` once every one
+/// refused (the obligation stays and the page stays stopped, fail closed). A transport-only failure of the pool or no
+/// admitted endpoint is a lost source.
+pub async fn block_across_peers<P, PF, O, OF>(hash: RpcHash, pooled: P, other: O) -> Result<Option<RpcBlock>, SourceLost>
+where
+    P: FnMut() -> PF,
+    PF: Future<Output = Result<(usize, Result<RpcBlock, String>, bool), Attempt>>,
+    O: FnMut(Vec<usize>) -> OF,
+    OF: Future<Output = Option<(usize, Result<RpcBlock, String>, bool)>>,
+{
+    // the pooled connection's transport failure is retried (`with_failover`); anything else that is not the full body
+    // is a refusal, and so is a transport failure of a peer asked once (it stays excluded for this request)
+    let classify =
+        move |(endpoint, answer, connected): (usize, Result<RpcBlock, String>, bool)| match body_answer(hash, answer, connected) {
+            Ok(b) => Ok((endpoint, Ok(b))),
+            Err(Attempt::Transport(e)) => Err((endpoint, e)),
+            Err(Attempt::Rejected(e)) | Err(Attempt::NoSource(Rejection { reason: e, .. })) => Ok((endpoint, Err(e))),
+        };
+    let (mut pooled, mut other) = (pooled, other);
+    let answer = across_peers(
+        "getBlock",
+        || {
+            let pending = pooled();
+            async move { classify(pending.await?).map_err(|(_, e)| Attempt::Transport(e)) }
+        },
+        |asked| {
+            let pending = other(asked);
+            async move { pending.await.map(|a| classify(a).unwrap_or_else(|(endpoint, e)| (endpoint, Err(e)))) }
+        },
+    )
+    .await?;
+    Ok(answer.ok())
 }
 
 /// The walk's source: the admitted connection pool (every connection verified on itself, I1.2), and the endpoints
@@ -497,25 +540,46 @@ impl PoolSource {
 
 impl RawSource for PoolSource {
     async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
-        with_failover("getBlocks", || async {
-            let node = self.node().await?;
-            match node.get_blocks(Some(low), true, true).await {
-                Ok(page) => Ok((self.0.manager().endpoint(&node), page)),
-                Err(e) if node.is_connected() => {
-                    // e.g. this node does not know the in-memory low hash: prefer another verified endpoint
-                    self.0.manager().retire(&node);
-                    let node = Object::take(node);
-                    node.client.disconnect().await.ok();
-                    Err(Attempt::Rejected(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch)))
+        let pool = self.0.clone();
+        let answer = across_peers(
+            "getBlocks",
+            || async {
+                let node = self.node().await?;
+                let endpoint = pool.manager().endpoint(&node);
+                match node.get_blocks(Some(low), true, true).await {
+                    Ok(page) => Ok((endpoint, Ok((endpoint, page)))),
+                    Err(e) if node.is_connected() => {
+                        // e.g. this node does not know the in-memory low hash: another verified endpoint is asked next
+                        pool.manager().retire(&node);
+                        let node = Object::take(node);
+                        node.client.disconnect().await.ok();
+                        Ok((endpoint, Err(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch))))
+                    }
+                    Err(e) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
                 }
-                Err(e) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
+            },
+            |asked| {
+                let pool = pool.clone();
+                async move {
+                    let node = pool.manager().admit_other(&asked).await.ok()?;
+                    let endpoint = pool.manager().endpoint(&node);
+                    let page = node.get_blocks(Some(low), true, true).await;
+                    node.client.disconnect().await.ok();
+                    Some((
+                        endpoint,
+                        page.map(|p| (endpoint, p)).map_err(|e| format!("kaspad {} (epoch {}): {e}", node.host, node.epoch)),
+                    ))
+                }
+            },
+        )
+        .await?;
+        match answer {
+            Ok((endpoint, page)) => {
+                self.1 = vec![endpoint];
+                Ok(page)
             }
-        })
-        .await
-        .map(|(endpoint, page)| {
-            self.1 = vec![endpoint];
-            page
-        })
+            Err(e) => Err(SourceLost::new(SourceState::Unavailable, format!("no verified kaspad served getBlocks: {e}"))),
+        }
     }
 
     async fn page_elsewhere(&mut self, low: RpcHash) -> Result<Option<GetBlocksResponse>, SourceLost> {
@@ -540,21 +604,28 @@ impl RawSource for PoolSource {
     }
 
     async fn block(&mut self, hash: RpcHash) -> Result<Option<RpcBlock>, SourceLost> {
-        block_with_failover(|| async {
-            let node = self.node().await?;
-            let answer = node.get_block(hash, true).await.map_err(|e| e.to_string());
-            match body_answer(hash, answer, node.is_connected()) {
-                Err(Attempt::Rejected(e)) => {
-                    // this verified endpoint does not serve the body: the next attempt goes to another one (as getBlocks)
-                    self.0.manager().retire(&node);
-                    let node = Object::take(node);
+        // the pooled connection first (it stays pooled: lacking one body does not make it ineligible), then each other
+        // verified endpoint once (`across_peers`)
+        let pool = self.0.clone();
+        block_across_peers(
+            hash,
+            || async {
+                let node = self.node().await?;
+                let answer = node.get_block(hash, true).await.map_err(|e| format!("kaspad {} (epoch {}): {e}", node.host, node.epoch));
+                Ok((pool.manager().endpoint(&node), answer, node.is_connected()))
+            },
+            |asked| {
+                let pool = pool.clone();
+                async move {
+                    let node = pool.manager().admit_other(&asked).await.ok()?;
+                    let answer =
+                        node.get_block(hash, true).await.map_err(|e| format!("kaspad {} (epoch {}): {e}", node.host, node.epoch));
+                    let connected = node.is_connected();
                     node.client.disconnect().await.ok();
-                    Err(Attempt::Rejected(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch)))
+                    Some((pool.manager().endpoint(&node), answer, connected))
                 }
-                Err(Attempt::Transport(e)) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
-                other => other,
-            }
-        })
+            },
+        )
         .await
     }
 

@@ -934,13 +934,13 @@ async fn an_owed_block_no_endpoint_serves_by_hash_still_stops_the_page() {
     db.drop().await;
 }
 
-/// Verified endpoints in rotation for the owed-block lookup, as `PoolSource::block` sees them: each attempt is the next
-/// endpoint's `getBlock` answer (cycling), classified by the production `body_answer` and rotated by the production
-/// `block_with_failover`. Pages come by low hash from `pages` (none lists the owed block).
+/// Verified endpoints for the owed-block lookup as `PoolSource::block` sees them (review 4918394555): the pool keeps
+/// handing out connections to A (several idle pooled connections to A), and the different-peer retry selects, like
+/// `KaspadManager::admit_other`, the first configured endpoint not asked yet in this lookup. Answers go through the
+/// production `block_across_peers`/`body_answer`. Pages come by low hash from `pages` (none lists the owed block).
 struct LookupRotation {
     pages: Vec<GetBlocksResponse>,
     answers: Vec<(&'static str, Result<RpcBlock, String>, bool)>,
-    next: usize,
     asked: Arc<Mutex<Vec<&'static str>>>,
     lows: Arc<Mutex<Vec<RpcHash>>>,
 }
@@ -954,13 +954,25 @@ impl RawSource for LookupRotation {
         Ok(None)
     }
     async fn block(&mut self, hash: RpcHash) -> Result<Option<RpcBlock>, SourceLost> {
-        use simply_kaspa_indexer::blocks::fetch_blocks::{block_with_failover, body_answer};
-        block_with_failover(|| {
-            let (name, answer, connected) = self.answers[self.next % self.answers.len()].clone();
-            self.next += 1;
-            self.asked.lock().unwrap().push(name);
-            async move { body_answer(hash, answer, connected) }
-        })
+        use simply_kaspa_indexer::blocks::fetch_blocks::block_across_peers;
+        let (answers, asked) = (self.answers.clone(), self.asked.clone());
+        block_across_peers(
+            hash,
+            || {
+                let (name, answer, connected) = answers[0].clone();
+                asked.lock().unwrap().push(name);
+                async move { Ok((0, answer, connected)) }
+            },
+            |exclude| {
+                let next = (0..answers.len()).find(|i| !exclude.contains(i));
+                let answer = next.map(|i| {
+                    let (name, answer, connected) = answers[i].clone();
+                    asked.lock().unwrap().push(name);
+                    (i, answer, connected)
+                });
+                async move { answer }
+            },
+        )
         .await
     }
 }
@@ -969,7 +981,8 @@ impl RawSource for LookupRotation {
 /// (then, in the second case, with a connected endpoint's error); the lookup must go on to B, which serves the full
 /// body: block 7 and its exact appearance are committed and the record clears. Then neither serves it (A error, B
 /// header-only): the lookup ends unsatisfied, nothing past the stored prefix is stored, the record and the walk's low
-/// hash are preserved. Fails on 7251520e (A's header-only answer or error ended the lookup: B was never asked).
+/// hash are preserved. The pool side always answers with A, so B is reached only through the exclusion selection
+/// (review 4918394555). Fails on 7251520e (A's header-only answer or error ended the lookup: B was never asked).
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn the_owed_block_lookup_rotates_past_an_endpoint_without_its_body() {
@@ -990,7 +1003,7 @@ async fn the_owed_block_lookup_rotates_past_an_endpoint_without_its_body() {
         .unwrap();
         let run = |answers: Vec<(&'static str, Result<RpcBlock, String>, bool)>| {
             let (asked, lows) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])));
-            let source = LookupRotation { pages: pages.clone(), answers, next: 0, asked: asked.clone(), lows: lows.clone() };
+            let source = LookupRotation { pages: pages.clone(), answers, asked: asked.clone(), lows: lows.clone() };
             (source, asked, lows)
         };
 

@@ -6,7 +6,7 @@ use common::chain::{block, h, header_only, hex_of, tx};
 use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_indexer::blocks::fetch_blocks::{
-    Attempt, BodyIndex, PageEnd, RawError, RawSource, RawWalk, SourceLost, WalkedPage, with_failover,
+    Attempt, BodyIndex, PageEnd, RawError, RawSource, RawWalk, SourceLost, WalkedPage, across_peers, with_failover,
 };
 use simply_kaspa_indexer::blocks::process_blocks::RawCluster;
 use simply_kaspa_kaspad::manager::{Rejection, SourceState};
@@ -212,6 +212,53 @@ async fn test_getblocks_rejected_by_every_endpoint_fails_closed_with_the_node_er
         with_failover("getBlocks", || async { Err(Attempt::NoSource(Rejection::new(SourceState::Lagging, "behind the cursor"))) })
             .await;
     assert_eq!(none.unwrap_err(), SourceLost::new(SourceState::Lagging, "no verified kaspad for getBlocks: behind the cursor"));
+}
+
+/// Review 4918394555 (getBlocks, the same gap as the lookup): the pool keeps handing out connections to A, which answers
+/// with an error; the different-peer retry selects among the endpoints not asked yet (as `admit_other(&asked)`), so B
+/// serves the page; with every endpoint refusing, each is asked once and the last refusal is the answer. A pooled
+/// transport failure is still retried by `with_failover`.
+#[tokio::test]
+async fn a_refused_request_is_asked_of_each_other_endpoint_once_despite_pooled_connections_to_the_same_one() {
+    let run = |answers: Vec<Result<u32, String>>| async move {
+        let asked = std::sync::Mutex::new(vec![]);
+        let got = across_peers(
+            "getBlocks",
+            || {
+                asked.lock().unwrap().push(0);
+                let a = answers[0].clone();
+                async move { Ok::<_, Attempt>((0, a)) }
+            },
+            |exclude| {
+                let next = (0..answers.len()).find(|i| !exclude.contains(i));
+                if let Some(i) = next {
+                    asked.lock().unwrap().push(i);
+                }
+                let a = next.map(|i| (i, answers[i].clone()));
+                async move { a }
+            },
+        )
+        .await;
+        (got, asked.into_inner().unwrap())
+    };
+    let refused = |n: u32| Err::<u32, _>(format!("kaspad {n}: Hash does not exist"));
+    assert_eq!(run(vec![refused(0), Ok(7), Ok(9)]).await, (Ok(Ok(7)), vec![0, 1]));
+    assert_eq!(run(vec![refused(0), refused(1), Ok(9)]).await, (Ok(Ok(9)), vec![0, 1, 2]));
+    assert_eq!(run(vec![refused(0), refused(1)]).await, (Ok(refused(1)), vec![0, 1]));
+    assert_eq!(run(vec![Ok(5), Ok(7)]).await, (Ok(Ok(5)), vec![0]));
+    // a pooled transport failure is retried on the pool (a new connection), not counted as a refusal
+    let mut calls = 0;
+    let got = across_peers(
+        "getBlocks",
+        || {
+            calls += 1;
+            let n = calls;
+            async move { if n == 1 { Err(Attempt::Transport("stream reset".into())) } else { Ok((0usize, Ok::<u32, String>(3))) } }
+        },
+        |_| async { None },
+    )
+    .await;
+    assert_eq!((got, calls), (Ok(Ok(3)), 2));
 }
 
 fn mapper() -> KaspaDbMapper {

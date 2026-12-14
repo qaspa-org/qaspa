@@ -246,6 +246,31 @@ where
     Err(Rejection::new(state, format!("no verified kaspad on the indexed chain ({reason})")))
 }
 
+/// `admit_first` over the configured endpoints not in `exclude`, in configuration order; returns the admitted endpoint's
+/// configured index. The selection of `KaspadManager::admit_other`: an operation that an endpoint refused asks each
+/// other endpoint at most once, never another pooled connection to the same endpoint (review 4918394555).
+pub async fn admit_excluding<N, C, F>(
+    hosts: &[String],
+    exclude: &[usize],
+    connect: C,
+    trust: &TrustedProfile,
+    anchors: &dyn IndexAnchors,
+    note: impl FnMut(&str, Option<&Rejection>),
+) -> Result<(usize, N), Rejection>
+where
+    N: NodeRpc,
+    C: Fn(String) -> F,
+    F: Future<Output = Result<N, String>>,
+{
+    let others: Vec<usize> = (0..hosts.len()).filter(|i| !exclude.contains(i)).collect();
+    if others.is_empty() {
+        return Err(Rejection::new(SourceState::Unavailable, "no other configured endpoint"));
+    }
+    let candidates: Vec<String> = others.iter().map(|&i| hosts[i].clone()).collect();
+    let (k, node) = admit_first(&candidates, 0, connect, trust, anchors, note).await?;
+    Ok((others[k], node))
+}
+
 /// The upstream pool's connection type: one admitted gRPC connection, i.e. one verified epoch. Deref to the client, so
 /// the upstream `RpcApi` call sites stay unchanged.
 pub struct VerifiedNode {
@@ -291,15 +316,14 @@ impl KaspadManager {
     /// in configuration order), but outside the pool: the caller uses it for one request and drops it. A raw page
     /// that came without a required body is asked of the other verified endpoints this way (review 4915054214).
     pub async fn admit_other(&self, exclude: &[usize]) -> Result<VerifiedNode, Rejection> {
-        let others: Vec<usize> = (0..self.hosts.len()).filter(|i| !exclude.contains(i)).collect();
-        if others.is_empty() {
-            return Err(Rejection::new(SourceState::Unavailable, "no other configured endpoint"));
-        }
-        let hosts: Vec<String> = others.iter().map(|&i| self.hosts[i].clone()).collect();
-        let (k, client) = admit_first(&hosts, 0, connect_grpc, &self.trust, &*self.anchors, |h, r| self.note(h, r)).await?;
+        let (index, client) =
+            admit_excluding(&self.hosts, exclude, connect_grpc, &self.trust, &*self.anchors, |h, r| self.note(h, r)).await?;
         let epoch = self.epochs.fetch_add(1, Ordering::SeqCst) + 1;
-        info!("Using kaspad {} (epoch {epoch}) for one page: {} identity verified on this connection", hosts[k], self.trust.name);
-        Ok(VerifiedNode { client, host: hosts[k].clone(), epoch, index: others[k] })
+        info!(
+            "Using kaspad {} (epoch {epoch}) for one request: {} identity verified on this connection",
+            self.hosts[index], self.trust.name
+        );
+        Ok(VerifiedNode { client, host: self.hosts[index].clone(), epoch, index })
     }
 
     /// A refused endpoint is named once while it stays in the same state (Python: wrong chain logged once).
@@ -690,6 +714,25 @@ mod tests {
         let node = Fake::good();
         node.connected.store(false, Ordering::SeqCst);
         assert_eq!(state(node, Index::at(h(5), Some(50))).await, Err(SourceState::Unavailable));
+    }
+
+    /// Review 4918394555: the different-peer retry selects among the endpoints not yet asked in this operation, even
+    /// when an excluded one is eligible; with every endpoint excluded there is no other peer.
+    #[tokio::test]
+    async fn the_exclusion_selection_skips_every_endpoint_already_asked() {
+        let hosts = vec!["a:1".to_string(), "b:2".to_string(), "c:3".to_string()];
+        let tried = Mutex::new(vec![]);
+        let connect = |host: String| {
+            tried.lock().unwrap().push(host.clone());
+            async move { Ok::<_, String>(Fake::good()) }
+        };
+        let index = Index::at(h(5), Some(50));
+        let (i, _) = admit_excluding::<Fake, _, _>(&hosts, &[0], &connect, &trust(), &index, |_, _| {}).await.unwrap();
+        assert_eq!((i, tried.lock().unwrap().clone()), (1, vec!["b:2".to_string()]));
+        let (i, _) = admit_excluding::<Fake, _, _>(&hosts, &[1, 0], &connect, &trust(), &index, |_, _| {}).await.unwrap();
+        assert_eq!(i, 2);
+        let none = admit_excluding::<Fake, _, _>(&hosts, &[0, 1, 2], &connect, &trust(), &index, |_, _| {}).await;
+        assert!(none.is_err());
     }
 
     #[test]

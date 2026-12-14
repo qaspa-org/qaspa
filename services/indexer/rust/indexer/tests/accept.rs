@@ -289,30 +289,52 @@ async fn a_conflicting_reorg_to_an_unfetched_block_keeps_money_but_is_not_ready_
     db.drop().await;
 }
 
-/// Verified endpoints in rotation, as `PoolSource::chain_from` sees them: each attempt is the next endpoint's answer.
+/// Verified endpoints as `PoolSource::chain_from` sees them (review 4918394555): the pool keeps handing out connections
+/// to endpoint 0 (several idle pooled connections to A), and the different-peer retry selects, like
+/// `KaspadManager::admit_other`, the first configured endpoint not asked yet in this request. Each endpoint's answer is
+/// a node answer (`Ok`, a delta or a deterministic error) or a temporary refusal (`Err`).
 struct Rotation {
-    answers: std::collections::VecDeque<Result<ChainAnswer, Attempt>>,
-    asked: usize,
+    endpoints: Vec<Result<ChainAnswer, String>>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
 }
 
 impl ChainSource for Rotation {
     async fn chain_from(&mut self, _start: RpcHash) -> Result<ChainAnswer, SourceLost> {
-        chain_with_failover(|| {
-            self.asked += 1;
-            let answer = self.answers.pop_front().expect("asked more often than the rotation allows");
-            async move { answer }
-        })
+        let (endpoints, asked) = (self.endpoints.clone(), self.asked.clone());
+        chain_with_failover(
+            || {
+                asked.lock().unwrap().push(0);
+                let answer = endpoints[0].clone();
+                async move { Ok::<_, Attempt>((0, answer)) }
+            },
+            |exclude| {
+                let next = (0..endpoints.len()).find(|i| !exclude.contains(i));
+                if let Some(i) = next {
+                    asked.lock().unwrap().push(i);
+                }
+                let answer = next.map(|i| (i, endpoints[i].clone()));
+                async move { answer }
+            },
+        )
         .await
     }
 }
 
-fn rotation(answers: Vec<Result<ChainAnswer, Attempt>>) -> Rotation {
-    Rotation { answers: answers.into(), asked: 0 }
+impl Rotation {
+    fn asked(&self) -> Vec<usize> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+fn rotation(endpoints: Vec<Result<ChainAnswer, String>>) -> Rotation {
+    Rotation { endpoints, asked: Default::default() }
 }
 
 /// Review 4915100573: A answers on its live connection with the producer's transitional-IBD refusal, B serves the
-/// delta: acceptance is applied once, from B, equal to a clean replay. When every endpoint refuses, the refusal is the
-/// answer (bounded, 3 attempts): no money or cursor changes and the coverage names it, never an empty delta. A
+/// delta: acceptance is applied once, from B, equal to a clean replay, although the pool keeps handing out connections
+/// to A (review 4918394555: B is selected by excluding the endpoints already asked). When every endpoint refuses, the
+/// refusal is the answer (each endpoint once): no money or cursor changes and the coverage names it, never an empty
+/// delta. A
 /// deterministic error (an unknown start) is returned at once, without rotation. Fails before the fix: A's refusal
 /// was the outer answer of the first attempt, so B was never asked and nothing was applied.
 #[tokio::test]
@@ -320,13 +342,13 @@ fn rotation(answers: Vec<Result<ChainAnswer, Attempt>>) -> Rotation {
 async fn a_temporary_acceptance_refusal_rotates_to_another_verified_endpoint() {
     let ibd = || {
         let e = kaspa_rpc_core::RpcError::from(kaspa_rpc_core::RpcError::ConsensusInTransitionalIbdState.to_string());
-        Err(Attempt::Rejected(format!("kaspad A (epoch 1): {e}")))
+        Err(format!("kaspad A (epoch 1): {e}"))
     };
     let (db, w) = bound().await;
     ingest(&w, &[B1, B2, B3, B4]).await;
     let mut node = rotation(vec![ibd(), Ok(Ok(accepted(PAY_CHAIN, &[])))]);
     assert!(accept_with(&db, &w, &mut node).await.is_ok());
-    assert_eq!(node.asked, 2);
+    assert_eq!(node.asked(), [0, 1]); // B asked although the pool would hand out A again
     let applied = state(&db).await;
     assert_eq!(applied, clean(&[B1, B2, B3, B4], PAY_CHAIN).await);
     assert_eq!(incomplete(&db).await, "");
@@ -335,14 +357,14 @@ async fn a_temporary_acceptance_refusal_rotates_to_another_verified_endpoint() {
     let mut node = rotation(vec![ibd(), ibd(), ibd()]);
     let answer = accept_with(&db, &w, &mut node).await;
     assert!(matches!(&answer, Err(e) if e.contains("transitional ibd state")), "{answer:?}");
-    assert_eq!(node.asked, 3);
+    assert_eq!(node.asked(), [0, 1, 2]); // each endpoint once, then fail closed
     assert_eq!(state(&db).await, applied);
     assert_eq!(incomplete(&db).await, "acceptance_rpc_unavailable");
 
     // a deterministic node error is that node's answer: no rotation, no money
     let mut node = rotation(vec![Ok(Err("kaspad A (epoch 1): block 0303 is not in the chain".into()))]);
     assert!(accept_with(&db, &w, &mut node).await.is_err());
-    assert_eq!((node.asked, state(&db).await), (1, applied.clone()));
+    assert_eq!((node.asked(), state(&db).await), (vec![0], applied.clone()));
 
     // the next pass from the durable cursor B3 applies B4 exactly once
     let mut node = rotation(vec![ibd(), Ok(Ok(accepted(&[(B4, &[SPEND])], &[])))]);

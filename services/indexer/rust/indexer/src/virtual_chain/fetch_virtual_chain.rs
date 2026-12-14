@@ -2,7 +2,7 @@
 //! connection, V2 `Full` with no confirmation distance (I0.4). Upstream's poller advanced its start hash when it sent a
 //! response, dropped removal-only answers and widened a dynamic tip distance; none of that is kept. The answer is
 //! returned whole (an error answer included) for the one acceptance transaction to check against the durable cursor.
-use crate::blocks::fetch_blocks::{Attempt, PoolSource, RawError, SourceLost, with_failover};
+use crate::blocks::fetch_blocks::{Attempt, PeerAnswer, PoolSource, RawError, SourceLost, across_peers};
 use deadpool::managed::Object;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_rpc_core::{GetVirtualChainFromBlockV2Response, RpcDataVerbosityLevel, RpcHash};
@@ -85,55 +85,75 @@ pub fn source_temporarily_unavailable(error: &str) -> bool {
     error.contains("transitional ibd state")
 }
 
-/// One selected-chain request with the bounded endpoint rotation of `with_failover` (review 4915100573). An attempt
-/// that a node answered with a source-local temporary refusal returns `Attempt::Rejected`, so the next attempt goes to
-/// another verified endpoint; any other node error is that node's answer, returned at once. If every attempt was
-/// refused, the last refusal is the answer: acceptance records it as `acceptance_rpc_unavailable` and changes no money
-/// (never an empty delta). A transport failure keeps its meaning (a lost source).
-pub async fn chain_with_failover<F, Fut>(mut attempt: F) -> Result<ChainAnswer, SourceLost>
+/// One selected-chain request across distinct verified peers (`across_peers`; reviews 4915100573, 4918394555). A node's
+/// source-local temporary refusal (`PeerAnswer` `Err`) moves the request to each other verified endpoint at most once,
+/// never to another pooled connection to the same endpoint; any other node error is that node's answer (`Ok(Err(..))`),
+/// returned at once. If every endpoint refused, the last refusal is the answer: acceptance records it as
+/// `acceptance_rpc_unavailable` and changes no money (never an empty delta). A pooled transport failure keeps its
+/// meaning (a lost source, after the bounded retries).
+pub async fn chain_with_failover<P, PF, O, OF>(pooled: P, other: O) -> Result<ChainAnswer, SourceLost>
 where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<ChainAnswer, Attempt>>,
+    P: FnMut() -> PF,
+    PF: Future<Output = Result<PeerAnswer<ChainAnswer>, Attempt>>,
+    O: FnMut(Vec<usize>) -> OF,
+    OF: Future<Output = Option<PeerAnswer<ChainAnswer>>>,
 {
-    let refused = std::sync::Mutex::new(None::<String>);
-    let result = with_failover("getVirtualChainFromBlockV2", || {
-        let pending = attempt();
-        let refused = &refused;
-        async move {
-            let result = pending.await;
-            *refused.lock().unwrap() = match &result {
-                Err(Attempt::Rejected(e)) => Some(e.clone()),
-                _ => None,
-            };
-            result
-        }
-    })
-    .await;
-    match (result, refused.into_inner().unwrap()) {
-        (Err(_), Some(last)) => Ok(Err(last)),
-        (result, _) => result,
+    Ok(across_peers("getVirtualChainFromBlockV2", pooled, other).await?.unwrap_or_else(Err))
+}
+
+/// A node's answer to the V2 call, classified for `chain_with_failover`.
+fn chain_answer(host: &str, epoch: u64, answer: Result<ChainDelta, String>) -> Result<ChainAnswer, String> {
+    match answer {
+        Ok(delta) => Ok(Ok(delta)),
+        // this node cannot serve acceptance data now: another verified endpoint is asked, as getBlocks does
+        Err(e) if source_temporarily_unavailable(&e) => Err(format!("kaspad {host} (epoch {epoch}): {e}")),
+        // a deterministic answer of this verified node (e.g. an unknown start): no failover for this request
+        Err(e) => Ok(Err(format!("kaspad {host} (epoch {epoch}): {e}"))),
     }
 }
 
 impl ChainSource for PoolSource {
     async fn chain_from(&mut self, start: RpcHash) -> Result<ChainAnswer, SourceLost> {
-        chain_with_failover(|| async {
-            let node = self.node().await?;
-            // no min_confirmation_count: upstream's tip distance withheld the newest chain blocks (I0.4, F46)
-            match node.get_virtual_chain_from_block_v2(start, Some(RpcDataVerbosityLevel::Full), None).await {
-                Ok(r) => Ok(Ok(ChainDelta::from_v2(&r))),
-                Err(e) if node.is_connected() && source_temporarily_unavailable(&e.to_string()) => {
-                    // this node cannot serve acceptance data now: prefer another verified endpoint, as getBlocks does
-                    self.0.manager().retire(&node);
+        let pool = self.0.clone();
+        // no min_confirmation_count: upstream's tip distance withheld the newest chain blocks (I0.4, F46)
+        let v2 = |delta: Result<_, kaspa_rpc_core::RpcError>| delta.map(|r| ChainDelta::from_v2(&r)).map_err(|e| e.to_string());
+        chain_with_failover(
+            || async {
+                let node = self.node().await?;
+                let endpoint = pool.manager().endpoint(&node);
+                let answer = node.get_virtual_chain_from_block_v2(start, Some(RpcDataVerbosityLevel::Full), None).await;
+                if answer.is_err() && !node.is_connected() {
+                    return Err(Attempt::Transport(format!(
+                        "kaspad {}: {}",
+                        node.host,
+                        answer.err().map(|e| e.to_string()).unwrap_or_default()
+                    )));
+                }
+                let classified = chain_answer(&node.host, node.epoch, v2(answer));
+                if classified.is_err() {
+                    pool.manager().retire(&node);
                     let node = Object::take(node);
                     node.client.disconnect().await.ok();
-                    Err(Attempt::Rejected(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch)))
                 }
-                // a deterministic answer of this verified node (e.g. an unknown start): no failover for this request
-                Err(e) if node.is_connected() => Ok(Err(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch))),
-                Err(e) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
-            }
-        })
+                Ok((endpoint, classified))
+            },
+            |asked| {
+                let pool = pool.clone();
+                async move {
+                    let node = pool.manager().admit_other(&asked).await.ok()?;
+                    let endpoint = pool.manager().endpoint(&node);
+                    let answer = node.get_virtual_chain_from_block_v2(start, Some(RpcDataVerbosityLevel::Full), None).await;
+                    let connected = node.is_connected();
+                    node.client.disconnect().await.ok();
+                    // a peer asked once that fails on transport refuses this request (it stays excluded)
+                    let classified = match v2(answer) {
+                        Err(e) if !connected => Err(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch)),
+                        answer => chain_answer(&node.host, node.epoch, answer),
+                    };
+                    Some((endpoint, classified))
+                }
+            },
+        )
         .await
     }
 }
