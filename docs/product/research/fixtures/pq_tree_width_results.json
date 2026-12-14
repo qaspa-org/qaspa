@@ -1,0 +1,52 @@
+{
+  "records": 10000,
+  "repeats": 3,
+  "t32_source_vectors": 4,
+  "variants": [
+    {
+      "profile": "BLAKE2b-256",
+      "root_bytes": 32,
+      "root": "1ae0175637992f07eccde2235b7ef79578db6cb36db608ce8a46cf42affd3984",
+      "median_ms": 103.082,
+      "min_ms": 96.805,
+      "max_ms": 105.69,
+      "checks": 4
+    },
+    {
+      "profile": "BLAKE2b-384",
+      "root_bytes": 48,
+      "root": "212d95f3f82eebfd3128ee3888e0c7a2db1d9cfb7b25278b950773642281e0b0ae80ed1a25202204733a13a69de54cf0",
+      "median_ms": 103.079,
+      "min_ms": 91.37,
+      "max_ms": 128.195,
+      "checks": 4
+    },
+    {
+      "profile": "BLAKE2b-512",
+      "root_bytes": 64,
+      "root": "f36b1546d2598a59ce7b8abbc497043ed176e34a51ec5d33269bbdcfa232c4319bd8e29213196b21b510ea654c38ac2560487861d7fd60a1ad0d753ce2904a7b",
+      "median_ms": 129.255,
+      "min_ms": 114.28,
+      "max_ms": 144.659,
+      "checks": 4
+    },
+    {
+      "profile": "SHA3-384",
+      "root_bytes": 48,
+      "root": "dafc2744b5bf3011928768471c77d9c6f160e16b33463d4d5dae7893be092eacc4b4524d4b260ffa19658c9d4d94bdb0",
+      "median_ms": 146.796,
+      "min_ms": 141.199,
+      "max_ms": 183.413,
+      "checks": 4
+    },
+    {
+      "profile": "SHA3-512",
+      "root_bytes": 64,
+      "root": "e1f27eb768938976a64d95e2a970277da13bfcf3e0a94226d2b66ef1fe8545d5ba6a66c99d29dd42ff5c439a430afdbb1ff39d9d22a414d7415a7d56468b1e3a",
+      "median_ms": 154.397,
+      "min_ms": 143.81,
+      "max_ms": 158.39,
+      "checks": 4
+    }
+  ]
+}
