@@ -202,7 +202,12 @@ identity and B's commit in the node's reported version; then the helper link and
 `instance.json` records B with A as `previous_artifact`. A's node-bin is kept.
 
 If B does not come up and both artifacts declare the same node DB version, the record first says
-`update.stage=restoring`; then A's unit is restored, B is stopped and A started. The transition is removed only when
+`update.stage=restoring`, durably (the record file and its directory synced); only then are A's unit restored, B
+stopped and A started. If that record cannot be published, nothing is rolled back (installed unit, `unit.prev` and the
+running process unchanged) and the result is `uncertain`: a write error after the record was replaced is resolved by
+reading the record back under the lock and repeating the sync, and the recovery proceeds only if both succeed;
+otherwise the receipt names the stage the record still shows, and `update` to the same B with a new operation ID
+resumes from it. The transition is removed only when
 the installed unit is A's kept unit, the unit's running executable is A's sealed `kaspad` (`/proc/<pid>/exe` against A's
 node-bin `SHA256SUMS`) and the node verifies the expected identity; the outcome is then `failed` (exit 1: B was not
 installed, A runs verified). If restoring the unit, stopping B, starting A or that verification does not complete, or

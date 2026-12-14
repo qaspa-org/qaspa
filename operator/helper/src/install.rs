@@ -905,6 +905,13 @@ fn artifact_json(art: &Artifact, node_bin: &Path) -> Value {
     json!({ "commit": art.commit, "seal": art.seal, "node_bin": node_bin, "node_db_version": art.db_version })
 }
 
+/// Review 4907402004: the durability step `write_atomic` ends with (fsync of the record file and of the state
+/// directory), repeated for a record that was observed replaced after its write reported an error.
+pub fn sync_record(config: &Config) -> Result<(), String> {
+    sync(&record_path(&config.state_dir))?;
+    sync(&config.state_dir)
+}
+
 pub fn save_record(config: &Config, record: &mut Value, stage: &str) -> Result<(), String> {
     record["stage"] = stage.into();
     record["updated_at"] = timestamp(now_ms()).into();

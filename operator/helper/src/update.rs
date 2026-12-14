@@ -396,8 +396,28 @@ async fn recover_a(
     a_node_bin: &str,
     failed: &str,
 ) -> (Value, u8) {
-    next["update"]["stage"] = "restoring".into();
-    let marked = install::save_record(config, &mut next, "final");
+    // Review 4907402004: nothing is rolled back before the `restoring` decision is durable. Until then the durable
+    // record may still say `switching`, under which the activation check admits B and a retry switches to B again.
+    let fault = std::env::var("QASPA_OPERATOR_FAULT").ok();
+    if let Err((why, observed)) = publish_restoring(config, &mut next, fault.as_deref()) {
+        let to = next["update"]["to"].as_str().unwrap_or("B").to_owned();
+        let retry = if observed.as_deref() == Some("restoring") {
+            format!("the record names the recovery: run `update` to {to} again with a new operation ID to retry restoring A")
+        } else {
+            format!(
+                "once the record can be written, run `update` to {to} again with a new operation ID: it resumes from the \
+                 recorded stage and records restoring before it changes the unit"
+            )
+        };
+        return run.finish(
+            "uncertain",
+            None,
+            format!(
+                "{failed}; A's recovery was not started: the restoring decision is not durably recorded ({why}); nothing was \
+                 rolled back (installed unit, unit.prev and the running process unchanged); {retry}"
+            ),
+        );
+    }
     match restore_a(config, &mut run, unit_backup_path, a_node_bin).await {
         Ok(how) => {
             if let Some(m) = next.as_object_mut() {
@@ -421,11 +441,9 @@ async fn recover_a(
         }
         Err(e) => {
             next["update"]["error"] = e.clone().into();
-            let saved = install::save_record(config, &mut next, "final");
-            let record = match (marked, saved) {
-                (_, Ok(())) => "the record keeps update.stage=restoring".to_owned(),
-                (Ok(()), Err(s)) => format!("the record keeps update.stage=restoring (the error could not be added: {s})"),
-                (Err(m), Err(_)) => format!("the record could not be written ({m}) and still shows the earlier update stage"),
+            let record = match install::save_record(config, &mut next, "final") {
+                Ok(()) => "the record keeps update.stage=restoring".to_owned(),
+                Err(s) => format!("the record keeps update.stage=restoring (the error could not be added: {s})"),
             };
             run.finish(
                 "uncertain",
@@ -440,9 +458,38 @@ async fn recover_a(
     }
 }
 
+/// Review 4907402004: publish the `restoring` decision durably; only then may the recovery change the unit. `Ok`: the
+/// record says `restoring` and is durable (written by `write_atomic`, which ends with fsync of the file and the
+/// directory). A write that reports an error is not guessed about: the record is read back under the host lock and
+/// acted on as observed. Replaced by exactly this record, it counts only after the durability step succeeds again
+/// (`sync_record`); not replaced, unreadable or not durable, `Err((why, observed update.stage))` and nothing may be
+/// rolled back. FAULT (test-only `QASPA_OPERATOR_FAULT`): `restoring-unpublished` fails before the record is replaced,
+/// `restoring-unconfirmed` reports an error after it was replaced, `restoring-unsynced` also fails the durability step.
+fn publish_restoring(config: &Config, next: &mut Value, fault: Option<&str>) -> Result<(), (String, Option<String>)> {
+    next["update"]["stage"] = "restoring".into();
+    let written = injected_by(fault, "restoring-unpublished")
+        .and_then(|_| install::save_record(config, next, "final"))
+        .and_then(|_| injected_by(fault, "restoring-unconfirmed"))
+        .and_then(|_| injected_by(fault, "restoring-unsynced"));
+    let Err(e) = written else { return Ok(()) };
+    let observed = match install::read_record(&config.state_dir) {
+        Ok(observed) => observed,
+        Err(r) => return Err((format!("{e}; the record cannot be read back ({r})"), None)),
+    };
+    let stage = observed["update"]["stage"].as_str().map(str::to_owned);
+    if observed != *next {
+        let shown = stage.as_deref().unwrap_or("none");
+        return Err((format!("{e}; the record was not replaced and still reads update.stage={shown}"), stage));
+    }
+    injected_by(fault, "restoring-unsynced")
+        .and_then(|_| install::sync_record(config))
+        .map_err(|s| (format!("{e}; the record reads update.stage=restoring, but its durability cannot be established ({s})"), stage))
+}
+
 /// Test-only fault injection, inert unless `QASPA_OPERATOR_FAULT` names the step exactly: the publication steps
 /// `publish-cockpit` and `link-helper`, `restore-a-start` (starting A during the recovery after a failed B), and
-/// `a-unit-not-restorable` (A's kept unit treated as unusable after a failed B with the same node DB).
+/// `a-unit-not-restorable` (A's kept unit treated as unusable after a failed B with the same node DB); the
+/// `restoring-*` steps are `publish_restoring`'s.
 fn injected(step: &str) -> Result<(), String> {
     injected_by(std::env::var("QASPA_OPERATOR_FAULT").ok().as_deref(), step)
 }
@@ -656,10 +703,99 @@ mod tests {
         assert_eq!(unresolved_recovery(&json!({ "artifact": {} }), &b), None);
     }
 
+    fn switching_fixture(name: &str) -> (PathBuf, Config, Value, Vec<u8>) {
+        let dir = scratch(name);
+        let config = test_config(&dir.join("state"));
+        fs::create_dir_all(&config.state_dir).unwrap();
+        let record = json!({ "id": "i", "stage": "final", "max_node_db_version": 6,
+                             "artifact": { "commit": "a".repeat(40), "node_bin": "/opt/qaspa/node-bin/a", "node_db_version": 6 },
+                             "update": { "to": "b".repeat(40), "stage": "switching", "unit_backup": "/x/unit.prev" } });
+        let bytes = serde_json::to_vec_pretty(&record).unwrap();
+        fs::write(install::record_path(&config.state_dir), &bytes).unwrap();
+        (dir, config, record, bytes)
+    }
+
+    /// Review 4907402004: `restoring` counts only once it is durably published; a failure before the record is
+    /// replaced (injected, or real: the staging file cannot be created) leaves `switching` byte-identical and refuses
+    /// the rollback; an error reported after the replacement is resolved from the record read back, and only a
+    /// successful durability step lets the recovery proceed.
+    #[test]
+    fn restoring_is_durable_before_any_rollback() {
+        let (dir, config, record, bytes) = switching_fixture("restoring-publish");
+        let path = install::record_path(&config.state_dir);
+        for fault in ["restoring-unpublished", "real"] {
+            let tmp = crate::atomic_tmp(&path);
+            if fault == "real" {
+                fs::create_dir(&tmp).unwrap();
+            }
+            let mut next = record.clone();
+            let (why, observed) = publish_restoring(&config, &mut next, Some(fault)).unwrap_err();
+            assert_eq!(observed.as_deref(), Some("switching"), "{fault}: {why}");
+            assert!(why.contains("not replaced and still reads update.stage=switching"), "{fault}: {why}");
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{fault}: the switching record is unchanged");
+            let _ = fs::remove_dir(&tmp);
+        }
+        let mut next = record.clone();
+        assert_eq!(publish_restoring(&config, &mut next, Some("restoring-unconfirmed")), Ok(()), "observed and made durable");
+        assert_eq!(install::read_record(&config.state_dir).unwrap()["update"]["stage"], "restoring");
+        fs::write(&path, &bytes).unwrap();
+        let mut next = record.clone();
+        let (why, observed) = publish_restoring(&config, &mut next, Some("restoring-unsynced")).unwrap_err();
+        assert_eq!(observed.as_deref(), Some("restoring"), "{why}");
+        assert!(why.contains("durability cannot be established"), "{why}");
+        fs::write(&path, &bytes).unwrap();
+        let mut next = record.clone();
+        assert_eq!(publish_restoring(&config, &mut next, None), Ok(()));
+        let saved = install::read_record(&config.state_dir).unwrap();
+        assert_eq!((saved["update"]["stage"].as_str(), saved["update"]["to"].as_str()), (Some("restoring"), Some(&*"b".repeat(40))));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4907402004, at the recovery: when `restoring` cannot be published (a real failure before the record is
+    /// replaced), the update is `uncertain` with no rollback: A's kept unit is not read or installed (unit.prev is
+    /// unchanged and the recovery's own errors never appear), and the record still says `switching`.
+    #[tokio::test]
+    async fn no_rollback_before_restoring_is_durable() {
+        let (dir, mut config, record, bytes) = switching_fixture("restoring-recover");
+        config.unit = "qaspa-operator-test-absent.service".into();
+        let path = install::record_path(&config.state_dir);
+        fs::create_dir(crate::atomic_tmp(&path)).unwrap();
+        let unit_prev = config.state_dir.join("unit.prev");
+        fs::write(&unit_prev, "[Service]\nExecStart=/opt/qaspa/node-bin/a/kaspad --pq-devnet\n").unwrap();
+        let params = params(Path::new("/x/b.tar"), &"5".repeat(64), &"b".repeat(40));
+        let op = OpArgs { op_id: Some("op-restoring-0001".into()), detach: false, worker: false };
+        let run = loop {
+            match begin(&config, Action::Update, params.clone(), &op).await {
+                Begin::Run(run) => break run,
+                Begin::Done(value, _) if value["result"] == "conflict" => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await
+                }
+                Begin::Done(value, code) => panic!("{code} {value}"),
+            }
+        };
+        let (value, code) = recover_a(&config, run, record.clone(), &unit_prev, "/opt/qaspa/node-bin/a", "B b failed").await;
+        let msg = value["operation"]["message"].as_str().unwrap_or_default();
+        assert_eq!((code, value["operation"]["state"].as_str()), (5, Some("uncertain")), "{value}");
+        assert!(msg.contains("A's recovery was not started") && msg.contains("nothing was rolled back"), "{msg}");
+        assert!(msg.contains("update.stage=switching") && msg.contains("records restoring before it changes the unit"), "{msg}");
+        assert!(!msg.contains("restoring A's unit") && !msg.contains("reloading"), "no rollback step ran: {msg}");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "the record still says switching");
+        assert!(fs::read_to_string(&unit_prev).unwrap().contains("node-bin/a/kaspad"), "unit.prev unchanged");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// The update fault hook is inert unless its variable names exactly that step.
     #[test]
     fn update_fault_hook_is_inert_unless_it_names_the_step() {
-        for step in ["publish-cockpit", "link-helper", "restore-a-start", "a-unit-not-restorable"] {
+        for step in [
+            "publish-cockpit",
+            "link-helper",
+            "restore-a-start",
+            "a-unit-not-restorable",
+            "restoring-unpublished",
+            "restoring-unconfirmed",
+            "restoring-unsynced",
+        ] {
             assert_eq!(injected_by(None, step), Ok(()), "unset");
             assert_eq!(injected_by(Some(""), step), Ok(()), "empty");
             assert_eq!(injected_by(Some(&format!("{step}x")), step), Ok(()), "a longer name");
