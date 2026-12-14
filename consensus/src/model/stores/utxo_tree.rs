@@ -12,7 +12,7 @@ use parking_lot::{Mutex, MutexGuard};
 use rocksdb::{Direction, IteratorMode, ReadOptions, WriteBatch};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -196,6 +196,10 @@ impl DbUtxoTreeStore {
     }
 
     fn enqueue(&self, batch: &mut WriteBatch, hashes: impl Iterator<Item = Hash>) -> StoreResult<()> {
+        let mut hashes = hashes.peekable();
+        if hashes.peek().is_none() {
+            return Ok(());
+        }
         let mut sequence: u64 = self.read(prefix(GC_NEXT))?.unwrap_or(0);
         for hash in hashes {
             let next = sequence.checked_add(1).ok_or_else(|| inconsistent("T32 reclamation sequence overflow"))?;
@@ -207,53 +211,74 @@ impl DbUtxoTreeStore {
 
     fn drain_garbage(&self) -> StoreResult<usize> {
         let mut reclaimed = 0usize;
-        loop {
-            let queued = self.queue(GC_BATCH_NODES)?;
-            if queued.is_empty() {
-                return Ok(reclaimed);
-            }
-            let mut batch = WriteBatch::default();
-            let mut nodes: HashMap<Hash, Option<StoredNode>> = HashMap::new();
-            for (key, hash) in queued {
-                batch.delete(key);
-                let current = match nodes.get(&hash) {
-                    Some(value) => value.clone(),
-                    None => self.read(node_key(hash))?,
-                };
-                let Some(stored) = current else { continue };
-                if stored.references != 0 {
-                    continue; // A root reused this immutable node before its queued deletion.
-                }
-                if stored.node.hash() != hash || !stored.node.has_valid_shape() {
-                    return Err(inconsistent("invalid T32 node during reclamation"));
-                }
-                nodes.insert(hash, None);
-                reclaimed = reclaimed.checked_add(1).ok_or_else(|| inconsistent("T32 reclamation count overflow"))?;
-                if let Some(children) = stored.node.children() {
-                    for child in children {
-                        let mut stored = match nodes.get(&child) {
-                            Some(Some(value)) => value.clone(),
-                            Some(None) => return Err(inconsistent("T32 reclaimed child still has a parent")),
-                            None => self.stored_node(child)?,
-                        };
-                        stored.references =
-                            stored.references.checked_sub(1).ok_or_else(|| inconsistent("T32 child reference underflow"))?;
-                        nodes.insert(child, Some(stored));
-                    }
-                }
-            }
-            self.enqueue(
-                &mut batch,
-                nodes.iter().filter_map(|(hash, node)| node.as_ref().filter(|node| node.references == 0).map(|_| *hash)),
-            )?;
-            for (hash, node) in nodes {
-                match node {
-                    Some(node) => encode_put(&mut batch, node_key(hash), &node)?,
-                    None => batch.delete(node_key(hash)),
-                }
-            }
-            self.db.write(batch)?;
+        while let Some(count) = self.reclaim_batch()? {
+            reclaimed = reclaimed.checked_add(count).ok_or_else(|| inconsistent("T32 reclamation count overflow"))?;
         }
+        Ok(reclaimed)
+    }
+
+    /// The caller holds the writer guard. Process the durable queue first, then
+    /// newly retired children in the same bounded atomic batch. Persist any
+    /// remaining zero-reference nodes in the durable queue before returning.
+    fn reclaim_batch(&self) -> StoreResult<Option<usize>> {
+        let queued = self.queue(GC_BATCH_NODES)?;
+        if queued.is_empty() {
+            return Ok(None);
+        }
+        let mut batch = WriteBatch::default();
+        let mut pending = VecDeque::new();
+        for (key, hash) in queued {
+            batch.delete(key);
+            pending.push_back(hash);
+        }
+
+        let mut reclaimed = 0usize;
+        let mut nodes: HashMap<Hash, Option<StoredNode>> = HashMap::new();
+        // FIFO ensures every removed durable queue entry is considered before
+        // the bound. Descendants beyond the bound remain durable below.
+        for _ in 0..GC_BATCH_NODES {
+            let Some(hash) = pending.pop_front() else { break };
+            let current = match nodes.get(&hash) {
+                Some(value) => value.clone(),
+                None => self.read(node_key(hash))?,
+            };
+            let Some(stored) = current else { continue };
+            if stored.references != 0 {
+                continue; // A root reused this immutable node before its queued deletion.
+            }
+            if stored.node.hash() != hash || !stored.node.has_valid_shape() {
+                return Err(inconsistent("invalid T32 node during reclamation"));
+            }
+            nodes.insert(hash, None);
+            reclaimed += 1;
+            if let Some(children) = stored.node.children() {
+                for child in children {
+                    let mut stored = match nodes.get(&child) {
+                        Some(Some(value)) => value.clone(),
+                        Some(None) => return Err(inconsistent("T32 reclaimed child still has a parent")),
+                        None => self.stored_node(child)?,
+                    };
+                    stored.references =
+                        stored.references.checked_sub(1).ok_or_else(|| inconsistent("T32 child reference underflow"))?;
+                    if stored.references == 0 {
+                        pending.push_back(child);
+                    }
+                    nodes.insert(child, Some(stored));
+                }
+            }
+        }
+        self.enqueue(
+            &mut batch,
+            nodes.iter().filter_map(|(hash, node)| node.as_ref().filter(|node| node.references == 0).map(|_| *hash)),
+        )?;
+        for (hash, node) in nodes {
+            match node {
+                Some(node) => encode_put(&mut batch, node_key(hash), &node)?,
+                None => batch.delete(node_key(hash)),
+            }
+        }
+        self.db.write(batch)?;
+        Ok(Some(reclaimed))
     }
 }
 
@@ -547,6 +572,43 @@ mod tests {
         transaction.remove_root(TreeRootOwner::Virtual).unwrap();
         transaction.commit().unwrap();
         assert_eq!(assert_owned_graph(&store, &[]), 0);
+    }
+
+    #[test]
+    fn reclamation_batches_cascade_and_persist_remaining_work() {
+        for count in [80u32, 600] {
+            let directory = get_kaspa_tempdir();
+            let path = directory.path().to_owned();
+            let total = (2 * count - 1) as usize;
+            let first = total.min(GC_BATCH_NODES);
+            {
+                let db = ConnBuilder::default().with_files_limit(10).with_db_path(path.clone()).build().unwrap();
+                let store = DbUtxoTreeStore::new(db);
+                let prepared = update(&store, TreeRoot::empty(), (0..count).map(record));
+                let mut transaction = store.transaction(WriteBatch::default()).unwrap();
+                transaction.set_root(TreeRootOwner::Import, 7.into(), &prepared).unwrap();
+                transaction.commit().unwrap();
+                assert_eq!(assert_owned_graph(&store, &[TreeRootOwner::Import]), total);
+
+                let mut transaction = store.transaction(WriteBatch::default()).unwrap();
+                transaction.remove_root(TreeRootOwner::Import).unwrap();
+                transaction.persist().unwrap();
+                drop(transaction);
+                assert_eq!(store.queue(1).unwrap().len(), 1);
+                {
+                    let _guard = store.writer.lock();
+                    assert_eq!(store.reclaim_batch().unwrap(), Some(first));
+                }
+                assert_eq!(inventory(&store).len(), total - first);
+                assert_eq!(store.queue(1).unwrap().is_empty(), total == first);
+            }
+            // A restart after the partial GC commit must retain every queued
+            // descendant; an exhausted small tree needs no extra batch.
+            let db = ConnBuilder::default().with_files_limit(10).with_db_path(path).build().unwrap();
+            let store = DbUtxoTreeStore::new(db);
+            assert_eq!(store.collect_garbage().unwrap(), total - first);
+            assert_eq!(assert_owned_graph(&store, &[]), 0);
+        }
     }
 
     #[test]
