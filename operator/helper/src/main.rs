@@ -1104,10 +1104,11 @@ fn view_store(config: &Config) -> Result<Store, String> {
 
 /// A worker can publish its final result and release the lock between this lookup's read and its lock probe; the
 /// pending copy then looks abandoned. A record found final on a second read wins over that `uncertain` (review
-/// 6323590102); only a record still not final stays uncertain.
+/// 6323590102), and so does an `uncertain` the worker itself saved, with its recovery instructions (review
+/// 4911462704); only a record still pending on the second read gets the synthesized `uncertain`.
 fn prefer_final(store: &mut Store, fresh: &Store) {
     for op in store.recent.iter_mut().filter(|op| op.state == "uncertain") {
-        if let Some(done) = fresh.recent.iter().find(|f| f.id == op.id && f.state == "final") {
+        if let Some(done) = fresh.recent.iter().find(|f| f.id == op.id && matches!(f.state.as_str(), "final" | "uncertain")) {
             *op = done.clone();
         }
     }
@@ -1374,6 +1375,15 @@ mod tests {
         assert_eq!((store.recent[0].state.as_str(), store.recent[0].outcome.as_deref()), ("final", Some("succeeded")));
         assert_eq!(exit_for(&store.recent[0]), 0);
         assert_eq!(store.recent[1].state, "uncertain");
+        // Review 4911462704: an `uncertain` the worker saved keeps its own message, not the synthesized one.
+        let mut store = Store { schema: String::new(), recent: vec![op("op-00000005", "boot-a")] };
+        assert!(reconcile(&mut store, Some(false), "boot-a", |_| false));
+        let mut saved = op("op-00000005", "boot-a");
+        saved.state = "uncertain".into();
+        saved.message = "B may run; resume the switch with update to B".into();
+        prefer_final(&mut store, &Store { schema: String::new(), recent: vec![saved] });
+        assert_eq!(store.recent[0].message, "B may run; resume the switch with update to B");
+        assert_eq!(exit_for(&store.recent[0]), 5);
     }
 
     #[test]
