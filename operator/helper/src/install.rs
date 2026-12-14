@@ -250,6 +250,10 @@ fn completed_data(config: &Config, existing: Option<&Value>) -> Result<(), Strin
 /// missing, unreadable, empty or unobservable is refused before the unit or the settings are touched; nothing foreign is
 /// adopted. `inspect_host` itself, and so install/update recovery, is unchanged.
 pub fn node_owned(config: &Config) -> Result<(), String> {
+    #[cfg(test)]
+    if ASSUME_OWNED.with(|o| o.get()) {
+        return Ok(());
+    }
     let record = match inspect_host(config) {
         Ok(Some(record)) => record,
         Ok(None) => {
@@ -287,16 +291,23 @@ pub fn node_owned(config: &Config) -> Result<(), String> {
 /// artifact transition. While an install is unfinished (record stage not `final`) or an update is (any `update.stage`
 /// but the closed `failed`), the installed unit may start an artifact that only that install or update verifies
 /// (sealed executable, identity, DB recovery, publication); WHAT is refused, with the command that resumes the same
-/// artifact. Review 4915559692: a closed or absent transition is not evidence either. The unit's next start (the
-/// rendered unit file's and systemd's loaded `ExecStart`) must be the recorded artifact's node-bin, and the data must
-/// not be bound to a newer node DB than that artifact supports; a `failed` update can leave the rejected successor's
-/// unit installed or the data possibly migrated. With RUNNING (a start, or `config set --restart`, which can answer
-/// without replacing the process) a running unit must also run the recorded artifact's verified kaspad. Stop, status,
-/// journal and `config show` do not come here. Checked under the host lock; an unreadable record is left to
-/// `node_owned`, which refuses it with its own reason.
-pub fn node_transition_settled(config: &Config, what: &str, running: bool) -> Result<(), String> {
-    let Ok(record) = read_record(&config.state_dir) else { return Ok(()) };
-    unresolved_transition(&record, what)?;
+/// artifact. Stop, status, journal and `config show` do not come here. Checked under the host lock from the record
+/// alone, before ownership; an unreadable record is left to `node_owned`, which refuses it with its own reason.
+pub fn node_transition_settled(config: &Config, what: &str) -> Result<(), String> {
+    match read_record(&config.state_dir) {
+        Ok(record) => unresolved_transition(&record, what),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Review 4915559692: a closed or absent transition is not evidence that the unit is on the recorded artifact. Checked
+/// after `node_owned` (so a replaced or missing unit is refused as not this package's first): the unit's next start
+/// (the rendered unit file's and systemd's loaded `ExecStart`) must be the recorded artifact's node-bin, and the data
+/// must not be bound to a newer node DB than that artifact supports; a `failed` update can leave the rejected
+/// successor's unit installed or the data possibly migrated. With RUNNING (a start, or `config set --restart`, which
+/// can answer without replacing the process) a running unit must also run the recorded artifact's verified kaspad.
+pub fn node_artifact_settled(config: &Config, what: &str, running: bool) -> Result<(), String> {
+    let record = read_record(&config.state_dir)?;
     settled_artifact(&record, &observe_next_start(config), what)?;
     if running {
         let service = observe::service_view(&config.unit);
@@ -388,6 +399,8 @@ pub type NextStartFixture = (Result<PathBuf, String>, Result<PathBuf, String>);
 
 #[cfg(test)]
 thread_local! {
+    /// Test-only: `node_owned` admits the fixture, so that a unit test reaches the checks after ownership.
+    pub static ASSUME_OWNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test-only: the next start a unit test observes instead of the host's.
     pub static NEXT_START: std::cell::RefCell<Option<NextStartFixture>> = const { std::cell::RefCell::new(None) };
 }
@@ -471,6 +484,8 @@ pub fn settled_artifact(record: &Value, next: &NextStart, what: &str) -> Result<
     if differs.is_empty() {
         return Ok(());
     }
+    // A completed install always records its node-bin; a record without one admits no next start.
+    let recorded = if recorded.is_empty() { "none recorded".to_owned() } else { recorded.to_owned() };
     Err(format!(
         "{what} is refused: the node unit's next start is not the recorded artifact {commit} (node-bin {recorded}){note}: \
          {}. An ordinary start would run an artifact that no install or update has verified. {}; {KEPT}",
@@ -497,6 +512,28 @@ pub fn runs_recorded(record: &Value, running: &Value, what: &str) -> Result<(), 
          artifact; {KEPT}",
         closed_note(record)
     ))
+}
+
+/// The activation check's own observation of what will start: NODE_BIN comes from the unit's `ExecCondition` argument,
+/// so the unit file on disk (readable by the service user) must start kaspad from the same node-bin. A unit whose
+/// ExecCondition names one node-bin while its `ExecStart` runs another (an edited or partially rewritten unit) is not
+/// admitted on the argument alone. An unreadable unit file gives no second observation and leaves the argument.
+pub fn activation_unit_agrees(config: &Config, node_bin: &Path) -> Result<(), String> {
+    unit_text_agrees(fs::read_to_string(unit_path(config)).ok().as_deref(), node_bin)
+}
+
+fn unit_text_agrees(text: Option<&str>, node_bin: &Path) -> Result<(), String> {
+    let Some(text) = text else { return Ok(()) };
+    match unit_file_node_bin(text) {
+        Ok(dir) if dir == node_bin => Ok(()),
+        Ok(dir) => Err(format!(
+            "not started: the unit's activation check names node-bin {} but its unit file starts {}/kaspad; a unit that \
+             disagrees with itself is not admitted. A same-artifact install re-renders the recorded unit",
+            node_bin.display(),
+            dir.display()
+        )),
+        Err(e) => Err(format!("not started: the unit file has {e}")),
+    }
 }
 
 /// The node unit's activation check (`ExecCondition=`; reviews 6329495519, 4915559692), so that the record also decides
@@ -1692,6 +1729,22 @@ mod tests {
         r["artifact"]["node_bin"] = Value::Null;
         r["max_node_db_version"] = 6.into();
         assert!(settled_artifact(&r, &next(a, a), "start").is_err(), "no recorded node-bin");
+    }
+
+    /// Review 4915559692: the activation check does not admit a unit whose ExecCondition argument and ExecStart differ.
+    #[test]
+    fn the_activation_check_and_execstart_must_agree() {
+        let unit = |cond: &str, start: &str| {
+            format!(
+                "[Service]\nExecCondition={cond}/qaspa-operator activation-check --node-bin {cond}\nExecStart={start}/kaspad --pq-devnet\n"
+            )
+        };
+        let (a, b) = ("/opt/qaspa/node-bin/a", "/opt/qaspa/node-bin/b");
+        assert_eq!(unit_text_agrees(Some(&unit(a, a)), Path::new(a)), Ok(()));
+        assert_eq!(unit_text_agrees(None, Path::new(a)), Ok(()), "no second observation");
+        let e = unit_text_agrees(Some(&unit(a, b)), Path::new(a)).unwrap_err();
+        assert!(e.contains("names node-bin /opt/qaspa/node-bin/a") && e.contains("starts /opt/qaspa/node-bin/b/kaspad"), "{e}");
+        assert!(unit_text_agrees(Some("[Service]\n"), Path::new(a)).is_err());
     }
 
     /// Review 4915559692: the node-bin of a unit file's and of systemd's reported ExecStart.

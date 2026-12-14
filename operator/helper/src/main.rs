@@ -862,16 +862,16 @@ async fn act(config: &Config, action: UnitAction, svc: Service, op: &OpArgs) -> 
     };
     run.op.unit = svc.unit(config);
     // Reviews 4915053575, 4915559692: a start or restart never runs an artifact that a recorded install or update has
-    // not verified, nor one that disagrees with the recorded artifact; a start that would only keep a running process
-    // also needs that process to be the recorded artifact's. A stop stays available. Under the lock, before anything
-    // else is inspected or touched.
-    let settled = match (svc, action) {
-        (Service::Node, UnitAction::Start | UnitAction::Restart) => {
-            install::node_transition_settled(config, Action::from(action).verb(), action == UnitAction::Start)
-        }
-        _ => Ok(()),
-    };
-    if let Err(e) = settled.and_then(|_| svc.owned(config)) {
+    // not verified (the record, before anything else), nor, on an owned installation, a unit whose next start disagrees
+    // with the recorded artifact; a start that would only keep a running process also needs that process to be the
+    // recorded artifact's. A stop stays available. All under the lock.
+    let verb = Action::from(action).verb();
+    let gated = svc == Service::Node && matches!(action, UnitAction::Start | UnitAction::Restart);
+    let settled = if gated { install::node_transition_settled(config, verb) } else { Ok(()) };
+    let checked = settled
+        .and_then(|_| svc.owned(config))
+        .and_then(|_| if gated { install::node_artifact_settled(config, verb, action == UnitAction::Start) } else { Ok(()) });
+    if let Err(e) = checked {
         run.op.before = unit_snapshot(&run.op.unit);
         return run.finish("final", Some("refused"), e);
     }
@@ -897,12 +897,13 @@ async fn config_set(config: &Config, svc: Service, values: &[String], base_revis
     // Reviews 4915053575, 4915559692: node settings are not saved (or applied by a restart) across an unresolved
     // artifact transition or for a unit whose next start is not the recorded artifact; `--restart` can answer without
     // replacing the process, so it also needs the running process to be the recorded artifact's.
-    let settled = match svc {
-        Service::Node if restart => install::node_transition_settled(config, "a settings change with --restart", true),
-        Service::Node => install::node_transition_settled(config, "a settings change", false),
-        Service::Bridge => Ok(()),
-    };
-    if let Err(e) = settled.and_then(|_| svc.owned(config)) {
+    let what = if restart { "a settings change with --restart" } else { "a settings change" };
+    let node = svc == Service::Node;
+    let settled = if node { install::node_transition_settled(config, what) } else { Ok(()) };
+    let checked = settled
+        .and_then(|_| svc.owned(config))
+        .and_then(|_| if node { install::node_artifact_settled(config, what, restart) } else { Ok(()) });
+    if let Err(e) = checked {
         return run.finish("final", Some("refused"), e);
     }
     let path = svc.settings_path();
@@ -1214,8 +1215,12 @@ fn refused_not_root() -> (Value, u8) {
 /// does not admit this node-bin refuses (exit 3: systemd skips the start, without a failure or an automatic restart);
 /// without a readable configuration or record there is no recorded decision to enforce and the start proceeds as before.
 fn activation_check(config_path: &Path, node_bin: &Path) -> (Value, u8) {
-    let record = load_config(config_path).and_then(|config| install::read_record(&config.state_dir));
-    match record.map(|record| install::activation_allowed(&record, node_bin)) {
+    let record = load_config(config_path).and_then(|config| {
+        install::read_record(&config.state_dir).map(|record| {
+            install::activation_allowed(&record, node_bin).and_then(|_| install::activation_unit_agrees(&config, node_bin))
+        })
+    });
+    match record {
         Ok(Ok(())) => (response("allowed", "the recorded installation admits this node-bin", json!({})), 0),
         Ok(Err(e)) => (response("refused", e, json!({})), 3),
         Err(e) => (response("allowed", format!("no readable installation record ({e}); nothing recorded to enforce"), json!({})), 0),
@@ -1720,7 +1725,7 @@ mod tests {
     /// recorded artifact, after a failed update or with none, refuses start, restart and config set with and without
     /// --restart (exit 3, recorded, record and settings untouched) with the documented recovery; data bound to a newer
     /// node DB refuses even a consistent unit and never suggests the same-A reinstall. Stop is not gated. A consistent
-    /// failed record passes the gate (and is refused here only by ownership).
+    /// failed record passes the gate. (The check follows ownership, which the test assumes.)
     #[tokio::test]
     async fn a_unit_that_disagrees_with_the_record_is_not_activated() {
         let dir = std::env::temp_dir().join(format!("qaspa-operator-artifact-gate-{}", std::process::id()));
@@ -1756,6 +1761,8 @@ mod tests {
         let record_file = install::record_path(&config.state_dir);
         let changes = ["outpeers=9".to_owned()];
         let rev = "0".repeat(64);
+        // The artifact check follows ownership; a unit test has no owned systemd unit, so ownership is assumed here.
+        install::ASSUME_OWNED.with(|o| o.set(true));
         for (label, record, observed, marker, reinstall) in &cases {
             fs::write(&record_file, record.to_string()).unwrap();
             let bytes = fs::read(&record_file).unwrap();
@@ -1806,9 +1813,9 @@ mod tests {
             };
             let msg = value["operation"]["message"].as_str().unwrap_or_default();
             assert!(!msg.contains("recorded artifact") && !msg.contains("update.stage"), "{action:?}: {msg}");
-            assert!(msg.contains("not adopted or changed"), "refused by ownership only: {msg}");
         }
         install::NEXT_START.with(|f| *f.borrow_mut() = None);
+        install::ASSUME_OWNED.with(|o| o.set(false));
         let store = load_store(&Paths::new(&config)).unwrap();
         assert!(store.recent.iter().all(|o| o.state == "final"), "every request was recorded final");
         let _ = fs::remove_dir_all(&dir);
