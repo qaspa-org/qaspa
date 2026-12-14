@@ -28,6 +28,10 @@ The owner reaffirmed the Testnet directions below and delegated the MuHash/T32 s
 
 Use 10/20/100-year horizons for custody, recovery and safe-transition scenarios, not promises of algorithm lifetime. D19 retains explicit activation/compatibility and owner-controlled migration before an authorization break, with no automatic expiry of dormant funds or generic upgrade framework. This note authorizes neither public deployment nor changing existing chain semantics. Independent useful fixes and T32 qualification in PR #90 continue; making T32 optional for the first operational launch is not cancellation of that work.
 
+## Owner follow-up: 14 December 2026 — millennium design horizon
+
+The owner sets the long-term objective of a monetary network designed to endure for millennia. Prioritize cryptographic assurance, preservation of ownership including dormant funds, independent historical verification and accessible decentralized validation over peak TPS or minimum signature bytes. Minimize foreseeable compulsory migration, while retaining explicit, owner-respecting evolution and recovery before a security break. This is a design priority, not a guarantee that any primitive is secure for thousands of years. See [the D19/R21 comparative research](research/MILLENNIUM_QUHASH_ASSURANCE_2026-12-14.md). The current Testnet selection, isolated T32 qualification, deferred Stage A, and open Mainnet scheme decisions remain unchanged; no new production algorithm, activation, or release gate is approved by this note.
+
 ## Research overlays — 7–8 December 2026 (not accepted new decisions)
 
 **8 December RQ-18 (source collection only):** [Mining launch distribution, pool concentration and PoW attack economics](research/MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md). No recommendation, new D-item, pool design or consensus change is selected.
