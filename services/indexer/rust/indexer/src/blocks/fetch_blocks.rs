@@ -4,7 +4,7 @@
 //! (F15, F16, B02; header-only handling #55 930ada68). Upstream's block cache, sync-lag probe and the two queues
 //! (blocks, transactions) are gone: one walk feeds one raw unit (I2.2).
 use crate::blocks::process_blocks::{RawCluster, StoredBodies};
-use crate::vars::{raw_start, report_raw_gap};
+use crate::vars::{RAW_GAP_KEY, get, raw_start, report_raw_gap};
 use deadpool::managed::{Object, Pool, PoolError};
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
@@ -222,12 +222,26 @@ pub struct RawWalk {
     anchor: Option<RpcHash>,
     pub synced: bool,
     stored: Recent,
+    /// Blocks whose body this walk found missing (or that a previous process reported, `RAW_GAP_KEY`) and that are not
+    /// observed yet: owed until their body is staged or stored.
+    owed: HashSet<RpcHash>,
 }
 
 impl RawWalk {
     /// From the durable cursor; `anchor` is the history start of a partial (not genesis-backed) index.
     pub fn new(start: RpcHash, anchor: Option<RpcHash>) -> RawWalk {
-        RawWalk { low: start, start, anchor, synced: false, stored: Recent::default() }
+        RawWalk { low: start, start, anchor, synced: false, stored: Recent::default(), owed: HashSet::new() }
+    }
+
+    /// The block whose body a previous process reported unavailable (`RAW_GAP_KEY`): still owed after a restart.
+    pub fn owe(mut self, block: Option<RpcHash>) -> RawWalk {
+        self.owed.extend(block);
+        self
+    }
+
+    /// The owed block the caller already reported (the walk's first gap report is not repeated).
+    pub fn recorded_gap(&self) -> Option<RpcHash> {
+        self.owed.iter().min_by_key(|h| h.to_string()).copied()
     }
 
     /// The blocks of a committed cluster: later pages do not hand them out again.
@@ -243,19 +257,26 @@ impl RawWalk {
         let mut page = source.page(self.low).await?;
         let tip = if self.synced { None } else { source.first_tip().await? };
         let (mut walked, mut reached_tip) = self.walk(&page, tip, bodies).await?;
-        // A required body is missing (review 4915054214): the body of exactly that block is looked for in the same
-        // page as served by the other verified endpoints, each asked at most once. Only a full body of the missing
-        // hash discharges the gap; it replaces the header-only block in this page, which keeps its own order and
-        // continuation. Another endpoint's page that merely omits the block (its own sink and anticone, or low
-        // alone) proves nothing, so the gap stands and low_hash does not pass it (review 4915559065).
+        // A required body is missing (review 4915054214): only a full body of exactly that block discharges it
+        // (review 4915559065). It is looked for in the same page as served by the other verified endpoints, each asked
+        // at most once: a block A's page lists header-only takes the other endpoint's body in A's page (A's order and
+        // continuation); an owed block A's page omits takes the whole page of an endpoint that lists it with its body.
+        // A page that merely omits the block proves nothing: the gap stands and low_hash does not pass it.
         let mut others: Vec<GetBlocksResponse> = vec![];
+        let mut tried = HashSet::new();
         'gap: while let PageEnd::Gap(missing) = walked.end {
+            if !tried.insert(missing) {
+                break; // its body was taken from another endpoint and is still missing: nothing more to try
+            }
             loop {
-                let full = others.iter().flat_map(|o| o.blocks.iter()).find(|b| b.header.hash == missing && !body_unavailable(b));
-                if let Some(full) = full.cloned() {
+                let full = |o: &GetBlocksResponse| o.blocks.iter().any(|b| b.header.hash == missing && !body_unavailable(b));
+                if let Some(other) = others.iter().find(|o| full(o)) {
                     info!("Block {missing} came without its body; another verified endpoint served its body");
-                    for block in page.blocks.iter_mut().filter(|b| b.header.hash == missing) {
-                        *block = full.clone();
+                    if page.block_hashes.contains(&missing) {
+                        let body = other.blocks.iter().find(|b| b.header.hash == missing).cloned().expect("listed");
+                        page.blocks.iter_mut().filter(|b| b.header.hash == missing).for_each(|b| *b = body.clone());
+                    } else {
+                        page = other.clone();
                     }
                     (walked, reached_tip) = self.walk(&page, tip, bodies).await?;
                     continue 'gap;
@@ -265,6 +286,10 @@ impl RawWalk {
                     None => break 'gap, // no other verified endpoint is left: the gap stands
                 }
             }
+        }
+        // a handed-out full body discharges its block; the walk's last owed block is kept by the caller's gap report
+        for block in walked.blocks.iter().filter(|b| !body_unavailable(b)) {
+            self.owed.remove(&block.header.hash);
         }
         walked.blocks.retain(|b| !self.stored.set.contains(&b.header.hash));
         if reached_tip && !self.synced {
@@ -278,15 +303,29 @@ impl RawWalk {
     }
 
     async fn walk<B: BodyIndex>(
-        &self,
+        &mut self,
         page: &GetBlocksResponse,
         tip: Option<RpcHash>,
         bodies: &B,
     ) -> Result<(WalkedPage, bool), RawError> {
-        let unavailable: Vec<RpcHash> = page.blocks.iter().filter(|b| body_unavailable(b)).map(|b| b.header.hash).collect();
+        let mut unavailable: Vec<RpcHash> = page.blocks.iter().filter(|b| body_unavailable(b)).map(|b| b.header.hash).collect();
+        unavailable.extend(self.owed.iter().copied());
         let stored = if unavailable.is_empty() { HashSet::new() } else { bodies.stored(&unavailable).await? };
-        Ok(walk_page(page, self.low, self.start, self.anchor, tip, &stored)
-            .map_err(|e| SourceLost::new(SourceState::Unavailable, format!("invalid getBlocks response: {e}")))?)
+        let (mut walked, reached_tip) = walk_page(page, self.low, self.start, self.anchor, tip, &stored)
+            .map_err(|e| SourceLost::new(SourceState::Unavailable, format!("invalid getBlocks response: {e}")))?;
+        if let PageEnd::Gap(missing) = walked.end {
+            self.owed.insert(missing);
+        } else {
+            // an owed body (a gap of this walk, or reported before a restart) is discharged only once it is observed,
+            // never because a page does not list the block (#55 BlocksProcessor._required_gap): such a page stages
+            // nothing and the walk stays at this low hash
+            let listed: HashSet<RpcHash> = walked.blocks.iter().filter(|b| !body_unavailable(b)).map(|b| b.header.hash).collect();
+            self.owed.retain(|h| !stored.contains(h));
+            if let Some(omitted) = self.owed.iter().filter(|h| !listed.contains(h)).min_by_key(|h| h.to_string()).copied() {
+                walked = WalkedPage { blocks: vec![], end: PageEnd::Gap(omitted) };
+            }
+        }
+        Ok((walked, reached_tip))
     }
 }
 
@@ -480,7 +519,8 @@ pub async fn run_raw<S: RawSource>(
     timing: RawTiming,
     wake: &Notify,
 ) -> Result<(), RawError> {
-    let (mut cluster, mut gap) = (RawCluster::default(), None::<RpcHash>);
+    // an owed block loaded from RAW_GAP_KEY is already reported: it is cleared once its body is stored
+    let (mut cluster, mut gap) = (RawCluster::default(), walk.recorded_gap());
     loop {
         let mut stop = signal.subscribe();
         if signal.is_shutdown() {
@@ -538,7 +578,9 @@ pub async fn raw_pass<S: RawSource>(
     let epoch = database.epoch();
     let mut c = database.pool().acquire().await.map_err(|e| Failure::sql("index metadata cannot be read", e))?;
     let (start, anchor) = raw_start(&mut c).await?;
+    // a body reported unavailable before (this or an earlier process) is still owed (#55 BlocksProcessor)
+    let owed = get(&mut c, RAW_GAP_KEY).await?.filter(|g| !g.is_empty()).and_then(|g| RpcHash::from_str(&g).ok());
     drop(c);
-    let mut walk = RawWalk::new(start, anchor);
+    let mut walk = RawWalk::new(start, anchor).owe(owed);
     run_raw(source, &mut walk, database, epoch, mapper, signal, timing, wake).await
 }

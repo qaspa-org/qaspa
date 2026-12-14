@@ -433,6 +433,66 @@ async fn a_page_that_omits_the_missing_block_never_discharges_its_gap() {
     db.drop().await;
 }
 
+/// Review 4915559065, across a restart (#55 7e3ff1a3 keeps the owed hash in `raw_body_unavailable_block`): the body
+/// reported missing before the restart is still owed. A page that omits the block (here A's own next page, listing
+/// block 5 instead) stages nothing, block 5 is not stored and low_hash stays; only a page with block 2's body clears it.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn an_owed_body_survives_a_restart_and_a_page_that_omits_it() {
+    let db = TestDb::new(Some(4)).await;
+    // a bound genesis-backed index from block 1, as raw_pass (the restart path) reads it
+    let one = hex_of(1);
+    let binding = [("network_name", "kaspa-devnet"), ("history_start_hash", one.as_str()), ("history_from_genesis", "true")];
+    common::set_vars(&db.pool, &[binding.as_slice(), &[("expected_genesis_hash", one.as_str())]].concat()).await;
+    let pay = tx(30, false, b"\x07", &[(1, 0)]);
+    let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
+    let b3 = block(3, &[2], vec![tx(3, true, b"", &[]), pay]);
+    let b5 = block(5, &[1], vec![tx(5, true, b"", &[])]);
+    let run = |pages: Vec<GetBlocksResponse>, polls: usize| {
+        let db = &db;
+        async move {
+            let signal = SignalHandler::new();
+            let source = Endpoints::new(pages, vec![]);
+            let lows = source.lows.clone();
+            // the restarted walk loads what is owed from the database (raw_pass), as main does
+            let w = writer(db).await;
+            let task = {
+                let signal = signal.clone();
+                let mut source = source;
+                tokio::spawn(async move {
+                    simply_kaspa_indexer::blocks::fetch_blocks::raw_pass(
+                        &mut source,
+                        &w,
+                        &mapper(),
+                        &signal,
+                        fast(),
+                        &tokio::sync::Notify::new(),
+                    )
+                    .await
+                })
+            };
+            while lows.lock().unwrap().len() < polls && !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            signal.request_shutdown();
+            task.await.unwrap().unwrap();
+            lows.lock().unwrap().clone()
+        }
+    };
+    run(vec![page(vec![full(1), header_only(b2.clone()), b3.clone()])], 3).await;
+    assert_eq!((stored(&db).await, var(&db, "raw_body_unavailable_block").await), (vec![hex_of(1)], Some(hex_of(2))));
+    let lows = run(vec![page(vec![full(1), b5.clone()]), page(vec![full(1), b5])], 3).await;
+    assert_eq!(stored(&db).await, vec![hex_of(1)]); // block 5 is not taken in place of the owed block 2
+    assert!(lows.iter().all(|l| *l == h(1)), "{lows:?}");
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(hex_of(2)));
+    assert_eq!(appearances(&db, 30).await, Vec::<String>::new());
+    run(vec![page(vec![full(1), b2, b3])], 3).await;
+    assert_eq!(stored(&db).await, vec![hex_of(1), hex_of(2), hex_of(3)]);
+    assert_eq!(appearances(&db, 30).await, vec![hex_of(2), hex_of(3)]);
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
+    db.drop().await;
+}
+
 /// The live DAG shape of the I3 run: cursor C on the selected chain, sink S, one tip X in the sink's anticone.
 /// getBlocks(low) = low + past(sink) minus past(low) + anticone(sink) (rpc/service `get_blocks_call`), so at an
 /// unchanged DAG the RPC continuation alternates X, S, X, ... (Python #55 `blockiter` does the same: 9 commits of
