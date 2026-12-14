@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 import { evidenceDirectory } from "./evidence-dir.mjs";
 import { chromium } from "playwright-core";
 import { startServer } from "./serve-export.mjs";
+import { dagFixture } from "./dag-fixture.mjs";
 
-const { url, close } = await startServer();
+const { url, close } = await startServer({dagSource: async () => ({status:200,body:dagFixture()})});
 const out = await evidenceDirectory("landing");
 const evidence = [];
 const browser = await chromium.launch({ headless: true, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
@@ -22,6 +23,15 @@ async function inspect(page, label) {
   console.log("Inspecting " + label);
   await page.goto(url, { waitUntil: "networkidle" });
   await page.locator("h1").waitFor();
+  await page.locator('#live-blockdag .qaspa-dag__status[data-status="live"]').waitFor();
+  await page.locator("#live-blockdag").scrollIntoViewIfNeeded();
+  const graph=page.locator('canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]');
+  await graph.waitFor({timeout:30_000});
+  const data=JSON.parse(await graph.getAttribute("data-rendered-graph"));
+  const expected=dagFixture();
+  assert.deepEqual(data.hashes,expected.blocks.map(b=>b.hash).sort());
+  assert.deepEqual(data.edges,expected.blocks.flatMap(b=>b.parents.map(p=>p+":"+b.hash)).sort());
+  assert.equal(await page.getByRole("link",{name:"Explore BlockDAG"}).getAttribute("href"),"/dag/");
   assert.match(await page.locator("h1").innerText(), /quantum era/);
   const broken = await page.evaluate(() => [...document.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute("href")).filter(href => href !== "#" && !document.getElementById(href.slice(1))));
   assert.deepEqual(broken, [], label + ": broken anchors");
@@ -58,6 +68,13 @@ async function capture(page, name) {
   });
   await page.waitForTimeout(450);
   const dimensions = await page.evaluate(() => ({ width: innerWidth, document: document.documentElement.scrollWidth }));
+  if (dimensions.document > dimensions.width + 1) {
+    const overflowing = await page.evaluate(() => [...document.querySelectorAll("body *")]
+      .map(el => ({ tag: el.tagName, className: el.getAttribute("class"), right: Math.round(el.getBoundingClientRect().right), width: Math.round(el.getBoundingClientRect().width), scroll: el.scrollWidth, client: el.clientWidth }))
+      .filter(el => el.right > innerWidth + 1).sort((a,b) => b.right-a.right).slice(0,12));
+    console.error("Overflow candidates:", JSON.stringify(overflowing));
+    await page.screenshot({ path: fileURLToPath(new URL(name + "-overflow.png", out)), fullPage: true });
+  }
   assert(dimensions.document <= dimensions.width + 1, name + ": horizontal overflow " + JSON.stringify(dimensions));
   const failedImages = await page.evaluate(() => [...document.images].filter(i => !i.complete || !i.naturalWidth).map(i => i.src));
   assert.deepEqual(failedImages, []);
@@ -97,6 +114,16 @@ try {
     try {
       const page = await keyboard.newPage();
       const errors = await inspect(page, device + "-keyboard");
+      const report = page.getByRole("link", { name: "Read the report" });
+      await report.focus();
+      assert(await report.evaluate(link => {
+        if (document.activeElement !== link) return false;
+        for (let element=link; element; element=element.parentElement) {
+          const style=getComputedStyle(element);
+          if (style.visibility==="hidden"||style.display==="none"||Number(style.opacity)===0) return false;
+        }
+        return true;
+      }), "focused evidence report is visible without waiting for scroll animation");
       // Reach the FAQ before the scroll-reveal has had a chance to finish.
       const earlyFaq = page.getByRole("button", { name: "What makes Qaspa different?" });
       await earlyFaq.focus();

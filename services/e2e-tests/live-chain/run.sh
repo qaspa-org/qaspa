@@ -158,7 +158,7 @@ if [[ -n "$h4_receipt" ]]; then
     # Reward-only history assumptions do not apply to a chain with actual spent wallet outputs.
     api_tests+=(-k 'ready_reports_expected_chain or wrong_chain_instance or connected_to_other_node')
 fi
-(cd "$services/indexer" && "${indexer_env[@]}" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" LIVE_API_URL="http://127.0.0.1:$API_PORT" \
+(cd "$services/indexer" && "${indexer_env[@]}" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" LIVE_API_URL="http://127.0.0.1:$API_PORT" \
     LIVE_WRONG_CHAIN_API_URL="http://127.0.0.1:$((API_PORT + 1))" \
     LIVE_WRONG_NODE_API_URL="http://127.0.0.1:$((API_PORT + 3))" "$PYTHON" -m pytest -q -rs "${api_tests[@]}") \
     || { tail -20 "$work/api.log"; tail -20 "$work/api-wrong-node.log"; exit 1; }
@@ -309,16 +309,16 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     # loopback using host networking and the existing gunicorn entrypoint; Docker Desktop uses its host alias.
     if [[ "$(uname -s)" == Linux ]]; then
         socket_container=$(docker run -d --rm --network host --no-healthcheck \
-            -e KASPAD_HOST_1="127.0.0.1:$RPC_PORT" qaspa-socket-live:dev \
+            -e KASPAD_HOST_1="127.0.0.1:$RPC_PORT" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev \
             gunicorn -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120)
     else
         socket_container=$(docker run -d --rm -p "127.0.0.1:$SOCKET_PORT:8081" \
-            -e KASPAD_HOST_1="host.docker.internal:$RPC_PORT" qaspa-socket-live:dev)
+            -e KASPAD_HOST_1="host.docker.internal:$RPC_PORT" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev)
     fi
     trap 'docker rm -f "$socket_container" >/dev/null 2>&1 || true; cleanup' EXIT
     explorer() { # port api_port: production build (the API URL is baked in at build time), then react-router-serve
         (cd "$services/explorer" && VITE_API_BASE="http://127.0.0.1:$2" VITE_SOCKET_URL="http://127.0.0.1:$SOCKET_PORT" \
-            npx react-router build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
+            npm run build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
         # copied under node_modules so the server bundle still resolves its dependencies; react-router-serve
         # finds build/client relative to its working directory
         local out="$services/explorer/node_modules/.live-explorer-$1"
@@ -373,6 +373,22 @@ for filename, expected in zip(sys.argv[1:], (2, 5)):
     total += stats["expected"]
 print(f"Browser qualification: {total} passed, 0 skipped, 0 failed, 0 flaky")
 PY
+    # Reuse the actual isolated node/index/API, not a new cluster or mock source.
+    # H5's money-checkpoint contract is unchanged; run this application check once.
+    if [[ "${RUN_LANDING_DAG:-}" == 1 && -z "$h4_receipt" ]]; then
+        echo "== landing: real node/index/API -> production static graph; start mining after browser baseline"
+        (
+            wait_for 180 "landing browser baseline" test -s "$work/start-landing-miner"
+            exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
+                --threads 2 --target-bps 1 --stats-port 0
+        ) >>"$work/miner.log" 2>&1 &
+        landing_miner=$!
+        pids+=($landing_miner)
+        (cd "$repo/ladning" && LIVE_DAG_API="http://127.0.0.1:$API_PORT" LIVE_DAG_SOCKET="http://127.0.0.1:$SOCKET_PORT" \
+            LIVE_DAG_START_MINING="$work/start-landing-miner" node scripts/dag-browser-e2e.mjs)
+        kill -TERM "$landing_miner"; wait "$landing_miner" 2>/dev/null || true
+        echo "== Landing live BlockDAG browser PASS"
+    fi
 fi
 
 if [[ -n "$h4_receipt" ]]; then

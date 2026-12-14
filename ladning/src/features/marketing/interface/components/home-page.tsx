@@ -6,6 +6,7 @@ import "./home-landing.css";
 import "./home-minimal.css";
 import { HomeCursor } from "./home-cursor";
 import { HomeHero } from "./home-hero";
+import { LiveDagPanel } from "../../../live-dag/interface/live-dag-panel";
 import { HomeMotionObserver } from "./home-motion-observer";
 
 export const homeSeoDescription = "Qaspa is building independent proof-of-work digital cash for the quantum era. Post-quantum ownership from genesis, a blockDAG foundation and privacy by choice.";
@@ -16,6 +17,7 @@ export function HomePage(): React.ReactElement {
       <HomeCursor />
       <HomeMotionObserver />
       <HomeHero />
+      <LiveDagPanel />
       <HomeFeatures />
       <div className="rr-home-faq-wrap rr-home-motion">
         <HomeFaqBackdrop />

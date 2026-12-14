@@ -192,7 +192,8 @@ type daaCacheKey struct {
 
 // daaCache bounds readiness RPC traffic. A failed fetch is cached too (as unknown).
 type daaCache struct {
-	mu    sync.Mutex
+	init  sync.Once
+	gate  chan struct{}
 	ttl   time.Duration
 	at    time.Time
 	value *uint64
@@ -201,10 +202,22 @@ type daaCache struct {
 }
 
 func (c *daaCache) get(ctx context.Context, key daaCacheKey, fetch func(context.Context) (uint64, error)) *uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	return c.getAtLeast(ctx, key, 0, fetch)
+}
+
+func (c *daaCache) getAtLeast(ctx context.Context, key daaCacheKey, atLeast uint64, fetch func(context.Context) (uint64, error)) *uint64 {
+	c.init.Do(func() { c.gate = make(chan struct{}, 1) })
+	select {
+	case c.gate <- struct{}{}:
+		defer func() { <-c.gate }()
+	case <-ctx.Done():
+		return nil
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	now := c.now()
-	if c.key == key && !c.at.IsZero() && now.Sub(c.at) < c.ttl {
+	if c.key == key && !c.at.IsZero() && now.Sub(c.at) < c.ttl && (c.value == nil || *c.value >= atLeast) {
 		return c.value
 	}
 	c.value, c.at, c.key = nil, now, key

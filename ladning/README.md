@@ -9,10 +9,11 @@ Use Node 22.19+ (CI uses Node 26.11.1 as in the donor) and pnpm 11.28.7.
 ```sh
 cd ladning
 pnpm install --frozen-lockfile
+pnpm kgi:install
 pnpm dev
 ```
 
-For release-like visual QA:
+For release-like visual QA (after both frozen installs above):
 
 ```sh
 pnpm typecheck
@@ -31,3 +32,17 @@ Read [PLAN.md](PLAN.md) for the claims ledger and visual mapping. Keep all diagr
 ## Source preservation
 
 The complete original homepage component set was imported in the draft's first template commits and adapted in place. Original landing CSS, count-up and motion observer retain donor content; shell/theme and carousel use the donor structure and local dependency closure. Product-specific ReviewRouter screenshots, auth, backend and commercial pages are not included. See NOTICE and adjacent vendor/font licenses. The lockfile is the dependency closure of the donor's pinned lock; no donor workspaces, private packages or services are required.
+
+
+## Live BlockDAG (controlled DevNet only)
+
+The static landing requests only `GET /api/landing-dag` on its own origin. No direct node RPC, external data origin, credentials, or server-side Next runtime. The existing Go API registers the endpoint for a configured `pq-devnet-1` address profile with a valid expected genesis; it requires ready verified `kaspa-devnet` data. It returns at most 64 recent indexed blocks and level-zero parent links, a sampled indexed block count, hashrate estimate, verified indexed UTXO sum, indexed BPS, up to eight recent indexed transactions and observation timestamps. One shared API cache, 200 ms shared graph refresh bound / five-second metric sampling. The graph never claims mainnet or all-time mined blocks. Both views mount the original Kaspa Graph Inspector canvas renderer: the same component and API adapter in compact preview and the separate static /dag/ page. Explore BlockDAG opens that page in a new tab. Existing Socket.IO new-block events wake the verified REST snapshot immediately (200 ms minimum cadence, retry while indexing catches up); three-second REST polling remains fallback. The static origin must also proxy /ws/socket.io/ to the existing socket service, or set NEXT_PUBLIC_DAG_SOCKET_URL to its configured HTTPS origin. No graph or monetary value is accepted directly from socket hints. Fullscreen follows original KGI App/Sidebar layout at scale 0.4, with no metric cards.
+
+Production handoff (not a deployment): an operator must route the **exact** HTTPS path to the existing pilot API through authorized private connectivity, maintain existing request limits/TLS, verify /ready and the actual endpoint on the installed revision, then verify a newly mined block and real count. Do not expose the node or broad administrative API. Without the route/source the landing reports unavailable. Remove the route to roll back; no database migration.
+
+`pnpm e2e` uses explicit deterministic fixture HTTP only for browser qualification. The existing Services live-chain harness builds the landing, compares the real API against independent node headers and SQL, then renders the actual local DevNet stream and observes real mining. Its evidence is separate from fixture tests and from installed pilot qualification. See `../docs/plans/LANDING_LIVE_BLOCKDAG_PLAN.md`.
+
+
+Original KGI source and pinned dependencies: `../services/explorer/shared/live-ui/kgi/UPSTREAM.json`, its README and ISC LICENSE. The canonical shared UI is staged into the ignored `shared/live-ui/` directory by `pnpm kgi:install`; both apps build the same source. The 60-package runtime closure comes from the original npm lock; `pnpm kgi:install` installs it with `npm ci --ignore-scripts`. No CRA/MUI shell or replacement SVG renderer. The exact renderer is lazy-loaded in the browser, and the static route does not expose the node. Rust-indexer PR #95 preserves the Go API boundary; see the revised plan for Explorer activity contracts. Set NEXT_PUBLIC_EXPLORER_URL to the verified HTTPS origin of the matching Explorer at static build time to enable transaction links. Without it, transaction IDs remain readable without guessing a destination.
+
+The existing Socket.IO new-block notification optionally carries a bounded `dag` header from a stream verified against `EXPECTED_GENESIS_HASH` and kaspa-devnet. Both clients display this node observation immediately, independently of indexer batching. REST remains authoritative for indexed history, amounts and acceptance, reconciles the bounded window, and catches missed notifications. Configure the socket service with the same expected genesis as the API/indexer; without that setting clients safely use the older hint-only path. No new service or database table is introduced.

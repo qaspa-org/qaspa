@@ -13,8 +13,10 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "preview": "node scripts/serve-export.mjs",
-    "e2e": "node scripts/landing-browser-e2e.mjs",
-    "check": "pnpm typecheck && pnpm test && pnpm build && pnpm e2e"
+    "e2e": "node scripts/landing-browser-e2e.mjs && node scripts/dag-browser-e2e.mjs",
+    "check": "pnpm typecheck && pnpm test && pnpm build && pnpm e2e",
+    "e2e:dag:live": "node scripts/dag-browser-e2e.mjs",
+    "kgi:install": "node scripts/prepare-live-ui.mjs && npm ci --prefix shared/live-ui/kgi --ignore-scripts"
   },
   "dependencies": {
     "gsap": "^3.15.1",
