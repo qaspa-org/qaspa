@@ -865,3 +865,150 @@ The implementation adds are below the plan envelope (800–1,500) and the I0.6 r
 3. The raw re-fetch loop seen live after the reorg is idempotent but repeated, and was inherited from Python `blockiter`. Investigate in I4, comparing Python on the same DAG, or accept?
 4. Remove the unreachable upstream database methods (acceptances, address/script transactions, `upsert_var`, prune queries) in I4/I5?
 5. Deviation 5 (self-wake after an applied prefix): keep?
+
+## I4 implementation receipt (I3 follow-up, I4.1–I4.3)
+
+**Owner decisions, 14 December 2026.**
+- I4 starts now, without waiting for #55 to merge (same D1 override as I1–I3). The final refresh against the squash-merged #55 still happens later.
+- The I3 open questions are resolved:
+  1. A failed acceptance write must **not** end the process: pilot.sh does not restart the indexer, so an exit is an outage. As in Python, transient DB/connection errors are logged and retried with bounded backoff from the durable cursor. The process exits nonzero only on an invariant violation (payload contradiction, fence/ownership loss, impossible state). Done as the first increment (I3 follow-up).
+  2. The A4 proof (the removed list equals the stored applied chain; a second request from the ancestor removes nothing and adds at least one block) is accepted, pending Iliya's review.
+  3. The I2 raw re-fetch loop is investigated against Python on the same DAG shape and fixed on the Rust side, with a regression test (writes on an unchanged page = 0).
+  4. Unreachable upstream database methods are removed where they overlap I4 work; the rest is noted for I5.
+  5. The immediate extra acceptance pass after an applied prefix is kept.
+
+**Baseline refresh for the parts I4 touches.** Reconciled against #55 `origin/mvp/services-recovery` = `befb5a13a5ef166a5ac57640d16061e25e8ee9df` (fetched 14 December, unchanged since I3). `git diff 140ec102 befb5a13 -- services/indexer services/api/db` is empty: Goose stays at 001–004 and the writer range at `4..=4`.
+
+| Area | #55 source at `befb5a13` | Disposition in I4 |
+|---|---|---|
+| Address mapper | `TxAddrMappingUpdater.py` (`step`, `update_outputs`, `update_inputs`, `update_inputs_of_outputs`, `_unresolved_gap`, `LIMIT` 1000, `UNRESOLVED_LIMIT` 10,000, `UNRESOLVED_RESCAN_KEY`), `models/TxAddrMapping.py`, migration 003 `tx_id_address_mapping` | **Ported** (I4.1), same SQL. No Go reader of `tx_id_address_mapping` exists (`git grep` over `services/api` at `befb5a13`); Go reads only `coverage_address_mapping` via `index_incomplete_reason` and `history_capabilities` |
+| `ADDRESS_PROFILE` | Python indexer does not read it. Go API refuses an unsupported value (`cmd/api/main.go:109`); `release.py` CONFIG_INPUTS lists it for `api` only | Unchanged: the Rust writer requires `pq-devnet-1` (I1 owner decision); passing it to the indexer in `run.sh`/`integrated.sh`/`release.py` stays I5 |
+| Capabilities | `KeyValueStore.capabilities`/`set_coverage`; Go `ready.go` `expectedCapabilities` recomputes them from the gaps and refuses a mismatch | Already byte-identical since I1.3; I4 adds the `address_mapping` view writes and the Python capability tests (below). The real #55 Go `/ready` read the Rust-written DB in the live run: `capabilities: ok` |
+| Stealth (D3) | `stealth_enricher.py`, `ENABLE_STEALTH_INDEXING` default true | D3 still open: `ENABLE_STEALTH_INDEXING=true` stays refused before any write; no stealth row ingestion |
+| Shutdown / subscriber guard (F51/I4.2) | `main.py` (mapper thread on a bound index before node verification, `shutdown_event`), `SourceFollower.shutdown` | The new mapper loop subscribes before checking `is_shutdown()` and pauses through `SignalHandler::pause` (same guard as I2.4). No other subscriber was added |
+
+**Test environment.** macOS arm64, host `rustc 1.98.1` (Homebrew; the pinned 1.96.0 is not applied on the host). A disposable `postgres:15-alpine` container on loopback `127.0.0.1:55434`, removed afterwards. DB-backed tests are `#[ignore]` without `QASPA_TEST_DATABASE_URL` and were run with `-- --include-ignored`. Old behaviour: **mutation runs** re-introduced the old or wrong behaviour into the new code; each named test failed, and the file was restored from a backup and touched. Tests without a mutation are marked **by construction**.
+
+### I3 follow-up: transient failures are retried, not fatal (`5b9cbe8f`)
+
+| Change | Where | F / review row |
+|---|---|---|
+| `Failure { transient, message }`: a SQL error is transient if the connection or server went away or is restarting (I/O, pool timeout, worker crash, SQLSTATE class 08, 57P01–57P03), the server is out of a resource (class 53), or a concurrency abort (40001, 40P01, 55P03, 57014). Every other error (constraint, data, syntax, decode, closed pool) and every refusal of our own (payload contradiction, invalid metadata, READ COMMITTED check, lock held by another session) is an invariant violation. The write paths (`vars.rs`, raw unit, acceptance SQL, fence) now return it; `RawError` gains `Database` (transient) beside `Source` and `Fatal` | `database/src/failure.rs`, `vars.rs`, `process_blocks.rs`, `virtual_chain/*`, `fetch_blocks.rs` | F34, F51; owner decision 1 |
+| Writer lock after a database restart: `fence_write` refuses as **transient** when this process's lock session ended and no other session of this database holds the lock, and as an **invariant** ("indexer writer lock lost: refusing to commit") when another session holds it. `restore_writer_lock` checks ownership and, if the session ended, takes the lock again on a new session with the same exclusive fence pass as at start; if another session holds it, ownership is lost (invariant). The held check is scoped to the current database (`pg_locks` lists advisory locks of every database on the server) and ignores this process's own ending backend | `database/src/client.rs` | F04, F05 |
+| Retry: `Backoff` (1 s doubling to 30 s while the database stays unavailable, Python `SourceFollower`), then `restore_writer_lock`, then the unit is retried from the durable state. Used by the acceptance task (`run_acceptance`, also for the source-gap write), the raw follower (`follow_raw`: drops the staged cluster, resumes at the durable cursor; the source-loss `reconnect` writes are classed the same way) and the mapper (I4.1). `verified_node` waits through an index that is unreadable only because the database is down | `indexer/src/recovery.rs`, `process_virtual_chain.rs`, `main.rs` | F14, F34, F51 |
+| Removed unreachable upstream code (owner question 4): client methods `insert_address_transactions`, `insert_script_transactions`, `insert_transaction_acceptances`, `upsert_var`, `delete_transaction_acceptances`, the eight `prune_*`, `select_var`, `retry_on_deadlock`; `query/delete.rs`, `query/upsert.rs`, the three upstream inserts; models `address_transaction`, `script_transaction`, `transaction_acceptance`; the upstream address/script mappers in `mapping`; `indexer/src/prune.rs` (runtime pruning, excluded since I1.1) | `database/src/*`, `mapping/src/*`, `indexer/src/prune.rs` | U10, B06; review 4906506351, X4 |
+
+| Test (`tests/transient.rs`, PG; real errors raised by a trigger inside the unit or a terminated session) | Mutation |
+|---|---|
+| `a_lost_connection_or_serialization_failure_during_acceptance_is_retried_from_the_durable_cursor` (the server ends the unit's session at its cursor write, then the retry gets 40001; the task keeps running and the state equals a clean run) | **M-I3F.a** (a transient acceptance failure ends the task, as in I3) fails it |
+| `an_invariant_violation_ends_acceptance_without_writing` (a stored payload the selected chain contradicts; a 23505 inside the unit; cursor unchanged) | **M-I3F.b** (every SQL failure transient) fails it; the payload case by construction |
+| `an_ended_writer_session_is_taken_again_but_a_lock_held_by_another_session_is_ownership_loss` (terminated lock session → new session pid, cursor reaches B4; then terminated again while another writer holds the lock → "indexer writer lock lost", nothing written) | **M-I3F.c** (a free lock after the session ended refused like a taken one) fails it |
+| `a_transient_raw_commit_failure_drops_the_staged_cluster_and_an_invariant_one_is_fatal` | **M-I3F.d** (every raw failure fatal, as in I2/I3) fails it |
+| `failure::tests::a_lost_connection_is_transient_and_a_broken_invariant_is_not` (unit) | by construction |
+
+Changed expectation: `raw.rs::test_crash_before_raw_commit` (lock session terminated, no replacement yet) now asserts a **transient** refusal ("indexer writer session ended …"); nothing is committed, as before. `writer.rs::test_a_stale_writer_never_commits_after_its_replacement_started` (replacement holds the lock) keeps the invariant message unchanged.
+
+LOC (nonblank): implementation **+414 / −808** (of the deletions about 700 are the unreachable upstream code above; the additions include the 13-line unit test inside `failure.rs`), tests **+231 / −9**.
+
+### I3 question 3: an unchanged getBlocks page stores nothing again (`2998c3f8`)
+
+**Python comparison on the same DAG shape.** A scripted node (scratch script, not committed) served the live shape to the **unmodified** #55 `BlocksProcessor.loop`/`blockiter` (only `commit_all` and the row staging stubbed to count): cursor C on the selected chain, sink S, one tip X in the sink's anticone, `getBlocks(low) = low + past(S) \ past(low) + anticone(S)` as `rpc/service get_blocks_call` builds it. Result over 21 polls: lows `C X S X S …`, **9 commits**, every one after the first a pure re-store (`['A','B','S','X','A']`, `['B','S','X','A','B']`, …). So Python has the same loop; the I3 receipt's cause holds: the continuation (the node page's last hash) alternates between the sink and an anticone block, and both pages always re-serve stored blocks, so the poll is never idle.
+
+| Change | Where |
+|---|---|
+| `RawWalk` remembers the blocks it stored itself (bounded FIFO, `RECENT_BLOCKS` = 50,000 hashes, memory only) and does not hand them out again. A block is immutable by hash and its whole observation was committed with it, so storing it again in the same walk writes nothing new. A new walk (restart or lost source) remembers nothing and re-observes everything once: NULL payload fill and idempotent replay are unchanged. Header-only/gap handling (`walk_page`) and the RPC continuation are untouched | `fetch_blocks.rs` |
+| A page whose blocks are all staged or stored is handled as an idle poll: the staged cluster is stored, acceptance is woken, the idle pause runs (Python semantics of "nothing new"). Without this, a staged partial cluster on an alternating DAG would wait for the 10 s age bound | `fetch_blocks.rs`, `process_blocks.rs` (`has_block`) |
+
+| Test | Mutation |
+|---|---|
+| PG `raw_loop::test_an_unchanged_page_writes_nothing`: the scripted live shape; 1 raw commit (counted by a trigger on `raw_last_block_hash`) over 40 polls, RPC continuation unchanged (`C X S X S`); with clusters never full and a 60 s age bound the first page is stored in < 2 s and still 1 commit over 20 polls | **M-I4R.a** (stored blocks handed out again, = Python and I2) fails the first part; **M-I4R.b** (a page with nothing new not idle) fails the second |
+| `walk::a_block_this_walk_stored_is_not_handed_out_again` (no DB; a new block on the same page is handed out; a new walk re-observes all) | by construction |
+
+LOC: implementation **+61 / −10**, tests **+105**.
+
+### I4.1 Address mapper and I4.2 mapper lifecycle (`5df2829a`)
+
+| Change | Where | F / review row |
+|---|---|---|
+| `map_once` (Python `step`) in **one fenced transaction**: `update_outputs` (own outputs with an address), `update_inputs` (inputs whose previous output is stored with an address), `update_inputs_of_outputs` (late previous output of an input passed earlier), `unresolved_gap` (genesis-backed index only; lowest `unresolved` ids kept as Python's `json.dumps` list; on overflow the highest kept id becomes the durable rescan boundary and the gap `address_mapping_unresolved_overflow`; cleared only by a pass whose complete set fits; `address_mapping_unresolved_inputs` only if an unresolved input belongs to an accepted transaction), else `address_mapping_behind` while a counter lags; `coverage_address_mapping` written through `set_coverage` only when it changes; both counters. SQL text as in Python. The counters are read from the database each pass, never kept in memory (Python kept them in memory after `precondition`) | `indexer/src/address_mapping.rs` | F41, F42, F43, F44 |
+| `run_mapper` (Python `loop`): pass after pass, pausing `idle` (10 s) after a pass that was not a full batch. Stop: subscribe-before-check at every boundary, interruptible pause, a pass in flight cancelled on the stop (it rolls back). Transient failure: bounded backoff and retry (Python: 3 retries 10 s apart, then the thread crashed and was restarted by its hook); invariant violation: the task ends with its error | `address_mapping.rs` | F41, F51 |
+| `main`: on a bound index the mapper starts before node admission and maps the stored backlog while no node is verified (Python `main`); on an unbound index right after the binding commit. The startup wait (`wait_node`) and the running loop watch it: a failed mapper ends the process nonzero, also during the wait; a mapper that stopped on SIGTERM leaves the wait to finish its source-gap write. On SIGTERM it is joined after the final acceptance pass, bounded by `MAPPER_STOP` = 10 s, else cancelled. Any task failure aborts the others | `main.rs` | F14, F51 |
+
+| Test (`tests/address_mapping.rs`, PG, unless noted) | Python source / mutation |
+|---|---|
+| `test_missing_address_mapping_prerequisite` (counter passes the spender before its previous output; failed commit keeps nothing; late output maps it; accepted spend of a never-stored output is `address_mapping_unresolved_inputs`; clean replay equal) | Python port; **M-I4.1d** (no late-prevout pass) fails it |
+| `test_unresolved_overflow_is_kept_until_the_omitted_inputs_are_reconciled` (limit 1) | Python regression port; **M-I4.1a** (rescan boundary ignored) fails it |
+| `test_unresolved_overflow_clears_only_when_every_omitted_input_resolves` | Python port; by construction |
+| `test_unaccepted_junk_spend_does_not_hold_readiness`, `test_partial_history_does_not_track_pre_history_predecessors`, `test_output_without_address_does_not_stall_the_mapping` | Python ports; by construction |
+| `test_mapping_backlog_and_coverage_views_join_in_the_readiness_reason` (batch 1: `missing_accepting_block,address_mapping_behind`, then the views clear independently) | Python port; **M-I4.1b** (no `behind`) fails it |
+| `test_overlapping_mapper_and_raw_writers_never_share_the_lock_connection` | Python port; the regression holds by construction (the lock session is never used after it is taken); the test checks concurrent mapping and raw commits lose nothing |
+| `test_genesis_backed_history_claims_every_capability`, `test_pruned_start_declares_its_range_and_never_invents_balances`, `test_unusable_archive_keeps_the_verified_index_and_cursor` (5 source states: history_unavailable, unavailable, lagging, wrong_chain, unknown_identity; state and mapping kept, accepted incomplete, funds unavailable; a verified source then completes `full_history_to_checkpoint`) | Python capability ports (listed as not ported in I3); by construction. Endpoint classification itself is I1.2 |
+| `the_mapper_stops_on_a_stop_request_sent_before_it_started_or_during_its_pause` (F51 guard) | **M-I4.2a** (uninterruptible pause) fails it |
+| `a_transient_mapping_failure_is_retried_and_an_invariant_one_ends_the_mapper` | **M-I4.1c** (every mapper failure fatal) fails it |
+| binary `startup::a_bound_index_maps_its_stored_backlog_while_no_node_is_verified` (SIGTERM → exit 0, mapping rows and counters written) | Python `main` order; by construction |
+| binary `startup::a_failed_mapper_ends_the_process_nonzero_while_it_waits_for_a_node` (invalid stored counter → exit 1) | **M-I4.2b** (the wait does not watch the mapper) fails it (the process kept waiting until the harness's 60 s deadline; the harness now kills the child at its deadline instead of hanging) |
+
+The shared plan fixture gains Python's B6 (an output without an address next to one to alice) and B7 (a junk spend of an output that never existed), and `PlanNode` a history start for partial histories. Every plan block also has a coinbase of its own, so some literal counts differ from Python (noted in the tests); expected mappings come from an independent oracle over the plan (Python `Oracle.address_mapping`).
+
+LOC: implementation **+317 / −12** (I4.1 `address_mapping.rs` +224; I4.2 `main.rs` +92/−12; `lib.rs` +1), tests **+526 / −6**.
+
+### Results
+
+- `cargo test --workspace -- --include-ignored` with the disposable DB: **129 passed, 0 failed**. That is 107 from I1–I3 plus 22 new: failure 1, transient 4, raw_loop 1, walk 1, address_mapping 13, startup 2.
+- Plain `cargo test --workspace` (no DB): 42 passed, 87 ignored. The ignored ones are not counted.
+- `cargo clippy --workspace --all-targets`: **0 warnings**.
+- rustfmt was applied to changed files only (not to crate roots whose children are unchanged). Root `Cargo.toml`/`Cargo.lock` and the nested `Cargo.lock` are unchanged.
+
+### I4.3 Live run, macOS arm64, 14 December
+
+- **Fixture.** `kaspad` and `miner-agent` from `target/release` (built at `4c9fdea8`, as in I1–I3). Node A `--pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed`, loopback scratch ports 37010/37011; node B 37020, p2p 37021/37022. `miner-agent` real PoW, `--target-bps 1`, paying Core corpus key 0. The disposable DB was migrated by the **real Go `api migrate`** of #55 `befb5a13` (built from that tree in scratch) to Goose 4. Indexer: debug binary of `5df2829a`, `KASPAD_HOST_1=127.0.0.1:37010`.
+- **Independent oracle.** A throwaway example (not committed; deleted afterwards) with its own gRPC client: V1 `getVirtualChainFromBlock(genesis, includeAcceptedTransactionIds)` with its own paging (the writer uses V2), its own getBlocks walk to the page holding the sink, `getUtxosByAddresses` for corpus keys 0–5 minus the virtual tail. It derived the chain, the accepted set with accepting blocks, the UTXOs, the **address mapping** (Python `Oracle.address_mapping` rule) and the **address history** (received/spent per address and accepted transaction). SQL dumps of `is_chain_block`, accepted transactions, `utxos`, `tx_id_address_mapping` and `address_tx` were compared with sorted `diff`, miners paused, cursor = sink. **Capabilities as the API reads them:** the real #55 Go API (`KASPAD_ENABLED=true`, `ADDRESS_PROFILE=pq-devnet-1`, `EXPECTED_GENESIS_HASH`) served `/ready` and `/addresses/{a}/balance` from the Rust-written DB.
+- **Ordinary PQ spends** (Linux x86_64 `pq_pay`, sha256 `62d06e57…3a85`, `linux/amd64` against `host.docker.internal:37010`), each with a 3,739-byte signature script: pay1 key0→key1 1,234,567,891, txid `64392290…1acf`; pay2 key1→key2 1,000,000,000, txid `13ac3a0d…9713` (spends pay1:0); pay3 key2→key3 400,000,000, txid `8ba15fa0…d5c9` (spends pay2:0).
+
+| Stage | chain / accepted / UTXO / mapping / address_tx (oracle = SQL) | Result |
+|---|---|---|
+| `spends` (pay1, pay2) | 191 / 193 / 191 / 194 / 195 | **all IDENTICAL**; `index_incomplete_reason` ""; `/ready` **ready**, all 7 checks ok incl. `capabilities: ok`; capabilities complete/indexed/`full_history_to_checkpoint: true`; REST balance key2 1,000,000,000 |
+| `outage` (after two DB outages, below) | 378 / 380 / 378 / 381 / 382 | **all IDENTICAL**; `/ready` ready again |
+| `accepted` (B stopped; pay3 mined on A) | 394 / 397 / 395 / 399 / 401 | **all IDENTICAL**; pay3 accepted |
+| `removed` (B mined 40 s alone on p2p 37022, then reconnected; A reorganized onto B's branch; 2 tips) | 418 / 420 / oracle 446, SQL 447 / 424 / 422 | One UTXO line, the same exception as I3 and Python `test_live_reorg.py` (`removed`): the index keeps key2's pay2:0 (1,000,000,000); the node shows it spent only by pay3 in the virtual tail. pay3 is stored unaccepted. Everything else IDENTICAL. The reorg ran through the real path: `Applied 5 chain blocks (17 transactions unaccepted, 5 accepted)` |
+| `reaccepted` (A mined 12 s more) | 430 / 433 / 447 / 436 / 437 | **all IDENTICAL**; pay3 re-accepted at `5e2a7aad…`; `/ready` ready; REST balances key1 234,467,891, key2 599,900,000, key3 400,000,000 (the `pq_pay` change/amounts) |
+
+- **Raw re-fetch loop gone.** At the idle tip (miner paused): 0 raw stores in 45 s (I3: one block every ~6 s). After the reorg, with A's old branch in the sink's anticone (2 tips confirmed by the oracle): 0 raw stores in 40 s (I3: the same ~50 blocks every poll for ~35 s). After a restart: one re-observation of the cursor block (`Stored 1 blocks (1 re-fetched)`), then nothing for 40 s.
+- **Transient DB outage survived without process exit.** (1) `docker stop` of the postgres container for 25 s with the miner running: pool acquires waited (up to 28 s, below the 30 s acquire timeout); the mapper's next commit was refused as "writer session ended", and `The writer lock session 5422 ended; holding the indexer writer lock again (session 33)`. (2) 50 s outage: the mapper and the raw loop hit `pool timed out`, logged `Raw ingestion stopped on a transient database error …; staged blocks are fetched again from the durable cursor`, the lock was taken again (session 34), ingestion and acceptance resumed. The process stayed alive throughout (checked during and after each outage), and the `outage` stage compared identical. No acceptance-unit failure was logged in these two outages: its acquires were waiting when the database returned; its retry path is covered by the PG tests only.
+- **SIGTERM** (node up): `The raw loop stopped: the staged blocks are stored.`, `Shutdown complete.` in 0.1 s; again after the restart. The restart began at `Start hash` = the durable cursor. The exit code itself was not captured (the process was started detached); the log shows the clean path.
+- **Cleanup.** Nodes, miners, API, indexer, scratch appdirs and the DB container were removed; no listener left on 37010–37022 or 18080; the oracle example was deleted and `git status` was clean.
+
+### I4 totals
+
+| Increment | Commit | Implementation (nonblank +/−) | Tests (+/−) |
+|---|---|---:|---:|
+| I3 follow-up (transient vs invariant, upstream removal) | `5b9cbe8f` | +414 / −808 | +231 / −9 |
+| I3 question 3 (raw re-fetch loop) | `2998c3f8` | +61 / −10 | +105 / 0 |
+| I4.1 mapper + I4.2 lifecycle | `5df2829a` | +317 / −12 | +526 / −6 |
+| **I4** (`git diff 80fb9294 5df2829a`) | | **+792 / −830** | **+862 / −15** |
+
+The implementation adds are inside the plan envelope (550–1,000) including the two I3 follow-ups; I4 proper is +317. Tests are counted apart, as I0.6 does for I6. No manifest or lockfile change.
+
+**Deviations from Python, recorded:**
+1. A transient failure of the raw unit, a coverage write or the mapper is retried after a bounded backoff from the durable state; Python crashed the process on a raw/DB error (only acceptance logged and retried) and crashed the mapper thread after three retries. Invariant violations still end the process nonzero.
+2. After the writer lock session ended with nobody else holding the lock (a database restart), the writer takes the lock again on a new session. Python's `check_writer_lock` refused every later write ("its database session ended") and the process stopped writing (raw crashed). A lock held by another session of the database stays ownership loss (exit).
+3. The raw walk does not hand out blocks it stored itself in the same walk, and a page with nothing new is an idle poll. Python re-stages and re-stores them (9 commits in 21 polls on the live shape). Only commit counts and timing differ; stored rows are identical.
+4. The mapper reads its counters from the database every pass (Python read them once and kept them in memory). An unparsable stored unresolved-id list is rebuilt from all passed inputs; Python's `json.loads` of a count-only value such as `"3"` returns an int and its next SQL would fail.
+5. The mapper's insert counts are `rows_affected` (Python counted `RETURNING` rows); same numbers.
+
+**NOT RUN / not claimed:**
+- Linux x86_64 and the pinned 1.96.0 toolchain (host 1.98.1 only).
+- A live acceptance-unit transient failure (the two outages hit the mapper and the raw loop; acceptance waited in its acquire). Covered by the PG tests only.
+- A live removal-only answer / A4 recovery (the live reorg again produced removed-plus-added answers); a live payload contradiction; a live header-only block; a live getBlocks error response with failover.
+- A live unresolved/overflow mapping state (the controlled chain had no spend of an unstored output); covered by the PG tests.
+- Python and Rust writers on separate DBs over the same chain (G3/I6): the oracle compares the Rust DB with the node and with the Go API only.
+- The mapper's 10 s stop bound under a long pass (passes were milliseconds); `ConsensusInTransitionalIbdState`; throughput (G6); the final refresh against the squash-merged #55.
+- Python tests still not ported: `test_anticone_order_and_tip_lag_never_report_a_gap` and `test_restart_during_cutover_and_duplicate_overlap` (simulated-clock `run_indexer`), the chain-switch part of `test_acceptance_change_during_backfill`, `test_stealth_row_observed_after_acceptance_takes_selected_chain_state` (D3), `test_source_replaced_while_a_batch_is_in_flight` / `test_failover_never_mixes_chains_or_resets_the_cursor` (by construction, as in I3).
+
+**Left for I5 (owner question 4, not overlapping I4):** `indexer/src/web/*` (unspawned since I1.1) and the two `select_*_details` client methods it uses; `cli` prune/`--ignore-self-sends` fields and `KaspaDbMapper::is_self_send_*`; `checkpoint.rs`; now-unused manifest dependencies (`rand` in the database crate, `tokio-cron-scheduler`, `moka`, `crossbeam-queue` and the web stack in the indexer crate). Removing them changes the nested lockfile, so they go with the I5 build work.
+
+**Open for the owner:**
+1. Deviation 2: re-taking the writer lock after its session ended (nobody else holding it) is what lets the process survive a postgres restart. Is that an acceptable reading of "fence/ownership loss is an invariant violation"? The alternative is to exit on any lock-session end, which makes every database restart an outage.
+2. The retry has no attempt limit (backoff capped at 30 s), so a database that never returns leaves the process alive but not writing, with readiness served from the last committed state. Should there be a ceiling after which it exits, or is an alert on the log enough?
+3. The walk's memory of stored blocks is bounded at 50,000 hashes (about 3 MB). Is that bound acceptable, or should it be tied to the mergeset/anticone size of the profile?
+4. The transient SQLSTATE list (classes 08 and 53, 40001, 40P01, 55P03, 57014, 57P01–57P03, plus I/O and pool timeout) is a judgment. Is anything to be moved between the classes (for example, should 53xxx disk-full be fatal)?
