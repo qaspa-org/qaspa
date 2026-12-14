@@ -315,7 +315,21 @@ class NodeRoleTest(unittest.TestCase):
         self.assert_rejected(proc, dest, "more than the 1024-byte limit")
         proc = run("bash", VERIFY, *args[:1], self.fresh("dest"), *args[2:],
                    env={**os.environ, "QASPA_VERIFY_MAX_BYTES": str(1 << 40)})
-        self.assertEqual(proc.returncode, 0, "a larger value must not raise the cap above the default: " + proc.stderr)
+        self.assertEqual(proc.returncode, 0, "a larger value must still verify a valid artifact: " + proc.stderr)
+        # A larger value does not raise the cap (review 4911462745): an archive declaring 600 MiB (sparse on disk) is
+        # rejected by the default 512 MiB limit under QASPA_VERIFY_MAX_BYTES=2^40. Its first entry is a symlink, so a
+        # verifier that let the override raise the cap would reject it later, for that entry, and never write the bytes.
+        big = self.fresh("big").with_suffix(".tar")
+        link = tarfile.TarInfo("link")
+        link.type, link.linkname = tarfile.SYMTYPE, "x"
+        member = tarfile.TarInfo("big")
+        member.size, member.mode = 600 << 20, 0o644
+        with open(big, "wb") as f:
+            f.write(link.tobuf(tarfile.GNU_FORMAT) + member.tobuf(tarfile.GNU_FORMAT))
+            f.truncate(f.tell() + (600 << 20) + 1024)
+        dest = self.fresh("dest")
+        proc = run("bash", VERIFY, big, dest, *args[2:], env={**os.environ, "QASPA_VERIFY_MAX_BYTES": str(1 << 40)})
+        self.assert_rejected(proc, dest, f"more than the {512 << 20}-byte limit")
 
     @linux_only
     def test_member_limit_is_enforced_while_parsing(self):
