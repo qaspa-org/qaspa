@@ -171,6 +171,12 @@ def apply_virtual_chain_response(s, response, start_hash):
     # are only not fetched yet (a reorg at the tip) are lag, as above.
     if not prefix and response.get("removedChainBlockHashes") and not incomplete and not accepted:
         incomplete = "acceptance_data_incomplete"
+    if not incomplete:
+        # The raw walk waits at a block whose body the source did not serve (BlocksProcessor) and stores nothing
+        # past it, so the history is not complete. Read under the coverage lock, after a concurrent report committed.
+        KeyValueStore.lock_coverage(s)
+        if KeyValueStore.get_in(s, KeyValueStore.RAW_GAP_KEY):
+            incomplete = KeyValueStore.RAW_GAP_REASON
     KeyValueStore.set_coverage("acceptance", incomplete, session=s)
     if incomplete:
         _logger.warning("Incomplete index coverage: %s; preserving the accepted prefix", incomplete)

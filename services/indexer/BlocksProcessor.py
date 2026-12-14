@@ -48,6 +48,23 @@ def _transaction_payload(transaction):
     return binascii.unhexlify(raw)
 
 
+RAW_GAP_KEY, RAW_GAP_REASON = KeyValueStore.RAW_GAP_KEY, KeyValueStore.RAW_GAP_REASON
+
+
+def _body_unavailable(block):
+    """
+    getBlocks serves every block even if only its header is stored (rpc/service get_blocks_call uses
+    get_block_even_if_header_only): a header-only status (verboseData.isHeaderOnly) yields no transactions, and a body
+    deleted under another status yields an empty list too. A valid body always holds its coinbase, so a node block
+    without transactions is not a full observation. Node responses always carry isHeaderOnly (KaspadThread keeps
+    zero-valued fields); a block without the field makes no availability claim and is taken as observed.
+    """
+    verbose = block.get("verboseData") or {}
+    if "isHeaderOnly" not in verbose:
+        return False
+    return bool(verbose["isHeaderOnly"]) or not block.get("transactions")
+
+
 def _topological(response):
     """
     (index, hash) of a getBlocks response, ancestors before descendants. The node appends the sink's anticone in
@@ -93,6 +110,9 @@ class BlocksProcessor(object):
         # Lock for protecting shared state (txs, blocks_to_add, etc.)
         self._state_lock = asyncio.Lock()
 
+        # the block whose body this process last reported unavailable (RAW_GAP_KEY), to write the gap once
+        self._raw_gap = None
+
     async def loop(self, start_point):
         # go through each block added to DAG
         async for block_hash, block in self.blockiter(start_point):
@@ -125,6 +145,10 @@ class BlocksProcessor(object):
             self._add_stealth_outputs(session)
             if self.blocks_to_add:  # raw progress, distinct from the acceptance cursor (restart resumes from that)
                 KeyValueStore.set("raw_last_block_hash", self.blocks_to_add[-1].hash, session=session)
+                gap = KeyValueStore.get_in(session, RAW_GAP_KEY)
+                if gap and any(b.hash == gap for b in self.blocks_to_add):  # its body is stored with this cluster
+                    KeyValueStore.set(RAW_GAP_KEY, "", session=session)
+                    self._raw_gap = None
             session.commit()
         _logger.debug(f'Stored {len(self.blocks_to_add)} blocks and {len(self.txs)} transactions')
 
@@ -157,6 +181,7 @@ class BlocksProcessor(object):
                 daginfo = await self.client.request("getBlockDagInfoRequest", {})
 
             # go through each block and yield, ancestors first (see _topological)
+            gap = None
             for i, _ in _topological(resp["getBlocksResponse"]):
 
                 if not self.synced:
@@ -169,11 +194,26 @@ class BlocksProcessor(object):
                 if _ == low_hash and _ != start_point:
                     continue
 
-                # yield blockhash and it's data
-                yield _, resp["getBlocksResponse"]["blocks"][i]
+                block = resp["getBlocksResponse"]["blocks"][i]
+                if _body_unavailable(block):
+                    if self._body_stored(_):
+                        continue  # proven earlier (its appearances are stored or queued): nothing new to stage
+                    if not (_ == start_point and self._partial_history_anchor(_)):
+                        # A required body is missing: stop before it (later blocks in this order may be its
+                        # descendants) and request the same page again; low_hash does not move past the gap.
+                        gap = _
+                        break
+                    # the start of a partial history: its header anchors the range, its body is before the range
 
+                # yield blockhash and it's data
+                yield _, block
+
+            if gap is not None:
+                self._report_raw_gap(gap)
+                yield None, None  # store the complete prefix; the acceptance pass reports the gap
+                await asyncio.sleep(IDLE_POLL_SECONDS)
             # new low hash is the last hash of previous response
-            if len(resp["getBlocksResponse"].get("blockHashes", [])) > 1:
+            elif len(resp["getBlocksResponse"].get("blockHashes", [])) > 1:
                 low_hash = resp["getBlocksResponse"]["blockHashes"][-1]
             else:
                 yield None, None  # nothing new (also before sync): lets the caller flush a partial cluster
@@ -183,6 +223,33 @@ class BlocksProcessor(object):
             if self.synced:
                 _logger.debug(f'Waiting for the next blocks request. ({len(self.blocks_to_add)}/{CLUSTER_SIZE_SYNCED})')
                 await asyncio.sleep(CLUSTER_WAIT_SECONDS)
+
+    def _body_stored(self, block_hash):
+        """Its body was observed: a valid body holds a coinbase, so an appearance is stored or queued for it."""
+        if any(tb.block_hash == block_hash for tb in self.tx_blocks_to_add):
+            return True
+        with session_maker() as s:
+            return s.execute(select(TransactionBlock.block_hash)
+                             .where(TransactionBlock.block_hash == block_hash).limit(1)).first() is not None
+
+    @staticmethod
+    def _partial_history_anchor(block_hash):
+        """The bound start of a history that does not begin at Genesis (a pruning point)."""
+        return (KeyValueStore.get("history_start_hash") == block_hash
+                and KeyValueStore.get("history_from_genesis") != "true")
+
+    def _report_raw_gap(self, block_hash):
+        """Durably name the unobserved body and mark acceptance coverage incomplete, once per block."""
+        if self._raw_gap == block_hash:
+            return
+        _logger.warning("Block %s is served without its body; raw ingestion waits at the verified boundary for it",
+                        block_hash)
+        check_writer_lock()
+        with session_maker() as session:
+            KeyValueStore.set(RAW_GAP_KEY, block_hash, session=session)
+            KeyValueStore.set_coverage("acceptance", RAW_GAP_REASON, session=session)
+            session.commit()
+        self._raw_gap = block_hash
 
     async def __add_tx_to_queue(self, block_hash, block):
         """
