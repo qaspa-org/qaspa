@@ -108,7 +108,7 @@ fn spawn<S: RawSource + 'static>(
 ) -> tokio::task::JoinHandle<Result<(), RawError>> {
     tokio::spawn(async move {
         let mut walk = RawWalk::new(h(start), None);
-        run_raw(&mut source, &mut walk, &w, &mapper(), &signal, timing, &tokio::sync::Notify::new()).await
+        run_raw(&mut source, &mut walk, &w, w.epoch(), &mapper(), &signal, timing, &tokio::sync::Notify::new()).await
     })
 }
 

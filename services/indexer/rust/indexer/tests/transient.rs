@@ -207,7 +207,7 @@ async fn raw_once(w: &KaspaDbClient) -> Result<(), RawError> {
         stop.request_shutdown();
     });
     let mut walk = RawWalk::new(h(GENESIS), None);
-    let r = run_raw(&mut OnePage(true), &mut walk, w, &mapper(), &signal, timing, &Notify::new()).await;
+    let r = run_raw(&mut OnePage(true), &mut walk, w, w.epoch(), &mapper(), &signal, timing, &Notify::new()).await;
     stopper.abort();
     r
 }

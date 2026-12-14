@@ -5,11 +5,11 @@ use simply_kaspa_cli::cli_args::CliArgs;
 use simply_kaspa_database::client::{KaspaDbClient, SCHEMA_VERSIONS};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_indexer::address_mapping::{MapperLimits, run_mapper};
-use simply_kaspa_indexer::blocks::fetch_blocks::{PoolSource, RawError, RawTiming, RawWalk, SourceLost, run_raw};
+use simply_kaspa_indexer::blocks::fetch_blocks::{PoolSource, RawError, RawTiming, SourceLost, raw_pass};
 use simply_kaspa_indexer::recovery::{Backoff, Retry};
 use simply_kaspa_indexer::settings::QaspaConfig;
 use simply_kaspa_indexer::vars::{
-    DbAnchors, chain_identity, initialize_chain_identity, raw_start, record_coverage, verify_expected_genesis,
+    BoundIdentity, DbAnchors, chain_identity, initialize_chain_identity, record_coverage, verify_expected_genesis,
 };
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::{SHUTDOWN_ACCEPTANCE, final_acceptance, run_acceptance};
 use simply_kaspa_kaspad::manager::{KaspadManager, Rejection, SourceState, bootstrap};
@@ -67,6 +67,12 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
         verify_expected_genesis(&mut c, &expected).await?;
         identity
     };
+    // after the writer lock is taken again, no write commits until this binding is verified again (another writer
+    // may have reset or rebound the index meanwhile)
+    let binding = |network: &str| BoundIdentity { network: network.to_string(), expected_genesis: expected.clone() };
+    if let Some(identity) = &identity {
+        database.verify_binding_on_restore(binding(&identity.network))?;
+    }
 
     // every pooled connection is admitted on itself against the trusted profile and the index position (I1.2)
     let new_pool = || {
@@ -92,6 +98,7 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
             let trust = &config.profile;
             let b = verified_operation(&kaspad_pool, |n| async move { bootstrap(&n.client, trust).await }).await?;
             initialize_chain_identity(&database, &b, &expected).await?;
+            database.verify_binding_on_restore(binding(&b.network))?;
             info!(
                 "Bound the index to {} from {} (from genesis: {}, backfill target DAA {})",
                 b.network, b.start, b.from_genesis, b.target_daa
@@ -227,12 +234,7 @@ async fn follow_raw(
     let mapper = KaspaDbMapper::new(cli_args.clone());
     let mut backoff = Backoff::new(Retry::default());
     loop {
-        let pass = async {
-            let (start, anchor) = raw_start(&mut *database.pool().acquire().await.map_err(read)?).await?;
-            let mut walk = RawWalk::new(start, anchor);
-            run_raw(&mut source, &mut walk, database, &mapper, signal, RawTiming::default(), wake).await
-        };
-        let failed = match pass.await {
+        let failed = match raw_pass(&mut source, database, &mapper, signal, RawTiming::default(), wake).await {
             Ok(()) => {
                 info!("The raw loop stopped: the staged blocks are stored.");
                 return Ok(());

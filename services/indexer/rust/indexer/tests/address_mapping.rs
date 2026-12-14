@@ -99,7 +99,7 @@ async fn accept(db: &TestDb, w: &KaspaDbClient, chain: &[(u8, &[u8])], start: u8
     for _ in 0..20 {
         let before = cursor(db).await;
         let answer = fetch_delta(&mut node, &DbChain(w), RpcHash::from_str(&before).unwrap()).await.unwrap();
-        apply_delta(w, &before, &answer).await.unwrap();
+        apply_delta(w, w.epoch(), &before, &answer).await.unwrap();
         if cursor(db).await == before {
             return;
         }

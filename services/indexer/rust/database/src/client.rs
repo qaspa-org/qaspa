@@ -1,6 +1,8 @@
 use log::{LevelFilter, debug, info, warn};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, Connection, Error, PgConnection, Pool, Postgres};
+use std::future::Future;
+use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,10 +41,18 @@ const HELD_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = '
 
 /// This process's writer ownership: a dedicated server session (never a pool connection) holding WRITER_LOCK_ID. It
 /// ends with the session, also when the process dies (F04). A session that ended while no other session took the lock
-/// (a database restart) is replaced by `restore_writer_lock`; the owner moves to the new session.
+/// (a database restart) is replaced by `restore_writer_lock`; the owner moves to the new session in a new epoch.
 pub struct WriterLock {
-    owner: std::sync::Mutex<Owner>,
+    state: std::sync::Mutex<State>,
     restoring: tokio::sync::Mutex<()>,
+    binding: std::sync::OnceLock<Box<dyn BindingCheck>>,
+}
+
+struct State {
+    owner: Owner,
+    /// Even: the live ownership epoch. Odd: the lock session ended and the lock is being taken again (or was taken
+    /// again and the binding is not re-verified yet); no unit commits until the next even value.
+    generation: u64,
 }
 
 struct Owner {
@@ -52,10 +62,27 @@ struct Owner {
 }
 
 impl WriterLock {
-    fn owner(&self) -> (i32, i64) {
-        let o = self.owner.lock().unwrap();
-        (o.pid, o.backend_start_us)
+    fn owner(&self) -> (i32, i64, u64) {
+        let s = self.state.lock().unwrap();
+        (s.owner.pid, s.owner.backend_start_us, s.generation)
     }
+
+    fn generation(&self) -> u64 {
+        self.state.lock().unwrap().generation
+    }
+}
+
+/// The writer ownership epoch a write unit started under (`KaspaDbClient::epoch`). Everything the unit read or
+/// computed belongs to that epoch: `fence_write` refuses its commit once the writer lock was taken again, because
+/// another writer may have held the lock (and written, or reset the index) in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Epoch(u64);
+
+/// The index binding this process writes under, verified again after the writer lock was taken again and before
+/// any write of the new epoch (owner decision 14 December 2026): another writer may have reset or rebound the index
+/// while this process did not hold the lock. A changed binding is an invariant violation; an unreadable one transient.
+pub trait BindingCheck: Send + Sync {
+    fn verify<'a>(&'a self, c: &'a mut PgConnection) -> Pin<Box<dyn Future<Output = Result<(), Failure>> + Send + 'a>>;
 }
 
 #[derive(Clone)]
@@ -85,7 +112,8 @@ impl KaspaDbClient {
     pub async fn hold_writer_lock(&mut self) -> Result<(), String> {
         let owner = self.take_writer_lock().await?;
         info!("Holding the indexer writer lock (session {})", owner.pid);
-        self.writer = Some(Arc::new(WriterLock { owner: std::sync::Mutex::new(owner), restoring: Default::default() }));
+        let state = std::sync::Mutex::new(State { owner, generation: 0 });
+        self.writer = Some(Arc::new(WriterLock { state, restoring: Default::default(), binding: Default::default() }));
         Ok(())
     }
 
@@ -112,14 +140,30 @@ impl KaspaDbClient {
         Ok(Owner { _session: session, pid, backend_start_us })
     }
 
+    /// The binding `restore_writer_lock` verifies again after taking the lock again (set once, before any task that
+    /// may restore the lock starts). Without one, only the schema range is verified.
+    pub fn verify_binding_on_restore(&self, check: impl BindingCheck + 'static) -> Result<(), String> {
+        let Some(w) = &self.writer else { return Err("no indexer writer lock".into()) };
+        w.binding.set(Box::new(check)).map_err(|_| "the writer binding check is already set".to_string())
+    }
+
+    /// The ownership epoch a write unit starts under: take it before the unit's first read and pass it to
+    /// `fence_write`.
+    pub fn epoch(&self) -> Epoch {
+        Epoch(self.writer.as_ref().map_or(0, |w| w.generation()))
+    }
+
     /// After a transient failure: make sure this process still owns the writer lock. If its lock session ended and no
     /// other session holds the lock (a database restart or a lost connection), take it again on a new session, with
-    /// the same exclusive fence pass as at start. If another session holds it, ownership is lost: an invariant
-    /// violation, never retried. A database that is still unreachable is transient.
+    /// the same exclusive fence pass as at start, in a new epoch: from the moment the session is found ended, every
+    /// unit begun under the old epoch is refused at its fence, and no unit commits until the schema range and the
+    /// binding are verified again (another writer may have held the lock, written or reset the index in between).
+    /// If another session holds the lock, ownership is lost: an invariant violation, never retried. A database that
+    /// is still unreachable is transient.
     pub async fn restore_writer_lock(&self) -> Result<(), Failure> {
         let Some(w) = &self.writer else { return Err(Failure::invariant("no indexer writer lock")) };
         let _one = w.restoring.lock().await;
-        let (pid, start) = w.owner();
+        let (pid, start, generation) = w.owner();
         let owned: bool = sqlx::query_scalar(OWNER_SQL)
             .bind(pid)
             .bind(start)
@@ -127,35 +171,72 @@ impl KaspaDbClient {
             .fetch_one(&self.pool)
             .await
             .map_err(|e| Failure::sql("the writer lock cannot be checked", e))?;
-        if owned {
+        if owned && generation % 2 == 0 {
             return Ok(());
         }
-        let owner = self.take_writer_lock().await.map_err(|f| match f.transient {
-            true => f,
-            false => Failure::invariant(format!("indexer writer lock lost: {f}")),
-        })?;
-        warn!("The writer lock session {pid} ended; holding the indexer writer lock again (session {})", owner.pid);
-        *w.owner.lock().unwrap() = owner;
+        if !owned {
+            // the epoch ends with its session: nothing begun under it commits any more
+            w.state.lock().unwrap().generation |= 1;
+            let owner = self.take_writer_lock().await.map_err(|f| match f.transient {
+                true => f,
+                false => Failure::invariant(format!("indexer writer lock lost: {f}")),
+            })?;
+            warn!("The writer lock session {pid} ended; holding the indexer writer lock again (session {})", owner.pid);
+            w.state.lock().unwrap().owner = owner;
+        }
+        self.verify_binding(w).await?;
+        let mut state = w.state.lock().unwrap();
+        state.generation += 1;
+        info!("Writer epoch {} begins: the binding is verified again; every unit restarts from the durable state", state.generation);
         Ok(())
     }
 
-    /// In a write transaction, just before its commit: hold the write fence shared until the transaction ends and
-    /// check that this process's lock session still owns the writer lock. A transaction checking after ownership
-    /// moved is refused, so a stale writer never commits after its replacement started. Without the lock: refused.
-    /// Refused because another session holds the lock: an invariant violation. Refused because this process's lock
-    /// session ended and nobody holds the lock: transient (`restore_writer_lock` takes it again before a retry).
-    pub async fn fence_write(&self, tx: &mut PgConnection) -> Result<(), Failure> {
+    async fn verify_binding(&self, w: &WriterLock) -> Result<(), Failure> {
+        let mut c = self.pool.acquire().await.map_err(|e| Failure::sql("the index binding cannot be read", e))?;
+        let version: Option<i64> = sqlx::query_scalar("SELECT max(version_id) FROM goose_db_version WHERE is_applied")
+            .fetch_one(&mut *c)
+            .await
+            .map_err(|e| match &e {
+                Error::Database(d) if d.code().as_deref() == Some("42P01") => Failure::invariant("the database schema is gone"),
+                _ => Failure::sql("the database schema version cannot be read", e),
+            })?;
+        if !version.is_some_and(|v| SCHEMA_VERSIONS.contains(&v)) {
+            return Err(Failure::invariant(format!(
+                "database schema version {version:?} changed while the writer lock was not held (supported {SCHEMA_VERSIONS:?})"
+            )));
+        }
+        match w.binding.get() {
+            Some(check) => check.verify(&mut c).await,
+            None => Ok(()),
+        }
+    }
+
+    /// In a write transaction, just before its commit: hold the write fence shared until the transaction ends, then
+    /// check that the unit's epoch is still the live one and that this process's lock session still owns the writer
+    /// lock. A unit begun under an earlier epoch is refused (transient: it is re-read from the durable state), so
+    /// nothing read or computed before the lock was taken again commits. A transaction checking after ownership moved
+    /// is refused, so a stale writer never commits after its replacement started. Without the lock: refused. Refused
+    /// because another session holds the lock: an invariant violation. Refused because this process's lock session
+    /// ended and nobody holds the lock: transient (`restore_writer_lock` takes it again before a retry).
+    pub async fn fence_write(&self, tx: &mut PgConnection, epoch: Epoch) -> Result<(), Failure> {
         let Some(w) = &self.writer else { return Err(Failure::invariant("no indexer writer lock: refusing to commit")) };
         let lost = |e: Error| Failure::sql("indexer writer lock lost: ownership cannot be checked", e);
+        let stale =
+            || Failure::transient("indexer writer epoch ended: the lock was taken again since this unit began; refusing to commit");
         sqlx::query("SELECT pg_advisory_xact_lock_shared($1)").bind(WRITE_FENCE_ID).execute(&mut *tx).await.map_err(lost)?;
-        let (pid, start) = w.owner();
+        let (pid, start, generation) = w.owner();
+        if generation != epoch.0 || generation % 2 == 1 {
+            return Err(stale());
+        }
         let owned: bool =
             sqlx::query_scalar(OWNER_SQL).bind(pid).bind(start).bind(WRITER_LOCK_ID).fetch_one(&mut *tx).await.map_err(lost)?;
         if owned {
             return Ok(());
         }
         let held: bool = sqlx::query_scalar(HELD_SQL).bind(WRITER_LOCK_ID).bind(pid).fetch_one(&mut *tx).await.map_err(lost)?;
-        if held {
+        if held && w.generation() != epoch.0 {
+            Err(stale()) // this process took the lock again meanwhile: the holder is its new session
+        } else if held {
             Err(Failure::invariant("indexer writer lock lost: refusing to commit"))
         } else {
             Err(Failure::transient("indexer writer session ended: refusing to commit until the lock is held again"))

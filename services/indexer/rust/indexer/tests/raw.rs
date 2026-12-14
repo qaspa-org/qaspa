@@ -172,7 +172,7 @@ fn chain() -> Vec<RpcBlock> {
 async fn test_observed_transaction_has_no_monetary_effect() {
     let db = TestDb::new(Some(4)).await;
     let w = writer(&db).await;
-    let stored = cluster(&chain()).commit(&w).await.unwrap();
+    let stored = cluster(&chain()).commit(&w, w.epoch()).await.unwrap();
     assert_eq!(stored, RawCommit { blocks: 4, refetched: 0, new_transactions: 6, new_appearances: 7 });
     // observed rows only: nothing accepted, spent or projected, no chain flag, no acceptance cursor
     for (sql, expected) in [
@@ -199,9 +199,9 @@ async fn test_duplicate_delta_and_duplicate_appearance() {
     let db = TestDb::new(Some(4)).await;
     let w = writer(&db).await;
     let blocks = chain();
-    cluster(&blocks[..2]).commit(&w).await.unwrap();
+    cluster(&blocks[..2]).commit(&w, w.epoch()).await.unwrap();
     // the second appearance of pay arrives in a later cluster, after pay itself is stored
-    let later = cluster(&blocks[2..]).commit(&w).await.unwrap();
+    let later = cluster(&blocks[2..]).commit(&w, w.epoch()).await.unwrap();
     assert_eq!((later.new_transactions, later.new_appearances), (3, 4)); // cb3, cb4, spend; pay is stored
     let pay = hex_of(30);
     let appearances: Vec<String> =
@@ -215,7 +215,7 @@ async fn test_duplicate_delta_and_duplicate_appearance() {
     assert_eq!(count(&db, &format!("SELECT count(*) FROM tx_inputs WHERE transaction_id = '{pay}'")).await, 1);
     // the same response again (a replay from the durable cursor): nothing new, nothing changed
     let before = rows(&db).await;
-    let again = cluster(&blocks).commit(&w).await.unwrap();
+    let again = cluster(&blocks).commit(&w, w.epoch()).await.unwrap();
     assert_eq!(again, RawCommit { blocks: 4, refetched: 4, new_transactions: 0, new_appearances: 0 });
     assert_eq!(rows(&db).await, before);
     db.drop().await;
@@ -226,7 +226,7 @@ async fn test_duplicate_delta_and_duplicate_appearance() {
 async fn test_crash_while_reobserving_accepted_blocks_keeps_their_rows() {
     let db = TestDb::new(Some(4)).await;
     let w = writer(&db).await;
-    cluster(&chain()).commit(&w).await.unwrap();
+    cluster(&chain()).commit(&w, w.epoch()).await.unwrap();
     // acceptance state as acceptance writes it (I3): chain flags, acceptance, spend, projections and the cursor
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "UPDATE blocks SET is_chain_block = TRUE WHERE hash IN ('{b2}', '{b3}');
@@ -251,7 +251,7 @@ async fn test_crash_while_reobserving_accepted_blocks_keeps_their_rows() {
     let accepted = without_progress(rows(&db).await);
     // a restart re-observes from the durable cursor, in other cluster boundaries: no clearing, no reset (B03, Tβ02)
     for (part, last) in [(&chain()[1..3], 3), (&chain()[..], 4)] {
-        cluster(part).commit(&w).await.unwrap();
+        cluster(part).commit(&w, w.epoch()).await.unwrap();
         assert_eq!(without_progress(rows(&db).await), accepted);
         assert_eq!(var(&db, "raw_last_block_hash").await, Some(hex_of(last)));
     }
@@ -264,26 +264,29 @@ async fn test_crash_before_raw_commit() {
     let db = TestDb::new(Some(4)).await;
     let w = writer(&db).await;
     let blocks = chain();
-    cluster(&blocks[..1]).commit(&w).await.unwrap();
+    cluster(&blocks[..1]).commit(&w, w.epoch()).await.unwrap();
     let before = rows(&db).await;
     // the process loses its writer session just before the commit: the fence refuses, nothing is visible (a transient
     // refusal while nobody holds the lock: the lock must be taken again before a retry, I3 follow-up)
     let staged = cluster(&blocks[1..]);
     sqlx::query("SELECT pg_terminate_backend($1)").bind(w.writer_session_pid().unwrap()).execute(&db.pool).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let refused = staged.commit(&w).await.unwrap_err();
+    let refused = staged.commit(&w, w.epoch()).await.unwrap_err();
     assert!(refused.transient && refused.starts_with("indexer writer session ended"), "{refused:?}");
     assert_eq!(rows(&db).await, before);
     // the replacement writer stores the same cluster again (replay from the durable state), exactly once
     let replacement = writer(&db).await;
-    assert_eq!(staged.commit(&replacement).await.unwrap().new_appearances, 6);
+    assert_eq!(staged.commit(&replacement, replacement.epoch()).await.unwrap().new_appearances, 6);
     assert_eq!(count(&db, "SELECT count(*) FROM transaction_blocks").await, 7);
     // a failure in the middle of the unit (a contradicting stored payload) also leaves nothing of the cluster
     let before = rows(&db).await;
     let mut conflicting = blocks[1].clone();
     conflicting.transactions[1].payload = vec![0x02];
     let bad = cluster(&[block(5, &[4], vec![tx(5, true, b"", &[])]), conflicting]);
-    assert_eq!(bad.commit(&replacement).await.unwrap_err(), format!("conflicting payload for stored transaction {}", hex_of(30)));
+    assert_eq!(
+        bad.commit(&replacement, replacement.epoch()).await.unwrap_err(),
+        format!("conflicting payload for stored transaction {}", hex_of(30))
+    );
     assert_eq!(rows(&db).await, before);
     db.drop().await;
 }
@@ -299,7 +302,7 @@ async fn test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobs
         r.into_iter().collect::<std::collections::HashMap<_, _>>()
     };
     let blocks = chain();
-    cluster(&blocks[..1]).commit(&w).await.unwrap();
+    cluster(&blocks[..1]).commit(&w, w.epoch()).await.unwrap();
     // pay was stored by an earlier writer without its payload (unavailable)
     sqlx::query(
         "INSERT INTO transactions (transaction_id, hash, version, lock_time, subnetwork_id, mass) VALUES ($1, 'x', 0, 0, '00', 0)",
@@ -308,7 +311,7 @@ async fn test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobs
     .execute(&db.pool)
     .await
     .unwrap();
-    cluster(&blocks[1..]).commit(&w).await.unwrap();
+    cluster(&blocks[1..]).commit(&w, w.epoch()).await.unwrap();
     let p = payloads().await;
     assert_eq!(p[&hex_of(1)], Some(vec![0x00, 0xff, 0x80, 0x41])); // coinbase payload (miner data), exact bytes
     assert_eq!(p[&hex_of(2)], Some(vec![])); // known empty, not NULL
@@ -319,7 +322,9 @@ async fn test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobs
     let before = rows(&db).await;
     let mut contradicting = blocks[3].clone();
     contradicting.transactions[1].payload = vec![0x09];
-    assert!(cluster(&[contradicting]).commit(&w).await.unwrap_err().starts_with("conflicting payload for stored transaction"));
+    assert!(
+        cluster(&[contradicting]).commit(&w, w.epoch()).await.unwrap_err().starts_with("conflicting payload for stored transaction")
+    );
     assert_eq!(rows(&db).await, before);
     db.drop().await;
 }
@@ -331,12 +336,12 @@ async fn a_stored_gap_body_clears_the_raw_gap_and_raw_progress_never_moves_the_c
     let w = writer(&db).await;
     common::set_vars(&db.pool, &[("raw_body_unavailable_block", &hex_of(3)), ("vspc_last_start_hash", &hex_of(1))]).await;
     let blocks = chain();
-    cluster(&blocks[..2]).commit(&w).await.unwrap();
+    cluster(&blocks[..2]).commit(&w, w.epoch()).await.unwrap();
     assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(hex_of(3))); // its body is still not stored
     let staged = cluster(&blocks[2..]);
     let bodies = StoredBodies { cluster: &staged, database: &w };
     assert_eq!(bodies.stored(&[h(2), h(3), h(9)]).await.unwrap(), [h(2), h(3)].into()); // stored, staged; 9 neither
-    staged.commit(&w).await.unwrap();
+    staged.commit(&w, w.epoch()).await.unwrap();
     assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
     assert_eq!(var(&db, "raw_last_block_hash").await, Some(hex_of(4)));
     assert_eq!(var(&db, "vspc_last_start_hash").await, Some(hex_of(1)));

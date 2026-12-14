@@ -62,6 +62,7 @@ async fn counter(c: &mut PgConnection, key: &str) -> Result<i64, Failure> {
 /// counters can pass an input whose previous output is not stored yet without losing it: the pass that stores that
 /// output maps the input. A previous output outside the indexed history is never stored and its input stays unmapped.
 pub async fn map_once(database: &KaspaDbClient, limits: MapperLimits) -> Result<MappingPass, Failure> {
+    let epoch = database.epoch();
     let mut tx = database.pool().begin().await.map_err(sql)?;
     let (old_in, old_out) = (counter(&mut tx, INPUT_COUNTER_KEY).await?, counter(&mut tx, OUTPUT_COUNTER_KEY).await?);
     let latest_in: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM tx_inputs").fetch_one(&mut *tx).await.map_err(sql)?;
@@ -79,7 +80,7 @@ pub async fn map_once(database: &KaspaDbClient, limits: MapperLimits) -> Result<
     }
     set(&mut tx, INPUT_COUNTER_KEY, &max_in.to_string()).await?;
     set(&mut tx, OUTPUT_COUNTER_KEY, &max_out.to_string()).await?;
-    database.fence_write(&mut tx).await?;
+    database.fence_write(&mut tx, epoch).await?;
     tx.commit().await.map_err(|e| Failure::sql("address mapping commit failed", e))?;
     let caught_up = old_in + limits.batch > max_in && old_out + limits.batch > max_out;
     Ok(MappingPass { inputs, outputs, counters: (max_in, max_out), caught_up, gap })

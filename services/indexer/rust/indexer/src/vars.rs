@@ -2,7 +2,7 @@
 // block_checkpoint/vcp_checkpoint keys are never read or written (their loaders took any read error for "missing",
 // review 4906506348; the separate VCP checkpoint save is replaced by the cursor in the acceptance transaction, I3.2).
 use kaspa_hashes::Hash as KaspaHash;
-use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::client::{BindingCheck, Epoch, KaspaDbClient};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_kaspad::manager::{Anchor, Bootstrap, BoxFuture, IndexAnchors};
 use sqlx::PgConnection;
@@ -128,6 +128,7 @@ pub async fn initialize_chain_identity(database: &KaspaDbClient, b: &Bootstrap, 
             "Genesis-backed history must start at the expected Genesis; partial history needs the expected Genesis",
         ));
     }
+    let epoch = database.epoch();
     let mut tx = database.pool().begin().await.map_err(read_error)?;
     if chain_identity(&mut tx).await?.is_some() {
         return Err("Index identity is already bound".into());
@@ -138,18 +139,18 @@ pub async fn initialize_chain_identity(database: &KaspaDbClient, b: &Bootstrap, 
     set(&mut tx, "expected_genesis_hash", expected).await?;
     set(&mut tx, "backfill_target_daa", &b.target_daa.to_string()).await?;
     set_coverage(&mut tx, "backfill", "backfill_in_progress").await?;
-    database.fence_write(&mut tx).await?;
+    database.fence_write(&mut tx, epoch).await?;
     tx.commit().await.map_err(|e| Failure::sql("index binding commit failed", e))
 }
 
 /// Durably name a block whose body the source does not serve and mark acceptance coverage incomplete, in one fenced
 /// transaction (Python `_report_raw_gap`, #55 930ada68). The raw walk waits at it; acceptance reports the reason
-/// while the key is set.
-pub async fn report_raw_gap(database: &KaspaDbClient, block: &str) -> Result<(), Failure> {
+/// while the key is set. `epoch`: the writer epoch of the walk that found the gap.
+pub async fn report_raw_gap(database: &KaspaDbClient, block: &str, epoch: Epoch) -> Result<(), Failure> {
     let mut tx = database.pool().begin().await.map_err(read_error)?;
     set(&mut tx, RAW_GAP_KEY, block).await?;
     set_coverage(&mut tx, "acceptance", RAW_GAP_REASON).await?;
-    database.fence_write(&mut tx).await?;
+    database.fence_write(&mut tx, epoch).await?;
     tx.commit().await.map_err(|e| Failure::sql("raw gap commit failed", e))
 }
 
@@ -218,10 +219,37 @@ pub fn capabilities(history_start: Option<&str>, from_genesis: bool, gaps: &[Str
 
 /// A coverage change in its own fenced transaction (Python `set_coverage` without a session).
 pub async fn record_coverage(database: &KaspaDbClient, view: &str, reason: &str) -> Result<(), Failure> {
+    let epoch = database.epoch();
     let mut tx = database.pool().begin().await.map_err(read_error)?;
     set_coverage(&mut tx, view, reason).await?;
-    database.fence_write(&mut tx).await?;
+    database.fence_write(&mut tx, epoch).await?;
     tx.commit().await.map_err(|e| Failure::sql("index coverage commit failed", e))
+}
+
+/// The binding this process writes under: verified again after the writer lock was taken again (the database
+/// client's `restore_writer_lock`), before any write of the new epoch. The index must still be bound to the same
+/// network and the configured expected genesis; anything else (an unbound, reset-and-not-rebound or rebound index) is
+/// an invariant violation.
+pub struct BoundIdentity {
+    pub network: String,
+    pub expected_genesis: String,
+}
+
+impl BindingCheck for BoundIdentity {
+    fn verify<'a>(&'a self, c: &'a mut PgConnection) -> BoxFuture<'a, Result<(), Failure>> {
+        Box::pin(async move {
+            let changed =
+                |what: String| Failure::invariant(format!("the index binding changed while the writer lock was not held: {what}"));
+            let identity = chain_identity(&mut *c).await.map_err(|f| if f.transient { f } else { changed(f.message) })?;
+            match identity {
+                None => Err(changed("the index is not bound".into())),
+                Some(i) if i.network != self.network => Err(changed(format!("network {}, bound {}", i.network, self.network))),
+                Some(_) => verify_expected_genesis(c, &self.expected_genesis)
+                    .await
+                    .map_err(|f| if f.transient { f } else { changed(f.message) }),
+            }
+        })
+    }
 }
 
 /// The index position every node connection is classified against (Python `KeyValueStore.anchor`/`block_stored`).

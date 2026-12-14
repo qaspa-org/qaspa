@@ -137,7 +137,7 @@ fn start(w: &KaspaDbClient, raw: PlanRaw, chain: Chain) -> Indexer {
         let (w, signal, wake, mut raw) = (w.clone(), signal.clone(), wake.clone(), raw);
         tokio::spawn(async move {
             let mut walk = RawWalk::new(h(GENESIS), None);
-            run_raw(&mut raw, &mut walk, &w, &mapper(), &signal, fast(), &wake).await
+            run_raw(&mut raw, &mut walk, &w, w.epoch(), &mapper(), &signal, fast(), &wake).await
         })
     };
     let acceptance = {
@@ -238,10 +238,10 @@ async fn test_in_memory_cursor_moves_only_after_commit() {
     // the unit commits but its acknowledgement is lost: the caller never sees the result
     chain.select(SPEND_CHAIN);
     let delta = chain.node.lock().unwrap().delta(B3);
-    let _lost = apply_delta(&w, &hex_of(B3), &Ok(delta.clone())).await;
+    let _lost = apply_delta(&w, w.epoch(), &hex_of(B3), &Ok(delta.clone())).await;
     assert_eq!(accept_once(&mut chain, &w).await.unwrap(), Applied::Nothing { gap: String::new() });
     assert_eq!(chain.asked()[2], h(B4)); // resynced from the durable cursor, not the stale B3
-    assert_eq!(apply_delta(&w, &hex_of(B3), &Ok(delta)).await.unwrap(), Applied::Stale { durable: hex_of(B4) });
+    assert_eq!(apply_delta(&w, w.epoch(), &hex_of(B3), &Ok(delta)).await.unwrap(), Applied::Stale { durable: hex_of(B4) });
     db.drop().await;
 }
 

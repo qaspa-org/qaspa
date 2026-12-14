@@ -23,11 +23,11 @@ fn out(t: u8, i: i32) -> (String, i32) {
 
 /// Apply as if the node answered for the current durable cursor.
 async fn apply(db: &TestDb, w: &KaspaDbClient, d: ChainDelta) -> Applied {
-    apply_delta(w, &cursor(db).await, &Ok(d)).await.unwrap()
+    apply_delta(w, w.epoch(), &cursor(db).await, &Ok(d)).await.unwrap()
 }
 
 async fn apply_from(w: &KaspaDbClient, start: u8, d: ChainDelta) -> Applied {
-    apply_delta(w, &hex_of(start), &Ok(d)).await.unwrap()
+    apply_delta(w, w.epoch(), &hex_of(start), &Ok(d)).await.unwrap()
 }
 
 fn prefix(cursor: u8) -> impl Fn(&Applied) -> bool {
@@ -43,7 +43,7 @@ async fn accept<S: ChainSource>(db: &TestDb, w: &KaspaDbClient, node: &mut S) {
     for _ in 0..20 {
         let before = cursor(db).await;
         let answer = fetch_delta(node, &DbChain(w), RpcHash::from_str(&before).unwrap()).await.unwrap();
-        apply_delta(w, &before, &answer).await.unwrap();
+        apply_delta(w, w.epoch(), &before, &answer).await.unwrap();
         if cursor(db).await == before {
             return;
         }
@@ -290,7 +290,7 @@ async fn test_crash_after_accepted_effects_before_cursor() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let err = apply_delta(&w, &hex_of(GENESIS), &Ok(accepted(&[(B2, &[CB1]), (B3, &[PAY])], &[]))).await.unwrap_err();
+    let err = apply_delta(&w, w.epoch(), &hex_of(GENESIS), &Ok(accepted(&[(B2, &[CB1]), (B3, &[PAY])], &[]))).await.unwrap_err();
     assert!(err.contains("injected at the cursor"), "{err}");
     let s = state(&db).await;
     assert!(s.accepted.is_empty() && s.utxos.is_empty() && s.spent.is_empty() && s.history.is_empty() && s.cursor.is_none());
@@ -302,7 +302,7 @@ async fn test_crash_after_accepted_effects_before_cursor() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let err = apply_delta(&w, &hex_of(GENESIS), &Ok(accepted(&[(B2, &[CB1]), (B3, &[PAY])], &[]))).await.unwrap_err();
+    let err = apply_delta(&w, w.epoch(), &hex_of(GENESIS), &Ok(accepted(&[(B2, &[CB1]), (B3, &[PAY])], &[]))).await.unwrap_err();
     assert!(err.contains("acceptance commit failed"), "{err}");
     assert_eq!(state(&db).await.cursor, None);
     sqlx::raw_sql("DROP TRIGGER fail_commit ON vars").execute(&db.pool).await.unwrap();
@@ -325,9 +325,9 @@ async fn test_a_stale_writer_never_commits_acceptance_after_its_replacement_star
     let mut new = KaspaDbClient::new(&db.url, 2).await.unwrap();
     new.hold_writer_lock().await.unwrap();
     let response = Ok(accepted(&[(B2, &[CB1]), (B3, &[PAY])], &[]));
-    assert!(apply_delta(&old, &hex_of(GENESIS), &response).await.is_err());
+    assert!(apply_delta(&old, old.epoch(), &hex_of(GENESIS), &response).await.is_err());
     assert_eq!(state(&db).await.cursor, None);
-    assert!(prefix(B3)(&apply_delta(&new, &hex_of(GENESIS), &response).await.unwrap()));
+    assert!(prefix(B3)(&apply_delta(&new, new.epoch(), &hex_of(GENESIS), &response).await.unwrap()));
     db.drop().await;
 }
 
@@ -375,7 +375,7 @@ async fn test_incomplete_rpc_never_moves_cursor_or_claims_complete_history() {
         (Ok(mismatched), "acceptance_data_incomplete"),
         (Ok(malformed), "acceptance_data_incomplete"),
     ] {
-        assert_eq!(apply_delta(&w, &hex_of(B2), &answer).await.unwrap(), nothing(reason));
+        assert_eq!(apply_delta(&w, w.epoch(), &hex_of(B2), &answer).await.unwrap(), nothing(reason));
         assert_eq!((state(&db).await, incomplete(&db).await), (before.clone(), reason.to_string()));
     }
     apply(&db, &w, accepted(&[(B3, &[PAY])], &[])).await;
@@ -404,7 +404,7 @@ async fn test_pruned_start_missing_accepted_transaction_keeps_history_unverified
     for (n, p) in [(B2, B1), (B3, B2)] {
         cluster.add_block(&m, &pblock(n, n as u64, p, vec![ptx(150 + n, &[(1, MINER)], &[], true)])).unwrap();
     }
-    cluster.commit(&w).await.unwrap();
+    cluster.commit(&w, w.epoch()).await.unwrap();
     let before = state(&db).await;
     for _ in 0..2 {
         assert_eq!(apply(&db, &w, accepted(&[(B3, &[PAY])], &[])).await, nothing("missing_accepted_transactions"));
@@ -600,7 +600,7 @@ async fn test_a_v2_payload_corroborates_and_never_rewrites_the_observation() {
     ingest(&w, &[B1, B2, B3]).await;
     let mut wrong = accepted(&[(B2, &[CB1]), (B3, &[PAY])], &[]);
     wrong.accepted[0].transactions[0].1 = Some(b"other".to_vec());
-    let err = apply_delta(&w, &hex_of(GENESIS), &Ok(wrong)).await.unwrap_err();
+    let err = apply_delta(&w, w.epoch(), &hex_of(GENESIS), &Ok(wrong)).await.unwrap_err();
     assert!(err.contains("contradicts its observed payload"), "{err}");
     assert!(state(&db).await.accepted.is_empty() && state(&db).await.cursor.is_none());
     sqlx::query("UPDATE transactions SET payload = NULL WHERE transaction_id = $1").bind(hex_of(CB1)).execute(&db.pool).await.unwrap();

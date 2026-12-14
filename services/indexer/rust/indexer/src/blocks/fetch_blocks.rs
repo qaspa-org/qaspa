@@ -4,12 +4,12 @@
 //! (F15, F16, B02; header-only handling #55 930ada68). Upstream's block cache, sync-lag probe and the two queues
 //! (blocks, transactions) are gone: one walk feeds one raw unit (I2.2).
 use crate::blocks::process_blocks::{RawCluster, StoredBodies};
-use crate::vars::report_raw_gap;
+use crate::vars::{raw_start, report_raw_gap};
 use deadpool::managed::{Object, Pool, PoolError};
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
 use log::{info, warn};
-use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::client::{Epoch, KaspaDbClient};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_kaspad::manager::{KaspadManager, Rejection, SourceState};
 use simply_kaspa_mapping::mapper::KaspaDbMapper;
@@ -196,8 +196,10 @@ impl Recent {
 /// alternates between the sink and a block of the sink's anticone, and each of those pages serves blocks already
 /// stored (`past(sink) \ past(low)` plus the anticone): Python and I2 re-staged and re-stored them at every poll. A
 /// block is immutable by hash and its whole observation was committed with it, so storing it again in the same walk
-/// writes nothing new: it is not staged again. Blocks stored by an earlier process, or before a lost source, are
-/// not remembered, so each walk still re-observes them once (payload fill of a stored NULL, idempotent replay).
+/// writes nothing new: it is not staged again. Blocks stored by an earlier process, before a lost source or in an
+/// earlier writer epoch are not remembered, so each walk still re-observes them once (payload fill of a stored NULL,
+/// idempotent replay). The memory is only valid in the writer epoch the walk started under (`run_raw`): another
+/// writer may have reset the index while this process did not hold the lock.
 pub struct RawWalk {
     pub low: RpcHash,
     start: RpcHash,
@@ -355,12 +357,13 @@ async fn store(
     cluster: &mut RawCluster,
     walk: &mut RawWalk,
     database: &KaspaDbClient,
+    epoch: Epoch,
     gap: &mut Option<RpcHash>,
 ) -> Result<(), RawError> {
     if cluster.is_empty() {
         return Ok(());
     }
-    let done = cluster.commit(database).await?;
+    let done = cluster.commit(database, epoch).await?;
     let last = cluster.blocks.last().map(|b| b.timestamp).unwrap_or_default();
     info!(
         "Stored {} blocks ({} re-fetched), {} new transactions, {} new appearances. Last block: {}",
@@ -384,10 +387,16 @@ async fn store(
 /// durable cursor) and returns it; a stop request stores the staged cluster and returns `Ok`, also while a page
 /// request is in flight. A refused observation or an invariant violation of a write is fatal. `wake` is notified after every commit and at every idle or gap poll, so
 /// acceptance retries the stored prefix without waiting for a later block (Python `on_commited`; F31, B08).
+/// `epoch` is the writer epoch `walk`'s start was read under: the walk's staged cluster and its memory of stored
+/// blocks are derived from the database in that epoch, so every write of the walk is fenced against it. Once the
+/// writer lock was taken again (another writer may have reset the index meanwhile) its writes are refused as
+/// transient, and the caller starts a new walk from the durable cursor (`raw_pass`).
+#[allow(clippy::too_many_arguments)]
 pub async fn run_raw<S: RawSource>(
     source: &mut S,
     walk: &mut RawWalk,
     database: &KaspaDbClient,
+    epoch: Epoch,
     mapper: &KaspaDbMapper,
     signal: &SignalHandler,
     timing: RawTiming,
@@ -397,14 +406,14 @@ pub async fn run_raw<S: RawSource>(
     loop {
         let mut stop = signal.subscribe();
         if signal.is_shutdown() {
-            return store(&mut cluster, walk, database, &mut gap).await;
+            return store(&mut cluster, walk, database, epoch, &mut gap).await;
         }
         let bodies = StoredBodies { cluster: &cluster, database };
         let next = tokio::select! {
             page = walk.next(source, &bodies) => Some(page),
             _ = stop.recv() => None, // the in-flight request is dropped; nothing of it was staged
         };
-        let Some(page) = next else { return store(&mut cluster, walk, database, &mut gap).await };
+        let Some(page) = next else { return store(&mut cluster, walk, database, epoch, &mut gap).await };
         let page = page?; // a lost source: the staged cluster is dropped with this call
         // every block of the page is staged already (or the walk stored it, so it is not handed out): nothing new
         let nothing_new = page.blocks.iter().all(|b| cluster.has_block(&b.header.hash.to_string()));
@@ -412,7 +421,7 @@ pub async fn run_raw<S: RawSource>(
             cluster.add_block(mapper, block).map_err(RawError::Fatal)?;
             let size = if walk.synced { timing.cluster_synced } else { timing.cluster_initial };
             if cluster.len() >= size || cluster.queued_at.is_some_and(|t| t.elapsed() >= timing.max_queue) {
-                store(&mut cluster, walk, database, &mut gap).await?;
+                store(&mut cluster, walk, database, epoch, &mut gap).await?;
                 wake.notify_one();
             }
         }
@@ -420,13 +429,13 @@ pub async fn run_raw<S: RawSource>(
             && gap != Some(block)
         {
             warn!("Block {block} is served without its body; raw ingestion waits at the verified boundary for it");
-            report_raw_gap(database, &block.to_string()).await?;
+            report_raw_gap(database, &block.to_string(), epoch).await?;
             gap = Some(block);
         }
         if matches!(page.end, PageEnd::Idle | PageEnd::Gap(_)) || nothing_new {
             // nothing new (also a page of blocks this walk staged or stored already), or a missing body: store the
             // complete prefix now and let acceptance retry, then poll again
-            store(&mut cluster, walk, database, &mut gap).await?;
+            store(&mut cluster, walk, database, epoch, &mut gap).await?;
             wake.notify_one();
             signal.pause(timing.idle_poll).await;
         }
@@ -434,4 +443,24 @@ pub async fn run_raw<S: RawSource>(
             signal.pause(timing.cluster_wait).await;
         }
     }
+}
+
+/// One raw pass from the durable state (Python `SourceFollower` start/reconnect): the writer epoch is taken first,
+/// then the durable cursor is read and a new walk, remembering nothing, runs under that epoch. A pass that ends with
+/// a transient failure, including a write refused because the writer lock was taken again, leaves nothing staged or
+/// remembered; the caller recovers the lock and starts another pass.
+pub async fn raw_pass<S: RawSource>(
+    source: &mut S,
+    database: &KaspaDbClient,
+    mapper: &KaspaDbMapper,
+    signal: &SignalHandler,
+    timing: RawTiming,
+    wake: &Notify,
+) -> Result<(), RawError> {
+    let epoch = database.epoch();
+    let mut c = database.pool().acquire().await.map_err(|e| Failure::sql("index metadata cannot be read", e))?;
+    let (start, anchor) = raw_start(&mut c).await?;
+    drop(c);
+    let mut walk = RawWalk::new(start, anchor);
+    run_raw(source, &mut walk, database, epoch, mapper, signal, timing, wake).await
 }

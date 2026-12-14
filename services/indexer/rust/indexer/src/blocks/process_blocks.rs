@@ -8,7 +8,7 @@ use crate::vars::{RAW_GAP_KEY, get, set};
 use indexmap::{IndexMap, IndexSet};
 use kaspa_rpc_core::{RpcBlock, RpcHash};
 use log::info;
-use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::client::{Epoch, KaspaDbClient};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_database::models::block::Block;
 use simply_kaspa_database::models::block_parent::BlockParent;
@@ -105,8 +105,9 @@ impl RawCluster {
     /// stored is cleared) become durable together or not at all, behind the writer fence. Nothing monetary is
     /// written: acceptance owns spend, UTXO, address and chain state (F18). A stored transaction keeps its rows;
     /// only a payload stored as unavailable is filled, and a contradicting payload refuses the whole cluster.
-    /// `Ok` only after the commit: the caller clears the cluster then (ACK after commit, F17).
-    pub async fn commit(&self, database: &KaspaDbClient) -> Result<RawCommit, Failure> {
+    /// `Ok` only after the commit: the caller clears the cluster then (ACK after commit, F17). `epoch`: the writer
+    /// epoch the walk that staged the cluster started under; a cluster staged under an earlier epoch is refused.
+    pub async fn commit(&self, database: &KaspaDbClient, epoch: Epoch) -> Result<RawCommit, Failure> {
         let e = |e: sqlx::Error| Failure::sql("raw cluster write failed", e);
         let hashes: Vec<String> = self.blocks.iter().map(|b| b.hash.clone()).collect();
         let mut tx = database.pool().begin().await.map_err(e)?;
@@ -141,7 +142,7 @@ impl RawCluster {
                 set(&mut tx, RAW_GAP_KEY, "").await?; // its body is stored with this cluster
             }
         }
-        database.fence_write(&mut tx).await?;
+        database.fence_write(&mut tx, epoch).await?;
         tx.commit().await.map_err(|e| Failure::sql("raw cluster commit failed", e))?;
         if refetched > 0 {
             info!("Re-fetched {refetched} already stored blocks (of {} in this cluster)", hashes.len());

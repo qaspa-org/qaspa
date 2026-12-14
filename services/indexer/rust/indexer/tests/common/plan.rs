@@ -167,7 +167,7 @@ pub async fn ingest(w: &KaspaDbClient, names: &[u8]) {
     for n in names {
         cluster.add_block(&m, &plan[n]).unwrap();
     }
-    cluster.commit(w).await.unwrap();
+    cluster.commit(w, w.epoch()).await.unwrap();
 }
 
 /// The durable acceptance cursor: the last applied chain block, else the bound history start.

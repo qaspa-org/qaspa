@@ -12,7 +12,7 @@ use crate::virtual_chain::add_chain_blocks::set_chain_blocks;
 use crate::virtual_chain::fetch_virtual_chain::{AcceptingBlock, ChainAnswer, ChainSource, DbChain, fetch_delta};
 use crate::virtual_chain::remove_chain_blocks::unaccept_blocks;
 use log::{debug, error, info, warn};
-use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::client::{Epoch, KaspaDbClient};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_database::query::insert::select_transaction_payloads;
 use sqlx::PgConnection;
@@ -175,13 +175,14 @@ pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswe
 /// One fenced acceptance unit: `apply_answer` in its own READ COMMITTED transaction, fenced against a successor and
 /// committed (Python: caller's `commit`). `Ok` only after the commit; a stale answer writes nothing. On an error the
 /// outcome is read from the database by the next request, which always starts at the durable cursor (F34, I3.3).
-pub async fn apply_delta(database: &KaspaDbClient, start: &str, answer: &ChainAnswer) -> Result<Applied, Failure> {
+/// `epoch`: the writer epoch under which `start` was read; an answer read under an earlier epoch is refused.
+pub async fn apply_delta(database: &KaspaDbClient, epoch: Epoch, start: &str, answer: &ChainAnswer) -> Result<Applied, Failure> {
     let mut tx = database.pool().begin().await.map_err(sql_error)?;
     let applied = apply_answer(&mut tx, start, answer, MAX_ACCEPTED_BLOCKS_PER_BATCH).await?;
     if let Applied::Stale { .. } = applied {
         return Ok(applied); // rolled back: nothing was written
     }
-    database.fence_write(&mut tx).await?;
+    database.fence_write(&mut tx, epoch).await?;
     tx.commit().await.map_err(|e| Failure::sql("acceptance commit failed", e))?;
     Ok(applied)
 }
@@ -192,11 +193,12 @@ pub async fn apply_delta(database: &KaspaDbClient, start: &str, answer: &ChainAn
 /// only after the commit (I3.3; F31, F34, B13). A failed unit is `RawError::Database` when transient (nothing of it
 /// committed; the caller retries from the durable cursor) and `Fatal` on an invariant violation.
 pub async fn accept_once<S: ChainSource>(source: &mut S, database: &KaspaDbClient) -> Result<Applied, RawError> {
+    let epoch = database.epoch();
     let mut c = database.pool().acquire().await.map_err(|e| Failure::sql("index metadata cannot be read", e))?;
     let start = chain_identity(&mut c).await?.ok_or(RawError::Fatal("the index is not bound".into()))?.cursor;
     drop(c);
     let answer = fetch_delta(source, &DbChain(database), start).await?;
-    let applied = apply_delta(database, &start.to_string(), &answer).await?;
+    let applied = apply_delta(database, epoch, &start.to_string(), &answer).await?;
     if let Applied::Prefix { cursor, blocks, removed, accepted, .. } = &applied {
         info!("Applied {blocks} chain blocks ({removed} transactions unaccepted, {accepted} accepted); cursor {cursor}");
     }

@@ -24,7 +24,7 @@ async fn writer(db: &TestDb) -> KaspaDbClient {
 async fn fenced_write(c: &KaspaDbClient, key: &str) -> Result<(), String> {
     let mut tx = c.pool().begin().await.unwrap();
     sqlx::query("INSERT INTO vars (key, value) VALUES ($1, 'x')").bind(key).execute(&mut *tx).await.unwrap();
-    c.fence_write(&mut tx).await?;
+    c.fence_write(&mut tx, c.epoch()).await?;
     tx.commit().await.map_err(|e| e.to_string())
 }
 
@@ -40,7 +40,7 @@ async fn test_a_second_indexer_process_is_refused() {
     let mut second = KaspaDbClient::new(&db.url, 2).await.unwrap();
     assert_eq!(second.hold_writer_lock().await.unwrap_err(), "another indexer process is writing this database");
     assert_eq!(
-        second.fence_write(&mut db.pool.acquire().await.unwrap()).await.unwrap_err(),
+        second.fence_write(&mut db.pool.acquire().await.unwrap(), second.epoch()).await.unwrap_err(),
         "no indexer writer lock: refusing to commit"
     );
     drop(first);
@@ -76,7 +76,7 @@ async fn test_a_replacement_waits_for_a_write_already_past_its_ownership_check()
     let old = writer(&db).await;
     let mut tx = old.pool().begin().await.unwrap();
     sqlx::query("INSERT INTO vars (key, value) VALUES ('in_flight', 'x')").execute(&mut *tx).await.unwrap();
-    old.fence_write(&mut tx).await.unwrap(); // checked while still the owner, not yet committed
+    old.fence_write(&mut tx, old.epoch()).await.unwrap(); // checked while still the owner, not yet committed
     sqlx::query("SELECT pg_terminate_backend($1)").bind(old.writer_session_pid().unwrap()).execute(&db.pool).await.unwrap();
     let url = db.url.clone();
     let replacement = tokio::spawn(async move {
