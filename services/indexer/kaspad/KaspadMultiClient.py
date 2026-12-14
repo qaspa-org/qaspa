@@ -19,6 +19,14 @@ class SessionChanged(Exception):
     """The peer on an operation's stream is not the verified session, or the session was invalidated meanwhile."""
 
 
+class ErrorResponse(Exception):
+    """A verified endpoint answered a request that another verified endpoint may serve with an error response."""
+
+
+# Requests whose error response counts as a failed attempt, so the next attempt prefers another verified endpoint: a
+# getBlocks page one verified node rejects (e.g. it pruned the GHOSTDAG data of the low hash) may be served by another.
+FAILOVER_ON_ERROR = frozenset({"getBlocksRequest"})
+
 # bounded attempts of one verified operation, each on a new stream, with a growing pause between them
 ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.3
@@ -222,6 +230,7 @@ class KaspadMultiClient(object):
         discarded and the whole operation is retried on a new stream (bounded, with backoff); then it fails closed.
         """
         tried = []  # endpoints whose attempt failed: the next attempt prefers another verified endpoint
+        rejected = None  # the last error response an attempt received, if any
         for attempt in range(ATTEMPTS):
             if attempt:
                 await asyncio.sleep(RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1))
@@ -243,8 +252,14 @@ class KaspadMultiClient(object):
             except KaspadCommunicationError as exc:
                 _logger.warning("kaspad %s:%s stream failed during %s (%s); reverifying", k.kaspad_host,
                                 k.kaspad_port, what, exc)
+            except ErrorResponse as exc:
+                rejected = exc
+                _logger.warning("kaspad %s:%s rejected %s (%s); trying another verified endpoint", k.kaspad_host,
+                                k.kaspad_port, what, exc)
             tried.append(k)
             await self.initialize_all()
+        if rejected is not None:  # every attempt was answered with an error: the caller sees the last one
+            raise NoAvailableKaspadError(f"No verified kaspad served {what}: {rejected}")
         raise NoAvailableKaspadError(f"No stable verified kaspad for {what} ({self.status or 'session_changed'})")
 
     async def request(self, command, params=None, timeout=60):
@@ -253,7 +268,15 @@ class KaspadMultiClient(object):
             # No endpoint was usable at the last pass. Lagging, unknown and unavailable states are transient:
             # reclassify before refusing, so an endpoint that has caught up is verified and used again.
             await self.initialize_all()
-        return await self._operation(command, lambda request: request(command, params), timeout=timeout)
+
+        async def body(request):
+            response = await request(command, params)
+            if command in FAILOVER_ON_ERROR:
+                error = (response.get(command.replace("Request", "Response")) or {}).get("error")
+                if error:
+                    raise ErrorResponse(error.get("message", error) if isinstance(error, dict) else error)
+            return response
+        return await self._operation(command, body, timeout=timeout)
 
     async def notify(self, command, params, callback):
         return await self.__get_kaspad().notify(command, params, callback)
