@@ -81,6 +81,22 @@ func TestLandingSampledBPS(t *testing.T) {
 	}
 }
 
+func TestIndexedRateSmoothsBatchCommitsAndShowsRealStalls(t *testing.T) {
+    var rate indexedRate
+    start := time.Unix(1000, 0)
+    samples := []uint64{100, 100, 109, 109, 118, 118, 127}
+    for i, count := range samples {
+        got := rate.observe(1, count, start.Add(time.Duration(i)*3*time.Second))
+        if i < 4 && got != nil { t.Fatalf("rate should warm up: %v", *got) }
+        if i >= 4 && (got == nil || *got <= 0) { t.Fatalf("batch created false zero at %d: %v", i, got) }
+    }
+    for i := 7; i <= 12; i++ { rate.observe(1, 127, start.Add(time.Duration(i)*3*time.Second)) }
+    got := rate.observe(1, 127, start.Add(39*time.Second))
+    if got == nil || *got != 0 { t.Fatalf("sustained stall should be zero: %v", got) }
+    if rate.observe(2, 200, start.Add(42*time.Second)) != nil { t.Fatal("new epoch must warm up") }
+    if rate.observe(2, 1, start.Add(45*time.Second)) != nil { t.Fatal("count regression must reset") }
+}
+
 func TestLandingCacheRejectsOldEpoch(t *testing.T) {
     now := time.Unix(100, 0)
     connection := uint64(1)
