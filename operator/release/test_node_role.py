@@ -288,6 +288,15 @@ class NodeRoleTest(unittest.TestCase):
         self.assertFalse((dest.parent / Path(escape).name).exists())
 
     @linux_only
+    def test_option_like_destination_is_removed_on_rejection(self):
+        """Review 4911462753: a relative DEST starting with "-" is still removed, and the footer says so."""
+        work = self.fresh("dash-cwd")
+        work.mkdir()
+        proc = run("bash", VERIFY, self.tar, "-dest", "0" * 64, self.commit, "pq-devnet", cwd=work)
+        self.assert_rejected(proc, work / "-dest", "trust-anchor mismatch")
+        self.assertTrue(proc.stderr.strip().endswith("; -dest removed"), proc.stderr)
+
+    @linux_only
     def test_compressed_tar_is_rejected_before_extraction(self):
         """Review of ddad64ba, P2-6: only the sealer's plain tar is read; no decompression."""
         import gzip

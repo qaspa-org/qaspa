@@ -11,7 +11,8 @@
 #
 # Exit 0: DEST is the verified, read-only artifact; the last stdout line is
 #   NODE_ROLE=VERIFIED <commit> profile <name> operator_profile <p> seal <seal> db <n>
-# Exit 1: rejected; DEST removed; the last stderr line is NODE_ROLE=REJECTED <reason>.
+# Exit 1: rejected; DEST removed (the line says so, or that it could not be); the last stderr line is
+#   NODE_ROLE=REJECTED <reason>.
 # Exit 2: usage.
 #
 # Same extraction and seal rules as verify_bundle in services/release-bundle/RUNBOOK.md section 1, except that this
@@ -43,8 +44,10 @@ verify_node_role() (
         exit 1
     fi
     # From here on any failure removes DEST; the REJECTED line is the last stderr line.
-    trap 'status=$?; if [ "$status" != 0 ]; then chmod -R u+w "$destination" 2>/dev/null; rm -rf "$destination"
-        echo "NODE_ROLE=REJECTED ${reason:-unexpected failure (exit $status)}; $archive is not node role $commit with seal $seal; $destination removed" >&2; fi' EXIT
+    # `--`: DEST is a path even when it starts with "-"; the footer says whether it is really gone (review 4911462753).
+    trap 'status=$?; if [ "$status" != 0 ]; then chmod -R u+w -- "$destination" 2>/dev/null || true
+        if rm -rf -- "$destination"; then removed="$destination removed"; else removed="$destination could NOT be removed; remove it before reusing it"; fi
+        echo "NODE_ROLE=REJECTED ${reason:-unexpected failure (exit $status)}; $archive is not node role $commit with seal $seal; $removed" >&2; fi' EXIT
     [ -f "$archive" ] || fail "no such artifact: $archive"
     out=$(python3 -I - "$archive" "$destination" <<'PY'
 import os
