@@ -76,9 +76,13 @@ try:
         dirs = set()
         for member in members:
             parts = tuple(part for part in PurePosixPath(member.name).parts if part not in ("", "."))
-            dirs.update(parts[:i] for i in range(1, len(parts) + (1 if member.isdir() else 0)))
-        if len(dirs) > MAX_DIRS:
-            raise SystemExit(f"artifact would create {len(dirs)} directories, more than {MAX_DIRS}")
+            depth = len(parts) - (0 if member.isdir() else 1)
+            # Depth first, then the running count: prefixes cost memory quadratic in depth (review 4907728799).
+            if depth > MAX_DIRS:
+                raise SystemExit(f"artifact path nests {depth} directories, more than {MAX_DIRS}")
+            dirs.update(parts[:i] for i in range(1, depth + 1))
+            if len(dirs) > MAX_DIRS:
+                raise SystemExit(f"artifact would create at least {len(dirs)} directories, more than {MAX_DIRS}")
         fs = os.statvfs(root)
         if fs.f_bavail * fs.f_frsize < declared + len(dirs) * DIR_COST + RESERVE:
             raise SystemExit(f"not enough space for {declared} bytes plus a {RESERVE}-byte reserve under {root}")

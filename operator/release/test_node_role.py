@@ -322,6 +322,17 @@ class NodeRoleTest(unittest.TestCase):
         self.assertFalse(dest.exists())
 
     @linux_only
+    def test_deep_path_is_rejected_before_its_prefixes_are_built(self):
+        """Review 4907728799: one zero-byte member nesting thousands of directories is rejected by its depth."""
+        def deep(members):
+            info = tarfile.TarInfo("/".join(["d"] * 8000) + "/x")
+            info.size, info.mode = 0, 0o644
+            return [(info, b"")] + members
+        proc, dest = self.verify(self.tampered(deep))
+        self.assert_rejected(proc, dest, "nests 8000 directories, more than 256")
+        self.assertFalse(dest.exists())
+
+    @linux_only
     def test_wrong_commit_is_rejected(self):
         proc, dest = self.verify(self.tar, None, "0" * 40)
         self.assert_rejected(proc, dest, "is not the expected " + "0" * 40)
