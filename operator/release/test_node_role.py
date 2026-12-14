@@ -288,6 +288,69 @@ class NodeRoleTest(unittest.TestCase):
         # Extraction is rooted at DEST: "../escape-PID" would land next to it (review 6323590102).
         self.assertFalse((dest.parent / Path(escape).name).exists())
 
+    # The verifier's python3, wrapped by an audit hook that logs every file write, mkdir and chmod under DEST.
+    WRITE_HOOK = """
+import os, sys
+def install(dest, log):
+    def hook(event, args):
+        if event not in ("open", "os.mkdir", "os.chmod") or not args:
+            return
+        if not isinstance(args[0], (str, bytes, os.PathLike)):
+            return
+        flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+        if event == "open" and not (set(str(args[1] or "")) & set("wxa+")
+                                    or flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)):
+            return
+        path = os.path.realpath(os.fsdecode(args[0]))
+        if path.startswith(dest + os.sep):
+            log.write(f"{event} {path}\\n")
+            log.flush()
+    sys.addaudithook(hook)
+install(os.path.realpath(os.environ["QASPA_TEST_DEST"]), open(os.environ["QASPA_TEST_WRITE_LOG"], "a"))
+del install
+exec(compile(sys.stdin.read(), "<stdin>", "exec"))
+"""
+
+    def verify_logging_writes(self, tar):
+        """Run the verifier with python3 replaced by a shim that logs writes under DEST; returns (proc, dest, log)."""
+        shim, dest, log = self.fresh("write-shim"), self.fresh("dest"), self.fresh("writes")
+        shim.mkdir()
+        log.write_text("")
+        (shim / "hook.py").write_text(self.WRITE_HOOK)
+        real = shutil.which("python3")
+        # The verifier runs `python3 -I - ARGS` with the program on stdin; the shim keeps ARGS and that stdin.
+        (shim / "python3").write_text(f'#!/bin/sh\n[ "$1" = -I ] && [ "$2" = - ] || exit 99\nshift 2\n'
+                                      f'exec {real} -I -c "$(cat {shim}/hook.py)" "$@"\n')
+        os.chmod(shim / "python3", 0o755)
+        env = {**os.environ, "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}", "QASPA_TEST_DEST": str(dest),
+               "QASPA_TEST_WRITE_LOG": str(log)}
+        proc = run("bash", VERIFY, tar, dest, self.seal, self.commit, "pq-devnet", env=env)
+        return proc, dest, log.read_text().splitlines()
+
+    @linux_only
+    def test_write_log_records_a_valid_extraction(self):
+        """The write log used below sees the files a valid artifact writes, so an empty log means nothing written."""
+        proc, dest, writes = self.verify_logging_writes(self.tar)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(f"open {os.path.realpath(dest)}/built-cli/kaspad", writes)
+
+    @linux_only
+    def test_later_invalid_member_rejects_before_any_write(self):
+        """Review 4912855365: every member is validated before the first is written, so valid members followed by
+        an invalid one (a symlink, a duplicate) leave nothing written under DEST before the rejection."""
+        def link(members):
+            info = tarfile.TarInfo("zz-link")
+            info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            return members + [(info, None)]
+        def duplicate(members):
+            return members + [m for m in members if m[0].name == "built-cli/kaspad"]
+        for edit, reason in ((link, "unsupported artifact entry: zz-link"),
+                             (duplicate, "duplicate artifact path: built-cli/kaspad")):
+            with self.subTest(reason=reason):
+                proc, dest, writes = self.verify_logging_writes(self.tampered(edit))
+                self.assert_rejected(proc, dest, reason)
+                self.assertEqual(writes, [], "members were written before the archive was rejected")
+
     @linux_only
     def test_option_like_destination_is_verified(self):
         """Review 4912122122: a valid artifact at a relative DEST starting with "-" verifies and is made read-only."""

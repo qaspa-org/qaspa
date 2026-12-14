@@ -4,10 +4,11 @@
 #   verify-node-role.sh TAR DEST SEAL COMMIT [PROFILE]
 #
 # SEAL and COMMIT are the out-of-band QASPA_EXPECT_SEAL (SHA-256 of artifact-inputs.sha256) and QASPA_EXPECT_COMMIT.
-# DEST must not exist. Extraction writes only regular files and directories (no links, absolute or `..` paths,
-# duplicates); then the seal is compared with SEAL, every file is checked against it, the seal must list every
-# file, and the manifest is checked -- all before anything from the artifact is executed. Nothing from DEST is ever
-# sourced, imported or run here. Needs bash, coreutils, GNU find and python3 (stdlib only, isolated mode).
+# DEST must not exist. Every member is validated before any is written; extraction writes only regular files and
+# directories (no links, absolute or `..` paths, duplicates); then the seal is compared with SEAL, every file is
+# checked against it, the seal must list every file, and the manifest is checked -- all before anything from the
+# artifact is executed. Nothing from DEST is ever sourced, imported or run here. Needs bash, coreutils, GNU find and
+# python3 (stdlib only, isolated mode).
 #
 # Exit 0: DEST is the verified, read-only artifact; the last stdout line is
 #   NODE_ROLE=VERIFIED <commit> profile <name> operator_profile <p> seal <seal> db <n>
@@ -95,6 +96,9 @@ try:
             raise SystemExit(f"not enough space for {declared} bytes plus a {RESERVE}-byte reserve under {root}")
         if fs.f_files and fs.f_favail < len(members) + len(dirs) + 1024:
             raise SystemExit(f"not enough free inodes under {root} for {len(members)} entries and {len(dirs)} directories")
+        # Every member is validated before the first one is written (review 4912855365): a later invalid entry
+        # rejects the archive with nothing extracted.
+        plan = []
         for member in members:
             name = PurePosixPath(member.name)
             if name.is_absolute() or ".." in name.parts:
@@ -110,7 +114,8 @@ try:
             if relative in seen:
                 raise SystemExit(f"duplicate artifact path: {member.name}")
             seen.add(relative)
-            target = root / relative
+            plan.append((member, root / relative))
+        for member, target in plan:
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
                 continue
