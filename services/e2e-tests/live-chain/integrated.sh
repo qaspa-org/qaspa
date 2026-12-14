@@ -777,7 +777,8 @@ for name in ("p1", "p3"):  # the last recipient (bob's "final" address) received
     print(json.dumps({k: str(plan[name][k]) for k in ("txid", "to", "amount", "fee")}))
 PY
     browser_qualification "$A_RPC" || { tests_failed=$((tests_failed + 1)); return 1; }
-    tests_executed=$((tests_executed + 9)); tests_passed=$((tests_passed + 9))
+    # browser_qualification (browser.sh) passes only with exactly 4 live and 6 checkpoint tests, all expected
+    tests_executed=$((tests_executed + 10)); tests_passed=$((tests_passed + 10))
 }
 
 # ======================================================================================================================
