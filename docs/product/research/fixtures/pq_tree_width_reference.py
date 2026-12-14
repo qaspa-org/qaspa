@@ -50,6 +50,8 @@ def root(records, digest):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Research receipt requires enabled assertions; run without -O or PYTHONOPTIMIZE")
     digest = hasher("BLAKE2b-256")
     txid = bytes(range(32))
     r1 = record(txid, 0, 0x0102030405060708, 100000000, 1)
@@ -80,7 +82,8 @@ def main():
         times = []
         for _ in range(3):
             start = time.perf_counter()
-            assert root(shuffled, digest) == expected
+            actual = root(shuffled, digest)
+            assert actual == expected
             times.append((time.perf_counter() - start) * 1000)
         results.append(dict(profile=profile, root_bytes=len(expected), root=expected.hex(), median_ms=round(statistics.median(times), 3), min_ms=round(min(times), 3), max_ms=round(max(times), 3), checks=4))
     print(json.dumps(dict(records=N, repeats=3, t32_source_vectors=4, variants=results), indent=2))
