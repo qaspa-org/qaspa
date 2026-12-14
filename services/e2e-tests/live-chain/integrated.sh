@@ -474,7 +474,13 @@ wallet_after_reorg() {
     session g3 alice "$NODE_URL" "pq open alice" "opened alice" "pq status $op_pr" "^operation $ID [a-z]" \
         "pq keys list" "batch 0" "pq balance" "^balance total="
     balance_matches_node g3
-    echo "   wallet reports pr $(op_state g3 "$op_pr"); its balance equals the node's view"
+    # the wallet's acceptance bit must equal A's selected chain (the node the wallet uses); no particular
+    # non-accepted state is required, but a stale "accepted" while pr is off the selected chain fails
+    local state on_chain=false; state=$(op_state g3 "$op_pr")
+    accepted_on A "$PR" && on_chain=true
+    [ "$([ "$state" = accepted ] && echo true || echo false)" = "$on_chain" ] \
+        || fail "wallet reports pr $state, but pr accepted on A's selected chain is $on_chain"
+    echo "   wallet reports pr $state (selected chain accepted: $on_chain); its balance equals the node's view"
 }
 
 reaccept_pr() {
