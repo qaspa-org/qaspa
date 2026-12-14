@@ -73,7 +73,10 @@ def fingerprint(kind, value):
             raise Refused("not a normalized absolute path")
         r = sudo("stat", "-c", "%F %d:%i", "--", value, check=False)
         if r.returncode != 0:
-            return None
+            # Only a confirmed nonexistence is absence; any other inspection error keeps the entry for a retry.
+            if "No such file or directory" in r.stderr or "Not a directory" in r.stderr:
+                return None
+            raise Refused(f"cannot inspect: {r.stderr.strip() or 'stat exit ' + str(r.returncode)}")
         if sudo("realpath", "--", value).stdout.strip() != value:
             raise Refused("a path component is a symbolic link")
         ftype, ident = r.stdout.strip().rsplit(" ", 1)
@@ -106,6 +109,15 @@ def fingerprint(kind, value):
     raise Refused(f"unknown kind {kind!r}")
 
 
+def residue(kind, recorded):
+    """A user entry's recorded home that still exists after the account is gone (userdel can remove the account and
+    fail on the home); None when there is none."""
+    if kind != "user" or "home:" not in (recorded or ""):
+        return None
+    home = recorded.split("home:", 1)[1]
+    return home if sudo("test", "-e", home, check=False).returncode == 0 else None
+
+
 def admissible(kind, value, fp):
     """Namespace rules for removal; raises Refused."""
     if kind not in KINDS:
@@ -134,7 +146,12 @@ def remove(kind, value, fp):
         sudo("chmod", "-R", "u+w", "--", value, check=False)
         sudo("rm", "-rf", "--one-file-system", "--", value)
     elif kind == "unit":
-        sudo("systemctl", "stop", value, check=False)
+        stop = sudo("systemctl", "stop", value, check=False)
+        state = sh("systemctl", "show", value, "-p", "ActiveState", "-p", "Job", check=False).stdout
+        stopped = re.search(r"^ActiveState=(inactive|failed)$", state, re.M) is not None
+        if (stop.returncode != 0 and not stopped) or re.search(r"^Job=[1-9]", state, re.M):
+            # The fragment and its recorded fingerprint stay, so a later cleanup can retry.
+            raise Refused(f"the unit did not stop ({stop.stderr.strip()}; {' '.join(state.split())}); fragment kept")
         if sh("systemctl", "is-enabled", value, check=False).stdout.strip() == "enabled":
             sudo("systemctl", "disable", value)
         sudo("rm", "-f", "--", fp.split(" ", 1)[0])
@@ -224,6 +241,8 @@ def main(argv):
             try:
                 admissible(kind, value, recorded)
                 now = fingerprint(kind, value)
+                if now is None and residue(kind, recorded):
+                    raise Refused(f"the account is gone but its recorded home {residue(kind, recorded)} remains")
                 if now is None:
                     out["result"] = "absent"
                 elif now != recorded:
@@ -250,6 +269,8 @@ def main(argv):
                 kind, value, recorded = e.get("kind"), e.get("value"), e.get("fp")
                 try:
                     now = fingerprint(kind, value)
+                    if now is None and residue(kind, recorded):
+                        now = f"account gone, home remains: {residue(kind, recorded)}"
                 except Refused as err:
                     now = f"unverifiable: {err}"
                 if now is not None and (kind != "process" or now == recorded):

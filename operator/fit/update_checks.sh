@@ -81,7 +81,14 @@ unrec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_
 SCR=$(mktemp -d /var/tmp/qaspa-fit-update.XXXXXXXX)
 rec dir "$SCR"
 chmod 0755 "$SCR"
+REINSTALL_DIRS=() # the reinstall fixtures' parents: removed on any exit, not only after their checks passed
 cleanup() {
+    local d
+    for d in "${REINSTALL_DIRS[@]}"; do
+        if [[ "$d" == /var/tmp/qaspa-fit-reinstall.* ]] && sudo -n test -d "$d"; then
+            sudo -n chmod -R u+w "$d" && sudo -n rm -rf -- "$d" && unrec dir "$d"
+        fi
+    done
     if [[ "$SCR" == /var/tmp/qaspa-fit-update.* ]] && [ -d "$SCR" ]; then
         sudo -n chmod -R u+w "$SCR" && sudo -n rm -rf -- "$SCR" && unrec dir "$SCR"
     fi
@@ -413,6 +420,7 @@ s5c=$("$H" status || true)
 pass "5c) a failed B whose restart of A fails (test-only QASPA_OPERATOR_FAULT=restore-a-start) is uncertain (exit 5); the record keeps update.stage=restoring (to the synthetic B, with the error) and status shows it; A's unit installed, stopped"
 # Admission while the recovery is unresolved: a same-A reinstall and an update to another artifact are refused unchanged.
 a_parent=$(mktemp -d /var/tmp/qaspa-fit-reinstall.XXXXXXXX)
+REINSTALL_DIRS+=("$a_parent")
 rec dir "$a_parent"
 sudo -n bash "$NODE_BINS/$A_COMMIT/verify-node-role.sh" "$A_TAR" "$a_parent/a" "$A_SEAL" "$A_COMMIT" pq-devnet >/dev/null \
     || fail "5c) A's verifier rejected A for the reinstall attempt"
@@ -484,6 +492,7 @@ done
 pass "6) publication faults (Cockpit page, then helper link) each give final/failed with the record on A at stage finalizing; B keeps running"
 # Review 4900754771: while the update is unfinished, a same-A reinstall is refused and changes nothing.
 a_parent=$(mktemp -d /var/tmp/qaspa-fit-reinstall.XXXXXXXX)
+REINSTALL_DIRS+=("$a_parent")
 rec dir "$a_parent"
 a_dest=$a_parent/a
 sudo -n bash "$NODE_BINS/$A_COMMIT/verify-node-role.sh" "$A_TAR" "$a_dest" "$A_SEAL" "$A_COMMIT" pq-devnet >/dev/null \

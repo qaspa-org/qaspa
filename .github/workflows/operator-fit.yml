@@ -19,6 +19,8 @@ on:
     branches: [feat/operator-onboarding]
     paths:
       - 'operator/**'
+      - 'testnet/miner_agent/**'
+      - 'testing/fixtures/pq_mining_h2_payout.json'
       - '.github/workflows/operator-fit.yml'
 
 permissions:
@@ -187,9 +189,11 @@ jobs:
           # tries to read /home/runner/.config and the login fails with 401.
           grep -n '^XDG_' /etc/environment | tee "$EVIDENCE/runner-image-environment-adjustment.txt" || true
           sudo sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment
+          # Each account is recorded right after it exists, so a later failure cannot leave an unrecorded one.
           sudo useradd --create-home --shell /bin/bash --groups sudo qaspa-fit-admin
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" user qaspa-fit-admin || { sudo userdel -r qaspa-fit-admin; exit 1; }
           sudo useradd --create-home --shell /bin/bash qaspa-fit-viewer
-          for u in qaspa-fit-admin qaspa-fit-viewer; do python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" user "$u"; done
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" user qaspa-fit-viewer || { sudo userdel -r qaspa-fit-viewer; exit 1; }
           printf 'qaspa-fit-admin:%s\nqaspa-fit-viewer:%s\n' "$admin_pw" "$viewer_pw" | sudo chpasswd
           { echo "FIT_ADMIN_PASSWORD=$admin_pw"; echo "FIT_VIEWER_PASSWORD=$viewer_pw"; } >> "$GITHUB_ENV"
           { id qaspa-fit-admin; id qaspa-fit-viewer; sudo -l -U qaspa-fit-admin | tail -n 3 || true; sudo -l -U qaspa-fit-viewer 2>&1 | tail -n 1 || true; } | tee "$EVIDENCE/accounts.txt"
@@ -254,9 +258,12 @@ jobs:
           payout=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout_address"])' testing/fixtures/pq_mining_h2_payout.json)
           sed -e "s|@MINER_BIN@|/opt/qaspa-fit/bin|g" -e "s|@PAYOUT@|$payout|g" operator/fit/qaspa-fit-miner.service \
             | sudo tee /etc/systemd/system/qaspa-fit-miner.service > /dev/null
-          sudo systemctl daemon-reload
+          # Registered once systemd can identify the fragment and before it is started; a failed reload or
+          # registration removes the fragment again.
+          unregistered() { sudo rm -f /etc/systemd/system/qaspa-fit-miner.service; sudo systemctl daemon-reload; exit 1; }
+          sudo systemctl daemon-reload || unregistered
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" unit qaspa-fit-miner.service || unregistered
           sudo systemctl enable --now qaspa-fit-miner.service
-          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" unit qaspa-fit-miner.service
       - name: Injected failure (manual dispatch with inject_failure=fit only)
         if: inputs.inject_failure == 'fit'
         run: |
@@ -564,9 +571,12 @@ jobs:
           payout=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout_address"])' testing/fixtures/pq_mining_h2_payout.json)
           sed -e "s|@MINER_BIN@|/opt/qaspa-fit/bin|g" -e "s|@PAYOUT@|$payout|g" operator/fit/qaspa-fit-miner.service \
             | sudo tee /etc/systemd/system/qaspa-fit-miner.service > /dev/null
-          sudo systemctl daemon-reload
+          # Registered once systemd can identify the fragment and before it is started; a failed reload or
+          # registration removes the fragment again.
+          unregistered() { sudo rm -f /etc/systemd/system/qaspa-fit-miner.service; sudo systemctl daemon-reload; exit 1; }
+          sudo systemctl daemon-reload || unregistered
+          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" unit qaspa-fit-miner.service || unregistered
           sudo systemctl enable --now qaspa-fit-miner.service
-          python3 -I operator/fit/run_manifest.py add "$QASPA_FIT_RUN_DIR" unit qaspa-fit-miner.service
       - name: Injected failure (manual dispatch with inject_failure=update only)
         if: inputs.inject_failure == 'update'
         run: |
