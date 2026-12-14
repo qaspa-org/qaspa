@@ -62,9 +62,12 @@ export class KgiRenderer {
         });
         // The non-interactive preview must not swallow a native touch scroll.
         if (!interactive) {
+            // Preview has no selection/drag handlers. Keep it out of native
+            // pointer hit testing so Pixi cannot intercept a page swipe.
             const interaction = this.app.renderer.plugins.interaction;
             if (interaction) interaction.autoPreventDefault = false;
             canvas.style.touchAction = "pan-y";
+            canvas.style.pointerEvents = "none";
         }
         canvas.addEventListener("pointermove", this.onPointerFeedback);
         canvas.addEventListener("pointerleave", this.onPointerFeedback);
