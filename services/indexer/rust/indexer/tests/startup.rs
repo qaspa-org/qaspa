@@ -14,7 +14,7 @@ const GENESIS: &str = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d0
 /// Runs the indexer with only the given environment; returns its exit code and combined log. If it reaches the wait
 /// for a verified node (none is reachable here), it is stopped with SIGTERM there.
 fn indexer(db_url: &str, env: &[(&str, &str)], args: &[&str]) -> (i32, String) {
-    indexer_until(db_url, env, args, &["No verified kaspad yet"])
+    indexer_until(db_url, env, args, &["No verified synced indexed node yet"])
 }
 
 /// As `indexer`, but SIGTERM is sent only once the log holds every one of `markers`.
@@ -168,10 +168,15 @@ async fn without_a_verified_node_nothing_is_written_and_sigterm_stops_the_wait()
     assert!(code == 0 && log.contains("Shutdown requested while no endpoint was usable; nothing was indexed."), "{log}");
     // every endpoint is named with its own original error under the most specific state
     assert!(
-        log.contains("No verified kaspad yet (unavailable: no verified kaspad on the indexed chain (127.0.0.1:1 unavailable: "),
+        log.contains(
+            "No verified synced indexed node yet (unavailable: no verified kaspad on the indexed chain (127.0.0.1:1 unavailable: "
+        ),
         "{log}"
     );
     assert!(log.contains("; 127.0.0.1:2 unavailable: "), "{log}");
+    // I5.2: the Python writer's summary line, which the pilot and the live-chain scripts read
+    assert!(log.contains("No usable kaspad: {'127.0.0.1:1': 'unavailable', '127.0.0.1:2': 'unavailable'}"), "{log}");
+    assert!(!log.contains("Indexer loop ready") && !log.contains("Start hash:"), "{log}");
     assert_eq!(db.snapshot().await, before);
     db.drop().await;
 }
@@ -201,7 +206,10 @@ async fn test_a_refused_start_mutates_nothing_before_the_binding_is_checked() {
         let before = db.snapshot().await;
         let (code, log) = indexer(&db.url, &[], &[]);
         assert!(code == 1 && log.contains(reason), "{log}");
-        assert!(!log.contains("No verified kaspad") && !log.contains("Kaspad 127.0.0.1"), "refused before any node request: {log}");
+        assert!(
+            !log.contains("No verified synced indexed node") && !log.contains("No usable kaspad") && !log.contains("Kaspad 127.0.0.1"),
+            "refused before any node request: {log}"
+        );
         assert_eq!(db.snapshot().await, before);
         assert_eq!(db.vars().await.len(), vars.len());
         db.drop().await;
@@ -269,7 +277,7 @@ async fn a_bound_index_maps_its_stored_backlog_while_no_node_is_verified() {
         w.hold_writer_lock().await.unwrap();
         common::plan::ingest(&w, &[common::plan::B1, common::plan::B2]).await;
     }
-    let (code, log) = indexer_until(&db.url, &[], &[], &["No verified kaspad yet", "Mapped "]);
+    let (code, log) = indexer_until(&db.url, &[], &[], &["No verified synced indexed node yet", "Mapped "]);
     assert!(code == 0 && log.contains("nothing was indexed"), "{log}");
     let mapped: i64 = sqlx::query_scalar("SELECT count(*) FROM tx_id_address_mapping").fetch_one(&db.pool).await.unwrap();
     assert!(mapped > 0, "{log}");

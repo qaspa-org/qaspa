@@ -310,12 +310,21 @@ impl KaspadManager {
                 states.remove(host);
             }
             Some(r) if states.insert(host.to_string(), r.state) != Some(r.state) => match r.state {
-                SourceState::WrongChain | SourceState::UnknownIdentity => error!("Refusing kaspad {host}: {r}; it is not used"),
+                // "not on the indexed chain": the Python writer's wording, which RUNBOOK.md and the live-chain scripts read
+                SourceState::WrongChain => error!("Refusing kaspad {host}: not on the indexed chain ({r}); it is not used"),
+                SourceState::UnknownIdentity => error!("Refusing kaspad {host}: {r}; it is not used"),
                 _ => warn!("Kaspad {host} not usable: {r}"),
             },
             Some(_) => {}
         }
     }
+}
+
+/// Every endpoint's state in configuration order, as the Python writer's `No usable kaspad: {...}` line (a Python dict
+/// literal) that the pilot and the live-chain scripts read.
+fn no_usable(hosts: &[String], states: &HashMap<String, SourceState>) -> String {
+    let state = |h: &String| states.get(h).copied().unwrap_or(SourceState::Unavailable).as_str();
+    format!("{{{}}}", hosts.iter().map(|h| format!("'{h}': '{}'", state(h))).collect::<Vec<_>>().join(", "))
 }
 
 async fn connect_grpc(host: String) -> Result<GrpcClient, String> {
@@ -331,8 +340,9 @@ impl Manager for KaspadManager {
 
     async fn create(&self) -> Result<Self::Type, Self::Error> {
         let first = self.next.load(Ordering::SeqCst);
+        let admitted = admit_first(&self.hosts, first, connect_grpc, &self.trust, &*self.anchors, |h, r| self.note(h, r)).await;
         let (index, client) =
-            admit_first(&self.hosts, first, connect_grpc, &self.trust, &*self.anchors, |h, r| self.note(h, r)).await?;
+            admitted.inspect_err(|_| error!("No usable kaspad: {}", no_usable(&self.hosts, &self.states.lock().unwrap())))?;
         let epoch = self.epochs.fetch_add(1, Ordering::SeqCst) + 1;
         info!("Using kaspad {} (epoch {epoch}): {} identity verified on this connection", self.hosts[index], self.trust.name);
         Ok(Arc::new(VerifiedNode { client, host: self.hosts[index].clone(), epoch, index }))
@@ -680,6 +690,18 @@ mod tests {
         let node = Fake::good();
         node.connected.store(false, Ordering::SeqCst);
         assert_eq!(state(node, Index::at(h(5), Some(50))).await, Err(SourceState::Unavailable));
+    }
+
+    #[test]
+    fn the_no_usable_summary_lists_every_endpoint_in_order_like_the_python_writer() {
+        // I5.2: pilot.sh and integrated.sh read `No usable kaspad: {'host:port': 'state', ...}`
+        let hosts = ["127.0.0.1:2".to_string(), "127.0.0.1:1".to_string(), "127.0.0.1:3".to_string()];
+        let states =
+            HashMap::from([("127.0.0.1:1".to_string(), SourceState::Lagging), ("127.0.0.1:2".to_string(), SourceState::WrongChain)]);
+        assert_eq!(
+            no_usable(&hosts, &states),
+            "{'127.0.0.1:2': 'wrong_chain', '127.0.0.1:1': 'lagging', '127.0.0.1:3': 'unavailable'}"
+        );
     }
 
     #[tokio::test]

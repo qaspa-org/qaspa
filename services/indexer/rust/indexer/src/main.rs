@@ -97,6 +97,8 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
             // history start, genesis proof and sink target are read together on one verified connection
             let trust = &config.profile;
             let b = verified_operation(&kaspad_pool, |n| async move { bootstrap(&n.client, trust).await }).await?;
+            // the operator marker of the Python writer (RUNBOOK start-indexer waits for it): bootstrap proved it
+            info!("Node has the expected genesis {expected}.");
             initialize_chain_identity(&database, &b, &expected).await?;
             database.verify_binding_on_restore(binding(&b.network))?;
             info!(
@@ -116,6 +118,9 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
     };
     // raw replay and acceptance both start at the durable accepted cursor (or the bound history start), I1.3
     info!("Start hash: {cursor}; verified kaspad for the bound index");
+    // the Python writer's marker, kept for its consumers (run.sh, integrated.sh, pilot.sh `indexer_ready`): the
+    // SIGTERM/SIGINT handlers are installed and the identity check passed; TERM/KILL may be sent from here on
+    info!("Indexer loop ready.");
     // acceptance runs beside the raw walk, woken after every raw commit and idle poll (Python main/SourceFollower)
     let wake = Arc::new(Notify::new());
     let mut acceptance = {
@@ -304,11 +309,11 @@ async fn verified_node(
                 _ => return Err(r.to_string()),
             },
             Err(PoolError::Backend(r)) => {
-                info!("No verified kaspad yet ({r}). Waiting...");
+                info!("No verified synced indexed node yet ({r}). Waiting...");
                 r.state
             }
             Err(e) => {
-                info!("No verified kaspad yet ({e}). Waiting...");
+                info!("No verified synced indexed node yet ({e}). Waiting...");
                 SourceState::Unavailable
             }
         };
