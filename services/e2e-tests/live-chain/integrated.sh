@@ -65,6 +65,7 @@ BROWSER_PORT=$((BASE + 184)); WRONG_BROWSER_PORT=$((BASE + 185))
 NODES="A=127.0.0.1:$A_RPC,B=127.0.0.1:$B_RPC,C=127.0.0.1:$C_RPC"
 ports=($A_RPC $A_P2P $A_BORSH $B_RPC $B_P2P $C_RPC $C_P2P $C_P2P_ALONE $WRONG_RPC $((WRONG_RPC + 1)) $API_PORT
     $WRONG_API_PORT $SOCKET_PORT $WRONG_NODE_API_PORT $BROWSER_PORT $WRONG_BROWSER_PORT)
+# a free port here is not ownership of its next listener: cleanup signals only the process groups this run spawned
 for port in "${ports[@]}"; do
     if lsof -ti "tcp:$port" -sTCP:LISTEN >/dev/null 2>&1; then echo "port $port is already in use" >&2; exit 2; fi
 done
@@ -84,23 +85,13 @@ OBSERVER_PYTHON=$PYTHON
 NODE_GRPC="127.0.0.1:$A_RPC"
 # shellcheck source=/dev/null
 source "$here/lib.sh"
+# shellcheck source=procs.sh
+source "$live/procs.sh"
 # shellcheck source=browser.sh
 source "$live/browser.sh"
 
 sanitize() { sed -e "s/$PW/<redacted>/g" -e 's#://[^/@]*@#://<credentials>@#g'; }
 
-# stop_pids pid...: TERM, at most 15s to exit, then KILL; never waits unbounded on a process that ignores TERM
-stop_pids() {
-    local p alive
-    for p in "$@"; do kill -TERM "$p" 2>/dev/null || true; done
-    for _ in $(seq 30); do
-        alive=0
-        for p in "$@"; do kill -0 "$p" 2>/dev/null && alive=1; done
-        [ "$alive" = 0 ] && break
-        sleep 0.5
-    done
-    for p in "$@"; do kill -KILL "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
-}
 finish() {
     local status=$?
     set +e
@@ -110,9 +101,8 @@ finish() {
         echo "== FAIL in step: $current_step (exit $status); diagnostics:"
         for f in indexer nodeA nodeB nodeC; do [ -f "$work/$f.log" ] && { echo "-- $f.log"; tail -n 40 "$work/$f.log" | sanitize; }; done
     fi
+    # every started process leads its own group (spawn): its descendants, e.g. react-router-serve's server, go with it
     [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"
-    # react-router-serve runs in a child of the started process: stop whatever still listens on this run's ports
-    for port in "${ports[@]}"; do lsof -ti "tcp:$port" -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null; done
     [ -n "$socket_container" ] && docker logs "$socket_container" >"$work/socket-server.log" 2>&1
     [ -n "$socket_container" ] && docker rm -f "$socket_container" >/dev/null 2>&1
     docker rm -f "$ctr" >/dev/null 2>&1
@@ -175,9 +165,9 @@ node_rpc() { case $1 in A) echo "$A_RPC" ;; B) echo "$B_RPC" ;; C) echo "$C_RPC"
 start_node() { # name p2p_port [kaspad args]: same profile, its own appdir; data persists across restarts
     local n=$1 p2p=$2 extra=(); shift 2
     [ "$n" = A ] && extra=(--rpclisten-borsh=127.0.0.1:$A_BORSH)
-    "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+    spawn "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
         --appdir="$work/node$n" --rpclisten=127.0.0.1:"$(node_rpc "$n")" --listen=127.0.0.1:"$p2p" \
-        ${extra[@]+"${extra[@]}"} "$@" >>"$work/node$n.log" 2>&1 &
+        ${extra[@]+"${extra[@]}"} "$@" >>"$work/node$n.log" 2>&1
     eval "pid_$n=$!"
     pids+=($!)
     wait_for "$NODE_START_DEADLINE" "node $n rpc" lc dag "127.0.0.1:$(node_rpc "$n")"
@@ -200,8 +190,8 @@ virtual_daa() { lc dag "127.0.0.1:$(node_rpc "$1")" | cut -d' ' -f2; }
 
 # --- mining ---
 start_miner() { # node
-    "$MINER_BIN" --node-url "grpc://127.0.0.1:$(node_rpc "$1")" --payout-address "$PAYOUT" --threads 2 --target-bps 1 \
-        --stats-port 0 >>"$work/miner.log" 2>&1 &
+    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$(node_rpc "$1")" --payout-address "$PAYOUT" --threads 2 --target-bps 1 \
+        --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
 }
@@ -227,7 +217,7 @@ use_db() { # url: the database the indexer, checks and browser phase use from no
 }
 use_db "$DATABASE_URL"
 start_indexer() {
-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
+    spawn in_dir "$services/indexer" "${indexer_env[@]}" "$PYTHON" main.py >>"$work/indexer.log" 2>&1
     indexer=$!
     pids+=($indexer)
 }
@@ -237,8 +227,8 @@ indexed() { # the durable acceptance cursor equals node A's sink
 }
 api_env=(env HOST=127.0.0.1 KASPAD_ENABLED=true RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
 start_api() { # port db genesis node_rpc
-    "${api_env[@]}" DATABASE_URL="$2" PORT="$1" EXPECTED_GENESIS_HASH="$3" KASPAD_RPC_ADDRESS="127.0.0.1:$4" \
-        "$work/api" >>"$work/api-$1.log" 2>&1 &
+    spawn "${api_env[@]}" DATABASE_URL="$2" PORT="$1" EXPECTED_GENESIS_HASH="$3" KASPAD_RPC_ADDRESS="127.0.0.1:$4" \
+        "$work/api" >>"$work/api-$1.log" 2>&1
     eval "api_$1=$!"
     pids+=($!)
     wait_for 30 "api $1 up" curl -fsS "http://127.0.0.1:$1/ping"
@@ -246,7 +236,7 @@ start_api() { # port db genesis node_rpc
 stop_api() { local p; eval "p=\$api_$1"; stop_pids "$p"; }
 ready() { curl -fsS "http://127.0.0.1:$API_PORT/ready"; }
 start_recorder() {
-    node "$live/socket-recorder.mjs" "http://127.0.0.1:$SOCKET_PORT" "$work/socket.jsonl" >>"$work/socket-recorder.log" 2>&1 &
+    spawn node "$live/socket-recorder.mjs" "http://127.0.0.1:$SOCKET_PORT" "$work/socket.jsonl" >>"$work/socket-recorder.log" 2>&1
     pids+=($!)
 }
 connects() { local c; c=$(grep -c '"type":"connect"' "$work/socket.jsonl" 2>/dev/null) || true; echo "${c:-0}"; }
@@ -573,16 +563,16 @@ with engine.connect() as c:
 }
 
 wrong_chain_refused() {
-    "$KASPAD_BIN" --simnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+    spawn "$KASPAD_BIN" --simnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
         --appdir="$work/wrong-node" --rpclisten=127.0.0.1:$WRONG_RPC --listen=127.0.0.1:$((WRONG_RPC + 1)) \
-        >"$work/wrong-node.log" 2>&1 &
+        >"$work/wrong-node.log" 2>&1
     local wrong=$!
     pids+=($wrong)
     wait_for "$NODE_START_DEADLINE" "wrong-chain node rpc" lc dag "127.0.0.1:$WRONG_RPC"
     local before after
     before=$(db_fingerprint "$RESTORED_URL")
-    (cd "$services/indexer" && exec env KASPAD_HOST_1="127.0.0.1:$WRONG_RPC" ENABLE_STEALTH_INDEXING=false \
-        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" "$PYTHON" main.py) >"$work/indexer-wrong.log" 2>&1 &
+    spawn in_dir "$services/indexer" env KASPAD_HOST_1="127.0.0.1:$WRONG_RPC" ENABLE_STEALTH_INDEXING=false \
+        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" "$PYTHON" main.py >"$work/indexer-wrong.log" 2>&1
     local p=$!
     pids+=($p)
     wait_for "$REFUSAL_DEADLINE" "indexer refuses the wrong-chain endpoint" \
@@ -618,8 +608,8 @@ with engine.connect() as c:
 start_indexer_on() { # log endpoint...: an indexer on the current database with only these endpoints, in this order
     local log=$1 i=1 e hosts=(); shift
     for e in "$@"; do hosts+=("KASPAD_HOST_$i=$e"); i=$((i + 1)); done
-    (cd "$services/indexer" && exec env "${hosts[@]}" ENABLE_STEALTH_INDEXING=false \
-        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "$PYTHON" main.py) >>"$work/$log" 2>&1 &
+    spawn in_dir "$services/indexer" env "${hosts[@]}" ENABLE_STEALTH_INDEXING=false \
+        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "$PYTHON" main.py >>"$work/$log" 2>&1
     indexer=$!
     pids+=($indexer)
 }

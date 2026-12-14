@@ -43,18 +43,9 @@ work=$(mktemp -d)
 pids=()
 h4_receipt=""
 node_bin="$KASPAD_BIN"
-# stop_pids pid...: TERM, at most 15s to exit, then KILL; never waits unbounded on a process that ignores TERM
-stop_pids() {
-    local p alive
-    for p in "$@"; do kill -TERM "$p" 2>/dev/null || true; done
-    for _ in $(seq 30); do
-        alive=0
-        for p in "$@"; do kill -0 "$p" 2>/dev/null && alive=1; done
-        [ "$alive" = 0 ] && break
-        sleep 0.5
-    done
-    for p in "$@"; do kill -KILL "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
-}
+# spawn, stop_pids: every started process leads its own process group; cleanup signals only those groups
+# shellcheck source=procs.sh
+source "$here/procs.sh"
 socket_container=""
 SOCKET_PORT=$((API_PORT + 2))
 cleanup() {
@@ -97,9 +88,9 @@ fi
 
 echo "== node: pq-devnet-1, rpc 127.0.0.1:$RPC_PORT, appdir $work/node"
 start_node() { # (re)starts the node on its own appdir
-    "$node_bin" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+    spawn "$node_bin" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
         --appdir="$work/node" --rpclisten=127.0.0.1:$RPC_PORT --listen=127.0.0.1:$P2P_PORT \
-        >>"$work/node.log" 2>&1 &
+        >>"$work/node.log" 2>&1
     node_pid=$!
     pids+=($node_pid)
     wait_for 60 "node rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$RPC_PORT"
@@ -107,8 +98,8 @@ start_node() { # (re)starts the node on its own appdir
 start_node
 
 echo "== mining ${MINE_SECONDS}s to $PAYOUT_ADDRESS"
-"$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
-    --target-bps 1 --stats-port 0 >"$work/miner.log" 2>&1 &
+spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
+    --target-bps 1 --stats-port 0 >"$work/miner.log" 2>&1
 miner=$!
 pids+=($miner)
 sleep "$MINE_SECONDS"
@@ -127,7 +118,7 @@ indexer_env=(env KASPAD_HOST_1="127.0.0.1:$RPC_PORT" SQL_URI="$DATABASE_URL" ENA
 run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s) or KILL (crash)
     local stop=$1 log_start
     log_start=$(($(wc -c <"$work/indexer.log" 2>/dev/null || echo 0) + 1)) # this run's part of the appended log
-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
+    spawn in_dir "$services/indexer" "${indexer_env[@]}" "$PYTHON" main.py >>"$work/indexer.log" 2>&1
     local p=$!
     pids+=($p)
     (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
@@ -160,9 +151,9 @@ fi
 echo "== api: /ready, balance, UTXOs, transaction, wrong configured genesis and wrong live node"
 # The wrong-node API must use the correct indexed DB and expected genesis, but a separate real simnet node.
 wrong_rpc=$((RPC_PORT + 20))
-"$KASPAD_BIN" --simnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+spawn "$KASPAD_BIN" --simnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
     --appdir="$work/wrong-node" --rpclisten=127.0.0.1:$wrong_rpc --listen=127.0.0.1:$((wrong_rpc + 1)) \
-    >"$work/wrong-node.log" 2>&1 &
+    >"$work/wrong-node.log" 2>&1
 wrong_node=$!
 pids+=($wrong_node)
 wait_for 60 "wrong node rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$wrong_rpc"
@@ -175,17 +166,17 @@ assert not d.get("error") and "simnet" in d["networkName"], d
 api_env=(env DATABASE_URL="$DATABASE_URL" HOST=127.0.0.1 KASPAD_ENABLED=true KASPAD_RPC_ADDRESS="127.0.0.1:$RPC_PORT"
     RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
 start_api() { # the API under test, on API_PORT; its log is appended across restarts
-    "${api_env[@]}" PORT=$API_PORT EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH "$work/api" >>"$work/api.log" 2>&1 &
+    spawn "${api_env[@]}" PORT=$API_PORT EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH "$work/api" >>"$work/api.log" 2>&1
     api_pid=$!
     pids+=($api_pid)
 }
 start_api
-"${api_env[@]}" PORT=$((API_PORT + 1)) EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) "$work/api" >"$work/api-wrong.log" 2>&1 &
+spawn "${api_env[@]}" PORT=$((API_PORT + 1)) EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) "$work/api" >"$work/api-wrong.log" 2>&1
 pids+=($!)
 wait_for 30 "api" curl -fsS "http://127.0.0.1:$API_PORT/ping"
 wait_for 30 "wrong-chain api" curl -fsS "http://127.0.0.1:$((API_PORT + 1))/ping"
-"${api_env[@]}" PORT=$((API_PORT + 3)) EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH \
-    KASPAD_RPC_ADDRESS="127.0.0.1:$wrong_rpc" "$work/api" >"$work/api-wrong-node.log" 2>&1 &
+spawn "${api_env[@]}" PORT=$((API_PORT + 3)) EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH \
+    KASPAD_RPC_ADDRESS="127.0.0.1:$wrong_rpc" "$work/api" >"$work/api-wrong-node.log" 2>&1
 wrong_api=$!
 pids+=($wrong_api)
 wait_for 30 "wrong-node api" curl -fsS "http://127.0.0.1:$((API_PORT + 3))/ping"
@@ -274,7 +265,7 @@ set_network() {
 }
 network=$(set_network kaspa-othernet)
 before=$(db_fingerprint)
-(cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >"$work/indexer-other.log" 2>&1 &
+spawn in_dir "$services/indexer" "${indexer_env[@]}" "$PYTHON" main.py >"$work/indexer-other.log" 2>&1
 other=$!
 pids+=($other)
 wait_for 60 "refusal" grep -q "Refusing kaspad 127.0.0.1:$RPC_PORT: not on the indexed chain" "$work/indexer-other.log" \
@@ -300,7 +291,7 @@ if [[ -z "$h4_receipt" ]]; then
     BUSY_BPS=${BUSY_BPS:-10}
     echo "== busy chain: two miners at target-bps $BUSY_BPS; /ready while mining; node restart under indexer and API"
     busy_start=$(($(wc -c <"$work/indexer.log") + 1))
-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
+    spawn in_dir "$services/indexer" "${indexer_env[@]}" "$PYTHON" main.py >>"$work/indexer.log" 2>&1
     busy_indexer=$!
     pids+=($busy_indexer)
     wait_for 120 "/ready before busy mining" curl -fsS "http://127.0.0.1:$API_PORT/ready" \
@@ -310,8 +301,8 @@ if [[ -z "$h4_receipt" ]]; then
         local i
         busy_miners=()
         for i in 1 2; do
-            "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
-                --target-bps "$BUSY_BPS" --stats-port 0 >>"$work/miner.log" 2>&1 &
+            spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
+                --target-bps "$BUSY_BPS" --stats-port 0 >>"$work/miner.log" 2>&1
             busy_miners+=($!)
             pids+=($!)
         done
@@ -336,8 +327,8 @@ PY
     if [[ "${RUN_BROWSER:-}" == 1 ]]; then
         start_socket_server "$RPC_PORT"
         wait_for 60 "socket server subscribed to the node" curl -fsS "http://127.0.0.1:$SOCKET_PORT/ready"
-        node "$here/socket-recorder.mjs" "http://127.0.0.1:$SOCKET_PORT" "$work/socket-busy.jsonl" \
-            >>"$work/socket-recorder.log" 2>&1 &
+        spawn node "$here/socket-recorder.mjs" "http://127.0.0.1:$SOCKET_PORT" "$work/socket-busy.jsonl" \
+            >>"$work/socket-recorder.log" 2>&1
         busy_recorder=$!
         pids+=($busy_recorder)
         wait_for 30 "socket client connected" grep -q '"type":"connect"' "$work/socket-busy.jsonl"
@@ -446,11 +437,11 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
     echo "== money: PQ payment key0 -> key1 with change, key1 spends it -> key2; miner and indexer running"
     corpus() { python3 -c "import json,sys;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][$1]['$2'])"; }
     [[ "$PAYOUT_ADDRESS" == "$(corpus 0 address)" ]] || { echo "money phase needs the corpus key-0 payout" >&2; exit 1; }
-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
+    spawn in_dir "$services/indexer" "${indexer_env[@]}" "$PYTHON" main.py >>"$work/indexer.log" 2>&1
     live_indexer=$!
     pids+=($live_indexer)
-    "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
-        --target-bps 1 --stats-port 0 >>"$work/miner.log" 2>&1 &
+    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
+        --target-bps 1 --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
     pay() { # seed_key to_key amount: retried until the funding output is spendable in the node's UTXO view
@@ -482,16 +473,16 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
     echo "== reorg: node B forks from A before a spend, mines a heavier branch while disconnected, reconnects"
     b_rpc=$((RPC_PORT + 10))
     start_b() { # p2p_port [kaspad args]
-        "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
-            --appdir="$work/nodeB" --rpclisten=127.0.0.1:$b_rpc --listen=127.0.0.1:$1 "${@:2}" >>"$work/nodeB.log" 2>&1 &
+        spawn "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+            --appdir="$work/nodeB" --rpclisten=127.0.0.1:$b_rpc --listen=127.0.0.1:$1 "${@:2}" >>"$work/nodeB.log" 2>&1
         node_b=$!
         pids+=($node_b)
         wait_for 60 "node B rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$b_rpc"
     }
     stop_b() { stop_pids "$node_b"; }
     mine_on() { # rpc_port seconds
-        "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps 1 \
-            --stats-port 0 >>"$work/miner.log" 2>&1 &
+        spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps 1 \
+            --stats-port 0 >>"$work/miner.log" 2>&1
         local m=$!
         pids+=($m)
         sleep "$2"
@@ -508,8 +499,8 @@ d = rpc('getBlockDagInfoRequest')['getBlockDagInfoResponse']; print(d['blockCoun
     start_b $((RPC_PORT + 11)) --connect=127.0.0.1:$P2P_PORT
     wait_for 120 "node B synced with A" same_dag
     stop_b
-    "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps 1 \
-        --stats-port 0 >>"$work/miner.log" 2>&1 &
+    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps 1 \
+        --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
     pay 2 3 400000000 >>"$money_json"
@@ -534,7 +525,7 @@ fi
 
 if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     echo "== browser: socket server, two explorers, Chromium; mining resumes while the page is open"
-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
+    spawn in_dir "$services/indexer" "${indexer_env[@]}" "$PYTHON" main.py >>"$work/indexer.log" 2>&1
     pids+=($!)
     [ -n "$socket_container" ] || start_socket_server "$RPC_PORT"
     start_explorer 5174 "$API_PORT"
@@ -550,11 +541,12 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     # H5's money-checkpoint contract is unchanged; run this application check once.
     if [[ "${RUN_LANDING_DAG:-}" == 1 && -z "$h4_receipt" ]]; then
         echo "== landing: real node/index/API -> production static graph; start mining after browser baseline"
-        (
-            wait_for 180 "landing browser baseline" test -s "$work/start-landing-miner"
+        landing_miner() {
+            wait_for 180 "landing browser baseline" test -s "$work/start-landing-miner" || exit 1
             exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
                 --threads 2 --target-bps 1 --stats-port 0
-        ) >>"$work/miner.log" 2>&1 &
+        }
+        spawn landing_miner >>"$work/miner.log" 2>&1
         landing_miner=$!
         pids+=($landing_miner)
         (cd "$repo/ladning" && LIVE_DAG_API="http://127.0.0.1:$API_PORT" LIVE_DAG_SOCKET="http://127.0.0.1:$SOCKET_PORT" \
@@ -573,8 +565,8 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
             local i
             outage_miners=()
             for i in 1 2; do
-                "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$outage_payout" --threads 2 \
-                    --target-bps "$BUSY_BPS" --stats-port 0 >>"$work/miner.log" 2>&1 &
+                spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$outage_payout" --threads 2 \
+                    --target-bps "$BUSY_BPS" --stats-port 0 >>"$work/miner.log" 2>&1
                 outage_miners+=($!)
                 pids+=($!)
             done
