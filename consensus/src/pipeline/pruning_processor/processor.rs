@@ -38,7 +38,7 @@ use kaspa_consensus_core::{
     utxo::state_commitment::{PreparedTreeUpdate, StateCommitmentScheme, prepare_update, root_from_sorted_entries},
 };
 use kaspa_consensusmanager::SessionLock;
-use kaspa_core::{debug, info, trace, warn};
+use kaspa_core::{debug, error, info, trace, warn};
 use kaspa_database::prelude::{BatchDbWriter, DB, MemoryWriter, StoreResultExt};
 use kaspa_hashes::Hash;
 use kaspa_muhash::MuHash;
@@ -589,14 +589,13 @@ impl PruningProcessor {
                 let reachability_write = staging_reachability.commit(&mut batch).unwrap();
                 staging_reachability_relations.commit(&mut batch).unwrap();
 
-                // Flush the batch to the DB
-                if self.config.utxo_commitment_scheme == StateCommitmentScheme::CanonicalT32V1 {
-                    let mut transaction = self.utxo_tree_store.transaction(batch).unwrap();
-                    transaction.remove_root(TreeRootOwner::Block(current)).unwrap();
-                    transaction.commit().unwrap();
+                // Flush the block data and T32 owner removal atomically.
+                let reclamation_pending = if self.config.utxo_commitment_scheme == StateCommitmentScheme::CanonicalT32V1 {
+                    self.utxo_tree_store.prune_block(batch, current).unwrap()
                 } else {
                     self.db.write(batch).unwrap();
-                }
+                    false
+                };
 
                 // Calling the drops explicitly after the batch is written in order to avoid possible errors.
                 drop(reachability_write);
@@ -604,6 +603,29 @@ impl PruningProcessor {
                 drop(reachability_relations_write);
                 drop(relations_write);
 
+                if reclamation_pending {
+                    // A large retired root can span many batches. No consensus
+                    // pruning/reachability guard is needed for zero-ref nodes.
+                    drop(prune_guard);
+                    loop {
+                        if self.is_consensus_exiting.load(Ordering::Relaxed) {
+                            info!("Header and Block pruning interrupted: Process is exiting");
+                            return;
+                        }
+                        match self.utxo_tree_store.collect_garbage_batch() {
+                            Ok(Some(_)) => {}
+                            Ok(None) => break,
+                            Err(error) => {
+                                // The block removal is committed. Leave its durable
+                                // queue and the unfinished retention checkpoint for recovery.
+                                error!("T32 pruning committed; reclamation remains pending: {}", error);
+                                return;
+                            }
+                        }
+                    }
+                    prune_guard = self.pruning_lock.blocking_write();
+                    lock_acquire_time = Instant::now();
+                }
                 reachability_read = self.reachability_store.upgradable_read();
             }
         }

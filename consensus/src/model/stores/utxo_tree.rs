@@ -165,13 +165,35 @@ impl DbUtxoTreeStore {
     /// Owns the caller's batch. The guard is acquired after all other required store guards.
     /// Pending durable reclamation is drained before another mutation can add more debt.
     pub fn transaction(&self, batch: WriteBatch) -> StoreResult<TreeWriteTransaction<'_>> {
+        self.locked_transaction(batch, true)
+    }
+
+    fn locked_transaction(&self, batch: WriteBatch, drain: bool) -> StoreResult<TreeWriteTransaction<'_>> {
         let guard = self.writer.lock();
-        self.drain_garbage()?;
+        if drain {
+            self.drain_garbage()?;
+        }
         Ok(TreeWriteTransaction { store: self, _guard: guard, batch, nodes: HashMap::new(), owners: HashMap::new() })
     }
 
-    /// Called at startup/maintenance as well as every successful mutation. Writers cannot
-    /// overtake reclamation; each DB batch is bounded even when retiring a large old root.
+    /// Commit one block's pruning data and owner removal without draining GC under
+    /// the exclusive pruning guard. The caller drains pending work outside that
+    /// guard before pruning another block. Other mutations still drain first.
+    pub(crate) fn prune_block(&self, batch: WriteBatch, block: Hash) -> StoreResult<bool> {
+        let mut transaction = self.locked_transaction(batch, false)?;
+        transaction.remove_root(TreeRootOwner::Block(block))?;
+        let pending = !self.queue(1)?.is_empty() || transaction.nodes.values().any(|node| node.references == 0);
+        transaction.persist()?;
+        Ok(pending)
+    }
+
+    /// A single durable batch, releasing the tree writer before returning.
+    pub(crate) fn collect_garbage_batch(&self) -> StoreResult<Option<usize>> {
+        let _guard = self.writer.lock();
+        self.reclaim_batch()
+    }
+
+    /// Startup/maintenance drains all pending work before publishing state.
     pub fn collect_garbage(&self) -> StoreResult<usize> {
         let _guard = self.writer.lock();
         self.drain_garbage()
@@ -406,9 +428,12 @@ impl TreeWriteTransaction<'_> {
 
     pub fn commit(mut self) -> StoreResult<()> {
         self.persist()?;
-        // Past the commit boundary a reclamation failure must never be treated as a
-        // rejected/retryable transition. Restart resumes the already committed queue.
-        self.store.drain_garbage().expect("committed T32 transition requires reclamation recovery");
+        // The transition is already durable. Publish success to the caller even
+        // when GC fails; the queue is durable and the next ordinary mutation
+        // (or startup) must drain it successfully before publishing new state.
+        if let Err(error) = self.store.drain_garbage() {
+            kaspa_core::error!("committed T32 transition; reclamation remains pending: {}", error);
+        }
         Ok(())
     }
 }
@@ -586,21 +611,34 @@ mod tests {
                 let store = DbUtxoTreeStore::new(db);
                 let prepared = update(&store, TreeRoot::empty(), (0..count).map(record));
                 let mut transaction = store.transaction(WriteBatch::default()).unwrap();
-                transaction.set_root(TreeRootOwner::Import, 7.into(), &prepared).unwrap();
+                let owner = TreeRootOwner::Block(7.into());
+                transaction.set_root(owner, 7.into(), &prepared).unwrap();
                 transaction.commit().unwrap();
-                assert_eq!(assert_owned_graph(&store, &[TreeRootOwner::Import]), total);
+                assert_eq!(assert_owned_graph(&store, &[owner]), total);
 
-                let mut transaction = store.transaction(WriteBatch::default()).unwrap();
-                transaction.remove_root(TreeRootOwner::Import).unwrap();
-                transaction.persist().unwrap();
-                drop(transaction);
+                let mut batch = WriteBatch::default();
+                batch.put(b"t32-pruning-marker", [1]);
+                assert!(store.prune_block(batch, 7.into()).unwrap());
+                assert!(store.root(owner).unwrap().is_none());
+                assert_eq!(store.db.get(b"t32-pruning-marker").unwrap().unwrap(), vec![1]);
                 assert_eq!(store.queue(1).unwrap().len(), 1);
-                {
-                    let _guard = store.writer.lock();
-                    assert_eq!(store.reclaim_batch().unwrap(), Some(first));
-                }
+                assert_eq!(store.collect_garbage_batch().unwrap(), Some(first));
                 assert_eq!(inventory(&store).len(), total - first);
                 assert_eq!(store.queue(1).unwrap().is_empty(), total == first);
+                // An already removed block still reports outstanding durable debt.
+                assert_eq!(store.prune_block(WriteBatch::default(), 7.into()).unwrap(), total > first);
+            }
+            if total > first {
+                let inner =
+                    rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&rocksdb::Options::default(), &path, false)
+                        .unwrap();
+                let db = Arc::new(DB::new(inner, kaspa_utils::fd_budget::acquire_guard(10).unwrap()));
+                let store = DbUtxoTreeStore::new(db);
+                assert!(matches!(store.collect_garbage_batch(), Err(StoreError::DbError(_))));
+                assert!(store.root(TreeRootOwner::Block(7.into())).unwrap().is_none());
+                assert_eq!(store.db.get(b"t32-pruning-marker").unwrap().unwrap(), vec![1]);
+                assert_eq!(inventory(&store).len(), total - first);
+                assert!(!store.queue(1).unwrap().is_empty());
             }
             // A restart after the partial GC commit must retain every queued
             // descendant; an exhausted small tree needs no extra batch.
@@ -609,6 +647,36 @@ mod tests {
             assert_eq!(store.collect_garbage().unwrap(), total - first);
             assert_eq!(assert_owned_graph(&store, &[]), 0);
         }
+    }
+
+    #[test]
+    fn committed_transition_is_not_rejected_by_reclamation_error() {
+        let directory = get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_files_limit(10).with_db_path(directory.path().to_owned()).build().unwrap();
+        let store = DbUtxoTreeStore::new(db);
+        let prepared = update(&store, TreeRoot::empty(), [record(1), record(256)].into_iter());
+        let mut transaction = store.transaction(WriteBatch::default()).unwrap();
+        transaction.set_root(TreeRootOwner::Import, 7.into(), &prepared).unwrap();
+        transaction.commit().unwrap();
+
+        // Deliberately inject an invalid queue record in the durable transition.
+        // This forces the subsequent reclamation read to fail, not the commit.
+        let mut batch = WriteBatch::default();
+        batch.put(gc_key(u64::MAX), [0]);
+        batch.put(b"t32-committed-marker", [1]);
+        let mut transaction = store.transaction(batch).unwrap();
+        transaction.remove_root(TreeRootOwner::Import).unwrap();
+        transaction.commit().unwrap();
+        assert!(store.root(TreeRootOwner::Import).unwrap().is_none());
+        assert_eq!(store.db.get(b"t32-committed-marker").unwrap().unwrap(), vec![1]);
+        assert!(matches!(store.transaction(WriteBatch::default()), Err(StoreError::DataInconsistency(_))));
+
+        // Remove only the test's injected fault. Real retirement work must survive.
+        let mut repair = WriteBatch::default();
+        repair.delete(gc_key(u64::MAX));
+        store.db.write(repair).unwrap();
+        assert_eq!(store.collect_garbage().unwrap(), 3);
+        assert_eq!(assert_owned_graph(&store, &[]), 0);
     }
 
     #[test]

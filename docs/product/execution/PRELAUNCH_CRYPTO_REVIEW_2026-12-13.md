@@ -102,7 +102,7 @@ The independent Python reference was executed successfully in this review. Empty
 
 [utxo_tree.rs](../../../consensus/src/model/stores/utxo_tree.rs) derives immutable nodes without replacing the monetary map. Durable owners are retained blocks, virtual, pruning state and partial import. Refcounts include owners plus each stored branch's child edges once; existing pruning/session locks protect active traversals. Ordinary Arc<Hash> values are not durable reader pins.
 
-Nodes/owner replacement share the caller's actual RocksDB batch under the final tree lock. Discarded preparation publishes nothing. Counts/GC sequence are checked. GC drains in batches of at most 1,024 queued nodes before producers add more debt: bounded batches and backpressure, **not bounded retirement latency**. A postcommit GC failure is fatal/recovery behavior, never a false rolled-back transition. Restart drains committed work. Archive mode deliberately retains more roots/storage.
+Nodes/owner replacement share the caller's actual RocksDB batch under the final tree lock. Discarded preparation publishes nothing. Counts/GC sequence are checked. GC drains in batches of at most 1,024 work items with durable backpressure: ordinary mutations drain before adding debt, while block pruning may persist one removal and then drains outside its exclusive outer guards with a shutdown check between batches. A postcommit GC failure is logged separately; ordinary callers observe committed success, and further ordinary mutation or startup must successfully drain pending work. Interrupted/failed block-pruning cleanup leaves the retention checkpoint unfinished. This is bounded work per batch, **not a guaranteed upper bound on lock or I/O latency**. Restart drains committed work. Archive mode deliberately retains more roots/storage.
 
 [virtual_state.rs](../../../consensus/src/model/stores/virtual_state.rs) keeps historical bincode fields and hydrates a serde-skipped T32 root. The side checkpoint hashes the **exact persisted bytes** under `QaspaVirtualStateT32V1`; reserialization of unordered containers is not equivalent. Related state/root commit before cache/LKG publication. Startup validates the pair before publication; missing/mismatched metadata fails closed without MuHash fallback. This checks checkpoint coherence, not integrity against an attacker who can rewrite the entire database and its public digests.
 
@@ -173,7 +173,7 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 | `consensus/core/src/hashing/pq_payment.rs` | `da93509a243e9e55cb8d05938f9ff18cc4e3a7078a74f7296268a12f662c2ed9` |
 | `crypto/hashes/src/hashers.rs` | `5d450d1bc57fa0d56a66163e059573d3939cda39ac4368ab15d900aab10fc933` |
 | `consensus/core/src/utxo/state_commitment.rs` | `49269638bde7203b7f4b22b2e6dcf652ae8e39e24bbe015d65b846692de58221` |
-| `consensus/src/model/stores/utxo_tree.rs` | `66da57376eca5f2629770e0b959547e4849ec6cfb9f1f868c5d5413826adaf02` |
+| `consensus/src/model/stores/utxo_tree.rs` | `5bbd84bbeb3969b5440548d2d4e75b58b2744e00328362dd7b20e925432d1853` |
 | `consensus/src/model/stores/virtual_state.rs` | `718fe3c4136653ee4b64e86830e3b73d9f4465433dd6e685e8b894bfd35306af` |
 | `consensus/src/model/stores/pruning_meta.rs` | `ca4d353691cb6eb7e798feec99ee94f15ee59ab9eedf06fd9c568aeffd65edc0` |
 | `consensus/src/model/stores/utxo_set.rs` | `c31e7342722956bc4f082fa30450fc82a6711b7601d1367fb09966b279ba95b3` |
@@ -181,7 +181,7 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 | `consensus/src/pipeline/virtual_processor/processor.rs` | `08c60c3e775333854eb91d705700a24d6640086adbcb8bd63ceacd50bc772a24` |
 | `consensus/src/pipeline/virtual_processor/t32_tests.rs` | `f45908da5ad7bc5af18f51f81bf01c9898a57ba4d89f54f2d6c58ec7a3d77b55` |
 | `consensus/src/pipeline/virtual_processor/utxo_validation.rs` | `deebebb7f134a73ac29b2433f49ba3c7dad4932c2ed609b5e59f73e9504cc13b` |
-| `consensus/src/pipeline/pruning_processor/processor.rs` | `926bfffd25faae78b7b7d5f09e7c773142337f8e9e695e96babc049fcde1348e` |
+| `consensus/src/pipeline/pruning_processor/processor.rs` | `c16f50e36344fabfbda1b716f45369abb1488d1ca6e4095c003e9545911d7385` |
 | `consensus/src/processes/pruning_proof/apply.rs` | `05f031657c596646571c53d2f0087f2d35254cfac329328ef023f42bce1d7af9` |
 | `protocol/flows/src/ibd/flow.rs` | `98ffa8ba6e2f4787bad4db9428dd4aac9eb8fdb36a487a5c99462eabd84d03c5` |
 | `indexes/utxoindex/src/index.rs` | `d8837c4c1995fc74ddba95cc0a4e7e5cc512b064b94b7ec2d05861cd2fdb571d` |
@@ -192,7 +192,7 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 | `testing/fixtures/pq_recovery_wallet.py` | `8801866d8fb40a84720abd1087dc0bcef208fb435da187012bd6e370f2fb0b91` |
 | `wallet/core/src/wallet/mod.rs` | `06c0c7ed599163f8c2226716d85bb6dabc44b6a48acc320527f2cb68a4540931` |
 | `wallet/e2e/cli_session.py` | `df1eb93d3e767f4a9f65181471a1a35a40a613b5cbc5dacd155073372ecf9ec1` |
-| `.github/workflows/mining-network.yml` | `36cd41c677743d8c03253a13359af04a870a8b1d99e89629c3db8e8c67b15c9a` |
+| `.github/workflows/mining-network.yml` | `66015ed58a2c3c963c42de380f481b79cc0d2b25d79ae6151e43e8afe13b2415` |
 | `wallet/e2e/reader_resources.py` | `8a68e338d51c5b61db38b6ef299146654156e1ca9bfc4ba45fecbf835daa70f8` |
 | `wallet/e2e/capacity.sh` | `f8dcbf1ede62236e8ad568a4a38ca03ec69986d301ad024e90aa631804ab3984` |
 | `wallet/e2e/run.sh` | `407df553667736f05d95854818ff773b30e9413b9767452d32d632e9ba3fd3a2` |
