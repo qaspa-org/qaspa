@@ -138,9 +138,10 @@ impl RawCluster {
         if let Some(last) = hashes.last() {
             // raw progress, distinct from the acceptance cursor (a restart resumes from that one)
             set(&mut tx, "raw_last_block_hash", last).await?;
-            // owed blocks whose body is stored with this cluster leave the durable owed set; the others stay
+            // owed blocks of this cluster leave the durable owed set (their bodies are stored with it); another owed
+            // block is never discharged by this commit (#55 53374b13 commit_all, the same rule)
             let owed = owed_blocks(get(&mut tx, RAW_GAP_KEY).await?.as_deref());
-            let discharged: Vec<String> = hashes.iter().filter(|h| owed.contains(*h) && self.has_body(h)).cloned().collect();
+            let discharged: Vec<String> = hashes.iter().filter(|h| owed.contains(*h)).cloned().collect();
             if !discharged.is_empty() {
                 update_owed(&mut tx, &[], &discharged).await?;
             }

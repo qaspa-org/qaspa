@@ -727,3 +727,39 @@ async fn a_gap_is_durable_before_the_commits_of_its_page_with_clusters_of_one() 
     assert_eq!(owed(&db).await, Vec::<String>::new());
     db.drop().await;
 }
+
+/// #55 53374b13 writes every owed block to the same row: sorted, ","-joined. A value the Python writer left (blocks 2
+/// and 6 owed) is loaded whole after a restart: a page omitting both stores nothing; a page serving block 2's body
+/// and listing block 6 header-only commits the prefix and discharges block 2 alone (the commit never clears block 6);
+/// block 6's body clears the row.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_multi_hash_record_written_by_the_python_writer_is_owed_whole() {
+    let db = TestDb::new(Some(4)).await;
+    bind_at_one(&db).await;
+    let python_value = format!("{},{}", hex_of(2), hex_of(6));
+    common::set_vars(&db.pool, &[("raw_body_unavailable_block", python_value.as_str())]).await;
+    let pay = tx(30, false, b"\x07", &[(1, 0)]);
+    let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
+    let b3 = block(3, &[2], vec![tx(3, true, b"", &[]), pay]);
+    let b5 = block(5, &[3], vec![tx(5, true, b"", &[])]);
+    let b6 = block(6, &[5], vec![tx(6, true, b"", &[])]);
+
+    let omits = || page(vec![full(1), b5.clone()]);
+    let (result, lows) = restart(&db, vec![omits(), omits()], vec![], fast(), 3).await;
+    result.unwrap();
+    assert_eq!(stored(&db).await, Vec::<String>::new()); // not even the start block: the page stages nothing
+    assert!(lows.iter().all(|l| *l == h(1)), "{lows:?}");
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(python_value.clone()));
+
+    let six_missing = || page(vec![full(1), b2.clone(), b3.clone(), b5.clone(), header_only(b6.clone())]);
+    restart(&db, vec![six_missing(), six_missing()], vec![], fast(), 3).await.0.unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1), hex_of(2), hex_of(3), hex_of(5)]);
+    assert_eq!(appearances(&db, 30).await, vec![hex_of(2), hex_of(3)]);
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(hex_of(6)), "committing block 2 cleared block 6");
+
+    restart(&db, vec![page(vec![full(1), b2, b3, b5, b6])], vec![], fast(), 3).await.0.unwrap();
+    assert_eq!(stored(&db).await.len(), 5);
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
+    db.drop().await;
+}

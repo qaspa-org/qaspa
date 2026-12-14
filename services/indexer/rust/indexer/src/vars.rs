@@ -145,9 +145,34 @@ pub async fn initialize_chain_identity(database: &KaspaDbClient, b: &Bootstrap, 
     tx.commit().await.map_err(|e| Failure::sql("index binding commit failed", e))
 }
 
-/// The owed blocks a `RAW_GAP_KEY` value names (one hash, or several comma-separated; "" for none).
+/// The owed blocks a `RAW_GAP_KEY` value names: absent or "" for none, one hash, or several joined by ","; empty
+/// parts are dropped (#55 53374b13 `KeyValueStore.raw_gaps`, the same row and encoding).
 pub fn owed_blocks(value: Option<&str>) -> BTreeSet<String> {
-    value.unwrap_or_default().split(',').map(str::trim).filter(|h| !h.is_empty()).map(String::from).collect()
+    value.unwrap_or_default().split(',').filter(|h| !h.is_empty()).map(String::from).collect()
+}
+
+/// The `RAW_GAP_KEY` value of `owed`: lowercase hex hashes, deduplicated, sorted ascending, joined by "," without
+/// spaces, "" when none; one hash alone is the single-hash value of earlier releases (#55 `format_raw_gaps`).
+pub fn format_owed(owed: &BTreeSet<String>) -> String {
+    owed.iter().cloned().collect::<Vec<_>>().join(",")
+}
+
+#[cfg(test)]
+mod owed_tests {
+    use super::*;
+
+    #[test]
+    fn the_owed_record_is_the_python_encoding() {
+        let (a, b) = ("aa".repeat(32), "0b".repeat(32));
+        // a value the #55 Python writer formats: sorted, ","-joined; empty parts (none expected) are dropped
+        assert_eq!(owed_blocks(Some(&format!("{b},{a}"))), BTreeSet::from([a.clone(), b.clone()]));
+        assert_eq!(owed_blocks(Some(&format!(",{b},,{a},"))), BTreeSet::from([a.clone(), b.clone()]));
+        assert_eq!(owed_blocks(Some("")), BTreeSet::new());
+        assert_eq!(owed_blocks(None), BTreeSet::new());
+        assert_eq!(format_owed(&BTreeSet::from([a.clone(), b.clone(), a.clone()])), format!("{b},{a}"));
+        assert_eq!(format_owed(&BTreeSet::from([a.clone()])), a); // the single-hash value, unchanged
+        assert_eq!(format_owed(&BTreeSet::new()), "");
+    }
 }
 
 /// Rewrite `RAW_GAP_KEY` inside the caller's transaction: `add` joins, `remove` leaves the durable owed set. Returns
@@ -159,7 +184,7 @@ pub async fn update_owed(c: &mut PgConnection, add: &[String], remove: &[String]
     for hash in remove {
         owed.remove(hash);
     }
-    let value = owed.iter().cloned().collect::<Vec<_>>().join(",");
+    let value = format_owed(&owed);
     if before.as_deref().unwrap_or_default() != value {
         set(&mut *c, RAW_GAP_KEY, &value).await?;
     }
