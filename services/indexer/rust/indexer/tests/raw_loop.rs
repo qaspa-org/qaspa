@@ -389,6 +389,50 @@ async fn a_body_missing_on_every_verified_source_stays_a_gap() {
     db.drop().await;
 }
 
+/// Review 4915559065: B is verified and same-chain but its page omits block 2 (its own sink and anticone): a complete
+/// page without the missing body does not discharge A's gap. The gap is recorded, low_hash stays, block 5 of B's page
+/// is not taken in A's place and the duplicate appearances of `pay` are not lost. After a restart, a source serving
+/// block 2's body closes the gap with both exact appearances. Fails on 1d07634b (B's page replaced A's: blocks 1 and
+/// 5 were stored, no gap was recorded and the walk moved on to 5).
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_page_that_omits_the_missing_block_never_discharges_its_gap() {
+    let db = TestDb::new(Some(4)).await;
+    let pay = tx(30, false, b"\x07", &[(1, 0)]);
+    let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
+    let b3 = block(3, &[2], vec![tx(3, true, b"", &[]), pay]);
+    let b5 = block(5, &[1], vec![tx(5, true, b"", &[])]);
+    let pruned = || page(vec![full(1), header_only(b2.clone()), b3.clone()]);
+
+    let signal = SignalHandler::new();
+    let source = Endpoints::new(vec![pruned(), pruned()], vec![page(vec![full(1), b5])]);
+    let lows = source.lows.clone();
+    let task = spawn(source, writer(&db).await, signal.clone(), fast(), 1);
+    until(&db, Duration::from_secs(5), |s| !s.is_empty()).await;
+    while lows.lock().unwrap().len() < 3 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1)]);
+    assert_eq!(lows.lock().unwrap()[..3], [h(1), h(1), h(1)]);
+    assert_eq!(appearances(&db, 30).await, Vec::<String>::new());
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(hex_of(2)));
+    assert_eq!(var(&db, "coverage_acceptance").await.as_deref(), Some("raw_body_unavailable"));
+
+    // restart: A is still pruned, another source now serves block 2 in full
+    let signal = SignalHandler::new();
+    let source = Endpoints::new(vec![pruned()], vec![page(vec![full(1), b2, b3])]);
+    let task = spawn(source, writer(&db).await, signal.clone(), fast(), 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 3).await;
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1), hex_of(2), hex_of(3)]);
+    assert_eq!(appearances(&db, 30).await, vec![hex_of(2), hex_of(3)]);
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
+    db.drop().await;
+}
+
 /// The live DAG shape of the I3 run: cursor C on the selected chain, sink S, one tip X in the sink's anticone.
 /// getBlocks(low) = low + past(sink) minus past(low) + anticone(sink) (rpc/service `get_blocks_call`), so at an
 /// unchanged DAG the RPC continuation alternates X, S, X, ... (Python #55 `blockiter` does the same: 9 commits of

@@ -240,20 +240,30 @@ impl RawWalk {
     }
 
     pub async fn next<S: RawSource, B: BodyIndex>(&mut self, source: &mut S, bodies: &B) -> Result<WalkedPage, RawError> {
-        let page = source.page(self.low).await?;
+        let mut page = source.page(self.low).await?;
         let tip = if self.synced { None } else { source.first_tip().await? };
         let (mut walked, mut reached_tip) = self.walk(&page, tip, bodies).await?;
-        // a required body is missing: the same page from every other verified endpoint, each once, before the gap
-        // stands (review 4915054214). The first page without a gap is used; otherwise the one handing out the
-        // longest complete prefix. Each page is one answer of one verified connection; low_hash never passes a gap.
-        while let PageEnd::Gap(missing) = walked.end {
-            let Some(other) = source.page_elsewhere(self.low).await? else { break };
-            let candidate = self.walk(&other, tip, bodies).await?;
-            if !matches!(candidate.0.end, PageEnd::Gap(_)) {
-                info!("Block {missing} came without its body; another verified endpoint served the page in full");
-                (walked, reached_tip) = candidate;
-            } else if candidate.0.blocks.len() > walked.blocks.len() {
-                (walked, reached_tip) = candidate;
+        // A required body is missing (review 4915054214): the body of exactly that block is looked for in the same
+        // page as served by the other verified endpoints, each asked at most once. Only a full body of the missing
+        // hash discharges the gap; it replaces the header-only block in this page, which keeps its own order and
+        // continuation. Another endpoint's page that merely omits the block (its own sink and anticone, or low
+        // alone) proves nothing, so the gap stands and low_hash does not pass it (review 4915559065).
+        let mut others: Vec<GetBlocksResponse> = vec![];
+        'gap: while let PageEnd::Gap(missing) = walked.end {
+            loop {
+                let full = others.iter().flat_map(|o| o.blocks.iter()).find(|b| b.header.hash == missing && !body_unavailable(b));
+                if let Some(full) = full.cloned() {
+                    info!("Block {missing} came without its body; another verified endpoint served its body");
+                    for block in page.blocks.iter_mut().filter(|b| b.header.hash == missing) {
+                        *block = full.clone();
+                    }
+                    (walked, reached_tip) = self.walk(&page, tip, bodies).await?;
+                    continue 'gap;
+                }
+                match source.page_elsewhere(self.low).await? {
+                    Some(other) => others.push(other),
+                    None => break 'gap, // no other verified endpoint is left: the gap stands
+                }
             }
         }
         walked.blocks.retain(|b| !self.stored.set.contains(&b.header.hash));
