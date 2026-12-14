@@ -198,22 +198,87 @@ pub fn inspect_host(config: &Config) -> Result<Option<Value>, Vec<String>> {
     if foreign.is_empty() { Ok(record) } else { Err(foreign) }
 }
 
-/// Node lifecycle and settings mutations act only on this package's installation (review 4904932718): the same
-/// inspection install and update use (installation record, unit and data carrying the record's marker, unit loaded
-/// from the canonical path), plus the record's canonical target equal to this configuration. Anything else is refused
-/// before the unit or the settings are touched; nothing foreign is adopted.
+/// Node lifecycle and settings mutations act only on this package's installation (reviews 4904932718, 4907222094):
+/// the same inspection install and update use (installation record, no unit or data of another installation, unit not
+/// loaded from elsewhere), the record's canonical target equal to this configuration, and then positive evidence that
+/// install's recovery admission does not ask for: the unit file present with the record's marker, the data directory
+/// present with the record's marker, and systemd observed to have that unit loaded from the canonical path. Anything
+/// missing, unreadable, empty or unobservable is refused before the unit or the settings are touched; nothing foreign is
+/// adopted. `inspect_host` itself, and so install/update recovery, is unchanged.
 pub fn node_owned(config: &Config) -> Result<(), String> {
-    match inspect_host(config) {
-        Ok(Some(record)) => canonical_target(&record, config),
-        Ok(None) => Err(format!(
-            "no installation record in {}: the node is not installed by this package (use install); nothing changed",
-            config.state_dir.display()
-        )),
-        Err(foreign) => Err(format!(
-            "a foreign or unrecognised node installation is present ({}); it is not adopted or changed",
-            foreign.join("; ")
+    let record = match inspect_host(config) {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return Err(format!(
+                "no installation record in {}: the node is not installed by this package (use install); nothing changed",
+                config.state_dir.display()
+            ));
+        }
+        Err(foreign) => {
+            return Err(format!(
+                "a foreign or unrecognised node installation is present ({}); it is not adopted or changed",
+                foreign.join("; ")
+            ));
+        }
+    };
+    canonical_target(&record, config)?;
+    let evidence = NodeEvidence {
+        unit_path: unit_path(config),
+        unit_marker: unit_marker(config),
+        data_marker: fs::read_to_string(config.appdir.join(MARKER)).map(|s| s.trim().to_owned()).map_err(|e| e.to_string()),
+        unit: observe::unit_properties(&config.unit),
+    };
+    positive_evidence(&record, config, &evidence).map_err(|missing| {
+        let commit = record["artifact"]["commit"].as_str().unwrap_or("C");
+        format!(
+            "the node installation is not verifiably this package's ({}); nothing changed. Restore what is missing, or \
+             resume this installation with the same artifact: sudo qaspa-operator install --from DIR --expect-seal S \
+             --expect-commit {commit}",
+            missing.join("; ")
+        )
+    })
+}
+
+/// What a node mutation observes on the host besides the record: the unit file's marker (`None`: the file is missing or
+/// unreadable; `Some(None)`: no marker line), the data directory's marker, and systemd's view of the unit.
+struct NodeEvidence {
+    unit_path: PathBuf,
+    unit_marker: Option<Option<String>>,
+    data_marker: Result<String, String>,
+    unit: Result<BTreeMap<String, String>, String>,
+}
+
+/// Positive ownership evidence for a node mutation; every gap is listed.
+fn positive_evidence(record: &Value, config: &Config, ev: &NodeEvidence) -> Result<(), Vec<String>> {
+    let id = record["id"].as_str().unwrap_or_default();
+    let unit_file = ev.unit_path.display();
+    let mut missing = Vec::new();
+    match &ev.unit_marker {
+        Some(Some(m)) if !id.is_empty() && m == id => {}
+        None => missing.push(format!("unit file {unit_file} is missing or unreadable")),
+        Some(found) => missing.push(format!("unit file {unit_file} does not carry this installation's marker ({found:?})")),
+    }
+    let data_marker = config.appdir.join(MARKER);
+    match &ev.data_marker {
+        Ok(m) if !id.is_empty() && m == id => {}
+        Ok(m) => missing.push(format!("data marker {} names {m:?}, not this installation", data_marker.display())),
+        Err(e) => missing.push(format!(
+            "data marker {} is missing or unreadable ({e}); the data directory is missing, empty or replaced",
+            data_marker.display()
         )),
     }
+    match &ev.unit {
+        Err(e) => missing.push(format!("unit {} cannot be observed ({e})", config.unit)),
+        Ok(props) => {
+            let get = |k: &str| props.get(k).map(String::as_str).unwrap_or("");
+            if get("LoadState") != "loaded" {
+                missing.push(format!("systemd does not report unit {} loaded (LoadState {:?})", config.unit, get("LoadState")));
+            } else if Path::new(get("FragmentPath")) != ev.unit_path {
+                missing.push(format!("unit {} is loaded from {:?}, not {unit_file}", config.unit, get("FragmentPath")));
+            }
+        }
+    }
+    if missing.is_empty() { Ok(()) } else { Err(missing) }
 }
 
 /// The record names this configuration's instance, unit, profile and data directory, and has an installation ID.
@@ -920,6 +985,8 @@ mod tests {
 
     /// Review 4904932718: node lifecycle and settings act only on this package's installation. A missing record, a data
     /// marker of another installation or a record naming another target is refused; the files are left as they were.
+    /// Review 4907222094: install's recovery admission is not enough. Without the unit file actually present, marked and
+    /// observed loaded from the canonical path, a node mutation is refused and points to install.
     #[test]
     fn node_mutations_require_the_owned_installation() {
         let dir = std::env::temp_dir().join(format!("qaspa-operator-owned-{}", std::process::id()));
@@ -934,7 +1001,12 @@ mod tests {
         let id = record["id"].as_str().unwrap().to_owned();
         save_record(&config, &mut record, "final").unwrap();
         fs::write(config.appdir.join(MARKER), format!("{id}\n")).unwrap();
-        assert_eq!(node_owned(&config), Ok(()));
+        // Install's recovery admission accepts this host (record and data marker, no unit file yet) ...
+        assert!(matches!(inspect_host(&config), Ok(Some(_))), "inspect_host keeps its recovery semantics");
+        // ... but a node mutation needs the unit too: it is missing here, so it is refused and points to install.
+        let missing = node_owned(&config).unwrap_err();
+        assert!(missing.contains("not verifiably") && missing.contains("missing or unreadable"), "{missing}");
+        assert!(missing.contains("qaspa-operator install") && missing.contains(&"a".repeat(40)), "{missing}");
         // A replaced data directory: the marker names another installation.
         fs::write(config.appdir.join(MARKER), "another-installation\n").unwrap();
         let foreign = node_owned(&config).unwrap_err();
@@ -951,6 +1023,65 @@ mod tests {
         no_id["id"] = Value::Null;
         assert!(canonical_target(&no_id, &config).is_err());
         assert!(canonical_target(&record, &config).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4907222094: the positive evidence a node mutation needs, one gap at a time. The owned case passes; a
+    /// missing or unmarked unit file, a missing data marker, an empty replacement data directory, an unloaded unit, a
+    /// unit loaded from elsewhere and an unobservable unit are each refused.
+    #[test]
+    fn node_mutations_require_positive_unit_data_and_systemd_evidence() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-evidence-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("node")).unwrap();
+        let mut config = test_config(&dir.join("state"));
+        config.appdir = dir.join("node");
+        let record = new_record(&config, &art('a', '1', 6));
+        let id = record["id"].as_str().unwrap().to_owned();
+        let canonical = Path::new(UNIT_DIR).join(&config.unit);
+        let loaded = |path: &Path| -> Result<BTreeMap<String, String>, String> {
+            Ok(BTreeMap::from([
+                ("LoadState".to_owned(), "loaded".to_owned()),
+                ("FragmentPath".to_owned(), path.display().to_string()),
+            ]))
+        };
+        let data_marker = |path: &Path| fs::read_to_string(path.join(MARKER)).map(|s| s.trim().to_owned()).map_err(|e| e.to_string());
+        let owned = || NodeEvidence {
+            unit_path: canonical.clone(),
+            unit_marker: Some(Some(id.clone())),
+            data_marker: Ok(id.clone()),
+            unit: loaded(&canonical),
+        };
+        assert_eq!(positive_evidence(&record, &config, &owned()), Ok(()), "the owned installation");
+        let refused = |ev: NodeEvidence, expect: &str| {
+            let gaps = positive_evidence(&record, &config, &ev).unwrap_err();
+            assert!(gaps.len() == 1 && gaps[0].contains(expect), "{expect}: {gaps:?}");
+        };
+        refused(NodeEvidence { unit_marker: None, ..owned() }, "unit file");
+        refused(NodeEvidence { unit_marker: Some(None), ..owned() }, "does not carry this installation's marker");
+        refused(NodeEvidence { unit_marker: Some(Some("another".into())), ..owned() }, "does not carry");
+        // The data directory without its marker, and the data directory replaced by an empty one (read from disk).
+        fs::write(config.appdir.join(MARKER), format!("{id}\n")).unwrap();
+        assert_eq!(positive_evidence(&record, &config, &NodeEvidence { data_marker: data_marker(&config.appdir), ..owned() }), Ok(()));
+        fs::remove_file(config.appdir.join(MARKER)).unwrap();
+        fs::write(config.appdir.join("kept"), b"data").unwrap();
+        refused(NodeEvidence { data_marker: data_marker(&config.appdir), ..owned() }, "data marker");
+        fs::remove_dir_all(&config.appdir).unwrap();
+        fs::create_dir_all(&config.appdir).unwrap();
+        refused(NodeEvidence { data_marker: data_marker(&config.appdir), ..owned() }, "empty or replaced");
+        fs::remove_dir_all(&config.appdir).unwrap();
+        refused(NodeEvidence { data_marker: data_marker(&config.appdir), ..owned() }, "missing or unreadable");
+        refused(NodeEvidence { data_marker: Ok("another".into()), ..owned() }, "not this installation");
+        // systemd's view: not loaded (unit file removed and daemon-reload), loaded from elsewhere, unobservable.
+        let not_found = BTreeMap::from([("LoadState".to_owned(), "not-found".to_owned()), ("FragmentPath".to_owned(), String::new())]);
+        refused(NodeEvidence { unit: Ok(not_found), ..owned() }, "does not report unit");
+        refused(NodeEvidence { unit: Ok(BTreeMap::new()), ..owned() }, "does not report unit");
+        refused(NodeEvidence { unit: loaded(Path::new("/run/systemd/system/qaspa-node.service")), ..owned() }, "is loaded from");
+        refused(NodeEvidence { unit: Err("systemctl unavailable: not found".into()), ..owned() }, "cannot be observed");
+        // A record without an ID matches nothing.
+        let mut no_id = record.clone();
+        no_id["id"] = Value::Null;
+        assert_eq!(positive_evidence(&no_id, &config, &owned()).unwrap_err().len(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 

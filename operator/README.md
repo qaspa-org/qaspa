@@ -105,11 +105,15 @@ artifact with another `state_dir` would find these shared paths without its own 
 Exit codes: 0 ok or pending, 1 failed, 2 invalid, 3 refused, 4 conflict, 5 uncertain, 6 unknown operation ID.
 
 Ownership: node `act` and `config set` act only on this package's installation. Under the host lock, before the unit
-or `node.env` is touched, the helper runs the same inspection as `install` and `update`: the installation record in
-`state_dir`, naming this configuration's instance, unit, profile and data directory; the unit loaded from
-`/etc/systemd/system/<unit>` and carrying the record's `# qaspa-operator: owned instance <id>` marker; and the data
-directory's `.qaspa-instance` marker equal to the record's ID. A missing record, a unit or data directory of another
-installation, or a record naming another target is refused (`refused`, exit 3, recorded under the operation ID).
+or `node.env` is touched, the helper runs the same inspection as `install` and `update` (the installation record in
+`state_dir`; no unit or data directory of another installation) and then requires positive evidence that their
+recovery admission does not: the record naming this configuration's instance, unit, profile and data directory; the
+unit file at `/etc/systemd/system/<unit>` present and carrying the record's `# qaspa-operator: owned instance <id>`
+marker; systemd reporting that unit loaded from that path; and the data directory's `.qaspa-instance` marker present
+and equal to the record's ID. A missing record, a unit or data directory of another installation, a record naming
+another target, or a missing, unreadable, empty or unobservable unit or data directory is refused (`refused`, exit 3,
+recorded under the operation ID); the message names the gap and the same-artifact `install` that resumes the
+installation.
 Nothing is adopted, rewritten or restarted. Bridge actions likewise require the Bridge this installation set up
 (section 6).
 
