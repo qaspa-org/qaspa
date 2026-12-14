@@ -818,8 +818,21 @@ class Fit:
             self.receipt["bridge_stats_final"] = self.bridge_stats()
             self.screenshot(page, "bridge-restarted")
         finally:
-            self.sh("sudo", "-n", "systemctl", "stop", miner_unit, check=False)
+            stop = self.sh("sudo", "-n", "systemctl", "stop", miner_unit, check=False)
             (self.evidence / "fixture-bridge-miner-journal.txt").write_text(self.miner_journal(miner_unit))
+            # The transient miner is not in the run manifest: it must be confirmed stopped here (review 6323590102).
+            state = self.sh("systemctl", "is-active", miner_unit, check=False).stdout.strip()
+            stopped = stop.returncode == 0 and state in ("inactive", "failed", "unknown")
+            self.receipt["fixture_miner_stopped"] = {"stopped": stopped, "exit": stop.returncode, "state": state}
+            if sys.exc_info()[0] is None:  # never mask the journey's own failure
+                self.check("the fixture software miner is stopped after the Bridge journey", stopped,
+                           [stop.returncode, stop.stderr, state])
+
+    @staticmethod
+    def denied(probe):
+        """A settled rejection: the spawn failed with a problem or a non-zero exit, and did not merely time out."""
+        return (not probe["ok"] and not probe.get("timed_out")
+                and (probe.get("problem") is not None or probe.get("exit") not in (None, 0)))
 
     def viewer_flow(self, context):
         args = self.args
@@ -840,7 +853,8 @@ class Fit:
         probe = cockpit_frame.evaluate("""async ([helper, id]) => {
             const run = (argv, opts) => new Promise(resolve => {
                 let out = "";
-                window.setTimeout(() => resolve({ ok: false, out, problem: "no result within 20s", exit: null }), 20000);
+                window.setTimeout(() => resolve({ ok: false, out, problem: "no result within 20s", exit: null, timed_out: true }),
+                                  20000);
                 const p = cockpit.spawn(argv, Object.assign({ err: "message" }, opts));
                 p.stream(d => { out += d });
                 p.then(() => resolve({ ok: true, out }), ex => resolve({ ok: false, out, problem: ex.problem || null,
@@ -857,8 +871,11 @@ class Fit:
         self.check("helper refuses the non-admin caller server side",
                    not probe["helper_plain"]["ok"] and probe["helper_plain"]["exit"] == 3 and '"refused"' in probe["helper_plain"]["out"],
                    probe["helper_plain"])
-        self.check("Cockpit denies superuser to the non-admin session", not probe["helper_superuser"]["ok"], probe["helper_superuser"])
-        self.check("systemd/polkit denies the non-admin unit restart", not probe["systemctl_plain"]["ok"], probe["systemctl_plain"])
+        # A probe that timed out is not a denial (review 4907401973): each path must have settled with a rejection.
+        self.check("Cockpit denies superuser to the non-admin session (a settled rejection, not a timeout)",
+                   self.denied(probe["helper_superuser"]), probe["helper_superuser"])
+        self.check("systemd/polkit denies the non-admin unit restart (a settled rejection, not a timeout)",
+                   self.denied(probe["systemctl_plain"]), probe["systemctl_plain"])
         self.check("helper refuses a Bridge action from the non-admin caller server side; the Bridge keeps running",
                    not probe["bridge_plain"]["ok"] and probe["bridge_plain"]["exit"] == 3 and self.b_active() == "active",
                    probe["bridge_plain"])

@@ -947,11 +947,15 @@ bridge-before)
     deadline=$((SECONDS + 120))
     while [ "$("$H" status | field chain.dag.virtual_daa_score)" -lt $((daa0 + 3)) ] && [ $SECONDS -lt $deadline ]; do sleep 1; done
     sudo -n systemctl stop qaspa-fit-miner.service
-    # Settle: the DAA score stays put for 3 s with the miner stopped.
+    # The round needs chain progress made while the Bridge ran (review 6323590102), as miner_daa requires.
+    daa1=$("$H" status | field chain.dag.virtual_daa_score)
+    [ "${daa1:-0}" -ge $((daa0 + 3)) ] 2>/dev/null || fail "the DAA score $daa1 did not reach $((daa0 + 3)) within 120 s with the Bridge running"
+    # Settle: the DAA score stays put for 3 s with the miner stopped; an unsettled chain is no baseline.
     deadline=$((SECONDS + 30)); last=""; same=0
     while [ $SECONDS -lt $deadline ] && [ $same -lt 3 ]; do
         cur=$("$H" status | field chain.dag.virtual_daa_score); [ "$cur" = "$last" ] && same=$((same + 1)) || same=0; last=$cur; sleep 1
     done
+    [ $same -ge 3 ] || fail "the DAA score did not settle within 30 s after the miner stopped (last $last)"
     wait_ready before-reboot 60
     wait_bridge before-reboot 60
     st=$(cat "$EVIDENCE/status-before-reboot.json")

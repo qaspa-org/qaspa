@@ -455,7 +455,7 @@ if [ "$MODE" = pre ]; then
     # f) foreign unit: qaspa-node.service without the ownership marker
     printf '# fit fixture: a foreign unit without the qaspa-operator ownership marker\n[Service]\nType=oneshot\nExecStart=/bin/true\n' \
         | sudo -n tee "$UNIT_FILE" >/dev/null
-    sudo -n systemctl daemon-reload
+    # The content-checked cleanup is registered before the reload, so a failing reload cannot leave the fixture behind.
     rec file "$UNIT_FILE"
     unit_sha=$(rsha "$UNIT_FILE")
     remove_foreign_unit() {
@@ -467,6 +467,7 @@ if [ "$MODE" = pre ]; then
         fi
     }
     CLEANUPS+=(remove_foreign_unit)
+    sudo -n systemctl daemon-reload
     helper_install foreign-unit "$GEN" "$SEAL" "$COMMIT" --op-id "$(new_id)"
     foreign=$(foreign_list)
     [ "$code" = 3 ] && refusal_kind && grep -Eq -- "$UNIT_FILE|$UNIT" <<<"$foreign" || fail "f) install over a foreign unit: $code $out"
@@ -654,7 +655,14 @@ open(p,"w").write(json.dumps(m, indent=2, sort_keys=True)+"\n")' "$SCR/x-$name" 
     [ "$(stage)" = reserved ] || fail "stage after fault reserved: $(stage)"
     b_refused reserved
     pass "interrupted A at stage reserved (record binds A's commit and seal): different B and lower-DB B refused, host unchanged"
+    # An install interrupted between creating the data directory and its chown leaves it empty, root-owned and without
+    # the marker (review 4907401984); the resume must complete owner and mode before it writes the marker.
+    ! present "$APPDIR" || fail "precondition: $APPDIR exists at stage reserved"
+    sudo -n install -d -o root -g root -m 0700 "$APPDIR"
     a_fault placed
+    appdir_mode=$(sudo -n stat -c '%U:%G %a' "$APPDIR")
+    [ "$appdir_mode" = "qaspa:qaspa 750" ] || fail "the resume left the interrupted data directory as $appdir_mode"
+    pass "same-A resume completed an interrupted data directory (empty, root:root 0700, no marker) to qaspa:qaspa 0750"
     [ "$(stage)" = placed ] && present "$NODE_BIN/kaspad" && [ "$(sudo -n cat "$APPDIR/.qaspa-instance")" = "$(sudo -n cat "$INSTANCE" | field id)" ] \
         || fail "after fault placed: stage $(stage)"
     b_refused placed
