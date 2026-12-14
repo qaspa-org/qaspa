@@ -234,9 +234,7 @@ export function HomeFeatures(): React.ReactElement {
             It already runs <em>in tests</em>
           </h2>
         </AnimatedContent>
-        <AnimatedContent distance={60} duration={0.9} threshold={0.2}>
-          <HomeBenchmark />
-        </AnimatedContent>
+        <HomeBenchmark />
       </section>
     </>
   );
