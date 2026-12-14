@@ -70,9 +70,13 @@ if override.isdigit():
     MAX_BYTES = min(MAX_BYTES, int(override))
 try:
     with tarfile.open(archive, "r:") as bundle:
-        members = bundle.getmembers()
-        if len(members) > MAX_MEMBERS:
-            raise SystemExit(f"artifact has {len(members)} entries, more than {MAX_MEMBERS}")
+        # Counted while the headers are parsed (review 4911462766): getmembers() would read and keep every header of
+        # an oversized archive before the limit could reject it.
+        members = []
+        for member in bundle:
+            members.append(member)
+            if len(members) > MAX_MEMBERS:
+                raise SystemExit(f"artifact has more than {MAX_MEMBERS} entries")
         declared = sum(m.size for m in members if m.isfile())
         if declared > MAX_BYTES:
             raise SystemExit(f"artifact declares {declared} bytes, more than the {MAX_BYTES}-byte limit")

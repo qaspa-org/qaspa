@@ -317,6 +317,22 @@ class NodeRoleTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, "a larger value must not raise the cap above the default: " + proc.stderr)
 
     @linux_only
+    def test_member_limit_is_enforced_while_parsing(self):
+        """Review 4911462766: the 4,096-entry limit stops header parsing; nothing after entry 4,097 is read. The archive
+        continues with a corrupt GNU long-name record, which reading every header first would report instead."""
+        path = self.fresh("many").with_suffix(".tar")
+        with open(path, "wb") as f:
+            for i in range(4097):
+                info = tarfile.TarInfo(f"m{i}")
+                info.mode = 0o644
+                f.write(info.tobuf(tarfile.GNU_FORMAT))
+            longname = tarfile.TarInfo("././@LongLink")
+            longname.type, longname.size = tarfile.GNUTYPE_LONGNAME, 8
+            f.write(longname.tobuf(tarfile.GNU_FORMAT) + b"longname".ljust(512, b"\0") + b"\xff" * 512 + b"\0" * 1024)
+        proc, dest = self.verify(path)
+        self.assert_rejected(proc, dest, "artifact has more than 4096 entries")
+
+    @linux_only
     def test_directory_flood_is_rejected_before_extraction(self):
         """Review 6323590102: implicit parent directories count against a budget checked before any mkdir."""
         def flood(members):
