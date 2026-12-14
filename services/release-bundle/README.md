@@ -99,9 +99,11 @@ python3 -B services/release-bundle/preflight.py --bundle B --env services.env [-
 
 `--env` is a `KEY=VALUE` file with the existing variables (`ADDRESS_PROFILE`, `EXPECTED_GENESIS_HASH`,
 `KASPAD_HOST_n`, `KASPAD_RPC_ADDRESS`, `KASPAD_ENABLED`, `DATABASE_URL`/`SQL_URI`, ...); without it the process
-environment is used. A file holding database credentials must be mode 600. Live checks need the indexer
-requirements (run with the indexer's Python). Output is `PREFLIGHT=PASS`, `PREFLIGHT=FAILED` or, with
-`--static-only`, `PREFLIGHT=STATIC_OK` (live checks NOT RUN; never a readiness claim).
+environment is used. `DATABASE_URL` is required (the API reads only it); `SQL_URI`, if set, must be equal. A file
+holding database credentials must be mode 600. Live checks need the indexer requirements (run with the indexer's
+Python); the PostgreSQL session is read-only, and a read blocked by a lock or a slow server past 10 s fails.
+Output is `PREFLIGHT=PASS`, `PREFLIGHT=FAILED` or, with `--static-only`, `PREFLIGHT=STATIC_OK` (live checks NOT RUN;
+never a readiness claim).
 
 Documented topology: node P2P and the API/Socket/Explorer may listen publicly; node gRPC/wRPC and Stratum
 bind loopback or private addresses only; services reach the node over loopback/private addresses or a
@@ -113,5 +115,5 @@ non-development bundle. UTXO preallocation is always refused.
 
 ```bash
 python3 -B -m unittest discover -s services/release-bundle -p 'test_*.py' -v
-PREFLIGHT_TEST_DATABASE_URL=postgresql://... # optional disposable DB; needs psycopg2
+PREFLIGHT_TEST_DATABASE_URL=postgresql://host/<name>_test # optional disposable DB (tables dropped); needs psycopg2
 ```

@@ -1,10 +1,14 @@
 """G9.3 preflight regressions: invalid configurations fail before node/database contact; live checks fail closed.
 
-PostgreSQL cases run against PREFLIGHT_TEST_DATABASE_URL (a disposable database) and need psycopg2.
+PostgreSQL cases run against PREFLIGHT_TEST_DATABASE_URL and need psycopg2. Its setup drops goose_db_version, vars and
+blocks, so the URL must name a disposable database: postgresql://host/<name>_test without a query string.
 """
 import os
 from pathlib import Path
+import re
 import socket
+import time
+from unittest import mock
 import subprocess
 import sys
 import unittest
@@ -72,6 +76,11 @@ class StaticTest(PreflightFixture):
         self.assertRejects(2, "KASPAD_RPC_ADDRESS", env={**self.env, "KASPAD_RPC_ADDRESS": "127.0.0.1:1"})
         self.assertRejects(2, "KASPAD_RPC_ADDRESS", env={**self.env, "KASPAD_ENABLED": "false"})
         self.assertRejects(2, "one PostgreSQL", env={**self.env, "SQL_URI": "postgresql://x@127.0.0.1/other"})
+        # the API reads only DATABASE_URL: SQL_URI alone passes the indexer, not the API
+        only_sql = {k: v for k, v in self.env.items() if k != "DATABASE_URL"}
+        self.assertRejects(2, "DATABASE_URL is required", env={**only_sql, "SQL_URI": self.env["DATABASE_URL"]})
+        self.assertRejects(2, "DATABASE_URL is required", env=only_sql)
+        self.assertEqual(self.errors(env={**self.env, "SQL_URI": self.env["DATABASE_URL"]}), [])
 
     def test_6_directories_are_dedicated(self):
         self.assertRejects(6, "explicit", node=[a for a in self.node if not a.startswith("--appdir")])
@@ -176,6 +185,10 @@ class PostgresTest(PreflightFixture):
         super().setUp()
         import psycopg2
         self.url = os.environ["PREFLIGHT_TEST_DATABASE_URL"]
+        # no query string: libpq lets ?dbname= / ?host= override the path, so the checked name would not be the target
+        if not re.fullmatch(r"postgres(ql)?://[^/?]+/[A-Za-z0-9_]+_test", self.url):
+            self.fail("refusing to drop tables: PREFLIGHT_TEST_DATABASE_URL must be postgresql://host/<name>_test "
+                      "without a query string")
         self.conn = psycopg2.connect(self.url)
         self.conn.autocommit = True
         self.addCleanup(self.conn.close)
@@ -186,8 +199,33 @@ class PostgresTest(PreflightFixture):
         with self.conn.cursor() as cur:
             cur.execute(statement, args)
 
+    def preflight_session(self):
+        """database_state on a connection whose session settings and write refusal are recorded before its reads."""
+        import psycopg2
+        seen, real = {}, psycopg2.connect
+
+        def connect(*args, **kwargs):
+            conn = real(*args, **kwargs)
+            with conn.cursor() as cur:
+                for name in ("transaction_read_only", "statement_timeout", "lock_timeout"):
+                    cur.execute(f"SHOW {name}")
+                    seen[name] = cur.fetchone()[0]
+                try:
+                    cur.execute("DELETE FROM vars")
+                except psycopg2.errors.ReadOnlySqlTransaction:
+                    seen["write"] = "refused"
+                except psycopg2.errors.UndefinedTable:
+                    seen["write"] = "no table"
+            conn.rollback()
+            return conn
+
+        with mock.patch.object(psycopg2, "connect", connect):
+            return preflight.database_state(self.url), seen
+
     def test_fresh_and_bound_database_read_only(self):
-        self.assertEqual(preflight.database_state(self.url), (None, None, None))
+        state, seen = self.preflight_session()
+        self.assertEqual(state, (None, None, None))
+        self.assertEqual(seen["transaction_read_only"], "on")
         self.sql("CREATE TABLE goose_db_version (version_id bigint, is_applied boolean)")
         self.sql("CREATE TABLE vars (key text PRIMARY KEY, value text)")
         self.sql("CREATE TABLE blocks (hash text)")
@@ -201,12 +239,26 @@ class PostgresTest(PreflightFixture):
             preflight.check_schema(self.manifest, version)
         with self.assertRaisesRegex(preflight.Failed, "^5: incomplete"):
             preflight.check_index(self.manifest, "kaspa-devnet", metadata, has_rows, False, GENESIS)
-        # The preflight session is read-only even if a future check tried to write.
+        # The session preflight opens is read-only and time-bounded: a write there is refused, rows are untouched.
+        state, seen = self.preflight_session()
+        self.assertEqual(state, (version, metadata, has_rows))
+        self.assertEqual((seen["transaction_read_only"], seen["write"]), ("on", "refused"))
+        self.assertEqual((seen["statement_timeout"], seen["lock_timeout"]), ("10s", "10s"))
+
+    def test_held_lock_fails_on_time(self):
+        """A session holding a lock on vars must not keep preflight waiting after PostgreSQL accepted it."""
         import psycopg2
-        conn = psycopg2.connect(self.url, options="-c default_transaction_read_only=on")
-        self.addCleanup(conn.close)
-        with self.assertRaises(psycopg2.errors.ReadOnlySqlTransaction), conn.cursor() as cur:
-            cur.execute("DELETE FROM vars")
+        self.sql("CREATE TABLE vars (key text PRIMARY KEY, value text)")
+        holder = psycopg2.connect(self.url)
+        self.addCleanup(holder.close)
+        with holder.cursor() as cur:
+            cur.execute("LOCK TABLE vars IN ACCESS EXCLUSIVE MODE")
+        started = time.monotonic()
+        with mock.patch.object(preflight, "DB_READ_TIMEOUT_MS", 300), self.assertRaises(preflight.Failed) as caught:
+            preflight.database_state(self.url)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertRegex(str(caught.exception), r"^4: PostgreSQL .* read failed: .*(lock|statement) timeout")
+        holder.rollback()
 
     def test_unreachable_database_redacts_password(self):
         with self.assertRaises(preflight.Failed) as caught:
