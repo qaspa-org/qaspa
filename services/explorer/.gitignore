@@ -5,3 +5,4 @@
 /.react-router/
 /build/
 /.idea/
+/shared/live-ui/kgi/node_modules/

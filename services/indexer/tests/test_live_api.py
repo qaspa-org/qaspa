@@ -12,12 +12,13 @@ import pytest
 if not os.getenv("LIVE_API_URL"):
     pytest.skip("LIVE_API_URL not set", allow_module_level=True)
 
-from sqlalchemy import or_, select  # noqa: E402
+from sqlalchemy import func, or_, select  # noqa: E402
 
 from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
-from models import Block, Utxo  # noqa: E402
+from models import Block, BlockParent, Utxo  # noqa: E402
 from models.Variable import KeyValueModel  # noqa: E402
+from tests.live_check import rpc  # noqa: E402
 
 API = os.environ["LIVE_API_URL"]
 PAYOUT = os.environ["PAYOUT_ADDRESS"]
@@ -135,3 +136,89 @@ def test_top_addresses_amount_is_exact_sompi():
     assert status == 200
     entry = next(e for e in top[0]["ranking"] if e["address"] == PAYOUT)
     assert entry["amount"] == str(total)
+
+
+def test_ready_reports_expected_chain_landing_dag():
+    """At the paused real PoW checkpoint, compare the landing snapshot to SQL and independent node headers."""
+    status, ready = get("/ready")
+    assert status == 200
+    status, dag = get("/api/landing-dag")
+    assert status == 200, dag
+    assert dag["network"] == "qaspa-devnet"
+    assert dag["genesis"] == ready["coverage"]["history_start_hash"]
+    with session_maker() as s:
+        total = s.execute(select(func.count()).select_from(Block)).scalar_one()
+        blocks = s.execute(select(Block).order_by(Block.daa_score.desc(), Block.hash.desc()).limit(64)).scalars().all()
+        assert int(dag["indexedBlocks"]) == total
+        assert [b["hash"] for b in dag["blocks"]] == [b.hash for b in blocks]
+        assert 1 < len(blocks) <= 64
+        for actual, stored in zip(dag["blocks"], blocks):
+            parents = s.execute(select(BlockParent.parent_hash).where(
+                BlockParent.block_hash == stored.hash, BlockParent.parent_level == 0)).scalars().all()
+            assert actual["parents"] == sorted(parents)
+            assert actual["daaScore"] == str(stored.daa_score)
+            assert actual["timestampMs"] == str(stored.timestamp)
+    print(f"Landing snapshot verified against index: {len(blocks)} blocks, {total} indexed")
+
+
+def test_landing_dag_matches_node_headers():
+    if not os.getenv("INDEXER_LIVE_RPC"):
+        pytest.skip("INDEXER_LIVE_RPC not set")
+    status, dag = get("/api/landing-dag")
+    assert status == 200, dag
+    for block in dag["blocks"][:4]:
+        response = rpc("getBlockRequest", {"hash": block["hash"], "includeTransactions": False})["getBlockResponse"]
+        assert not response.get("error"), response.get("error")
+        header = response["block"]["header"]
+        levels = header.get("parents", [])
+        expected_parents = sorted(levels[0].get("parentHashes", [])) if levels else []
+        assert block["parents"] == expected_parents
+        assert int(block["daaScore"]) == int(header.get("daaScore", 0))
+
+
+@pytest.mark.parametrize("env_name", ["LIVE_WRONG_CHAIN_API_URL", "LIVE_WRONG_NODE_API_URL"])
+def test_landing_dag_rejects_wrong_peer(env_name):
+    url = os.getenv(env_name)
+    if not url:
+        pytest.skip(f"{env_name} not set")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(url + "/api/landing-dag", timeout=10)
+    # The named PQ profile refuses a contradictory genesis at startup. The generic
+    # wrong-chain fixture deliberately has no selected profile, so it has no landing
+    # route. A correctly selected profile connected to the wrong node is not ready.
+    expected = 404 if env_name == "LIVE_WRONG_CHAIN_API_URL" else 503
+    assert e.value.code == expected
+
+
+def test_landing_activity_matches_index_at_paused_checkpoint():
+    """Validate every displayed transaction against its actual appearances and exact indexed outputs."""
+    from sqlalchemy import text
+    status, ready = get("/ready")
+    assert status == 200, ready
+    status, dag = get("/api/landing-dag")
+    assert status == 200, dag
+    hashes = [b["hash"] for b in dag["blocks"][:4]]
+    with session_maker() as s:
+        appearances = s.execute(text("""
+            SELECT tb.transaction_id, b.timestamp FROM transaction_blocks tb
+            JOIN blocks b ON b.hash=tb.block_hash WHERE tb.block_hash=ANY(:hashes)
+        """), {"hashes": hashes}).all()
+        times = {}
+        for tx_id, stamp in appearances:
+            times[tx_id] = max(times.get(tx_id, stamp), stamp)
+        expected = sorted(times, key=lambda tx_id: (times[tx_id], tx_id), reverse=True)[:8]
+        assert [row["id"] for row in dag["transactions"]] == expected
+        for row in dag["transactions"]:
+            tx = s.execute(text("SELECT subnetwork_id, is_accepted FROM transactions WHERE transaction_id=:id"), {"id": row["id"]}).one()
+            amounts = s.execute(text("SELECT amount FROM tx_outputs WHERE transaction_id=:id"), {"id": row["id"]}).scalars().all()
+            assert row["timestampMs"] == str(times[row["id"]])
+            assert row["accepted"] == tx.is_accepted
+            assert row["kind"] == ("mining_reward" if tx.subnetwork_id == "0100000000000000000000000000000000000000" else "transaction")
+            assert row["outputTotalSompi"] == (str(sum(amounts)) if amounts else None)
+        funds = ready.get("checks", {}).get("capabilities") == "ok" and ready["coverage"].get("history_capabilities", {}).get("current_funds") == "indexed"
+        if funds:
+            assert dag["supplyCheckpoint"] == ready["coverage"]["cursor"]
+            total = s.execute(text("SELECT COALESCE(SUM(amount),0) FROM utxos")).scalar_one()
+            assert dag["indexedSupplySompi"] == str(total)
+        else:
+            assert "indexedSupplySompi" not in dag

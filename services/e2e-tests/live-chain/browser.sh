@@ -8,18 +8,18 @@ start_socket_server() {
     # loopback using host networking and the existing gunicorn entrypoint; Docker Desktop uses its host alias.
     if [[ "$(uname -s)" == Linux ]]; then
         socket_container=$(docker run -d --rm --network host --no-healthcheck \
-            -e KASPAD_HOST_1="127.0.0.1:$1" qaspa-socket-live:dev \
+            -e KASPAD_HOST_1="127.0.0.1:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev \
             gunicorn -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120)
     else
         socket_container=$(docker run -d --rm -p "127.0.0.1:$SOCKET_PORT:8081" \
-            -e KASPAD_HOST_1="host.docker.internal:$1" qaspa-socket-live:dev)
+            -e KASPAD_HOST_1="host.docker.internal:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev)
     fi
 }
 
 # start_explorer <port> <api_port>: production build (the API URL is baked in at build time), then react-router-serve
 start_explorer() {
     (cd "$services/explorer" && VITE_API_BASE="http://127.0.0.1:$2" VITE_SOCKET_URL="http://127.0.0.1:$SOCKET_PORT" \
-        npx react-router build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
+        npm run build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
     # copied under node_modules so the server bundle still resolves its dependencies; react-router-serve
     # finds build/client relative to its working directory
     local out="$services/explorer/node_modules/.live-explorer-$1"
