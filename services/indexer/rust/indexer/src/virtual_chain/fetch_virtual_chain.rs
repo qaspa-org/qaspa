@@ -6,6 +6,7 @@ use crate::blocks::fetch_blocks::{Attempt, PoolSource, RawError, SourceLost, wit
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_rpc_core::{GetVirtualChainFromBlockV2Response, RpcDataVerbosityLevel, RpcHash};
 use log::{info, warn};
+use simply_kaspa_database::client::KaspaDbClient;
 use std::future::Future;
 use std::str::FromStr;
 
@@ -94,6 +95,20 @@ impl ChainSource for PoolSource {
 /// The stored selected parent of a stored block (`blocks.selected_parent_hash`), the stored side of the A4 proof.
 pub trait StoredChain {
     fn selected_parent(&self, hash: &str) -> impl Future<Output = Result<Option<String>, String>> + Send;
+}
+
+/// The applied selected chain of the index: a stored chain block's selected parent.
+pub struct DbChain<'a>(pub &'a KaspaDbClient);
+
+impl StoredChain for DbChain<'_> {
+    async fn selected_parent(&self, hash: &str) -> Result<Option<String>, String> {
+        sqlx::query_scalar("SELECT selected_parent_hash FROM blocks WHERE hash = $1 AND is_chain_block")
+            .bind(hash)
+            .fetch_optional(self.0.pool())
+            .await
+            .map(Option::flatten)
+            .map_err(|e| format!("index cannot be read: {e}"))
+    }
 }
 
 /// The delta from the durable cursor `start`.

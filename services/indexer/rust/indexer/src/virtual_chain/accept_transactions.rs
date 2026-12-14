@@ -1,110 +1,98 @@
-use crate::settings::Settings;
-use crate::transactions::process_transactions::{insert_tx_addr, insert_tx_script};
-use futures_util::{StreamExt, stream};
-use indexmap::IndexSet;
-use kaspa_hashes::Hash as KaspaHash;
-use kaspa_rpc_core::RpcChainBlockAcceptedTransactions;
-use log::{debug, trace};
-use moka::sync::Cache;
-use simply_kaspa_cli::cli_args::{CliDisable, CliField};
-use simply_kaspa_database::client::KaspaDbClient;
-use simply_kaspa_database::models::address_transaction::AddressTransaction;
-use simply_kaspa_database::models::script_transaction::ScriptTransaction;
-use simply_kaspa_database::models::transaction_acceptance::TransactionAcceptance;
-use simply_kaspa_database::models::types::hash::Hash as SqlHash;
-use simply_kaspa_mapping::mapper::KaspaDbMapper;
-use std::cmp::min;
-use std::time::{Duration, Instant};
-use tokio::task;
+//! Qaspa: the accepted effects of a selected-chain prefix (Python `VirtualChainProcessor` `_create_utxos`,
+//! `_spend_inputs_of`, `_add_address_history`; F35, F37-F40). Upstream wrote acceptance rows and a raw address index
+//! in parallel pool commits; Qaspa's projections are set-based SQL on the caller's acceptance transaction. Only
+//! accepted transactions spend or create outputs; observed rows are never rewritten here.
+use sqlx::PgConnection;
 
-pub async fn accept_transactions(
-    batch_scale: f64,
-    batch_concurrency: i8,
-    settings: &Settings,
-    chain_block_accepted_transactions: &[RpcChainBlockAcceptedTransactions],
-    database: &KaspaDbClient,
-    mapper: &KaspaDbMapper,
-) -> (u64, u64, u64) {
-    let ttl = settings.cli_args.cache_ttl;
-    let cache_size = settings.net_tps_max as u64 * ttl * 2;
-    let tx_id_cache: Cache<KaspaHash, ()> = Cache::builder().time_to_live(Duration::from_secs(ttl)).max_capacity(cache_size).build();
-
-    let disable_address_transactions = settings.cli_args.is_disabled(CliDisable::AddressesTransactionsTable);
-    let exclude_tx_out_script_public_key_address = settings.cli_args.is_excluded(CliField::TxOutScriptPublicKeyAddress);
-    let exclude_tx_out_script_public_key = settings.cli_args.is_excluded(CliField::TxOutScriptPublicKey);
-
-    let mut accepted_transactions = vec![];
-    let mut address_transactions: IndexSet<AddressTransaction> = IndexSet::new();
-    let mut script_transactions: IndexSet<ScriptTransaction> = IndexSet::new();
-
-    for chain_block in chain_block_accepted_transactions {
-        let block_hash: SqlHash = chain_block.chain_block_header.hash.unwrap().into();
-
-        for transaction in &chain_block.accepted_transactions {
-            if mapper.is_self_send_full(transaction) {
-                continue;
-            }
-            let transaction_id = transaction.verbose_data.as_ref().unwrap().transaction_id.unwrap();
-            accepted_transactions
-                .push(TransactionAcceptance { transaction_id: Some(transaction_id.into()), block_hash: Some(block_hash.clone()) });
-            if tx_id_cache.contains_key(&transaction_id) {
-                trace!("Known transaction_id {}, skipping", transaction_id);
-            } else {
-                // Qaspa: transaction rows and their raw bytes are written by the raw getBlocks path only; V2 data
-                // never writes or rewrites them (F-payload, I0.7). Acceptance itself is adapted in I3.
-                if !disable_address_transactions {
-                    if !exclude_tx_out_script_public_key_address {
-                        address_transactions.extend(mapper.map_optional_transaction_inputs_address(transaction));
-                        address_transactions.extend(mapper.map_optional_transaction_outputs_address(transaction));
-                    } else if !exclude_tx_out_script_public_key {
-                        script_transactions.extend(mapper.map_optional_transaction_inputs_script(transaction));
-                        script_transactions.extend(mapper.map_optional_transaction_outputs_script(transaction));
-                    }
-                }
-                tx_id_cache.insert(transaction_id, ());
-            }
-        }
-    }
-
-    if log::log_enabled!(log::Level::Debug) {
-        debug!("Received {} accepted transactions", accepted_transactions.len());
-    }
-
-    let acceptances_handle =
-        task::spawn(insert_transaction_acceptances(batch_scale, batch_concurrency, accepted_transactions, database.clone()));
-    let addr_tx_handle = if !exclude_tx_out_script_public_key_address {
-        task::spawn(insert_tx_addr(batch_scale, batch_concurrency, address_transactions.into_iter().collect(), database.clone()))
-    } else {
-        task::spawn(insert_tx_script(batch_scale, batch_concurrency, script_transactions.into_iter().collect(), database.clone()))
-    };
-
-    let rows_affected_tx_acc = acceptances_handle.await.unwrap();
-    let rows_affected_tx = 0;
-    let rows_affected_tx_addr = addr_tx_handle.await.unwrap();
-
-    (rows_affected_tx_acc, rows_affected_tx, rows_affected_tx_addr)
+pub fn sql_error(e: sqlx::Error) -> String {
+    format!("acceptance write failed: {e}")
 }
 
-async fn insert_transaction_acceptances(
-    batch_scale: f64,
-    batch_concurrency: i8,
-    values: Vec<TransactionAcceptance>,
-    database: KaspaDbClient,
-) -> u64 {
-    let batch_size = min((1300f64 * batch_scale) as u16, 30000) as usize;
-    let key = "transaction_acceptances";
-    let start_time = Instant::now();
-    debug!("Processing {} {}", values.len(), key);
-    let mut values = values;
-    values.sort_by(|a, b| a.transaction_id.cmp(&b.transaction_id));
-    let chunks: Vec<Vec<_>> = values.chunks(batch_size).map(|c| c.to_vec()).collect();
-    let rows_affected = stream::iter(chunks.into_iter().map(|chunk| {
-        let db = database.clone();
-        async move { db.insert_transaction_acceptances(&chunk).await.unwrap_or_else(|e| panic!("Insert {key} FAILED: {e}")) }
-    }))
-    .buffer_unordered(batch_concurrency as usize)
-    .fold(0, |acc, rows| async move { acc + rows })
-    .await;
-    debug!("Committed {} {} in {}ms", rows_affected, key, start_time.elapsed().as_millis());
-    rows_affected
+/// Unspent, addressable, non-stealth outputs of accepted transactions into the UTXO set, at the accepting block's DAA
+/// score; the caller adds which outputs (`AND ...`). Duplicates are skipped (Python checks for an existing row).
+/// Script version 16 is stealth (Python `SCRIPT_VERSION_STEALTH`): never in `utxos` or `address_tx`. The coinbase
+/// subnetwork is the node's 40-hex encoding (byte 0 = 1), as the raw path stores it.
+pub const UTXO_INSERT: &str = "INSERT INTO utxos (transaction_id, output_index, address, amount, script_public_key, \
+     script_type, is_coinbase, block_daa_score) \
+     SELECT o.transaction_id, o.output_index, o.script_public_key_address, o.amount, o.script_public_key, o.script_type, \
+     t.subnetwork_id = '0100000000000000000000000000000000000000', b.daa_score \
+     FROM tx_outputs o JOIN transactions t ON t.transaction_id = o.transaction_id \
+     JOIN blocks b ON b.hash = t.accepting_block_hash \
+     WHERE t.is_accepted AND o.is_spent IS NOT TRUE AND o.script_public_key_address IS NOT NULL \
+     AND o.script_version <> 16";
+
+/// Accept each transaction at the first prefix block that accepts it, unless it is accepted already (a repeated
+/// answer applies nothing twice). Returns the newly accepted IDs, in prefix order.
+pub async fn accept(c: &mut PgConnection, ids: &[String], blocks: &[String]) -> Result<Vec<String>, String> {
+    let mut newly: Vec<(i64, String)> = sqlx::query_as(
+        "UPDATE transactions t SET is_accepted = true, accepting_block_hash = a.block, \
+         accepting_block_blue_score = b.blue_score, accepting_block_time = b.timestamp \
+         FROM unnest($1::text[], $2::text[]) WITH ORDINALITY a(id, block, n) JOIN blocks b ON b.hash = a.block \
+         WHERE t.transaction_id = a.id AND t.is_accepted IS NOT TRUE RETURNING a.n, t.transaction_id",
+    )
+    .bind(ids)
+    .bind(blocks)
+    .fetch_all(&mut *c)
+    .await
+    .map_err(sql_error)?;
+    newly.sort();
+    let newly: Vec<String> = newly.into_iter().map(|(_, id)| id).collect();
+    sqlx::query("UPDATE stealth_outputs SET is_accepted = true WHERE transaction_id = ANY($1)")
+        .bind(&newly)
+        .execute(&mut *c)
+        .await
+        .map_err(sql_error)?;
+    Ok(newly)
+}
+
+/// The UTXO rows of newly accepted transactions.
+pub async fn create_utxos(c: &mut PgConnection, ids: &[String]) -> Result<(), String> {
+    let sql = format!("{UTXO_INSERT} AND o.transaction_id = ANY($1) ON CONFLICT DO NOTHING");
+    sqlx::query(sqlx::AssertSqlSafe(sql)).bind(ids).execute(c).await.map_err(sql_error)?;
+    Ok(())
+}
+
+/// Address history at the accepting block: per address, what its outputs received (`is_input` false) and what its
+/// previous outputs spent by the inputs (`is_input` true). A previous output before the indexed history has no row
+/// and contributes nothing; nothing is invented.
+pub async fn add_address_history(c: &mut PgConnection, ids: &[String]) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO address_tx (address, transaction_id, is_input, amount, block_daa_score, block_time) \
+         SELECT address, transaction_id, is_input, sum(amount), daa_score, timestamp FROM ( \
+           SELECT o.script_public_key_address address, o.transaction_id, false is_input, o.amount, b.daa_score, b.timestamp \
+           FROM tx_outputs o JOIN transactions t ON t.transaction_id = o.transaction_id \
+           JOIN blocks b ON b.hash = t.accepting_block_hash \
+           WHERE o.transaction_id = ANY($1) AND o.script_public_key_address IS NOT NULL AND o.script_version <> 16 \
+           UNION ALL \
+           SELECT p.script_public_key_address, i.transaction_id, true, p.amount, b.daa_score, b.timestamp \
+           FROM tx_inputs i JOIN tx_outputs p ON p.transaction_id = i.previous_outpoint_hash \
+             AND p.output_index = i.previous_outpoint_index \
+           JOIN transactions t ON t.transaction_id = i.transaction_id JOIN blocks b ON b.hash = t.accepting_block_hash \
+           WHERE i.transaction_id = ANY($1) AND p.script_public_key_address IS NOT NULL AND p.script_version <> 16 \
+         ) h GROUP BY address, transaction_id, is_input, daa_score, timestamp \
+         ON CONFLICT (address, transaction_id, is_input) DO NOTHING",
+    )
+    .bind(ids)
+    .execute(c)
+    .await
+    .map_err(sql_error)?;
+    Ok(())
+}
+
+/// Mark the outputs the newly accepted transactions spend (after every output of the prefix exists, so a spend of an
+/// output created in the same prefix is applied), and remove them from the UTXO set.
+pub async fn spend_inputs_of(c: &mut PgConnection, ids: &[String]) -> Result<(), String> {
+    let spends = "WITH s AS (SELECT transaction_id, input_index, previous_outpoint_hash h, previous_outpoint_index i \
+                  FROM tx_inputs WHERE transaction_id = ANY($1))";
+    for sql in [
+        format!(
+            "{spends} UPDATE tx_outputs o SET is_spent = true, spending_tx_id = s.transaction_id, \
+             spending_input_index = s.input_index FROM s WHERE o.transaction_id = s.h AND o.output_index = s.i"
+        ),
+        format!("{spends} UPDATE stealth_outputs o SET is_spent = true FROM s WHERE o.transaction_id = s.h AND o.output_index = s.i"),
+        format!("{spends} DELETE FROM utxos u USING s WHERE u.transaction_id = s.h AND u.output_index = s.i"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(ids).execute(&mut *c).await.map_err(sql_error)?;
+    }
+    Ok(())
 }

@@ -1,16 +1,8 @@
-use simply_kaspa_database::client::KaspaDbClient;
-
-pub const VAR_KEY_VCP_CHECKPOINT: &str = "vcp_checkpoint";
-
-pub async fn save_vcp_checkpoint(block_hash: &String, database: &KaspaDbClient) -> Result<u64, ()> {
-    database.upsert_var(VAR_KEY_VCP_CHECKPOINT, block_hash).await.map_err(|_| ())
-}
-
 // Qaspa: the durable keys of Python helper/KeyValueStore.py (implementation-and-sync §4.5). The upstream
-// block_checkpoint/vcp_checkpoint keys are never read (their loaders took any read error for "missing", review
-// 4906506348). The `vcp_checkpoint` writer above is unreachable until I3 replaces it; the upstream
-// `block_checkpoint` writer is removed (I2.2).
+// block_checkpoint/vcp_checkpoint keys are never read or written (their loaders took any read error for "missing",
+// review 4906506348; the separate VCP checkpoint save is replaced by the cursor in the acceptance transaction, I3.2).
 use kaspa_hashes::Hash as KaspaHash;
+use simply_kaspa_database::client::KaspaDbClient;
 use simply_kaspa_kaspad::manager::{Anchor, Bootstrap, BoxFuture, IndexAnchors};
 use sqlx::PgConnection;
 use std::collections::HashMap;
@@ -172,15 +164,23 @@ pub async fn raw_start(c: &mut PgConnection) -> Result<(KaspaHash, Option<KaspaH
 /// Views whose coverage gaps /ready reports through `index_incomplete_reason`, in this order.
 pub const COVERAGE_VIEWS: [&str; 3] = ["acceptance", "backfill", "address_mapping"];
 
-/// One view's gap ("" when covered) plus the aggregate reason and capabilities, under the aggregate row lock so
-/// concurrent writers cannot lose each other's gap (Python `set_coverage`, F44). Joins the caller's transaction.
-pub async fn set_coverage(c: &mut PgConnection, view: &str, reason: &str) -> Result<(), String> {
-    let e = |e: sqlx::Error| format!("index coverage cannot be written: {e}");
+/// Lock the aggregate coverage row until the caller's transaction ends; every coverage writer takes it first (Python
+/// `lock_coverage`).
+pub async fn lock_coverage(c: &mut PgConnection) -> Result<(), String> {
+    let e = |e: sqlx::Error| format!("index coverage cannot be locked: {e}");
     sqlx::query("INSERT INTO vars (key, value) VALUES ('index_incomplete_reason', '') ON CONFLICT DO NOTHING")
         .execute(&mut *c)
         .await
         .map_err(e)?;
     sqlx::query("SELECT value FROM vars WHERE key = 'index_incomplete_reason' FOR UPDATE").execute(&mut *c).await.map_err(e)?;
+    Ok(())
+}
+
+/// One view's gap ("" when covered) plus the aggregate reason and capabilities, under the aggregate row lock so
+/// concurrent writers cannot lose each other's gap (Python `set_coverage`, F44). Joins the caller's transaction.
+pub async fn set_coverage(c: &mut PgConnection, view: &str, reason: &str) -> Result<(), String> {
+    let e = |e: sqlx::Error| format!("index coverage cannot be written: {e}");
+    lock_coverage(c).await?;
     set(c, &format!("coverage_{view}"), reason).await?;
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT key, value FROM vars WHERE key LIKE 'coverage\\_%' OR key IN ('history_start_hash', 'history_from_genesis')",
