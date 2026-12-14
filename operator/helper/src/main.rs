@@ -999,6 +999,13 @@ async fn config_detach(
     detach(cli, config, Action::Config, params, op, args).await
 }
 
+/// `systemd-run` flags for a dispatched worker. --same-dir: the worker resolves a relative --config or --artifact like
+/// the caller did (review 6323590102). --expand-environment=no (systemd 254+, Ubuntu 24.04 has 255): the worker gets
+/// its arguments verbatim, so a path or value containing `${...}` or `$VAR` still matches the reserved parameters
+/// (review 4911462627).
+const DISPATCH_FLAGS: [&str; 6] =
+    ["--collect", "--quiet", "--no-block", "--same-dir", "--expand-environment=no", "--description=Qaspa operator action"];
+
 /// Reserve the operation under the lock, then run the same request in a transient systemd unit.
 /// The reservation makes the ID durable before dispatch: a lookup never reports it unknown.
 async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &OpArgs, worker_args: Vec<String>) -> (Value, u8) {
@@ -1024,8 +1031,7 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
         Err(e) => Err(e),
         Ok(exe) => tokio::process::Command::new("systemd-run")
             .arg(format!("--unit={worker_unit}"))
-            // --same-dir: the worker resolves a relative --config or --artifact like the caller did (review 6323590102).
-            .args(["--collect", "--quiet", "--no-block", "--same-dir", "--description=Qaspa operator action"])
+            .args(DISPATCH_FLAGS)
             .args(worker_fault_env(std::env::var("QASPA_OPERATOR_FAULT").ok().as_deref()))
             .arg(exe)
             .arg("--config")
@@ -1551,6 +1557,13 @@ mod tests {
         o.state = "final".into();
         o.outcome = Some("conflict".into());
         assert_eq!(exit_for(&o), 4);
+    }
+
+    /// Review 4911462627: systemd must not expand `$` in the worker's arguments.
+    #[test]
+    fn dispatch_passes_arguments_verbatim() {
+        assert!(DISPATCH_FLAGS.contains(&"--expand-environment=no"));
+        assert!(DISPATCH_FLAGS.contains(&"--same-dir") && DISPATCH_FLAGS.contains(&"--no-block"));
     }
 
     #[test]
