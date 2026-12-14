@@ -16,12 +16,18 @@ use kaspa_wrpc_client::prelude::ConnectStrategy;
 use kaspa_wrpc_client::{KaspaRpcClient, WrpcEncoding};
 use std::collections::BTreeSet;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 type Api = Arc<dyn RpcApi>;
 
+static PASSED: AtomicUsize = AtomicUsize::new(0);
+static FAILED: AtomicUsize = AtomicUsize::new(0);
+
+/// Prints one CHECK line and counts it; `main` exits nonzero if any check failed or none ran.
 fn check(name: &str, ok: bool, detail: impl std::fmt::Display) {
+    (if ok { &PASSED } else { &FAILED }).fetch_add(1, Ordering::SeqCst);
     println!("CHECK {name} {} {detail}", if ok { "PASS" } else { "FAIL" });
 }
 
@@ -101,7 +107,12 @@ async fn full(grpc_host: &str, borsh_host: &str, genesis: RpcHash) {
     let mut body_ids_ok = true;
     for b in &blocks {
         let vd = b.verbose_data.as_ref().expect("block verbose data");
-        body_ids_ok &= vd.transaction_ids.len() == b.transactions.len();
+        body_ids_ok &= vd.transaction_ids.len() == b.transactions.len()
+            && vd
+                .transaction_ids
+                .iter()
+                .zip(&b.transactions)
+                .all(|(id, t)| t.verbose_data.as_ref().map(|v| v.transaction_id) == Some(*id));
         for t in &b.transactions {
             let tv = t.verbose_data.as_ref().expect("tx verbose data");
             *appearances.entry(tv.transaction_id).or_default() += 1;
@@ -290,19 +301,31 @@ async fn ibd(grpc_host: &str, genesis: RpcHash) {
             info.is_synced, dag.block_count, dag.header_count
         );
         if info.is_synced && i > 0 {
+            check("ibd.observed_unsynced_then_synced", true, format!("polls {i}"));
             return;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    check("ibd.observed_unsynced_then_synced", false, "not synced within 600 polls");
 }
 
 #[tokio::main]
 async fn main() {
     let a: Vec<String> = std::env::args().collect();
-    match a.get(1).map(String::as_str) {
-        Some("full") => full(&a[2], &a[3], RpcHash::from_str(&a[4]).unwrap()).await,
-        Some("quiet") => quiet(&a[2], &a[3], RpcHash::from_str(&a[4]).unwrap()).await,
-        Some("ibd") => ibd(&a[2], RpcHash::from_str(&a[3]).unwrap()).await,
-        _ => eprintln!("usage: i0_rpc_probe full|quiet <grpc> <borsh> <genesis> | ibd <grpc> <genesis>"),
+    let genesis = |i: usize| a.get(i).and_then(|h| RpcHash::from_str(h).ok());
+    match (a.get(1).map(String::as_str), a.len()) {
+        (Some("full"), 5) if genesis(4).is_some() => full(&a[2], &a[3], genesis(4).unwrap()).await,
+        (Some("quiet"), 5) if genesis(4).is_some() => quiet(&a[2], &a[3], genesis(4).unwrap()).await,
+        (Some("ibd"), 4) if genesis(3).is_some() => ibd(&a[2], genesis(3).unwrap()).await,
+        _ => {
+            eprintln!("usage: i0_rpc_probe full|quiet <grpc> <borsh> <genesis hex> | ibd <grpc> <genesis hex>");
+            std::process::exit(2);
+        }
+    }
+    let (passed, failed) = (PASSED.load(Ordering::SeqCst), FAILED.load(Ordering::SeqCst));
+    println!("SUMMARY passed={passed} failed={failed}");
+    if failed > 0 || passed == 0 {
+        eprintln!("i0_rpc_probe: {}", if failed > 0 { "one or more checks failed" } else { "no check ran" });
+        std::process::exit(1);
     }
 }
