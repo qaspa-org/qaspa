@@ -663,3 +663,205 @@ The implementation adds are inside the plan envelope (800–1,600) and the I0.6 
 3. A persistent payload contradiction or an unmappable node observation crash-loops the writer, like Python, instead of being recorded as a coverage gap. Keep that?
 4. The raw path is now one task, with fetch and insert sequential as in Python. Upstream's overlap is dropped until G6 measures whether it matters.
 5. Until I3, every restart re-walks raw from the history start, because no acceptance cursor moves. This is expected, but on a long chain it is a full re-observation.
+
+## I3 implementation receipt (slices I3.1–I3.3)
+
+**Owner decisions, 14 December 2026.**
+- I3 starts now, without waiting for #55 to merge (same D1 override as I1/I2). The final refresh against the squash-merged #55 still happens later.
+- The I2 open questions are resolved:
+  1. `transactions.version`/`lock_time`/`gas` stay 0, as Python writes them, for G3 parity. If that ever changes, both writers change together.
+  2. The Rust raw path records the payload as known (gRPC gives `""` for empty); NULL comes only from older rows. This matches Python `_transaction_payload`. Confirmed.
+  3. A persistent payload contradiction or an unstorable observation stays a fail-loud crash-loop, not a coverage gap, as in Python.
+  4. Fetch and insert stay sequential until G6 measurements say otherwise.
+  5. Re-walking raw history on every restart until I3 was expected. Since I3, a restart resumes from the applied acceptance cursor (live run below).
+
+**Baseline refresh for the parts I3 touches.** Reconciled against #55 `origin/mvp/services-recovery` = `befb5a13a5ef166a5ac57640d16061e25e8ee9df` (fetched 14 December). I2 had reconciled at `140ec102`. `140ec102..befb5a13` is one commit (`befb5a13`, docs: Genesis placeholder and reset wording, 4 files). `git diff 140ec102 befb5a13 -- services/indexer services/api/db` is empty, so Goose stays at 001–004 and the writer range stays `4..=4`. The I3 rows were ported from these files at `befb5a13`:
+
+| #55 behaviour | Python source | Disposition in I3 |
+|---|---|---|
+| Acceptance apply: advisory lock `0x7161737061_01`, READ COMMITTED check, stale/future start rejected, error/incomplete answers, stored prefix, trailing lag vs interior gap, removal-only gap, undo, accept, UTXO, spend, address history, stealth flags, chain flags, cursor, backfill target | `VirtualChainProcessor.apply_virtual_chain_response`, `_unaccept`, `_create_utxos`, `_spend_inputs_of`, `_add_address_history` | **Ported** (I3.2) |
+| `raw_body_unavailable` acceptance side: read `raw_body_unavailable_block` under `lock_coverage`, report `raw_body_unavailable` (`930ada68`) | `VirtualChainProcessor`, `helper/KeyValueStore.lock_coverage` | **Ported** (I3.2). `lock_coverage` is split out of `set_coverage` in `vars.rs` |
+| `durable_cursor` re-read per pass; coalesced wake-up after every raw commit and idle poll | `VirtualChainProcessor.yield_to_database`/`on_blocks_committed`/`_drain`, `BlocksProcessor.loop`/`commit_all` | **Ported** (I3.3) |
+| SIGTERM: store the queued cluster, cancel the running pass, one acceptance attempt within `SHUTDOWN_ACCEPTANCE_SECONDS = 60` (`00fba229`, `de488652`) | `SourceFollower.shutdown`, `main.py` | **Ported** (I3.3). The raw part was I2.4 |
+| Acceptance request failure → `coverage_acceptance = source_<status>` | `VirtualChainProcessor.yield_to_database` | **Ported** (I3.3) |
+
+**What I3 does not do.**
+- No address mapper (`tx_id_address_mapping`, counters, overflow): that is I4.
+- No `history_capabilities` changes beyond what `set_coverage` already writes. No stealth row ingestion (`ENABLE_STEALTH_INDEXING=true` is still refused, D3). Only the acceptance-side `stealth_outputs.is_accepted`/`is_spent` flag updates are ported.
+- No Goose migration, schema, Go, Socket.IO, root `Cargo.toml`/`Cargo.lock` or nested `Cargo.lock` change.
+- The upstream-shaped database methods that only the removed code called are still compiled, unreachable, and query tables the Goose schema does not have: `insert_transaction_acceptances`, `delete_transaction_acceptances`, `insert_address_transactions`, `insert_script_transactions`, `upsert_var` and the prune queries in `database/src/client.rs` and `query/*`. Left for I4/I5 cleanup.
+
+**Test environment.**
+- Host: macOS arm64, `rustc 1.98.1` (Homebrew). The pinned 1.96.0 is not applied on the host.
+- Database: a disposable `postgres:15-alpine` container on loopback `127.0.0.1:55433`, removed afterwards.
+- DB-backed tests are `#[ignore]` without `QASPA_TEST_DATABASE_URL` and were run with `-- --include-ignored`.
+- **Old-behaviour evidence.** Upstream's VCP code writes upstream tables and cannot run against the Goose schema. As in I2, **mutation runs** re-introduced the old or wrong behaviour into the new code: each named test failed, and the file was restored afterwards. Tests without a mutation are marked **by construction**.
+- During the I3.3 mutations, a restore with an older mtime once left a mutated build cached. The mutation helper now touches the restored file. Every source file was touched and the whole suite re-run before the commit (107/107).
+
+### I3.1 Selected-chain request (`a2a74914`)
+
+| Change | Where | F / review row |
+|---|---|---|
+| Upstream's poller is replaced. It advanced `start_hash` when it sent a response, skipped removal-only answers, used a dynamic tip distance and waited for the block processor. Now there is one `get_virtual_chain_from_block_v2(start, Full, None)` per request on one verified pool connection, through `with_failover`. A transport failure retries on a newly admitted connection. An **error answer** from a still-connected node is returned as `Err(answer)`: never an empty delta and no failover (Python: no `FAILOVER_ON_ERROR` for this request) | `virtual_chain/fetch_virtual_chain.rs` (`ChainSource`, `PoolSource`) | F31, F32, F46, B10; I0.4 (b), (d) |
+| `ChainDelta::from_v2`: removed/added hashes, accepting blocks with their accepted transaction IDs and V2 payloads, in node order. A chain block without a header hash or a transaction without an ID sets `malformed`. Upstream `unwrap()`ed both | `fetch_virtual_chain.rs` | F32 |
+| **A4 removal-only reconciliation** (`fetch_delta`). If the answer from the durable cursor C removes blocks and adds none, the reconciliation needs two things. First, the removed list must be exactly the stored, **applied** selected-parent chain from C down to a block A (`DbChain`: `selected_parent_hash` of a block with `is_chain_block`). Second, a second answer from A must remove nothing (A is on the node's selected chain) and add at least one block. Then the delta is the removed suffix plus that new prefix, applied **from C** as one transition. A is never written as a cursor. Without the proof, the removal-only answer is returned unchanged, and I3.2 keeps money and cursor and reports `acceptance_data_incomplete` | `fetch_virtual_chain.rs` | review A4 (I0.8), §I0.7 invariant, B10, Tβ04 |
+| The unreached upstream `start_processing` (metrics, two tasks, channel) is removed from `main` | `indexer/src/main.rs` | B05, B10, B11 |
+
+| Test (`tests/chain_request.rs`, no DB) | Old behaviour |
+|---|---|
+| `a_v2_answer_keeps_order_payloads_and_flags_a_missing_identity` | By construction: upstream `unwrap()` panicked on a missing header hash or transaction ID |
+| `test_removal_only_answer_is_one_transition_through_a_proved_common_ancestor` | By construction: upstream dropped removal-only answers (`fetch_virtual_chain.rs:47`) |
+| `test_an_unproved_removal_only_answer_is_returned_unchanged` (6 shapes: the ancestor answer removes, adds nothing or errors; the removed list skips a block, starts below the cursor, or names an unstored block; every other start would prove) | **M-I3.1a**: the ancestor answer's "removes nothing" check dropped. **M-I3.1b**: the removed list is not compared with the stored chain. Both fail it (M-I3.1b failed only after the scripted node answered a proof for every other start) |
+| `ordinary_answers_need_no_second_request` | By construction |
+
+LOC (nonblank): implementation **+124/−144**, tests **+143**.
+
+### I3.2 One fenced acceptance transaction (`4d526cd2`)
+
+`apply_answer(tx, start, answer, max_blocks)` runs in the caller's transaction. `apply_delta` runs it in its own transaction, then `fence_write`, then commit. The steps, in Python's order:
+1. `pg_advisory_xact_lock(0x7161737061_01)`, then `current_setting('transaction_isolation')`. Anything but READ COMMITTED is refused.
+2. The durable cursor is read under the lock: `chain_identity`, i.e. `vspc_last_start_hash`, else the bound history start. If the answer's start differs, the result is `Stale` and nothing is written.
+3. An error answer sets `acceptance_rpc_unavailable`. A malformed answer, or accepting blocks that do not equal `added`, sets `acceptance_data_incomplete`. Either way no money moves.
+4. The stored prefix is taken from the first 5,000 accepting blocks. Each block and every transaction it accepts must be stored. A trailing unstored run is lag and no gap. An unstored block followed by a stored one is `missing_accepting_block`. A missing accepted transaction is `missing_accepted_transactions`. Removals with no added block are `acceptance_data_incomplete`.
+5. If there is no gap, the coverage row is locked and `raw_body_unavailable_block` read; if set, the gap is `raw_body_unavailable`. `set_coverage("acceptance", gap)` is written, and an empty prefix stops here.
+6. **V2 payload corroboration.** A V2 payload that differs from a stored non-NULL payload refuses the whole unit. V2 never fills a NULL and never writes raw bytes.
+7. Removed blocks are undone: their transactions are unaccepted (metadata cleared, stealth `is_accepted` false), their UTXOs and address rows deleted, the outputs they spent restored (spend columns cleared, stealth `is_spent` false, back into `utxos` if the creator is still accepted), and `is_chain_block` set false.
+8. The prefix is accepted. Each transaction goes to the **first** prefix block that accepts it, `WHERE is_accepted IS NOT TRUE` (one `UPDATE … FROM unnest … RETURNING`). Then stealth `is_accepted`, UTXOs (addressable, non-stealth, unspent, coinbase flag from the 40-hex subnetwork, accepting-block DAA), address history (received and spent per address and transaction, previous outputs before the history contribute nothing) and chain flags are written. Spends come **after** every output of the prefix exists.
+9. `vspc_last_start_hash` is set to the last prefix block. If its DAA reaches `backfill_target_daa`, `coverage_backfill` is cleared.
+
+Removed: the upstream acceptance/address writers (`accept_transactions` with its moka cache and parallel pool commits, `add_chain_blocks`/`remove_chain_blocks` pool deletes and inserts, `process_virtual_chain` with tip distance and `save_vcp_checkpoint` whose failure was only logged), `transactions/process_transactions.rs`, and `vars::save_vcp_checkpoint` with `VAR_KEY_VCP_CHECKPOINT`. The upstream file names are kept for the new SQL. F33–F40, F-payload; B11; review A3.
+
+| Test (`tests/accept.rs`, PG; blocks stored through the real raw unit) | Old behaviour |
+|---|---|
+| `test_accepted_effects_and_cursor` (also: observed alone has no money, chain flag or cursor) | By construction: upstream wrote no UTXO, spend, address amount or chain flag |
+| `test_duplicate_response_is_idempotent`, `test_chained_spend_in_one_batch` | **M-I3.2c** (spends removed after creation) fails `test_chained_spend_in_one_batch` |
+| `test_reorg_reverts_and_reaccepts` | **M-I3.2f** (spent outputs not restored on unaccept) fails it |
+| `test_reorg_to_unstored_blocks_applies_nothing_and_flip_back_matches_clean_replay`, **extended for A4**: a removal-only answer from cursor B4 applied alone changes nothing and reports `acceptance_data_incomplete`. Then `fetch_delta` asks B4 and then the proved ancestor B2 (asserted). The recovered transition equals a clean replay of the new chain, and the gap clears | By construction (upstream dropped the answer) |
+| `test_incomplete_prefix_stops_and_resumes`, `test_busy_chain_tip_lag_is_not_a_gap` | By construction |
+| `test_tip_reorg_to_unfetched_blocks_is_lag_but_removal_without_added_blocks_is_a_gap` | **M-I3.2b** (no removal-only gap) fails it |
+| `test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_run` (rollback after every write) | By construction |
+| `test_crash_after_accepted_effects_before_cursor`: a PG trigger raises at the cursor write, after every effect statement, and then a deferred constraint trigger fails the COMMIT itself. Both times an independent connection sees nothing. Replay equals a clean run | By construction: upstream committed effects before a separate cursor save (A3). The SQL failure is real, not a mock |
+| `test_a_stale_writer_never_commits_acceptance_after_its_replacement_started` | By construction (fence, I1.3) |
+| `test_address_history_follows_acceptance_with_received_and_spent_rows`, `test_stealth_outputs_follow_selected_chain_acceptance_spends_and_reorgs` (flag updates on a directly inserted compatibility row) | By construction: upstream had no `address_tx` amounts and no stealth flags |
+| `test_incomplete_rpc_never_moves_cursor_or_claims_complete_history` (error answer, mismatched lists, malformed) | By construction |
+| `test_pruned_start_missing_accepted_transaction_keeps_history_unverified` | By construction |
+| `test_delta_from_a_stale_or_future_start_is_rejected` (also covers `test_two_batches_completing_out_of_order` and a late duplicate) | **M-I3.2a** (no start check) fails it |
+| `test_second_updater_waits_for_the_first` (`lock_timeout` on a second transaction; afterwards `Stale`) | By construction |
+| `test_acceptance_refuses_a_snapshot_that_could_predate_the_lock` | **M-I3.2d** (no isolation check) fails it |
+| `test_removed_then_reaccepted_and_accepted_spend_then_conflicting_reorg`: seven selected chains in sequence (pay → B3b → B3c → pay → spend → conflict → spend), each compared with a clean replay | By construction |
+| `test_missing_previous_output`, `test_small_batches_match_one_batch` (prefix of 1 block per transaction) | By construction |
+| `a_raw_body_gap_keeps_acceptance_incomplete_while_the_prefix_applies` (#55 930ada68) | **M-I3.2g** (gap key not read) fails it |
+| `test_stationary_tip_backfill_uses_reachable_sink_daa_below_virtual_daa` (the target 4 is not cleared at DAA 3 but is at 4; an empty answer then changes nothing in state or vars) | By construction |
+| `test_a_v2_payload_corroborates_and_never_rewrites_the_observation` (I0.7 F-payload: a contradiction is refused; a stored NULL stays NULL) | **M-I3.2e** (no comparison) fails it |
+
+LOC: implementation **+336/−326**, tests **+882**. The test count includes the shared plan fixture `tests/common/plan.rs` (typed plan blocks, a node stand-in that derives V2 deltas from a selected chain, and a state snapshot).
+
+### I3.3 Acceptance task, commit outcome, bounded final pass (`941e9285`)
+
+| Change | Where | F / review row |
+|---|---|---|
+| `accept_once`: read the durable cursor, `fetch_delta`, `apply_delta`. **Nothing is kept in memory between passes**, so after a lost commit acknowledgement, a stale answer or another updater, the next request starts at the durable cursor. Progress is logged only after the commit. A failed unit (SQL error, lost fence, commit error, refusal) is fatal: the process exits nonzero and restarts from the durable state | `virtual_chain/process_virtual_chain.rs` | F31, F34, B13; §4.2 step 4 |
+| `run_acceptance`: one pass per wake-up. A `tokio::sync::Notify` permit keeps a wake-up that arrives during a pass. An applied prefix wakes the next pass itself. A lost source writes `coverage_acceptance = source_<state>` and waits for the next wake-up | `process_virtual_chain.rs` | F31, F14 |
+| `run_raw` notifies the wake-up after every commit and at every idle or gap poll (Python `on_commited`) | `blocks/fetch_blocks.rs` | F16, F31, B08 |
+| `main` spawns the acceptance task beside `follow_raw` on the same verified pool. If either fails, the other stops and the process exits nonzero. On SIGTERM/SIGINT the raw loop stores its staged cluster, then `final_acceptance` aborts the running task (a pass in flight rolls back) and makes **at most one** attempt within `SHUTDOWN_ACCEPTANCE = 60 s`. A missing source or a timeout is logged | `main.rs`, `process_virtual_chain.rs` | F51; #55 00fba229 |
+
+| Test (`tests/accept_loop.rs`, PG; scripted getBlocks over the plan + scripted chain source) | Mutation / old behaviour |
+|---|---|
+| `test_final_payment_is_applied_within_the_flush_bound` (quiet, and with one new block every 15 ms: the cursor reaches B4 in < 2 s with a 300 ms age bound) | By construction for the traffic case |
+| `test_final_batch_below_threshold_reaches_accepted_state` | **M-I3.3a** (no wake-up at the idle poll) fails it |
+| `test_in_memory_cursor_moves_only_after_commit` (also Python `test_crash_after_cursor_commit_attempt`: a commit failure, then a lost acknowledgement; every request starts at the durable cursor; the stale replay is `Stale`) | By construction |
+| `a_wake_up_during_a_pass_is_kept_not_dropped` (3 wake-ups during a gated pass → exactly 2 passes) | **M-I3.3c** (a pending wake-up dropped after a pass) fails it |
+| `a_lost_source_names_its_state_until_a_pass_applies` | **M-I3.3d** (no coverage write) fails it |
+| `test_a_stalled_source_cannot_hold_shutdown_past_the_bound` (200 ms bound, < 1 s, exactly 2 calls) | **M-I3.3e** (bound ×15) fails it |
+| `test_a_responsive_source_gets_exactly_one_final_attempt` (in-flight pass cancelled, final applies, no further pass 300 ms later) | **M-I3.3b** (running task not cancelled) fails it |
+| `test_the_bound_is_below_the_operator_stop_wait` | By construction |
+
+LOC: implementation **+100/−9**, tests **+323/−1** (`raw_loop.rs` passes a wake-up to `run_raw`).
+
+### Results
+
+- `cargo test --workspace -- --include-ignored` with the disposable DB: **107 passed, 0 failed**. That is 71 from I1/I2 plus 36 new: chain_request 4, accept 24, accept_loop 8.
+- Plain `cargo test --workspace` (no DB): 40 passed, 67 ignored. The ignored ones are not counted.
+- `cargo clippy --workspace --all-targets`: **0 warnings**. The last upstream `save_vcp_checkpoint` warning is gone with the function.
+- rustfmt was applied to changed files only. Root and nested `Cargo.toml`/`Cargo.lock` are unchanged.
+
+### Live run (I3), macOS arm64, 14 December
+
+- **Fixture.** As in I1/I2: `kaspad` and `miner-agent` from `target/release` (built at `4c9fdea8`; sha256 `626b0f03…` / `13d16dd8…`). Node A was started with `--pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed` on loopback scratch ports 36910/36911. Node B was on 36920 with p2p 36921/36922. `miner-agent` used real PoW, `--target-bps 1`, paying Core corpus key 0. A disposable DB was migrated to Goose 4. The indexer was the debug binary of `941e9285`, `KASPAD_HOST_1=127.0.0.1:36910`.
+- **Independent oracle.** A throwaway example (not committed; deleted afterwards) used its own gRPC client and the **V1** `getVirtualChainFromBlock(genesis, includeAcceptedTransactionIds)` with its own paging (the writer uses V2). It printed:
+  - every selected-chain block;
+  - every accepted transaction with its accepting block;
+  - `getUtxosByAddresses` for corpus keys 0–3, minus the virtual tail (`blockDaaScore` = virtual DAA, as Python `closed_node_view`).
+  
+  The SQL side dumped `is_chain_block` blocks, `is_accepted` transactions with `accepting_block_hash`, and `utxos` rows of the same addresses. Both sides were compared with sorted `diff`, with miners stopped, after the durable cursor equalled the node's sink.
+- **Ordinary PQ spends.** The Linux x86_64 `pq_pay` (sha256 `62d06e57…3a85`, run as `linux/amd64` against `host.docker.internal:36910`) sent:
+  - pay1 key0→key1 1,234,567,891, txid `fc06ab34…37d6`, spending coinbase `23f0dc4c…0a7b:0`;
+  - pay2 key1→key2 1,000,000,000, txid `6097d1d6…533e`, spending pay1:0;
+  - pay3 key2→key3 400,000,000, txid `6f638a73…9165`, spending pay2:0.
+  
+  Each has a 3,739-byte signature script.
+
+| Stage | Chain / accepted / UTXO rows (oracle = SQL) | `diff` |
+|---|---|---|
+| `spends` (pay1, pay2 accepted; sink = cursor) | 71 / 73 / 71 | **IDENTICAL** (215 lines) |
+| `accepted` (B synced from A then stopped; pay3 mined on A; pay3 accepted at `f8d5bd01…`) | 83 / 86 / 84 | **IDENTICAL** (253 lines) |
+| `removed` (B mined 40 s alone on another p2p port, then reconnected; A reorganized onto B's branch; A not mining) | 112 / 114 / oracle 111, SQL 112 | One line: the index keeps key2's pay2:0 (1,000,000,000, DAA 47, not coinbase). The node shows pay3's two outputs only in the **virtual tail** (400,000,000 and 599,900,000 at virtual DAA 123), so pay3 is accepted only by the virtual and not on the selected chain. This is exactly the exception Python `test_live_reorg.py` (`removed` stage) asserts. pay3 is stored unaccepted (`is_accepted = f`, no accepting block) |
+| `reaccepted` (A mined 10 s more) | 122 / 125 / 134 | **IDENTICAL** (381 lines); pay3 reaccepted at the new block `cc0f8265…` |
+
+The removal ran through the real path: `Applied 3 chain blocks (12 transactions unaccepted, 3 accepted)`, followed by `Applied 37 chain blocks`. Coverage stayed empty at every stage (`index_incomplete_reason` = ""). `address_tx` for the three spends equals the `pq_pay` JSON exactly:
+- key0 spent 4,400,000,000 (inputs) and received 3,165,332,109 change; key1 received 1,234,567,891;
+- key1 spent 1,234,567,891 and received 234,467,891; key2 received 1,000,000,000;
+- key2 spent 1,000,000,000 and received 599,900,000; key3 received 400,000,000.
+
+V2 payload corroboration ran on every accepted transaction: 125 accepted, including 3 PQ spends and coinbases. Nothing was refused.
+
+- **SIGTERM** (node up): `The raw loop stopped: the staged blocks are stored.`, then the final pass, then `Shutdown complete.`, exiting in under 1 s.
+- **Restart.** `Start hash` = the durable cursor `277146aa…f757`: raw resumes at the applied cursor and no longer re-walks from genesis (I2 open question 5 resolved).
+- **Node A stopped, then SIGTERM.** The raw loop recorded `source_unavailable`. The final pass logged `No verified source for a final acceptance pass (unavailable: …)`, then `Shutdown complete.`, exiting in under 1 s. `coverage_acceptance = source_unavailable` stays, and the cursor is unchanged.
+- **Observation (raw path, I2 code, not I3).**
+  - After the reorg, until A mined again, every synced raw poll re-staged and re-stored the same ~50 blocks of B's merged branch: about 35 s at 4 s intervals.
+  - After the restart at the quiet tip, it re-stored 1 block every ~6 s.
+  - All these commits were idempotent (`0 new transactions, 0 new appearances`), and acceptance was unaffected.
+  - Cause: the continuation is the last hash of the node's page, which is ported from Python `blockiter`. A page from a sink-anticone tip is never single-hash, so it is never idle. Python would behave the same on this DAG, but that was not run.
+- **Cleanup.** Nodes, miners, indexer, the scratch appdirs and the DB were removed. No listener was left on 36910–36922. The oracle example was deleted; `git status` was clean.
+
+### I3 totals
+
+| Increment | Commit | Implementation (nonblank +/−) | Tests (+/−) |
+|---|---|---:|---:|
+| I3.1 | `a2a74914` | +124 / −144 | +143 / 0 |
+| I3.2 | `4d526cd2` | +336 / −326 | +882 / 0 |
+| I3.3 | `941e9285` | +100 / −9 | +323 / −1 |
+| **I3** (`git diff 7a6f71f4 941e9285`) | | **+556 / −475** | **+1,348 / −1** |
+
+The implementation adds are below the plan envelope (800–1,500) and the I0.6 re-estimate. The set-based SQL replaces Python's per-block/per-input loops, and the upstream processors are deleted, not wrapped. Tests are counted apart, as I0.6 does for I6. No manifest or lockfile change.
+
+**Deviations from Python, recorded:**
+1. V2 `Full` replaces V1 (I0.4). A chain block without a header hash or an accepted transaction without an ID is `acceptance_data_incomplete`. V1 had no such per-field case.
+2. **Removal-only answers** are reconciled through a proved common ancestor (A4, I3.1). Python reported `acceptance_data_incomplete` and retried the same cursor, which repeats the same answer.
+3. **V2 payload corroboration**: a contradiction with a stored payload refuses the unit, which is fatal (owner decision 3 applied to V2). Python's V1 had no payload. gRPC cannot tell an omitted payload from an empty one, so this holds only at `Full` verbosity, which is the only level requested.
+4. A failed acceptance unit (SQL error, lost fence, commit error) **ends the process** with a nonzero exit, and the restart reads the durable state. Python logged it in `_drain` and retried at the next wake-up.
+5. After an applied prefix the acceptance task wakes itself. Python waited for the next raw commit or idle poll. Only latency changes.
+6. Set-based SQL instead of per-block/per-input statements, with the same results: the first accepting prefix block wins, spends come after creates, and existing UTXO/address rows are skipped (`ON CONFLICT DO NOTHING` vs an existence check). If two newly accepted transactions spent one outpoint, Python's last write would win and Rust's `UPDATE … FROM` picks one. Consensus excludes that case.
+7. A pass is cancelled by aborting its task. A transaction in flight rolls back on drop, as Python's cancelled `yield_to_database` applied nothing before its response.
+
+**NOT RUN / not claimed:**
+- Linux x86_64 and the pinned 1.96.0 toolchain (host 1.98.1 only).
+- A **live** removal-only answer and the A4 recovery: the live reorg produced removed-plus-added answers. A4 is covered only by the scripted and PG tests.
+- A live V2 payload contradiction (synthetic only).
+- A live peer change while an acceptance request is outstanding (Python `test_source_replaced_while_a_batch_is_in_flight`, `test_failover_never_mixes_chains_or_resets_the_cursor`). It holds by construction (one verified connection per call, no internal reconnect) and is not ported.
+- Python tests not ported in I3:
+  - `test_anticone_order_and_tip_lag_never_report_a_gap` and `test_restart_during_cutover_and_duplicate_overlap`, both `run_indexer` on a simulated clock;
+  - the chain-switch part of `test_acceptance_change_during_backfill`;
+  - `test_crash_after_raw_before_accepted_effects`, covered in spirit by the cursor-write failure;
+  - `test_stealth_row_observed_after_acceptance_takes_selected_chain_state` (stealth ingestion, D3);
+  - the capability tests (I4).
+- Python and Rust writers on separate DBs over the same chain (G3/I6). The oracle compares the Rust DB with the node only.
+- Address mapper and capabilities (I4); throughput (G6); `ConsensusInTransitionalIbdState`; the final refresh against the squash-merged #55.
+
+**Open for the owner:**
+1. Deviation 4: is a failed acceptance unit acceptable as a fatal exit with restart from the durable cursor, instead of Python's log-and-retry?
+2. The A4 proof is the stored applied selected-parent chain plus an answer from the ancestor that removes nothing and adds at least one block. Is that sufficient as "a proved common ancestor"?
+3. The raw re-fetch loop seen live after the reorg is idempotent but repeated, and was inherited from Python `blockiter`. Investigate in I4, comparing Python on the same DAG, or accept?
+4. Remove the unreachable upstream database methods (acceptances, address/script transactions, `upsert_var`, prune queries) in I4/I5?
+5. Deviation 5 (self-wake after an applied prefix): keep?
