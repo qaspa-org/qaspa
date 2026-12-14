@@ -6,6 +6,9 @@
 
 ## Millennium assurance — 14 December 2026
 
+[Selectable PQ signature profiles and blockchain capacity](PQ_SIGNATURE_PROFILES_AND_CAPACITY_2026-12-14.md) — fixed UTXO authorization, additional algorithms, actual dual-signature model and resource estimates; no Mainnet suite selected.
+
+
 [QuHash versus canonical authenticated state and millennium monetary continuity](MILLENNIUM_QUHASH_ASSURANCE_2026-12-14.md): owner longevity objective, independently rederived bounds and conditional tree binding argument, pinned upstream Lean source and proof limits, full upstream benchmark matrix including contrary workloads, framed QuHash/migration analysis, executed symbolic reference model and receipt, signature diversity and pre-Mainnet evidence plan. The existing Testnet and Mainnet decision boundaries remain in force.
 
 ## Read this first
