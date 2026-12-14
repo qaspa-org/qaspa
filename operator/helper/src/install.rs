@@ -539,8 +539,8 @@ fn unit_text_agrees(text: Option<&str>, node_bin: &Path) -> Result<(), String> {
 /// The node unit's activation check (`ExecCondition=`; reviews 6329495519, 4915559692), so that the record also decides
 /// when systemd starts the unit without a helper request (boot, a reload, `Restart=`). NODE_BIN is the unit's own
 /// rendered node-bin (the same `@NODE_BIN@` as its `ExecStart`). It may start only:
-/// - the recorded artifact's node-bin, except on data bound to a newer node DB than that artifact supports (a failed
-///   update across DB versions, record without a transition or `failed`);
+/// - the recorded artifact's node-bin, except on data bound to a newer node DB than that artifact supports (an update
+///   across DB versions, failed or unresolved at any stage: B may have opened the data);
 /// - during an unfinished switch (`update.stage` `switching` or `finalizing`), also the in-flight target
 ///   `/opt/qaspa/node-bin/<update.to>`: the update's own restart starts it, a boot then runs it as before (the reboot
 ///   job), and the same-B `update` verifies it.
@@ -576,7 +576,19 @@ pub fn activation_allowed(record: &Value, node_bin: &Path) -> Result<(), String>
             repair(record)
         ));
     }
-    if (record["update"].is_null() || stage == Some("failed")) && db_bound(record).is_some() {
+    // Review 4917516718: the bound is enforced whatever the transition says. During `switching`/`finalizing` it is
+    // already raised to B's newer node DB, and the record cannot show whether B has opened (and migrated) the data, so
+    // the recorded artifact is not started on it on the assumption that B never ran. This cross-version branch is
+    // outside the qualified scope (README, support boundary of updates) and stays closed; the same-DB update never
+    // raises the bound above the recorded artifact's.
+    if db_bound(record).is_some() {
+        let note = match stage {
+            Some(s @ ("switching" | "finalizing" | "restoring")) => format!(
+                " (the update to {} is unresolved at update.stage={s}; B may already have opened the data)",
+                record["update"]["to"].as_str().unwrap_or("B")
+            ),
+            _ => note,
+        };
         return Err(format!("not started{note}: {}", repair(record)));
     }
     Ok(())
@@ -928,6 +940,7 @@ fn publish(config: &Config, art: &Artifact, node_bin: &Path, id: &str) -> Result
     publish_cockpit(art)?;
     render_unit(config, art, node_bin, id)?;
     fs::create_dir_all("/etc/qaspa").map_err(io("/etc/qaspa"))?;
+    service_readable_dir(Path::new("/etc/qaspa"))?;
     for (target, source) in [(OPERATOR_CONFIG, "operator/config/operator.json"), (settings::NODE_ENV, "operator/config/node.env")] {
         if !Path::new(target).exists() {
             let bytes = fs::read(art.dir.join(source)).map_err(io(source))?;
@@ -935,6 +948,18 @@ fn publish(config: &Config, art: &Artifact, node_bin: &Path, id: &str) -> Result
         }
     }
     run_cmd("systemctl", &["daemon-reload"])?;
+    Ok(())
+}
+
+/// Review 4917516718: the unit's activation check runs as the service user and fails closed without the record and
+/// the configuration, so their directories must be readable and searchable by others whatever the installer's umask
+/// (they hold no secrets; the files themselves are written 0644). Only the missing other/group read and search bits are
+/// added; nothing else about the directory changes.
+fn service_readable_dir(dir: &Path) -> Result<(), String> {
+    let mode = fs::metadata(dir).map_err(io(dir.display()))?.permissions().mode() & 0o7777;
+    if mode & 0o055 != 0o055 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o055)).map_err(io(dir.display()))?;
+    }
     Ok(())
 }
 
@@ -1124,6 +1149,7 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
     let mut record = existing.unwrap_or_else(|| new_record(&config, &art));
     let id = record["id"].as_str().unwrap_or_default().to_owned();
     let steps = async {
+        service_readable_dir(&config.state_dir)?;
         if record["stage"].is_null() {
             save_record(&config, &mut record, "reserved")?;
             fault("reserved");
@@ -1290,6 +1316,37 @@ mod tests {
         let mut c: Config = serde_json::from_str(include_str!("../../config/operator.json")).unwrap();
         c.state_dir = state_dir.to_owned();
         c
+    }
+
+    /// Review 4917516718: the activation check fails closed without a readable record, which the first start already
+    /// has: the install saves the record (`reserved`, then `placed` with the placed node-bin) before it publishes the
+    /// unit and enables and starts it. Each record the install leaves before the unit can start, read back as the
+    /// service user would, admits the recorded node-bin and nothing else; the state directory is made searchable and
+    /// readable whatever the installer's umask.
+    #[test]
+    fn the_first_start_already_has_a_record_that_admits_it() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-first-start-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = test_config(&dir);
+        let a = art('a', '1', 6);
+        let node_bin = Path::new(NODE_BIN_ROOT).join(&a.commit);
+        let mut record = new_record(&config, &a);
+        service_readable_dir(&config.state_dir).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755, "umask 077 state directory");
+        save_record(&config, &mut record, "reserved").unwrap();
+        record["artifact"] = artifact_json(&a, &node_bin);
+        save_record(&config, &mut record, "placed").unwrap();
+        // Here the install publishes the unit and enables and starts it: the unit's next start reads this record.
+        assert_eq!(fs::metadata(record_path(&dir)).unwrap().permissions().mode() & 0o777, 0o644);
+        let read = read_record(&dir).unwrap();
+        assert_eq!(read["stage"], "placed");
+        assert_eq!(activation_allowed(&read, &node_bin), Ok(()), "the first start");
+        assert!(activation_allowed(&read, &Path::new(NODE_BIN_ROOT).join("b".repeat(40))).is_err());
+        service_readable_dir(&dir).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755, "already readable: unchanged");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1691,7 +1748,20 @@ mod tests {
         assert!(e.contains("node DB v7") && e.contains("backup") && !e.contains("install --from"), "{e}");
         r.as_object_mut().unwrap().remove("update");
         assert!(activation_allowed(&r, &bin(&a)).is_err(), "settled record over newer-bound data");
-        // While switching the bound is already raised to B's; A's unit (B never ran) still starts, as before.
+        // Review 4917516718: while switching (or later) the bound is already raised to B's and B may have opened the
+        // data; A's unit is not started on the assumption that B never ran (the unqualified cross-version branch stays
+        // closed). The in-flight B itself, which supports that node DB, is still admitted.
+        for stage in ["switching", "finalizing", "restoring"] {
+            r["update"] = json!({ "to": b, "stage": stage });
+            let e = activation_allowed(&r, &bin(&a)).unwrap_err();
+            assert!(e.contains(&format!("update.stage={stage}")) && e.contains("node DB v7") && e.contains("backup"), "{e}");
+        }
+        for stage in ["switching", "finalizing"] {
+            r["update"] = json!({ "to": b, "stage": stage });
+            assert!(activation_allowed(&r, &bin(&b)).is_ok(), "{stage}: the in-flight target");
+        }
+        // The same-DB update never raises the bound: A's unit starts while switching, as before.
+        r["max_node_db_version"] = 6.into();
         r["update"] = json!({ "to": b, "stage": "switching" });
         assert!(activation_allowed(&r, &bin(&a)).is_ok());
         // Not a commit: no in-flight target. No recorded node-bin: only nothing.

@@ -1210,21 +1210,43 @@ fn refused_not_root() -> (Value, u8) {
     (response("refused", "administrative access is required (Cockpit administrative access or sudo)", json!({})), 3)
 }
 
-/// The node unit's `ExecCondition=` (reviews 6329495519, 4915559692; see `install::activation_allowed`): runs as the
-/// service user, reads only the configuration and the installation record, and takes no lock. A readable record that
-/// does not admit this node-bin refuses (exit 3: systemd skips the start, without a failure or an automatic restart);
-/// without a readable configuration or record there is no recorded decision to enforce and the start proceeds as before.
+/// The node unit's `ExecCondition=` (reviews 6329495519, 4915559692, 4917516718; see `install::activation_allowed`):
+/// runs as the service user, reads only the configuration and the installation record, and takes no lock. Exit 0 lets
+/// the start proceed only when both are readable and valid and the record admits this node-bin. Everything else
+/// refuses with exit 3, so systemd skips the start (no failure, no automatic restart): a record that does not admit
+/// this node-bin, and also missing, unreadable or invalid activation metadata, because this unit is only ever rendered
+/// by an installation whose record and configuration already exist (the install persists the record, then publishes
+/// the configuration and the unit, then enables and starts it). Nothing is recreated, adopted or overwritten here.
 fn activation_check(config_path: &Path, node_bin: &Path) -> (Value, u8) {
-    let record = load_config(config_path).and_then(|config| {
-        install::read_record(&config.state_dir).map(|record| {
-            install::activation_allowed(&record, node_bin).and_then(|_| install::activation_unit_agrees(&config, node_bin))
-        })
-    });
-    match record {
-        Ok(Ok(())) => (response("allowed", "the recorded installation admits this node-bin", json!({})), 0),
-        Ok(Err(e)) => (response("refused", e, json!({})), 3),
-        Err(e) => (response("allowed", format!("no readable installation record ({e}); nothing recorded to enforce"), json!({})), 0),
+    let config = match load_config(config_path) {
+        Ok(config) => config,
+        Err(e) => return (response("refused", activation_metadata_unavailable("operator configuration", &e), json!({})), 3),
+    };
+    let record = match install::read_record(&config.state_dir) {
+        Ok(record) if record.is_object() => record,
+        Ok(_) => {
+            let e = format!("{}: not a JSON object", install::record_path(&config.state_dir).display());
+            return (response("refused", activation_metadata_unavailable("installation record", &e), json!({})), 3);
+        }
+        Err(e) => return (response("refused", activation_metadata_unavailable("installation record", &e), json!({})), 3),
+    };
+    match install::activation_allowed(&record, node_bin).and_then(|_| install::activation_unit_agrees(&config, node_bin)) {
+        Ok(()) => (response("allowed", "the recorded installation admits this node-bin", json!({})), 0),
+        Err(e) => (response("refused", e, json!({})), 3),
     }
+}
+
+/// The activation check's refusal when WHAT (the configuration or the record) is missing, unreadable or invalid.
+fn activation_metadata_unavailable(what: &str, e: &str) -> String {
+    format!(
+        "not started: the {what} cannot be read or is invalid ({e}); this owned unit starts only on a readable, valid \
+         installation record and configuration, so the start is skipped (fail closed). Nothing was started, changed, \
+         recreated or adopted. Repair: restore the exact file (root-owned, mode 0644, readable by the service user; \
+         {DEFAULT_CONFIG} and the record in its state_dir, normally /var/lib/qaspa-operator/instance.json), e.g. its \
+         permissions or its bytes from a backup; never recreate the record by hand. Then `sudo qaspa-operator status` \
+         shows the recorded stage: resume an unfinished install or update as it says (the same artifact, a new operation \
+         ID), or start the node with `sudo qaspa-operator act start`. systemctl stop and journalctl stay available"
+    )
 }
 
 async fn run(cli: &Cli) -> (Value, u8) {
@@ -1850,8 +1872,8 @@ mod tests {
 
     /// Reviews 6329495519, 4915559692: the unit's activation check skips (exit 3) a unit whose node-bin is neither the
     /// recorded artifact's nor, during an unfinished switch, the in-flight target's: the rejected B while restoring and
-    /// after a failed update; a consistent (A's) unit starts. Without a readable configuration or record it lets the
-    /// start proceed.
+    /// after a failed update; a consistent (A's) unit starts. Review 4917516718: without a readable, valid configuration
+    /// or record it also skips (fail closed), with repair guidance, and changes nothing.
     #[test]
     fn activation_check_skips_a_unit_the_record_does_not_admit() {
         let dir = std::env::temp_dir().join(format!("qaspa-operator-activation-{}", std::process::id()));
@@ -1862,9 +1884,36 @@ mod tests {
         let path = dir.join("operator.json");
         let (ca, cb) = ("a".repeat(40), "b".repeat(40));
         let (a, b) = (PathBuf::from(format!("/opt/qaspa/node-bin/{ca}")), PathBuf::from(format!("/opt/qaspa/node-bin/{cb}")));
-        assert_eq!(activation_check(&path, &b).1, 0, "no configuration: nothing recorded to enforce");
+        let skipped = |node_bin: &Path, want: &str, case: &str| {
+            let (value, code) = activation_check(&path, node_bin);
+            assert_eq!((code, value["result"].as_str()), (3, Some("refused")), "{case}: {value}");
+            let msg = value["message"].as_str().unwrap();
+            assert!(msg.contains(want) && msg.contains("fail closed") && msg.contains("Nothing was started"), "{case}: {msg}");
+            assert!(msg.contains("qaspa-operator status") && msg.contains("act start"), "{case}: {msg}");
+        };
+        skipped(&a, "operator configuration", "no configuration");
+        fs::write(&path, "{").unwrap();
+        skipped(&a, "operator configuration", "invalid configuration");
         fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
-        assert_eq!(activation_check(&path, &b).1, 0, "no record");
+        let record_path = install::record_path(&config.state_dir);
+        skipped(&a, "installation record", "no record");
+        assert!(!record_path.exists(), "the check never recreates the record");
+        // A valid, consistent record admits A's unit; the same record made unreadable, truncated or not an object does not.
+        let consistent = json!({ "id": "i", "stage": "final", "artifact": { "commit": ca, "node_bin": a } }).to_string();
+        fs::write(&record_path, &consistent).unwrap();
+        assert_eq!(activation_check(&path, &a).1, 0, "a valid, consistent record");
+        // SAFETY: geteuid has no preconditions. Root reads a file whatever its mode, so the case needs a non-root run.
+        if unsafe { libc::geteuid() } != 0 {
+            fs::set_permissions(&record_path, fs::Permissions::from_mode(0o000)).unwrap();
+            skipped(&a, "installation record", "unreadable record");
+            fs::set_permissions(&record_path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert_eq!(activation_check(&path, &a).1, 0, "the record readable again");
+        for (bytes, case) in [(&consistent[..consistent.len() / 2], "truncated record"), ("[]", "not an object"), ("", "empty")] {
+            fs::write(&record_path, bytes).unwrap();
+            skipped(&a, "installation record", case);
+            assert_eq!(fs::read_to_string(&record_path).unwrap(), bytes, "{case}: the record is not overwritten");
+        }
         let mut record = json!({ "id": "i", "stage": "final", "artifact": { "commit": ca, "node_bin": a } });
         for (stage, b_starts) in
             [(None, false), (Some("switching"), true), (Some("finalizing"), true), (Some("failed"), false), (Some("restoring"), false)]
@@ -1883,6 +1932,16 @@ mod tests {
                 assert!(value["message"].as_str().unwrap().contains(&want), "{value}");
             }
         }
+        // Review 4917516718: switching with the bound raised to B's newer node DB: A's unit is skipped (B may have
+        // opened the data), the in-flight B is admitted.
+        record["max_node_db_version"] = 7.into();
+        record["artifact"]["node_db_version"] = 6.into();
+        record["update"] = json!({ "to": cb, "stage": "switching" });
+        fs::write(install::record_path(&config.state_dir), record.to_string()).unwrap();
+        let (value, code) = activation_check(&path, &a);
+        assert_eq!(code, 3, "{value}");
+        assert!(value["message"].as_str().unwrap().contains("update.stage=switching"), "{value}");
+        assert_eq!(activation_check(&path, &b).1, 0, "the in-flight target");
         let cli = Cli::try_parse_from([
             "qaspa-operator",
             "--config",

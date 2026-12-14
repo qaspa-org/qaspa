@@ -193,7 +193,13 @@ artifact that supports that node DB, or the backup restore of A's data. The node
 and on `Restart=`: only the recorded artifact's node-bin starts (not on newer-bound data), and during an unfinished
 switch (`switching`, `finalizing`) also the update's target; any other unit is skipped, e.g. a rejected B while
 `update.stage=restoring` or after a `failed` update. A boot during `switching` still starts the target unverified, as
-before; the same-B `update` then verifies it.
+before; the same-B `update` then verifies it. On data bound to a newer node DB than the recorded artifact supports, the
+recorded artifact is not started at any update stage (also not during `switching`, when B may already have opened the
+data): that cross-version branch is outside the qualified scope below and stays closed. The check also fails closed
+when its own inputs are missing, unreadable by the service user or invalid (`/etc/qaspa/operator.json`,
+`instance.json`): the start is skipped (`Result=exec-condition`, no restart) with repair guidance in the journal, and
+nothing is recreated or adopted. Restore the exact file (root-owned, mode 0644), then follow `status`. The install
+saves the record before it publishes, enables and starts the unit, so the first start always has one.
 
 B is placed in its own read-only `/opt/qaspa/node-bin/<B>`, the previous unit is kept in
 `/var/lib/qaspa-operator/unit.prev`, the unit is re-rendered to B and a running unit is restarted; a stopped unit
