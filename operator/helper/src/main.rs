@@ -1208,8 +1208,8 @@ async fn run(cli: &Cli) -> (Value, u8) {
             detach(cli, &config, Action::BridgeSetup, json!({ "service": "bridge" }), op, vec!["bridge".into(), "setup".into()]).await
         }
         Cmd::Bridge { command: BridgeCmd::Setup { op } } => bridge::setup(&config, op).await,
-        Cmd::Update { to, .. } if update::valid_inputs(&to.expect_seal, &to.expect_commit).is_err() => {
-            let e = update::valid_inputs(&to.expect_seal, &to.expect_commit).unwrap_err();
+        Cmd::Update { to, .. } if update::valid_inputs(&to.artifact, &to.expect_seal, &to.expect_commit).is_err() => {
+            let e = update::valid_inputs(&to.artifact, &to.expect_seal, &to.expect_commit).unwrap_err();
             (response("invalid", e, json!({})), 2)
         }
         Cmd::Update { to, op } if op.detach => {

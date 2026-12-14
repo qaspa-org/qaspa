@@ -20,13 +20,17 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The expected seal and commit become a staging path and a node-bin name: check them before anything else.
-pub fn valid_inputs(expect_seal: &str, expect_commit: &str) -> Result<(), String> {
-    if hex(expect_commit, 40) && hex(expect_seal, 64) {
-        Ok(())
-    } else {
-        Err("expected seal must be 64 and commit 40 lowercase hex characters; nothing changed".into())
+/// The expected seal and commit become a staging path and a node-bin name: check them before anything else. The
+/// artifact path is recorded in the operation's JSON parameters, so it must be UTF-8 (review 4911462715); it is
+/// refused, never converted lossily into another file name.
+pub fn valid_inputs(tar: &Path, expect_seal: &str, expect_commit: &str) -> Result<(), String> {
+    if !(hex(expect_commit, 40) && hex(expect_seal, 64)) {
+        return Err("expected seal must be 64 and commit 40 lowercase hex characters; nothing changed".into());
     }
+    if tar.to_str().is_none() {
+        return Err(format!("the artifact path {} is not valid UTF-8; nothing changed", tar.display()));
+    }
+    Ok(())
 }
 
 fn staging_dir(config: &Config, commit: &str) -> PathBuf {
@@ -101,7 +105,7 @@ pub fn switch_mode(before: &Value) -> Result<bool, String> {
 }
 
 pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commit: &str, op: &OpArgs) -> (Value, u8) {
-    if let Err(e) = valid_inputs(expect_seal, expect_commit) {
+    if let Err(e) = valid_inputs(tar, expect_seal, expect_commit) {
         return (response("invalid", e, json!({})), 2);
     }
     let params = params(tar, expect_seal, expect_commit);
@@ -545,6 +549,22 @@ mod tests {
         assert_eq!(fs::read(config.state_dir.join("instance.json")).unwrap(), b"sentinel");
         assert!(config.state_dir.join("staging").is_dir());
         assert!(!config.state_dir.join("operations.json").exists(), "nothing is recorded for invalid input");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4911462715: a non-UTF-8 artifact path is invalid input (exit 2), not a panic, and records nothing.
+    #[tokio::test]
+    async fn a_non_utf8_artifact_path_is_invalid() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("update-utf8");
+        let config = test_config(&dir.join("state"));
+        let tar = Path::new(std::ffi::OsStr::from_bytes(b"/var/tmp/qaspa-\xff.tar"));
+        let op = OpArgs { op_id: Some("op-utf8-0001".into()), detach: false, worker: false };
+        let (value, code) = update(&config, tar, &"a".repeat(64), &"c".repeat(40), &op).await;
+        assert_eq!((code, value["result"].as_str()), (2, Some("invalid")), "{value}");
+        assert!(value["message"].as_str().unwrap().contains("not valid UTF-8"), "{value}");
+        assert!(!config.state_dir.join("operations.json").exists(), "nothing is recorded for invalid input");
+        assert!(valid_inputs(Path::new("/var/tmp/b.tar"), &"a".repeat(64), &"c".repeat(40)).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 
