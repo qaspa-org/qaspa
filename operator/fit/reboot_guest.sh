@@ -931,7 +931,6 @@ bridge-before)
     [ "$(exe_sha)" = "$KASPAD_SHA" ] || fail "precondition: the node does not run the sealed kaspad"
     # The Bridge opens Stratum only while the node reports synced (sink time within ~10 min): refresh the sink with the
     # fixture miner, stopped again before the reboot.
-    daa0=$("$H" status | field chain.dag.virtual_daa_score)
     sudo -n systemctl start qaspa-fit-miner.service
     run sudo -n "$H" bridge setup --op-id "$(new_id)"
     echo "$out" > "$EVIDENCE/bridge-setup.json"
@@ -944,6 +943,8 @@ bridge-before)
     echo "$out" > "$EVIDENCE/bridge-start.json"
     [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "act start --service bridge: exit $code $out"
     wait_bridge bridge-started 180
+    # Baseline once the Bridge is ready: progress made during setup does not count (review 4907728785).
+    daa0=$("$H" status | field chain.dag.virtual_daa_score)
     deadline=$((SECONDS + 120))
     while [ "$("$H" status | field chain.dag.virtual_daa_score)" -lt $((daa0 + 3)) ] && [ $SECONDS -lt $deadline ]; do sleep 1; done
     sudo -n systemctl stop qaspa-fit-miner.service
