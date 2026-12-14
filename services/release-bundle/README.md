@@ -115,6 +115,8 @@ non-development bundle. UTXO preallocation is always refused.
 ## Tests
 
 ```bash
+# optional, for the PostgreSQL cases (skipped without it): a disposable database whose name ends in _test, no query
+# string (its tables are dropped); needs psycopg2. Replace the placeholder values with your own before running.
+export PREFLIGHT_TEST_DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/NAME_test'
 python3 -B -m unittest discover -s services/release-bundle -p 'test_*.py' -v
-PREFLIGHT_TEST_DATABASE_URL=postgresql://host/<name>_test # optional disposable DB (tables dropped); needs psycopg2
 ```
