@@ -8,7 +8,7 @@
 
 use crate::observe::{self, now_ms, timestamp, unavailable};
 use crate::settings::{self, revision};
-use crate::{Action, Begin, Config, OpArgs, Running, UnitAction, begin, load_config, response, write_atomic};
+use crate::{Action, Begin, Config, OpArgs, Running, UnitAction, atomic_tmp, begin, load_config, response, write_atomic};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -186,6 +186,7 @@ pub fn inspect_host(config: &Config) -> Result<Option<Value>, Vec<String>> {
     match (&id, &marker) {
         (Some(id), Some(m)) if m == id => {}
         (_, None) if !dir_has_entries(&config.appdir) => {}
+        (Some(id), None) if marker_staged(&config.appdir, id) => {}
         _ => foreign.push(format!("data directory {} is not owned by this installation", config.appdir.display())),
     }
     if id.is_none() {
@@ -196,6 +197,17 @@ pub fn inspect_host(config: &Config) -> Result<Option<Value>, Vec<String>> {
         }
     }
     if foreign.is_empty() { Ok(record) } else { Err(foreign) }
+}
+
+/// Review 4907728792: an install interrupted inside `write_atomic` of the marker leaves only its staging file. That is
+/// resumable for the recorded installation when the staging file is the directory's only entry, a regular file, and
+/// holds a prefix of this installation's marker; any other content stays foreign.
+fn marker_staged(appdir: &Path, id: &str) -> bool {
+    let tmp = atomic_tmp(&appdir.join(MARKER));
+    let names = fs::read_dir(appdir).map(|d| d.filter_map(|e| e.ok().map(|e| e.file_name())).collect::<Vec<_>>());
+    names.is_ok_and(|n| n.len() == 1 && Some(n[0].as_os_str()) == tmp.file_name())
+        && fs::symlink_metadata(&tmp).is_ok_and(|m| m.file_type().is_file())
+        && fs::read(&tmp).is_ok_and(|b| format!("{id}\n").as_bytes().starts_with(&b))
 }
 
 /// The data directory carries this installation's marker. `inspect_host` admits a missing marker on an empty directory
@@ -1157,6 +1169,32 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         symlink(&target, dir.join("link")).unwrap();
         assert!(!appdir_unprepared(&dir.join("link")), "a symlinked directory is not followed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4907728792: only the marker's own staging file, alone and naming this installation, is resumable.
+    #[test]
+    fn only_the_markers_staging_file_is_resumable() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-marker-staged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let appdir = dir.join("node");
+        fs::create_dir_all(&appdir).unwrap();
+        let tmp = atomic_tmp(&appdir.join(MARKER));
+        assert!(!marker_staged(&appdir, "id-1"), "empty: handled by the empty-directory rule");
+        fs::write(&tmp, b"").unwrap();
+        assert!(marker_staged(&appdir, "id-1"), "created, interrupted before the write");
+        fs::write(&tmp, b"id-1\n").unwrap();
+        assert!(marker_staged(&appdir, "id-1"), "written, interrupted before the rename");
+        assert!(!marker_staged(&appdir, "id-2"), "another installation's marker");
+        fs::write(&tmp, b"id-1\nx").unwrap();
+        assert!(!marker_staged(&appdir, "id-1"), "more than the marker");
+        fs::write(&tmp, b"id-1\n").unwrap();
+        fs::write(appdir.join("data"), b"x").unwrap();
+        assert!(!marker_staged(&appdir, "id-1"), "any other entry stays foreign");
+        fs::remove_file(appdir.join("data")).unwrap();
+        fs::remove_file(&tmp).unwrap();
+        symlink(dir.join("elsewhere"), &tmp).unwrap();
+        assert!(!marker_staged(&appdir, "id-1"), "a symlink is not a staging file");
         let _ = fs::remove_dir_all(&dir);
     }
 

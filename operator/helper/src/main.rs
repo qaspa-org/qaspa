@@ -396,9 +396,14 @@ fn load_store(paths: &Paths) -> Result<Store, String> {
     }
 }
 
+/// The staging file `write_atomic` writes before its rename.
+fn atomic_tmp(path: &Path) -> PathBuf {
+    path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("new")))
+}
+
 /// Atomic replace with fsync: a reader sees the old or the new file, never a partial one.
 fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("new")));
+    let tmp = atomic_tmp(path);
     let mut file = File::create(&tmp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
