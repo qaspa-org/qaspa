@@ -268,13 +268,38 @@ record_restored() { # CASE: exact bytes, owner and mode, readable by the service
         || fail "$1: the record was not restored exactly: $(record_meta) $(rsha "$INSTANCE"), want $REC_META $REC_SHA"
     obs "$1" step record-restored sha "$REC_SHA" meta "$REC_META"
 }
+# Run 49353525404: systemd may reset ExecMainStartTimestampMonotonic to 0 for an activation skipped by ExecCondition,
+# and it gives every start job (also a skipped one) a new InvocationID. So "no new main process" is not "both
+# unchanged": main_before snapshots MainPID, ExecMainPID, ExecMainStartTimestampMonotonic and InvocationID;
+# no_new_main CASE BEFORE JOURNAL records before and after in the evidence and requires MainPID 0, an ExecMainPID and
+# ExecMainStartTimestampMonotonic that are each 0 or unchanged (never a new nonzero value), systemd's skip line in the
+# attempt's journal and no "Started" line there. A changed InvocationID is recorded; it is accepted only together with
+# all of that (the start job that was skipped), never as evidence on its own.
+main_before() {
+    systemctl show "$UNIT" -p MainPID -p ExecMainPID -p ExecMainStartTimestampMonotonic -p InvocationID | sort | tr '\n' ' '
+}
+no_new_main() { # CASE BEFORE JOURNAL
+    local after pid epid ts epid0 ts0 skip started
+    after=$(main_before)
+    pid=$(systemctl show "$UNIT" -p MainPID --value)
+    epid=$(systemctl show "$UNIT" -p ExecMainPID --value)
+    ts=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
+    epid0=$(grep -o 'ExecMainPID=[0-9]*' <<<"$2" | cut -d= -f2 || true)
+    ts0=$(grep -o 'ExecMainStartTimestampMonotonic=[0-9]*' <<<"$2" | cut -d= -f2 || true)
+    skip=no; [[ "$3" == *"Skipped due to"* ]] && skip=yes
+    started=no; grep -q '^Started ' <<<"$3" && started=yes
+    obs "$1" step no-new-main before "$2" after "$after" skip_line "$skip" started_line "$started"
+    [ "$pid" = 0 ] && { [ "$epid" = 0 ] || [ "$epid" = "$epid0" ]; } && { [ "$ts" = 0 ] || [ "$ts" = "$ts0" ]; } \
+        && [ "$skip" = yes ] && [ "$started" = no ] \
+        || fail "$1: a new main process may have started: before [$2] after [$after], skip line $skip, Started line $started"
+}
 # start_skipped CASE WANT...: a plain `systemctl start` (no helper request) is skipped by the unit's ExecCondition:
 # inactive and settled after longer than RestartSec, Result=exec-condition, no new main process, and each WANT in the
 # journal of this attempt.
 start_skipped() {
-    local case=$1 main_start since start_code result journal w
+    local case=$1 main since start_code result journal w
     shift
-    main_start=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
+    main=$(main_before)
     sleep 1 # a new second, so that --since sees only this attempt
     since=$(date '+%Y-%m-%d %H:%M:%S')
     set +e; sudo -n systemctl start "$UNIT"; start_code=$?; set -e
@@ -282,11 +307,10 @@ start_skipped() {
     settle "$case"
     result=$(systemctl show "$UNIT" -p Result --value)
     journal=$(sudo -n journalctl -u "$UNIT" --since "$since" -o cat --no-pager | tail -n 20)
-    obs "$case" step plain-start start_exit "$start_code" active "$(active)" result "$result" \
-        main_pid "$(systemctl show "$UNIT" -p MainPID --value)" main_start "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" journal "$journal"
-    [ "$(active)" = inactive ] && [ "$result" = exec-condition ] && [ "$(systemctl show "$UNIT" -p MainPID --value)" = 0 ] \
-        && [ "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" = "$main_start" ] \
+    obs "$case" step plain-start start_exit "$start_code" active "$(active)" result "$result" journal "$journal"
+    [ "$(active)" = inactive ] && [ "$result" = exec-condition ] \
         || fail "$case: a plain start was not skipped: $(active) result $result, journal: $journal"
+    no_new_main "$case" "$main" "$journal"
     for w in "$@"; do
         [[ "$journal" == *"$w"* ]] || fail "$case: the journal of the skipped start lacks '$w': $journal"
     done
@@ -593,7 +617,8 @@ start_skipped record-invalid "installation record cannot be read or is invalid" 
 record_restored record-invalid
 [[ "$(exec_path)" == "$NODE_BINS/$synthetic/"* ]] || fail "5c) the B unit changed: $(exec_path)"
 pass "5c) DISPOSABLE-GUEST record unavailable to the service user (mode 0600) and then invalid (truncated): a plain systemctl start of the failed B's unit is skipped by its ExecCondition (fail closed: inactive after longer than RestartSec, Result=exec-condition, no main process, repair guidance in the journal); the exact record bytes, owner and mode restored"
-main_start=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
+main=$(main_before)
+sleep 1 # a new second, so that --since sees only this attempt
 since=$(date '+%Y-%m-%d %H:%M:%S')
 set +e; sudo -n systemctl start "$UNIT"; start_code=$?; set -e
 sleep 7 # longer than RestartSec=5: an automatic restart would be queued or running by now
@@ -602,10 +627,9 @@ result=$(systemctl show "$UNIT" -p Result --value)
 journal=$(sudo -n journalctl -u "$UNIT" --since "$since" -o cat --no-pager | tail -n 20)
 obs activation-check simulated true start_exit "$start_code" active "$(active)" result "$result" \
     restarts "$(systemctl show "$UNIT" -p NRestarts --value)" main_start "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" journal "$journal"
-[ "$(active)" = inactive ] && [ "$result" = exec-condition ] \
-    && [ "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" = "$main_start" ] \
-    && [[ "$journal" == *"update.stage=restoring"* ]] \
+[ "$(active)" = inactive ] && [ "$result" = exec-condition ] && [[ "$journal" == *"update.stage=restoring"* ]] \
     || fail "5c) a start of the B unit during the unresolved recovery was not skipped: $(active) result $result, journal: $journal"
+no_new_main activation-check "$main" "$journal"
 pass "5c) SIMULATED power-loss point (installed unit still the failed B's, record at restoring): a start without a helper request is skipped by the unit's ExecCondition (inactive and settled after longer than RestartSec, Result=exec-condition, no main process started, refusal in the journal)"
 # The retry without the fault: update to the same synthetic B with a new ID only restores A, verifies it, then clears.
 [ "$(sudo -n cat "$INSTANCE" | field update.stage)" = restoring ] || fail "5c) the transition was cleared before the retry"
@@ -837,7 +861,8 @@ gate_refused unit-not-restorable failed "$A_COMMIT"
 [ "$(fingerprint)" = "$before" ] || fail "10) a refused request changed the host: $(diff <(echo "$before") <(fingerprint) || true)"
 pass "10) CLI act start/restart, the Cockpit page's detached restart and config set (with and without --restart) are refused (exit 3: next start not the recorded artifact, update.stage=failed, same-A reinstall guidance); no new invocation, record, unit and node.env unchanged; status, journal and config show answer"
 # SIMULATED (labelled): a start without a helper request, as a boot does for the enabled unit.
-main_start=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
+main=$(main_before)
+sleep 1 # a new second, so that --since sees only this attempt
 since=$(date '+%Y-%m-%d %H:%M:%S')
 set +e; sudo -n systemctl start "$UNIT"; start_code=$?; set -e
 sleep 7 # longer than RestartSec=5
@@ -845,10 +870,11 @@ settle unit-not-restorable
 result=$(systemctl show "$UNIT" -p Result --value)
 journal=$(sudo -n journalctl -u "$UNIT" --since "$since" -o cat --no-pager | tail -n 20)
 obs unit-not-restorable step simulated-start simulated true start_exit "$start_code" active "$(active)" result "$result" journal "$journal"
-[ "$(active)" = inactive ] && [ "$result" = exec-condition ] \
-    && [ "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" = "$main_start" ] \
-    && [[ "$journal" == *"update.stage=failed"* ]] && [ "$(fingerprint)" = "$before" ] \
-    || fail "10) a plain start of B's unit after the failed update was not skipped: $(active) result $result, journal: $journal"
+# The skipped start job has its own InvocationID (see no_new_main): the rest of the fingerprint must be unchanged.
+[ "$(active)" = inactive ] && [ "$result" = exec-condition ] && [[ "$journal" == *"update.stage=failed"* ]] \
+    && [ "$(fingerprint | grep -v '^invocation=')" = "$(grep -v '^invocation=' <<<"$before")" ] \
+    || fail "10) a plain start of B's unit after the failed update was not skipped: $(active) result $result, journal: $journal, $(diff <(echo "$before") <(fingerprint) || true)"
+no_new_main unit-not-restorable "$main" "$journal"
 run sudo -n "$H" act stop --op-id "$(new_id)"
 [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "10) act stop: $code $out"
 pass "10) SIMULATED start without a helper request is skipped by the ExecCondition (inactive, Result=exec-condition, no main process, refusal in the journal); act stop answers"
@@ -959,22 +985,25 @@ check_check restoring-unsynced 3
 record_saved
 record_unreadable restoring-unsynced-unreadable
 check_check restoring-unsynced-unreadable 3
+sleep 1 # a new second, so that --since sees only this attempt
 since=$(date '+%Y-%m-%d %H:%M:%S')
-main_start=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
+killed_pid=$(systemctl show "$UNIT" -p MainPID --value)
+main=$(main_before)
 restarts=$(systemctl show "$UNIT" -p NRestarts --value)
+[ "$killed_pid" != 0 ] && [ "$(active)" = active ] || fail "11b) precondition: the stalled B is not running ($(active), MainPID $killed_pid)"
 sudo -n systemctl kill --signal=SIGKILL --kill-whom=main "$UNIT"
 sleep 7 # longer than RestartSec=5
 settle restoring-unsynced
 journal=$(sudo -n journalctl -u "$UNIT" --since "$since" -o cat --no-pager | tail -n 20)
 obs restoring-unsynced step simulated-kill active "$(active)" result "$(systemctl show "$UNIT" -p Result --value)" \
-    restarts_before "$restarts" restarts "$(systemctl show "$UNIT" -p NRestarts --value)" main_pid "$(systemctl show "$UNIT" -p MainPID --value)" \
-    main_start "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" journal "$journal"
+    killed_pid "$killed_pid" restarts_before "$restarts" restarts "$(systemctl show "$UNIT" -p NRestarts --value)" journal "$journal"
 [ "$(active)" != active ] && [ "$(systemctl show "$UNIT" -p Result --value)" = exec-condition ] \
-    && [ "$(systemctl show "$UNIT" -p MainPID --value)" = 0 ] \
-    && [ "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" = "$main_start" ] \
     && [[ "$journal" == *"installation record cannot be read or is invalid"* ]] && [[ "$journal" == *"Permission denied"* ]] \
     && [[ "$journal" == *"fail closed"* ]] \
     || fail "11b) the stalled B restarted without a readable record: $(active), journal: $journal"
+# The killed process's own ExecMain values may remain (or be reset to 0); a restart would replace them with a new
+# nonzero PID and timestamp.
+no_new_main restoring-unsynced-restart "$main" "$journal"
 pass "11b) DISPOSABLE-GUEST record unavailable to the service user (mode 0600): a SIMULATED kill's automatic restart (Restart=) is skipped by the ExecCondition (fail closed: Result=exec-condition, no new main process, repair guidance in the journal)"
 record_restored restoring-unsynced-unreadable
 check_check restoring-unsynced 3
