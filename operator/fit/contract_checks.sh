@@ -211,18 +211,30 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
 # this installation's marker (loaded by systemd), and the data directory's marker naming another installation. Every
 # mutation (act start/stop/restart, a detached act as the page sends it, config set --restart) is refused with exit 3;
 # the unit file, the data marker and node.env stay byte-identical and the node keeps the same running invocation.
+# foreign_refused LABEL [MESSAGE_GLOB]: the refusal message must match the glob; the snapshot also covers a missing file
+# ("absent") and the data directory's entries, and the unit's active state must stay what it was.
 UNIT_FILE=/etc/systemd/system/$UNIT
-MARKER=/var/lib/qaspa/node/.qaspa-instance
-snapshot() { sudo -n sha256sum "$UNIT_FILE" "$MARKER" /etc/qaspa/node.env | awk '{print $1}' | tr '\n' ' '; }
+APPDIR=/var/lib/qaspa/node
+MARKER=$APPDIR/.qaspa-instance
+snapshot() {
+    local f
+    for f in "$UNIT_FILE" "$MARKER" /etc/qaspa/node.env; do
+        if sudo -n test -e "$f"; then sudo -n sha256sum "$f" | awk '{printf "%s ", $1}'; else printf 'absent '; fi
+    done
+    sudo -n ls -A "$APPDIR" | sha256sum | awk '{print $1}'
+}
+active() { systemctl is-active "$UNIT" || true; }
 foreign_refused() {
-    local label=$1 snap inv0 rev a id
+    local label=$1 pat=${2:-"*foreign or unrecognised node installation*"} snap inv0 active0 rev a id
     snap=$(snapshot)
     inv0=$(inv)
+    active0=$(active)
     rev=$("$H" config show | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
     for a in start stop restart; do
         run sudo -n "$H" act "$a" --op-id "$(cat /proc/sys/kernel/random/uuid)"
+        # shellcheck disable=SC2053 # the message pattern is a glob
         [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] \
-            && [[ "$(field operation.message <<<"$out")" == *"foreign or unrecognised node installation"* ]] \
+            && [[ "$(field operation.message <<<"$out")" == $pat ]] \
             || fail "$label: act $a was not refused: $code $out"
     done
     id=$(cat /proc/sys/kernel/random/uuid)
@@ -235,12 +247,14 @@ foreign_refused() {
     done
     [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] || fail "$label: detached act stop was not refused: $code $out"
     run sudo -n "$H" config set outpeers=13 --base-revision "$rev" --restart --op-id "$(cat /proc/sys/kernel/random/uuid)"
+    # shellcheck disable=SC2053 # the message pattern is a glob
     [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] \
-        && [[ "$(field operation.message <<<"$out")" == *"foreign or unrecognised node installation"* ]] \
+        && [[ "$(field operation.message <<<"$out")" == $pat ]] \
         || fail "$label: config set was not refused: $code $out"
-    [ "$(snapshot)" = "$snap" ] && [ "$(inv)" = "$inv0" ] && [ "$(systemctl is-active "$UNIT")" = active ] \
-        || fail "$label: the refused mutations changed the host: $snap -> $(snapshot), invocation $inv0 -> $(inv)"
-    pass "$label: act start/stop/restart, a detached act and config set --restart are refused (exit 3); unit file, data marker and node.env byte-identical, same running invocation $inv0"
+    [ "$(snapshot)" = "$snap" ] && [ "$(inv)" = "$inv0" ] && [ "$(active)" = "$active0" ] \
+        || fail "$label: the refused mutations changed the host: $snap -> $(snapshot), invocation $inv0 -> $(inv), $active0 -> $(active)"
+    log "  $label: refusal: $(field operation.message <<<"$out")"
+    pass "$label: act start/stop/restart, a detached act and config set --restart are refused (exit 3); unit file, data marker, node.env and data directory entries unchanged ($snap), same invocation $inv0, still $active0"
 }
 (
     unit_orig=$(mktemp /var/tmp/qaspa-fit-unit.XXXXXXXX)
@@ -272,6 +286,81 @@ run sudo -n "$H" act restart --op-id "$id"
 [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(inv)" != "$before" ] \
     || fail "the restored installation is not owned again: $code $out"
 pass "after restoring the unit and the data marker the installation is owned again: act restart succeeds with a new invocation"
+
+# Review 4907222094: install's recovery admission (no unit file yet; an empty data directory without a marker) is not
+# ownership for a node mutation. Three gaps of the installed instance, each restored afterwards: the data marker
+# removed; the unit file removed and systemd reloaded (the node keeps running, the unit is no longer loaded); and the
+# data directory replaced by an empty one, with the node stopped through the helper first so that its open database is
+# never moved under it. Each is refused with exit 3 before any settings write or systemctl call: the unit file, data
+# marker, node.env and the data directory's entries stay as they were and the node is neither restarted nor started.
+(
+    unit_orig=$(mktemp /var/tmp/qaspa-fit-unit.XXXXXXXX)
+    marker_orig=$(mktemp /var/tmp/qaspa-fit-marker.XXXXXXXX)
+    rec file "$unit_orig"
+    rec file "$marker_orig"
+    sudo -n cat "$UNIT_FILE" | tee "$unit_orig" >/dev/null
+    sudo -n cat "$MARKER" | tee "$marker_orig" >/dev/null
+    unit_mode=$(sudo -n stat -c '%a %u:%g' "$UNIT_FILE")
+    marker_mode=$(sudo -n stat -c '%a %u:%g' "$MARKER")
+    appdir_mode=$(sudo -n stat -c '%a %u:%g' "$APPDIR")
+    moved=$APPDIR.qaspa-fit-moved
+    sudo -n test ! -e "$moved" || fail "$moved already exists"
+    put_back() { # put_back ORIGINAL PATH "MODE UID:GID"
+        sudo -n tee "$2" < "$1" >/dev/null
+        sudo -n chmod "${3% *}" "$2"
+        sudo -n chown "${3#* }" "$2"
+    }
+    restore() {
+        if sudo -n test -d "$moved"; then
+            sudo -n rmdir "$APPDIR"
+            sudo -n mv "$moved" "$APPDIR"
+        fi
+        put_back "$unit_orig" "$UNIT_FILE" "$unit_mode"
+        put_back "$marker_orig" "$MARKER" "$marker_mode"
+        sudo -n systemctl daemon-reload
+        rm -f "$unit_orig" "$marker_orig" && unrec file "$unit_orig" && unrec file "$marker_orig"
+    }
+    trap restore EXIT
+    pilot_inv=$(inv)
+
+    sudo -n rm "$MARKER"
+    foreign_refused "data marker $MARKER removed" "*foreign or unrecognised node installation*data directory $APPDIR is not owned*"
+    put_back "$marker_orig" "$MARKER" "$marker_mode"
+
+    sudo -n rm "$UNIT_FILE"
+    sudo -n systemctl daemon-reload
+    load=$(systemctl show "$UNIT" -p LoadState --value)
+    [ "$(active)" = active ] || fail "unit file removed: the node is $(active) (LoadState $load)"
+    foreign_refused "unit file $UNIT_FILE removed and systemd reloaded (LoadState $load, node still running)" \
+        "*not verifiably this package's*unit file $UNIT_FILE is missing or unreadable*qaspa-operator install*"
+    put_back "$unit_orig" "$UNIT_FILE" "$unit_mode"
+    sudo -n systemctl daemon-reload
+    [ "$(systemctl show "$UNIT" -p LoadState --value)" = loaded ] && [ "$(inv)" = "$pilot_inv" ] \
+        || fail "the restored unit is not loaded with the same running invocation"
+    pass "data marker and unit file restored: the node was never restarted (invocation $pilot_inv)"
+
+    run sudo -n "$H" act stop --op-id "$(cat /proc/sys/kernel/random/uuid)"
+    [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(active)" = inactive ] \
+        || fail "stop before the empty data directory replacement: $code $out"
+    sudo -n mv "$APPDIR" "$moved"
+    owner=${appdir_mode#* }
+    sudo -n install -d -m "${appdir_mode% *}" -o "${owner%:*}" -g "${owner#*:}" "$APPDIR"
+    [ -z "$(sudo -n ls -A "$APPDIR")" ] || fail "the replacement data directory is not empty"
+    foreign_refused "data directory $APPDIR replaced by an empty directory (node stopped)" \
+        "*not verifiably this package's*data marker $MARKER is missing or unreadable*qaspa-operator install*"
+    sudo -n rmdir "$APPDIR"
+    sudo -n mv "$moved" "$APPDIR"
+    run sudo -n "$H" act start --op-id "$(cat /proc/sys/kernel/random/uuid)"
+    [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(active)" = active ] \
+        || fail "the restored data directory is not owned again: act start: $code $out"
+    pass "data directory restored: the installation is owned again and act start succeeds"
+)
+id=$(cat /proc/sys/kernel/random/uuid)
+before=$(inv)
+run sudo -n "$H" act restart --op-id "$id"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(inv)" != "$before" ] \
+    || fail "after restoring the data marker, unit file and data directory the installation is not owned again: $code $out"
+pass "after restoring the data marker, unit file and data directory: act restart succeeds with a new invocation"
 
 bad=$(mktemp /var/tmp/qaspa-fit-config.XXXXXXXX)
 rec file "$bad"
