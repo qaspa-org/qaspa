@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const UNIT: &str = "qaspa-bridge.service";
 pub const SETTINGS_FILE: &str = "/etc/qaspa/bridge.yaml";
@@ -29,6 +29,7 @@ const UNIT_MARKER: &str = "# qaspa-operator: owned instance ";
 /// Ports the Stratum listener may not take: node RPC/P2P, the Bridge dashboard and Cockpit.
 const RESERVED_PORTS: [u16; 5] = [16610, 16611, 17610, 3030, 9090];
 const STATS_LIMIT: u64 = 4 << 20;
+const STATS_DEADLINE: Duration = Duration::from_secs(5);
 
 pub const FIELDS: [Field; 7] = [
     Field {
@@ -324,7 +325,9 @@ fn running_binary(service: &Value) -> Value {
 
 /// `status.bridge.binary`: the next-start artifact (the unit's ExecStart) and the running one, reported separately.
 /// `state`: `current` (the running process is the verified next-start binary), `restart_required` (it runs another
-/// verified binary, e.g. A after `bridge setup` re-rendered the unit for B; the next restart switches), `unverified`
+/// verified binary, e.g. A after `bridge setup` re-rendered the unit for B; the next restart switches),
+/// `next_start_unverified` (it runs a verified binary but the next-start binary fails verification, e.g. it is missing:
+/// a restart would stop a healthy Bridge without starting a verified one, review 4907401978), `unverified`
 /// (its image is not its node-bin's sealed `stratum-bridge`), `not_running`, or `unavailable`. Nothing restarts the
 /// Bridge to change this: restarts stay manual.
 fn binary_view(
@@ -346,6 +349,8 @@ fn binary_view(
         ("unverified", Value::Null)
     } else if next_start.as_deref().is_some_and(|n| running["path"] == n) {
         ("current", json!(false))
+    } else if next_verified.is_err() {
+        ("next_start_unverified", json!(false))
     } else {
         ("restart_required", json!(true))
     };
@@ -373,6 +378,11 @@ pub async fn setup(config: &Config, op: &OpArgs) -> (Value, u8) {
             return run.finish("final", Some("refused"), format!("foreign installation present ({foreign:?}); nothing changed"));
         }
     };
+    // The final record alone is not a completed owned node (review 6323590102): the node's unit, data marker and
+    // systemd's view must be this installation's too, as for node mutations. A stopped owned node qualifies.
+    if let Err(e) = install::node_owned(config) {
+        return run.finish("final", Some("refused"), format!("{e}; the Bridge is not set up"));
+    }
     let id = record["id"].as_str().unwrap_or_default().to_owned();
     if let Err(e) = ownership(Some(&id)) {
         return run.finish("final", Some("refused"), format!("foreign Bridge unit: {e}; it is not adopted or changed"));
@@ -443,18 +453,50 @@ pub async fn setup(config: &Config, op: &OpArgs) -> (Value, u8) {
     }
 }
 
+/// Time left before DEADLINE; an error once it has passed.
+fn remaining(deadline: Instant) -> Result<Duration, String> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| format!("no complete reply within {}s", STATS_DEADLINE.as_secs()))
+}
+
+/// Read until EOF, at most LIMIT bytes, and fail once DEADLINE passes, however the reply is paced.
+fn read_capped(stream: &mut TcpStream, limit: u64, deadline: Instant) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let want = (limit.saturating_sub(body.len() as u64)).min(buf.len() as u64) as usize;
+        if want == 0 {
+            return Ok(body);
+        }
+        stream.set_read_timeout(Some(remaining(deadline)?)).map_err(|e| e.to_string())?;
+        match stream.read(&mut buf[..want]) {
+            Ok(0) => return Ok(body),
+            Ok(n) => body.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                return Err(format!("no complete reply within {}s", STATS_DEADLINE.as_secs()));
+            }
+            Err(e) => return Err(format!("read: {e}")),
+        }
+    }
+}
+
 /// GET /api/stats from the Bridge's loopback web listener: its own DTO, unchanged, with source and time.
 pub fn stats() -> Value {
     let observed = now_ms();
     let result = (|| -> Result<Value, String> {
+        // One deadline for the whole request (review 4907401979): a reply that keeps trickling cannot hold a lifecycle
+        // operation past its readiness wait.
+        let deadline = Instant::now() + STATS_DEADLINE;
         let addr: SocketAddr = DASHBOARD.parse().map_err(|e| format!("{e}"))?;
         let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| format!("connect {DASHBOARD}: {e}"))?;
-        stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
+        stream.set_write_timeout(Some(remaining(deadline)?)).map_err(|e| e.to_string())?;
         stream
             .write_all(format!("GET /api/stats HTTP/1.1\r\nHost: {DASHBOARD}\r\nConnection: close\r\n\r\n").as_bytes())
             .map_err(|e| e.to_string())?;
-        let mut body = Vec::new();
-        stream.take(STATS_LIMIT).read_to_end(&mut body).map_err(|e| format!("read: {e}"))?;
+        let body = read_capped(&mut stream, STATS_LIMIT, deadline)?;
         let text = String::from_utf8_lossy(&body);
         let (head, payload) = text.split_once("\r\n\r\n").ok_or("no HTTP header")?;
         if head.lines().next().is_none_or(|l| l.split_whitespace().nth(1) != Some("200")) {
@@ -607,6 +649,50 @@ mod tests {
         );
         let v = binary_view(Some(format!("{a}/stratum-bridge")), Ok(()), Some(b.into()), true, running(a, true));
         assert_eq!((v["state"].as_str(), &v["matches_installed"]), (Some("current"), &json!(false)), "not re-rendered yet");
+    }
+
+    /// Review 4907401978: a verified running Bridge whose next-start binary fails verification is not told to restart.
+    #[test]
+    fn unverified_next_start_is_not_a_restart_recommendation() {
+        let (a, b) = ("/opt/qaspa/node-bin/aaaa", "/opt/qaspa/node-bin/bbbb");
+        let running = json!({ "status": "ok", "path": format!("{a}/stratum-bridge"), "verified": true });
+        let missing = Err(format!("{b}/stratum-bridge: No such file or directory"));
+        let v = binary_view(Some(format!("{b}/stratum-bridge")), missing, Some(b.into()), true, running);
+        assert_eq!((v["state"].as_str(), &v["restart_required"]), (Some("next_start_unverified"), &json!(false)), "{v}");
+        assert_eq!(v["next_start"]["verified"], false);
+        assert!(v["next_start"]["reason"].as_str().unwrap().contains("No such file"));
+    }
+
+    /// Review 4907401979: the stats reply is bounded by one deadline and by its size, however it is paced.
+    #[test]
+    fn stats_reply_has_a_request_wide_deadline_and_size_cap() {
+        use std::net::TcpListener;
+        let serve = |chunks: Vec<(Vec<u8>, u64)>| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                let (mut peer, _) = listener.accept().unwrap();
+                for (bytes, pause_ms) in chunks {
+                    if peer.write_all(&bytes).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(pause_ms));
+                }
+            });
+            TcpStream::connect(addr).unwrap()
+        };
+        // A complete reply within the deadline.
+        let mut stream = serve(vec![(b"HTTP/1.1 200 OK\r\n\r\n{}".to_vec(), 0)]);
+        assert_eq!(read_capped(&mut stream, 1 << 10, Instant::now() + Duration::from_secs(5)).unwrap(), b"HTTP/1.1 200 OK\r\n\r\n{}");
+        // One byte every 100 ms keeps every single read under any per-read timeout, but not the whole request.
+        let mut stream = serve((0..100).map(|_| (b"x".to_vec(), 100)).collect());
+        let started = Instant::now();
+        let err = read_capped(&mut stream, 1 << 10, Instant::now() + Duration::from_millis(700)).unwrap_err();
+        assert!(err.contains("no complete reply"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        // The size cap ends the read without waiting for EOF.
+        let mut stream = serve(vec![(vec![b'y'; 64], 5000)]);
+        assert_eq!(read_capped(&mut stream, 16, Instant::now() + Duration::from_secs(5)).unwrap().len(), 16);
     }
 
     /// The running observation is the process image: its own image is readable, an absent process is not running.

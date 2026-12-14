@@ -10,6 +10,7 @@ let lastStatus = null;
 let lastStatusRequestStartedAt = null;
 let pollingOp = null;
 let holdLocal = false; /* keep a local rejection visible until the next action */
+let receiptSettledAt = -Infinity; /* status requests started before a followed receipt settled never replace it */
 let superuser = null; /* Cockpit's session access: "none", "init" or the active superuser bridge */
 
 /* The only keys the page can ever send, per settings table; the helper rejects everything else as well.
@@ -241,7 +242,11 @@ function settingInput(t, f) {
 function renderConfig(t, cfg) {
     const q = name => `${t.prefix}-${name}`;
     const ok = cfg && Array.isArray(cfg.fields);
-    $(q("status")).hidden = ok && cfg.status === "ok";
+    const unitConflict = ok && cfg.status === "ok" && cfg.unit_status;
+    $(q("status")).hidden = ok && cfg.status === "ok" && !unitConflict;
+    if (unitConflict)
+        $(q("status")).textContent = `${t.label} unit does not take these settings from the settings file: ` +
+            `${cfg.unit_status.reason || "no reason given"}. Saved values may not apply at the next restart.`;
     if (!ok) {
         $(q("status")).textContent = `${t.label} settings ` + (cfg ? unavailableText(cfg) : "unavailable: not reported by the helper");
         ["revision", "effective-status", "restart-required"].forEach(n => setText(q(n), "unavailable"));
@@ -266,7 +271,8 @@ function renderConfig(t, cfg) {
         t.rows = {};
         cfg.fields.forEach(f => {
             const tr = document.createElement("tr");
-            cell(tr, f.key);
+            const name = cell(tr, f.key);
+            name.id = `${t.row}-${f.key}-name`;
             cell(tr, f.kind);
             cell(tr, f.allowed);
             cell(tr, f.saved, `${t.row}-${f.key}-saved`);
@@ -274,9 +280,10 @@ function renderConfig(t, cfg) {
             row.effective = cell(tr, "", `${t.row}-${f.key}-effective`);
             row.pending = cell(tr, "", `${t.row}-${f.key}-pending`);
             const td = document.createElement("td");
-            if (f.kind === "editable" && t.editable[f.key])
+            if (f.kind === "editable" && t.editable[f.key]) {
                 td.appendChild(row.input = settingInput(t, f));
-            else
+                row.input.setAttribute("aria-labelledby", name.id);
+            } else
                 td.textContent = f.kind === "bootstrap-only" ? "fixed at install" : "not editable";
             tr.appendChild(td);
             body.appendChild(tr);
@@ -366,6 +373,9 @@ function runningBinaryText(bin) {
         return `${run.path} (sealed, same as next start)`;
     case "restart_required":
         return `${run.path} (sealed) - RESTART REQUIRED: the next start runs ${bin.path}`;
+    case "next_start_unverified":
+        return `${run.path} (sealed) - do NOT restart: the next start ${bin.path ?? "unknown"} is not verified` +
+            `${bin.next_start?.reason ? " (" + bin.next_start.reason + ")" : ""}; run bridge setup for the installed artifact first`;
     case "unverified":
         return `${run.path ?? "unknown"} - NOT the sealed stratum-bridge of its node-bin${run.reason ? ": " + run.reason : ""}`;
     case "not_running":
@@ -424,14 +434,22 @@ function recoveryText(upd) {
         return `the update to ${to} was interrupted while switching; the record still names the previous artifact. ` +
             `Finish it from the console with a new operation ID: ${retry}`;
     case "finalizing":
-        return `${to} runs verified, but moving the Cockpit page or the helper link did not finish; the record still ` +
-            `names the previous artifact. Finish it without a restart: ${retry}`;
+        return `${to} ran verified, but moving the Cockpit page or the helper link did not finish; the record still ` +
+            `names the previous artifact. Finish it: ${retry}. The retry skips the restart only while ${to} still runs ` +
+            `verified; otherwise it switches again.`;
     case "restoring":
         return `${to} failed and the recovery of the previous artifact is unresolved. Retry restoring it (nothing from ` +
             `${to} is used): ${retry}. Install and updates to other artifacts are refused until then.`;
     case "failed":
-        return `${to} failed and the previous artifact was not restarted on possibly migrated data (different node DB ` +
-            `version). Data and journal are kept; restore its data from backup before pointing the unit back.`;
+        if (upd.reason === "node_db_version_changed")
+            return `${to} failed and the previous artifact was not restarted on possibly migrated data (different node DB ` +
+                `version). Data and journal are kept; restore its data from backup before pointing the unit back.`;
+        if (upd.reason === "a_unit_not_restorable")
+            return `${to} failed with the same node DB version, but the previous artifact's unit could not be restored` +
+                `${upd.error ? " (" + upd.error + ")" : ""}. The data was not migrated; reinstall the previous artifact ` +
+                `(same commit and seal) from the console to re-render its unit.`;
+        return `${to} failed${upd.error ? " (" + upd.error + ")" : ""}. Inspect the recorded failure with qaspa-operator ` +
+            `status and the journal from the console before restoring any data.`;
     default:
         return `update to ${to} at stage ${upd.stage}: inspect it with qaspa-operator status from the console`;
     }
@@ -468,16 +486,22 @@ function renderInstall(inst) {
     setText("install-recovery", upd && upd.stage ? recoveryText(upd) : "none needed");
 }
 
-function journalInto(name, argv) {
+/* STILL is checked when the reply arrives: a reply requested before the ownership changed is dropped. */
+function journalInto(name, argv, still = () => true) {
     return helper(["journal", "--lines", "40", ...argv], "try").then(j => {
-        $(name).textContent = j.status === "ok" ? (j.lines.join("\n") || "(no entries)") : unavailableText(j);
+        if (still())
+            $(name).textContent = j.status === "ok" ? (j.lines.join("\n") || "(no entries)") : unavailableText(j);
     }, ex => {
-        $(name).textContent = "unavailable: " + (ex.message || ex.problem);
+        if (still())
+            $(name).textContent = "unavailable: " + (ex.message || ex.problem);
     });
 }
 
 function refreshJournal() {
-    const bridge = lastBridge?.ownership === "owned" ? journalInto("bridge-journal", TABLES.bridge.argv) : Promise.resolve();
+    const owned = () => lastBridge?.ownership === "owned";
+    if (!owned())
+        $("bridge-journal").textContent = "";
+    const bridge = owned() ? journalInto("bridge-journal", TABLES.bridge.argv, owned) : Promise.resolve();
     return Promise.all([journalInto("journal", []), bridge]);
 }
 
@@ -515,7 +539,7 @@ function refresh() {
             renderConfig(TABLES.node, s.config);
             renderInstall(s.install);
             renderBridge(s.bridge);
-            if (!pollingOp && !holdLocal)
+            if (!pollingOp && !holdLocal && startedAt > receiptSettledAt)
                 renderOperation(s.operation);
             $("load-error").hidden = true;
             renderFreshness();
@@ -524,7 +548,11 @@ function refresh() {
             return;
         }
         return refreshJournal();
-    }, ex => statusError(ex.message || ex.problem));
+    }, ex => {
+        if (lastStatusRequestStartedAt !== null && startedAt < lastStatusRequestStartedAt)
+            return;
+        statusError(ex.message || ex.problem);
+    });
 }
 
 function trackOperation(id) {
@@ -556,9 +584,16 @@ function finishTracking() {
 function settingsOutcome(t, r) {
     const op = r.operation;
     const message = op?.message || r.message || "";
-    // An immediate conflict is a stale base revision unless it names another pending operation.
-    const stale = r.result === "conflict" ? !/pending/i.test(message)
-        : Boolean(op) && (op.outcome === "conflict" || /stale config|base revision/i.test(message));
+    // An immediate conflict is a stale base revision unless another operation holds the host lock (the helper then
+    // reports `active_operation`): that rejection changed nothing, so the draft is kept.
+    const contention = r.result === "conflict" &&
+        (Object.prototype.hasOwnProperty.call(r, "active_operation") || /another Qaspa operation|pending/i.test(message));
+    if (contention) {
+        setText(`${t.prefix}-message`, `not applied: ${message}; your edits are kept, apply again when it has finished`);
+        return;
+    }
+    const stale = r.result === "conflict" ||
+        (Boolean(op) && (op.outcome === "conflict" || /stale config|base revision/i.test(message)));
     if (stale) {
         setText(`${t.prefix}-message`, "settings changed elsewhere; reloaded, review and apply again");
         t.shown = null; // rebuild the inputs from the newly saved values
@@ -597,6 +632,7 @@ function followOperation(id) {
                 window.setTimeout(step, 1000);
                 return;
             }
+            receiptSettledAt = performance.now();
             finishTracking();
             if (op.action === "config")
                 settingsOutcome(tableFor(op), { operation: op });
@@ -625,9 +661,10 @@ function submitOperation(action, argv, settled) {
             followOperation(id);
             return;
         }
-        if (r.operation)
+        if (r.operation) {
+            receiptSettledAt = performance.now();
             renderOperation(r.operation);
-        else {
+        } else {
             holdLocal = true;
             setBadge("op-state", r.result, "bad");
             setText("op-message", r.message);

@@ -213,7 +213,8 @@ same node DB version. That is the update job's A → B pair, and its B start fai
 The existing Stratum Bridge (`bridge/` crate, unchanged) runs as the second unit of the same installation,
 `qaspa-bridge.service`, in external node mode against the owned node's loopback gRPC. Same contract as the node:
 
-- **Setup.** `bridge setup` (or "Set up Bridge" on the page) requires a completed owned node installation and
+- **Setup.** `bridge setup` (or "Set up Bridge" on the page) requires a completed owned node installation (the final
+  record plus the same unit, data-marker and systemd evidence node actions require; a stopped node qualifies) and
   `stratum-bridge` in its node-bin with a matching `SHA256SUMS` entry. It renders the unit from the template embedded
   in the helper (`operator/systemd/qaspa-bridge.service`, `DynamicUser`, `ProtectSystem=strict`), with this
   installation's marker, writes default settings if there are none, and enables it at boot. It never starts the Bridge.
@@ -256,6 +257,8 @@ reports the two separately: `next_start` is the unit's `ExecStart` (`path` and `
 `verified` against its node-bin `SHA256SUMS`), `running` is the process actually running, observed like the node's
 (`/proc/<pid>/exe` path and SHA-256, `verified` against the `SHA256SUMS` of the node-bin it runs from). `state` is
 `current` (running the verified next-start binary), `restart_required` (running another verified binary, e.g. A after
-setup re-rendered the unit for B; `restart_required: true`), `unverified`, `not_running`, or `unavailable` (reading the
+setup re-rendered the unit for B; `restart_required: true`), `next_start_unverified` (running a verified binary while the
+next-start binary fails verification, e.g. it is missing; `restart_required: false`, the reason is in
+`next_start.reason`: a restart would not start a verified Bridge), `unverified`, `not_running`, or `unavailable` (reading the
 process image needs administrative access). The page shows both lines, "Binary (next start)" and "Binary (running)". An installation updated from an artifact without the Bridge has no
 `stratum-bridge` in node-bin; setup is refused until an artifact with the Bridge is installed or updated to.
