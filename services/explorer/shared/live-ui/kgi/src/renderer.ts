@@ -153,23 +153,40 @@ export class KgiRenderer {
         this.apply();
     }
 
+    // KGI is the only CreateJS consumer in this document. Pausing advances
+    // no tweens but still schedules RAF; reset actually stops that driver.
+    private stopAnimationDriver() {
+        this.app.stop();
+        Ticker.paused = true;
+        Ticker.reset();
+    }
+
+    private startAnimationDriver() {
+        Ticker.timingMode = Ticker.RAF;
+        // TweenJS beta.4 registers only once internally. Restore its public
+        // tick listener explicitly after reset, without touching private flags.
+        Ticker.addEventListener("tick", Tween);
+        Ticker.paused = false;
+        this.app.start();
+    }
+
     setActive(active: boolean) {
-        if (this.disposed) return;
-        const changed = active !== this.active;
+        if (this.disposed || active === this.active) return;
         this.active = active;
-        Ticker.paused = !active || this.reducedMotion;
-        if (!active) this.app.stop();
+        if (!active) this.stopAnimationDriver();
         else {
-            if (changed) this.apply();
-            if (!this.reducedMotion) this.app.start();
+            this.apply();
+            if (!this.reducedMotion) this.startAnimationDriver();
         }
     }
 
     setReducedMotion(reduced: boolean) {
+        if (this.disposed || reduced === this.reducedMotion) return;
         this.reducedMotion = reduced;
-        Ticker.paused = !this.active || reduced;
-        if (reduced) { this.app.stop(); this.settle(); }
-        else if (this.active) this.app.start();
+        if (reduced) {
+            this.stopAnimationDriver();
+            this.settle();
+        } else if (this.active) this.startAnimationDriver();
     }
 
     update(frame: RendererFrame) {
@@ -178,7 +195,12 @@ export class KgiRenderer {
     }
 
     private settle() {
-        if (this.reducedMotion) Tween.tick(1000, false);
+        if (this.reducedMotion) {
+            Tween.tick(1000, false);
+            // The first Tween.get can initialize the global ticker even when
+            // reduced motion was enabled before mounting.
+            Ticker.reset();
+        }
         this.reportMotion();
         if (this.active) this.app.render();
     }
@@ -212,8 +234,7 @@ export class KgiRenderer {
     destroy() {
         if (this.disposed) return;
         this.disposed = true;
-        this.app.stop();
-        Ticker.paused = true;
+        this.stopAnimationDriver();
         this.canvas.removeEventListener("pointermove", this.onPointerFeedback);
         this.canvas.removeEventListener("pointerleave", this.onPointerFeedback);
         this.app.ticker.remove(this.reportMotion);
