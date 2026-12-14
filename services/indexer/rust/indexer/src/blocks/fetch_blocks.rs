@@ -14,9 +14,10 @@ use simply_kaspa_database::failure::Failure;
 use simply_kaspa_kaspad::manager::{KaspadManager, Rejection, SourceState};
 use simply_kaspa_mapping::mapper::KaspaDbMapper;
 use simply_kaspa_signal::signal_handler::SignalHandler;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
+use std::str::FromStr;
 use std::time::Duration;
 use tokio::sync::Notify;
 
@@ -166,18 +167,58 @@ pub fn walk_page(
     Ok((WalkedPage { blocks, end }, reached_tip))
 }
 
+/// How many blocks this walk remembers having stored (in memory only; about 50,000 x 64 bytes).
+pub const RECENT_BLOCKS: usize = 50_000;
+
+/// The blocks this walk stored itself, newest last, bounded by `RECENT_BLOCKS`.
+#[derive(Default)]
+struct Recent {
+    order: VecDeque<RpcHash>,
+    set: HashSet<RpcHash>,
+}
+
+impl Recent {
+    fn insert(&mut self, hash: RpcHash) {
+        if self.set.insert(hash) {
+            self.order.push_back(hash);
+            if self.order.len() > RECENT_BLOCKS
+                && let Some(old) = self.order.pop_front()
+            {
+                self.set.remove(&old);
+            }
+        }
+    }
+}
+
 /// The walk's in-memory continuation; never persisted (implementation-and-sync §4.5: only the durable cursor is).
+///
+/// It also remembers the blocks it stored itself. The RPC continuation (the last hash of a page, Python `blockiter`)
+/// alternates between the sink and a block of the sink's anticone, and each of those pages serves blocks already
+/// stored (`past(sink) \ past(low)` plus the anticone): Python and I2 re-staged and re-stored them at every poll. A
+/// block is immutable by hash and its whole observation was committed with it, so storing it again in the same walk
+/// writes nothing new: it is not staged again. Blocks stored by an earlier process, or before a lost source, are
+/// not remembered, so each walk still re-observes them once (payload fill of a stored NULL, idempotent replay).
 pub struct RawWalk {
     pub low: RpcHash,
     start: RpcHash,
     anchor: Option<RpcHash>,
     pub synced: bool,
+    stored: Recent,
 }
 
 impl RawWalk {
     /// From the durable cursor; `anchor` is the history start of a partial (not genesis-backed) index.
     pub fn new(start: RpcHash, anchor: Option<RpcHash>) -> RawWalk {
-        RawWalk { low: start, start, anchor, synced: false }
+        RawWalk { low: start, start, anchor, synced: false, stored: Recent::default() }
+    }
+
+    /// The blocks of a committed cluster: later pages do not hand them out again.
+    pub fn remember<'a>(&mut self, hashes: impl IntoIterator<Item = &'a str>) {
+        for hash in hashes {
+            if let Ok(hash) = RpcHash::from_str(hash) {
+                self.stored.insert(hash);
+            }
+        }
     }
 
     pub async fn next<S: RawSource, B: BodyIndex>(&mut self, source: &mut S, bodies: &B) -> Result<WalkedPage, RawError> {
@@ -185,8 +226,9 @@ impl RawWalk {
         let tip = if self.synced { None } else { source.first_tip().await? };
         let unavailable: Vec<RpcHash> = page.blocks.iter().filter(|b| body_unavailable(b)).map(|b| b.header.hash).collect();
         let stored = if unavailable.is_empty() { HashSet::new() } else { bodies.stored(&unavailable).await? };
-        let (walked, reached_tip) = walk_page(&page, self.low, self.start, self.anchor, tip, &stored)
+        let (mut walked, reached_tip) = walk_page(&page, self.low, self.start, self.anchor, tip, &stored)
             .map_err(|e| SourceLost::new(SourceState::Unavailable, format!("invalid getBlocks response: {e}")))?;
+        walked.blocks.retain(|b| !self.stored.set.contains(&b.header.hash));
         if reached_tip && !self.synced {
             info!("Found tip hash. The raw walk is synced now.");
             self.synced = true;
@@ -309,7 +351,12 @@ impl Default for RawTiming {
     }
 }
 
-async fn store(cluster: &mut RawCluster, database: &KaspaDbClient, gap: &mut Option<RpcHash>) -> Result<(), RawError> {
+async fn store(
+    cluster: &mut RawCluster,
+    walk: &mut RawWalk,
+    database: &KaspaDbClient,
+    gap: &mut Option<RpcHash>,
+) -> Result<(), RawError> {
     if cluster.is_empty() {
         return Ok(());
     }
@@ -326,6 +373,7 @@ async fn store(cluster: &mut RawCluster, database: &KaspaDbClient, gap: &mut Opt
     if gap.is_some_and(|g| cluster.has_body(&g.to_string())) {
         *gap = None; // its body is stored now
     }
+    walk.remember(cluster.blocks.iter().map(|b| b.hash.as_str()));
     *cluster = RawCluster::default(); // acknowledged only after the commit
     Ok(())
 }
@@ -349,20 +397,22 @@ pub async fn run_raw<S: RawSource>(
     loop {
         let mut stop = signal.subscribe();
         if signal.is_shutdown() {
-            return store(&mut cluster, database, &mut gap).await;
+            return store(&mut cluster, walk, database, &mut gap).await;
         }
         let bodies = StoredBodies { cluster: &cluster, database };
         let next = tokio::select! {
             page = walk.next(source, &bodies) => Some(page),
             _ = stop.recv() => None, // the in-flight request is dropped; nothing of it was staged
         };
-        let Some(page) = next else { return store(&mut cluster, database, &mut gap).await };
+        let Some(page) = next else { return store(&mut cluster, walk, database, &mut gap).await };
         let page = page?; // a lost source: the staged cluster is dropped with this call
+        // every block of the page is staged already (or the walk stored it, so it is not handed out): nothing new
+        let nothing_new = page.blocks.iter().all(|b| cluster.has_block(&b.header.hash.to_string()));
         for block in &page.blocks {
             cluster.add_block(mapper, block).map_err(RawError::Fatal)?;
             let size = if walk.synced { timing.cluster_synced } else { timing.cluster_initial };
             if cluster.len() >= size || cluster.queued_at.is_some_and(|t| t.elapsed() >= timing.max_queue) {
-                store(&mut cluster, database, &mut gap).await?;
+                store(&mut cluster, walk, database, &mut gap).await?;
                 wake.notify_one();
             }
         }
@@ -373,9 +423,10 @@ pub async fn run_raw<S: RawSource>(
             report_raw_gap(database, &block.to_string()).await?;
             gap = Some(block);
         }
-        if let PageEnd::Idle | PageEnd::Gap(_) = page.end {
-            // nothing new, or a missing body: store the complete prefix now and let acceptance retry, then poll again
-            store(&mut cluster, database, &mut gap).await?;
+        if matches!(page.end, PageEnd::Idle | PageEnd::Gap(_)) || nothing_new {
+            // nothing new (also a page of blocks this walk staged or stored already), or a missing body: store the
+            // complete prefix now and let acceptance retry, then poll again
+            store(&mut cluster, walk, database, &mut gap).await?;
             wake.notify_one();
             signal.pause(timing.idle_poll).await;
         }

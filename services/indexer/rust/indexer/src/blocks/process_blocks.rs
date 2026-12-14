@@ -78,6 +78,11 @@ impl RawCluster {
         self.blocks.is_empty()
     }
 
+    /// The block is staged.
+    pub fn has_block(&self, block_hash: &str) -> bool {
+        self.blocks.iter().any(|b| b.hash == block_hash)
+    }
+
     /// The block's body is staged (a valid body holds a coinbase, so it has an appearance).
     pub fn has_body(&self, block_hash: &str) -> bool {
         self.appearances.iter().any(|a| a.block_hash == block_hash)

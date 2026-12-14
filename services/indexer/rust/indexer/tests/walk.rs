@@ -223,3 +223,25 @@ fn test_conflicting_payload_in_the_queue_is_refused_and_stages_nothing() {
     assert_eq!((c.len(), c.transactions.len(), c.appearances.len()), (1, 2, 2)); // both refusals left the cluster as it was
     assert_eq!(c.transactions[&hex_of(30)].payload, Some(vec![1]));
 }
+
+/// I3 owner question 3, no database: a block this walk stored is not handed out again by a later page; a new block on
+/// the same page is, and a new walk (a restart or a lost source) re-observes everything once. By construction of
+/// `RawWalk::remember`; the PG regression is `raw_loop::test_an_unchanged_page_writes_nothing`.
+#[tokio::test]
+async fn a_block_this_walk_stored_is_not_handed_out_again() {
+    let (c, a, x, s, n) = (30, 31, 32, 33, 34);
+    let first = || page(vec![full(c), full(a), full(s), full(x)]);
+    let mut source =
+        script(vec![Ok(first()), Ok(page(vec![full(x), full(a), full(s)])), Ok(page(vec![full(s), full(x), full(n)])), Ok(first())]);
+    let mut walk = RawWalk::new(h(c), None);
+    let p = walk.next(&mut source, &none()).await.unwrap();
+    assert_eq!(hashes(&p), [h(c), h(a), h(x), h(s)]); // ancestors first (blue work)
+    let stored: Vec<String> = hashes(&p).iter().map(|h| h.to_string()).collect();
+    walk.remember(stored.iter().map(String::as_str));
+    let p = walk.next(&mut source, &none()).await.unwrap();
+    assert_eq!((hashes(&p), p.end), (vec![], PageEnd::Next(h(s))));
+    let p = walk.next(&mut source, &none()).await.unwrap();
+    assert_eq!(hashes(&p), [h(n)]);
+    let mut restarted = RawWalk::new(h(c), None);
+    assert_eq!(hashes(&restarted.next(&mut source, &none()).await.unwrap()).len(), 4);
+}

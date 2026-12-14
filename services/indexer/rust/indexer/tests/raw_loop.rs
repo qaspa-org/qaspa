@@ -269,3 +269,95 @@ async fn test_header_only_body_is_not_archived_and_is_recovered_with_its_exact_a
     assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
     db.drop().await;
 }
+
+/// The live DAG shape of the I3 run: cursor C on the selected chain, sink S, one tip X in the sink's anticone.
+/// getBlocks(low) = low + past(sink) minus past(low) + anticone(sink) (rpc/service `get_blocks_call`), so at an
+/// unchanged DAG the RPC continuation alternates X, S, X, ... (Python #55 `blockiter` does the same: 9 commits of
+/// already stored blocks in 21 polls, receipt I4).
+const C: u8 = 40;
+const A: u8 = 41;
+const B: u8 = 42;
+const S: u8 = 43;
+const X: u8 = 44;
+
+struct Anticone(Arc<Mutex<Vec<RpcHash>>>);
+
+impl RawSource for Anticone {
+    async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
+        self.0.lock().unwrap().push(low);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let names: &[u8] = match low.as_bytes()[0] {
+            C => &[C, A, B, S, X],
+            X => &[X, A, B, S],
+            _ => &[S, X],
+        };
+        let parents = |n: u8| match n {
+            A => vec![C],
+            B => vec![A],
+            S => vec![B],
+            X => vec![A],
+            _ => vec![1],
+        };
+        Ok(page(names.iter().map(|n| block(*n, &parents(*n), vec![tx(*n, true, b"", &[])])).collect()))
+    }
+    async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
+        Ok(Some(h(S)))
+    }
+}
+
+/// Raw commits so far (each writes `raw_last_block_hash` once).
+async fn count_raw_commits(db: &TestDb) {
+    sqlx::raw_sql(
+        "CREATE SEQUENCE raw_commits; CREATE FUNCTION count_raw_commit() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN PERFORM nextval('raw_commits'); RETURN NEW; END $$; CREATE TRIGGER count_raw_commit BEFORE INSERT OR UPDATE \
+         ON vars FOR EACH ROW WHEN (NEW.key = 'raw_last_block_hash') EXECUTE FUNCTION count_raw_commit();",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+}
+
+async fn raw_commits(db: &TestDb) -> i64 {
+    sqlx::query_scalar("SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM raw_commits").fetch_one(&db.pool).await.unwrap()
+}
+
+async fn polls(lows: &Arc<Mutex<Vec<RpcHash>>>, n: usize) {
+    let t = Instant::now();
+    while lows.lock().unwrap().len() < n {
+        assert!(t.elapsed() < Duration::from_secs(10), "fewer than {n} polls");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// I3 owner question 3. Mutation M-I4R.a (the walk hands stored blocks out again, as Python and I2) fails the first
+/// part; M-I4R.b (a page with nothing new is not an idle poll) fails the second.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_an_unchanged_page_writes_nothing() {
+    // synced clusters of 5: the first page is stored once; the alternating pages that follow write nothing
+    let db = TestDb::new(Some(4)).await;
+    count_raw_commits(&db).await;
+    let (signal, lows) = (SignalHandler::new(), Arc::new(Mutex::new(vec![])));
+    let task = spawn(Anticone(lows.clone()), writer(&db).await, signal.clone(), fast(), C);
+    until(&db, Duration::from_secs(5), |s| s.len() == 5).await;
+    polls(&lows, 40).await;
+    assert_eq!(raw_commits(&db).await, 1, "an unchanged page must not store its blocks again");
+    assert_eq!(lows.lock().unwrap()[..5], [h(C), h(X), h(S), h(X), h(S)], "the RPC continuation is unchanged");
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    db.drop().await;
+
+    // clusters never full, a long age bound: the staged first page is stored at the first poll with nothing new
+    let db = TestDb::new(Some(4)).await;
+    count_raw_commits(&db).await;
+    let (signal, lows) = (SignalHandler::new(), Arc::new(Mutex::new(vec![])));
+    let timing = RawTiming { cluster_synced: 1000, max_queue: Duration::from_secs(60), ..fast() };
+    let task = spawn(Anticone(lows.clone()), writer(&db).await, signal.clone(), timing, C);
+    let took = until(&db, Duration::from_secs(5), |s| s.len() == 5).await;
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    polls(&lows, 20).await;
+    assert_eq!(raw_commits(&db).await, 1);
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    db.drop().await;
+}
