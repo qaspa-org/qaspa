@@ -301,6 +301,11 @@ def require_explorer_build(files):
     entry, client = EXPLORER_BUILD
     require(entry in files and any(f.startswith(client) for f in files),
             f"missing Explorer build: {entry} and files under {client} are required")
+    # Vite inlines VITE_* as string literals; assets built without them use other endpoints (app/config.ts)
+    assets = [files[f].read_bytes() for f in files if f.startswith(client)]
+    for name, url in EXPLORER_ENV.items():
+        require(any(f'"{url}"'.encode() in a for a in assets),
+                f"Explorer build does not target {name}={url}: rebuild it with the build command's environment")
 
 
 def verify(bundle, repo=None, expect_commit=None):

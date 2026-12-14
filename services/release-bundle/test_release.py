@@ -40,6 +40,10 @@ def git(repo, *args):
                            "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+# what Vite inlines from release.EXPLORER_ENV into the client assets (the build command's endpoints)
+EXPLORER_CLIENT = b'<script>const c={api:{baseUrl:"http://127.0.0.1:8080",socketUrl:"http://127.0.0.1:8081"}}</script>'
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="g9-release-"))
@@ -54,7 +58,7 @@ class Fixture(unittest.TestCase):
         for name, path, kind, _, _ in release.COMPONENTS:
             if kind == "elf":
                 self.put(path, elf(payload=name.encode()))
-        self.put("services/explorer/build/client/index.html", b"<html></html>")
+        self.put("services/explorer/build/client/index.html", EXPLORER_CLIENT)
         self.put("services/explorer/build/server/index.js", b"export {};")
         self.put("toolchain.txt", TOOLCHAIN.encode())
         self.manifest = release.generate(self.repo, self.bundle)
@@ -112,6 +116,16 @@ class GenerateTest(Fixture):
                 with self.assertRaisesRegex(release.Rejected, "missing Explorer build"):
                     release.generate(self.repo, self.bundle)
                 self.put(missing, b"restored")
+
+    def test_explorer_built_for_other_endpoints_is_refused(self):
+        """Staged assets built without the release's VITE_* values fall back to other endpoints (app/config.ts)."""
+        for client, missing in ((b'{baseUrl:"https://api.qaspa.org",socketUrl:"https://api.qaspa.org"}', "8080"),
+                                (b'{baseUrl:"http://127.0.0.1:8080",socketUrl:"https://api.qaspa.org"}', "8081"),
+                                (b'{baseUrl:"http://127.0.0.1:38080",socketUrl:"http://127.0.0.1:8081"}', "8080")):
+            with self.subTest(client=client):
+                self.put("services/explorer/build/client/index.html", client)
+                with self.assertRaisesRegex(release.Rejected, f"Explorer build does not target .*:{missing}"):
+                    release.generate(self.repo, self.bundle)
 
     def test_missing_build_output_is_refused(self):
         (self.bundle / "built-cli/kaspa-cli").unlink()
@@ -261,6 +275,11 @@ class VerifyTest(Fixture):
         self.edit_manifest(lambda m: [c.update(files=[f for f in c["files"] if "/build/" not in f])
                                       for c in m["components"] if c["name"] == "explorer"])
         self.rejects("missing Explorer build")
+
+    def test_explorer_built_for_other_endpoints(self):
+        self.put("services/explorer/build/client/index.html", b'{baseUrl:"https://api.qaspa.org"}')
+        self.reseal()
+        self.rejects("Explorer build does not target")
 
     def test_explorer_runtime_lockfile(self):
         self.put("services/explorer/package-lock.json", b"{}")
