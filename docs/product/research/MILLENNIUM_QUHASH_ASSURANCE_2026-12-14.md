@@ -147,3 +147,8 @@ Planning-only incremental investigation envelope (not implementation promise): f
 6. Evidence: executable source/receipt, source pins and public commentary; no independent Lean build, no new native benchmark, no external audit. These remain open rather than falsely closed.
 
 **Recommendation:** continue #90 and existing Testnet scope. For monetary Genesis prefer a conservative canonical hash-based candidate if full end-to-end margin and ordinary-node resource/IBD/recovery evidence hold; take framed QuHash seriously as an alternative, especially if retained-tree costs cannot be solved without complexity. Compare stateless hash-based standardized signatures with ML-DSA and conditional hybrid, without preselecting a suite. The updated owner priority changes the evaluation weighting, not already accepted activation bytes.
+
+
+## 12. Follow-up: stronger longevity assurance and actual primitive measurements
+
+[50-question critical review and native PQ experiments](PQ_LONGEVITY_CRITICAL_REVIEW_2026-12-14.md): 13 OpenSSL signature configurations, 39 signatures, 1,170 timed verifies and 65 negative checks; five real-hash canonical tree profiles and four T32 source vectors. Includes standardized higher-category candidates, independent-family hybrid tradeoffs, 384/512-bit width comparators and open qualification boundaries. This extends the earlier receipt: a native primitive comparison has now been executed; native full-node/DB comparison and independent Lean kernel verification remain open.
