@@ -143,6 +143,17 @@ pub fn disk_view(path: &Path) -> Value {
     })
 }
 
+/// A detail query bounded by the observation's deadline: its own error, or "rpc timeout" once the budget is spent.
+async fn within<T, E: std::fmt::Display>(
+    deadline: tokio::time::Instant,
+    query: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, String> {
+    match tokio::time::timeout_at(deadline, query).await {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(_) => Err("rpc timeout".into()),
+    }
+}
+
 /// Identity, sync and peers over the existing gRPC client and RPC types.
 pub async fn chain_view(rpc_url: &str, profile: &str) -> Value {
     let started = Instant::now();
@@ -150,20 +161,28 @@ pub async fn chain_view(rpc_url: &str, profile: &str) -> Value {
     let Some((expected_chain, expected_genesis)) = expected_identity(profile) else {
         return unavailable(format!("no trusted identity for profile {profile}"));
     };
-    let result = tokio::time::timeout(RPC_TIMEOUT, async {
+    // One budget for the whole observation; server info (identity) is kept once it arrived, and a detail query that
+    // runs out of the budget is unavailable on its own (review 4907401994), as a detail query error already is.
+    let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
+    let result = tokio::time::timeout_at(deadline, async {
         let client = GrpcClient::connect(rpc_url.to_owned()).await.map_err(|e| e.to_string())?;
-        let info = client.get_server_info().await;
-        let dag = client.get_block_dag_info().await;
-        let peers = client.get_connected_peer_info().await;
-        let _ = client.disconnect().await;
-        Ok::<_, String>((info.map_err(|e| e.to_string())?, dag, peers))
+        match client.get_server_info().await {
+            Ok(info) => Ok((client, info)),
+            Err(e) => {
+                let _ = client.disconnect().await;
+                Err(e.to_string())
+            }
+        }
     })
     .await;
-    let (info, dag, peers) = match result {
+    let (client, info) = match result {
         Err(_) => return chain_unavailable(rpc_url, observed, "rpc timeout"),
         Ok(Err(reason)) => return chain_unavailable(rpc_url, observed, &reason),
         Ok(Ok(parts)) => parts,
     };
+    let dag = within(deadline, client.get_block_dag_info()).await;
+    let peers = within(deadline, client.get_connected_peer_info()).await;
+    let _ = tokio::time::timeout_at(deadline, client.disconnect()).await;
     let identity_error = info.verify_pq_identity(expected_chain, expected_genesis).err().map(|e| e.to_string());
     let state = match (&identity_error, info.is_synced) {
         (Some(_), _) => "identity_mismatch",
@@ -258,6 +277,19 @@ pub fn journal_view(unit: &str, lines: u32) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review 4907401994: a detail query that outlives the observation budget is unavailable on its own, with its own
+    /// error otherwise; it never takes the server info obtained before it with it.
+    #[tokio::test]
+    async fn a_detail_query_is_bounded_by_the_observation_deadline() {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+        let stalled = within(deadline, std::future::pending::<Result<u8, String>>()).await;
+        assert_eq!(stalled, Err("rpc timeout".into()));
+        assert!(tokio::time::Instant::now() < deadline + std::time::Duration::from_secs(2));
+        let later = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert_eq!(within(later, async { Err::<u8, _>("peer query failed") }).await, Err("peer query failed".into()));
+        assert_eq!(within(later, async { Ok::<u8, String>(7) }).await, Ok(7));
+    }
 
     #[test]
     fn service_state_separates_lifecycle_states() {
