@@ -823,6 +823,8 @@ class HotBackupReceipt(unittest.TestCase):
     def tearDown(self):
         for name in (self.NAME, self.NAME + "_restored"):
             psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        for name in psql(DB_URL, f"SELECT datname FROM pg_database WHERE datname LIKE '{self.NAME}%?%'").splitlines():
+            psql(DB_URL, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')  # left by a step that kept the ?options
         shutil.rmtree(self.home, ignore_errors=True)
 
     def run_step(self, name):
@@ -842,6 +844,18 @@ class HotBackupReceipt(unittest.TestCase):
         self.assertEqual(psql(self.restored, "SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"),
                          "cursor-at-dump")
         self.assertIn("preflight.py", (self.home / "preflight.args").read_text())  # restore reached preflight
+
+    def test_restore_creates_the_database_the_url_names_without_its_options(self):
+        """The restore URL may carry ?options and percent-encoding; libpq connects to the decoded path. Before, the
+        step created a database literally named `..._restored?application_name=...` and pg_restore then failed."""
+        base = DB_URL.rsplit("/", 1)[0]
+        self.env["QASPA_RESTORE_DATABASE_URL"] = f"{base}/{self.NAME}%5Frestored?application_name=qaspa_restore"
+        self.assertEqual(self.run_step("backup").returncode, 0)
+        r = self.run_step("restore")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(psql(self.restored, "SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"),
+                         "cursor-at-dump")
+        self.assertEqual(psql(DB_URL, f"SELECT count(*) FROM pg_database WHERE datname LIKE '{self.NAME}%?%'"), "0")
 
     def stub_client(self, tool, major):
         """A `tool` that reports another major version and would otherwise run the real one."""
