@@ -678,6 +678,33 @@ class WaitUntilBoundsEachProbe(unittest.TestCase):
         self.assertLess(took, 10)
 
 
+class ServicesEnvAloneNamesTheDatabase(unittest.TestCase):
+    """ops.sh load_services_env: an SQL_URI or DATABASE_URL exported by the operator's shell must not survive when
+    services.env does not set it. Before, an inherited SQL_URI=B with DATABASE_URL=A in the file passed file-only
+    preflight (A) while the indexer, which prefers SQL_URI, opened B and the API opened A."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+
+    def load(self, services_env):
+        (self.home / "services.env").write_text(services_env)
+        env = {**os.environ, "QASPA_HOME": str(self.home), "SQL_URI": "postgresql://inherited/b",
+               "DATABASE_URL": "postgresql://inherited/c"}
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c", f'. "{HERE / "ops.sh"}"; load_services_env; '
+                            'bash -c \'echo "${DATABASE_URL-unset} ${SQL_URI-unset}"\''],
+                           env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_inherited_database_urls_are_dropped(self):
+        self.assertEqual(self.load('DATABASE_URL="postgresql://file/a"\n'), "postgresql://file/a unset")
+
+    def test_urls_set_by_the_file_are_kept(self):
+        self.assertEqual(self.load('DATABASE_URL="postgresql://file/a"\nSQL_URI="postgresql://file/a"\n'),
+                         "postgresql://file/a postgresql://file/a")
+
+
 class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
     """RUNBOOK.md `configure` and `restore` write the database URL into an env file that bash sources and preflight
     parses. Before, `sed s|...|$URL|` turned `&` into the matched text and broke on `|`, and an unquoted `&` or `;`

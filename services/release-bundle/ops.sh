@@ -20,8 +20,10 @@ export PYTHONDONTWRITEBYTECODE=1     # the bundle is read-only; Python must not 
 NODE_ARGS=(--pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed --appdir="$QASPA_HOME/node"
     --rpclisten="$NODE_RPC" --rpclisten-borsh="$NODE_BORSH" --listen="$NODE_P2P")
 
-# load_services_env: export services.env (mode 600; holds the database credentials) into this shell only
-load_services_env() { set -a; . "$QASPA_HOME/services.env"; set +a; }
+# load_services_env: export services.env (mode 600; holds the database credentials) into this shell only. The database
+# URLs come from the file alone: an inherited SQL_URI or DATABASE_URL is dropped first, so the indexer (SQL_URI before
+# DATABASE_URL) and the API (DATABASE_URL) open the database that file-only preflight checked.
+load_services_env() { unset SQL_URI DATABASE_URL; set -a; . "$QASPA_HOME/services.env"; set +a; }
 
 # with_database_url <env file> <url>: that env file with DATABASE_URL and SQL_URI set to the url, written literally
 # inside double quotes, so that `load_services_env` (bash) and preflight.py both read exactly the url (`&`, `|`, `;`,
