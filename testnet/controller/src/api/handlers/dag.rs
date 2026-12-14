@@ -118,7 +118,24 @@ pub async fn get_blocks(
         }
         found_hash
     } else {
-        dag_info.pruning_point_hash
+        // No explicit start: begin close to the tip. Starting at the pruning point would make the window the OLDEST
+        // blocks of the first batch (stuck near genesis on a long chain), so walk back from the sink along the
+        // selected parents for about the requested number of blocks and read from there.
+        let mut cursor = dag_info.sink;
+        for _ in 0..limit {
+            if cursor == dag_info.pruning_point_hash {
+                break;
+            }
+            let parent = match tokio::time::timeout(GRPC_TIMEOUT, client.get_block(cursor, false)).await {
+                Ok(Ok(block)) => block.verbose_data.map(|v| v.selected_parent_hash),
+                _ => None,
+            };
+            match parent {
+                Some(parent) => cursor = parent,
+                None => break,
+            }
+        }
+        cursor
     };
 
     // Use get_blocks RPC - returns ALL blocks (chain + anticone/off-chain)

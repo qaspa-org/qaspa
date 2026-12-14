@@ -96,7 +96,7 @@ jobs:
           grep -Eq '^Ran [1-9][0-9]* tests' release-tests.log
           if grep -Eq 'skipped|^OK \(skipped' release-tests.log; then echo 'release-bundle tests skipped a case' >&2; exit 1; fi
   socket:
-    name: Socket syntax and node-restart tests (in-process gRPC node)
+    name: Socket syntax, verified stream and node-restart tests (in-process gRPC node)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -121,4 +121,5 @@ jobs:
           set -euo pipefail
           python -m unittest discover -s tests -t . -v 2>&1 | tee socket-tests.log
           grep -Eq '^Ran [1-9][0-9]* tests' socket-tests.log
+          grep -Fq 'tests.test_verified_stream.' socket-tests.log   # the verified DevNet stream suite must run
           if grep -Eq 'skipped' socket-tests.log; then echo 'socket tests skipped a case' >&2; exit 1; fi

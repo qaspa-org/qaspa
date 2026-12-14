@@ -350,7 +350,6 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 			epoch, readRate, logger.Named("landing-dag")))
 	}
 
-
 	// Wire up Search feature
 	searchUC := searchApp.NewSearchUseCase(
 		&blockSearcherAdapter{repo: blocksRepository},

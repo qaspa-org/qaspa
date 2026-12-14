@@ -42,15 +42,17 @@ mod tests {
     const TARGET_TIME_PER_BLOCK: u64 = 1_000;
     const MAX_BLOCK_MASS: u64 = 500_000;
 
-    fn disable_stealth_policy() {
-        unsafe {
-            std::env::set_var("KASPA_DISABLE_STEALTH_POLICY", "1");
-        }
-    }
-
     fn new_manager(counters: Arc<MiningCounters>) -> MiningManager {
-        disable_stealth_policy();
-        MiningManager::new(TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS, None, counters)
+        MiningManager::new_with_extended_config_and_stealth_policy(
+            TARGET_TIME_PER_BLOCK,
+            false,
+            MAX_BLOCK_MASS,
+            1.0,
+            false,
+            true,
+            None,
+            counters,
+        )
     }
 
     // test_validate_and_insert_transaction verifies that valid transactions were successfully inserted into the mempool.
@@ -1451,7 +1453,6 @@ mod tests {
     }
 
     fn create_transaction_with_utxo_entry(i: u32, block_daa_score: u64) -> MutableTransaction {
-        disable_stealth_policy();
         let previous_outpoint = TransactionOutpoint::new(Hash::default(), i);
         let (script_public_key, redeem_script) = op_true_script();
         let signature_script = pay_to_script_hash_signature_script(redeem_script, vec![]).expect("the redeem script is canonical");
@@ -1566,7 +1567,6 @@ mod tests {
     }
 
     fn create_transaction_without_input(output_values: Vec<u64>) -> Transaction {
-        disable_stealth_policy();
         let (script_public_key, _) = op_true_script();
         let outputs = output_values.iter().map(|value| TransactionOutput::new(*value, script_public_key.clone())).collect();
         Transaction::new(TX_VERSION, vec![], outputs, 0, SUBNETWORK_ID_NATIVE, 0, vec![])

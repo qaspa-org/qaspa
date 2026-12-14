@@ -1,10 +1,12 @@
 # Qaspa Research Library
 
-**Updated:** 10 December 2026. **Implementation-status baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the current Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
+**Updated:** 13 December 2026 (owner follow-up and research index; implementation evidence remains pinned below). **Retained combined-qualification baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the identified Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
 
 **Combined qualification:** the retained master baseline `fc4da52a` has a same-SHA H3→H4→H5 PASS: Mining run [48602394072](https://github.com/qaspa-org/qaspa/actions/runs/48602394072), Wallet H4 run [48602393953](https://github.com/qaspa-org/qaspa/actions/runs/48602393953), Services H5 run [48602393764](https://github.com/qaspa-org/qaspa/actions/runs/48602393764). H4 supplement passed; H5 verified the exact node/SQL/REST/browser money checkpoint and restart, with 7 browser tests passed and no skips/failures/flakes. All three retained artifacts identify the same source SHA. The separate full-depth pruning job was skipped by its path gate, so this is not a new full-depth qualification. The [critical synthesis §2](CRITICAL_RESEARCH_SYNTHESIS_2026-12-08.md) retains historical results; this baseline receipt supersedes its dated combined-mode status, not its source-specific findings.
 
 ## Read this first
+
+**Latest owner follow-up:** [Testnet choices and the pre-Mainnet review (13 Dec)](TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) checks master `615b8f4b` and PR #90 `d56f70f8`, with actual Wallet log evidence. It supports MuHash for the nearest operational Testnet, continued separate T32 qualification, ML-DSA-44 now with a serious 44/65 review before Mainnet, finite wallet growth before archives, future root-derivation compatibility, and pool reuse research. The authoritative decisions are in [OPEN_DECISIONS.md](../OPEN_DECISIONS.md#owner-follow-up-13-december-2026); historical “no selection” wording below does not override this update. No public launch or Mainnet algorithm is declared ready.
 
 1. [Current project status](../STATUS.md) — exact active PR heads/checks and accepted-vs-open directions.
 2. [Testnet/Mainnet readiness checklist](../LAUNCH_READINESS_CHECKLIST.md) — concrete implementation and release evidence.
@@ -17,6 +19,34 @@
 ## Strategic research — legacy-chain PQ migration and monetary continuity
 
 - [Legacy L1 post-quantum transition debt and monetary continuity (11 Dec 2026)](LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md) — owner thesis, comparative evidence from BTC, ETH, BNB, XRP and SOL, with NEAR as an additional production comparator. Covers legacy ownership/rescue, freeze and recirculation, community dissent, measured migration costs, monetary/security-budget scenarios, **forced migration under threat of lockout as a major structural risk to financial sovereignty**, governance neutrality versus independent enforcement, the right to remain offline, counterarguments and Qaspa's clean-genesis differentiation. The [public ownership-first vision](../../../README.md#ownership-first-why-start-with-a-pq-genesis) records the owner's strategic position; the dossier separates that position from source evidence and retains the same product boundaries. This is a strategic evidence dossier, not a prediction of incumbent failure, an empirical exposure census, a new RQ/D-item, a protocol decision or a release gate.
+
+## Strategic research — fair-launch funding and ecosystem economics
+
+- [Fair-launch funding and the post-quantum market (11 Dec 2026)](FAIR_LAUNCH_FUNDING_AND_PQ_MARKET_2026-12-11.md) — dated non-normative research on grant eligibility, disclosed PQ investment, historical fair-launch funding mechanisms, potential paid open-source deliverables, financial boundaries and remaining market/adoption research. No funding award, partnership, listing, launch or protocol change is implied.
+
+- [Market access, liquidity and independent trading (11 Dec 2026)](MARKET_ACCESS_AND_INDEPENDENT_TRADING_2026-12-11.md) — historical native listings and market-depth evidence, candidate venue risk screen, wallet swap commissions, independent operator economics, strict PQ settlement/bridge limitations and integration acceptance hypotheses. No listing, funds movement, agreement or protocol change.
+
+- [PQ commercial products and buyer validation (11 Dec 2026)](PQ_COMMERCIAL_PRODUCT_VALIDATION_2026-12-11.md) — competitive landscape, public pricing anchors, existing Qaspa evidence and licensing boundaries, ranked reuse-first paid-pilot options, delivery economics, candidate buyer categories and demand-validation stop criteria. No actual buyer, contract, product-market fit or approved implementation.
+
+- [Funding access, investor routes and entity boundaries (11 Dec 2026)](FUNDING_ACCESS_AND_ENTITY_BOUNDARIES_2026-12-11.md) — target-specific funding routes, capital instruments, separation of protocol/business/operator, Moldova/EU admission boundaries, IT Park tax illustrations and diligence packet. No applications, legal decision or incorporation.
+
+- [Miner economics and evidence-led user adoption (11 Dec 2026)](MINER_AND_USER_ADOPTION_ECONOMICS_2026-12-11.md) — dated hardware, operator-fee and launch-adoption evidence, mining cost and pool revenue sensitivity, independent operator and user acquisition/retention measures. RQ-18/19 remain authoritative; no mining, pool or launch decision.
+
+- **Decision-facing synthesis:** [Monetization strategy and evidence-led roadmap (11 Dec 2026)](QASPA_MONETIZATION_STRATEGY_AND_ROADMAP_2026-12-11.md) — ranked 14 funding/revenue/adoption hypotheses, low-capital validation experiments, cash/runway sensitivities, conditional 3/6/12/24-month horizons and stop criteria. No owner-approved spending, partner, release or implementation decision.
+
+- [PQ sponsorship, grant qualification and procurement evidence (11 Dec 2026)](PQ_SPONSORSHIP_AND_GRANT_QUALIFICATION_2026-12-11.md) — fresh market changes, research-grant precedent, primary-source eligibility, sponsorship rules and paid qualification hypotheses. No applications, client commitments or protocol changes.
+
+- [Native payment adoption and independent merchant economics (11 Dec 2026)](NATIVE_PAYMENT_ADOPTION_AND_MERCHANT_ECONOMICS_2026-12-11.md) — payment-market primary data, independent gateway precedents, merchant settlement preference, fee/subscription economics, PQ invoice and recovery boundaries, evidence-led adoption. No merchant, integration or production payment established.
+
+- [Independent exchange build-versus-integrate (11 Dec 2026)](INDEPENDENT_EXCHANGE_BUILD_VERSUS_INTEGRATE_2026-12-11.md) — pinned source maintenance/license screen, hosted vendor limitations, custody and PQ settlement boundaries, conditional operator break-even and venue route selection. No deployment, vendor quote or operator commitment.
+
+- [First capital and investor qualification (11 Dec 2026)](FIRST_CAPITAL_AND_INVESTOR_QUALIFICATION_2026-12-11.md) — regional investor mandates and actual check ranges, accelerator token-rights compatibility, funding concentration and $1k/$10k/$100k conditional capital ladder. No outreach, funding or agreement.
+
+- [Early user growth and market quality (11 Dec 2026)](EARLY_USER_GROWTH_AND_MARKET_QUALITY_2026-12-11.md) — contemporary PQ competitor metrics, cohort conversion/support sensitivity, eligible swap receipts, independent liquidity economics and market-integrity boundaries. No user count, market or actual growth established.
+
+## Strategic research — token compatibility and PQ upgrade timing
+
+- [Tokens, Kaspa ecosystem compatibility and PQ prelaunch timing (12 Dec 2026)](TOKEN_COMPATIBILITY_AND_PQ_PRELAUNCH_RESEARCH_2026-12-12.md) — pinned KRC20/KRC721/KCC20 source inventory and reuse licenses; current strict-PQ payload/script limits; existing V2 RPC surfaces; Testnet/Mainnet timing; first-A compatibility; optional existing-token migration and source/bridge PQ dependencies. **Recommendation: defer token runtime work unless it is a concrete launch requirement.** Payload fields already exist; later newly accepted payload/covenant semantics need a separately qualified consensus upgrade. No token-specific launch gate, copied native balances, new D/RQ item, implementation or bridge is approved.
 
 ## Current research register
 
@@ -199,6 +229,21 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 ### Network bootstrap and routing resilience
 
 - [RQ-19 network bootstrap/routing source collection v6](NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) — DNS seed/peer discovery, Qaspa's inherited network identity/bootstrap source audit, layered network identity/transport/address types, ASN-aware peer grouping, eclipse/BGP/routing attacks and Testnet/Mainnet evidence needs.
+
+### Wallet clients and shared SDK
+
+- [Flutter readiness and TypeScript client comparison, 11 December](QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md) — current source inventory, readiness by direction, reusable Rust API/platform foundation, shared UI limits and matched substantive LOC estimates. Wallet remains separate from operator delivery; this is not approval to replace Flutter or a second wallet implementation plan.
+
+### Operator onboarding and release experience
+
+- [Executable operator Goal for the teammate](../execution/OPERATOR_ONBOARDING_GOAL.md) — owner-requested node/ASIC implementation with exact first-access/role payload, one Bridge node/config writer, cold-start bootstrap, interruption/concurrency recovery, installed E2E, separate software/human/deferred hardware status, Claude Code roles and resumable receipts. Wallet is separate; the existing plan remains the estimate source.
+- [Bounded operator agent handoff](QASPA_OPERATOR_AGENT_HANDOFF_2026-12-11.md) — implementation intake, exact source/artifact handoffs, one writer and shared operation contract, dependency order, bounded outputs and verification; no scope or estimate expansion.
+- [Web-first delivery and reuse plan](QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md) — owner priority: browser setup and real management, console recovery, stock host-console reuse, existing Bridge, isolated CI/teammate E2E without a personal Linux PC, shared-wallet boundary and one nonduplicated implementation estimate.
+- [Operator onboarding decision study, updated 11 December](QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md) — roles, runtime alternatives, storage-aware updates, honest status and hardware qualification; current scope follows the web-first plan.
+- [Evidence and proposed experiments](QASPA_OPERATOR_ONBOARDING_EVIDENCE_2026-12-11.md) — source ledger, external reuse boundaries, exact execution receipts, CI isolation and actual Flutter/SDK/platform gaps; missing installed-web/device/user observations remain under existing acceptance.
+- [Historical research rounds](QASPA_OPERATOR_ONBOARDING_HISTORY_2026-12-10.md) — preserved original observations; superseded present-tense claims are not current readiness evidence.
+
+This records the owner's interface priority and research within existing release/operator scope. It is not a new protocol, RQ, CI gate, implemented installer or public launch authorization.
 
 ### Process and branch integrity
 

@@ -31,6 +31,14 @@ ROOT = Path(__file__).resolve().parents[2]
 NODES = {f"node-{name}": (16610 + i * 10, 16611 + i * 10, 17610 + i * 10)
          for i, name in enumerate("abc")}
 MINERS = tuple(f"miner-{i}" for i in range(1, 4))
+MINER_STATS_PORT = 19090
+
+
+def miner_endpoints(index):
+    """Miner `index`'s node, that node's gRPC port and the miner's stats port: one definition for spawn and status."""
+    node = list(NODES)[index]
+    return node, NODES[node][0], MINER_STATS_PORT + index
+
 DEFAULTS = dict(payout_addresses=[], miner_count=2, mining_threads=2, target_bps=10.0,
                 node_ram_scale=0.2, node_async_threads=2, startup_timeout=120, stop_timeout=120)
 NODE_FLAGS = ("--pq-devnet", "--utxoindex", "--enable-unsynced-mining", "--disable-upnp", "--nodnsseed",
@@ -220,10 +228,11 @@ class Pilot:
     def miner_command(self, index, binary, config):
         count = config["miner_count"]
         threads = config["mining_threads"] // count + (index < config["mining_threads"] % count)
-        return [binary, "--mining-mode=solo", f"--node-url=grpc://127.0.0.1:{16610 + 10 * index}",
+        _, node_grpc, stats_port = miner_endpoints(index)
+        return [binary, "--mining-mode=solo", f"--node-url=grpc://127.0.0.1:{node_grpc}",
                 f"--payout-address={config['payout_addresses'][index]}", f"--threads={threads}",
                 f"--target-bps={config['target_bps'] / count}", "--stats-host=127.0.0.1",
-                f"--stats-port={19090 + index}", f"--extra-data=pilot-{self.instance}-miner-{index + 1}"]
+                f"--stats-port={stats_port}", f"--extra-data=pilot-{self.instance}-miner-{index + 1}"]
 
     def _record_path(self, name):
         if name not in (*NODES, *MINERS):
@@ -416,13 +425,13 @@ class Pilot:
                 self._wait_nodes(config["startup_timeout"])
                 if not nodes_only:
                     for index, name in enumerate(desired):
-                        if self._spawn(name, self.miner_command(index, miner_binary, config), [19090 + index], config["stop_timeout"]):
+                        if self._spawn(name, self.miner_command(index, miner_binary, config), [miner_endpoints(index)[2]], config["stop_timeout"]):
                             created.append(name)
                     deadline = time.monotonic() + config["startup_timeout"]
                     while True:
                         if any(self._process(n)["state"] != "running" for n in desired):
                             raise PilotError("a miner exited; inspect its log (payout, RPC or stats bind)")
-                        observations = {name: http_json(f"http://127.0.0.1:{19090 + i}/stats")
+                        observations = {name: http_json(f"http://127.0.0.1:{miner_endpoints(i)[2]}/stats")
                                         for i, name in enumerate(desired)}
                         if all(row.get("http_status") == 200 and
                                (name not in created or row.get("body", {}).get("blocks_found", 0) > 0)
@@ -475,13 +484,16 @@ class Pilot:
                 for name, (rpc, p2p, borsh) in NODES.items():
                     nodes[name] = dict(process=self._process(name), grpc=f"127.0.0.1:{rpc}",
                                        p2p=f"127.0.0.1:{p2p}", wallet=f"ws://127.0.0.1:{borsh}",
+                                       ports=dict(grpc=rpc, p2p=p2p, wallet=borsh),
                                        rpc=futures[name].result() if name in futures else {})
             miners = {}
             for index, name in enumerate(MINERS):
                 process = self._process(name)
-                stats = http_json(f"http://127.0.0.1:{19090 + index}/stats") if process["state"] == "running" else {}
+                node, node_grpc, stats_port = miner_endpoints(index)
+                stats = http_json(f"http://127.0.0.1:{stats_port}/stats") if process["state"] == "running" else {}
                 body = stats.get("body", {})
-                miners[name] = dict(process=process, node=list(NODES)[index], stats=dict(
+                miners[name] = dict(process=process, node=node, node_grpc=f"127.0.0.1:{node_grpc}",
+                                    stats_endpoint=f"127.0.0.1:{stats_port}", ports=dict(stats=stats_port), stats=dict(
                     accepted_submissions=body.get("blocks_found"), lifetime_hashrate=body.get("hashrate"),
                     hashes_computed=body.get("hashes_computed"), error=stats.get("error")))
             return dict(home=str(self.home), identity=self.identity, nodes=nodes, miners=miners,
