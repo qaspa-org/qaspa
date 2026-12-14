@@ -1,0 +1,271 @@
+//! The raw loop against a real PostgreSQL: flush bounds, shutdown, source loss and the header-only gap (F14, F16,
+//! F17, F51, B08, Tβ01; Python test_recovery_db.py raw cases and test_shutdown.py at #55 140ec102).
+mod common;
+
+use common::TestDb;
+use common::chain::{block, h, header_only, hex_of, tx};
+use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
+use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_indexer::blocks::fetch_blocks::{RawError, RawSource, RawTiming, RawWalk, SourceLost, run_raw};
+use simply_kaspa_indexer::vars::raw_start;
+use simply_kaspa_kaspad::manager::SourceState;
+use simply_kaspa_mapping::mapper::KaspaDbMapper;
+use simply_kaspa_signal::signal_handler::SignalHandler;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn page(blocks: Vec<RpcBlock>) -> GetBlocksResponse {
+    GetBlocksResponse { block_hashes: blocks.iter().map(|b| b.header.hash).collect(), blocks }
+}
+
+fn full(n: u8) -> RpcBlock {
+    block(n, &[n.saturating_sub(1)], vec![tx(n, true, b"", &[])])
+}
+
+fn chain(range: std::ops::RangeInclusive<u8>) -> Vec<RpcBlock> {
+    range.map(full).collect()
+}
+
+/// Queued pages, then (unless `hang`) idle polls forever, or a request that never answers.
+struct Feed {
+    pages: VecDeque<Result<GetBlocksResponse, SourceLost>>,
+    lows: Arc<Mutex<Vec<RpcHash>>>,
+    tip: Option<RpcHash>,
+    hang: bool,
+    delay: Duration,
+}
+
+fn feed(pages: Vec<Result<GetBlocksResponse, SourceLost>>) -> Feed {
+    Feed { pages: pages.into(), lows: Default::default(), tip: None, hang: false, delay: Duration::ZERO }
+}
+
+impl RawSource for Feed {
+    async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
+        self.lows.lock().unwrap().push(low);
+        tokio::time::sleep(self.delay).await;
+        match self.pages.pop_front() {
+            Some(p) => p,
+            None if self.hang => std::future::pending().await,
+            None => Ok(page(vec![])),
+        }
+    }
+    async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
+        Ok(self.tip)
+    }
+}
+
+/// Endless traffic: every page names one new block after `low`, so the walk never sees an idle poll.
+struct Busy;
+
+impl RawSource for Busy {
+    async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let n = low.as_bytes()[0];
+        Ok(page(vec![full(n), full(n + 1)]))
+    }
+    async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
+        Ok(None)
+    }
+}
+
+fn fast() -> RawTiming {
+    RawTiming {
+        cluster_initial: 3600,
+        cluster_synced: 5,
+        idle_poll: Duration::from_millis(10),
+        cluster_wait: Duration::from_millis(10),
+        max_queue: Duration::from_secs(10),
+    }
+}
+
+async fn writer(db: &TestDb) -> KaspaDbClient {
+    let mut c = KaspaDbClient::new(&db.url, 4).await.unwrap();
+    c.hold_writer_lock().await.unwrap();
+    c
+}
+
+fn mapper() -> KaspaDbMapper {
+    use clap::Parser;
+    KaspaDbMapper::new(simply_kaspa_cli::cli_args::CliArgs::parse_from(["indexer"]))
+}
+
+async fn stored(db: &TestDb) -> Vec<String> {
+    sqlx::query_scalar("SELECT hash FROM blocks ORDER BY daa_score").fetch_all(&db.pool).await.unwrap()
+}
+
+async fn var(db: &TestDb, key: &str) -> Option<String> {
+    db.vars().await.into_iter().find(|(k, _)| k == key).and_then(|(_, v)| v)
+}
+
+/// Run the raw loop in the background from `start`.
+fn spawn<S: RawSource + 'static>(
+    mut source: S,
+    w: KaspaDbClient,
+    signal: SignalHandler,
+    timing: RawTiming,
+    start: u8,
+) -> tokio::task::JoinHandle<Result<(), RawError>> {
+    tokio::spawn(async move {
+        let mut walk = RawWalk::new(h(start), None);
+        run_raw(&mut source, &mut walk, &w, &mapper(), &signal, timing).await
+    })
+}
+
+/// Wait (bounded) until the stored blocks satisfy `done`.
+async fn until(db: &TestDb, bound: Duration, done: impl Fn(&[String]) -> bool) -> Duration {
+    let t = Instant::now();
+    while !done(&stored(db).await) {
+        assert!(t.elapsed() < bound, "not stored within {bound:?}: {:?}", stored(db).await);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    t.elapsed()
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_idle_tail_is_stored_without_later_blocks() {
+    let db = TestDb::new(Some(4)).await;
+    let signal = SignalHandler::new();
+    // a fresh start, three blocks (far below a cluster), then a quiet tip: no later block ever arrives
+    let source = feed(vec![Ok(page(chain(1..=3))), Ok(page(chain(3..=3)))]);
+    let lows = source.lows.clone();
+    let task = spawn(source, writer(&db).await, signal.clone(), fast(), 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 3).await;
+    assert_eq!(var(&db, "raw_last_block_hash").await, Some(hex_of(3)));
+    assert_eq!(var(&db, "vspc_last_start_hash").await, None); // no acceptance involved: raw does not wait for it
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    assert_eq!(lows.lock().unwrap()[..2], [h(1), h(3)]);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_final_payment_is_applied_within_the_flush_bound() {
+    let db = TestDb::new(Some(4)).await;
+    let signal = SignalHandler::new();
+    // steady traffic never gives an idle poll and never fills a cluster: the oldest staged block's age stores it
+    let timing = RawTiming { max_queue: Duration::from_millis(300), ..fast() };
+    let task = spawn(Busy, writer(&db).await, signal.clone(), timing, 1);
+    let took = until(&db, Duration::from_secs(5), |s| !s.is_empty()).await;
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_full_cluster_is_stored_without_an_idle_poll() {
+    let db = TestDb::new(Some(4)).await;
+    let signal = SignalHandler::new();
+    let mut source = feed(vec![Ok(page(chain(1..=6)))]);
+    source.tip = Some(h(1)); // synced at the tip: clusters of two
+    source.hang = true; // and the next request never answers
+    let task = spawn(source, writer(&db).await, signal.clone(), RawTiming { cluster_synced: 2, ..fast() }, 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 6).await;
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_shutdown_stores_the_staged_cluster_while_a_request_is_in_flight() {
+    let db = TestDb::new(Some(4)).await;
+    let signal = SignalHandler::new();
+    let mut source = feed(vec![Ok(page(chain(1..=3)))]);
+    source.hang = true;
+    let lows = source.lows.clone();
+    let task = spawn(source, writer(&db).await, signal.clone(), fast(), 1);
+    while lows.lock().unwrap().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await; // the second request is in flight
+    }
+    assert_eq!(stored(&db).await, Vec::<String>::new()); // staged only
+    signal.request_shutdown();
+    tokio::time::timeout(Duration::from_secs(5), task).await.expect("stop is bounded").unwrap().unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1), hex_of(2), hex_of(3)]);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_source_loss_drops_staged_work_and_resumes_from_the_durable_cursor() {
+    let db = TestDb::new(Some(4)).await;
+    common::set_vars(
+        &db.pool,
+        &[("network_name", "kaspa-devnet"), ("history_start_hash", &hex_of(1)), ("history_from_genesis", "true")],
+    )
+    .await;
+    let w = writer(&db).await;
+    let lost = SourceLost::new(SourceState::Unavailable, "stream failed");
+    let source = feed(vec![Ok(page(chain(1..=3))), Err(lost.clone())]);
+    match spawn(source, w.clone(), SignalHandler::new(), fast(), 1).await.unwrap() {
+        Err(RawError::Source(e)) => assert_eq!(e, lost),
+        other => panic!("expected the lost source, got {other:?}"),
+    }
+    assert_eq!(stored(&db).await, Vec::<String>::new()); // blocks staged from the lost source are not stored
+    // the walk resumes from the durable cursor, never from raw progress
+    let mut c = db.pool.acquire().await.unwrap();
+    assert_eq!(raw_start(&mut c).await.unwrap(), (h(1), None));
+    let source = feed(vec![Ok(page(chain(1..=3)))]);
+    let signal = SignalHandler::new();
+    let task = spawn(source, w.clone(), signal.clone(), fast(), 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 3).await;
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    assert_eq!(var(&db, "raw_last_block_hash").await, Some(hex_of(3)));
+    assert_eq!(raw_start(&mut c).await.unwrap(), (h(1), None));
+    sqlx::query("INSERT INTO vars (key, value) VALUES ('vspc_last_start_hash', $1)").bind(hex_of(2)).execute(&db.pool).await.unwrap();
+    assert_eq!(raw_start(&mut c).await.unwrap(), (h(2), None));
+    // a partial history names its start as the anchor whose body lies before the range
+    sqlx::query("UPDATE vars SET value = 'false' WHERE key = 'history_from_genesis'").execute(&db.pool).await.unwrap();
+    sqlx::query("INSERT INTO vars (key, value) VALUES ('expected_genesis_hash', $1)").bind(hex_of(0)).execute(&db.pool).await.unwrap();
+    assert_eq!(raw_start(&mut c).await.unwrap(), (h(2), Some(h(1))));
+    drop(c);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_header_only_body_is_not_archived_and_is_recovered_with_its_exact_appearances() {
+    let db = TestDb::new(Some(4)).await;
+    let signal = SignalHandler::new();
+    let pay = tx(30, false, b"\x07", &[(1, 0)]);
+    let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
+    let b3 = block(3, &[2], vec![tx(3, true, b"", &[]), pay]);
+    let gap = || page(vec![full(1), header_only(b2.clone()), b3.clone()]);
+    let mut source = feed(vec![Ok(gap()), Ok(gap())]);
+    source.hang = true;
+    let lows = source.lows.clone();
+    let task = spawn(source, writer(&db).await, signal.clone(), fast(), 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 1).await; // the prefix before the gap is stored
+    while lows.lock().unwrap().len() < 3 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1)]); // nothing at or after the header-only block
+    assert_eq!(lows.lock().unwrap()[..3], [h(1), h(1), h(1)]); // low_hash did not move past it
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(hex_of(2)));
+    assert_eq!(var(&db, "coverage_acceptance").await.as_deref(), Some("raw_body_unavailable"));
+    assert!(var(&db, "index_incomplete_reason").await.unwrap().contains("raw_body_unavailable"));
+
+    // the source serves the body again: the block and both appearances of pay are stored, the raw gap is cleared
+    let signal = SignalHandler::new();
+    let source = feed(vec![Ok(page(vec![full(1), b2, b3]))]);
+    let task = spawn(source, writer(&db).await, signal.clone(), fast(), 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 3).await;
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    let appearances: Vec<String> =
+        sqlx::query_scalar("SELECT block_hash FROM transaction_blocks WHERE transaction_id = $1 ORDER BY 1")
+            .bind(hex_of(30))
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(appearances, vec![hex_of(2), hex_of(3)]);
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
+    db.drop().await;
+}

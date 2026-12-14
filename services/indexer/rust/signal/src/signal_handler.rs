@@ -74,6 +74,25 @@ impl SignalHandler {
         self.shutdown_sent.store(true, Ordering::Relaxed);
         let _ = self.shutdown_tx.send(());
     }
+
+    /// Qaspa: request the same graceful stop as SIGTERM, from inside the process (tests).
+    pub fn request_shutdown(&self) {
+        self.shutdown_sent.store(true, Ordering::Relaxed);
+        let _ = self.shutdown_tx.send(());
+    }
+
+    /// Qaspa: sleep up to `duration`, ending early on a stop request. Subscribes before checking the flag, so a stop
+    /// sent in between is not lost (review X6, F51). Returns whether a stop was requested.
+    pub async fn pause(&self, duration: std::time::Duration) -> bool {
+        let mut stop = self.subscribe();
+        if self.is_shutdown() {
+            return true;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(duration) => self.is_shutdown(),
+            _ = stop.recv() => true,
+        }
+    }
 }
 
 impl Default for SignalHandler {

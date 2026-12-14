@@ -3,11 +3,16 @@
 //! (`low_hash`) follows the node's page order, and a block served without its body never moves `low_hash` past it
 //! (F15, F16, B02; header-only handling #55 930ada68). Upstream's block cache, sync-lag probe and the two queues
 //! (blocks, transactions) are gone: one walk feeds one raw unit (I2.2).
+use crate::blocks::process_blocks::{RawCluster, StoredBodies};
+use crate::vars::report_raw_gap;
 use deadpool::managed::{Object, Pool, PoolError};
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
 use log::{info, warn};
+use simply_kaspa_database::client::KaspaDbClient;
 use simply_kaspa_kaspad::manager::{KaspadManager, Rejection, SourceState};
+use simply_kaspa_mapping::mapper::KaspaDbMapper;
+use simply_kaspa_signal::signal_handler::SignalHandler;
 use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
@@ -266,5 +271,101 @@ impl RawSource for PoolSource {
             }
         })
         .await
+    }
+}
+
+/// The raw loop's bounds (Python `BlocksProcessor` constants). A staged block is stored at the first poll that finds
+/// nothing new or once it waited `max_queue`, so within `max_queue + idle_poll + cluster_wait` (plus RPC time),
+/// whatever the traffic; nothing waits for acceptance or for a later block (F16, B08, Tβ01).
+#[derive(Clone, Copy, Debug)]
+pub struct RawTiming {
+    pub cluster_initial: usize,
+    pub cluster_synced: usize,
+    pub idle_poll: Duration,
+    pub cluster_wait: Duration,
+    pub max_queue: Duration,
+}
+
+impl Default for RawTiming {
+    fn default() -> RawTiming {
+        RawTiming {
+            cluster_initial: 180 * 20,
+            cluster_synced: 5,
+            idle_poll: Duration::from_secs(2),
+            cluster_wait: Duration::from_secs(4),
+            max_queue: Duration::from_secs(10),
+        }
+    }
+}
+
+async fn store(cluster: &mut RawCluster, database: &KaspaDbClient, gap: &mut Option<RpcHash>) -> Result<(), RawError> {
+    if cluster.is_empty() {
+        return Ok(());
+    }
+    let done = cluster.commit(database).await.map_err(RawError::Fatal)?;
+    let last = cluster.blocks.last().map(|b| b.timestamp).unwrap_or_default();
+    info!(
+        "Stored {} blocks ({} re-fetched), {} new transactions, {} new appearances. Last block: {}",
+        done.blocks,
+        done.refetched,
+        done.new_transactions,
+        done.new_appearances,
+        chrono::DateTime::from_timestamp_millis(last).map(|t| t.to_string()).unwrap_or_default()
+    );
+    if gap.is_some_and(|g| cluster.has_body(&g.to_string())) {
+        *gap = None; // its body is stored now
+    }
+    *cluster = RawCluster::default(); // acknowledged only after the commit
+    Ok(())
+}
+
+/// The raw loop (Python `BlocksProcessor.loop` with `blockiter`'s pauses) from `walk`'s start. Stages every walked
+/// block and stores a full cluster, a partial one at an idle or gap poll, or once its oldest block waited
+/// `max_queue`. A lost source drops the staged cluster (it is fetched again from the durable cursor) and returns it;
+/// a stop request stores the staged cluster and returns `Ok`, also while a page request is in flight. A refused
+/// observation or a failed write is fatal.
+pub async fn run_raw<S: RawSource>(
+    source: &mut S,
+    walk: &mut RawWalk,
+    database: &KaspaDbClient,
+    mapper: &KaspaDbMapper,
+    signal: &SignalHandler,
+    timing: RawTiming,
+) -> Result<(), RawError> {
+    let (mut cluster, mut gap) = (RawCluster::default(), None::<RpcHash>);
+    loop {
+        let mut stop = signal.subscribe();
+        if signal.is_shutdown() {
+            return store(&mut cluster, database, &mut gap).await;
+        }
+        let bodies = StoredBodies { cluster: &cluster, database };
+        let next = tokio::select! {
+            page = walk.next(source, &bodies) => Some(page),
+            _ = stop.recv() => None, // the in-flight request is dropped; nothing of it was staged
+        };
+        let Some(page) = next else { return store(&mut cluster, database, &mut gap).await };
+        let page = page?; // a lost source: the staged cluster is dropped with this call
+        for block in &page.blocks {
+            cluster.add_block(mapper, block).map_err(RawError::Fatal)?;
+            let size = if walk.synced { timing.cluster_synced } else { timing.cluster_initial };
+            if cluster.len() >= size || cluster.queued_at.is_some_and(|t| t.elapsed() >= timing.max_queue) {
+                store(&mut cluster, database, &mut gap).await?;
+            }
+        }
+        if let PageEnd::Gap(block) = page.end
+            && gap != Some(block)
+        {
+            warn!("Block {block} is served without its body; raw ingestion waits at the verified boundary for it");
+            report_raw_gap(database, &block.to_string()).await.map_err(RawError::Fatal)?;
+            gap = Some(block);
+        }
+        if let PageEnd::Idle | PageEnd::Gap(_) = page.end {
+            // nothing new, or a missing body: store the complete prefix now (I3 wakes acceptance), then poll again
+            store(&mut cluster, database, &mut gap).await?;
+            signal.pause(timing.idle_poll).await;
+        }
+        if walk.synced {
+            signal.pause(timing.cluster_wait).await;
+        }
     }
 }

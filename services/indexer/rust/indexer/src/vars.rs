@@ -147,6 +147,28 @@ pub async fn initialize_chain_identity(database: &KaspaDbClient, b: &Bootstrap, 
     tx.commit().await.map_err(|e| format!("index binding commit failed: {e}"))
 }
 
+/// Durably name a block whose body the source does not serve and mark acceptance coverage incomplete, in one fenced
+/// transaction (Python `_report_raw_gap`, #55 930ada68). The raw walk waits at it; acceptance reports the reason
+/// while the key is set.
+pub async fn report_raw_gap(database: &KaspaDbClient, block: &str) -> Result<(), String> {
+    let mut tx = database.pool().begin().await.map_err(read_error)?;
+    set(&mut tx, RAW_GAP_KEY, block).await?;
+    set_coverage(&mut tx, "acceptance", RAW_GAP_REASON).await?;
+    database.fence_write(&mut tx).await?;
+    tx.commit().await.map_err(|e| format!("raw gap commit failed: {e}"))
+}
+
+/// Where the raw walk (re)starts: the durable acceptance cursor (or the bound history start), never the raw progress
+/// key, and the partial-history anchor whose body lies before the range (Python `durable_cursor`,
+/// `_partial_history_anchor`; implementation-and-sync §4.5).
+pub async fn raw_start(c: &mut PgConnection) -> Result<(KaspaHash, Option<KaspaHash>), String> {
+    let identity = chain_identity(&mut *c).await?.ok_or("the index is not bound")?;
+    let partial = get(&mut *c, "history_from_genesis").await? != Some("true".into());
+    let start = get(&mut *c, "history_start_hash").await?.filter(|_| partial);
+    let anchor = start.map(|s| KaspaHash::from_str(&s).map_err(|e| format!("Invalid stored history start: {e}"))).transpose()?;
+    Ok((identity.cursor, anchor))
+}
+
 /// Views whose coverage gaps /ready reports through `index_incomplete_reason`, in this order.
 pub const COVERAGE_VIEWS: [&str; 3] = ["acceptance", "backfill", "address_mapping"];
 

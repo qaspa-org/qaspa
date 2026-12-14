@@ -6,9 +6,12 @@ use kaspa_rpc_core::api::rpc::RpcApi;
 use log::{error, info, trace};
 use simply_kaspa_cli::cli_args::{CliArgs, CliDisable};
 use simply_kaspa_database::client::{KaspaDbClient, SCHEMA_VERSIONS};
+use simply_kaspa_indexer::blocks::fetch_blocks::{PoolSource, RawError, RawTiming, RawWalk, run_raw};
 use simply_kaspa_indexer::checkpoint::{CheckpointBlock, CheckpointOrigin};
 use simply_kaspa_indexer::settings::{QaspaConfig, Settings};
-use simply_kaspa_indexer::vars::{DbAnchors, chain_identity, initialize_chain_identity, record_coverage, verify_expected_genesis};
+use simply_kaspa_indexer::vars::{
+    DbAnchors, chain_identity, initialize_chain_identity, raw_start, record_coverage, verify_expected_genesis,
+};
 use simply_kaspa_indexer::virtual_chain::fetch_virtual_chain::fetch_virtual_chain;
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::process_virtual_chain;
 use simply_kaspa_indexer::web::model::metrics::Metrics;
@@ -103,8 +106,44 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
     };
     // raw replay and acceptance both start at the durable accepted cursor (or the bound history start), I1.3
     info!("Start hash: {cursor}; verified kaspad for the bound index");
-    drop(kaspad_pool);
-    Err(format!("the writer pipeline is not adapted yet (I2); stopping before ingestion from {cursor}"))
+    follow_raw(&cli_args, PoolSource(kaspad_pool), &database, &signal_handler, &expected).await
+}
+
+/// The raw walk from the durable cursor, resumed from the durable cursor after the verified source is lost (Python
+/// `SourceFollower.run`/`reconnect`): staged blocks of the lost source are dropped, the acceptance coverage names the
+/// source state, and every endpoint is admitted again against the binding and the expected genesis. SIGTERM/SIGINT
+/// store the staged cluster and stop. Acceptance is not run yet (I3): nothing here claims coverage.
+async fn follow_raw(
+    cli_args: &CliArgs,
+    mut source: PoolSource,
+    database: &KaspaDbClient,
+    signal: &SignalHandler,
+    expected: &str,
+) -> Result<(), String> {
+    let mapper = KaspaDbMapper::new(cli_args.clone());
+    let read = |e: sqlx::Error| format!("index metadata cannot be read: {e}");
+    loop {
+        let (start, anchor) = raw_start(&mut *database.pool().acquire().await.map_err(read)?).await?;
+        let mut walk = RawWalk::new(start, anchor);
+        match run_raw(&mut source, &mut walk, database, &mapper, signal, RawTiming::default()).await {
+            Ok(()) => {
+                info!("Shutdown complete: the staged blocks are stored.");
+                return Ok(());
+            }
+            Err(RawError::Fatal(e)) => return Err(e),
+            Err(RawError::Source(lost)) => {
+                error!("Lost the verified kaspad source ({lost}); reconnecting from the durable cursor");
+                record_coverage(database, "acceptance", &format!("source_{}", lost.state.as_str())).await?;
+                if signal.pause(Duration::from_secs(1)).await {
+                    return Ok(());
+                }
+                verify_expected_genesis(&mut *database.pool().acquire().await.map_err(read)?, expected).await?;
+                let Some(node) = verified_node(&source.0, signal, Some(database)).await? else { return Ok(()) };
+                drop(node);
+                info!("Verified kaspad source available again; resuming from the durable cursor");
+            }
+        }
+    }
 }
 
 /// Wait for an admitted connection (Python main: no verified endpoint yet, keep waiting, stop on SIGTERM/SIGINT). A
@@ -163,7 +202,7 @@ where
     Err(format!("no stable verified kaspad ({last})"))
 }
 
-#[allow(dead_code)] // the upstream pipeline, wired again once raw ingestion is adapted (I2)
+#[allow(dead_code)] // the upstream acceptance pipeline, adapted in I3 (raw ingestion runs in `follow_raw`, I2)
 async fn start_processing(
     cli_args: CliArgs,
     kaspad_pool: Pool<KaspadManager, Object<KaspadManager>>,
