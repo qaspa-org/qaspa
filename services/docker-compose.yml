@@ -128,7 +128,9 @@ services:
     container_name: qaspa-socket-server
     environment:
       KASPAD_HOST_1: qaspad:16110
-      EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:-}
+      # This local node uses --testnet. Verified DAG headers are DevNet-only;
+      # do not inherit the API/indexer's configured Testnet genesis here.
+      EXPECTED_GENESIS_HASH: ""
       HOST: "0.0.0.0"
       PORT: "8081"
       CORS_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
