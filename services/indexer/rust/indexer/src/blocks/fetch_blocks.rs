@@ -84,6 +84,12 @@ pub trait RawSource: Send {
     fn page_elsewhere(&mut self, _low: RpcHash) -> impl Future<Output = Result<Option<GetBlocksResponse>, SourceLost>> + Send {
         async { Ok(None) }
     }
+    /// The block `hash` with its transactions from a verified endpoint (`getBlock`), `None` if no verified endpoint
+    /// serves it. Asked only for an owed block a page does not list (review 4917789254): getBlocks pages are bounded
+    /// (`mergeset_size_limit + 1`), so a healthy archive can serve a complete page that ends before the owed block.
+    fn block(&mut self, _hash: RpcHash) -> impl Future<Output = Result<Option<RpcBlock>, SourceLost>> + Send {
+        async { Ok(None) }
+    }
 }
 
 /// Which of `hashes` already have an observed body: an appearance stored or staged (Python `_body_stored`).
@@ -225,12 +231,14 @@ pub struct RawWalk {
     /// Blocks whose body this walk found missing (or that a previous process reported, `RAW_GAP_KEY`) and that are not
     /// observed yet: owed until their body is staged or stored.
     owed: HashSet<RpcHash>,
+    /// Owed blocks whose full body `next` read by hash for the current page.
+    fetched: HashSet<RpcHash>,
 }
 
 impl RawWalk {
     /// From the durable cursor; `anchor` is the history start of a partial (not genesis-backed) index.
     pub fn new(start: RpcHash, anchor: Option<RpcHash>) -> RawWalk {
-        RawWalk { low: start, start, anchor, synced: false, stored: Recent::default(), owed: HashSet::new() }
+        RawWalk { low: start, start, anchor, synced: false, stored: Recent::default(), owed: HashSet::new(), fetched: HashSet::new() }
     }
 
     /// The blocks whose body a previous process reported unavailable (`RAW_GAP_KEY`): still owed after a restart.
@@ -256,6 +264,24 @@ impl RawWalk {
     pub async fn next<S: RawSource, B: BodyIndex>(&mut self, source: &mut S, bodies: &B) -> Result<WalkedPage, RawError> {
         let mut page = source.page(self.low).await?;
         let tip = if self.synced { None } else { source.first_tip().await? };
+        // An owed block this page does not list may lie on a later bounded page (review 4917789254). Its body is asked
+        // for by hash on a verified endpoint; a full body of exactly that block discharges it like a listed one and is
+        // handed out with this page. One that no verified endpoint serves keeps stopping the page (no continuation
+        // over a known missing body).
+        let mut fetched: Vec<RpcBlock> = vec![];
+        let listed: HashSet<RpcHash> = page.block_hashes.iter().copied().collect();
+        let unlisted: Vec<RpcHash> = self.owed.iter().filter(|h| !listed.contains(h)).copied().collect();
+        let stored = if unlisted.is_empty() { HashSet::new() } else { bodies.stored(&unlisted).await? };
+        for hash in unlisted.into_iter().filter(|h| !stored.contains(h)) {
+            match source.block(hash).await? {
+                Some(b) if b.header.hash == hash && b.verbose_data.is_some() && !body_unavailable(&b) => {
+                    info!("Owed block {hash} is not on this getBlocks page; its body was read by hash from a verified endpoint");
+                    fetched.push(b);
+                }
+                _ => {}
+            }
+        }
+        self.fetched = fetched.iter().map(|b| b.header.hash).collect();
         let (mut walked, mut reached_tip) = self.walk(&page, tip, bodies).await?;
         // A required body is missing (review 4915054214): only a full body of exactly that block discharges it
         // (review 4915559065). It is looked for in the same page as served by the other verified endpoints, each asked
@@ -287,6 +313,10 @@ impl RawWalk {
                 }
             }
         }
+        // the owed bodies read by hash follow the page's blocks (their ancestors are more likely on this page)
+        let handed: HashSet<RpcHash> = walked.blocks.iter().map(|b| b.header.hash).collect();
+        walked.blocks.extend(fetched.into_iter().filter(|b| !handed.contains(&b.header.hash)));
+        self.fetched.clear();
         // a handed-out full body discharges its block; the walk's last owed block is kept by the caller's gap report
         for block in walked.blocks.iter().filter(|b| !body_unavailable(b)) {
             self.owed.remove(&block.header.hash);
@@ -322,8 +352,14 @@ impl RawWalk {
         // after the page's own gap, it stays owed and is handed out once that gap is served. A listed low hash that is
         // not the start is not staged again, so it does not count as listed.
         self.owed.retain(|h| !stored.contains(h));
-        let listed: HashSet<RpcHash> =
-            page.block_hashes.iter().filter(|h| !(**h == self.low && self.low != self.start)).copied().collect();
+        // an owed body read by hash for this page (`next`) counts as served by it
+        let listed: HashSet<RpcHash> = page
+            .block_hashes
+            .iter()
+            .filter(|h| !(**h == self.low && self.low != self.start))
+            .chain(self.fetched.iter())
+            .copied()
+            .collect();
         let omitted = self.owed.iter().filter(|h| !listed.contains(h)).min_by_key(|h| h.to_string()).copied();
         if let PageEnd::Gap(missing) = walked.end {
             self.owed.insert(missing); // owed too, next to (never instead of) the earlier ones
@@ -437,6 +473,19 @@ impl RawSource for PoolSource {
                 Err(e) => warn!("kaspad {} (epoch {}) did not serve getBlocks: {e}", node.host, node.epoch),
             }
         }
+    }
+
+    async fn block(&mut self, hash: RpcHash) -> Result<Option<RpcBlock>, SourceLost> {
+        with_failover("getBlock", || async {
+            let node = self.node().await?;
+            match node.get_block(hash, true).await {
+                Ok(block) => Ok(Some(block)),
+                // this endpoint does not serve it (an error answer, e.g. unknown block): no body, the page stays stopped
+                Err(_) if node.is_connected() => Ok(None),
+                Err(e) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
+            }
+        })
+        .await
     }
 
     async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
