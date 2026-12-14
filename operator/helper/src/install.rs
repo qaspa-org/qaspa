@@ -198,6 +198,18 @@ pub fn inspect_host(config: &Config) -> Result<Option<Value>, Vec<String>> {
     if foreign.is_empty() { Ok(record) } else { Err(foreign) }
 }
 
+/// The data directory carries this installation's marker. `inspect_host` admits a missing marker on an empty directory
+/// so that an interrupted first install can resume; a completed installation always has it.
+pub fn owned_data(config: &Config, record: &Value) -> Result<(), String> {
+    let path = config.appdir.join(MARKER);
+    let id = record["id"].as_str().unwrap_or_default();
+    match fs::read_to_string(&path) {
+        Ok(m) if !id.is_empty() && m.trim() == id => Ok(()),
+        Ok(m) => Err(format!("the data directory marker {} names {:?}, not this installation", path.display(), m.trim())),
+        Err(e) => Err(format!("the data directory has no marker of this installation ({}: {e})", path.display())),
+    }
+}
+
 /// Node lifecycle and settings mutations act only on this package's installation (reviews 4904932718, 4907222094):
 /// the same inspection install and update use (installation record, no unit or data of another installation, unit not
 /// loaded from elsewhere), the record's canonical target equal to this configuration, and then positive evidence that
@@ -472,6 +484,13 @@ fn ensure_user() -> Result<(u32, u32), String> {
     Ok((uid, gid))
 }
 
+/// Whether the data directory still needs its owner and mode: a real (not symlinked) directory without the marker and
+/// without entries, as `create_dir` leaves it when an install is interrupted before `chown` (review 4907401984). The
+/// marker is written only after owner and mode, so a directory with the marker, or with any content, is never changed.
+fn appdir_unprepared(appdir: &Path) -> bool {
+    fs::symlink_metadata(appdir).is_ok_and(|m| m.is_dir()) && !appdir.join(MARKER).exists() && !dir_has_entries(appdir)
+}
+
 fn prepare_appdir(config: &Config, id: &str) -> Result<(), String> {
     let (uid, gid) = ensure_user()?;
     if let Some(parent) = config.appdir.parent() {
@@ -479,6 +498,8 @@ fn prepare_appdir(config: &Config, id: &str) -> Result<(), String> {
     }
     if !config.appdir.exists() {
         fs::create_dir(&config.appdir).map_err(io(config.appdir.display()))?;
+    }
+    if appdir_unprepared(&config.appdir) {
         std::os::unix::fs::chown(&config.appdir, Some(uid), Some(gid)).map_err(io("chown appdir"))?;
         fs::set_permissions(&config.appdir, fs::Permissions::from_mode(0o750)).map_err(io("appdir mode"))?;
     }
@@ -503,7 +524,9 @@ pub fn link_helper(node_bin: &Path) -> Result<(), String> {
     let link_tmp = Path::new(HELPER_LINK).with_extension("partial");
     let _ = fs::remove_file(&link_tmp);
     symlink(node_bin.join("qaspa-operator"), &link_tmp).map_err(io(link_tmp.display()))?;
-    fs::rename(&link_tmp, HELPER_LINK).map_err(io(HELPER_LINK))
+    fs::rename(&link_tmp, HELPER_LINK).map_err(io(HELPER_LINK))?;
+    // The rename must be durable before a record names this node-bin (review 6323590102).
+    sync(Path::new(HELPER_LINK).parent().unwrap_or(Path::new("/")))
 }
 
 pub fn publish_cockpit(art: &Artifact) -> Result<(), String> {
@@ -1112,6 +1135,46 @@ mod tests {
             assert_eq!(view["update"]["to"], "b".repeat(40));
             assert_eq!(view["artifact"]["commit"], "a".repeat(40));
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4907401984: an empty data directory left by an interrupted install (created, not yet chowned) still gets
+    /// its owner and mode on resume; one with the marker or with content is never changed.
+    #[test]
+    fn only_an_empty_unmarked_real_appdir_is_prepared_again() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-appdir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let appdir = dir.join("node");
+        assert!(!appdir_unprepared(&appdir), "absent: created first");
+        fs::create_dir_all(&appdir).unwrap();
+        assert!(appdir_unprepared(&appdir), "created, interrupted before chown");
+        fs::write(appdir.join(MARKER), "id\n").unwrap();
+        assert!(!appdir_unprepared(&appdir), "marker written only after owner and mode");
+        fs::remove_file(appdir.join(MARKER)).unwrap();
+        fs::write(appdir.join("data"), b"x").unwrap();
+        assert!(!appdir_unprepared(&appdir), "content is never re-owned");
+        let target = dir.join("elsewhere");
+        fs::create_dir_all(&target).unwrap();
+        symlink(&target, dir.join("link")).unwrap();
+        assert!(!appdir_unprepared(&dir.join("link")), "a symlinked directory is not followed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4907401999: the data marker must name the record's installation.
+    #[test]
+    fn owned_data_requires_the_records_marker() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-owned-data-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut config = test_config(&dir.join("state"));
+        config.appdir = dir.clone();
+        let record = json!({ "id": "inst-1" });
+        assert!(owned_data(&config, &record).unwrap_err().contains("no marker"));
+        fs::write(dir.join(MARKER), "other\n").unwrap();
+        assert!(owned_data(&config, &record).unwrap_err().contains("not this installation"));
+        fs::write(dir.join(MARKER), "inst-1\n").unwrap();
+        assert_eq!(owned_data(&config, &record), Ok(()));
+        assert!(owned_data(&config, &json!({})).is_err(), "a record without an id owns nothing");
         let _ = fs::remove_dir_all(&dir);
     }
 }

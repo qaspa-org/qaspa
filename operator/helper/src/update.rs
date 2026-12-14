@@ -120,6 +120,11 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
             return run.finish("final", Some("refused"), format!("foreign installation present ({foreign:?}); nothing changed"));
         }
     };
+    // A completed installation has its data marker: an update never switches onto (or restores A on) a data
+    // directory it cannot attribute to this installation, such as an empty replacement (review 4907401999).
+    if let Err(e) = install::owned_data(config, &record) {
+        return run.finish("final", Some("refused"), format!("{e}; an update needs this installation's data; nothing changed"));
+    }
     let current = record["artifact"]["commit"].as_str().unwrap_or_default().to_owned();
     if current == expect_commit {
         return run.finish("final", Some("refused"), format!("artifact {expect_commit} is already installed; nothing changed"));
@@ -230,6 +235,17 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
     };
     let (node_bin, mut next, before, was_running) = match staged.await {
         Ok(v) => v,
+        // The installed unit, not the failed step, says what changed (review 6323590102): once the unit no longer starts
+        // A's node-bin a later reload or boot can start B, so the switch is unresolved (`update.stage=switching`).
+        Err(e) if !unit_runs(&fs::read_to_string(install::unit_path(config)).unwrap_or_default(), &a_node_bin) => {
+            let message = format!(
+                "update stopped while switching: {e}; the installed unit no longer starts A (B's unit is not confirmed loaded), the running \
+                 process is unchanged and the record keeps update.stage=switching; a later reload or boot can start B unverified; run \
+                 `update` to {} again with a new operation ID to finish the switch",
+                art.commit
+            );
+            return run.finish("uncertain", None, message);
+        }
         Err(e) => return run.finish("final", Some("failed"), format!("update stopped before switching: {e}; A's unit unchanged")),
     };
     run.op.before = before;
@@ -257,6 +273,8 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
             // No restorable A unit: nothing to retry with, so the transition is closed as `failed` (a same-A install
             // re-renders A's unit) and the result is uncertain.
             next["update"]["stage"] = "failed".into();
+            next["update"]["reason"] = "a_unit_not_restorable".into();
+            next["update"]["error"] = e.clone().into();
             let unsaved = unsaved(install::save_record(config, &mut next, "final"));
             return run.finish(
                 "uncertain",
@@ -268,6 +286,7 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
         return recover_a(config, run, next, &unit_backup_path, &a_node_bin, &failed).await;
     }
     next["update"]["stage"] = "failed".into();
+    next["update"]["reason"] = "node_db_version_changed".into();
     let unsaved = unsaved(install::save_record(config, &mut next, "final"));
     let message = format!(
         "B {} failed ({state}: {message}); B declares node DB v{} and A v{:?}, so A is not restarted on possibly migrated data; data kept, \
@@ -333,8 +352,10 @@ async fn restore_a(config: &Config, run: &mut Running, unit_backup_path: &Path, 
     let a_kaspad = install::listed_sum(Path::new(a_node_bin), "kaspad")?;
     if fs::read_to_string(install::unit_path(config)).ok().as_deref() != Some(unit_a.as_str()) {
         write_atomic(&install::unit_path(config), unit_a.as_bytes(), 0o644).map_err(|e| format!("restoring A's unit: {e}"))?;
-        run_cmd("systemctl", &["daemon-reload"]).map_err(|e| format!("reloading A's unit: {e}"))?;
     }
+    // Reload on every attempt, also when the file already is A's (review 4907402002): an earlier attempt may have
+    // written it and then failed to reload, leaving systemd with B's definition.
+    run_cmd("systemctl", &["daemon-reload"]).map_err(|e| format!("reloading A's unit: {e}"))?;
     if a_verified(config, &unit_a, &a_kaspad).await.is_ok() {
         return Ok("A already runs verified; nothing restarted".into());
     }
@@ -543,6 +564,34 @@ mod tests {
         let (again, code) = update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op).await;
         assert_eq!((code, again["result"].as_str()), (3, Some("existing")), "{again}");
         assert_eq!(again["operation"]["message"], first["operation"]["message"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4907401999: a completed installation whose data directory lost its marker (an empty replacement) is not
+    /// updated; the refusal is recorded and the record is unchanged.
+    #[tokio::test]
+    async fn update_refuses_data_without_the_installations_marker() {
+        let dir = scratch("update-marker");
+        let mut config = test_config(&dir.join("state"));
+        config.appdir = dir.join("node");
+        config.unit = "qaspa-operator-test-absent.service".into();
+        fs::create_dir_all(&config.appdir).unwrap();
+        fs::create_dir_all(&config.state_dir).unwrap();
+        let record = json!({ "id": "inst-marker", "stage": "final", "max_node_db_version": 1,
+                             "artifact": { "commit": "a".repeat(40), "node_bin": "/nonexistent/node-bin" } });
+        let text = serde_json::to_string(&record).unwrap();
+        fs::write(install::record_path(&config.state_dir), &text).unwrap();
+        let (seal, commit) = ("b".repeat(64), "c".repeat(40));
+        let op = OpArgs { op_id: Some("op-marker-0001".into()), detach: false, worker: false };
+        let (value, code) = update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op).await;
+        assert_eq!((code, value["operation"]["outcome"].as_str()), (3, Some("refused")), "{value}");
+        assert!(value["operation"]["message"].as_str().unwrap().contains("no marker of this installation"), "{value}");
+        assert_eq!(fs::read_to_string(install::record_path(&config.state_dir)).unwrap(), text, "record unchanged");
+        // With the marker the same request gets past this check (and is refused later, for the absent unit).
+        fs::write(config.appdir.join(".qaspa-instance"), "inst-marker\n").unwrap();
+        let op = OpArgs { op_id: Some("op-marker-0002".into()), detach: false, worker: false };
+        let (value, _) = update(&config, Path::new("/nonexistent.tar"), &seal, &commit, &op).await;
+        assert!(!value["operation"]["message"].as_str().unwrap().contains("marker"), "{value}");
         let _ = fs::remove_dir_all(&dir);
     }
 
