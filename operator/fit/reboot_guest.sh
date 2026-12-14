@@ -949,10 +949,12 @@ bridge-before)
     # Baseline once the Bridge is ready: progress made during setup does not count (review 4907728785).
     daa0=$("$H" status | field chain.dag.virtual_daa_score)
     # The sample that reached the target is kept from inside the window (review 4911462510): a later reading cannot
-    # count as progress within 120 s.
+    # count as progress within 120 s, including one from a status call that started in time and returned late
+    # (review 4912847911).
     deadline=$((SECONDS + 120)); daa1=""; cur=""
     while [ $SECONDS -lt $deadline ]; do
         cur=$("$H" status | field chain.dag.virtual_daa_score || true)
+        [ $SECONDS -lt $deadline ] || break
         if [ "${cur:-0}" -ge $((daa0 + 3)) ] 2>/dev/null; then daa1=$cur; break; fi
         sleep 1
     done
