@@ -130,10 +130,11 @@ class BlocksProcessor(object):
         # Lock for protecting shared state (txs, blocks_to_add, etc.)
         self._state_lock = asyncio.Lock()
 
-        # the block whose body this process last reported unavailable (RAW_GAP_KEY), to write the gap once
+        # the owed blocks this process last wrote to RAW_GAP_KEY, to write each change once
         self._raw_gap = None
         # blocks a verified endpoint served without their required body, until the body is staged: another endpoint's
-        # page that simply omits one (another sink or anticone, a shorter page) does not discharge it
+        # page that simply omits one (another sink or anticone, a shorter page) does not discharge it. Durably, every
+        # one of them stays in RAW_GAP_KEY until its block is committed (_report_raw_gap, commit_all).
         self._missing = set()
 
     async def loop(self, start_point):
@@ -168,9 +169,10 @@ class BlocksProcessor(object):
             self._add_stealth_outputs(session)
             if self.blocks_to_add:  # raw progress, distinct from the acceptance cursor (restart resumes from that)
                 KeyValueStore.set("raw_last_block_hash", self.blocks_to_add[-1].hash, session=session)
-                gap = KeyValueStore.get_in(session, RAW_GAP_KEY)
-                if gap and any(b.hash == gap for b in self.blocks_to_add):  # its body is stored with this cluster
-                    KeyValueStore.set(RAW_GAP_KEY, "", session=session)
+                owed = KeyValueStore.raw_gaps(KeyValueStore.get_in(session, RAW_GAP_KEY))
+                left = owed - {b.hash for b in self.blocks_to_add}  # their bodies are stored with this cluster
+                if left != owed:  # only these: another owed body is never discharged by this commit
+                    KeyValueStore.set(RAW_GAP_KEY, KeyValueStore.format_raw_gaps(left), session=session)
                     self._raw_gap = None
             session.commit()
         _logger.debug(f'Stored {len(self.blocks_to_add)} blocks and {len(self.txs)} transactions')
@@ -184,9 +186,7 @@ class BlocksProcessor(object):
         generator for iterating the blocks added to the blockDAG
         """
         low_hash = start_point
-        recorded = self._recorded_gap()  # a gap reported before a restart is still owed its body
-        if recorded:
-            self._missing.add(recorded)
+        self._missing.update(self._recorded_gaps())  # gaps reported before a restart are still owed their bodies
         while True:
             # a page missing a required body is not served complete: another verified endpoint is asked for it
             resp = await self.client.request("getBlocksRequest",
@@ -306,8 +306,8 @@ class BlocksProcessor(object):
                              .where(TransactionBlock.block_hash == block_hash).limit(1)).first() is not None
 
     @staticmethod
-    def _recorded_gap():
-        return KeyValueStore.get(RAW_GAP_KEY)
+    def _recorded_gaps():
+        return KeyValueStore.raw_gaps(KeyValueStore.get(RAW_GAP_KEY))
 
     @staticmethod
     def _partial_history_anchor(block_hash):
@@ -316,17 +316,27 @@ class BlocksProcessor(object):
                 and KeyValueStore.get("history_from_genesis") != "true")
 
     def _report_raw_gap(self, block_hash):
-        """Durably name the unobserved body and mark acceptance coverage incomplete, once per block."""
-        if self._raw_gap == block_hash:
-            return
-        _logger.warning("Block %s is served without its body; raw ingestion waits at the verified boundary for it",
-                        block_hash)
+        """
+        Durably name the unobserved body and mark acceptance coverage incomplete, once per change. RAW_GAP_KEY keeps
+        every owed block, not only this page's gap: the ones recorded before (an owed body that another page omits, or
+        one staged but not committed yet) and the ones this process holds, except those whose blocks are committed. A
+        different gap never replaces an owed one, so a restart still waits for each of them.
+        """
         check_writer_lock()
         with session_maker() as session:
-            KeyValueStore.set(RAW_GAP_KEY, block_hash, session=session)
+            recorded = KeyValueStore.raw_gaps(KeyValueStore.get_in(session, RAW_GAP_KEY))
+            owed = recorded | self._missing | {block_hash}
+            committed = set(session.execute(select(TransactionBlock.block_hash).distinct()
+                                            .where(TransactionBlock.block_hash.in_(owed))).scalars())
+            owed = frozenset(owed - committed)
+            if owed == recorded and self._raw_gap == owed:
+                return
+            _logger.warning("Block %s is served without its body; raw ingestion waits at the verified boundary for it "
+                            "(owed bodies: %d)", block_hash, len(owed))
+            KeyValueStore.set(RAW_GAP_KEY, KeyValueStore.format_raw_gaps(owed), session=session)
             KeyValueStore.set_coverage("acceptance", RAW_GAP_REASON, session=session)
             session.commit()
-        self._raw_gap = block_hash
+        self._raw_gap = owed
 
     async def __add_tx_to_queue(self, block_hash, block):
         """

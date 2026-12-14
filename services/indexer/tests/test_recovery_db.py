@@ -1447,6 +1447,129 @@ def test_a_page_that_omits_an_owed_body_never_discharges_the_gap(node, singleton
     check(node)
 
 
+def owed():
+    """The durable body obligations: RAW_GAP_KEY holds every owed block hash, sorted and joined by ","."""
+    return {b for b in (KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) or "").split(",") if b}
+
+
+def test_a_different_gap_never_replaces_an_owed_body_across_restarts(node):
+    """
+    Review P1 (4917515563): A serves B2dup (X, a duplicate appearance of pay) header-only. After a restart, B is the
+    verified source: its valid page omits X and serves the later B7 (Y) header-only. RAW_GAP_KEY held one hash, so Y
+    replaced X; the next restart remembered only Y, B served Y's body while still omitting X, the gap cleared and
+    acceptance certified a history without (pay, B2dup). Every owed hash is now kept until its own block is committed.
+    """
+    X, Y = h("B2dup"), h("B7")
+    node.observed = ["B1", "B2", "B3", "B4", "B2dup"]
+    node.select(CHAIN_SPEND)
+    a = PrunedBodyEndpoint(node, "a", pruned=("B2dup",))
+    b = OmittingEndpoint(node, "b", omitted=("B2dup",), pruned=("B7",))
+    b.up = False
+    client = sources(a, b)
+    gap = lambda: KeyValueStore.get(INCOMPLETE_KEY) == KeyValueStore.RAW_GAP_REASON  # noqa: E731
+    run_indexer(client, lambda: durable_cursor() == h("B4") and gap())
+    assert owed() == {X}
+
+    # B's page names a different gap (B7 is a later block of its DAG); the process is killed right after that report
+    node.observed.insert(node.observed.index("B2dup"), "B7")
+    a.up, b.up = False, True
+    asyncio.run(client.initialize_all())
+    run_indexer(client, lambda: Y in owed())
+    assert owed() == {X, Y} and gap()
+
+    # restart: B now serves Y with its body but still omits X; X stays owed and the walk does not pass it
+    b.pruned, b.pages = {}, []
+    run_indexer(client, lambda: len(b.pages) >= 3)
+    st = snapshot()
+    assert owed() == {X, Y}
+    assert (st["cursor"], st["incomplete"]) == (h("B4"), "raw_body_unavailable")
+    assert (h("pay"), X) not in st["appearances"]
+    assert capabilities()["accepted_transactions"] == "incomplete"
+
+    # restart: A serves Y's body, X still header-only: Y alone is recovered and committed, X stays owed
+    a.up, b.up = True, False
+    asyncio.run(client.initialize_all())
+    run_indexer(client, lambda: (h("junk"), Y) in snapshot()["appearances"] and gap())
+    st = snapshot()
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == X  # one owed hash: the single-hash value
+    assert (st["cursor"], st["incomplete"]) == (h("B4"), "raw_body_unavailable")
+    assert (h("pay"), X) not in st["appearances"]
+
+    a.pruned = {}  # X's body is served: both are stored with their exact appearances
+    run_indexer(client, lambda: (h("pay"), X) in snapshot()["appearances"] and KeyValueStore.get(INCOMPLETE_KEY) == "")
+    st = snapshot()
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == ""
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("pay"), X), (h("spend"), h("B4")),
+                                 (h("junk"), Y)}
+    assert capabilities()["accepted_transactions"] == "complete"
+    check(node)
+
+
+class ShapedNode(PlanNode):
+    """One source whose getBlocks pages serve `pruned` header-only and do not list `omitted` (both changeable)."""
+
+    def __init__(self):
+        super().__init__()
+        self.pruned, self.omitted = set(), set()
+
+    async def request(self, command, params=None, timeout=60, complete=None):
+        response = await super().request(command, params, timeout, complete)
+        page = response.get("getBlocksResponse")
+        if command == "getBlocksRequest" and not page.get("error"):
+            names = {h(n): n for n in PLAN}
+            kept = [(b, header_only(names[b]) if names[b] in self.pruned else block)
+                    for b, block in zip(page["blockHashes"], page["blocks"]) if names[b] not in self.omitted]
+            page["blockHashes"], page["blocks"] = [b for b, _ in kept], [block for _, block in kept]
+        return response
+
+
+def test_a_cluster_flush_between_two_owed_bodies_never_drops_the_other(node, monkeypatch):
+    """
+    Review P1 (4917515563), without a restart: X (B2dup) is owed; a page that omits X names Y (B7) header-only; then a
+    page serves Y's body with X still header-only and a one-block cluster commits Y before X is reported again. The
+    durable record must name X after every raw commit until X's block is committed: it held only Y, and committing Y
+    cleared it, so acceptance could certify a complete history in between.
+    """
+    import BlocksProcessor as bp_module
+    X, Y = h("B2dup"), h("B7")
+    src = ShapedNode()
+    src.observed, src.pruned = ["B1", "B2", "B3", "B4", "B2dup"], {"B2dup"}
+    src.select(CHAIN_SPEND)
+    monkeypatch.setattr(bp_module, "CLUSTER_SIZE_INITIAL", 1)
+    monkeypatch.setattr(bp_module, "CLUSTER_SIZE_SYNCED", 1)
+    real_commit, phase, lapses, commits = BlocksProcessor.commit_all, [0], [], []
+
+    async def commit_all(self):
+        await real_commit(self)
+        commits.append(phase[0])
+        if phase[0] and (h("pay"), X) not in snapshot()["appearances"] and X not in owed():
+            lapses.append((phase[0], KeyValueStore.get(KeyValueStore.RAW_GAP_KEY), KeyValueStore.get(INCOMPLETE_KEY)))
+    monkeypatch.setattr(BlocksProcessor, "commit_all", commit_all)
+    gap = lambda: KeyValueStore.get(INCOMPLETE_KEY) == KeyValueStore.RAW_GAP_REASON  # noqa: E731
+
+    def until():
+        appearances = snapshot()["appearances"]
+        if phase[0] == 0 and owed() == {X} and gap():
+            src.observed.insert(src.observed.index("B2dup"), "B7")  # a page that omits X and serves the new Y header-only
+            src.omitted, src.pruned, phase[0] = {"B2dup"}, {"B7"}, 1
+        elif phase[0] == 1 and Y in owed():
+            src.omitted, src.pruned, phase[0] = set(), {"B2dup"}, 2  # Y's body, X still header-only
+        elif phase[0] == 2 and (h("junk"), Y) in appearances:
+            src.pruned, phase[0] = set(), 3  # X's body
+        elif phase[0] == 3:
+            return (h("pay"), X) in appearances and KeyValueStore.get(INCOMPLETE_KEY) == ""
+        return False
+    run_indexer(src, until)
+    assert 2 in commits  # Y was committed by a cluster flush before X was reported again
+    assert lapses == []
+    st = snapshot()
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == ""
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("pay"), X), (h("spend"), h("B4")),
+                                 (h("junk"), Y)}
+    monkeypatch.undo()
+    check(src)
+
+
 class SwappedBodiesEndpoint(Endpoint):
     """A verified endpoint whose successful getBlocks pages attach the first two bodies to each other's hash."""
 

@@ -129,10 +129,23 @@ def initialize_chain_identity(network, start_hash, from_genesis, target_daa=None
 
 
 INCOMPLETE_KEY = "index_incomplete_reason"
-# The block whose body the raw walk could not observe ("" or absent when none). The walk stops before it and requests
-# the same page again; acceptance reports RAW_GAP_REASON while it is set (VirtualChainProcessor).
+# The blocks whose bodies the raw walk owes ("" or absent when none): a verified endpoint served each without its
+# body and its block is not committed yet. The value is the owed block hashes, sorted and joined by "," (one hash alone
+# is the single-hash value earlier versions wrote). The walk stops before an owed block and requests the same page
+# again; a hash is removed only once its block is committed (in that transaction). Acceptance reports RAW_GAP_REASON
+# while any is owed (VirtualChainProcessor).
 RAW_GAP_KEY = "raw_body_unavailable_block"
 RAW_GAP_REASON = "raw_body_unavailable"
+
+
+def raw_gaps(value):
+    """The owed block hashes of a RAW_GAP_KEY value (None, "", one hash or a ","-joined list)."""
+    return frozenset(b for b in (value or "").split(",") if b)
+
+
+def format_raw_gaps(hashes):
+    """The RAW_GAP_KEY value of the owed block hashes: sorted and ","-joined, "" when none."""
+    return ",".join(sorted(hashes))
 BACKFILL_TARGET_KEY = "backfill_target_daa"
 # views whose coverage gaps /ready reports through index_incomplete_reason, in this order
 COVERAGE_VIEWS = ("acceptance", "backfill", "address_mapping")
