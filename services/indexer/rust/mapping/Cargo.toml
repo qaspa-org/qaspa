@@ -16,3 +16,8 @@ crate-type = ["cdylib", "lib"]
 simply-kaspa-cli.workspace = true
 simply-kaspa-database.workspace = true
 kaspa-rpc-core.workspace = true
+
+[dev-dependencies]
+# Qaspa I2.1 field tests
+clap.workspace = true
+hex.workspace = true

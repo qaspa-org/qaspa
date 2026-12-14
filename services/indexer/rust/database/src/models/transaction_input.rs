@@ -1,16 +1,10 @@
-use crate::models::types::hash::Hash;
-use sqlx::Type;
-
-#[derive(Type, Clone)]
-#[sqlx(type_name = "transactions_inputs")]
+/// Qaspa: a `tx_inputs` row (F24): INT indexes, the exact signature script and the sequence.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransactionInput {
-    pub index: i16,
-    pub previous_outpoint_hash: Option<Hash>,
-    pub previous_outpoint_index: Option<i16>,
-    pub signature_script: Option<Vec<u8>>,
-    pub sig_op_count: Option<i16>,
-    pub previous_outpoint_script: Option<Vec<u8>>,
-    pub previous_outpoint_amount: Option<i64>,
-    pub compute_budget: Option<i16>,
-    pub covenant_id: Option<Hash>,
+    pub input_index: i32,
+    pub previous_outpoint_hash: String,
+    pub previous_outpoint_index: i32,
+    pub signature_script: Vec<u8>,
+    pub sig_op_count: i32,
+    pub sequence: i64,
 }

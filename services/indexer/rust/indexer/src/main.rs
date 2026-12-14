@@ -8,10 +8,8 @@ use log::{error, info, trace};
 use simply_kaspa_cli::cli_args::{CliArgs, CliDisable};
 use simply_kaspa_database::client::{KaspaDbClient, SCHEMA_VERSIONS};
 use simply_kaspa_indexer::blocks::fetch_blocks::KaspaBlocksFetcher;
-use simply_kaspa_indexer::blocks::process_blocks::process_blocks;
-use simply_kaspa_indexer::checkpoint::{CheckpointBlock, CheckpointOrigin, process_checkpoints};
+use simply_kaspa_indexer::checkpoint::{CheckpointBlock, CheckpointOrigin};
 use simply_kaspa_indexer::settings::{QaspaConfig, Settings};
-use simply_kaspa_indexer::transactions::process_transactions::process_transactions;
 use simply_kaspa_indexer::vars::{DbAnchors, chain_identity, initialize_chain_identity, record_coverage, verify_expected_genesis};
 use simply_kaspa_indexer::virtual_chain::fetch_virtual_chain::fetch_virtual_chain;
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::process_virtual_chain;
@@ -203,7 +201,6 @@ async fn start_processing(
     let queue_capacity = (cli_args.batch_scale * 1000f64) as usize;
     let blocks_queue = Arc::new(ArrayQueue::new(queue_capacity));
     let txs_queue = Arc::new(ArrayQueue::new(queue_capacity));
-    let checkpoint_queue = Arc::new(ArrayQueue::new(30000));
 
     let mapper = KaspaDbMapper::new(cli_args.clone());
 
@@ -232,36 +229,8 @@ async fn start_processing(
         txs_queue.clone(),
     );
 
-    let mut tasks = vec![
-        task::spawn(async move { block_fetcher.start().await }),
-        task::spawn(process_blocks(
-            settings.clone(),
-            signal_handler.clone(),
-            metrics.clone(),
-            blocks_queue.clone(),
-            checkpoint_queue.clone(),
-            database.clone(),
-            mapper.clone(),
-        )),
-        task::spawn(process_checkpoints(
-            settings.clone(),
-            signal_handler.clone(),
-            metrics.clone(),
-            checkpoint_queue.clone(),
-            database.clone(),
-        )),
-    ];
-    if !settings.cli_args.is_disabled(CliDisable::TransactionProcessing) {
-        tasks.push(task::spawn(process_transactions(
-            settings.clone(),
-            signal_handler.clone(),
-            metrics.clone(),
-            txs_queue.clone(),
-            checkpoint_queue.clone(),
-            database.clone(),
-            mapper.clone(),
-        )))
-    }
+    // the upstream block, transaction and checkpoint workers are removed (I2.1); the raw unit replaces them (I2.2)
+    let mut tasks = vec![task::spawn(async move { block_fetcher.start().await })];
     if !settings.cli_args.is_disabled(CliDisable::VirtualChainProcessing) {
         let (vcp_sender, vcp_receiver) = mpsc::channel(1);
         tasks.push(task::spawn(fetch_virtual_chain(

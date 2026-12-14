@@ -7,275 +7,79 @@ use simply_kaspa_database::models::transaction_input::TransactionInput as SqlTra
 use simply_kaspa_database::models::transaction_output::TransactionOutput as SqlTransactionOutput;
 use simply_kaspa_database::models::types::hash::Hash as SqlHash;
 
-/// Compresses a SubnetworkId (20 bytes) to a compact bytea: trailing zeros stripped,
-/// all-zeros (NATIVE) -> None.
-fn compress_subnetwork_id(id: &impl AsRef<[u8; 20]>) -> Option<Vec<u8>> {
-    let bytes = id.as_ref();
-    let len = bytes.iter().rposition(|&b| b != 0).map(|i| i + 1).unwrap_or(0);
-    if len == 0 { None } else { Some(bytes[..len].to_vec()) }
-}
+use crate::{MappingError, checked};
 
-pub fn map_transaction(
-    transaction: &RpcTransaction,
-    include_subnetwork_id: bool,
-    include_hash: bool,
-    include_mass: bool,
-    include_payload: bool,
-    include_block_time: bool,
-    include_block_hash: bool,
-    include_in: bool,
-    include_in_previous_outpoint: bool,
-    include_in_signature_script: bool,
-    include_in_sig_op_count: bool,
-    include_in_compute_budget: bool,
-    include_out: bool,
-    include_out_amount: bool,
-    include_out_script_public_key: bool,
-    include_out_script_public_key_address: bool,
-    include_out_covenant_authorizing_input: bool,
-    include_out_covenant_id: bool,
-) -> SqlTransaction {
-    let verbose_data = transaction.verbose_data.as_ref().expect("Transaction verbose_data is missing");
-    SqlTransaction {
-        transaction_id: verbose_data.transaction_id.into(),
-        subnetwork_id: include_subnetwork_id.then(|| compress_subnetwork_id(&transaction.subnetwork_id)).flatten(),
-        hash: include_hash.then_some(verbose_data.hash.into()),
-        mass: (include_mass && verbose_data.compute_mass != 0).then_some(verbose_data.compute_mass as i32),
-        payload: (include_payload && !transaction.payload.is_empty()).then_some(transaction.payload.to_owned()),
-        block_time: include_block_time.then_some(verbose_data.block_time as i64),
-        block_hash: include_block_hash.then_some(verbose_data.block_hash.into()),
-        version: (transaction.version != 0).then_some(transaction.version as i16),
-        inputs: include_in
-            .then(|| {
-                map_transaction_inputs(
-                    transaction,
-                    include_in_previous_outpoint,
-                    include_in_signature_script,
-                    include_in_sig_op_count,
-                    include_in_compute_budget,
-                )
-            })
-            .flatten(),
-        outputs: include_out
-            .then(|| {
-                map_transaction_outputs(
-                    transaction,
-                    include_out_amount,
-                    include_out_script_public_key,
-                    include_out_script_public_key_address,
-                    include_out_covenant_authorizing_input,
-                    include_out_covenant_id,
-                )
-            })
-            .flatten(),
+/// Script version of the inherited stealth output format (Python `SCRIPT_VERSION_STEALTH`).
+pub const SCRIPT_VERSION_STEALTH: u16 = 16;
+
+/// Python `stealth_enricher.normalize_script_type`: the node's script class label and the script version to the
+/// `script_type` enum of the Goose schema (001 + 003 `pubkey_mldsa_hash`). Unknown or absent is `non_standard` (F25).
+pub fn normalize_script_type(class: Option<&str>, version: u16) -> &'static str {
+    if version == SCRIPT_VERSION_STEALTH {
+        return "stealth";
+    }
+    match class.unwrap_or("").to_lowercase().as_str() {
+        "pubkey" => "pubkey",
+        "pubkeyecdsa" => "pubkey_ecdsa",
+        "pubkeymldsa" => "pubkey_mldsa",
+        "pubkeymldsahash" => "pubkey_mldsa_hash",
+        "scripthash" => "script_hash",
+        _ => "non_standard",
     }
 }
 
-pub fn map_transaction_inputs(
-    transaction: &RpcTransaction,
-    include_previous_outpoint: bool,
-    include_signature_script: bool,
-    include_sig_op_count: bool,
-    _include_compute_budget: bool,
-) -> Option<Vec<SqlTransactionInput>> {
-    (!transaction.inputs.is_empty()).then(|| {
-        transaction
-            .inputs
-            .iter()
-            .enumerate()
-            .map(|(i, input)| SqlTransactionInput {
-                index: i as i16,
-                previous_outpoint_hash: include_previous_outpoint.then_some(input.previous_outpoint.transaction_id.into()),
-                previous_outpoint_index: include_previous_outpoint.then_some(input.previous_outpoint.index as i16),
-                signature_script: include_signature_script.then_some(input.signature_script.clone()),
-                sig_op_count: (include_sig_op_count && input.sig_op_count != 0).then_some(input.sig_op_count as i16),
-                previous_outpoint_script: None,
-                previous_outpoint_amount: None,
-                compute_budget: None, // Qaspa: local RpcTransactionInput has no compute_budget
-                covenant_id: None,
-            })
-            .collect()
-    })
-}
-
-pub fn map_transaction_outputs(
-    transaction: &RpcTransaction,
-    include_amount: bool,
-    include_script_public_key: bool,
-    include_script_public_key_address: bool,
-    _include_covenant_authorizing_input: bool,
-    _include_covenant_id: bool,
-) -> Option<Vec<SqlTransactionOutput>> {
-    (!transaction.outputs.is_empty()).then(|| {
-        transaction
-            .outputs
-            .iter()
-            .enumerate()
-            .map(|(i, output)| {
-                SqlTransactionOutput {
-                    index: i as i16,
-                    amount: include_amount.then_some(output.value as i64),
-                    script_public_key: include_script_public_key.then_some(output.script_public_key.script().to_vec()),
-                    script_public_key_address: include_script_public_key_address
-                        .then(|| output.verbose_data.as_ref().unwrap().script_public_key_address.payload_to_string()),
-                    // Qaspa: local RpcTransactionOutput has no covenant
-                    covenant_authorizing_input: None,
-                    covenant_id: None,
-                }
-            })
-            .collect()
-    })
-}
-
-pub fn map_transaction_outputs_address(transaction: &RpcTransaction) -> Vec<SqlAddressTransaction> {
-    let tx_verbose_data = transaction.verbose_data.as_ref().expect("Transaction verbose_data is missing");
-    transaction
+/// Qaspa: one observed transaction with its outputs and inputs as the Python raw writer stores them
+/// (`BlocksProcessor.__add_tx_to_queue`, F21-F27). The typed gRPC transaction always carries its payload (hex, "" for
+/// empty), so a raw observation is never unavailable here: `Some(bytes)`, `Some(vec![])` for known empty.
+pub fn map_transaction(transaction: &RpcTransaction) -> Result<SqlTransaction, MappingError> {
+    let verbose_data = transaction.verbose_data.as_ref().ok_or(MappingError("transaction verbose data is missing".into()))?;
+    let tx_id = verbose_data.transaction_id;
+    let outputs = transaction
         .outputs
         .iter()
-        .map(|output| {
-            let verbose_data = output.verbose_data.as_ref().expect("Transaction output verbose_data is missing");
-            SqlAddressTransaction {
-                address: verbose_data.script_public_key_address.payload_to_string(),
-                transaction_id: tx_verbose_data.transaction_id.into(),
-                block_time: tx_verbose_data.block_time as i64,
-            }
+        .enumerate()
+        .map(|(i, output)| {
+            let spk = &output.script_public_key;
+            let verbose = output.verbose_data.as_ref();
+            Ok(SqlTransactionOutput {
+                output_index: checked(i, "output_index")?,
+                amount: checked(output.value, "amount")?,
+                script_public_key: spk.script().to_vec(),
+                script_version: checked(spk.version(), "script_version")?,
+                script_type: normalize_script_type(verbose.map(|v| v.script_public_key_type.to_string()).as_deref(), spk.version()),
+                // the canonical address with its prefix (upstream `payload_to_string` dropped it); none for a script
+                // without an address (the node then sends no output verbose data)
+                script_public_key_address: verbose.map(|v| v.script_public_key_address.to_string()),
+            })
         })
-        .collect()
-}
-
-pub fn map_transaction_outputs_script(transaction: &RpcTransaction) -> Vec<SqlScriptTransaction> {
-    let tx_verbose_data = transaction.verbose_data.as_ref().expect("Transaction verbose_data is missing");
-    transaction
-        .outputs
+        .collect::<Result<_, MappingError>>()?;
+    let inputs = transaction
+        .inputs
         .iter()
-        .map(|output| SqlScriptTransaction {
-            script_public_key: output.script_public_key.script().to_vec(),
-            transaction_id: tx_verbose_data.transaction_id.into(),
-            block_time: tx_verbose_data.block_time as i64,
+        .enumerate()
+        .map(|(i, input)| {
+            Ok(SqlTransactionInput {
+                input_index: checked(i, "input_index")?,
+                previous_outpoint_hash: input.previous_outpoint.transaction_id.to_string(),
+                previous_outpoint_index: checked(input.previous_outpoint.index, "previous_outpoint_index")?,
+                signature_script: input.signature_script.clone(),
+                sig_op_count: input.sig_op_count.into(),
+                sequence: checked(input.sequence, "sequence")?,
+            })
         })
-        .collect()
-}
-
-pub fn map_optional_transaction(
-    transaction: &RpcOptionalTransaction,
-    include_subnetwork_id: bool,
-    include_hash: bool,
-    include_mass: bool,
-    include_payload: bool,
-    include_block_time: bool,
-    include_block_hash: bool,
-    include_in: bool,
-    include_in_previous_outpoint: bool,
-    include_in_signature_script: bool,
-    include_in_sig_op_count: bool,
-    include_in_compute_budget: bool,
-    include_in_covenant_id: bool,
-    include_out: bool,
-    include_out_amount: bool,
-    include_out_script_public_key: bool,
-    include_out_script_public_key_address: bool,
-    include_out_covenant_authorizing_input: bool,
-    include_out_covenant_id: bool,
-) -> SqlTransaction {
-    let verbose_data = transaction.verbose_data.as_ref().expect("Optional transaction verbose_data is missing");
-    SqlTransaction {
-        transaction_id: verbose_data.transaction_id.unwrap().into(),
-        subnetwork_id: include_subnetwork_id.then(|| compress_subnetwork_id(transaction.subnetwork_id.as_ref().unwrap())).flatten(),
-        hash: include_hash.then_some(verbose_data.hash.unwrap().into()),
-        mass: (include_mass && verbose_data.compute_mass.unwrap() != 0).then_some(verbose_data.compute_mass.unwrap() as i32),
-        payload: (include_payload && !transaction.payload.as_ref().unwrap().is_empty())
-            .then_some(transaction.payload.as_ref().unwrap().to_owned()),
-        block_time: include_block_time.then_some(verbose_data.block_time.unwrap() as i64),
-        block_hash: include_block_hash.then_some(verbose_data.block_hash.unwrap().into()),
-        version: transaction.version.and_then(|v| (v != 0).then_some(v as i16)),
-        inputs: include_in
-            .then(|| {
-                map_optional_transaction_inputs(
-                    transaction,
-                    include_in_previous_outpoint,
-                    include_in_signature_script,
-                    include_in_sig_op_count,
-                    include_in_compute_budget,
-                    include_in_covenant_id,
-                )
-            })
-            .flatten(),
-        outputs: include_out
-            .then(|| {
-                map_optional_transaction_outputs(
-                    transaction,
-                    include_out_amount,
-                    include_out_script_public_key,
-                    include_out_script_public_key_address,
-                    include_out_covenant_authorizing_input,
-                    include_out_covenant_id,
-                )
-            })
-            .flatten(),
-    }
-}
-
-fn map_optional_transaction_inputs(
-    transaction: &RpcOptionalTransaction,
-    include_previous_outpoint: bool,
-    include_signature_script: bool,
-    include_sig_op_count: bool,
-    _include_compute_budget: bool,
-    _include_covenant_id: bool,
-) -> Option<Vec<SqlTransactionInput>> {
-    (!transaction.inputs.is_empty()).then(|| {
-        transaction
-            .inputs
-            .iter()
-            .enumerate()
-            .map(|(i, input)| {
-                let utxo = input.verbose_data.as_ref().unwrap().utxo_entry.as_ref().unwrap();
-                let outpoint = input.previous_outpoint.as_ref().unwrap();
-                SqlTransactionInput {
-                    index: i as i16,
-                    previous_outpoint_hash: include_previous_outpoint.then(|| outpoint.transaction_id.unwrap().into()),
-                    previous_outpoint_index: include_previous_outpoint.then(|| outpoint.index.unwrap() as i16),
-                    signature_script: include_signature_script.then(|| input.signature_script.clone().unwrap()),
-                    sig_op_count: (include_sig_op_count && input.sig_op_count != Some(0)).then(|| input.sig_op_count.unwrap() as i16),
-                    previous_outpoint_script: include_previous_outpoint
-                        .then(|| utxo.script_public_key.as_ref().unwrap().script().to_vec()),
-                    previous_outpoint_amount: include_previous_outpoint.then(|| utxo.amount.unwrap() as i64),
-                    // Qaspa: local optional input/UTXO types have no compute_budget or covenant_id
-                    compute_budget: None,
-                    covenant_id: None,
-                }
-            })
-            .collect()
-    })
-}
-
-fn map_optional_transaction_outputs(
-    transaction: &RpcOptionalTransaction,
-    include_amount: bool,
-    include_script_public_key: bool,
-    include_script_public_key_address: bool,
-    _include_covenant_authorizing_input: bool,
-    _include_covenant_id: bool,
-) -> Option<Vec<SqlTransactionOutput>> {
-    (!transaction.outputs.is_empty()).then(|| {
-        transaction
-            .outputs
-            .iter()
-            .enumerate()
-            .map(|(i, output)| {
-                SqlTransactionOutput {
-                    index: i as i16,
-                    amount: include_amount.then(|| output.value.unwrap() as i64),
-                    script_public_key: include_script_public_key.then(|| output.script_public_key.as_ref().unwrap().script().to_vec()),
-                    script_public_key_address: include_script_public_key_address.then(|| {
-                        output.verbose_data.as_ref().unwrap().script_public_key_address.as_ref().unwrap().payload_to_string()
-                    }),
-                    // Qaspa: local optional output has no covenant
-                    covenant_authorizing_input: None,
-                    covenant_id: None,
-                }
-            })
-            .collect()
+        .collect::<Result<_, MappingError>>()?;
+    Ok(SqlTransaction {
+        transaction_id: tx_id.to_string(),
+        hash: verbose_data.hash.to_string(),
+        version: 0,
+        lock_time: 0,
+        subnetwork_id: transaction.subnetwork_id.to_string(),
+        gas: 0,
+        payload: Some(transaction.payload.clone()),
+        mass: checked(verbose_data.compute_mass, "mass")?,
+        block_time: checked(verbose_data.block_time, "block_time")?,
+        inputs,
+        outputs,
     })
 }
 

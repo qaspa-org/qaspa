@@ -4403,6 +4403,8 @@ dependencies = [
 name = "simply-kaspa-mapping"
 version = "0.0.0"
 dependencies = [
+ "clap",
+ "hex",
  "kaspa-rpc-core",
  "simply-kaspa-cli",
  "simply-kaspa-database",

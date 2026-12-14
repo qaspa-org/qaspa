@@ -2,6 +2,8 @@
 //! disposable server (e.g. a local postgres:15-alpine container); each test creates and drops its own database.
 #![allow(dead_code)]
 
+pub mod chain;
+
 use sqlx::{Connection, PgConnection, PgPool};
 use std::sync::atomic::{AtomicU32, Ordering};
 

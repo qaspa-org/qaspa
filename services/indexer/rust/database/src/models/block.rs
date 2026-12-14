@@ -1,36 +1,20 @@
-use crate::models::types::blue_work::BlueWork;
-use crate::models::types::hash::Hash;
-use crate::models::types::nonce::Nonce;
-
+/// Qaspa: a `blocks` row as the Goose schema (001) defines it and the Python writer stores it (F19): lowercase-hex
+/// hashes, `blue_work` as the node's RPC hex, the exact u64 nonce for `NUMERIC(20,0)`, the verbose difficulty.
+/// `is_chain_block` and the miner columns are not observations: acceptance owns the first, nothing writes the others.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Block {
-    pub hash: Hash,
-    pub accepted_id_merkle_root: Option<Hash>,
-    pub transaction_ids: Option<Vec<Hash>>,
-    pub merge_set_blues_hashes: Option<Vec<Hash>>,
-    pub merge_set_reds_hashes: Option<Vec<Hash>>,
-    pub selected_parent_hash: Option<Hash>,
-    pub bits: Option<i64>,
-    pub blue_score: Option<i64>,
-    pub blue_work: Option<BlueWork>,
-    pub daa_score: Option<i64>,
-    pub hash_merkle_root: Option<Hash>,
-    pub nonce: Option<Nonce>,
-    pub pruning_point: Option<Hash>,
-    pub timestamp: Option<i64>,
-    pub utxo_commitment: Option<Hash>,
-    pub version: Option<i16>,
-}
-
-impl Eq for Block {}
-
-impl PartialEq for Block {
-    fn eq(&self, other: &Self) -> bool {
-        self.hash == other.hash
-    }
-}
-
-impl std::hash::Hash for Block {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.hash.hash(state);
-    }
+    pub hash: String,
+    pub accepted_id_merkle_root: String,
+    pub difficulty: f64,
+    pub selected_parent_hash: String,
+    pub bits: i64,
+    pub blue_score: i64,
+    pub blue_work: String,
+    pub daa_score: i64,
+    pub hash_merkle_root: String,
+    pub nonce: u64,
+    pub pruning_point: String,
+    pub timestamp: i64,
+    pub utxo_commitment: String,
+    pub version: i16,
 }

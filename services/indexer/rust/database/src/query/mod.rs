@@ -1,5 +1,5 @@
 pub(crate) mod common;
 pub(crate) mod delete;
-pub(crate) mod insert;
+pub mod insert;
 pub(crate) mod select;
 pub(crate) mod upsert;

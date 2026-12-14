@@ -8,12 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::models::address_transaction::AddressTransaction;
-use crate::models::block::Block;
-use crate::models::block_parent::BlockParent;
 use crate::models::query::database_details::DatabaseDetails;
 use crate::models::query::table_details::TableDetails;
 use crate::models::script_transaction::ScriptTransaction;
-use crate::models::transaction::Transaction;
 use crate::models::transaction_acceptance::TransactionAcceptance;
 use crate::models::types::hash::Hash;
 use crate::query;
@@ -157,18 +154,6 @@ impl KaspaDbClient {
 
     pub async fn select_var(&self, key: &str) -> Result<String, Error> {
         query::select::select_var(key, &self.pool).await
-    }
-
-    pub async fn insert_blocks(&self, blocks: &[Block]) -> Result<u64, Error> {
-        retry_on_deadlock("blocks", || query::insert::insert_blocks(blocks, &self.pool)).await
-    }
-
-    pub async fn insert_block_parents(&self, block_parents: &[BlockParent]) -> Result<u64, Error> {
-        retry_on_deadlock("block_parents", || query::insert::insert_block_parents(block_parents, &self.pool)).await
-    }
-
-    pub async fn insert_transactions(&self, transactions: &[Transaction], upsert_inputs: bool) -> Result<u64, Error> {
-        retry_on_deadlock("transactions", || query::insert::insert_transactions(transactions, upsert_inputs, &self.pool)).await
     }
 
     pub async fn insert_address_transactions(&self, address_transactions: &[AddressTransaction]) -> Result<u64, Error> {

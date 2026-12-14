@@ -1,32 +1,29 @@
 use crate::models::transaction_input::TransactionInput;
 use crate::models::transaction_output::TransactionOutput;
-use crate::models::types::hash::Hash;
-use crate::models::types::payload::Payload;
 
-#[derive(Clone)]
+/// Qaspa: a `transactions` row as the raw path observes it (F21/F22). `hash` is the verbose (witness) hash, `mass`
+/// the verbose compute mass, `subnetwork_id` the node's full 40-hex encoding. `version`, `lock_time` and `gas` are
+/// written as the Python writer writes them (its model default 0), not from the transaction. `payload` is the raw
+/// observation: `Some(b"")` is known empty, `None` is unavailable (never normalised; F-payload). The acceptance
+/// columns stay at their defaults: only acceptance sets them (F18).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Transaction {
-    pub transaction_id: Hash,
-    pub subnetwork_id: Option<Vec<u8>>,
-    pub hash: Option<Hash>,
-    pub mass: Option<i32>,
-    pub payload: Option<Payload>,
-    pub block_time: Option<i64>,
-    pub version: Option<i16>,
-    pub inputs: Option<Vec<TransactionInput>>,
-    pub outputs: Option<Vec<TransactionOutput>>,
-    pub block_hash: Option<Hash>,
+    pub transaction_id: String,
+    pub hash: String,
+    pub version: i16,
+    pub lock_time: i64,
+    pub subnetwork_id: String,
+    pub gas: i64,
+    pub payload: Option<Vec<u8>>,
+    pub mass: i64,
+    pub block_time: i64,
+    pub inputs: Vec<TransactionInput>,
+    pub outputs: Vec<TransactionOutput>,
 }
 
-impl Eq for Transaction {}
-
-impl PartialEq for Transaction {
-    fn eq(&self, other: &Self) -> bool {
-        self.transaction_id == other.transaction_id
-    }
-}
-
-impl std::hash::Hash for Transaction {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.transaction_id.hash(state);
-    }
+/// Qaspa: one `transaction_blocks` appearance; every (transaction, block) pair observed is kept (F21).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TransactionBlock {
+    pub transaction_id: String,
+    pub block_hash: String,
 }
