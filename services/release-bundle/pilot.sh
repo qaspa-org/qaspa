@@ -59,7 +59,9 @@ DB_TARGET_SQL="current_database() || ' (oid ' || (SELECT oid FROM pg_database WH
 WRITER_LOCK_ID=124663362511104
 # db_exclusive_sql: SQL that fails ("reset refused: ...") unless the database is still the confirmed :'target', no
 # indexer of any installation holds its writer lock, and no other session uses it. Run inside the reset transaction it
-# takes the writer lock until commit, so no indexer can start writing before the DDL is committed or rolled back.
+# takes the writer lock until commit, so no indexer can start writing before the DDL is committed or rolled back. The
+# session check is a sample, not an admission lock: a non-indexer client (e.g. an API) connecting after it is not
+# excluded (PILOT.md §4).
 db_exclusive_sql() {
     cat <<SQL
 SELECT set_config('qaspa.reset_target', :'target', true);

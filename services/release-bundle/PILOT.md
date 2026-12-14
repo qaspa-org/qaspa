@@ -303,7 +303,10 @@ A second such command on the same instance is refused while one runs, and change
   that database, in one transaction. That transaction first checks again that it is the confirmed database, that no
   other session uses it, and takes the indexer writer lock, which it holds until the DDL commits. If any check or
   the DDL fails, nothing is dropped and the dump is kept. That removes every
-  index row and the cursor. The lifecycle lock is held from before the confirmation to the end. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
+  index row and the cursor. The session check is a sample taken inside that transaction, not an admission lock:
+  only indexers are excluded until the commit (writer lock). A client that connects after the sample, such as the
+  API of another installation wrongly configured with this database, is not refused; it waits for the DDL and then
+  sees the empty schema. Keep the service database private to this instance (RUNBOOK §0); the dump stays. The lifecycle lock is held from before the confirmation to the end. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
 - Run `$P start` afterwards. It migrates and re-indexes from Genesis.
 
 Use it for a corrupt or abandoned index. It is not needed after an ordinary stop or crash.
