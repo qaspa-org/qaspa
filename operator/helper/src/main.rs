@@ -449,7 +449,13 @@ fn worker_active(paths: &Paths) -> Option<bool> {
 }
 
 fn worker_unit_alive(unit: &str) -> bool {
-    observe::unit_properties(unit).is_ok_and(|p| reservation_alive(&p))
+    observed_alive(observe::unit_properties(unit))
+}
+
+/// A failed `systemctl show` is no evidence that a dispatched worker is gone (review 4911462596): the reservation is
+/// kept, and keeps blocking other mutations, until an observation confirms the unit inactive with no queued job.
+fn observed_alive(props: Result<BTreeMap<String, String>, String>) -> bool {
+    props.map_or(true, |p| reservation_alive(&p))
 }
 
 /// A dispatched worker is alive while its unit runs or still has its start job queued (`systemd-run --no-block`
@@ -1429,6 +1435,24 @@ mod tests {
         let queued = |_: &str| reservation_alive(&p("LoadState=loaded\nActiveState=inactive\nJob=17\n"));
         assert!(!reconcile(&mut store, Some(false), "boot-a", queued));
         assert_eq!(store.recent[0].state, "pending");
+    }
+
+    /// Review 4911462596: an unavailable worker-unit observation keeps the reservation pending; only a confirmed
+    /// inactive unit without a job releases it.
+    #[test]
+    fn an_unobservable_worker_keeps_its_reservation() {
+        let p = |s: &str| observe::parse_unit_show(s);
+        assert!(observed_alive(Err("Failed to connect to bus".into())));
+        assert!(!observed_alive(Ok(p("LoadState=not-found\nActiveState=inactive\nJob=\n"))));
+        assert!(observed_alive(Ok(p("LoadState=loaded\nActiveState=inactive\nJob=17\n"))));
+        let mut reserved = op("op-00000006", "boot-a");
+        reserved.submitted = true;
+        reserved.worker_unit = Some("qaspa-operator-op-op-00000006.service".into());
+        let mut store = Store { schema: String::new(), recent: vec![reserved] };
+        assert!(!reconcile(&mut store, Some(false), "boot-a", |_| observed_alive(Err("systemctl unavailable".into()))));
+        assert_eq!(store.recent[0].state, "pending");
+        assert!(reconcile(&mut store, Some(false), "boot-a", |_| observed_alive(Ok(p("ActiveState=inactive\nJob=\n")))));
+        assert_eq!(store.recent[0].state, "uncertain");
     }
 
     /// Review of ddad64ba, P2-4 / 4899802632: start/restart is not `succeeded` when the unit crashed or is unsettled after the wait.
