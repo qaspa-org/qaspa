@@ -10,6 +10,7 @@ import { balanceLabel } from "./utils/indexState";
 import { useRetainedSupply } from "./hooks/useRetainedSupply";
 import { knownProfile } from "./utils/qaspa";
 import { reconcileMiningPayout, type RetainedPayout } from "./utils/miningPayout";
+import { selectLatestBlocks } from "./utils/latestBlocks";
 import numeral from "numeral";
 import { useEffect, useRef, useState } from "react";
 
@@ -45,7 +46,7 @@ const Dashboard = () => {
     setLastPayout(previous => reconcileMiningPayout(identity, previous, payoutRows));
   }, [identity, payoutRows]);
   const payout = reconcileMiningPayout(identity, lastPayout, payoutRows)?.sompi;
-  const graphBlocks = dag.graph?.blocks ?? dag.snapshot?.blocks ?? [];
+  const graphBlocks = selectLatestBlocks(dag.graph?.blocks, dag.snapshot?.blocks, blocks);
   const liveRows = graphBlocks.slice(0, 8);
   const indexedByHash = new Map((blocks ?? []).map(block => [block.hash, block]));
   const [newBlocks, setNewBlocks] = useState<Set<string>>(new Set());
