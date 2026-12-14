@@ -529,7 +529,7 @@ backup_restore() {
     local dump_s=$(($(date +%s) - t0))
     (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c "
 from dbsession import engine; from sqlalchemy import text
-name = '$RESTORED_URL'.rsplit('/', 1)[1]
+name = '\"' + '$RESTORED_URL'.rsplit('/', 1)[1] + '\"'  # quoted: keeps the case pg_restore connects with
 with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as c:
     c.execute(text(f'DROP DATABASE IF EXISTS {name} WITH (FORCE)')); c.execute(text(f'CREATE DATABASE {name}'))")
     t0=$(date +%s)
