@@ -3,9 +3,14 @@
 //! Exercises the local typed gRPC and wRPC/Borsh clients against one controlled node and prints one line per check:
 //! identity, getBlocks, V1 vs V2 selected-chain/accepted-transaction delta, compact PQ bytes, errors, quiet tip.
 //!
-//!     cargo run --locked --example i0_rpc_probe -- full  <grpc host:port> <borsh host:port> <expected genesis hex>
+//!     cargo run --locked --example i0_rpc_probe -- full  <grpc host:port> <borsh host:port> <expected genesis hex> <spend txid>...
 //!     cargo run --locked --example i0_rpc_probe -- quiet <grpc host:port> <borsh host:port> <expected genesis hex>
 //!     cargo run --locked --example i0_rpc_probe -- ibd   <grpc host:port> <expected genesis hex>
+//!
+//! `full` needs a stable DAG (miner paused) and the ordinary-spend txIDs of the controlled fixture, oldest first.
+//! Exit: 0 every check PASS; 1 a check FAILed or none ran; 2 invalid invocation; 3 INCOMPARABLE (the sink moved during
+//! the comparison; this wins over FAIL); 4 NOT QUALIFIED (the fixture cannot show what the check needs, e.g. `ibd` on
+//! an already-synced node).
 use kaspa_consensus_core::config::params::pq_devnet_params;
 use kaspa_grpc_client::GrpcClient;
 use kaspa_rpc_core::api::rpc::RpcApi;
@@ -24,11 +29,20 @@ type Api = Arc<dyn RpcApi>;
 
 static PASSED: AtomicUsize = AtomicUsize::new(0);
 static FAILED: AtomicUsize = AtomicUsize::new(0);
+static INCOMPARABLE: AtomicUsize = AtomicUsize::new(0);
+static NOT_QUALIFIED: AtomicUsize = AtomicUsize::new(0);
 
 /// Prints one CHECK line and counts it; `main` exits nonzero if any check failed or none ran.
-fn check(name: &str, ok: bool, detail: impl std::fmt::Display) {
+fn check(name: &str, ok: bool, detail: impl std::fmt::Display) -> bool {
     (if ok { &PASSED } else { &FAILED }).fetch_add(1, Ordering::SeqCst);
     println!("CHECK {name} {} {detail}", if ok { "PASS" } else { "FAIL" });
+    ok
+}
+
+/// A non-PASS outcome that is not a failure of the node: counted separately and never reported as PASS.
+fn verdict(counter: &AtomicUsize, label: &str, name: &str, detail: impl std::fmt::Display) {
+    counter.fetch_add(1, Ordering::SeqCst);
+    println!("CHECK {name} {label} {detail}");
 }
 
 async fn grpc(host: &str) -> Api {
@@ -47,14 +61,20 @@ async fn borsh(host: &str) -> Api {
     Arc::new(client)
 }
 
-/// Identity from the trusted local profile, never learned from the response.
-async fn identity(t: &str, api: &Api, genesis: RpcHash) -> serde_json::Value {
+/// Identity from the trusted local profile, never learned from the response. `None` if the node is not the expected one.
+async fn identity(t: &str, api: &Api, genesis: RpcHash) -> Option<serde_json::Value> {
     let params = pq_devnet_params();
     let chain = RpcHash::from_bytes(params.pq_chain_id.unwrap());
     let info = api.get_server_info().await.unwrap();
     println!("INFO {t} server_info {}", serde_json::to_string(&info).unwrap());
-    check(&format!("{t}.profile_genesis_matches_expected"), params.genesis.hash == genesis, params.genesis.hash);
-    check(&format!("{t}.verify_pq_identity"), info.verify_pq_identity(chain, genesis).is_ok(), format!("chain {chain}"));
+    let ok = check(
+        &format!("{t}.profile_genesis_matches_expected"),
+        params.genesis.hash == genesis,
+        format!("profile {} expected {genesis}", params.genesis.hash),
+    ) & check(&format!("{t}.verify_pq_identity"), info.verify_pq_identity(chain, genesis).is_ok(), format!("chain {chain}"));
+    if !ok {
+        return None;
+    }
     let dag = api.get_block_dag_info().await.unwrap();
     println!(
         "INFO {t} dag network={} blocks={} headers={} sink={} pruning_point={} virtual_daa={}",
@@ -63,32 +83,63 @@ async fn identity(t: &str, api: &Api, genesis: RpcHash) -> serde_json::Value {
     // getBlockDagInfo names only the generic network ("devnet"): never an identity proof on its own.
     println!("INFO {t} dag_network={} pq_profile_network_name={}", dag.network, params.network_name());
     let g = api.get_block(genesis, true).await.unwrap();
-    check(&format!("{t}.genesis_served_parentless"), g.header.hash == genesis && g.header.direct_parents().is_empty(), g.header.hash);
-    serde_json::to_value(&info).unwrap()
+    let parentless = g.header.hash == genesis && g.header.direct_parents().is_empty();
+    check(&format!("{t}.genesis_served_parentless"), parentless, g.header.hash).then(|| serde_json::to_value(&info).unwrap())
 }
 
-async fn all_blocks(api: &Api, genesis: RpcHash) -> Vec<kaspa_rpc_core::RpcBlock> {
+/// The probe's sampled getBlocks walk from genesis on a stable DAG, for transport comparison only (I0.4). The producer
+/// (`get_blocks_call`) returns `low`, the consensus-ordered antipast range up to a selected-chain block `high`, and the
+/// sink anticone only on the page whose range reached the sink. So a page without the sink ends at `high` and the next
+/// page starts there; the walk ends at the page that contains the captured sink. This is not the production
+/// continuation (F15/F17/B02): it proves neither completeness of raw appearances under a moving DAG nor the indexer's
+/// resume rule, which stay I2 work on the existing raw-path tests.
+async fn all_blocks(t: &str, api: &Api, genesis: RpcHash, sink: RpcHash) -> Vec<kaspa_rpc_core::RpcBlock> {
     let (mut low, mut seen, mut out) = (genesis, BTreeSet::new(), Vec::new());
+    let (mut pages, mut corresponds, mut repeats) = (0, true, 0);
     loop {
         let resp = api.get_blocks(Some(low), true, true).await.unwrap();
-        let fresh: Vec<_> = resp.blocks.into_iter().filter(|b| seen.insert(b.header.hash)).collect();
-        if fresh.is_empty() {
+        pages += 1;
+        corresponds &= resp.block_hashes.first() == Some(&low)
+            && resp.block_hashes.len() == resp.blocks.len()
+            && resp.block_hashes.iter().zip(&resp.blocks).all(|(h, b)| *h == b.header.hash);
+        let last = resp.block_hashes.contains(&sink);
+        let next = resp.block_hashes.last().copied();
+        for (i, b) in resp.blocks.into_iter().enumerate() {
+            if i == 0 && pages > 1 {
+                continue; // the inclusive low, already taken from the previous page
+            }
+            if seen.insert(b.header.hash) {
+                out.push(b);
+            } else {
+                repeats += 1;
+            }
+        }
+        if last || next == Some(low) || !corresponds {
+            println!("INFO {t} getBlocks pages={pages} blocks={} reached_sink={last}", out.len());
+            check(&format!("{t}.getBlocks_hashes_match_bodies_in_order"), corresponds, pages);
+            check(&format!("{t}.getBlocks_walk_reaches_captured_sink"), last, sink);
+            check(&format!("{t}.getBlocks_walk_no_repeated_block"), repeats == 0, repeats);
             return out;
         }
-        low = fresh.iter().max_by_key(|b| (b.header.blue_work, b.header.hash)).unwrap().header.hash;
-        out.extend(fresh);
+        low = next.unwrap();
     }
 }
 
-async fn full(grpc_host: &str, borsh_host: &str, genesis: RpcHash) {
+async fn full(grpc_host: &str, borsh_host: &str, genesis: RpcHash, spends: &[RpcHash]) {
     let (g, w) = (grpc(grpc_host).await, borsh(borsh_host).await);
-    let gi = identity("grpc", &g, genesis).await;
-    let wi = identity("borsh", &w, genesis).await;
+    let (Some(gi), Some(wi)) = (identity("grpc", &g, genesis).await, identity("borsh", &w, genesis).await) else {
+        return;
+    };
     check("same_server_info_both_transports", gi["networkId"] == wi["networkId"] && gi["pqChainId"] == wi["pqChainId"], "");
 
+    // Every comparison below is valid only under one sink; it is re-read at the end (INCOMPARABLE if it moved).
+    let sink = g.get_sink().await.unwrap().sink;
+    let tips = g.get_block_dag_info().await.unwrap().tip_hashes;
     let prefix = pq_devnet_params().prefix();
-    let blocks = all_blocks(&g, genesis).await;
-    let blocks_w = all_blocks(&w, genesis).await;
+    let blocks = all_blocks("grpc", &g, genesis, sink).await;
+    let blocks_w = all_blocks("borsh", &w, genesis, sink).await;
+    let walked: BTreeSet<_> = blocks.iter().map(|b| b.header.hash).collect();
+    check("getBlocks_walk_contains_every_tip", tips.iter().all(|h| walked.contains(h)), tips.len());
     let (txs, outs, ins) = blocks.iter().fold((0, 0, 0), |a, b| {
         (
             a.0 + b.transactions.len(),
@@ -145,9 +196,9 @@ async fn full(grpc_host: &str, borsh_host: &str, genesis: RpcHash) {
 
     // V1 (proven Python path) vs V2 (upstream path), paged from genesis like the indexer: each next request starts at
     // the last added chain block of the previous response. Both versions are asked from the same start each page.
-    let sink = g.get_sink().await.unwrap().sink;
     let (mut start, mut pages, mut chain, mut same_added, mut same_removed, mut same_sets) = (genesis, 0, 0, true, true, true);
     let (mut missing, mut prevouts, mut inputs, mut first_spend) = (BTreeSet::new(), 0, 0, None);
+    let mut v2_spends = Vec::new();
     loop {
         let v1 = g.get_virtual_chain_from_block(start, true, None).await.unwrap();
         let v2 = g.get_virtual_chain_from_block_v2(start, Some(RpcDataVerbosityLevel::Full), None).await.unwrap();
@@ -202,20 +253,35 @@ async fn full(grpc_host: &str, borsh_host: &str, genesis: RpcHash) {
                         missing.insert("input.sequence");
                     }
                 }
-                if !t.inputs.is_empty() && first_spend.is_none() {
-                    first_spend = Some(serde_json::to_string(t).unwrap());
+                if !t.inputs.is_empty() {
+                    v2_spends.push(v.transaction_id.unwrap());
+                    first_spend.get_or_insert_with(|| serde_json::to_string(t).unwrap());
                 }
             }
         }
         start = *v1.added_chain_block_hashes.last().unwrap();
     }
-    let sink_after = g.get_sink().await.unwrap().sink;
-    println!("INFO paged pages={pages} chain_blocks={chain} last_start={start} sink={sink} sink_stable={}", sink == sink_after);
+    println!("INFO paged pages={pages} chain_blocks={chain} last_start={start} sink={sink}");
     check("v1_v2_same_added_chain_all_pages", same_added, chain);
     check("v1_v2_same_removed_chain_all_pages", same_removed, "");
     check("v1_v2_same_accepted_tx_sets_per_chain_block_all_pages", same_sets, "");
     check("paged_delta_reaches_sink", start == sink, start);
-    println!("INFO v2_full_missing_fields {missing:?} v2_inputs={inputs} with_resolved_prevout_amount={prevouts}");
+    // Required at Full on every accepted tx. A resolved prevout (utxoEntry) is legitimately optional in general, but the
+    // controlled fixture's spends all spend live outputs, so there every input must resolve.
+    check("v2_full_required_fields_present", missing.is_empty(), format!("missing={missing:?}"));
+    check("fixture.v2_ordinary_spend_count_nonzero", !v2_spends.is_empty(), v2_spends.len());
+    check("fixture.v2_resolved_prevouts_equal_inputs", inputs > 0 && prevouts == inputs, format!("{prevouts}/{inputs}"));
+    let accepted: BTreeSet<_> = v2_spends.iter().collect();
+    check("fixture.expected_spend_ids_accepted_in_v2", spends.iter().all(|s| accepted.contains(s)), spends.len());
+    let raw: std::collections::BTreeMap<_, _> =
+        blocks.iter().flat_map(|b| &b.transactions).map(|t| (t.verbose_data.as_ref().unwrap().transaction_id, t)).collect();
+    check("fixture.expected_spend_ids_in_getBlocks", spends.iter().all(|s| raw.contains_key(s)), spends.len());
+    if spends.len() > 1 {
+        let chained = spends
+            .windows(2)
+            .all(|p| raw.get(&p[1]).is_some_and(|t| t.inputs.iter().any(|i| i.previous_outpoint.transaction_id == p[0])));
+        check("fixture.expected_spends_chained", chained, spends.len());
+    }
     if let Some(t) = first_spend {
         println!("INFO v2_first_spending_tx {t}");
     }
@@ -237,6 +303,12 @@ async fn full(grpc_host: &str, borsh_host: &str, genesis: RpcHash) {
     let v2 = g.get_virtual_chain_from_block_v2(genesis, Some(RpcDataVerbosityLevel::Full), None).await.unwrap();
     let v2w = w.get_virtual_chain_from_block_v2(genesis, Some(RpcDataVerbosityLevel::Full), None).await.unwrap();
     check("v2_identical_json_both_transports", serde_json::to_string(&v2).unwrap() == serde_json::to_string(&v2w).unwrap(), "");
+    let (sink_g, sink_w) = (g.get_sink().await.unwrap().sink, w.get_sink().await.unwrap().sink);
+    if sink_g == sink && sink_w == sink {
+        check("sink_stable_across_comparison", true, sink);
+    } else {
+        verdict(&INCOMPARABLE, "INCOMPARABLE", "sink_stable_across_comparison", format!("{sink} -> grpc {sink_g} borsh {sink_w}"));
+    }
     let v2d = g.get_virtual_chain_from_block_v2(genesis, Some(RpcDataVerbosityLevel::Full), Some(10)).await.unwrap();
     println!(
         "INFO v2 min_confirmation_count=10 (upstream default tip distance) added={} vs {}",
@@ -259,7 +331,9 @@ async fn full(grpc_host: &str, borsh_host: &str, genesis: RpcHash) {
 
 async fn quiet(grpc_host: &str, borsh_host: &str, genesis: RpcHash) {
     let (g, w) = (grpc(grpc_host).await, borsh(borsh_host).await);
-    identity("grpc", &g, genesis).await;
+    if identity("grpc", &g, genesis).await.is_none() {
+        return;
+    }
     for (t, api) in [("grpc", &g), ("borsh", &w)] {
         let sink = api.get_sink().await.unwrap().sink;
         let v1 = api.get_virtual_chain_from_block(sink, true, None).await.unwrap();
@@ -288,9 +362,12 @@ async fn quiet(grpc_host: &str, borsh_host: &str, genesis: RpcHash) {
     }
 }
 
-/// Polls a node that is still syncing from a peer: is_synced, V1 and V2 outcomes until it reports synced.
+/// Polls a node that is still syncing from a peer: is_synced, V1 and V2 outcomes until it reports synced. Qualifies only
+/// an observed unsynced -> synced transition; a node synced at the first poll is NOT QUALIFIED. `is_synced` itself is not
+/// proof that the node holds the requested history (I0.4).
 async fn ibd(grpc_host: &str, genesis: RpcHash) {
     let g = grpc(grpc_host).await;
+    let mut unsynced_at = None;
     for i in 0..600 {
         let info = g.get_server_info().await.unwrap();
         let dag = g.get_block_dag_info().await.unwrap();
@@ -300,9 +377,17 @@ async fn ibd(grpc_host: &str, genesis: RpcHash) {
             "INFO ibd t={i} synced={} blocks={} headers={} v1={v1:?} v2={v2:?}",
             info.is_synced, dag.block_count, dag.header_count
         );
-        if info.is_synced && i > 0 {
-            check("ibd.observed_unsynced_then_synced", true, format!("polls {i}"));
-            return;
+        match (info.is_synced, unsynced_at) {
+            (false, _) => _ = unsynced_at.get_or_insert(i),
+            (true, Some(u)) => {
+                check("ibd.observed_unsynced_then_synced", true, format!("unsynced first at poll {u}, synced at poll {i}"));
+                return;
+            }
+            (true, None) => {
+                let detail = "synced at the first poll, no unsynced state observed (already-synced fixture)";
+                verdict(&NOT_QUALIFIED, "NOT_QUALIFIED", "ibd.observed_unsynced_then_synced", detail);
+                return;
+            }
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -313,19 +398,30 @@ async fn ibd(grpc_host: &str, genesis: RpcHash) {
 async fn main() {
     let a: Vec<String> = std::env::args().collect();
     let genesis = |i: usize| a.get(i).and_then(|h| RpcHash::from_str(h).ok());
+    let spends: Option<Vec<RpcHash>> = a.iter().skip(5).map(|h| RpcHash::from_str(h).ok()).collect();
     match (a.get(1).map(String::as_str), a.len()) {
-        (Some("full"), 5) if genesis(4).is_some() => full(&a[2], &a[3], genesis(4).unwrap()).await,
+        (Some("full"), n) if n > 5 && genesis(4).is_some() && spends.is_some() => {
+            full(&a[2], &a[3], genesis(4).unwrap(), &spends.unwrap()).await
+        }
         (Some("quiet"), 5) if genesis(4).is_some() => quiet(&a[2], &a[3], genesis(4).unwrap()).await,
         (Some("ibd"), 4) if genesis(3).is_some() => ibd(&a[2], genesis(3).unwrap()).await,
         _ => {
-            eprintln!("usage: i0_rpc_probe full|quiet <grpc> <borsh> <genesis hex> | ibd <grpc> <genesis hex>");
+            eprintln!("usage: i0_rpc_probe full <grpc> <borsh> <genesis hex> <spend txid>...");
+            eprintln!("       i0_rpc_probe quiet <grpc> <borsh> <genesis hex> | ibd <grpc> <genesis hex>");
             std::process::exit(2);
         }
     }
     let (passed, failed) = (PASSED.load(Ordering::SeqCst), FAILED.load(Ordering::SeqCst));
-    println!("SUMMARY passed={passed} failed={failed}");
-    if failed > 0 || passed == 0 {
-        eprintln!("i0_rpc_probe: {}", if failed > 0 { "one or more checks failed" } else { "no check ran" });
-        std::process::exit(1);
-    }
+    let (incomparable, not_qualified) = (INCOMPARABLE.load(Ordering::SeqCst), NOT_QUALIFIED.load(Ordering::SeqCst));
+    println!("SUMMARY passed={passed} failed={failed} incomparable={incomparable} not_qualified={not_qualified}");
+    let (code, why) = match () {
+        // A moved sink voids every comparison made under it, including any that then failed.
+        _ if incomparable > 0 => (3, "INCOMPARABLE: the sink moved during the comparison"),
+        _ if failed > 0 => (1, "one or more checks failed"),
+        _ if not_qualified > 0 => (4, "NOT QUALIFIED: the fixture cannot show what the check needs"),
+        _ if passed == 0 => (1, "no check ran"),
+        _ => return,
+    };
+    eprintln!("i0_rpc_probe: {why}");
+    std::process::exit(code);
 }
