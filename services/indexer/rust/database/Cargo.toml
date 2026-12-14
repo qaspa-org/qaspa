@@ -16,7 +16,6 @@ crate-type = ["cdylib", "lib"]
 kaspa-hashes.workspace = true
 sqlx.workspace = true
 itertools.workspace = true
-regex.workspace = true
 log.workspace = true
 rand.workspace = true
 tokio.workspace = true

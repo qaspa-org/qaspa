@@ -42,3 +42,8 @@ bytesize.workspace = true
 humantime.workspace = true
 humantime-serde.workspace = true
 indexmap.workspace = true
+
+[dev-dependencies]
+# Qaspa DB-backed startup tests (tests/common: disposable PostgreSQL)
+sqlx.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

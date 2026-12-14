@@ -355,3 +355,39 @@ The review covers the pristine upstream import only. Each finding was checked ag
 - Any F01–F60 behaviour or the 152 named tests on Rust: they start in I1–I6.
 - G6 performance.
 - Upstream three-way update exercise: I6.4.
+
+## I1 implementation receipt (slices I1.1–I1.3)
+
+**Owner decision, 14 December 2026 (overrides the D1 timing above).** I1 starts now, isolated in the nested workspace, without waiting for #55 to merge. The F/test baseline refresh against the final merged #55 (I0.1, §I0.7) still happens **before I2+**. The Python behaviour ported here is read from #55 `origin/mvp/services-recovery` at `04b6ae3327ba2b429ec16b49c6987804fa8b6bf4` (`main.py`, `config.py`, `dbsession.py`, `kaspad/KaspadMultiClient.py`, `kaspad/KaspadThread.py`, `helper/KeyValueStore.py`, `SourceFollower.py`); that branch is not edited. Plan: #95 `deff6de2`, implementation-and-sync §3.2, §4.3–§4.5, §6.1 rows I1.1–I1.3.
+
+**What I1 does not do.** The binary still stops before the upstream pipeline. Raw ingestion, acceptance and the mapper write upstream-shaped SQL until I2/I3 adapt them, so the process exits with a refusal before any index write (`start_processing` is kept unchanged for I2, marked `#[allow(dead_code)]`). No Goose migration, schema or Go/Socket.IO change. No root `Cargo.toml`/`Cargo.lock` change.
+
+**Test environment.** macOS arm64, host `rustc 1.98.1` (Homebrew; no rustup, so `rust-toolchain.toml` 1.96.0 is not applied on the host). PostgreSQL: disposable `postgres:15-alpine` container (the Compose image), loopback port only, removed afterwards. DB-backed tests are `#[ignore]` without `QASPA_TEST_DATABASE_URL` and are run with `-- --include-ignored`; an ignored run is never counted below.
+
+### I1.1 Config, schema range, no DDL/listener/pruning, credential-safe logging
+
+| Change | Where | F / review row |
+|---|---|---|
+| `--rpc-url`, `--network`, `--database-url` removed. `--listen`, `--base-path`, `--initialize-db/-c`, `--upgrade-db/-u`, `--ignore-checkpoint`, `--prune-db`/`--retention*`/`--prune-batch-size`, `--enable`, `--disable`, `--exclude-fields`, `--ignore-self-sends` are `#[clap(skip)]`: no longer options, so passing one is a usage error (exit 2) before anything runs | `cli/src/cli_args.rs` | F01, F03; U09, U10, U12, U13; review A1, A6, X4, 4906506342/48/51/53 |
+| `QaspaConfig::from_env`: `SQL_URI`, then `DATABASE_URL` (Python precedence), no default; ordered contiguous `KASPAD_HOST_1..n` (`host:port`), at least one; `ADDRESS_PROFILE` must be `pq-devnet-1`; `EXPECTED_GENESIS_HASH` 64 hex (lowercased as in Python) and equal to the trusted profile genesis from local `pq_devnet_params()`; `ENABLE_UTXO_TABLE`/`ENABLE_ADDRESS_TX` false → refused (Python `require_projections`); `ENABLE_STEALTH_INDEXING` must be explicitly `false` (fail closed pending D3; absent means true in Python) | `indexer/src/settings.rs`, `kaspad/src/profile.rs` | F01, F03, F07; D3 |
+| Startup DDL deleted: `create_schema`, `drop_schema` and the DDL executor `query/misc.rs` (100 lines) removed. Replaced by a read-only `require_schema(4..=4)`: `SELECT max(version_id) FROM goose_db_version WHERE is_applied`; undefined table → "run `api migrate` first"; any other read error (e.g. permission) → refused as unreadable, never as unmigrated; newer → refused. `migrations/schema/*.sql` stay reference-only | `database/src/client.rs` | F02, F58; U09; review A1, A2 |
+| Web listener and runtime pruner are no longer spawned; the `ignore_checkpoint` branch and the info lines for removed modes are deleted | `indexer/src/main.rs` | U10, U12; review A6, X6, health/metrics findings |
+| Credential-safe logging: `describe_url` (host:port/db only) for both connect lines; `QaspaConfig` has a redacting `Debug`; `CliArgs` (traced at startup) holds no URL; batch-scale/concurrency `panic!` → refusal | `database/src/client.rs`, `indexer/src/settings.rs`, `main.rs` | F01; review A5/X5 (new row) |
+| `[profile.dev] panic = "abort"` removed (release keeps abort): with it, the binary startup tests made Cargo build every `cdylib` library twice and mix the copies (E0277 / panic-strategy errors) | nested `Cargo.toml` | build hygiene only |
+
+Tests (each fails on the upstream behaviour named):
+
+| Test | Fails on upstream because |
+|---|---|
+| `cli_args::tests::upstream_modes_outside_the_contract_are_refused_before_start` (17 flag sets → `UnknownArgument`) | all parsed upstream |
+| `settings::tests::{the_installed_environment_selects_database_nodes_and_chain, the_config_debug_names_host_and_database_but_no_credentials, a_missing_or_unsupported_setting_is_refused_before_anything_starts}` | no env contract; mainnet/resolver defaults |
+| `tests/startup.rs::a_refused_configuration_names_no_credential` (binary) | — (new contract) |
+| PG `an_unmigrated_database_is_refused_without_creating_anything` (binary; table/row snapshot unchanged) | `create_schema` applied upstream `up.sql` |
+| PG `test_schema_outside_the_known_range_is_refused` (Goose 3, and 4+5) | upstream read its own `vars.schema_version` and created/upgraded |
+| PG `upstream_destructive_flags_never_reach_the_database` (`--initialize-db`, `--upgrade-db`, `--prune-db`, `--ignore-checkpoint p`, `--disable …` → exit 2, snapshot unchanged) | `-c` dropped and recreated the schema |
+| PG `test_a_disabled_projection_is_refused_before_anything_is_written` (UTXO/address/stealth flags; no DB contact) | no such check |
+| PG `the_log_names_host_and_database_but_never_the_password_of_any_role` (role `<db>_rw` with a password; also via `SQL_URI`; trace level; plus an unreadable `goose_db_version` refused as unreadable) | the regex masked only `postgres://postgres:` |
+
+Results (host 1.98.1): `cargo build --workspace` 0 warnings in changed code; `cargo test --workspace -- --include-ignored` with the disposable DB: **10 passed, 0 failed** (cli 1, settings 3, startup 6). `cargo clippy --workspace --all-targets`: only pre-existing warnings in `kaspad/src/manager.rs` and `indexer/src/vars.rs`, both replaced in I1.2/I1.3. rustfmt applied to the changed files only (nested `.rustfmt.toml`).
+
+LOC (nonblank, `git diff` vs `098f656c`, lockfile excluded): implementation **+173/−377** (cli_args 14/28, client 33/177, misc.rs 0/100, main 28/71, settings 71, profile 26, lib 1), tests **+288**, manifests +7/−4. Nested `Cargo.lock`: `regex` dropped from the database crate, `sqlx` added as an indexer dev-dependency (no new package).

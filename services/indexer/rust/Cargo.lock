@@ -4341,7 +4341,6 @@ dependencies = [
  "kaspa-hashes",
  "log",
  "rand 0.10.1",
- "regex",
  "sqlx",
  "tokio",
 ]
@@ -4375,6 +4374,7 @@ dependencies = [
  "simply-kaspa-kaspad",
  "simply-kaspa-mapping",
  "simply-kaspa-signal",
+ "sqlx",
  "sysinfo",
  "tokio",
  "tokio-cron-scheduler",

@@ -9,8 +9,8 @@ members = [
     "signal"
 ]
 
-[profile.dev]
-panic = "abort"
+# Qaspa: no dev `panic = "abort"`; the binary startup tests (indexer/tests) share one dev build graph with the test
+# harness, which always unwinds (abort + the cdylib crate types built every library twice and mixed them).
 
 [profile.release]
 lto = "thin"

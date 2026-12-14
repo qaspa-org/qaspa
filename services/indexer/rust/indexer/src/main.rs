@@ -4,21 +4,18 @@ use deadpool::managed::{Object, Pool};
 use futures_util::future::try_join_all;
 use kaspa_hashes::Hash as KaspaHash;
 use kaspa_rpc_core::api::rpc::RpcApi;
-use kaspa_wrpc_client::prelude::{NetworkId, NetworkType};
 use log::{error, info, trace, warn};
-use simply_kaspa_cli::cli_args::{CliArgs, CliDisable, CliEnable};
-use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_cli::cli_args::{CliArgs, CliDisable};
+use simply_kaspa_database::client::{KaspaDbClient, SCHEMA_VERSIONS};
 use simply_kaspa_indexer::blocks::fetch_blocks::KaspaBlocksFetcher;
 use simply_kaspa_indexer::blocks::process_blocks::process_blocks;
 use simply_kaspa_indexer::checkpoint::{CheckpointBlock, CheckpointOrigin, process_checkpoints};
-use simply_kaspa_indexer::prune::pruner;
-use simply_kaspa_indexer::settings::Settings;
+use simply_kaspa_indexer::settings::{QaspaConfig, Settings};
 use simply_kaspa_indexer::transactions::process_transactions::process_transactions;
 use simply_kaspa_indexer::vars::{load_block_checkpoint, load_vcp_checkpoint};
 use simply_kaspa_indexer::virtual_chain::fetch_virtual_chain::fetch_virtual_chain;
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::process_virtual_chain;
 use simply_kaspa_indexer::web::model::metrics::Metrics;
-use simply_kaspa_indexer::web::web_server::WebServer;
 use simply_kaspa_kaspad::manager::KaspadManager;
 use simply_kaspa_mapping::mapper::KaspaDbMapper;
 use simply_kaspa_signal::signal_handler::SignalHandler;
@@ -39,32 +36,35 @@ async fn main() {
     println!("--------------------------------------------------------------");
     let cli_args = CliArgs::parse();
     configure_logging(&cli_args);
-
     trace!("{:?}", cli_args);
-    if cli_args.batch_scale < 0.1 || cli_args.batch_scale > 10.0 {
-        panic!("Invalid batch-scale");
+    if let Err(e) = run(cli_args).await {
+        error!("Refusing to start: {e}");
+        std::process::exit(1);
     }
-    if cli_args.batch_concurrency < 1 || cli_args.batch_concurrency > 10 {
-        panic!("Invalid batch-concurrency");
-    }
-    info!("{} {}", env!("CARGO_PKG_NAME"), cli_args.version());
-
-    let network_id = NetworkId::from_str(&cli_args.network).unwrap();
-    let kaspad_manager = KaspadManager { network_id, rpc_url: cli_args.rpc_url.clone() };
-    let kaspad_pool: Pool<KaspadManager> = Pool::builder(kaspad_manager).max_size(10).build().unwrap();
-
-    let pool_size = cli_args.batch_concurrency as u32 * 10;
-    let database = KaspaDbClient::new(&cli_args.database_url, pool_size).await.expect("Database connection FAILED");
-
-    if cli_args.initialize_db {
-        info!("Initializing database");
-        database.drop_schema().await.expect("Unable to drop schema");
-    }
-    database.create_schema(cli_args.upgrade_db).await.expect("Unable to create schema");
-
-    start_processing(cli_args, kaspad_pool, database).await;
 }
 
+/// Everything here is checked before any index write; a refusal leaves the database exactly as it was (F01–F03).
+async fn run(cli_args: CliArgs) -> Result<(), String> {
+    if !(0.1..=10.0).contains(&cli_args.batch_scale) {
+        return Err("Invalid batch-scale".to_string());
+    }
+    if !(1..=10).contains(&cli_args.batch_concurrency) {
+        return Err("Invalid batch-concurrency".to_string());
+    }
+    info!("{} {}", env!("CARGO_PKG_NAME"), cli_args.version());
+    let config = QaspaConfig::from_env(|key| env::var(key).ok())?;
+    info!("{config:?}");
+
+    let pool_size = cli_args.batch_concurrency as u32 * 10;
+    let database =
+        KaspaDbClient::new(&config.database_url, pool_size).await.map_err(|e| format!("Database connection FAILED: {e}"))?;
+    // Goose (`api migrate`) owns the schema: read its version, never create, upgrade or drop anything (U09)
+    info!("Database schema version {}.", database.require_schema(SCHEMA_VERSIONS).await?);
+
+    Err("node admission and the writer pipeline are not adapted yet (I1.2, I2); stopping before any index write".to_string())
+}
+
+#[allow(dead_code)] // the upstream pipeline, wired again once raw ingestion is adapted (I2)
 async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Object<KaspadManager>>, database: KaspaDbClient) {
     let signal_handler = SignalHandler::new().spawn();
 
@@ -80,45 +80,12 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
         tokio::time::sleep(Duration::from_secs(5)).await;
     };
 
-    if let Some(enable) = &cli_args.enable {
-        info!("Enable functionality is set, the following functionality will be enabled: {:?}", enable);
-    }
-    if cli_args.is_enabled(CliEnable::TransactionsInputsResolve) {
-        warn!("TransactionsInputsResolve is a NO-OP and will be removed in the future - inputs are always resolved");
-    }
-    if let Some(disable) = &cli_args.disable {
-        info!("Disable functionality is set, the following functionality will be disabled: {:?}", disable);
-    }
-    if let Some(exclude_fields) = &cli_args.exclude_fields {
-        info!("Exclude fields is set, the following fields will be excluded: {:?}", exclude_fields);
-    }
-    if let Some(ignore_self_sends) = &cli_args.ignore_self_sends {
-        for group in ignore_self_sends.iter() {
-            info!("Ignoring self-sends for group: {}", group);
-        }
-    }
-
-    let net_bps = match block_dag_info.network {
-        NetworkId { network_type: NetworkType::Mainnet, suffix: None } => 10,
-        _ => 10,
-    };
+    let net_bps = 10;
     let net_tps_max = net_bps as u16 * 300;
     info!("Assuming {} block(s) per second for cache sizes", net_bps);
 
     let block_checkpoint: KaspaHash;
-    if let Some(ignore_checkpoint) = cli_args.ignore_checkpoint.clone() {
-        warn!("Checkpoint ignored due to user request (-i). This might lead to inconsistencies.");
-        if ignore_checkpoint == "p" {
-            block_checkpoint = block_dag_info.pruning_point_hash;
-            info!("Starting from pruning_point {}", block_checkpoint);
-        } else if ignore_checkpoint == "v" {
-            block_checkpoint = *block_dag_info.virtual_parent_hashes.first().expect("Virtual parent not found");
-            info!("Starting from virtual_parent {}", block_checkpoint);
-        } else {
-            block_checkpoint = KaspaHash::from_str(ignore_checkpoint.as_str()).expect("Supplied block hash is invalid");
-            info!("Starting from user supplied block {}", block_checkpoint);
-        }
-    } else if let Ok(saved_block_checkpoint) = load_block_checkpoint(&database).await {
+    if let Ok(saved_block_checkpoint) = load_block_checkpoint(&database).await {
         block_checkpoint = KaspaHash::from_str(saved_block_checkpoint.as_str()).expect("Saved block_checkpoint is invalid!");
         info!("Starting from block_checkpoint {}", block_checkpoint);
     } else {
@@ -127,9 +94,7 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
     }
 
     let vcp_checkpoint: KaspaHash;
-    if cli_args.ignore_checkpoint.is_some() {
-        vcp_checkpoint = block_checkpoint;
-    } else if let Ok(saved_vcp_checkpoint) = load_vcp_checkpoint(&database).await {
+    if let Ok(saved_vcp_checkpoint) = load_vcp_checkpoint(&database).await {
         vcp_checkpoint = KaspaHash::from_str(saved_vcp_checkpoint.as_str()).expect("Saved vcp_checkpoint is invalid!");
         info!("Starting from vcp_checkpoint {}", vcp_checkpoint);
     } else {
@@ -141,7 +106,7 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
         let block = kaspad_pool.get().await.unwrap().get_block(hash, false).await.expect(
             "Failed to fetch checkpoint block from kaspad. \
                 The block may have been pruned. Connect to an archive node, \
-                or use --ignore-checkpoint=p to resume from the current pruning point",
+",
         );
         CheckpointBlock {
             origin: CheckpointOrigin::Initial,
@@ -164,10 +129,7 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
     let settings = Settings { cli_args: cli_args.clone(), net_bps, net_tps_max, block_checkpoint, vcp_checkpoint };
 
     let mut metrics = Metrics::new(env!("CARGO_PKG_NAME").to_string(), cli_args.version(), cli_args.commit_id());
-    let mut settings_clone = settings.clone();
-    settings_clone.cli_args.rpc_url = settings_clone.cli_args.rpc_url.map(|_| "**hidden**".to_string());
-    settings_clone.cli_args.database_url = "**hidden**".to_string();
-    metrics.settings = Some(settings_clone);
+    metrics.settings = Some(settings.clone());
     metrics.queues.blocks_capacity = blocks_queue.capacity() as u64;
     metrics.queues.transactions_capacity = txs_queue.capacity() as u64;
     metrics.block_checkpoint.origin = Some(format!("{:?}", block_checkpoint_block.origin));
@@ -179,10 +141,7 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
     metrics.components.virtual_chain_processor.only_blocks = settings.cli_args.is_disabled(CliDisable::TransactionAcceptance);
     let metrics = Arc::new(RwLock::new(metrics));
 
-    let webserver =
-        Arc::new(WebServer::new(settings.clone(), signal_handler.clone(), metrics.clone(), kaspad_pool.clone(), database.clone()));
-    let webserver_task = task::spawn(async move { webserver.run().await.unwrap() });
-
+    // no web listener (U12) and no runtime pruning (U10): neither is part of the Qaspa writer
     let mut block_fetcher = KaspaBlocksFetcher::new(
         settings.clone(),
         signal_handler.clone(),
@@ -193,7 +152,6 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
     );
 
     let mut tasks = vec![
-        webserver_task,
         task::spawn(async move { block_fetcher.start().await }),
         task::spawn(process_blocks(
             settings.clone(),
@@ -241,12 +199,6 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
             vcp_receiver,
         )));
     }
-
-    tasks.push(task::spawn(async move {
-        if let Err(e) = pruner(settings.clone(), signal_handler.clone(), metrics.clone(), database.clone()).await {
-            error!("Database pruner failed: {e}");
-        }
-    }));
 
     try_join_all(tasks).await.unwrap();
 }

@@ -15,13 +15,13 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 kaspa-wrpc-client.workspace = true
 kaspa-rpc-core.workspace = true
+kaspa-consensus-core.workspace = true
 deadpool.workspace = true
 log.workspace = true
 
 [dev-dependencies]
 # Qaspa I0.4 read-only RPC probe (examples/i0_rpc_probe.rs)
 kaspa-grpc-client.workspace = true
-kaspa-consensus-core.workspace = true
 kaspa-txscript.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

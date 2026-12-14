@@ -91,16 +91,13 @@ pub enum CliField {
 #[derive(Parser, Clone, Debug, ToSchema, Serialize, Deserialize)]
 #[command(name = "simply-kaspa-indexer", version = env!("VERGEN_GIT_DESCRIBE"))]
 #[serde(rename_all = "camelCase")]
+// Qaspa: the node endpoints, database and chain come from the installed environment (settings.rs), never from
+// arguments or defaults. Upstream modes outside the product contract are `skip`: not command-line options at all,
+// so passing one is refused before anything runs (DDL, pruning, checkpoint override, filtering, web listener).
 pub struct CliArgs {
-    #[clap(short = 's', long, help = "RPC url to a kaspad instance, e.g 'ws://localhost:17110'. Leave empty to use the Kaspa PNN")]
-    pub rpc_url: Option<String>,
-    #[clap(short, long, default_value = "mainnet", help = "The network type and suffix, e.g. 'testnet-11'")]
-    pub network: String,
-    #[clap(short, long, default_value = "postgres://postgres:postgres@localhost:5432/postgres", help = "PostgreSQL url")]
-    pub database_url: String,
-    #[clap(short, long, default_value = "localhost:8500", help = "Web server socket address")]
+    #[clap(skip)]
     pub listen: String,
-    #[clap(long, default_value = "/", help = "Web server base path")]
+    #[clap(skip)]
     pub base_path: String,
     #[clap(long, default_value = "info", help = "error, warn, info, debug, trace, off")]
     pub log_level: String,
@@ -118,32 +115,21 @@ pub struct CliArgs {
     pub vcp_interval: u64,
     #[clap(long, default_value = "600", value_parser = clap::value_parser!(u64).range(10..=86400), help = "Window size for automatic vcp tip distance adjustment (in seconds)")]
     pub vcp_window: u64,
-    #[clap(short, long, help = "Ignore checkpoint and start from a specified block, 'p' for pruning point or 'v' for virtual")]
+    #[clap(skip)]
     pub ignore_checkpoint: Option<String>,
-    #[clap(short, long, help = "Auto-upgrades older db schemas. Use with care")]
+    #[clap(skip)]
     pub upgrade_db: bool,
-    #[clap(short = 'c', long, help = "(Re-)initializes the database schema. Use with care")]
+    #[clap(skip)]
     pub initialize_db: bool,
-    #[clap(flatten)]
+    #[clap(skip)]
     pub pruning: PruningConfig,
-    #[clap(long, help = "Enable optional functionality", value_enum, use_value_delimiter = true)]
+    #[clap(skip)]
     pub enable: Option<Vec<CliEnable>>,
-    #[clap(long, help = "Disable specific functionality", value_enum, use_value_delimiter = true)]
+    #[clap(skip)]
     pub disable: Option<Vec<CliDisable>>,
-    #[clap(
-        long,
-        help = "Exclude specific fields. If include_fields is specified this argument is ignored.",
-        value_enum,
-        use_value_delimiter = true
-    )]
+    #[clap(skip)]
     pub exclude_fields: Option<Vec<CliField>>,
-    #[clap(
-        long,
-        value_name = "ADDRESSES",
-        action = clap::ArgAction::Append,
-        help = "Ignore self-send transactions within an address group. Specify once per group with comma-separated addresses.\n\
-        Example: --ignore-self-sends=kaspa:abc,kaspa:def --ignore-self-sends=kaspa:xyz,kaspa:uvw"
-    )]
+    #[clap(skip)]
     pub ignore_self_sends: Option<Vec<String>>,
 }
 
@@ -169,7 +155,7 @@ impl CliArgs {
     }
 }
 
-#[derive(Debug, Clone, Args, ToSchema, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Args, ToSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PruningConfig {
     #[clap(long, default_missing_value = "0 * * * *", num_args = 0..=1, help = "Enables db pruning. Optional cron expression (UTC). Default: '0 * * * *' = hourly")]
@@ -221,5 +207,41 @@ impl TypedValueParser for HumantimeDurationParser {
         let input = raw.to_string_lossy();
         humantime::parse_duration(&input)
             .map_err(|err| Error::raw(ErrorKind::ValueValidation, format!("Invalid duration '{}': {}", input, err)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_modes_outside_the_contract_are_refused_before_start() {
+        // F01/F03, U09/U10/U12/U13: each of these parsed (and some ran DDL, pruning or a listener) upstream
+        for refused in [
+            &["--rpc-url", "ws://127.0.0.1:17110"][..],
+            &["--network", "mainnet"],
+            &["--database-url", "postgres://u:p@h/db"],
+            &["--listen", "0.0.0.0:8500"],
+            &["--base-path", "/x"],
+            &["--initialize-db"],
+            &["-c"],
+            &["--upgrade-db"],
+            &["-u"],
+            &["--ignore-checkpoint", "p"],
+            &["--prune-db"],
+            &["--retention", "1d"],
+            &["--prune-batch-size", "0"],
+            &["--enable", "transactions_inputs_resolve"],
+            &["--disable", "transaction_processing"],
+            &["--exclude-fields", "tx_payload"],
+            &["--ignore-self-sends", "a,b"],
+        ] {
+            let args = [&["simply-kaspa-indexer"][..], refused].concat();
+            let err = CliArgs::try_parse_from(args).expect_err(&format!("{refused:?} must be refused"));
+            assert_eq!(err.kind(), ErrorKind::UnknownArgument, "{refused:?}");
+        }
+        let args = CliArgs::try_parse_from(["simply-kaspa-indexer", "--log-level", "debug", "--batch-scale", "2"]).unwrap();
+        assert!(!args.initialize_db && !args.upgrade_db && args.ignore_checkpoint.is_none() && args.pruning.prune_db.is_none());
+        assert!(args.disable.is_none() && args.exclude_fields.is_none() && args.ignore_self_sends.is_none() && args.listen.is_empty());
     }
 }

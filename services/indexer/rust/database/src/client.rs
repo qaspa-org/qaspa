@@ -1,6 +1,5 @@
-use log::{LevelFilter, debug, info, trace, warn};
+use log::{LevelFilter, debug, info, warn};
 use rand::RngExt;
-use regex::Regex;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, Error, Pool, Postgres};
 use std::future::Future;
@@ -20,25 +19,39 @@ use crate::query;
 
 const DEADLOCK_MAX_ATTEMPTS: u32 = 3;
 
+/// The Goose migrations (services/api/db/migrations) this writer is written against. Goose owns the schema: the
+/// writer only reads its version and refuses anything outside this range (F02; Python dbsession.require_schema).
+pub const SCHEMA_VERSIONS: std::ops::RangeInclusive<i64> = 4..=4;
+
+/// host, port and database of a PostgreSQL URL, never its user or password (F01, review X5/A5)
+pub fn describe_url(url: &str) -> String {
+    match PgConnectOptions::from_str(url) {
+        Ok(o) => format!("{}:{}/{}", o.get_host(), o.get_port(), o.get_database().unwrap_or("")),
+        Err(_) => "<unparsable database url>".to_string(),
+    }
+}
+
 #[derive(Clone)]
 pub struct KaspaDbClient {
     pool: Pool<Postgres>,
 }
 
 impl KaspaDbClient {
-    const SCHEMA_VERSION: u8 = 23;
-
     pub async fn new(url: &str, pool_size: u32) -> Result<KaspaDbClient, Error> {
-        let url_cleaned = Regex::new(r"(postgres://postgres:)[^@]+(@)").expect("Failed to parse url").replace(url, "$1$2");
-        debug!("Connecting to PostgreSQL {}", url_cleaned);
+        let target = describe_url(url);
+        debug!("Connecting to PostgreSQL {}", target);
         let connect_opts = PgConnectOptions::from_str(url)?.log_slow_statements(LevelFilter::Debug, Duration::from_secs(60));
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(30))
             .max_connections(pool_size)
             .connect_with(connect_opts)
             .await?;
-        info!("Connected to PostgreSQL {}", url_cleaned);
+        info!("Connected to PostgreSQL {}", target);
         Ok(KaspaDbClient { pool })
+    }
+
+    pub fn pool(&self) -> &Pool<Postgres> {
+        &self.pool
     }
 
     pub async fn close(&mut self) -> Result<(), Error> {
@@ -46,177 +59,21 @@ impl KaspaDbClient {
         Ok(())
     }
 
-    pub async fn create_schema(&self, upgrade_db: bool) -> Result<(), Error> {
-        match &self.select_var("schema_version").await {
-            Ok(v) => {
-                let mut version = v.parse::<u8>().expect("Expected valid schema version");
-                if version < Self::SCHEMA_VERSION {
-                    if version == 1 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v1_to_v2.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 2 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v2_to_v3.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 3 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v3_to_v4.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 4 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v4_to_v5.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 5 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v5_to_v6.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 6 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v6_to_v7.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 7 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v7_to_v8.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 8 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v8_to_v9.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 9 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v9_to_v10.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 10 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v10_to_v20.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}, this will take a while. ^", 20);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version = 20;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 20 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v20_to_v21.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 21 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v21_to_v22.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    if version == 22 {
-                        let ddl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/v22_to_v23.sql"));
-                        if upgrade_db {
-                            warn!("\n{ddl}\nUpgrading schema from v{version} to v{}. ^", version + 1);
-                            query::misc::execute_ddl(ddl, &self.pool).await?;
-                            info!("\x1b[32mSchema upgrade completed successfully\x1b[0m");
-                            version += 1;
-                        } else {
-                            panic!("\n{ddl}\nFound outdated schema v{version}. Set flag '-u' to upgrade, or apply manually ^")
-                        }
-                    }
-                    trace!("Schema version is v{version}")
-                }
-                version = self.select_var("schema_version").await?.parse::<u8>().unwrap();
-                if version < Self::SCHEMA_VERSION {
-                    panic!("Found old & unsupported schema v{version}")
-                }
-                if version > Self::SCHEMA_VERSION {
-                    panic!("Found newer & unsupported schema v{version}")
-                }
-                info!("Schema v{} is up to date", version)
-            }
-            Err(_) => {
-                warn!("Applying schema v{}", Self::SCHEMA_VERSION);
-                query::misc::execute_ddl(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/up.sql")), &self.pool)
-                    .await?;
-                info!("\x1b[32mSchema applied successfully\x1b[0m");
-            }
-        };
-        Ok(())
-    }
-
-    pub async fn drop_schema(&self) -> Result<(), Error> {
-        query::misc::execute_ddl(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/schema/down.sql")), &self.pool).await
+    /// Read-only: the applied Goose version, if it is in `supported`. No DDL, no upgrade, no reset (U09).
+    pub async fn require_schema(&self, supported: std::ops::RangeInclusive<i64>) -> Result<i64, String> {
+        let version: Option<i64> =
+            match sqlx::query_scalar("SELECT max(version_id) FROM goose_db_version WHERE is_applied").fetch_one(&self.pool).await {
+                Ok(v) => v,
+                Err(Error::Database(e)) if e.code().as_deref() == Some("42P01") => None, // undefined_table: never migrated
+                Err(e) => return Err(format!("cannot read the database schema version: {e}")),
+            };
+        match version {
+            Some(v) if supported.contains(&v) => Ok(v),
+            Some(v) if v > *supported.end() => Err(format!(
+                "database schema version {v} is newer than this indexer supports ({supported:?}): run the release that migrated it"
+            )),
+            v => Err(format!("database schema version {v:?} < {}: run `api migrate` first", supported.start())),
+        }
     }
 
     pub async fn select_database_details(&self) -> Result<DatabaseDetails, Error> {
