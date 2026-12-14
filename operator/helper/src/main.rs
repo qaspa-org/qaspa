@@ -564,8 +564,12 @@ enum ActionError {
 
 async fn systemctl(action: UnitAction, unit: &str) -> Result<(), ActionError> {
     let verb = Action::from(action).verb();
+    // Restart uses try-restart, so systemd itself refuses to start an inactive unit: a stop by another client between
+    // the precondition and this call leaves the unit stopped and the restart unverified, never started (review
+    // 6323590102).
+    let systemd_verb = if action == UnitAction::Restart { "try-restart" } else { verb };
     let mut command = tokio::process::Command::new("systemctl");
-    command.args(["--job-mode=fail", verb, unit]).kill_on_drop(true);
+    command.args(["--job-mode=fail", systemd_verb, unit]).kill_on_drop(true);
     match tokio::time::timeout(ACTION_TIMEOUT, command.output()).await {
         Err(_) => Err(ActionError::Uncertain(format!(
             "systemctl {verb} did not finish within {}s; re-observe the unit and its pending job",
@@ -867,37 +871,64 @@ async fn config_set(config: &Config, svc: Service, values: &[String], base_revis
     };
     let mut next: BTreeMap<&'static str, String> = saved.clone();
     next.extend(changes);
-    if next == saved {
+    let unchanged = next == saved;
+    if unchanged && !restart {
         return run.finish("final", Some("succeeded"), "no change; the saved settings already have these values");
     }
-    if let Err(e) = run.persist() {
-        return run.finish("final", Some("failed"), e);
-    }
-    let text = match svc.render(config, &next) {
-        Ok(text) => text,
-        Err(e) => return run.finish("final", Some("refused"), format!("{e}; nothing changed")),
-    };
     let prev = svc.previous_path();
-    if let Err(e) = write_atomic(&prev, &bytes, 0o644).and_then(|_| write_atomic(&path, text.as_bytes(), 0o644)) {
-        let still = settings::sha256_file(&path).ok();
-        let message = format!("could not save settings: {e}; current revision {}", still.as_deref().unwrap_or("unavailable"));
-        return if still.as_deref() == Some(current.as_str()) {
-            run.finish("final", Some("failed"), message)
-        } else {
-            run.finish("uncertain", None, message)
+    // Values already saved skip the write, not the restart decision (review 6323590102): `--restart` still applies them
+    // when the running unit does not use them yet, e.g. after an earlier save without restart or a failed restart.
+    let revision = if unchanged {
+        current.clone()
+    } else {
+        if let Err(e) = run.persist() {
+            return run.finish("final", Some("failed"), e);
+        }
+        let text = match svc.render(config, &next) {
+            Ok(text) => text,
+            Err(e) => return run.finish("final", Some("refused"), format!("{e}; nothing changed")),
         };
-    }
-    install::fault("settings-saved");
-    let revision = settings::revision(text.as_bytes());
+        if let Err(e) = write_atomic(&prev, &bytes, 0o644).and_then(|_| write_atomic(&path, text.as_bytes(), 0o644)) {
+            let still = settings::sha256_file(&path).ok();
+            let message = format!("could not save settings: {e}; current revision {}", still.as_deref().unwrap_or("unavailable"));
+            return if still.as_deref() == Some(current.as_str()) {
+                run.finish("final", Some("failed"), message)
+            } else {
+                run.finish("uncertain", None, message)
+            };
+        }
+        install::fault("settings-saved");
+        settings::revision(text.as_bytes())
+    };
     let key = if svc == Service::Bridge { "bridge_config_revision" } else { "config_revision" };
     run.op.target[key] = revision.clone().into();
-    let state = unit_snapshot(&svc.unit(config))["state"].as_str().unwrap_or("unknown").to_owned();
+    let unit_now = unit_snapshot(&svc.unit(config));
+    let state = unit_now["state"].as_str().unwrap_or("unknown").to_owned();
     if !restart {
         return run.finish("final", Some("succeeded"), format!("saved revision {revision}; restart required to apply (unit {state})"));
     }
-    if state != "running" {
-        let message = format!("saved revision {revision}; the unit is {state} and keeps the new settings for its next start");
-        return run.finish("final", Some("succeeded"), message);
+    let active = state == "running" && svc.view(config, &unit_now)["restart_required"] == false;
+    if unchanged && (active || matches!(state.as_str(), "stopped" | "fault")) {
+        return run.finish(
+            "final",
+            Some("succeeded"),
+            format!("no change; revision {revision} is already saved and the unit is {state}"),
+        );
+    }
+    match state.as_str() {
+        "running" => {}
+        // Only a positively observed stopped unit keeps the settings for its next start (review 6323590102).
+        "stopped" | "fault" => {
+            let message = format!("saved revision {revision}; the unit is {state} and keeps the new settings for its next start");
+            return run.finish("final", Some("succeeded"), message);
+        }
+        _ => {
+            let message = format!(
+                "saved revision {revision}, but the unit state is {state} (unobserved or changing), so the requested restart \
+                 was not attempted; re-observe the unit and restart it explicitly"
+            );
+            return run.finish("uncertain", None, message);
+        }
     }
     let (state, outcome, message) = transition(config, &mut run, UnitAction::Restart, svc).await;
     if outcome != Some("succeeded") {
@@ -966,7 +997,8 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
         Err(e) => Err(e),
         Ok(exe) => tokio::process::Command::new("systemd-run")
             .arg(format!("--unit={worker_unit}"))
-            .args(["--collect", "--quiet", "--no-block", "--description=Qaspa operator action"])
+            // --same-dir: the worker resolves a relative --config or --artifact like the caller did (review 6323590102).
+            .args(["--collect", "--quiet", "--no-block", "--same-dir", "--description=Qaspa operator action"])
             .args(worker_fault_env(std::env::var("QASPA_OPERATOR_FAULT").ok().as_deref()))
             .arg(exe)
             .arg("--config")
@@ -1022,8 +1054,23 @@ fn close_failed_dispatch(store: &mut Store, id: &str, error: &str) -> bool {
 fn view_store(config: &Config) -> Result<Store, String> {
     let paths = Paths::new(config);
     let mut store = load_store(&paths)?;
-    reconcile(&mut store, worker_active(&paths), &boot_id(), worker_unit_alive);
+    if reconcile(&mut store, worker_active(&paths), &boot_id(), worker_unit_alive)
+        && let Ok(fresh) = load_store(&paths)
+    {
+        prefer_final(&mut store, &fresh);
+    }
     Ok(store)
+}
+
+/// A worker can publish its final result and release the lock between this lookup's read and its lock probe; the
+/// pending copy then looks abandoned. A record found final on a second read wins over that `uncertain` (review
+/// 6323590102); only a record still not final stays uncertain.
+fn prefer_final(store: &mut Store, fresh: &Store) {
+    for op in store.recent.iter_mut().filter(|op| op.state == "uncertain") {
+        if let Some(done) = fresh.recent.iter().find(|f| f.id == op.id && f.state == "final") {
+            *op = done.clone();
+        }
+    }
 }
 
 fn operation_view(config: &Config, id: Option<&str>) -> (Value, u8) {
@@ -1271,6 +1318,22 @@ mod tests {
         assert!(!verified(UnitAction::Restart, &before, &json!({ "active_state": "active", "invocation_id": "a" })));
         assert!(verified(UnitAction::Restart, &before, &json!({ "active_state": "active", "invocation_id": "b" })));
         assert!(verified(UnitAction::Stop, &before, &json!({ "active_state": "inactive" })));
+    }
+
+    /// Review 6323590102 (main.rs:1024): a lookup that read the pending record before its worker published the final
+    /// result returns that final result, not `uncertain`; a record still pending on the second read stays uncertain.
+    #[test]
+    fn a_final_result_published_during_the_lookup_wins_over_uncertain() {
+        let mut store = Store { schema: String::new(), recent: vec![op("op-00000003", "boot-a"), op("op-00000004", "boot-a")] };
+        assert!(reconcile(&mut store, Some(false), "boot-a", |_| false));
+        let mut done = op("op-00000003", "boot-a");
+        done.state = "final".into();
+        done.outcome = Some("succeeded".into());
+        let fresh = Store { schema: String::new(), recent: vec![done, op("op-00000004", "boot-a")] };
+        prefer_final(&mut store, &fresh);
+        assert_eq!((store.recent[0].state.as_str(), store.recent[0].outcome.as_deref()), ("final", Some("succeeded")));
+        assert_eq!(exit_for(&store.recent[0]), 0);
+        assert_eq!(store.recent[1].state, "uncertain");
     }
 
     #[test]

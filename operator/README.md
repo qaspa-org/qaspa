@@ -97,7 +97,7 @@ artifact with another `state_dir` would find these shared paths without its own 
 | `qaspa-operator journal [--lines N≤500] [--service node\|bridge]` | none (journal access) | bounded journal tail |
 | `sudo qaspa-operator bridge setup [--op-id ID] [--detach]` | root | own the Bridge unit for the installed artifact (section 6); never starts it |
 | `qaspa-operator op [--id ID]` | none | a retained operation; an unknown or expired ID executes nothing (exit 6) |
-| `sudo qaspa-operator act start\|stop\|restart [--service node\|bridge] [--op-id ID] [--detach]` | root | lifecycle under the host lock; restart never starts a stopped unit; start/restart succeed only if the new invocation is still active and settled after the readiness wait; an unverified node identity is reported separately (`rpc_ready_after_ms: null` and the message), not as a lifecycle failure |
+| `sudo qaspa-operator act start\|stop\|restart [--service node\|bridge] [--op-id ID] [--detach]` | root | lifecycle under the host lock; restart never starts a stopped unit (`systemctl try-restart`); start/restart succeed only if the new invocation is still active and settled after the readiness wait; an unverified node identity is reported separately (`rpc_ready_after_ms: null` and the message), not as a lifecycle failure |
 | `sudo qaspa-operator config set K=V… --base-revision REV [--restart] [--service node\|bridge] [--op-id ID] [--detach]` | root | validate, save atomically, optionally restart a running unit |
 | `sudo …/qaspa-operator install --from DIR --expect-seal S --expect-commit C [--op-id ID]` | root | install or resume from a verified extraction |
 | `sudo qaspa-operator update --artifact TAR --expect-seal S --expect-commit C [--op-id ID] [--detach]` | root | update the owned instance to another sealed artifact (section 5) |
@@ -149,7 +149,9 @@ appears twice there, or a unit that does not take an editable flag from its vari
 (hidden override). Unknown keys, invalid values and bootstrap-only keys are rejected before anything is written.
 A stale `--base-revision` is a recorded conflict that changes nothing. Without `--restart` the change is saved and
 `restart_required` becomes true; with `--restart` a running unit is restarted and the result succeeds only when the
-running values equal the saved ones; a stopped unit stays stopped. No hot reload.
+running values equal the saved ones; a stopped unit stays stopped. Values that are already saved are not written
+again, but `--restart` still restarts a running unit whose running values differ from them; a unit whose state is
+neither running nor stopped is not restarted and the result is `uncertain`. No hot reload.
 
 ## 5. Update A → B
 
