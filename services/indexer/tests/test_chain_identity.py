@@ -482,3 +482,42 @@ def test_other_error_responses_are_still_returned_to_the_caller():
     c = client(VspcError("one"), FakeNode("two"))
     response = asyncio.run(c.request("getVirtualSelectedParentChainFromBlockRequest", {}))
     assert response["getVirtualSelectedParentChainFromBlockResponse"]["error"] == {"message": "x"}
+
+
+class BodylessNode(FakeNode):
+    """Verified like any other endpoint, but serves getBlocks successfully without a block body it does not store."""
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == "getBlocksRequest":
+            self.served = getattr(self, "served", 0) + 1
+            return {"getBlocksResponse": {"node": self.kaspad_host, "complete": False}}
+        return await super().request(command, params, timeout, retry)
+
+
+def complete(response):
+    return response.get("getBlocksResponse", {}).get("complete", True)
+
+
+def test_a_verified_response_missing_required_data_moves_to_another_verified_endpoint():
+    """
+    Regression: a successful response is accepted from the first verified endpoint even when the caller finds a
+    required block body missing; only an error moved an operation elsewhere. Now the same bounded operation asks
+    another verified endpoint, and returns the complete response.
+    """
+    first, second = BodylessNode("pruned"), FakeNode("archive")
+    c = client(first, second)
+    response = asyncio.run(c.request("getBlocksRequest", {"lowHash": ANCHOR}, complete=complete))
+    assert response["node"] == "archive"
+    assert first.served == 1 and (first.state, second.state) == ("ok", "ok")  # still verified, not refused
+
+
+def test_when_no_verified_endpoint_serves_it_complete_the_last_verified_response_is_returned():
+    """Every verified endpoint is asked once (no repeat of an endpoint already asked); the caller records the gap."""
+    first, second = BodylessNode("a"), BodylessNode("b")
+    c = client(first, second)
+    response = asyncio.run(c.request("getBlocksRequest", {"lowHash": ANCHOR}, complete=complete))
+    assert response["getBlocksResponse"] == {"node": "b", "complete": False}
+    assert (first.served, second.served) == (1, 1)
+    alone = client(BodylessNode("only"))
+    assert asyncio.run(alone.request("getBlocksRequest", {}, complete=complete))["getBlocksResponse"]["node"] == "only"
+    assert alone.kaspads[0].served == 1

@@ -80,7 +80,7 @@ class FakeClient:
         self.blocks = list(blocks)
         self.chain = chain
 
-    async def request(self, command, params=None, timeout=60):
+    async def request(self, command, params=None, timeout=60, complete=None):  # one source: nothing to fail over to
         if command == "getBlocksRequest":
             hashes = [h(n) for n, _ in self.blocks]
             low = params["lowHash"]

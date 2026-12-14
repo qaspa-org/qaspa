@@ -223,14 +223,19 @@ class KaspadMultiClient(object):
             if network != identity[0]:
                 raise SessionChanged(f"peer {answering} reports network {network}, index network {identity[0]}")
 
-    async def _operation(self, what, body, timeout=60):
+    async def _operation(self, what, body, timeout=60, complete=None):
         """
         body(request) on one new stream of a verified session, after _check_peer on that same stream, and only if no
         classification published another state or session for the endpoint meanwhile. Otherwise everything read is
         discarded and the whole operation is retried on a new stream (bounded, with backoff); then it fails closed.
+
+        complete(result) False: the verified endpoint answered without data the caller requires (e.g. a block body it
+        does not store). Within the same bounded attempts another verified endpoint is tried, untried ones first; once
+        none is left untried, the last such verified result is returned and the caller handles what is missing.
         """
         tried = []  # endpoints whose attempt failed: the next attempt prefers another verified endpoint
         rejected = None  # the last error response an attempt received, if any
+        incomplete = None  # the last verified result that lacked required data, if any
         for attempt in range(ATTEMPTS):
             if attempt:
                 await asyncio.sleep(RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1))
@@ -241,11 +246,11 @@ class KaspadMultiClient(object):
                     result = await body(stream.request)
                 if getattr(k, "generation", None) != generation or k.state != "ok":
                     raise SessionChanged(f"kaspad {k.kaspad_host}:{k.kaspad_port} was reclassified")
-                endpoint = f"{k.kaspad_host}:{k.kaspad_port}"
-                if endpoint != self._active:  # the source in use changed: say which one served a verified operation
-                    self._active = endpoint
-                    _logger.info("Using kaspad %s (session %s, first verified operation: %s)", endpoint, session, what)
-                return result
+                if complete is None or complete(result):
+                    return self._served(k, session, what, result)
+                incomplete = (k, session, generation, result)
+                _logger.warning("kaspad %s:%s served %s without data it requires; trying another verified endpoint",
+                                k.kaspad_host, k.kaspad_port, what)
             except SessionChanged as exc:
                 _logger.warning("kaspad %s:%s changed during %s (%s); reverifying", k.kaspad_host, k.kaspad_port,
                                 what, exc)
@@ -258,12 +263,31 @@ class KaspadMultiClient(object):
                                 k.kaspad_port, what, exc)
             tried.append(k)
             await self.initialize_all()
+            if incomplete is not None and not any(
+                    getattr(c, "state", None) == "ok" and c not in tried for c in self.kaspads):
+                break  # every verified endpoint was asked
+        if incomplete is not None:
+            k, session, generation, result = incomplete
+            # no verified endpoint served it complete: the caller sees what is missing, if the endpoint that served
+            # this result is still the verified session it was read from
+            if getattr(k, "generation", None) == generation and k.state == "ok":
+                return self._served(k, session, what, result)
         if rejected is not None:  # every attempt was answered with an error: the caller sees the last one
             raise NoAvailableKaspadError(f"No verified kaspad served {what}: {rejected}")
         raise NoAvailableKaspadError(f"No stable verified kaspad for {what} ({self.status or 'session_changed'})")
 
-    async def request(self, command, params=None, timeout=60):
-        """One response, read on a stream whose peer was checked as the verified session first; else fail over."""
+    def _served(self, k, session, what, result):
+        endpoint = f"{k.kaspad_host}:{k.kaspad_port}"
+        if endpoint != self._active:  # the source in use changed: say which one served a verified operation
+            self._active = endpoint
+            _logger.info("Using kaspad %s (session %s, first verified operation: %s)", endpoint, session, what)
+        return result
+
+    async def request(self, command, params=None, timeout=60, complete=None):
+        """
+        One response, read on a stream whose peer was checked as the verified session first; else fail over. With
+        complete, a successful response it rejects also moves to another verified endpoint (see _operation).
+        """
         if self.status:
             # No endpoint was usable at the last pass. Lagging, unknown and unavailable states are transient:
             # reclassify before refusing, so an endpoint that has caught up is verified and used again.
@@ -276,7 +300,7 @@ class KaspadMultiClient(object):
                 if error:
                     raise ErrorResponse(error.get("message", error) if isinstance(error, dict) else error)
             return response
-        return await self._operation(command, body, timeout=timeout)
+        return await self._operation(command, body, timeout=timeout, complete=complete)
 
     async def notify(self, command, params, callback):
         return await self.__get_kaspad().notify(command, params, callback)

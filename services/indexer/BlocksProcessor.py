@@ -162,13 +162,16 @@ class BlocksProcessor(object):
         """
         low_hash = start_point
         while True:
+            # a page missing a required body is not served complete: another verified endpoint is asked for it
             resp = await self.client.request("getBlocksRequest",
                                              params={
                                                  "lowHash": low_hash,
                                                  "includeTransactions": True,
                                                  "includeBlocks": True
                                              },
-                                             timeout=60)
+                                             timeout=60,
+                                             complete=lambda r, low=low_hash: self._page_gap(
+                                                 r["getBlocksResponse"], low, start_point) is None)
             error = resp["getBlocksResponse"].get("error")
             if error:
                 # Not an idle poll: e.g. a replacement node that does not know this page's lowHash (raw ingestion runs
@@ -180,8 +183,8 @@ class BlocksProcessor(object):
             if not self.synced:
                 daginfo = await self.client.request("getBlockDagInfoRequest", {})
 
-            # go through each block and yield, ancestors first (see _topological)
-            gap = None
+            # go through each block and yield, ancestors first (see _topological), up to the first missing body
+            gap = self._page_gap(resp["getBlocksResponse"], low_hash, start_point)
             for i, _ in _topological(resp["getBlocksResponse"]):
 
                 if not self.synced:
@@ -194,16 +197,13 @@ class BlocksProcessor(object):
                 if _ == low_hash and _ != start_point:
                     continue
 
+                if _ == gap:
+                    # A required body is missing on every verified endpoint: stop before it (later blocks in this
+                    # order may be its descendants) and request the same page again; low_hash does not move past it.
+                    break
                 block = resp["getBlocksResponse"]["blocks"][i]
-                if _body_unavailable(block):
-                    if self._body_stored(_):
-                        continue  # proven earlier (its appearances are stored or queued): nothing new to stage
-                    if not (_ == start_point and self._partial_history_anchor(_)):
-                        # A required body is missing: stop before it (later blocks in this order may be its
-                        # descendants) and request the same page again; low_hash does not move past the gap.
-                        gap = _
-                        break
-                    # the start of a partial history: its header anchors the range, its body is before the range
+                if _body_unavailable(block) and self._body_stored(_):
+                    continue  # proven earlier (its appearances are stored or queued): nothing new to stage
 
                 # yield blockhash and it's data
                 yield _, block
@@ -223,6 +223,20 @@ class BlocksProcessor(object):
             if self.synced:
                 _logger.debug(f'Waiting for the next blocks request. ({len(self.blocks_to_add)}/{CLUSTER_SIZE_SYNCED})')
                 await asyncio.sleep(CLUSTER_WAIT_SECONDS)
+
+    def _page_gap(self, page, low_hash, start_point):
+        """
+        The first block of a getBlocks page, ancestors first, whose body is required but not served, or None. A body
+        is not required if it was proven earlier (_body_stored) or for the start of a partial history: its header
+        anchors the range, its body is before the range.
+        """
+        for i, block_hash in _topological(page):
+            if block_hash == low_hash and block_hash != start_point:
+                continue  # processed with the previous page
+            if (_body_unavailable(page["blocks"][i]) and not self._body_stored(block_hash)
+                    and not (block_hash == start_point and self._partial_history_anchor(block_hash))):
+                return block_hash
+        return None
 
     def _body_stored(self, block_hash):
         """Its body was observed: a valid body holds a coinbase, so an appearance is stored or queued for it."""

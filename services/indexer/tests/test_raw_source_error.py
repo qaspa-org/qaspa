@@ -25,7 +25,7 @@ class Client:
     def __init__(self, *responses):
         self.responses, self.low_hashes = list(responses), []
 
-    async def request(self, command, params=None, timeout=60):
+    async def request(self, command, params=None, timeout=60, complete=None):  # one source: nothing to fail over to
         if command == "getBlockDagInfoRequest":
             return {"getBlockDagInfoResponse": {"tipHashes": []}}
         assert command == "getBlocksRequest"

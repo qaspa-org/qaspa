@@ -90,7 +90,7 @@ class PlanNode:
                 "acceptedTransactionIds": [{"acceptingBlockHash": b, "acceptedTransactionIds": ids}
                                            for b, ids in added]}
 
-    async def request(self, command, params=None, timeout=60):
+    async def request(self, command, params=None, timeout=60, complete=None):  # one source: no failover
         if command == "getBlocksRequest":
             hashes = [h(n) for n in self.observed]
             names = self.observed[hashes.index(params["lowHash"]):] \
@@ -1096,10 +1096,10 @@ def header_only(name):
 def count_get_blocks(node):
     calls, request = [], node.request
 
-    async def counted(command, params=None, timeout=60):
+    async def counted(command, params=None, timeout=60, complete=None):
         if command == "getBlocksRequest":
             calls.append(params["lowHash"])
-        return await request(command, params, timeout)
+        return await request(command, params, timeout, complete)
     node.request = counted
     return calls
 
@@ -1159,6 +1159,85 @@ def test_header_only_anchor_of_a_partial_history_is_its_boundary_not_a_gap(monke
     assert st["blocks"] == {h("B1"), h("B2"), h("B3")}  # the anchor header, for endpoint verification
     assert st["appearances"] == {(h("pay"), h("B2"))}  # no appearance is invented for the anchor
     assert (st["incomplete"], KeyValueStore.get(KeyValueStore.RAW_GAP_KEY)) == ("", None)
+
+
+class PrunedBodyEndpoint(Endpoint):
+    """A synced, verified endpoint that keeps only the headers of `pruned`: getBlocks serves them header-only."""
+
+    def __init__(self, node, name, pruned=(), **kwargs):
+        super().__init__(node, name, **kwargs)
+        self.pruned, self.pages = {h(n): n for n in pruned}, []  # pages: lowHash of every getBlocks it served
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        response = await super().request(command, params, timeout, retry)
+        if command == "getBlocksRequest":
+            self.pages.append(params["lowHash"])
+            page = response["getBlocksResponse"]
+            page["blocks"] = [header_only(self.pruned[b]) if b in self.pruned else block
+                              for b, block in zip(page["blockHashes"], page["blocks"])]
+        return response
+
+
+def sources(*endpoints):
+    """The real verified multi-endpoint client over the given endpoints, bound to the index identity."""
+    c = KaspadMultiClient([])
+    c.kaspads, c.identity, c.stored_block = list(endpoints), KeyValueStore.anchor, KeyValueStore.block_stored
+    c.expected_genesis = GENESIS
+    asyncio.run(c.initialize_all())
+    return c
+
+
+def test_a_body_missing_on_one_verified_endpoint_is_fetched_from_another(node):
+    """
+    Regression (P1 on 930ada68): a synced pruned endpoint A is verified on header-only evidence and serves a successful
+    getBlocks page with B2dup header-only. The operation preferred A every time and only an error moved it elsewhere,
+    so the raw walk re-read A's incomplete page forever while archive B held the body. A page missing a required body
+    now moves the same bounded operation to another verified endpoint; the gap is cleared only by the stored body.
+    """
+    node.observed = ["B1", "B2", "B2dup", "B3", "B4"]
+    node.select(CHAIN_SPEND)
+    pruned, archive = PrunedBodyEndpoint(node, "pruned", pruned=("B2dup",)), PrunedBodyEndpoint(node, "archive")
+    archive.up = False  # first only the pruned endpoint is verified: the gap is recorded as before
+    client = sources(pruned, archive)
+    assert (pruned.state, archive.state) == ("ok", "unavailable")
+    gap = lambda: KeyValueStore.get(INCOMPLETE_KEY) == KeyValueStore.RAW_GAP_REASON  # noqa: E731
+    run_indexer(client, lambda: durable_cursor() == h("B2") and gap())
+    st = snapshot()
+    assert (st["blocks"], st["cursor"]) == ({h("B1"), h("B2")}, h("B2"))
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2"))}
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == h("B2dup")
+    assert archive.pages == []
+
+    archive.up = True  # the archive comes back; the pruned endpoint is still verified and listed first
+    run_indexer(client, lambda: durable_cursor() == h("B4") and KeyValueStore.get(INCOMPLETE_KEY) == "")
+    assert archive.pages and set(archive.pages) <= {h("B2"), h("B4")}  # the archive served the page at the gap
+    assert set(pruned.pages) <= {GENESIS, h("B2"), h("B4")}  # nobody was asked past the gap
+    st = snapshot()
+    assert st["blocks"] == {h(n) for n in node.observed}
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("pay"), h("B2dup")),
+                                 (h("spend"), h("B4"))}
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == ""  # cleared with the durable body
+    assert capabilities()["accepted_transactions"] == "complete"
+    check(node)
+
+
+def test_a_body_missing_on_every_verified_endpoint_stays_a_recorded_gap(node):
+    """Every verified endpoint is asked for the body; when none serves it, the walk waits at the verified boundary."""
+    node.observed = ["B1", "B2", "B2dup", "B3", "B4"]
+    node.select(CHAIN_SPEND)
+    first, second = (PrunedBodyEndpoint(node, n, pruned=("B2dup",)) for n in ("first", "second"))
+    client = sources(first, second)
+    gap = lambda: KeyValueStore.get(INCOMPLETE_KEY) == KeyValueStore.RAW_GAP_REASON  # noqa: E731
+    run_indexer(client, lambda: durable_cursor() == h("B2") and gap())
+    first.pages, second.pages = [], []
+    run_indexer(client, lambda: len(first.pages) >= 3)  # a restart polling repeatedly from the cursor
+    assert set(first.pages) == set(second.pages) == {h("B2")}  # both asked, never past the gap
+    assert len(second.pages) >= len(first.pages) - 1  # each poll asks the second one too, then stops (bounded)
+    st = snapshot()
+    assert (st["blocks"], st["cursor"], st["incomplete"]) == ({h("B1"), h("B2")}, h("B2"), "raw_body_unavailable")
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2"))}
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == h("B2dup")
+    assert capabilities()["accepted_transactions"] == "incomplete"
 
 
 # the reported reason is the most specific over both endpoints: wrong chain > pruned history > lag > outage
