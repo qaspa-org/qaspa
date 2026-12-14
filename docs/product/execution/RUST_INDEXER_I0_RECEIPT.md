@@ -463,3 +463,203 @@ The implementation adds are 860 lines against the 500–850 re-estimate (I0.6), 
 **NOT RUN / not claimed:** Linux x86_64 or the pinned 1.96.0 toolchain (host 1.98.1 only); any raw, acceptance or mapper write (the binary stops before them until I2/I3); `recycle` after a loss while pooled and concurrent pooled connections; `ConsensusInTransitionalIbdState`; the Python and Rust writers running against one DB at the same time as processes (only the lock id is shared and tested with a raw session); old/new mixed-version reset via `pilot.sh`; the F/test baseline refresh against the merged #55 (owner: before I2).
 
 **Open for the owner:** (1) `ADDRESS_PROFILE` is now required by the Rust writer, but `run.sh`/`integrated.sh` do not pass it to the indexer and `release.py` CONFIG_INPUTS lists it for `api` only (I5 change, or accept a default). (2) `ENABLE_STEALTH_INDEXING` must be explicitly `false`; absent means true in Python, so an env without it is refused (D3 still open). (3) A non-PQ node is classified `unknown_identity` (no PQ identity fields) rather than `wrong_chain`; both are refused. (4) Fencing without a lock refuses, where Python was a no-op.
+
+## I2 implementation receipt (slices I2.1–I2.4)
+
+**Owner decisions, 14 December 2026.**
+- I2 starts now, without waiting for #55 to merge (same override as I1; D1 timing). The final refresh against the squash-merged #55 still happens later.
+- The I1 open questions are resolved:
+  1. `ADDRESS_PROFILE` stays required by the Rust writer, and a missing value is refused. Passing it from `run.sh`/`integrated.sh`/`release.py` is I5 work.
+  2. `ENABLE_STEALTH_INDEXING` must be explicitly `false`, and a missing value is refused. D3 is still open.
+  3. A non-PQ node labelled `unknown_identity` is accepted.
+  4. A write without the writer lock is refused. This is stricter than Python, and the owner confirmed it.
+  5. The I1 implementation size of 860 LOC (about 1 % over the envelope) is accepted.
+
+**Baseline refresh for the parts I2 touches.** This was reconciled against the then-current #55 head `origin/mvp/services-recovery` = `140ec102a1bb0ccbc9e3abc608b2a277d0db8864`. I1 had read #55 at `04b6ae33`, which is an ancestor of `140ec102`. The comparison used `git diff 04b6ae33 140ec102 -- services/indexer services/api/db`: 11 files, +436/−18. No migration changed: `services/api/db` has no diff, so Goose stays at 001–004 and the writer range is `4..=4`.
+
+| #55 change since `04b6ae33` | Python files | Disposition in I2 |
+|---|---|---|
+| `930ada68`/`4f9e9bc8`: a header-only getBlocks block is never archived as a full observation. It adds the vars key `raw_body_unavailable_block` and the coverage reason `raw_body_unavailable` | `BlocksProcessor.py` (`_body_unavailable`, `_body_stored`, `_partial_history_anchor`, `_report_raw_gap`, gap clear in `commit_all`), `helper/KeyValueStore.py` (`RAW_GAP_KEY`, `lock_coverage`), `VirtualChainProcessor.py` (reads the key under the coverage lock) | Raw side **ported**: the walk in I2.2, the report and clear in I2.3/I2.4. The acceptance-side read, which keeps `coverage_acceptance` at `raw_body_unavailable` while the key is set, is **I3** |
+| `7960cb98`/`08990de5`: a getBlocks error response fails over to another verified endpoint; if every endpoint rejects it, the source is lost | `kaspad/KaspadMultiClient.py` (`FAILOVER_ON_ERROR`, `ErrorResponse`) | **Ported** in I2.2 (`with_failover`, `KaspadManager::retire`) |
+| `00fba229`/`de488652`: SIGTERM stores the queued cluster, then makes at most one bounded acceptance attempt | `SourceFollower.py` (`shutdown`), `main.py` | Raw part **ported** in I2.4: the staged cluster is stored, also while a request is in flight. The bounded acceptance attempt is **I3/I4.2** |
+| #99/#97 merges (`0dff0286`, `1503c9f3`, `614d348e`) | `tests/test_live_api.py` only (landing-DAG readiness, live activity) | Black-box live tests with no writer change. Reused in I6 |
+
+New Python tests at `140ec102` that map to I2:
+- `test_raw_source_error.py`: 4 header-only tests.
+- `test_recovery_db.py`: 2 header-only tests.
+- `test_chain_identity.py`: 3 getBlocks failover tests.
+- `test_shutdown.py`: 3 tests. Their raw part is covered here; the rest is I3/I4.
+
+The test ledger count (152 at I0) is historical. #55 is still open, so this refresh is not the final merged baseline.
+
+**What I2 does not do.**
+- No acceptance. No chain flags, spend, UTXO, address or stealth projection, and no `vspc_last_start_hash` write: that is I3.
+- No mapper pass: that is I4.
+- No Goose migration, schema, Go, Socket.IO or root `Cargo.toml`/`Cargo.lock` change. The nested `Cargo.lock` gains only `clap`/`hex` as dev-dependencies of `mapping`.
+- The binary now runs raw ingestion from the durable cursor instead of stopping before it. With no acceptance, nothing it writes clears a coverage gap: `backfill_in_progress` and the source gaps stay, so readiness stays honest.
+
+**Test environment.**
+- Host: macOS arm64, `rustc 1.98.1` (Homebrew). The pinned 1.96.0 is not applied on the host.
+- Database: a disposable `postgres:15-alpine` container on loopback `127.0.0.1:55432`, removed afterwards.
+- DB-backed tests are `#[ignore]` without `QASPA_TEST_DATABASE_URL` and were run with `-- --include-ignored`.
+- **Old-behaviour evidence.** The upstream raw code writes the upstream layout and cannot run against the Goose schema, so no new test was executed against the literal upstream code. Instead:
+  - **Mutation runs** re-introduced the old or wrong behaviour into the new code. Each named test failed, and the files were restored byte for byte afterwards.
+  - The other tests are marked **by construction**: they assert values that the upstream source provably produced differently. The upstream line is cited in each test comment.
+
+### I2.1 Field mapping and SQL bindings (`adf88b05`)
+
+| Change | Where | F / review row |
+|---|---|---|
+| Qaspa row models replace upstream's BYTEA/composite-array models: `Block`, `BlockParent` (+`parent_level`), `Transaction` with its `TransactionInput`/`TransactionOutput` rows, and `TransactionBlock` (appearance). The `types/{blue_work,nonce,payload}` wrappers are deleted | `database/src/models/*` | F19–F24, F27; storage A (I0.5) |
+| `map_block`: lowercase-hex hashes, `blue_work` as the node's gRPC `{:x}`, the exact u64 nonce bound as `NUMERIC(20,0)`, verbose difficulty and selected parent, and checked conversions. Missing verbose data is an error, where upstream used `expect`. `map_block_parents`: every level with `parent_level`; a parent repeated on a higher level keeps its first level (upstream kept level 0 only) | `mapping/src/blocks.rs` | F19, F20, B14 |
+| `map_transaction`: verbose `hash`, verbose `compute_mass` (zero is stored; upstream stored NULL), full 40-hex subnetwork (upstream compressed it, NULL for native), payload bytes (`b""` known empty), and `version`/`lock_time`/`gas` = 0 as Python writes them. Outputs: checked amount, script bytes, `script_version`, `script_type` (Python `normalize_script_type`, label for label), and the canonical address **with** prefix, or none when the node sends no output verbose data (no unwrap). Inputs: INT indexes, signature script, `sig_op_count`, `sequence` (BIGINT, checked) | `mapping/src/transactions.rs`, `lib.rs` (`MappingError`, `checked`) | F21–F27, B15; review 4906506357 |
+| The raw mapper takes no field exclusions (`--exclude-fields`/`--disable` are refused since I1.1) | `mapping/src/mapper.rs` | F03 |
+| SQL bindings on the caller's transaction, chunked below 65,535 binds:<br>• `insert_blocks`: `ON CONFLICT (hash) DO UPDATE` of the observed columns only. It never deletes, which would cascade to appearances and parents, and keeps `is_chain_block` and the miner columns.<br>• `insert_block_parents` (`DO NOTHING`).<br>• `select_transaction_payloads`.<br>• `fill_transaction_payload` (`WHERE payload IS NULL`).<br>• `insert_new_transactions` with outputs and inputs, in the given order (BIGSERIAL ids).<br>• `insert_transaction_blocks` (`DO NOTHING`) | `database/src/query/insert.rs`, `lib.rs`/`query/mod.rs` visibility | F17, F21, F24/F41, F-payload |
+| Removed: upstream block worker, transaction worker (with its VCP wait), the composite `insert_txs`, and the pool-level block/parent/transaction inserts. V2 acceptance no longer writes transaction rows (F-payload: raw bytes only from getBlocks) | `process_blocks.rs`, `process_transactions.rs`, `accept_transactions.rs`, `client.rs`, `main.rs` (unreached `start_processing`) | B03, B08, U13; review 4906506342/53 |
+
+| Test | Old behaviour |
+|---|---|
+| `mapping::tests::test_block_fields_match_the_python_row` | By construction: upstream stored the nonce as 8 BYTEA bytes and `blue_work` as BYTEA |
+| `…::test_parents_of_every_level_keep_their_first_level` | By construction: upstream `parents_by_level[0]` only |
+| `…::test_compact_pq_output_keeps_script_bytes_version_and_class` (Core corpus key 0 address and script) | By construction: `payload_to_string()` dropped `qaspa-dev1`, and no script version was stored |
+| `…::test_coinbase_subnetwork_matches_node_encoding` | By construction: upstream `compress_subnetwork_id` → `01`, native → NULL |
+| `…::test_transaction_fields_and_payload_observation` | By construction: upstream mapped mass 0 and empty payload to NULL |
+| `…::an_output_without_an_address_is_non_standard_without_an_address` | By construction: upstream `unwrap()` on output verbose data panicked |
+| `…::test_script_type_mapping` | Port of Python `normalize_script_type` |
+| `…::test_exact_integers_are_checked_never_wrapped_and_missing_data_is_refused` | By construction: upstream `as i64`/`as i16` wrapped; `expect` panicked |
+| PG `tests/raw.rs::numeric_and_optional_fields_roundtrip_exactly`: `nonce::text` = u64 max − 7, blue work, difficulty, parent levels, payload bytes / `b""` / NULL, `script_type::text`, address, id order = given order, a 3,739-byte signature script. A re-observed block keeps `is_chain_block` and `miner_address`. Appearances are not duplicated | Mutation M4 below (delete-then-insert) fails it |
+
+LOC (nonblank, `git diff`, lockfile excluded): implementation **+373/−948**, tests **+406**, manifests +4.
+
+### I2.2 Raw getBlocks walk and one staged work item (`22e8353e`)
+
+| Change | Where | F / review row |
+|---|---|---|
+| `RawWalk`/`walk_page`, a port of Python `blockiter`:<br>• One page is one call on one verified connection.<br>• The page must name exactly the blocks it serves, each with verbose data. Otherwise it is a lost source ("invalid getBlocks response"), never stored.<br>• Blocks are handed out in stable blue-work order, ancestors first (`_topological`).<br>• The continuation is the last hash in the **node's** order.<br>• The previous page's last block is skipped.<br>• A block served without its body (`isHeaderOnly`, or no transactions) stops the page before it, with no `low_hash` advance. Exceptions: its body is already stored or staged (skip it), or it is the start of a partial history (stage its header).<br>• An empty or single-hash page is an idle poll.<br>• The tip check uses `tipHashes[0]` | `indexer/src/blocks/fetch_blocks.rs` | F15, F16, B02; #55 930ada68 |
+| `with_failover`: 3 attempts with 0.3 s doubling, as Python `_operation`. A transport failure retries on a newly admitted connection. An error response (`is_connected()` after the error) retires that endpoint (`KaspadManager::retire`: the next admission starts at the following endpoint) and tries another. If every attempt was rejected, the lost source carries the last node error. With no admitted endpoint it fails at once with its state. `PoolSource` is the production `RawSource` on the I1.2 pool | `fetch_blocks.rs`, `kaspad/src/manager.rs` | F10, F11, F13; #55 7960cb98 |
+| `RawCluster::add_block`: one work item, a block with its transactions (Python `__add_block_to_queue` + `__add_tx_to_queue`):<br>• A block staged again replaces its earlier staging.<br>• The first observation of a transaction is kept, and every appearance is kept.<br>• A payload that contradicts the staged one, or an unmappable block, is refused with the cluster unchanged | `indexer/src/blocks/process_blocks.rs` | F17, F21, F-payload |
+| Removed: upstream block cache, the blocks/transactions `ArrayQueue`s, the sync-lag probe, the checkpoint thread (`process_checkpoints`) and the `block_checkpoint` writer | `fetch_blocks.rs`, `checkpoint.rs`, `vars.rs`, `main.rs` | B04, B08; review X1/X2, X3 |
+
+The fetcher and the raw unit are now one task. Fetch and DB write do not overlap, which is also how Python works. The count bound is the cluster size (3,600 before sync, 5 after). Upstream's concurrent fetch/insert pipelining is dropped; its throughput effect is G6.
+
+| Test (`tests/walk.rs`, no DB) | Old behaviour |
+|---|---|
+| `test_error_response_raises_a_source_error_instead_of_idling`, `test_successful_empty_response_is_still_an_idle_poll` (Python ports) | By construction: upstream logged the error, slept 5 s and retried the same `low_hash` forever |
+| `test_header_only_block_stops_the_walk_until_its_body_is_served`, `test_empty_body_without_the_header_only_flag_is_not_a_full_observation`, `test_partial_anchor_and_already_stored_bodies_do_not_stop_the_walk`, `test_header_only_start_of_a_genesis_history_is_a_gap` (Python ports) | **Mutation M-I2.2a**: `body_unavailable` → `false`, as upstream had no check. The 4 tests fail |
+| `test_anticone_order_and_rpc_continuation_are_kept_apart` | **Mutation M-I2.2b**: continuation = last sorted block. Fails |
+| `an_inconsistent_page_is_a_lost_source_never_stored` (swapped hashes, missing verbose data, short hash list) | By construction: upstream did not check; it would `unwrap` verbose data later |
+| `test_a_getblocks_error_response_moves_to_another_verified_endpoint`, `test_getblocks_rejected_by_every_endpoint_fails_closed_with_the_node_error` (Python ports) | By construction. `KaspadManager::retire` (1 line) is by construction too: no unit test, since a `VerifiedNode` needs a live gRPC connection |
+| `test_duplicate_appearance_is_staged_once_per_block_and_keeps_every_block` | By construction: the upstream moka tx cache dropped the later block relation |
+| `test_conflicting_payload_in_the_queue_is_refused_and_stages_nothing` | **Mutation M-I2.2c**: queued check removed. Fails |
+
+LOC: implementation **+315/−301**, tests **+200**.
+
+### I2.3 One fenced raw unit (`552c3795`)
+
+`RawCluster::commit` is Python `commit_all`. In one transaction:
+1. Blocks.
+2. Parents.
+3. Stored payloads of the cluster's transactions: a stored NULL is filled; contradicting bytes return `conflicting payload for stored transaction …` and roll back the whole cluster.
+4. New transactions with all their outputs and inputs (a stored transaction keeps its rows and acceptance state).
+5. Every appearance.
+6. `raw_last_block_hash`, plus `raw_body_unavailable_block` cleared if that block is in the cluster.
+7. Then `fence_write`, then commit.
+
+`Ok` is returned only after the commit; the caller clears the cluster then. Nothing monetary is written (F18). `StoredBodies` (staged or stored appearance) implements the walk's `_body_stored`. The new vars helpers are `get`/`set` (pub) and `RAW_GAP_KEY`/`RAW_GAP_REASON`. F04, F05, F17, F18, F21, F-payload; B03, Tβ02.
+
+| Test (`tests/raw.rs`, PG) | Old behaviour |
+|---|---|
+| `test_observed_transaction_has_no_monetary_effect` | By construction. The exact counts: 6 unaccepted transactions, 6 unspent outputs, 0 chain flags, 0 rows in `utxos`/`address_tx`/`stealth_outputs`/`tx_id_address_mapping`, no cursor |
+| `test_duplicate_delta_and_duplicate_appearance` (pay in B2 and in B3 of a later cluster: one row, one output, one input, two appearances; the same response again leaves every row byte-identical) | **M4** (blocks deleted and re-inserted on re-observation) fails it |
+| `test_crash_while_reobserving_accepted_blocks_keeps_their_rows` (acceptance state written as acceptance will write it; replay in other cluster boundaries leaves every row of every table identical; only raw progress moves) | **M4** fails it |
+| `test_crash_before_raw_commit`: the writer session is terminated before the commit, so the fence refuses and nothing is visible. The replacement writer stores the same cluster once. A failure in the middle of the unit (a stored payload conflict) leaves nothing of the cluster, including a new block | **M1** (no fence) and **M3** (no stored-conflict refusal) fail it |
+| `test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobservation`: coinbase payload bytes, known empty `b""`, a stored NULL filled, a never-accepted observed transaction with bytes, and contradicting bytes refused against the stored row with every row unchanged | **M2** (no NULL fill) and **M3** fail it |
+| `a_stored_gap_body_clears_the_raw_gap_and_raw_progress_never_moves_the_cursor` (also `StoredBodies`) | By construction |
+
+LOC: implementation **+97/−4**, tests **+215/−2**.
+
+### I2.4 Flush bounds, shutdown, source loss, raw gap, `main` wiring (`1d2d1b2b`)
+
+| Change | Where | F / review row |
+|---|---|---|
+| `run_raw` (Python `loop`):<br>• Stage every walked block.<br>• Store a full cluster (3,600, or 5 once synced), a partial cluster at an idle or gap poll, or once the oldest staged block waited 10 s.<br>• Pauses: idle poll 2 s, synced wait 4 s.<br>• The flush bound is therefore 10 + 2 + 4 s plus RPC time, with no wait for acceptance or a later block.<br>• A gap is reported once per block (`report_raw_gap`: `raw_body_unavailable_block` + `coverage_acceptance = raw_body_unavailable` in one fenced transaction) | `fetch_blocks.rs` (`RawTiming`), `vars.rs` | F16, B08, Tβ01; #55 930ada68 |
+| Stop: SIGTERM/SIGINT store the staged cluster and return, also while a page request is in flight (the request is dropped). `SignalHandler::pause` subscribes before checking the flag (X6 guard); `request_shutdown` is for tests | `fetch_blocks.rs`, `signal/src/signal_handler.rs` | F51; #55 00fba229 (raw part) |
+| Source loss:<br>• `run_raw` drops the staged cluster.<br>• `follow_raw` (Python `SourceFollower.run`/`reconnect`) records `coverage_acceptance = source_<state>`, pauses 1 s, re-checks the expected genesis, waits for a newly admitted endpoint (I1 `verified_node`), and resumes from `raw_start`.<br>• `raw_start` is the durable acceptance cursor (or bound history start), never `raw_last_block_hash`, plus the partial-history anchor. A refused observation or a failed write is fatal and exits nonzero | `main.rs`, `vars.rs` | F14, F17, B02/B05, §4.5 |
+| `main` runs `follow_raw` instead of the I1 stop. The unreached upstream `start_processing` remains only for the I3 acceptance adaptation | `main.rs` | — |
+
+| Test (`tests/raw_loop.rs`, PG + scripted source) | Mutation |
+|---|---|
+| `test_idle_tail_is_stored_without_later_blocks`: 3 blocks, then a quiet tip; stored, with no acceptance involved | **M-I2.4b** (no idle flush) fails it, plus 2 others |
+| `test_final_payment_is_applied_within_the_flush_bound` (raw part): endless traffic, never idle, never a full cluster; stored by age in < 2 s with a 300 ms bound | **M-I2.4a** (no age flush) fails it |
+| `a_full_cluster_is_stored_without_an_idle_poll` (synced, clusters of 2, next request hangs) | By construction |
+| `test_shutdown_stores_the_staged_cluster_while_a_request_is_in_flight` | **M-I2.4c** (no flush on stop) fails it |
+| `test_source_loss_drops_staged_work_and_resumes_from_the_durable_cursor` (also: `raw_start` ignores raw progress, follows `vspc_last_start_hash`, names the partial anchor) | **M-I2.4d** (store staged work of a lost source) fails it |
+| `test_header_only_body_is_not_archived_and_is_recovered_with_its_exact_appearances` (prefix stored; `low_hash` stays; key, coverage and aggregate set; body served later: block and both appearances stored, key cleared) | **M-I2.4e** (no gap report) fails it |
+
+LOC: implementation **+176/−4**, tests **+248**.
+
+**Live run (I2), macOS arm64, 14 December.**
+- **Fixture.** `kaspad` from `target/release` (built in I0.4 at `4c9fdea8`; identical to the branch outside `services/` and `docs/`), started fresh with `--pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed`, loopback scratch ports 36810/36811. `miner-agent` with real PoW, `--target-bps 1`, paying the Core corpus key 0 address. A disposable DB migrated to Goose 4. The indexer was the debug binary of the I2.4 tree, `KASPAD_HOST_1=127.0.0.1:36810`.
+- **Run 1 (empty DB).** The index was bound from genesis, the walk was synced at once, and clusters of 5 were stored.
+- **Source loss.** After about 45 s the node was stopped:
+  - `Lost the verified kaspad source (unavailable: … transport error); reconnecting from the durable cursor`.
+  - `coverage_acceptance=source_unavailable`, `index_incomplete_reason=source_unavailable,backfill_in_progress`.
+  - The node was restarted 8 s later. Epoch 2 was admitted, the walk replayed from the durable cursor (genesis; no acceptance yet) with `0 new transactions, 0 new appearances` for every re-fetched cluster, then continued.
+- **Idle tail.** After the miner stopped, a partial cluster of 4 blocks was stored at the idle poll.
+- **SIGTERM.** `Shutdown complete: the staged blocks are stored.`
+- **Independent oracle.** A throwaway example (not committed; deleted afterwards) walked getBlocks from genesis with its own loop until the page holding the sink, and asserted that the sink stayed stable. It printed the expected rows with its own formatting, not the mapper's:
+  - every header field, blue work `{:x}`, nonce decimal, difficulty, selected parent;
+  - parents with their first level;
+  - every appearance;
+  - transactions: hash, subnetwork, payload hex, compute mass, block time;
+  - outputs: amount, script hex, version, class, address;
+  - inputs.
+
+  The matching SQL dump had 442 sorted rows on each side: 89 blocks, 88 parent links, 89 appearances, 89 transactions, 87 outputs. `diff` was **identical**. Also: 0 NULL payloads, 89 non-empty coinbase payloads, and 0 accepted / spent / chain-flag / `utxos` / `address_tx` / mapping rows.
+- **Run 2 (bound DB, node up, miner stopped).** Re-observed all 89 blocks (`re-fetched`, 0 new rows). The full row dump of blocks, transactions, outputs, inputs, appearances, parents and vars (excluding `raw_last_block_hash` and `created_at`) is **byte-identical** before and after. SIGTERM gave a clean stop.
+- **Cleanup.** Node, miner, indexer, scratch appdir and DB were removed afterwards; no listener was left on 36810/36811.
+
+**Results (host 1.98.1, disposable DB).**
+- `cargo test --workspace -- --include-ignored`: **71 passed, 0 failed**. That is 38 from I1 plus 33 new: mapping 8, walk 12, raw 7, raw_loop 6.
+- Plain `cargo test --workspace` (no DB): 35 passed, 36 ignored. The ignored ones are not counted.
+- `cargo clippy --workspace --all-targets`: one remaining warning, the upstream `save_vcp_checkpoint` `Result<_, ()>`, which is unreached and is I3.
+- rustfmt was applied to changed files only. Crate roots with unchanged children were not run.
+- Root `Cargo.toml`/`Cargo.lock` are unchanged.
+
+### I2 totals
+
+| Increment | Commit | Implementation (nonblank +/−) | Tests (+/−) |
+|---|---|---:|---:|
+| I2.1 | `adf88b05` | +373 / −948 | +406 / 0 |
+| I2.2 | `22e8353e` | +315 / −301 | +200 / 0 |
+| I2.3 | `552c3795` | +97 / −4 | +215 / −2 |
+| I2.4 | `1d2d1b2b` | +176 / −4 | +248 / 0 |
+| **I2** (`git diff 3462aa89 1d2d1b2b`) | | **+937 / −1,233** | **+1,067 / 0** |
+
+The implementation adds are inside the plan envelope (800–1,600) and the I0.6 re-estimate (900–1,400). Manifests: +4 (mapping dev-dependencies). Lockfile and docs are not counted.
+
+**NOT RUN / not claimed:**
+- A live ordinary PQ spend through the Rust raw path (3,739-byte signature script, chained spends). The live run had coinbase transactions only. The Linux x86_64 `pq_pay` signer was not rebuilt. Spends are covered only by the synthetic PG tests.
+- A live header-only block. It needs a header-only or pruned body state; only the scripted walk and PG tests cover it.
+- A live getBlocks error response with failover across two endpoints. Only the policy tests cover it; `retire` is by construction.
+- Linux x86_64 and the pinned 1.96.0 toolchain.
+- A V2 corroboration that disagrees with a stored payload: that is I3.
+- The acceptance side of `raw_body_unavailable` and the bounded final acceptance on SIGTERM: that is I3/I4.2.
+- Python and Rust writers on separate DBs over the same chain (G3/I6). The oracle above compares the Rust DB with the node only.
+- PQ witness byte bounds and any throughput figure (G6).
+- `ConsensusInTransitionalIbdState`.
+- Stealth rows F28–F30: `ENABLE_STEALTH_INDEXING=true` is refused, so they are not ported (D3 open).
+- The final F/test refresh against the squash-merged #55.
+
+**Deviations from Python, recorded:**
+1. A page whose hashes and bodies disagree, or a block without verbose data, is a lost source (retry on another endpoint). Python would raise a `KeyError` and crash.
+2. Once the tip is seen on a page, the synced cluster size applies to that whole page. Python switches mid-page. Only commit boundaries differ.
+3. Reconnect pauses 1 s and then polls admission every 5 s. Python doubles from 1 s to 30 s.
+4. A mapping refusal, a payload contradiction or a failed write is fatal and exits nonzero, as Python crashed. The launcher restarts the process, and it replays from the durable cursor.
+
+**Open for the owner:**
+1. `transactions.version`/`lock_time`/`gas` are written as 0, Python's model default, not the transaction's real values, for G3 parity. Should both writers keep that, or should both store the real values later (outside I2)?
+2. The typed gRPC client cannot represent an absent payload, since proto3 `""` decodes to an empty vector. The Rust raw path therefore always records a known payload, and NULL arises only from rows written earlier. Is that acceptable as the F-payload reading?
+3. A persistent payload contradiction or an unmappable node observation crash-loops the writer, like Python, instead of being recorded as a coverage gap. Keep that?
+4. The raw path is now one task, with fetch and insert sequential as in Python. Upstream's overlap is dropped until G6 measures whether it matters.
+5. Until I3, every restart re-walks raw from the history start, because no acceptance cursor moves. This is expected, but on a long chain it is a full re-observation.
