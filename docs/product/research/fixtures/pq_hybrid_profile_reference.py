@@ -12,6 +12,9 @@ import subprocess
 import tempfile
 import time
 
+if not __debug__:
+    raise SystemExit("Research verification requires assertions; disable Python optimization.")
+
 PROFILES = {1: (("ML-DSA-87", 2592, 4627),),
             2: (("ML-DSA-87", 2592, 4627), ("SLH-DSA-SHA2-192s", 48, 16224)),
             3: (("ML-DSA-87", 2592, 4627), ("SLH-DSA-SHA2-256s", 64, 29792))}
