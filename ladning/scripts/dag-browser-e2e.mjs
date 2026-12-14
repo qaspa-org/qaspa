@@ -128,19 +128,23 @@ try {
     const initialPreview=await verifyGraph(preview);
     if(name==="mobile"){
       const canvas=preview.locator(canvasSelector);
-      await canvas.scrollIntoViewIfNeeded();
-      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).touchAction),"pan-y");
+      await canvas.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+      await preview.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).pointerEvents),"none");
       const bounds=await canvas.boundingBox();
       assert(bounds&&bounds.height>100);
-      const x=bounds.x+bounds.width/2;
-      const y=Math.min(viewport.height-30,bounds.y+bounds.height*.7);
+      const x=bounds.x+bounds.width*.35;
+      const y=Math.min(viewport.height-35,bounds.y+bounds.height*.65);
+      assert(y>150&&y<viewport.height&&y>bounds.y,"swipe begins inside the visible graph preview");
+      assert(await preview.evaluate(({x,y})=>!!document.elementFromPoint(x,y)?.closest(".qaspa-dag__preview"),{x,y}),
+        "swipe hits the preview, not a header or overlay");
       const beforeScroll=await preview.evaluate(()=>window.scrollY);
       const cdp=await context.newCDPSession(preview);
       try{
         await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
-        for(let i=1;i<=5;i++){
+        for(let i=1;i<=8;i++){
           await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x,y:y-i*16}]});
-          await preview.waitForTimeout(20);
+          await preview.waitForTimeout(30);
         }
         await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
         await preview.waitForFunction(old=>window.scrollY>old+10,beforeScroll,{timeout:5000});
