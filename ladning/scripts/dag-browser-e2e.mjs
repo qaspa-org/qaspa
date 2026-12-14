@@ -182,9 +182,8 @@ try {
 
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),initialPreview.count,"node header did not change indexed count");
       assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345");
-      step=1; const started=Date.now(); wake(newBlock.hash);
+      step=1; wake(newBlock.hash);
       await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")!==old,first,{timeout:20_000});
-      assert(firstStepOneRequest >= started && firstStepOneRequest-started < 2500,"socket wake must request fresh index data before the three-second fallback");
       assert.equal(await activity.locator("tbody tr").count(),2);
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),"1,512,201");
       assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345");
@@ -265,7 +264,25 @@ try {
       assert(process.env.LIVE_DAG_START_MINING);
       outage=true; // prove the graph moves without a fresh REST snapshot
       await writeFile(process.env.LIVE_DAG_START_MINING,"ready\n");
-    }else { step=1;wake(dagFixture(step).blocks.at(-1).hash); }
+    }else {
+      // This is a new document: no earlier fixture hints have been sent to
+      // its socket. Start directly after a completed step-zero REST poll,
+      // so neither pending retries nor a nearly due fallback can pass.
+      for(let i=0;i<100&&joinedCount()!==1;i++)await page.waitForTimeout(30);
+      assert.equal(joinedCount(),1,"only the fullscreen fixture socket is subscribed");
+      const response=await page.waitForResponse(r=>r.url()===url+"/api/landing-dag"&&r.ok(),{timeout:10_000});
+      assert.equal(await response.finished(),null);
+      assert.equal(inFlight,0);
+      firstStepOneRequest=0;
+      step=1;
+      const started=Date.now();
+      wake(dagFixture(step).blocks.at(-1).hash);
+      await page.waitForFunction(({s,old})=>{
+        const raw=document.querySelector(s)?.dataset.renderedGraph;
+        return raw&&JSON.parse(raw).hashes.some(h=>!old.includes(h));
+      },{s:canvasSelector,old:initial.hashes},{timeout:20_000});
+      assert(firstStepOneRequest>=started&&firstStepOneRequest-started<2500,"socket wake must request fresh index data before the three-second fallback");
+    }
     await page.waitForFunction(({s,old})=>{
       const raw=document.querySelector(s)?.dataset.renderedGraph;
       return raw&&JSON.parse(raw).hashes.some(h=>!old.includes(h));

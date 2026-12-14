@@ -15,7 +15,7 @@ function Nav({ size }: { size: "sm" | "md" }): React.ReactElement {
   const [active, setActive] = useState<string | null>(null);
   const lockUntil = useRef(0);
   const track = useRef<HTMLDivElement>(null);
-  const [pill, setPill] = useState<{ left: number; width: number } | null>(null);
+  const [pill, setPill] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   useEffect(() => {
     let frame = 0;
     let settle: ReturnType<typeof setTimeout> | undefined;
@@ -55,14 +55,16 @@ function Nav({ size }: { size: "sm" | "md" }): React.ReactElement {
       const container = track.current;
       const link = container?.querySelector<HTMLElement>('a[aria-current="location"]');
       if (!container || !link) { setPill(null); return; }
-      setPill({ left: link.offsetLeft, width: link.offsetWidth });
+      setPill({ left: link.offsetLeft, top: link.offsetTop, width: link.offsetWidth, height: link.offsetHeight });
     };
     updatePill();
+    const observer = new ResizeObserver(updatePill);
+    if (track.current) observer.observe(track.current);
     window.addEventListener("resize", updatePill);
-    return () => window.removeEventListener("resize", updatePill);
+    return () => { observer.disconnect(); window.removeEventListener("resize", updatePill); };
   }, [active]);
   return <div ref={track} className="qaspa-nav__links" data-size={size}>
-    <span className="qaspa-nav__pill" aria-hidden="true" style={pill ? { transform: `translateX(${pill.left}px)`, width: pill.width, opacity: 1 } : undefined}/>
+    <span className="qaspa-nav__pill" aria-hidden="true" style={pill ? { transform: `translate(${pill.left}px, ${pill.top}px)`, width: pill.width, height: pill.height, opacity: 1 } : undefined}/>
     {items.map(({value,label}) => <a key={value} href={"#" + value}
       aria-current={active === value ? "location" : undefined}
       onClick={event => {

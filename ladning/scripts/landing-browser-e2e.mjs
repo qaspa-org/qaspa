@@ -146,6 +146,20 @@ try {
   assert.equal(await page.locator(".swarm-cursor").count(), 0);
   assert.equal(await page.locator(".rr-home-evidence").count(), 1);
   assert(await page.getByRole("link", { name: "Read the report" }).isVisible(), "evidence remains accessible with reduced motion");
+  // Force the existing flex layout to wrap, independent of font availability.
+  // The selected pill must cover exactly its active link, never another row.
+  const wrappedNav = page.getByRole("navigation", { name: "Primary navigation" }).locator(".qaspa-nav__links");
+  await wrappedNav.evaluate(el => { el.style.width = "180px"; el.style.flexShrink = "0"; });
+  assert(await wrappedNav.evaluate(el => new Set([...el.querySelectorAll("a")].map(a => a.offsetTop)).size > 1), "navigation actually wraps");
+  await wrappedNav.getByRole("link", { name: "FAQ", exact: true }).click();
+  await page.waitForFunction(() => {
+    const active = document.querySelector('nav[aria-label="Primary navigation"] a[aria-current="location"]');
+    const pill = active?.parentElement?.querySelector(".qaspa-nav__pill");
+    if (!active || active.textContent !== "FAQ" || !pill || Number(getComputedStyle(pill).opacity) !== 1) return false;
+    const a = active.getBoundingClientRect(), p = pill.getBoundingClientRect();
+    return Math.abs(a.top-p.top)<1 && Math.abs(a.left-p.left)<1 &&
+      Math.abs(a.width-p.width)<1 && Math.abs(a.height-p.height)<1;
+  });
   assert.deepEqual(errors, []);
   await context.close();
   const withoutJS = await browser.newContext({javaScriptEnabled:false, viewport:{width:1440,height:1000}});

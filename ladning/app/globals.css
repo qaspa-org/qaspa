@@ -2011,7 +2011,7 @@ html { scroll-padding-top: 6rem; }
 .qaspa-nav__links { position:relative; display:flex; flex-wrap:wrap; justify-content:center; gap:.5rem; padding:0 .2rem; border-radius:.75rem; background:transparent; }
 .qaspa-nav__links a { position:relative; z-index:1; color:var(--rr-color-text); transition:color .18s,background-color .18s; }
 .qaspa-nav__links a[aria-current="location"] { background:transparent; color:#08121c; }
-.qaspa-nav__pill { position:absolute; top:.4rem; bottom:.4rem; left:0; border-radius:.5rem; background:#c9ff7d; opacity:0; transition:transform .4s cubic-bezier(.2,1.4,.4,1),width .4s cubic-bezier(.2,1.4,.4,1),opacity .15s; }
+.qaspa-nav__pill { position:absolute; top:0; left:0; border-radius:.5rem; background:#c9ff7d; opacity:0; transition:transform .4s cubic-bezier(.2,1.4,.4,1),width .4s cubic-bezier(.2,1.4,.4,1),height .4s cubic-bezier(.2,1.4,.4,1),opacity .15s; }
 @media(prefers-reduced-motion:reduce) { .qaspa-nav__links a,.qaspa-nav__pill { transition:none; } }
 
 /* Shared compact action styling, with accessible hit targets. */
