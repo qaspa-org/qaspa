@@ -72,6 +72,8 @@ services:
     environment:
       KASPAD_HOST_1: qaspad:16110
       DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa
+      # the indexer refuses to start without it; the Genesis hash of the network the qaspad service runs
+      EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:?set EXPECTED_GENESIS_HASH to the qaspad network Genesis hash (64 lowercase hex)}
       ENABLE_STEALTH_INDEXING: "true"
       ENABLE_UTXO_TABLE: "true"
       ENABLE_ADDRESS_TX: "true"
@@ -96,6 +98,7 @@ services:
     container_name: qaspa-rest-api
     environment:
       DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa
+      EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:?set EXPECTED_GENESIS_HASH to the qaspad network Genesis hash (64 lowercase hex)}
       PORT: "8080"
       LOG_LEVEL: debug
       CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
