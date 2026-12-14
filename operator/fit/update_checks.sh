@@ -7,14 +7,16 @@
 # with operator/release/build-node-role.py reseal (NEGATIVE TESTS ONLY); case 4 is a SYNTHETIC failing B whose
 # kaspad is a copy of /usr/bin/false; case 5c adds the test-only QASPA_OPERATOR_FAULT=restore-a-start to it (A's start
 # fails during the recovery) and, while that recovery is unresolved, checks that ordinary node requests are refused and
-# that a SIMULATED B unit (labelled) is skipped by the unit's activation check; 5d/8 set up and start the Bridge on A,
+# that a SIMULATED B unit (labelled) is skipped by the unit's activation check, also (DISPOSABLE GUEST, labelled) with the
+# installation record unavailable to the service user or truncated, before the exact record is restored; 5d/8 set up and start the Bridge on A,
 # then observe it across the update; 9 interrupts an update B -> A with the test-only QASPA_OPERATOR_FAULT=switched and
 # checks that ordinary requests (CLI, the Cockpit page's detached call, config set) are refused until the same update
 # resumes; 10 uses the test-only QASPA_OPERATOR_FAULT=a-unit-not-restorable (a failed B whose A unit cannot be restored:
 # record failed with B's unit installed), then the same-A reinstall and an explicit start; 11 uses a SYNTHETIC stalled B
 # (kaspad is a shell script that only sleeps: active, never verified) with the test-only QASPA_OPERATOR_FAULT
 # restoring-unpublished / restoring-unsynced / restoring-unconfirmed (the restoring record not replaced, not durable,
-# replaced but reported failed). Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
+# replaced but reported failed); in 11b the stalled B's automatic restart after a SIMULATED kill also meets a record
+# unavailable to the service user (DISPOSABLE GUEST, labelled) and is skipped. Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
 # line in $EVIDENCE/update-checks.log; the first failure stops the script. Only this run's scratch dirs are removed;
 # nothing under /opt/qaspa is deleted. While QASPA_FIT_RUN_DIR is set, every scratch dir is recorded in the run
 # manifest (Goal §5) right after creation and released when this script removes it, so a job that stops here is still
@@ -237,6 +239,57 @@ settle() { # CASE: no systemd job pending and a settled ActiveState, within 300s
         sleep 1
     done
     fail "$1: unit not settled after 300s (job $job, state $state)"
+}
+# Review 4917516718: the activation check fails closed without its record. These DISPOSABLE-GUEST edits make the
+# installation record unavailable to the service user (mode 0600, root-owned) or invalid (truncated), and put the exact
+# bytes, owner and mode back; nothing else is touched. record_saved snapshots the record; record_restored puts it back.
+record_meta() { sudo -n stat -c '%U:%G %a' "$INSTANCE"; }
+record_saved() {
+    REC_SHA=$(rsha "$INSTANCE") REC_META=$(record_meta)
+    sudo -n cp -p "$INSTANCE" "$SCR/instance.saved"
+    [ "$(rsha "$SCR/instance.saved")" = "$REC_SHA" ] || fail "could not save the record"
+}
+record_unreadable() { # CASE
+    sudo -n chmod 0600 "$INSTANCE"
+    ! sudo -n -u qaspa test -r "$INSTANCE" || fail "$1: the record is still readable by the service user"
+}
+record_invalid() { # CASE: the first half of the record's bytes, in place (owner and mode kept)
+    local n
+    n=$(sudo -n stat -c %s "$SCR/instance.saved")
+    sudo -n head -c $((n / 2)) "$SCR/instance.saved" | sudo -n tee "$INSTANCE" >/dev/null
+    ! sudo -n -u qaspa python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$INSTANCE" 2>/dev/null \
+        || fail "$1: the truncated record still parses"
+}
+record_restored() { # CASE: exact bytes, owner and mode, readable by the service user again
+    sudo -n cp "$SCR/instance.saved" "$INSTANCE"
+    sudo -n chmod "${REC_META#* }" "$INSTANCE"
+    [ "$(rsha "$INSTANCE")" = "$REC_SHA" ] && [ "$(record_meta)" = "$REC_META" ] \
+        && [ "$(sudo -n -u qaspa cat "$INSTANCE" | sha256sum | cut -c1-64)" = "$REC_SHA" ] \
+        || fail "$1: the record was not restored exactly: $(record_meta) $(rsha "$INSTANCE"), want $REC_META $REC_SHA"
+    obs "$1" step record-restored sha "$REC_SHA" meta "$REC_META"
+}
+# start_skipped CASE WANT...: a plain `systemctl start` (no helper request) is skipped by the unit's ExecCondition:
+# inactive and settled after longer than RestartSec, Result=exec-condition, no new main process, and each WANT in the
+# journal of this attempt.
+start_skipped() {
+    local case=$1 main_start since start_code result journal w
+    shift
+    main_start=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
+    sleep 1 # a new second, so that --since sees only this attempt
+    since=$(date '+%Y-%m-%d %H:%M:%S')
+    set +e; sudo -n systemctl start "$UNIT"; start_code=$?; set -e
+    sleep 7 # longer than RestartSec=5: an automatic restart would be queued or running by now
+    settle "$case"
+    result=$(systemctl show "$UNIT" -p Result --value)
+    journal=$(sudo -n journalctl -u "$UNIT" --since "$since" -o cat --no-pager | tail -n 20)
+    obs "$case" step plain-start start_exit "$start_code" active "$(active)" result "$result" \
+        main_pid "$(systemctl show "$UNIT" -p MainPID --value)" main_start "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" journal "$journal"
+    [ "$(active)" = inactive ] && [ "$result" = exec-condition ] && [ "$(systemctl show "$UNIT" -p MainPID --value)" = 0 ] \
+        && [ "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" = "$main_start" ] \
+        || fail "$case: a plain start was not skipped: $(active) result $result, journal: $journal"
+    for w in "$@"; do
+        [[ "$journal" == *"$w"* ]] || fail "$case: the journal of the skipped start lacks '$w': $journal"
+    done
 }
 # Fingerprint of A's installation that a refused update must leave unchanged.
 fingerprint() {
@@ -528,6 +581,18 @@ sudo -n systemctl daemon-reload
 [[ "$(exec_path)" == "$NODE_BINS/$synthetic/"* ]] || fail "5c) the simulated B unit did not take effect: $(exec_path)"
 grep -qx "ExecCondition=$NODE_BINS/$synthetic/qaspa-operator activation-check --node-bin $NODE_BINS/$synthetic" "$UNIT_FILE" \
     || fail "5c) the unit has no activation check: $(grep '^Exec' "$UNIT_FILE")"
+# Review 4917516718, DISPOSABLE GUEST (labelled): the record unavailable to the service user, then invalid. Before, the
+# activation check let any start proceed without a readable record, so this B unit would have run; now it fails closed.
+record_saved
+record_unreadable record-unreadable
+start_skipped record-unreadable "installation record cannot be read or is invalid" "Permission denied" "fail closed" \
+    "Nothing was started" "qaspa-operator status"
+record_restored record-unreadable
+record_invalid record-invalid
+start_skipped record-invalid "installation record cannot be read or is invalid" "fail closed" "qaspa-operator status"
+record_restored record-invalid
+[[ "$(exec_path)" == "$NODE_BINS/$synthetic/"* ]] || fail "5c) the B unit changed: $(exec_path)"
+pass "5c) DISPOSABLE-GUEST record unavailable to the service user (mode 0600) and then invalid (truncated): a plain systemctl start of the failed B's unit is skipped by its ExecCondition (fail closed: inactive after longer than RestartSec, Result=exec-condition, no main process, repair guidance in the journal); the exact record bytes, owner and mode restored"
 main_start=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
 since=$(date '+%Y-%m-%d %H:%M:%S')
 set +e; sudo -n systemctl start "$UNIT"; start_code=$?; set -e
@@ -889,15 +954,33 @@ obs restoring-unsynced step fault exit "$code" result "$(tail -n 1 <<<"$out")"
 check_unrolled restoring-unsynced restoring
 check_check restoring-unsynced 3
 # SIMULATED (labelled) interruption: the node process is killed; the restart is now skipped by the ExecCondition.
+# Review 4917516718, DISPOSABLE GUEST (labelled): the record is first made unavailable to the service user, so the
+# automatic restart meets no readable record; it is skipped (fail closed), where before it would have started B again.
+record_saved
+record_unreadable restoring-unsynced-unreadable
+check_check restoring-unsynced-unreadable 3
 since=$(date '+%Y-%m-%d %H:%M:%S')
+main_start=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
+restarts=$(systemctl show "$UNIT" -p NRestarts --value)
 sudo -n systemctl kill --signal=SIGKILL --kill-whom=main "$UNIT"
 sleep 7 # longer than RestartSec=5
 settle restoring-unsynced
 journal=$(sudo -n journalctl -u "$UNIT" --since "$since" -o cat --no-pager | tail -n 20)
-obs restoring-unsynced step simulated-kill active "$(active)" result "$(systemctl show "$UNIT" -p Result --value)" journal "$journal"
-[ "$(active)" != active ] && [ "$(systemctl show "$UNIT" -p Result --value)" = exec-condition ] && [[ "$journal" == *"update.stage=restoring"* ]] \
-    || fail "11b) the stalled B restarted during the recorded recovery: $(active), journal: $journal"
-pass "11b) restoring record not durable (test-only fault): uncertain (exit 5), no rollback (B's unit and process, unit.prev A's); the record says restoring, so the activation check refuses B and a SIMULATED kill's automatic restart is skipped (Result=exec-condition)"
+obs restoring-unsynced step simulated-kill active "$(active)" result "$(systemctl show "$UNIT" -p Result --value)" \
+    restarts_before "$restarts" restarts "$(systemctl show "$UNIT" -p NRestarts --value)" main_pid "$(systemctl show "$UNIT" -p MainPID --value)" \
+    main_start "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" journal "$journal"
+[ "$(active)" != active ] && [ "$(systemctl show "$UNIT" -p Result --value)" = exec-condition ] \
+    && [ "$(systemctl show "$UNIT" -p MainPID --value)" = 0 ] \
+    && [ "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" = "$main_start" ] \
+    && [[ "$journal" == *"installation record cannot be read or is invalid"* ]] && [[ "$journal" == *"Permission denied"* ]] \
+    && [[ "$journal" == *"fail closed"* ]] \
+    || fail "11b) the stalled B restarted without a readable record: $(active), journal: $journal"
+pass "11b) DISPOSABLE-GUEST record unavailable to the service user (mode 0600): a SIMULATED kill's automatic restart (Restart=) is skipped by the ExecCondition (fail closed: Result=exec-condition, no new main process, repair guidance in the journal)"
+record_restored restoring-unsynced-unreadable
+check_check restoring-unsynced 3
+# The readable record's own decision: a plain start of the stalled B is skipped because the record says restoring.
+start_skipped restoring-unsynced "update.stage=restoring"
+pass "11b) restoring record not durable (test-only fault): uncertain (exit 5), no rollback (B's unit and process, unit.prev A's); the record says restoring, so the activation check refuses B: with the exact record restored a plain start is skipped (Result=exec-condition, update.stage=restoring in the journal)"
 retry_recovers restoring-unsynced
 pass "11b) the same-B retry only restored and verified A, then cleared the transition"
 
