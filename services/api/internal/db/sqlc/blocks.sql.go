@@ -91,7 +91,7 @@ const getBlockParentHashes = `-- name: GetBlockParentHashes :many
 SELECT parent_hash
 FROM block_parents
 WHERE block_hash = $1
-ORDER BY parent_level
+ORDER BY parent_level, parent_hash
 `
 
 // Получение родительских хэшей блока
@@ -119,6 +119,7 @@ const getBlockTransactionIDs = `-- name: GetBlockTransactionIDs :many
 SELECT transaction_id
 FROM transaction_blocks
 WHERE block_hash = $1
+ORDER BY transaction_id
 `
 
 // Получение ID транзакций блока
@@ -146,6 +147,7 @@ const getBlocksTransactionIDs = `-- name: GetBlocksTransactionIDs :many
 SELECT block_hash, transaction_id
 FROM transaction_blocks
 WHERE block_hash = ANY($1::text[])
+ORDER BY block_hash, transaction_id
 `
 
 type GetBlocksTransactionIDsRow struct {
@@ -201,7 +203,7 @@ SELECT
     miner_address
 FROM blocks
 WHERE daa_score > $1
-ORDER BY daa_score ASC
+ORDER BY daa_score ASC, hash ASC
 LIMIT $2
 `
 
@@ -266,7 +268,7 @@ SELECT
     miner_address
 FROM blocks
 WHERE blue_score >= $1
-ORDER BY blue_score ASC
+ORDER BY blue_score ASC, hash ASC
 LIMIT $2
 `
 
@@ -330,7 +332,7 @@ SELECT
     difficulty,
     miner_address
 FROM blocks
-ORDER BY daa_score DESC
+ORDER BY daa_score DESC, hash DESC
 LIMIT $1 OFFSET $2
 `
 

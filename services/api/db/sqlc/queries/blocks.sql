@@ -45,7 +45,7 @@ SELECT
     difficulty,
     miner_address
 FROM blocks
-ORDER BY daa_score DESC
+ORDER BY daa_score DESC, hash DESC
 LIMIT $1 OFFSET $2;
 
 -- name: ListBlocksAfterDAAScore :many
@@ -62,7 +62,7 @@ SELECT
     miner_address
 FROM blocks
 WHERE daa_score > $1
-ORDER BY daa_score ASC
+ORDER BY daa_score ASC, hash ASC
 LIMIT $2;
 
 -- name: ListBlocksFromBlueScore :many
@@ -79,7 +79,7 @@ SELECT
     miner_address
 FROM blocks
 WHERE blue_score >= $1
-ORDER BY blue_score ASC
+ORDER BY blue_score ASC, hash ASC
 LIMIT $2;
 
 -- name: GetBlockParentHashes :many
@@ -87,16 +87,18 @@ LIMIT $2;
 SELECT parent_hash
 FROM block_parents
 WHERE block_hash = $1
-ORDER BY parent_level;
+ORDER BY parent_level, parent_hash;
 
 -- name: GetBlockTransactionIDs :many
 -- Получение ID транзакций блока
 SELECT transaction_id
 FROM transaction_blocks
-WHERE block_hash = $1;
+WHERE block_hash = $1
+ORDER BY transaction_id;
 
 -- name: GetBlocksTransactionIDs :many
 -- Batch получение ID транзакций для нескольких блоков (избежание N+1)
 SELECT block_hash, transaction_id
 FROM transaction_blocks
-WHERE block_hash = ANY(@block_hashes::text[]);
+WHERE block_hash = ANY(@block_hashes::text[])
+ORDER BY block_hash, transaction_id;
