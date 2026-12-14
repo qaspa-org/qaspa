@@ -78,6 +78,14 @@ Run: node docs/product/research/fixtures/quhash_millennium_model.cjs
 - Generic membership shortcut counterexample: insert a..l, delete l, reinsert l, delete a. Minus-count model discards obsolete l; membership-only rotation retains an extra plus and the opening no longer alternates. Not evidence of exploit under unique record history.
 - 385 colliding pairs of deliberately tiny-hash openings; extractor returns distinct equal-hash inputs for all (376 root, 9 link). Confirms model of both extraction branches only; no real hash break.
 
+### Independent rollback and incremental-tree cross-check
+
+[Source](fixtures/quhash_millennium_rollback.cjs) and [receipt](fixtures/quhash_millennium_rollback_results.json). The additional fixture was present on the research branch at final readback. Reviewed its complete source, then re-executed both published CommonJS files in a fresh V8 execution using captured stdout; JSON results matched both saved receipts exactly. This is execution of the actual published fixture source, not an inferred PASS.
+
+- 13,184 logical queue transitions under the explicit unique-record assumption; 12,189 empty retained suffix S and 995 nonempty S; 12,460 mixed spend/create transitions; 770 branch pairs and 104 full drains. The proposed removal-marker reversal reproduces the parent marker set, including both S cases. It does not test frame hashes, DB reads/ordinal persistence, crash safety or repeated record identities.
+- 20,000 incremental Patricia transitions versus an independent sorted bulk builder, including 6,337 same-key record replacements and 1,177 inverse-diff checks. Structural 16-bit keys (not full consensus bytes) and no real hash; evidence for canonical update semantics, not production qualification.
+- Both fixtures and raw receipts are checked in. Model 1 blobs b1518e27c5f0c2c3d4afbca15e5fac9580de5a06 / 06e5961c8f39736113144b63770567411d660e4d; model 2 blobs 5c31acf0801817f4b3d0da09f535ea44053d603a / ce24e0ebf5c589b9d037f3d157da0aa05d9b91cf.
+
 ## 8. Signatures: independence vs statefulness
 
 [NIST FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final), [NIST SP 800-208](https://csrc.nist.gov/pubs/sp/800/208/final), [RFC 10033 state and backup management](https://www.rfc-editor.org/info/rfc10033/), [CIRG Nov 30](https://cirg.org/statements/1/), [Kaspa roadmap Dec 13](https://someone235.medium.com/kaspas-roadmap-to-the-pqai-era-f8a2560c194e), [Kaspa #1199](https://github.com/kaspanet/rusty-kaspa/pull/1199).
