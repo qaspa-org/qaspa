@@ -110,9 +110,12 @@ pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswe
         }
         prefix.push(block);
     }
-    // Removals without any added block cannot move the cursor past the removed blocks (A4): money and cursor stay,
-    // the gap is reported and the same cursor is retried (fetch_delta reconciles it once an ancestor is proved).
-    if prefix.is_empty() && !delta.removed.is_empty() && gap.is_empty() && accepted.is_empty() {
+    // Removals with no applicable added prefix cannot move the cursor past the removed blocks (A4): money and cursor
+    // stay and the same cursor is retried (fetch_delta reconciles a removal-only answer once an ancestor is proved).
+    // The applied cursor is no longer on the node's selected chain, so the stored money is known stale even when the
+    // new chain blocks are only not fetched yet and their DAA is within the readiness tolerance: not ready until a
+    // unit applies the new prefix or the chain flips back (review 4915145227). Append-only tip lag stays healthy.
+    if prefix.is_empty() && !delta.removed.is_empty() && gap.is_empty() {
         gap = "acceptance_data_incomplete".into();
     }
     if gap.is_empty() {

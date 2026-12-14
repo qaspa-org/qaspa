@@ -177,11 +177,12 @@ async fn test_reorg_to_unstored_blocks_applies_nothing_and_flip_back_matches_cle
     ingest(&w, &[B1, B2, B3, B4]).await;
     apply(&db, &w, accepted(&[(B2, &[CB1]), (B3, &[PAY])], &[])).await;
     let before = state(&db).await;
-    // reorg to B3b, which is not stored yet: nothing may change, and the tip lag is no gap
-    assert_eq!(apply(&db, &w, accepted(&[(B3B, &[PAY])], &[B3])).await, nothing(""));
-    assert_eq!(state(&db).await, before);
-    // the chain flips back; the answer from the unchanged cursor B3 only adds B4
+    // reorg to B3b, which is not stored yet: nothing may change, and the removed cursor is not ready (4915145227)
+    assert_eq!(apply(&db, &w, accepted(&[(B3B, &[PAY])], &[B3])).await, nothing("acceptance_data_incomplete"));
+    assert_eq!((state(&db).await, incomplete(&db).await), (before, "acceptance_data_incomplete".into()));
+    // the chain flips back; the answer from the unchanged cursor B3 only adds B4, which clears the gap
     apply(&db, &w, accepted(&[(B4, &[SPEND])], &[])).await;
+    assert_eq!(incomplete(&db).await, "");
     let flipped = state(&db).await;
     assert_eq!(flipped, clean(&[B1, B2, B3, B4], &SPEND_CHAIN[1..]).await);
     assert_eq!(flipped.balances.values().sum::<i64>(), 48_000);
@@ -245,15 +246,44 @@ async fn test_busy_chain_tip_lag_is_not_a_gap() {
 
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
-async fn test_tip_reorg_to_unfetched_blocks_is_lag_but_removal_without_added_blocks_is_a_gap() {
+async fn test_tip_reorg_to_unfetched_blocks_and_removal_without_added_blocks_are_not_ready() {
     let (db, w) = bound().await;
     ingest(&w, &[B1, B2, B3]).await;
     apply(&db, &w, accepted(&[(B2, &[CB1]), (B3, &[PAY])], &[])).await;
     let before = state(&db).await;
-    assert_eq!(apply(&db, &w, accepted(&[(B3B, &[PAY])], &[B3])).await, nothing(""));
-    assert_eq!((state(&db).await, incomplete(&db).await), (before.clone(), String::new()));
+    // review 4915145227: the applied cursor B3 is removed and B3b is not fetched yet. Money and cursor stay, but the
+    // index is not ready (it was "" before: /ready could certify B3's money within the DAA tolerance)
+    assert_eq!(apply(&db, &w, accepted(&[(B3B, &[PAY])], &[B3])).await, nothing("acceptance_data_incomplete"));
+    assert_eq!((state(&db).await, incomplete(&db).await), (before.clone(), "acceptance_data_incomplete".into()));
     assert_eq!(apply(&db, &w, accepted(&[], &[B3])).await, nothing("acceptance_data_incomplete"));
     assert_eq!((state(&db).await, incomplete(&db).await), (before, "acceptance_data_incomplete".into()));
+    db.drop().await;
+}
+
+/// Review 4915145227: the applied chain B2, B3, B4 (B4 accepts SPEND of PAY:0) is replaced by B4b, which accepts the
+/// conflicting CONFLICT of the same output and is not fetched yet. B4b has B4's DAA score, so the stored cursor is
+/// within any DAA tolerance. The unit keeps every effect and the cursor but marks the index not ready in the row the
+/// Go /ready reads (`index_incomplete_reason`); once B4b is stored the same cursor reconciles, the gap clears and the
+/// state equals a clean replay of the new chain. Plain tip lag (`test_busy_chain_tip_lag_is_not_a_gap`) stays ready.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_conflicting_reorg_to_an_unfetched_block_keeps_money_but_is_not_ready_until_reconciled() {
+    let (db, w) = bound().await;
+    ingest(&w, &[B1, B2, B3, B4]).await;
+    apply(&db, &w, accepted(SPEND_CHAIN, &[])).await;
+    let before = state(&db).await;
+    assert_eq!(incomplete(&db).await, "");
+    let reorg = accepted(&[(B4B, &[CONFLICT])], &[B4]);
+    assert_eq!(apply(&db, &w, reorg.clone()).await, nothing("acceptance_data_incomplete"));
+    assert_eq!(state(&db).await, before); // SPEND stays applied, BOB keeps 29,000, CAROL has nothing, cursor B4
+    let reason: Option<String> =
+        sqlx::query_scalar("SELECT value FROM vars WHERE key = 'index_incomplete_reason'").fetch_optional(&db.pool).await.unwrap();
+    assert!(reason.is_some_and(|r| r.split(',').any(|v| v == "acceptance_data_incomplete")));
+    ingest(&w, &[B4B]).await;
+    assert!(prefix(B4B)(&apply(&db, &w, reorg).await));
+    assert_eq!(incomplete(&db).await, "");
+    let new_chain: &[(u8, &[u8])] = &[(B1, &[]), (B2, &[CB1]), (B3, &[PAY]), (B4B, &[CONFLICT])];
+    assert_eq!(state(&db).await, clean(&[B1, B2, B3, B4, B4B], new_chain).await);
     db.drop().await;
 }
 
