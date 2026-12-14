@@ -62,6 +62,8 @@ class Fixture(unittest.TestCase):
     def put(self, name, data):
         (self.bundle / name).parent.mkdir(parents=True, exist_ok=True)
         (self.bundle / name).write_bytes(data)
+        if data.startswith(b"\x7fELF"):  # staged build outputs are executable, as `cargo build` leaves them
+            (self.bundle / name).chmod(0o755)
 
     def reseal(self):
         """Recompute the closed SHA-256 set, as a careless or hostile packager would; semantic checks must still fail."""
@@ -212,6 +214,22 @@ class VerifyTest(Fixture):
         self.put("built-cli/kaspad", elf(machine=0xB7))  # aarch64
         self.reseal()
         self.rejects("kaspad is not an x86_64 binary")
+
+    def test_binary_without_execute_permission(self):
+        # same bytes, same SHA-256: only the mode differs, and the runbook executes kaspad directly
+        (self.bundle / "built-cli/kaspad").chmod(0o644)
+        self.rejects("kaspad is not executable: built-cli/kaspad")
+        with self.assertRaisesRegex(release.Rejected, "kaspad is not executable"):
+            release.generate(self.repo, self.bundle)
+
+    def test_component_omitted_with_its_manifest_entry(self):
+        # a packager that drops services/bin/api and its manifest entry still matches its own reseal
+        (self.bundle / "services/bin/api").unlink()
+        self.edit_manifest(lambda m: m["components"].remove(next(c for c in m["components"] if c["name"] == "api")))
+        self.rejects("component inventory differs from the release definition: missing [('api', 'services/bin/api'")
+        self.edit_manifest(lambda m: m["components"].append(
+            {**next(c for c in m["components"] if c["name"] == "kaspad"), "name": "kaspad-copy"}))
+        self.rejects("unexpected [('kaspad-copy'")
 
     def test_unsupported_feature(self):
         self.edit_manifest(lambda m: m["build"]["features"].append("devnet-prealloc"))

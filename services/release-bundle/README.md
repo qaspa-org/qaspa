@@ -87,7 +87,8 @@ python3 -I -B services/release-bundle/release.py verify --bundle B --repo .     
 ```
 
 Without `--repo` the verifier checks the closed hash set, internal consistency (source, toolchain, lockfile,
-corpus, Genesis/profile digest, schema range, components) and the platform/ELF architecture; a consistently
+corpus, Genesis/profile digest, schema range, the complete component inventory) and the platform, ELF
+architecture and execute bit of each binary; a consistently
 forged Genesis can only be detected with `--repo`, which re-runs the canonical sources.
 
 ## Preflight
