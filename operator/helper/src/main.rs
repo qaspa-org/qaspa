@@ -820,6 +820,8 @@ async fn transition(
     let result = systemctl(action, &unit).await;
     let after = unit_snapshot(&unit);
     let verb = Action::from(action).verb();
+    // The receipt's `after` is the snapshot the outcome was decided on (review 4911462617), never a later one.
+    let mut decided = after.clone();
     let outcome = match result {
         Err(ActionError::Uncertain(e)) => ("uncertain", None, e),
         Err(ActionError::Failed(e)) if !settled_unit(&after) => {
@@ -838,10 +840,11 @@ async fn transition(
                 Service::Node => wait_rpc(config).await,
                 Service::Bridge => wait_bridge().await,
             };
-            started_outcome(&after, &unit_snapshot(&unit), run.op.rpc_ready_after_ms, svc.readiness())
+            decided = unit_snapshot(&unit);
+            started_outcome(&after, &decided, run.op.rpc_ready_after_ms, svc.readiness())
         }
     };
-    run.op.after = unit_snapshot(&unit);
+    run.op.after = decided;
     outcome
 }
 
