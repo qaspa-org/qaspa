@@ -1,3 +1,4 @@
+pub mod address_mapping;
 pub mod blocks;
 pub mod checkpoint;
 pub mod macros;

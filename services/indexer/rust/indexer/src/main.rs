@@ -4,6 +4,7 @@ use log::{error, info, trace, warn};
 use simply_kaspa_cli::cli_args::CliArgs;
 use simply_kaspa_database::client::{KaspaDbClient, SCHEMA_VERSIONS};
 use simply_kaspa_database::failure::Failure;
+use simply_kaspa_indexer::address_mapping::{MapperLimits, run_mapper};
 use simply_kaspa_indexer::blocks::fetch_blocks::{PoolSource, RawError, RawTiming, RawWalk, SourceLost, run_raw};
 use simply_kaspa_indexer::recovery::{Backoff, Retry};
 use simply_kaspa_indexer::settings::QaspaConfig;
@@ -19,6 +20,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 #[tokio::main]
 async fn main() {
@@ -74,8 +76,11 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
     };
     let mut kaspad_pool = new_pool()?;
     let signal_handler = SignalHandler::new().spawn();
+    // the binding is valid for this configuration: map the stored backlog while no node is verified yet (Python main)
+    let mut mapper = identity.is_some().then(|| spawn_mapper(&database, &signal_handler));
     let bound = identity.is_some().then_some(&database);
-    let Some(node) = verified_node(&kaspad_pool, &signal_handler, bound).await? else {
+    let Some(node) = wait_node(&kaspad_pool, &signal_handler, bound, &mut mapper).await? else {
+        stop_mapper(mapper).await?;
         info!("Shutdown requested while no endpoint was usable; nothing was indexed.");
         return Ok(());
     };
@@ -94,7 +99,10 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
             // connections admitted for an unbound index are not reused: every one is verified against the binding
             kaspad_pool.close();
             kaspad_pool = new_pool()?;
-            let Some(node) = verified_node(&kaspad_pool, &signal_handler, Some(&database)).await? else { return Ok(()) };
+            mapper = Some(spawn_mapper(&database, &signal_handler)); // only on an index with an established identity
+            let Some(node) = wait_node(&kaspad_pool, &signal_handler, Some(&database), &mut mapper).await? else {
+                return stop_mapper(mapper).await;
+            };
             drop(node);
             b.start
         }
@@ -108,21 +116,98 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
         tokio::spawn(async move { run_acceptance(&mut source, &database, &wake, Retry::default()).await })
     };
     let raw = follow_raw(&cli_args, PoolSource(kaspad_pool.clone()), &database, &signal_handler, &expected, &wake);
-    tokio::select! {
-        r = raw => if let Err(e) = r {
-            acceptance.abort();
-            return Err(e);
-        },
-        r = &mut acceptance => return Err(match r {
-            Ok(Err(e)) => e,
-            Ok(Ok(())) => "the acceptance task stopped".into(),
-            Err(e) => format!("the acceptance task failed: {e}"),
-        }),
+    tokio::pin!(raw);
+    let mut mapper = mapper.expect("the mapper runs on every bound index");
+    // a task that fails ends the process nonzero; the others stop with it (F51 task failure propagation)
+    let mut mapper_stopped = false;
+    loop {
+        tokio::select! {
+            r = &mut raw => match r {
+                Ok(()) => break,
+                Err(e) => {
+                    acceptance.abort();
+                    mapper.abort();
+                    return Err(e);
+                }
+            },
+            r = &mut acceptance => {
+                mapper.abort();
+                return Err(match r {
+                    Ok(Err(e)) => e,
+                    Ok(Ok(())) => "the acceptance task stopped".into(),
+                    Err(e) => format!("the acceptance task failed: {e}"),
+                });
+            }
+            r = &mut mapper, if !mapper_stopped => match r {
+                Ok(Ok(())) => mapper_stopped = true, // stopped by SIGTERM/SIGINT; the raw loop stores its cluster
+                failed => {
+                    acceptance.abort();
+                    return Err(joined("the address mapper", failed));
+                }
+            },
+        }
     }
     // SIGTERM/SIGINT: the staged cluster is stored; at most one bounded acceptance attempt follows (#55 00fba229)
     final_acceptance(acceptance, &mut PoolSource(kaspad_pool), &database, SHUTDOWN_ACCEPTANCE).await;
+    if !mapper_stopped {
+        stop_mapper(Some(mapper)).await?;
+    }
     info!("Shutdown complete.");
     Ok(())
+}
+
+/// `verified_node` while the mapper already runs: a mapper that fails meanwhile ends the start with its error. One
+/// that stopped (SIGTERM/SIGINT) leaves the wait to notice the stop itself, after its source-gap write.
+async fn wait_node(
+    pool: &Pool<KaspadManager>,
+    signal: &SignalHandler,
+    bound: Option<&KaspaDbClient>,
+    mapper: &mut Option<JoinHandle<Result<(), String>>>,
+) -> Result<Option<Object<KaspadManager>>, String> {
+    let wait = verified_node(pool, signal, bound);
+    tokio::pin!(wait);
+    let Some(running) = mapper else { return wait.await };
+    tokio::select! {
+        node = &mut wait => node,
+        r = running => {
+            *mapper = None;
+            match r {
+                Ok(Ok(())) => wait.await,
+                failed => Err(joined("the address mapper", failed)),
+            }
+        }
+    }
+}
+
+/// The address mapper beside raw ingestion and acceptance (Python: a thread started once the binding is valid).
+fn spawn_mapper(database: &KaspaDbClient, signal: &SignalHandler) -> JoinHandle<Result<(), String>> {
+    let (database, signal) = (database.clone(), signal.clone());
+    tokio::spawn(async move { run_mapper(&database, &signal, MapperLimits::default(), Retry::default()).await })
+}
+
+/// After SIGTERM/SIGINT the mapper ends at its next pass boundary; a pass still running after `MAPPER_STOP` is
+/// cancelled (it rolls back and the next process repeats it).
+const MAPPER_STOP: Duration = Duration::from_secs(10);
+
+async fn stop_mapper(mapper: Option<JoinHandle<Result<(), String>>>) -> Result<(), String> {
+    let Some(mut mapper) = mapper else { return Ok(()) };
+    match tokio::time::timeout(MAPPER_STOP, &mut mapper).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(failed) => Err(joined("the address mapper", failed)),
+        Err(_) => {
+            mapper.abort();
+            warn!("The address mapper did not stop within {MAPPER_STOP:?}; its pass is rolled back");
+            Ok(())
+        }
+    }
+}
+
+fn joined(task: &str, r: Result<Result<(), String>, tokio::task::JoinError>) -> String {
+    match r {
+        Ok(Err(e)) => e,
+        Ok(Ok(())) => format!("{task} stopped"),
+        Err(e) => format!("{task} failed: {e}"),
+    }
 }
 
 /// The raw walk from the durable cursor, resumed from the durable cursor after the verified source is lost (Python

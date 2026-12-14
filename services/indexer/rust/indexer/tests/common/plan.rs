@@ -24,6 +24,9 @@ pub const SPEND: u8 = 53;
 pub const CONFLICT: u8 = 54;
 pub const LATE: u8 = 55;
 pub const ANCIENT: u8 = 99;
+pub const NONSTD: u8 = 56;
+pub const JUNK: u8 = 57;
+pub const NOWHERE: u8 = 98;
 // blocks (DAA in `plan`): B1..B5, competing B3b/B3c/B4b, B2dup repeats pay
 pub const B1: u8 = 1;
 pub const B2: u8 = 2;
@@ -34,6 +37,8 @@ pub const B3B: u8 = 13;
 pub const B3C: u8 = 23;
 pub const B4B: u8 = 14;
 pub const B2DUP: u8 = 12;
+pub const B6: u8 = 6;
+pub const B7: u8 = 7;
 // addresses
 pub const MINER: u8 = 201;
 pub const ALICE: u8 = 202;
@@ -98,13 +103,19 @@ pub fn pblock(n: u8, daa: u64, parent: u8, txs: Vec<RpcTransaction>) -> RpcBlock
 
 /// B1 mines cb1 (50,000 to the miner), accepted by B2. pay (in B2) sends 30,000 to alice and 19,000 change, accepted
 /// by B3. spend (B4) sends alice's output on to bob (29,000); conflict (B4b) spends the same output to carol. B3b/B3c
-/// compete with B3. late (B5) spends an output from before the indexed history. B2dup includes pay again.
+/// compete with B3. late (B5) spends an output from before the indexed history. B2dup includes pay again. B6 has an
+/// output without an address (Python `NONSTANDARD`) next to one to alice; B7 (child of B3) holds junk, spending an
+/// output that never existed.
 pub fn plan() -> HashMap<u8, RpcBlock> {
     let cb1 = ptx(CB1, &[(50_000, MINER)], &[], true);
     let pay = ptx(PAY, &[(30_000, ALICE), (19_000, MINER)], &[(CB1, 0)], false);
     let spend = ptx(SPEND, &[(29_000, BOB)], &[(PAY, 0)], false);
     let conflict = ptx(CONFLICT, &[(29_500, CAROL)], &[(PAY, 0)], false);
     let late = ptx(LATE, &[(10_000, DAVE)], &[(ANCIENT, 0)], false);
+    let mut nonstd = ptx(NONSTD, &[(5, ALICE), (7, ALICE)], &[], false);
+    nonstd.outputs[0].script_public_key = RpcScriptPublicKey::from_vec(0, vec![0x6a]);
+    nonstd.outputs[0].verbose_data = None;
+    let junk = ptx(JUNK, &[(1, CAROL)], &[(NOWHERE, 0)], false);
     // every block has a coinbase of its own (a body always holds one); only cb1 is accepted in this plan
     let own = |n: u8| ptx(150 + n % 100, &[(1, MINER)], &[], true);
     HashMap::from([
@@ -117,6 +128,8 @@ pub fn plan() -> HashMap<u8, RpcBlock> {
         (B3C, pblock(B3C, 3, B2, vec![own(B3C)])),
         (B4B, pblock(B4B, 4, B3, vec![own(B4B), conflict])),
         (B2DUP, pblock(B2DUP, 2, B1, vec![own(B2DUP), pay])),
+        (B6, pblock(B6, 6, B5, vec![own(B6), nonstd])),
+        (B7, pblock(B7, 4, B3, vec![own(B7), junk])),
     ])
 }
 
@@ -197,11 +210,13 @@ fn payload(plan: &HashMap<u8, RpcBlock>, id: u8) -> Option<Vec<u8>> {
 pub struct PlanNode {
     pub chain: Vec<(u8, Vec<u8>)>,
     pub asked: Vec<RpcHash>,
+    /// The history start the index is bound to (GENESIS, or a pruning point of a partial history).
+    pub start: u8,
 }
 
 impl PlanNode {
     pub fn new() -> PlanNode {
-        PlanNode { chain: vec![], asked: vec![] }
+        PlanNode { chain: vec![], asked: vec![], start: GENESIS }
     }
 
     pub fn select(&mut self, chain: &[(u8, &[u8])]) {
@@ -210,7 +225,7 @@ impl PlanNode {
 
     pub fn delta(&self, start: u8) -> ChainDelta {
         let plan = plan();
-        let mut on_chain = vec![GENESIS];
+        let mut on_chain = vec![self.start];
         on_chain.extend(self.chain.iter().map(|(b, _)| *b));
         let (mut removed, mut cur) = (vec![], start);
         while !on_chain.contains(&cur) {

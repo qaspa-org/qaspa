@@ -14,6 +14,11 @@ const GENESIS: &str = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d0
 /// Runs the indexer with only the given environment; returns its exit code and combined log. If it reaches the wait
 /// for a verified node (none is reachable here), it is stopped with SIGTERM there.
 fn indexer(db_url: &str, env: &[(&str, &str)], args: &[&str]) -> (i32, String) {
+    indexer_until(db_url, env, args, &["No verified kaspad yet"])
+}
+
+/// As `indexer`, but SIGTERM is sent only once the log holds every one of `markers`.
+fn indexer_until(db_url: &str, env: &[(&str, &str)], args: &[&str], markers: &[&str]) -> (i32, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_simply-kaspa-indexer"))
         .args(["--log-level", "trace", "--log-no-color"])
         .args(args)
@@ -39,12 +44,17 @@ fn indexer(db_url: &str, env: &[(&str, &str)], args: &[&str]) -> (i32, String) {
     drop(tx);
     let mut log = String::new();
     let deadline = Instant::now() + Duration::from_secs(60);
+    let mut sent = false;
     while let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        if line.contains("No verified kaspad yet") {
-            Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
-        }
         log.push_str(&line);
         log.push('\n');
+        if !sent && markers.iter().all(|m| log.contains(m)) {
+            Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+            sent = true;
+        }
+    }
+    if Instant::now() >= deadline {
+        child.kill().ok(); // still running at the deadline: fail, never hang
     }
     let status = child.wait().unwrap();
     (status.code().unwrap_or(-1), log)
@@ -231,5 +241,54 @@ async fn a_bound_index_without_a_verified_source_records_the_source_gap() {
     assert_eq!(vars["coverage_acceptance"].as_deref(), Some("source_unavailable"));
     assert_eq!(vars["index_incomplete_reason"].as_deref(), Some("source_unavailable"));
     assert!(vars["history_capabilities"].as_deref().unwrap().contains(r#""accepted_transactions": "incomplete""#));
+    db.drop().await;
+}
+
+async fn bind_kaspa_devnet(db: &TestDb) {
+    common::set_vars(
+        &db.pool,
+        &[
+            ("network_name", "kaspa-devnet"),
+            ("history_start_hash", GENESIS),
+            ("history_from_genesis", "true"),
+            ("expected_genesis_hash", GENESIS),
+        ],
+    )
+    .await;
+}
+
+/// Python main: on a bound index the mapper maps the stored backlog while no node is verified yet, and SIGTERM stops
+/// the wait and the mapper with exit 0 (F14, F41, F51). By construction (no upstream mapper).
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_bound_index_maps_its_stored_backlog_while_no_node_is_verified() {
+    let db = TestDb::new(Some(4)).await;
+    bind_kaspa_devnet(&db).await;
+    {
+        let mut w = simply_kaspa_database::client::KaspaDbClient::new(&db.url, 2).await.unwrap();
+        w.hold_writer_lock().await.unwrap();
+        common::plan::ingest(&w, &[common::plan::B1, common::plan::B2]).await;
+    }
+    let (code, log) = indexer_until(&db.url, &[], &[], &["No verified kaspad yet", "Mapped "]);
+    assert!(code == 0 && log.contains("nothing was indexed"), "{log}");
+    let mapped: i64 = sqlx::query_scalar("SELECT count(*) FROM tx_id_address_mapping").fetch_one(&db.pool).await.unwrap();
+    assert!(mapped > 0, "{log}");
+    let vars: std::collections::HashMap<_, _> = db.vars().await.into_iter().collect();
+    // never behind and nothing unresolved: no address-mapping gap (written only when it changes, as in Python)
+    assert_eq!(vars.get("coverage_address_mapping").cloned().flatten().unwrap_or_default(), "");
+    assert!(vars["last_id_counter_outputs"].is_some(), "{log}");
+    db.drop().await;
+}
+
+/// F51 task failure propagation: a mapper that hits an invariant violation (here an invalid stored counter) ends the
+/// process nonzero, also while it waits for a node. Mutation M-I4.2b (the wait does not watch the mapper) fails it.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_failed_mapper_ends_the_process_nonzero_while_it_waits_for_a_node() {
+    let db = TestDb::new(Some(4)).await;
+    bind_kaspa_devnet(&db).await;
+    common::set_vars(&db.pool, &[("last_id_counter_inputs", "x")]).await;
+    let (code, log) = indexer_until(&db.url, &[], &[], &["never logged"]);
+    assert!(code == 1 && log.contains("invalid last_id_counter_inputs"), "{code} {log}");
     db.drop().await;
 }
