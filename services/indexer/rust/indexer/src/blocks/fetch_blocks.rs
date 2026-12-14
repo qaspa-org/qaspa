@@ -231,7 +231,8 @@ pub struct RawWalk {
     /// Blocks whose body this walk found missing (or that a previous process reported, `RAW_GAP_KEY`) and that are not
     /// observed yet: owed until their body is staged or stored.
     owed: HashSet<RpcHash>,
-    /// Owed blocks whose full body `next` read by hash for the current page.
+    /// Owed blocks whose full body `next` read by hash for the current page: staged, or (a parent not stored yet) not
+    /// a gap of this page.
     fetched: HashSet<RpcHash>,
 }
 
@@ -264,24 +265,45 @@ impl RawWalk {
     pub async fn next<S: RawSource, B: BodyIndex>(&mut self, source: &mut S, bodies: &B) -> Result<WalkedPage, RawError> {
         let mut page = source.page(self.low).await?;
         let tip = if self.synced { None } else { source.first_tip().await? };
-        // An owed block this page does not list may lie on a later bounded page (review 4917789254). Its body is asked
-        // for by hash on a verified endpoint; a full body of exactly that block discharges it like a listed one and is
-        // handed out with this page. One that no verified endpoint serves keeps stopping the page (no continuation
-        // over a known missing body).
-        let mut fetched: Vec<RpcBlock> = vec![];
+        // An owed block this page does not list may lie on a later bounded page (review 4917789254; #55 98318a0c, the same
+        // rule): its body is asked for by hash on a verified endpoint (bounded failover). A served full body of exactly
+        // that block whose level-0 parents are all stored or queued is staged before the page's own blocks, repeated
+        // while that queues another one (an owed block can be another's parent); it discharges the obligation in the
+        // raw commit that stores it. A served body with a parent not stored yet means the omission is not a gap of
+        // this page: the normal walk continues to the page that lists it or its parents. Only an owed block no
+        // verified endpoint serves keeps stopping the page, exactly as before.
         let listed: HashSet<RpcHash> = page.block_hashes.iter().copied().collect();
         let unlisted: Vec<RpcHash> = self.owed.iter().filter(|h| !listed.contains(h)).copied().collect();
         let stored = if unlisted.is_empty() { HashSet::new() } else { bodies.stored(&unlisted).await? };
+        let mut served: Vec<RpcBlock> = vec![];
         for hash in unlisted.into_iter().filter(|h| !stored.contains(h)) {
             match source.block(hash).await? {
-                Some(b) if b.header.hash == hash && b.verbose_data.is_some() && !body_unavailable(&b) => {
-                    info!("Owed block {hash} is not on this getBlocks page; its body was read by hash from a verified endpoint");
-                    fetched.push(b);
-                }
+                Some(b) if b.header.hash == hash && b.verbose_data.is_some() && !body_unavailable(&b) => served.push(b),
                 _ => {}
             }
         }
-        self.fetched = fetched.iter().map(|b| b.header.hash).collect();
+        let (mut ready, mut queued) = (Vec::<RpcBlock>::new(), HashSet::<RpcHash>::new());
+        loop {
+            let mut progress = false;
+            for b in &served {
+                if queued.contains(&b.header.hash) {
+                    continue;
+                }
+                let parents: Vec<RpcHash> =
+                    b.header.parents_by_level.first().into_iter().flatten().filter(|p| !queued.contains(*p)).copied().collect();
+                let have = if parents.is_empty() { HashSet::new() } else { bodies.stored(&parents).await? };
+                if parents.iter().all(|p| have.contains(p)) {
+                    info!("Owed block {} is not on this getBlocks page; its body was read by hash and is staged", b.header.hash);
+                    queued.insert(b.header.hash);
+                    ready.push(b.clone());
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        self.fetched = served.iter().map(|b| b.header.hash).collect();
         let (mut walked, mut reached_tip) = self.walk(&page, tip, bodies).await?;
         // A required body is missing (review 4915054214): only a full body of exactly that block discharges it
         // (review 4915559065). It is looked for in the same page as served by the other verified endpoints, each asked
@@ -313,9 +335,9 @@ impl RawWalk {
                 }
             }
         }
-        // the owed bodies read by hash follow the page's blocks (their ancestors are more likely on this page)
-        let handed: HashSet<RpcHash> = walked.blocks.iter().map(|b| b.header.hash).collect();
-        walked.blocks.extend(fetched.into_iter().filter(|b| !handed.contains(&b.header.hash)));
+        // the owed bodies read by hash whose parents are stored or queued precede the page's own blocks
+        ready.extend(walked.blocks.drain(..).filter(|b| !queued.contains(&b.header.hash)));
+        walked.blocks = ready;
         self.fetched.clear();
         // a handed-out full body discharges its block; the walk's last owed block is kept by the caller's gap report
         for block in walked.blocks.iter().filter(|b| !body_unavailable(b)) {

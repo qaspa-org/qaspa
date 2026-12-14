@@ -811,90 +811,122 @@ async fn raw_rows(db: &TestDb) -> Vec<String> {
     out
 }
 
-/// The bounded archive pages of the pagination tests: getBlocks(1) ends at L = block 4, getBlocks(4) reaches block 8.
-/// `pay` appears in blocks 7 and 8, `early` in blocks 3 and 4.
-fn bounded_archive() -> (GetBlocksResponse, GetBlocksResponse, Vec<RpcBlock>) {
+/// The bounded archive of the pagination tests: getBlocks(1) ends at L = block 4, getBlocks(4) at block 7, getBlocks(7)
+/// reaches block 9. `early` appears in blocks 3 and 4, `pay` in blocks 7 and 8 (two different pages).
+fn bounded_archive() -> (Vec<GetBlocksResponse>, Vec<RpcBlock>) {
     let (early, pay) = (tx(29, false, b"\x06", &[(1, 0)]), tx(30, false, b"\x07", &[(5, 0)]));
     let b3 = block(3, &[2], vec![tx(3, true, b"", &[]), early.clone()]);
     let b4 = block(4, &[3], vec![tx(4, true, b"", &[]), early]);
     let b7 = block(7, &[6], vec![tx(7, true, b"", &[]), pay.clone()]);
     let b8 = block(8, &[7], vec![tx(8, true, b"", &[]), pay]);
-    let first = page(vec![full(1), full(2), b3.clone(), b4.clone()]);
-    let second = page(vec![b4.clone(), full(5), full(6), b7.clone(), b8.clone()]);
-    (first, second, vec![b3, b4, b7, b8])
+    let pages = vec![
+        page(vec![full(1), full(2), b3.clone(), b4.clone()]),
+        page(vec![b4.clone(), full(5), full(6), b7.clone()]),
+        page(vec![b7.clone(), b8.clone(), full(9)]),
+    ];
+    let archive = vec![full(1), full(2), b3, b4, full(5), full(6), b7, b8, full(9)];
+    (pages, archive)
+}
+
+/// One healthy archive endpoint: bounded pages by low hash and every block by hash.
+fn healthy(pages: Vec<GetBlocksResponse>, archive: Vec<RpcBlock>) -> Endpoints {
+    let mut source = Endpoints::new(vec![], vec![]);
+    (source.by_low, source.archive) = (pages, archive);
+    source
+}
+
+async fn recovered(db: &TestDb, lows: &[RpcHash]) {
+    assert!(lows.contains(&h(4)) && lows.contains(&h(7)), "the walk did not reach the later pages: {lows:?}");
+    assert_eq!(stored(db).await.len(), 9);
+    assert_eq!(appearances(db, 29).await, vec![hex_of(3), hex_of(4)]);
+    assert_eq!(appearances(db, 30).await, vec![hex_of(7), hex_of(8)]);
+    assert_eq!(var(db, "raw_body_unavailable_block").await, Some(String::new()));
 }
 
 /// Review 4917789254 (P1, liveness): raw ran ahead of acceptance and recorded block 7 (X) as owed; the restart walks
 /// from the older acceptance cursor 1 on one healthy archive whose bounded page from 1 ends at L = 4 and omits X (X is
-/// on getBlocks(4)). X's body is read by hash on the verified endpoint, the walk reaches L and the next page, the
-/// exact appearances of both payments are stored, the record clears and the rows equal a clean replay without any owed
-/// block. Fails on 74f7dceb (every poll stayed at low 1 with nothing stored: the page omitting X stopped the walk).
+/// on getBlocks(4)). X is looked up by hash; its parent is not stored yet, so the omission is not a gap of this page
+/// and the walk goes on to L, where X is listed. Exact appearances, the record clears and the rows equal a clean
+/// replay without any owed block. Fails on 74f7dceb (every poll stayed at low 1 with nothing stored).
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn an_owed_block_beyond_the_first_bounded_page_is_recovered_from_a_healthy_archive() {
-    let (first, second, archive) = bounded_archive();
+    let (pages, archive) = bounded_archive();
     let clean = TestDb::new(Some(4)).await;
     bind_at_one(&clean).await;
-    let mut source = Endpoints::new(vec![], vec![]);
-    source.by_low = vec![first.clone(), second.clone()];
-    restart_with(&clean, source, fast(), 4).await.0.unwrap();
-    assert_eq!(stored(&clean).await.len(), 8);
+    restart_with(&clean, healthy(pages.clone(), archive.clone()), fast(), 5).await.0.unwrap();
+    assert_eq!(stored(&clean).await.len(), 9);
 
     let db = TestDb::new(Some(4)).await;
     bind_at_one(&db).await;
     common::set_vars(&db.pool, &[("raw_body_unavailable_block", hex_of(7).as_str())]).await;
-    let mut source = Endpoints::new(vec![], vec![]);
-    (source.by_low, source.archive) = (vec![first, second], archive);
+    let source = healthy(pages, archive);
     let lookups = source.lookups.clone();
-    let (result, lows) = restart_with(&db, source, fast(), 4).await;
+    let (result, lows) = restart_with(&db, source, fast(), 5).await;
     result.unwrap();
-    assert!(lows.contains(&h(4)), "the walk never requested L: {lows:?}");
-    assert_eq!(lookups.lock().unwrap()[0], h(7));
-    assert_eq!(stored(&db).await.len(), 8);
-    assert_eq!(appearances(&db, 29).await, vec![hex_of(3), hex_of(4)]);
-    assert_eq!(appearances(&db, 30).await, vec![hex_of(7), hex_of(8)]);
-    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
+    assert_eq!(lookups.lock().unwrap()[0], h(7), "no lookup by hash");
+    recovered(&db, &lows).await;
     assert_eq!(raw_rows(&db).await, raw_rows(&clean).await, "not a clean replay");
     db.drop().await;
     clean.drop().await;
 }
 
-/// Review 4917789254: two owed blocks, block 3 on getBlocks(1) and block 7 only on getBlocks(4). Both are staged
-/// (block 3 from its page, block 7 by hash), both leave the record and the walk reaches L.
+/// Review 4917789254, two owed bodies on separate bounded pages (7 on getBlocks(4), 8 on getBlocks(7)) whose parents
+/// are stored: blocks 1–6 were stored before the crash. Both are read by hash and staged in parent order (8's parent
+/// 7 is queued first) before the page's own blocks; the record clears.
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
-async fn two_owed_blocks_on_separate_bounded_pages_are_both_recovered() {
-    let (first, second, archive) = bounded_archive();
+async fn two_owed_bodies_on_separate_pages_with_stored_parents_are_staged_by_hash() {
+    let (pages, archive) = bounded_archive();
     let db = TestDb::new(Some(4)).await;
     bind_at_one(&db).await;
-    let both = format!("{},{}", hex_of(3), hex_of(7));
-    common::set_vars(&db.pool, &[("raw_body_unavailable_block", both.as_str())]).await;
-    let mut source = Endpoints::new(vec![], vec![]);
-    (source.by_low, source.archive) = (vec![first, second], archive);
-    let (result, lows) = restart_with(&db, source, fast(), 4).await;
+    let upto6 = vec![pages[0].clone(), page(vec![full(4), full(5), full(6)])];
+    restart_with(&db, healthy(upto6, vec![]), fast(), 4).await.0.unwrap();
+    assert_eq!(stored(&db).await.len(), 6);
+    let both = format!("{},{}", hex_of(7), hex_of(8));
+    sqlx::query("INSERT INTO vars (key, value) VALUES ('raw_body_unavailable_block', $1) ON CONFLICT (key) DO UPDATE SET value = $1")
+        .bind(&both)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let source = healthy(pages, archive);
+    let lookups = source.lookups.clone();
+    let (result, lows) = restart_with(&db, source, fast(), 5).await;
     result.unwrap();
-    assert!(lows.contains(&h(4)), "{lows:?}");
-    assert_eq!(stored(&db).await.len(), 8);
-    assert_eq!(appearances(&db, 29).await, vec![hex_of(3), hex_of(4)]);
-    assert_eq!(appearances(&db, 30).await, vec![hex_of(7), hex_of(8)]);
-    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
+    let asked: std::collections::HashSet<RpcHash> = lookups.lock().unwrap().iter().copied().collect();
+    assert!(asked.contains(&h(7)) && asked.contains(&h(8)), "{asked:?}");
+    recovered(&db, &lows).await;
     db.drop().await;
 }
 
-/// The negative of review 4917789254's lookup: no verified endpoint serves block 7 by hash (a pruned or different
-/// endpoint), so the page omitting it still stages nothing, low_hash stays and block 7 stays owed.
+/// The same two owed bodies with nothing stored (their parents are on later pages): the lookups do not stage them,
+/// the walk continues page by page and stores each where it is listed.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn two_owed_bodies_on_separate_pages_with_parents_on_later_pages_are_recovered_by_the_walk() {
+    let (pages, archive) = bounded_archive();
+    let db = TestDb::new(Some(4)).await;
+    bind_at_one(&db).await;
+    let both = format!("{},{}", hex_of(7), hex_of(8));
+    common::set_vars(&db.pool, &[("raw_body_unavailable_block", both.as_str())]).await;
+    let (result, lows) = restart_with(&db, healthy(pages, archive), fast(), 5).await;
+    result.unwrap();
+    recovered(&db, &lows).await;
+    db.drop().await;
+}
+
+/// The negative of review 4917789254's lookup: no verified endpoint serves block 7's body by hash (only its header),
+/// so the page omitting it still stages nothing, low_hash stays and block 7 stays owed.
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn an_owed_block_no_endpoint_serves_by_hash_still_stops_the_page() {
-    let (first, second, mut archive) = bounded_archive();
+    let (pages, mut archive) = bounded_archive();
     archive.retain(|b| b.header.hash != h(7));
-    archive.push(header_only(block(7, &[6], vec![tx(7, true, b"", &[])]))); // served without its body
+    archive.push(header_only(block(7, &[6], vec![tx(7, true, b"", &[])])));
     let db = TestDb::new(Some(4)).await;
     bind_at_one(&db).await;
     common::set_vars(&db.pool, &[("raw_body_unavailable_block", hex_of(7).as_str())]).await;
-    let mut source = Endpoints::new(vec![], vec![]);
-    (source.by_low, source.archive) = (vec![first, second], archive);
-    let (result, lows) = restart_with(&db, source, fast(), 3).await;
+    let (result, lows) = restart_with(&db, healthy(pages, archive), fast(), 3).await;
     result.unwrap();
     assert!(lows.iter().all(|l| *l == h(1)), "{lows:?}");
     assert_eq!(stored(&db).await, Vec::<String>::new());
