@@ -154,15 +154,14 @@ pub async fn classify<N: NodeRpc>(node: &N, trust: &TrustedProfile, anchors: &dy
         return Err(Rejection::new(WrongChain, "the expected genesis is served with parents"));
     }
     if block_or_none(node, anchor.hash).await?.is_some() {
-        return Ok(()); // a block hash commits to its whole past
+        // a block hash commits to its whole past: identity. Whether this node may serve acceptance from the cursor is
+        // its processed position, checked apart (review 4915605077: a header-first IBD node serves the header too)
+        return position(node, &dag, &anchor).await;
     }
     let Some(anchor_daa) = anchor.daa_score else {
         return Err(Rejection::new(UnknownIdentity, format!("cursor {} is neither served nor indexed", anchor.hash)));
     };
-    let sink = block_or_none(node, dag.sink).await?.ok_or(Rejection::new(UnknownIdentity, "the node does not serve its sink"))?;
-    if sink.header.daa_score < anchor_daa {
-        return Err(Rejection::new(Lagging, format!("sink DAA {} is behind the cursor DAA {anchor_daa}", sink.header.daa_score)));
-    }
+    position(node, &dag, &anchor).await?;
     let Some(pruning) = block_or_none(node, dag.pruning_point_hash).await? else {
         return Err(Rejection::new(UnknownIdentity, "the node does not serve its pruning point"));
     };
@@ -176,6 +175,37 @@ pub async fn classify<N: NodeRpc>(node: &N, trust: &TrustedProfile, anchors: &dy
         }
         (true, false) => Rejection::new(HistoryUnavailable, format!("the node is pruned past cursor {}", anchor.hash)),
     })
+}
+
+/// The acceptance-admission position, apart from identity: the node's processed sink must not be behind the index's
+/// cursor. Such a node (header-first IBD, a restarted or lagging peer) serves the selected chain from its own shorter
+/// processed chain, i.e. removals and a replacement prefix that could rewind applied money (review 4915605077). Tip
+/// lag of the index (sink ahead) and a reorg whose new sink is at or past the cursor's DAA are admitted. A cursor
+/// without a stored DAA (legacy index) has no position to compare: identity alone, as before.
+async fn position<N: NodeRpc>(node: &N, dag: &GetBlockDagInfoResponse, anchor: &Anchor) -> Result<(), Rejection> {
+    let Some(anchor_daa) = anchor.daa_score else { return Ok(()) };
+    let sink = block_or_none(node, dag.sink)
+        .await?
+        .ok_or(Rejection::new(SourceState::UnknownIdentity, "the node does not serve its sink"))?;
+    if sink.header.daa_score < anchor_daa {
+        return Err(Rejection::new(
+            SourceState::Lagging,
+            format!("sink DAA {} is behind the cursor DAA {anchor_daa}", sink.header.daa_score),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether an admitted connection may still be used (the pool's recycle): its processed position against the current
+/// cursor, so admission does not outlive a later lag or restart of the node. An unbound index has no position yet
+/// (bootstrap proves it), and an index read error does not retire the source (the database outage is handled apart).
+pub async fn still_eligible<N: NodeRpc>(node: &N, anchors: &dyn IndexAnchors) -> Result<(), Rejection> {
+    let anchor = match anchors.anchor().await {
+        Ok(Some(anchor)) => anchor,
+        Ok(None) | Err(_) => return Ok(()),
+    };
+    let dag = node.dag_info().await.map_err(|e| Rejection::new(SourceState::Unavailable, e))?;
+    position(node, &dag, &anchor).await
 }
 
 /// Try the endpoints in order from `first`; the first admitted connection wins. Every rejected connection is closed
@@ -310,10 +340,18 @@ impl Manager for KaspadManager {
 
     async fn recycle(&self, conn: &mut Self::Type, _: &Metrics) -> RecycleResult<Self::Error> {
         if conn.client.is_connected() {
-            return Ok(());
+            match still_eligible(&conn.client, &*self.anchors).await {
+                Ok(()) => return Ok(()),
+                Err(r) => {
+                    // fell behind (or stopped answering) since its admission: not reused, like a lost connection
+                    self.note(&conn.host, Some(&r));
+                    warn!("Kaspad {} (epoch {}) is no longer eligible: {r}; verifying a new connection", conn.host, conn.epoch);
+                }
+            }
+        } else {
+            warn!("Kaspad {} connection lost (epoch {}); verifying a new connection", conn.host, conn.epoch);
         }
         // never reused: the next connection is admitted again, starting with another endpoint
-        warn!("Kaspad {} connection lost (epoch {}); verifying a new connection", conn.host, conn.epoch);
         self.next.store((conn.index + 1) % self.hosts.len(), Ordering::SeqCst);
         conn.client.close().await;
         Err(RecycleError::Message("Kaspad connection lost".into()))
@@ -497,6 +535,46 @@ mod tests {
         assert_eq!(state(behind, Index::at(h(5), Some(50))).await, Err(SourceState::Lagging));
         // keeps history back past the cursor (pruning point at/below it) but does not have the cursor yet
         assert_eq!(state(Fake::good().without(h(5)), Index::at(h(5), Some(50))).await, Err(SourceState::Lagging));
+    }
+
+    /// Review 4915605077: A serves the cursor header (identity) but its processed sink is behind the cursor (header-first
+    /// IBD, restart): refused for acceptance as lagging, so none of its removals or replacement prefix is ever applied
+    /// and the source gap stays in the coverage. B with the current range is used. Fails without the position check on
+    /// the served-cursor path (A was admitted).
+    #[tokio::test]
+    async fn a_source_serving_the_cursor_header_with_its_processed_sink_behind_is_lagging() {
+        let behind = |mut f: Fake| {
+            f.dag.sink = h(8);
+            f.with(block(h(8), vec![trust().genesis], 40))
+        };
+        assert_eq!(state(behind(Fake::good()), Index::at(h(5), Some(50))).await, Err(SourceState::Lagging));
+        // the same with a header-only cursor (no body, no verbose data) and a node that reports itself synced
+        let mut header_only = behind(Fake::good());
+        header_only.blocks.get_mut(&h(5)).unwrap().transactions.clear();
+        assert_eq!(state(header_only, Index::at(h(5), Some(50))).await, Err(SourceState::Lagging));
+        assert_eq!(state(Fake::good(), Index::at(h(5), Some(50))).await, Ok(())); // B: current range
+        // a reorg whose new sink is at or past the cursor's DAA, and index tip lag, stay admitted
+        let mut reorged = Fake::good().with(block(h(7), vec![trust().genesis], 50));
+        reorged.dag.sink = h(7);
+        assert_eq!(state(reorged, Index::at(h(5), Some(50))).await, Ok(()));
+    }
+
+    /// The same transition on a connection admitted earlier: `still_eligible` refuses it. The pool's `recycle` calls it
+    /// on every reuse (by construction; a real `GrpcClient` is not faked here), so admission does not outlive a later
+    /// lag or restart of the node.
+    #[tokio::test]
+    async fn a_pooled_connection_that_falls_behind_the_cursor_is_not_reused() {
+        let mut node = Fake::good();
+        assert!(still_eligible(&node, &Index::at(h(5), Some(50))).await.is_ok());
+        node.dag.sink = h(8);
+        let node = node.with(block(h(8), vec![trust().genesis], 40));
+        let refused = still_eligible(&node, &Index::at(h(5), Some(50))).await.unwrap_err();
+        assert_eq!(refused.state, SourceState::Lagging, "{refused}");
+        // nothing to compare on an unbound index or an unreadable one (handled by admission and the outage path)
+        assert!(still_eligible(&node, &Index { anchor: Ok(None), stored: HashSet::new() }).await.is_ok());
+        assert!(still_eligible(&node, &Index { anchor: Err("db down".into()), stored: HashSet::new() }).await.is_ok());
+        node.connected.store(false, Ordering::SeqCst);
+        assert_eq!(still_eligible(&node, &Index::at(h(5), Some(50))).await.unwrap_err().state, SourceState::Unavailable);
     }
 
     #[tokio::test]
