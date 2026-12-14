@@ -234,7 +234,7 @@ where
 pub struct PoolSource(pub Pool<KaspadManager>);
 
 impl PoolSource {
-    async fn node(&self) -> Result<Object<KaspadManager>, Attempt> {
+    pub(crate) async fn node(&self) -> Result<Object<KaspadManager>, Attempt> {
         self.0.get().await.map_err(|e| match e {
             PoolError::Backend(r) => Attempt::NoSource(r),
             e => Attempt::NoSource(Rejection::new(SourceState::Unavailable, e)),
