@@ -157,7 +157,15 @@ pub fn unit_path(config: &Config) -> PathBuf {
 }
 
 fn unit_marker(config: &Config) -> Option<Option<String>> {
-    let text = fs::read_to_string(unit_path(config)).ok()?;
+    marker_at(&unit_path(config))
+}
+
+/// The unit file's marker line: `None` only when no directory entry exists at `path`. An entry that exists but cannot
+/// be read (a dangling symlink, an unreadable file) is `Some(None)`, i.e. present without this installation's marker,
+/// so install's recovery admission does not take it for a clean host and replace it (review 4911462545).
+fn marker_at(path: &Path) -> Option<Option<String>> {
+    fs::symlink_metadata(path).ok()?;
+    let Ok(text) = fs::read_to_string(path) else { return Some(None) };
     Some(text.lines().find_map(|l| l.strip_prefix(UNIT_MARKER)).map(|s| s.trim().to_owned()))
 }
 
@@ -263,8 +271,8 @@ pub fn node_owned(config: &Config) -> Result<(), String> {
     })
 }
 
-/// What a node mutation observes on the host besides the record: the unit file's marker (`None`: the file is missing or
-/// unreadable; `Some(None)`: no marker line), the data directory's marker, and systemd's view of the unit.
+/// What a node mutation observes on the host besides the record: the unit file's marker (`None`: no entry at the path;
+/// `Some(None)`: unreadable or no marker line), the data directory's marker, and systemd's view of the unit.
 struct NodeEvidence {
     unit_path: PathBuf,
     unit_marker: Option<Option<String>>,
@@ -1015,6 +1023,23 @@ mod tests {
         sync(&dir.join("kaspad")).unwrap();
         sync(&dir).unwrap();
         assert!(sync(&dir.join("missing")).unwrap_err().contains("sync "));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4911462545: a dangling symlink (or any unreadable entry) at the unit path is an existing entry without the
+    /// marker, not a missing unit; only a missing entry reads as absent.
+    #[test]
+    fn an_unreadable_unit_entry_is_not_absent() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-unit-entry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let unit = dir.join("qaspa-node.service");
+        assert_eq!(marker_at(&unit), None, "no entry");
+        symlink(dir.join("nowhere"), &unit).unwrap();
+        assert_eq!(marker_at(&unit), Some(None), "a dangling symlink is present without the marker");
+        fs::remove_file(&unit).unwrap();
+        fs::write(&unit, format!("{UNIT_MARKER}inst-1\n[Service]\n")).unwrap();
+        assert_eq!(marker_at(&unit), Some(Some("inst-1".into())));
         let _ = fs::remove_dir_all(&dir);
     }
 
