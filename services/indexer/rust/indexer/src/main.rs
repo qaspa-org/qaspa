@@ -8,6 +8,7 @@ use simply_kaspa_indexer::settings::QaspaConfig;
 use simply_kaspa_indexer::vars::{
     DbAnchors, chain_identity, initialize_chain_identity, raw_start, record_coverage, verify_expected_genesis,
 };
+use simply_kaspa_indexer::virtual_chain::process_virtual_chain::{SHUTDOWN_ACCEPTANCE, final_acceptance, run_acceptance};
 use simply_kaspa_kaspad::manager::{KaspadManager, Rejection, SourceState, bootstrap};
 use simply_kaspa_mapping::mapper::KaspaDbMapper;
 use simply_kaspa_signal::signal_handler::SignalHandler;
@@ -15,6 +16,7 @@ use std::env;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 
 #[tokio::main]
 async fn main() {
@@ -97,28 +99,50 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
     };
     // raw replay and acceptance both start at the durable accepted cursor (or the bound history start), I1.3
     info!("Start hash: {cursor}; verified kaspad for the bound index");
-    follow_raw(&cli_args, PoolSource(kaspad_pool), &database, &signal_handler, &expected).await
+    // acceptance runs beside the raw walk, woken after every raw commit and idle poll (Python main/SourceFollower)
+    let wake = Arc::new(Notify::new());
+    let mut acceptance = {
+        let (mut source, database, wake) = (PoolSource(kaspad_pool.clone()), database.clone(), wake.clone());
+        tokio::spawn(async move { run_acceptance(&mut source, &database, &wake).await })
+    };
+    let raw = follow_raw(&cli_args, PoolSource(kaspad_pool.clone()), &database, &signal_handler, &expected, &wake);
+    tokio::select! {
+        r = raw => if let Err(e) = r {
+            acceptance.abort();
+            return Err(e);
+        },
+        r = &mut acceptance => return Err(match r {
+            Ok(Err(e)) => e,
+            Ok(Ok(())) => "the acceptance task stopped".into(),
+            Err(e) => format!("the acceptance task failed: {e}"),
+        }),
+    }
+    // SIGTERM/SIGINT: the staged cluster is stored; at most one bounded acceptance attempt follows (#55 00fba229)
+    final_acceptance(acceptance, &mut PoolSource(kaspad_pool), &database, SHUTDOWN_ACCEPTANCE).await;
+    info!("Shutdown complete.");
+    Ok(())
 }
 
 /// The raw walk from the durable cursor, resumed from the durable cursor after the verified source is lost (Python
 /// `SourceFollower.run`/`reconnect`): staged blocks of the lost source are dropped, the acceptance coverage names the
 /// source state, and every endpoint is admitted again against the binding and the expected genesis. SIGTERM/SIGINT
-/// store the staged cluster and stop. Acceptance is not run yet (I3): nothing here claims coverage.
+/// store the staged cluster and stop. `wake` is acceptance's wake-up after each raw commit and idle poll.
 async fn follow_raw(
     cli_args: &CliArgs,
     mut source: PoolSource,
     database: &KaspaDbClient,
     signal: &SignalHandler,
     expected: &str,
+    wake: &Notify,
 ) -> Result<(), String> {
     let mapper = KaspaDbMapper::new(cli_args.clone());
     let read = |e: sqlx::Error| format!("index metadata cannot be read: {e}");
     loop {
         let (start, anchor) = raw_start(&mut *database.pool().acquire().await.map_err(read)?).await?;
         let mut walk = RawWalk::new(start, anchor);
-        match run_raw(&mut source, &mut walk, database, &mapper, signal, RawTiming::default()).await {
+        match run_raw(&mut source, &mut walk, database, &mapper, signal, RawTiming::default(), wake).await {
             Ok(()) => {
-                info!("Shutdown complete: the staged blocks are stored.");
+                info!("The raw loop stopped: the staged blocks are stored.");
                 return Ok(());
             }
             Err(RawError::Fatal(e)) => return Err(e),

@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// The verified source stopped serving the walk. Nothing staged from it is committed; the walk resumes from the
 /// durable cursor on a newly verified source (Python `NoAvailableKaspadError` in BlocksProcessor/SourceFollower).
@@ -323,7 +324,8 @@ async fn store(cluster: &mut RawCluster, database: &KaspaDbClient, gap: &mut Opt
 /// block and stores a full cluster, a partial one at an idle or gap poll, or once its oldest block waited
 /// `max_queue`. A lost source drops the staged cluster (it is fetched again from the durable cursor) and returns it;
 /// a stop request stores the staged cluster and returns `Ok`, also while a page request is in flight. A refused
-/// observation or a failed write is fatal.
+/// observation or a failed write is fatal. `wake` is notified after every commit and at every idle or gap poll, so
+/// acceptance retries the stored prefix without waiting for a later block (Python `on_commited`; F31, B08).
 pub async fn run_raw<S: RawSource>(
     source: &mut S,
     walk: &mut RawWalk,
@@ -331,6 +333,7 @@ pub async fn run_raw<S: RawSource>(
     mapper: &KaspaDbMapper,
     signal: &SignalHandler,
     timing: RawTiming,
+    wake: &Notify,
 ) -> Result<(), RawError> {
     let (mut cluster, mut gap) = (RawCluster::default(), None::<RpcHash>);
     loop {
@@ -350,6 +353,7 @@ pub async fn run_raw<S: RawSource>(
             let size = if walk.synced { timing.cluster_synced } else { timing.cluster_initial };
             if cluster.len() >= size || cluster.queued_at.is_some_and(|t| t.elapsed() >= timing.max_queue) {
                 store(&mut cluster, database, &mut gap).await?;
+                wake.notify_one();
             }
         }
         if let PageEnd::Gap(block) = page.end
@@ -360,8 +364,9 @@ pub async fn run_raw<S: RawSource>(
             gap = Some(block);
         }
         if let PageEnd::Idle | PageEnd::Gap(_) = page.end {
-            // nothing new, or a missing body: store the complete prefix now (I3 wakes acceptance), then poll again
+            // nothing new, or a missing body: store the complete prefix now and let acceptance retry, then poll again
             store(&mut cluster, database, &mut gap).await?;
+            wake.notify_one();
             signal.pause(timing.idle_poll).await;
         }
         if walk.synced {

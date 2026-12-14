@@ -4,16 +4,20 @@
 //! from reorg counts. Here removals, accepted additions, UTXO/spend/address/stealth state, chain flags, coverage and
 //! the durable cursor are written in the caller's transaction, under the acceptance lock, only while the answer's
 //! start is still the durable cursor; `apply_delta` fences and commits it as one unit.
-use crate::vars::{RAW_GAP_KEY, RAW_GAP_REASON, chain_identity, get, lock_coverage, set, set_coverage};
+use crate::blocks::fetch_blocks::RawError;
+use crate::vars::{RAW_GAP_KEY, RAW_GAP_REASON, chain_identity, get, lock_coverage, record_coverage, set, set_coverage};
 use crate::virtual_chain::accept_transactions::{accept, add_address_history, create_utxos, spend_inputs_of, sql_error};
 use crate::virtual_chain::add_chain_blocks::set_chain_blocks;
-use crate::virtual_chain::fetch_virtual_chain::{AcceptingBlock, ChainAnswer};
+use crate::virtual_chain::fetch_virtual_chain::{AcceptingBlock, ChainAnswer, ChainSource, DbChain, fetch_delta};
 use crate::virtual_chain::remove_chain_blocks::unaccept_blocks;
-use log::{debug, warn};
+use log::{debug, error, info, warn};
 use simply_kaspa_database::client::KaspaDbClient;
 use simply_kaspa_database::query::insert::select_transaction_payloads;
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 /// Transaction-scoped advisory lock: one acceptance updater per database (Python `ACCEPTANCE_LOCK_ID`).
 #[allow(clippy::unusual_byte_groupings)] // spelled as in VirtualChainProcessor.py
@@ -176,4 +180,66 @@ pub async fn apply_delta(database: &KaspaDbClient, start: &str, answer: &ChainAn
     database.fence_write(&mut tx).await?;
     tx.commit().await.map_err(|e| format!("acceptance commit failed: {e}"))?;
     Ok(applied)
+}
+
+/// One acceptance pass (Python `yield_to_database`): the durable cursor is read, the delta requested from it on a
+/// verified connection and applied in one fenced unit. Nothing is kept in memory between passes: after a lost commit
+/// acknowledgement or another updater, the next pass still starts at the durable cursor, and progress is reported
+/// only after the commit (I3.3; F31, F34, B13). A failed unit is fatal: the process exits and resumes from the
+/// durable state (Python logged it and retried at the next wake-up).
+pub async fn accept_once<S: ChainSource>(source: &mut S, database: &KaspaDbClient) -> Result<Applied, RawError> {
+    let mut c = database.pool().acquire().await.map_err(|e| RawError::Fatal(format!("index metadata cannot be read: {e}")))?;
+    let start = chain_identity(&mut c).await.map_err(RawError::Fatal)?.ok_or(RawError::Fatal("the index is not bound".into()))?.cursor;
+    drop(c);
+    let answer = fetch_delta(source, &DbChain(database), start).await?;
+    let applied = apply_delta(database, &start.to_string(), &answer).await.map_err(RawError::Fatal)?;
+    if let Applied::Prefix { cursor, blocks, removed, accepted, .. } = &applied {
+        info!("Applied {blocks} chain blocks ({removed} transactions unaccepted, {accepted} accepted); cursor {cursor}");
+    }
+    Ok(applied)
+}
+
+/// The acceptance task: one pass per wake-up (after a raw commit or an idle poll). A wake-up during a pass is kept,
+/// not dropped, so the last stored blocks never wait for unrelated later commits (Python `on_blocks_committed`); an
+/// applied prefix wakes the next pass itself. A lost source names its state in the acceptance coverage and waits for
+/// the next wake-up; a failed unit ends the task with its error.
+pub async fn run_acceptance<S: ChainSource>(source: &mut S, database: &KaspaDbClient, wake: &Notify) -> Result<(), String> {
+    loop {
+        wake.notified().await;
+        match accept_once(source, database).await {
+            Ok(Applied::Prefix { .. }) => wake.notify_one(),
+            Ok(_) => {}
+            Err(RawError::Source(lost)) => {
+                warn!("No verified source for acceptance ({lost}); nothing applied");
+                record_coverage(database, "acceptance", &format!("source_{}", lost.state.as_str())).await?;
+            }
+            Err(RawError::Fatal(e)) => return Err(e),
+        }
+    }
+}
+
+/// On SIGTERM the final acceptance attempt ends within this bound, well below the operator's stop wait (release-bundle
+/// `pilot.sh`: `stop_service indexer 120`); what it does not apply resumes from the durable cursor.
+pub const SHUTDOWN_ACCEPTANCE: Duration = Duration::from_secs(60);
+
+/// After the raw loop stored its staged cluster on SIGTERM (Python `SourceFollower.shutdown`, #55 00fba229): the
+/// running acceptance task is cancelled (a pass in flight rolls back and applies nothing; its pending wake-up is
+/// dropped), then at most one acceptance attempt runs, bounded by `deadline`. It starts after every commit, so it sees
+/// all stored blocks.
+pub async fn final_acceptance<S: ChainSource>(
+    running: JoinHandle<Result<(), String>>,
+    source: &mut S,
+    database: &KaspaDbClient,
+    deadline: Duration,
+) {
+    running.abort();
+    if let Ok(Err(e)) = running.await {
+        error!("Acceptance had stopped: {e}");
+    }
+    match tokio::time::timeout(deadline, accept_once(source, database)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(RawError::Source(lost))) => info!("No verified source for a final acceptance pass ({lost})."),
+        Ok(Err(RawError::Fatal(e))) => error!("Final acceptance pass failed: {e}; it resumes from the durable cursor"),
+        Err(_) => warn!("Final acceptance pass did not finish within {deadline:?}; it resumes from the durable cursor"),
+    }
 }
