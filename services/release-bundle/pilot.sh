@@ -11,8 +11,9 @@
 #                                (exit 0 only when every service runs and /ready is ready)
 #   pilot.sh logs [NAME] [LINES] the tail of one service log, or of every log
 #   pilot.sh reset INSTANCE      services only: typed confirmation, pg_dump + diagnostics, then an empty service
-#                                database (schema and cursor gone), only while no other session (and no indexer of
-#                                any installation) uses that database. Never touches nodes, wallets or backups.
+#                                database (schema and cursor gone), only while no indexer of any installation holds
+#                                its writer lock and no other session is connected when checked (a sample, not an
+#                                admission lock; PILOT.md §4). Never touches nodes, wallets or backups.
 #
 # Requires QASPA_HOME (RUNBOOK.md layout: verified bundle, venvs, services.env) and $QASPA_HOME/pilot.env.
 set -euo pipefail
@@ -58,7 +59,7 @@ DB_TARGET_SQL="current_database() || ' (oid ' || (SELECT oid FROM pg_database WH
 # services/indexer/dbsession.py WRITER_LOCK_ID (0x7161737061_00): every running indexer holds it on its database
 WRITER_LOCK_ID=124663362511104
 # db_exclusive_sql: SQL that fails ("reset refused: ...") unless the database is still the confirmed :'target', no
-# indexer of any installation holds its writer lock, and no other session uses it. Run inside the reset transaction it
+# indexer of any installation holds its writer lock, and no other session is connected at the check. Run inside the reset transaction it
 # takes the writer lock until commit, so no indexer can start writing before the DDL is committed or rolled back. The
 # session check is a sample, not an admission lock: a non-indexer client (e.g. an API) connecting after it is not
 # excluded (PILOT.md §4).
@@ -343,7 +344,8 @@ Reset of the SERVICES side of instance $PILOT_INSTANCE:
   - first a pg_dump of that database into $BACKUPS, logs and diagnostics into $QASPA_HOME/reset-*;
   - then that database is emptied (schema, index rows and cursor); \`pilot.sh start\` re-indexes from Genesis.
     Refused, with the dump kept, if it is then another database, an indexer of any installation holds its writer
-    lock, or any other session uses it.
+    lock, or another session is connected at the moment of the check. That session check is a sample, not an
+    admission lock: a non-indexer client connecting after it is not refused (indexers stay locked out until commit).
 Untouched: node data directories, wallets and wallet backups, $BACKUPS.
 This is not a chain reset. A chain reset is the owner's coordinated step (C/N launcher, every pilot node); after it,
 every wallet must reconcile its operations and history against the new chain before any further payment.

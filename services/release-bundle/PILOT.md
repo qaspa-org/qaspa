@@ -294,14 +294,14 @@ A second such command on the same instance is refused while one runs, and change
 - It refuses unless the argument and a typed confirmation both equal `PILOT_INSTANCE`, and while any service runs.
 - The per-home lock and pid checks cover only this installation, so it also checks the database itself. Before the
   prompt it shows the database it would empty (name, oid, server address and port) and refuses while an indexer of
-  any installation holds that database's writer lock, or while any other session uses that database (for example
-  another installation's API configured with the same database).
+  any installation holds that database's writer lock, or while another session is connected to it at that moment
+  (for example another installation's API configured with the same database; a sample, see below).
 - It first copies logs, pid files, `services.env`/`pilot.env`, the node DAG states, `vars` and the schema version into
   `$QASPA_HOME/reset-<instance>-<time>/`.
 - It then writes a `pg_dump` into `backups/` and checks that the dump is readable.
 - Only then, after checking again that every service is stopped, does it drop and recreate the `public` schema of
   that database, in one transaction. That transaction first checks again that it is the confirmed database, that no
-  other session uses it, and takes the indexer writer lock, which it holds until the DDL commits. If any check or
+  other session is connected at that moment, and takes the indexer writer lock, which it holds until the DDL commits. If any check or
   the DDL fails, nothing is dropped and the dump is kept. That removes every
   index row and the cursor. The session check is a sample taken inside that transaction, not an admission lock:
   only indexers are excluded until the commit (writer lock). A client that connects after the sample, such as the

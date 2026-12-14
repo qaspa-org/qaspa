@@ -67,7 +67,8 @@ requires the Genesis hash of the network the `qaspad` service runs (see
 [services/README.md](../services/README.md)):
 
 ```sh
-export EXPECTED_GENESIS_HASH=<64 lowercase hex Genesis hash of the qaspad network>
+# Replace the placeholder with the 64 lowercase hex Genesis hash of the network qaspad runs:
+export EXPECTED_GENESIS_HASH='REPLACE_WITH_GENESIS_HASH'
 docker compose -f services/docker-compose.yml config --quiet
 # Starts local development infrastructure and persistent volumes:
 docker compose -f services/docker-compose.yml up --build
