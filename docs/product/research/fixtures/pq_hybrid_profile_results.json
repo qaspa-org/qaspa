@@ -1,0 +1,44 @@
+{
+  "openssl": "OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)",
+  "scope": "CLI process and file overhead included; same provider, synthetic transcript and locks",
+  "profiles": [
+    {
+      "suite": 1,
+      "algorithms": [
+        "ML-DSA-87"
+      ],
+      "auth_bytes": 7219,
+      "signing_median_ms": 34.373,
+      "verify_median_cli_ms": 32.443,
+      "verify_max_cli_ms": 63.303,
+      "positive": 22,
+      "negative": 11
+    },
+    {
+      "suite": 2,
+      "algorithms": [
+        "ML-DSA-87",
+        "SLH-DSA-SHA2-192s"
+      ],
+      "auth_bytes": 23491,
+      "signing_median_ms": 3025.846,
+      "verify_median_cli_ms": 53.664,
+      "verify_max_cli_ms": 79.738,
+      "positive": 22,
+      "negative": 18
+    },
+    {
+      "suite": 3,
+      "algorithms": [
+        "ML-DSA-87",
+        "SLH-DSA-SHA2-256s"
+      ],
+      "auth_bytes": 37075,
+      "signing_median_ms": 1682.161,
+      "verify_median_cli_ms": 36.993,
+      "verify_max_cli_ms": 78.848,
+      "positive": 22,
+      "negative": 18
+    }
+  ]
+}
