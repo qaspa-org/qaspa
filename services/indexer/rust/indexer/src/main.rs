@@ -9,7 +9,7 @@ use simply_kaspa_indexer::blocks::fetch_blocks::{PoolSource, RawError, RawTiming
 use simply_kaspa_indexer::recovery::{Backoff, Retry};
 use simply_kaspa_indexer::settings::QaspaConfig;
 use simply_kaspa_indexer::vars::{
-    BoundIdentity, DbAnchors, chain_identity, initialize_chain_identity, record_coverage, verify_expected_genesis,
+    BoundIdentity, DbAnchors, chain_identity, initialize_chain_identity, raw_start, record_coverage, verify_expected_genesis,
 };
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::{SHUTDOWN_ACCEPTANCE, final_acceptance, run_acceptance};
 use simply_kaspa_kaspad::manager::{KaspadManager, Rejection, SourceState, bootstrap};
@@ -285,7 +285,9 @@ async fn reconnect(
     verify_expected_genesis(&mut *database.pool().acquire().await.map_err(read)?, expected).await?;
     let Some(node) = verified_node(&source.0, signal, Some(database)).await.map_err(RawError::Fatal)? else { return Ok(true) };
     drop(node);
-    info!("Verified kaspad source available again; resuming from the durable cursor");
+    // the Python writer's marker (SourceFollower), with the durable cursor the next raw pass starts from (run.sh reads it)
+    let (cursor, _) = raw_start(&mut *database.pool().acquire().await.map_err(read)?).await?;
+    info!("Verified kaspad source available again; resuming from cursor {cursor}");
     Ok(false)
 }
 
