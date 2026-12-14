@@ -11,7 +11,7 @@ import MainBox from "./layout/MainBox";
 import { QUERY_DEFAULTS } from "./utils/indexState";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { useState } from "react";
-import { isRouteErrorResponse, Links, Meta, Outlet, Scripts, ScrollRestoration } from "react-router";
+import { isRouteErrorResponse, Links, Meta, Outlet, Scripts, ScrollRestoration, useLocation } from "react-router";
 
 export const links: Route.LinksFunction = () => [
   { rel: "preconnect", href: "https://fonts.googleapis.com" },
@@ -28,6 +28,7 @@ export const links: Route.LinksFunction = () => [
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const [expanded, setExpanded] = useState(false);
+  const fullDag = /^\/dag\/?$/.test(useLocation().pathname);
 
   return (
     <html lang="en">
@@ -46,6 +47,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <body>
         <div className="flex h-screen w-full flex-col items-center justify-start text-base transition-colors dark:text-gray-100">
           <QueryClientProvider client={queryClient}>
+            {fullDag ? children : <>
             <Header expanded={expanded} setExpanded={setExpanded} />
             <IndexStatus />
             {!expanded && (
@@ -56,6 +58,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <Footer />
               </>
             )}
+            </>}
           </QueryClientProvider>
         </div>
         <ScrollRestoration />

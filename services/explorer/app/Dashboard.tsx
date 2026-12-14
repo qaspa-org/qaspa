@@ -1,19 +1,17 @@
 import KasLink from "./KasLink";
 import PageTable from "./PageTable";
-import { api } from "./api/http";
 import { Amount } from "./components/Amount";
-import { AcceptanceTag, IndexTag, TxKindTag } from "./components/Tag";
+import { IndexTag } from "./components/Tag";
+import { ExplorerGraphPreview, ExplorerLatestTransactions, useExplorerDag } from "./components/ExplorerLive";
 import SearchBox from "./header/SearchBox";
 import { useBlocks } from "./hooks/useBlocks";
 import { useHashrate } from "./hooks/useHashrate";
 import { useIncomingBlocks } from "./hooks/useIncomingBlocks";
 import { useIndexState } from "./hooks/useIndexState";
-import type { TransactionData } from "./hooks/useTransactionById";
 import Card from "./layout/Card";
-import { balanceLabel, REFRESHING_TEXT } from "./utils/indexState";
-import { knownProfile, networkKind, txKind } from "./utils/qaspa";
-import { parseSompi } from "./utils/sompi";
-import { useQuery } from "@tanstack/react-query";
+import { balanceLabel } from "./utils/indexState";
+import { useRetainedSupply } from "./hooks/useRetainedSupply";
+import { knownProfile, networkKind } from "./utils/qaspa";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
@@ -39,31 +37,14 @@ const Dashboard = () => {
   const coverage = ready?.coverage;
   const name = coverage?.network_name;
   const profile = knownProfile(coverage);
-  // The indexed supply is the sum of indexed unspent outputs: shown only when a balance would be verified too, and
-  // only once it was answered after /ready reported its current cursor.
-  const fundsClaim = state === "ready" && balanceLabel(state, ready, 1n, true) === null;
-  const { data: supply } = useQuery({
-    queryKey: ["coinSupply"],
-    queryFn: async () => (await api.get("/info/coinsupply")).data as { circulatingSompi: string },
-    enabled: fundsClaim,
-  });
-  const supplyVerified = fundsClaim && current(["coinSupply"]);
-  const newest = (blocks ?? []).slice(0, 4).map((b) => b.hash);
-  const { data: latestTxs } = useQuery({
-    queryKey: ["transactions", "latest", newest],
-    enabled: newest.length > 0,
-    queryFn: async () => {
-      const ids = await Promise.all(
-        newest.map(async (h) => (await api.get(`/blocks/${h}`)).data.verboseData.transactionIds as string[]),
-      );
-      const { data } = await api.post(
-        "/transactions/search",
-        { transactionIds: [...new Set(ids.flat())].slice(0, 8) },
-        { params: { resolve_previous_outpoints: "light" } },
-      );
-      return data as TransactionData[];
-    },
-  });
+  // Scope retained data to a verified chain identity; never carry it across a network switch.
+  const identity = coverage?.history_from_genesis && coverage.history_start_hash && name && ready?.checks.chain === "ok"
+    ? `${name}:${coverage.history_start_hash}`
+    : undefined;
+  const fundsClaim = !!identity && state === "ready" && balanceLabel(state, ready, 1n, true) === null;
+  const allowRetained = fundsClaim || (!!identity && (state === "stale" || state === "node_unavailable" || state === "unavailable"));
+  const supply = useRetainedSupply(identity, fundsClaim, allowRetained, current);
+  const dag = useExplorerDag(identity && profile ? coverage?.history_start_hash : undefined);
 
   return (
     <>
@@ -127,16 +108,22 @@ const Dashboard = () => {
         <Card
           title="Indexed supply"
           value={
-            supplyVerified && supply ? (
-              <Amount sompi={parseSompi(supply.circulatingSompi)} testId="indexed-supply" />
+            supply.value !== undefined ? (
+              <>
+                <Amount sompi={supply.value} testId="indexed-supply" />
+                <span data-testid="indexed-supply-state" data-state={supply.current ? "current" : "retained"} className="block text-xs text-gray-500 dark:text-gray-400">
+                  {supply.current ? "Verified at current checkpoint" : "Last verified · updating"}
+                </span>
+              </>
             ) : (
-              <Unavailable why={fundsClaim ? REFRESHING_TEXT : "Shown only when the index is complete and current."} />
+              <Unavailable why="Shown only after the index verifies current funds." />
             )
           }
           subtext="sum of indexed unspent outputs"
         />
       </div>
 
+      <ExplorerGraphPreview state={dag}/>
       <div className="grid w-full grid-cols-1 gap-2 xl:grid-cols-2">
         <div className="rounded-4xl bg-white p-4 sm:p-8 dark:bg-slate-800">
           <h2 className="mb-2 text-xl">Latest blocks</h2>
@@ -152,20 +139,7 @@ const Dashboard = () => {
             ])}
           />
         </div>
-        <div className="rounded-4xl bg-white p-4 sm:p-8 dark:bg-slate-800">
-          <h2 className="mb-2 text-xl">Latest transactions</h2>
-          <PageTable
-            className="w-full"
-            headers={["Transaction", "Type", "Amount", "Status"]}
-            rowKeys={(latestTxs ?? []).map((t) => t.transaction_id)}
-            rows={(latestTxs ?? []).map((t) => [
-              <KasLink linkType="transaction" link shorten mono to={t.transaction_id} />,
-              <TxKindTag kind={txKind(t)} />,
-              <Amount sompi={(t.outputs ?? []).reduce((s, o) => s + parseSompi(o.amount), 0n)} />,
-              <AcceptanceTag accepted={t.is_accepted} />,
-            ])}
-          />
-        </div>
+        <ExplorerLatestTransactions state={dag} identity={identity}/>
       </div>
     </>
   );

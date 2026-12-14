@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "kgi:install": "npm ci --prefix shared/live-ui/kgi --ignore-scripts",
+    "prebuild": "npm run kgi:install",
+    "pretypecheck": "npm run kgi:install",
+    "predev": "npm run kgi:install",
     "build": "react-router build",
     "dev": "react-router dev",
     "start": "react-router-serve ./build/server/index.js",

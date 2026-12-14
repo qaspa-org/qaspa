@@ -35,10 +35,12 @@ const shoot = async (page: Page, name: string, ready: string) => {
       await page.evaluate((t) => localStorage.setItem("theme", t), theme);
       await page.goto(url);
       await expect(page.getByTestId(ready).first()).toBeVisible({ timeout: 30_000 });
-      await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+      // Live REST/Socket.IO intentionally never becomes idle. Wait for semantic UI readiness and fonts instead.
+      await page.evaluate(() => document.fonts.ready.then(()=>undefined));
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
       await page.screenshot({
         path: `${shotsDir}/${process.env.LIVE_PHASE ?? "live"}-${name}-${device}-${theme}.png`,
-        fullPage: true,
+        fullPage: true, animations: "disabled", timeout: 15_000,
       });
     }
   }
@@ -208,21 +210,136 @@ test("an explicit reload after missed socket hints shows the authoritative REST 
 
 // The Dashboard's indexed supply is an indexed REST view: it follows real accepted rewards from socket hints alone.
 test("dashboard indexed supply follows real rewards from socket hints without a reload", async ({ page, request }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
   const apiSupply = async () => {
     const r = await request.get(`${apiBase}/info/coinsupply`);
     expect(r.status()).toBe(200);
     return formatSompi(parseSompi((await r.json()).circulatingSompi), { group: true, minDecimals: 2 });
   };
   const shown = () => page.getByTestId("indexed-supply").textContent({ timeout: 1_000 });
-  await page.goto("/");
+  type Header = { hash:string; parents:string[] };
+  const indexedHeaders = new Map<string,Header>();
+  const socketHeaders = new Map<string,Header>();
+  page.on("websocket", ws => {
+    if (!ws.url().includes("/ws/socket.io")) return;
+    ws.on("framereceived", ({payload}) => {
+      if (typeof payload !== "string" || !payload.startsWith('42["new-block",')) return;
+      const [, event] = JSON.parse(payload.slice(2));
+      if (event.dag && event.dag.hash === event.block_hash) {
+        socketHeaders.set(event.dag.hash,event.dag);
+        if (socketHeaders.size > 512) socketHeaders.delete(socketHeaders.keys().next().value!);
+      }
+    });
+  });
+  page.on("response", async (response) => {
+    if (response.ok() && new URL(response.url()).pathname.endsWith("/api/landing-dag")) {
+      const snapshot = await response.json().catch(()=>null);
+      if (Array.isArray(snapshot?.blocks)) {
+        for(const block of snapshot.blocks as Header[]) indexedHeaders.set(block.hash,block);
+        while(indexedHeaders.size>1024)indexedHeaders.delete(indexedHeaders.keys().next().value!);
+      }
+    }
+  });
+  // A fresh document must retain indexed transaction access even if the
+  // node-gated DAG endpoint cannot serve its first snapshot.
+  const unavailableDag = (route: Route) => route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({status:"unavailable"})});
+  const fallbackResponse = page.waitForResponse(response =>
+    response.ok() && new URL(response.url()).pathname.endsWith("/transactions/search"), {timeout:60_000});
+  await page.route("**/api/landing-dag", unavailableDag);
+  try {
+    await page.goto("/");
+    const response = await fallbackResponse;
+    const indexedIds = new Set((await response.json() as Array<{transaction_id:string}>).map(tx=>tx.transaction_id));
+    expect(indexedIds.size).toBeGreaterThan(0);
+    const history = page.getByTestId("latest-transactions");
+    await expect(history.locator("tbody tr").first()).toBeVisible({timeout:60_000});
+    expect(indexedIds.has((await history.locator("tbody tr").first().getAttribute("data-transaction-id"))!)).toBe(true);
+    await expect(history.getByTestId("latest-transactions-state")).toHaveText("Indexed history · graph unavailable");
+  } finally {
+    await page.unroute("**/api/landing-dag", unavailableDag);
+  }
+  const preview = page.locator("#explorer-live-dag");
+  await preview.scrollIntoViewIfNeeded();
+  const graph = preview.locator('canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]');
+  await expect(graph).toBeVisible({timeout:60_000});
+  await expect(async () => {
+    const rendered = JSON.parse((await graph.getAttribute("data-rendered-graph")) ?? "{}");
+    const hashes=new Set<string>(rendered.hashes);
+    expect(hashes.size).toBeGreaterThan(0);
+    expect(hashes.size).toBeLessThanOrEqual(64);
+    const edges=[...hashes].flatMap(hash=>{
+      const header=indexedHeaders.get(hash)??socketHeaders.get(hash);
+      expect(header,hash).toBeDefined();
+      return header!.parents.filter(parent=>hashes.has(parent)).map(parent=>parent+":"+hash);
+    }).sort();
+    expect(rendered.edges).toEqual(edges);
+  }).toPass({timeout:30_000});
+  const initialHashes: string[] = JSON.parse((await graph.getAttribute("data-rendered-graph"))!).hashes;
+  const fullPage = page.waitForEvent("popup");
+  await preview.getByRole("link",{name:"Explore BlockDAG"}).click();
+  const full = await fullPage;
+  await expect(full).toHaveURL(/\/dag\/?$/);
+  await expect(full.locator('canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]')).toBeVisible({timeout:60_000});
+  await expect(full.getByRole("dialog")).toHaveCount(0);
+  await expect(full.locator(".qaspa-dag__metrics")).toHaveCount(0);
+  const canvas=await full.locator('canvas[data-engine="kaspa-graph-inspector"]').boundingBox();
+  const viewport=full.viewportSize();
+  expect(canvas&&viewport&&canvas.height>=viewport.height*.95).toBeTruthy();
+  await full.close();
   let before = "";
   await expect(async () => {
     before = (await shown()) ?? "";
     expect(before).toBe(await apiSupply());
   }).toPass({ timeout: 60_000 });
-  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
-  startLiveMining();
+  const feed = page.getByTestId("latest-transactions").locator("tbody tr");
+  await expect(feed.first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current");
+  let first: string | null = null;
+  // Hold replacement requests, not the first successful result. The old rows and amount must remain visible.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let heldSupply = 0;
+  let heldFeed = 0;
+  const hold = async (route: Route) => {
+    if (new URL(route.request().url()).pathname.endsWith("/info/coinsupply")) heldSupply++;
+    else heldFeed++;
+    await gate;
+    await route.continue().catch(() => undefined); // checkpoint cancellation may have discarded this request
+  };
+  await page.route("**/info/coinsupply", hold);
+  await page.route("**/api/landing-dag", hold);
+  try {
+    // Take the exact baseline once interception is installed.
+    first = await feed.first().getByRole("link").getAttribute("href");
+    expect(first).toBeTruthy();
+    before = (await shown()) ?? "";
+    expect(before).not.toBe("");
+    await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+    startLiveMining();
+    await expect.poll(() => heldSupply, { timeout: 60_000 }).toBeGreaterThan(0);
+    await expect.poll(() => heldFeed, { timeout: 60_000 }).toBeGreaterThan(0);
+    await preview.scrollIntoViewIfNeeded();
+    const heldBaseline = new Set<string>(JSON.parse((await graph.getAttribute("data-rendered-graph"))!).hashes);
+    socketHeaders.clear();
+    await expect(async()=>{
+      const visible=JSON.parse((await graph.getAttribute("data-visible-blocks"))??"[]") as Array<{hash:string}>;
+      expect(visible.some(({hash})=>!heldBaseline.has(hash)&&socketHeaders.has(hash))).toBe(true);
+    }).toPass({timeout:30_000}); // genuine node header renders while replacement REST is held
+    await expect(feed.first().getByRole("link")).toHaveAttribute("href", first!);
+    await expect(page.getByTestId("indexed-supply")).toHaveText(before);
+    await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "retained", { timeout: 60_000 });
+    await expect(page.getByTestId("indexed-supply")).toHaveText(before);
+  } finally {
+    release();
+    await page.unroute("**/info/coinsupply", hold);
+    await page.unroute("**/api/landing-dag", hold);
+  }
+  await expect.poll(() => feed.first().getByRole("link").getAttribute("href"), { timeout: 120_000 }).not.toBe(first);
+  await preview.scrollIntoViewIfNeeded();
+  await expect(async()=>{
+    const next = JSON.parse((await graph.getAttribute("data-rendered-graph")) ?? "{}");
+    expect(next.hashes.some((h:string)=>!initialHashes.includes(h))).toBe(true);
+  }).toPass({timeout:120_000});
   await expect(async () => {
     const now = await shown();
     expect(now).not.toBe(before);
@@ -245,6 +362,7 @@ test("index state while the only source is lagging: the page names it and does n
 }) => {
   const expected = process.env.LIVE_EXPECT_INDEX_STATE;
   test.skip(!expected, "no integrated lagging-source checkpoint");
+  test.setTimeout(180_000); // 8 real screenshots plus reloads; retain all state assertions
   await page.goto(`/addresses/${address}`);
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
   await expect(page.getByTestId("balance-state")).toContainText("Not verified");

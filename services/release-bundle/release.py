@@ -33,6 +33,7 @@ SUPPORTED_FEATURES = frozenset()  # default features only; kaspad refuses devnet
 RELEASE_CLASS = "development"
 MIGRATIONS = "services/api/db/migrations"
 LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-lock.json",
+             "services/explorer/shared/live-ui/kgi/package-lock.json",
              "services/indexer/Pipfile.lock", "services/indexer/requirements.txt",
              "services/socket/Pipfile.lock", "services/socket/requirements.txt")
 PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixtures/pq_payment_v1.json",

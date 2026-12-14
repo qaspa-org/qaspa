@@ -1,46 +1,34 @@
 import { socket, useSocketConnected } from "../api/socket";
 import { useEffect, useRef } from "react";
 
-// Use Map for thread-safe reference counting (prevents race conditions)
-const roomReferences = new Map<string, number>();
+const roomReferences = new Map<string,number>();
+function rejoinRooms(){for(const room of roomReferences.keys())socket.emit("join-room",room);}
+socket.on("connect",rejoinRooms);
 
-interface UseSocketRoomOptions<T> {
-  room: string;
-  eventName: string;
-  onMessage: (message: T) => void;
+export function acquireSocketRoom(room:string):()=>void {
+  const count=roomReferences.get(room)??0;
+  roomReferences.set(room,count+1);
+  if(count===0&&socket.connected)socket.emit("join-room",room);
+  let released=false;
+  return ()=>{
+    if(released)return;
+    released=true;
+    const current=roomReferences.get(room)??0;
+    if(current<=1){roomReferences.delete(room);if(socket.connected)socket.emit("leave-room",room);}
+    else roomReferences.set(room,current-1);
+  };
 }
 
-export const useSocketRoom = <T>({ room, onMessage, eventName }: UseSocketRoomOptions<T>) => {
-  const { connected } = useSocketConnected();
-
-  // Use ref to avoid re-subscribing when callback changes
-  const onMessageRef = useRef(onMessage);
-  onMessageRef.current = onMessage;
-
-  useEffect(() => {
-    const handleMessage = (message: T) => {
-      onMessageRef.current(message);
-    };
-
-    const currentCount = roomReferences.get(room) || 0;
-    roomReferences.set(room, currentCount + 1);
-    if (currentCount === 0) {
-      socket.emit("join-room", room);
-    }
-    socket.on(eventName, handleMessage);
-
-    return () => {
-      socket.off(eventName, handleMessage);
-
-      const count = roomReferences.get(room) || 1;
-      if (count <= 1) {
-        roomReferences.delete(room);
-        socket.emit("leave-room", room);
-      } else {
-        roomReferences.set(room, count - 1);
-      }
-    };
-  }, [room, eventName, connected]);
-
-  return { connected };
+interface UseSocketRoomOptions<T>{room:string;eventName:string;onMessage:(message:T)=>void;}
+export const useSocketRoom=<T,>({room,eventName,onMessage}:UseSocketRoomOptions<T>)=>{
+  const {connected}=useSocketConnected();
+  const callback=useRef(onMessage);
+  useEffect(()=>{callback.current=onMessage;},[onMessage]);
+  useEffect(()=>{
+    const handle=(message:T)=>callback.current(message);
+    socket.on(eventName,handle);
+    const release=acquireSocketRoom(room);
+    return()=>{socket.off(eventName,handle);release();};
+  },[room,eventName]);
+  return {connected};
 };
