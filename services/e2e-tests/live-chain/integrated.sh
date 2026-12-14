@@ -489,7 +489,7 @@ mine_blocks() { # node count: real PoW until node A has `count` more blocks
 indexer_crash() {
     start_miner A
     wait_for "$ACCEPT_DEADLINE" "blocks while the indexer runs" advanced $(($(lc dag "$NODE_GRPC" | cut -d' ' -f1) + 5))
-    kill -KILL "$indexer"; wait "$indexer" 2>/dev/null || true
+    kill -KILL "$indexer"; reap "$indexer"
     echo "   indexer SIGKILLed during mining"
     wait_for "$ACCEPT_DEADLINE" "blocks while the indexer is down" advanced $(($(lc dag "$NODE_GRPC" | cut -d' ' -f1) + 5))
     stop_miner
@@ -578,7 +578,7 @@ wrong_chain_refused() {
     wait_for "$REFUSAL_DEADLINE" "indexer refuses the wrong-chain endpoint" \
         grep -Eq 'not on the (indexed|expected) chain|wrong_chain' "$work/indexer-wrong.log" \
         || { tail -n 30 "$work/indexer-wrong.log"; return 1; }
-    kill -KILL "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true
+    kill -KILL "$p" 2>/dev/null || true; reap "$p"
     after=$(db_fingerprint "$RESTORED_URL")
     [ "$before" = "$after" ] || fail "the refused endpoint changed the restored database: $before -> $after"
     start_api "$WRONG_NODE_API_PORT" "$RESTORED_URL" "$EXPECTED_GENESIS_HASH" "$WRONG_RPC"

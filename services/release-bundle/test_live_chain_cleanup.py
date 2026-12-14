@@ -123,5 +123,61 @@ class CleanupSignalsOnlyOwnedProcesses(unittest.TestCase):
         self.run_case("run.sh", "cleanup")
 
 
+class RepeatedCleanupAfterReapedChild(unittest.TestCase):
+    """procs.sh stop_pids with a record whose child has already exited and been reaped (nobody retired it): no signal
+    is attempted for it, however often cleanup runs, and the record is retired; when its number has meanwhile been
+    reused by an unrelated process (start time differs), that process is not signalled. `kill` is wrapped to log
+    every signal attempt (all but `kill -0`)."""
+
+    PRELUDE = textwrap.dedent("""\
+        set -euo pipefail
+        T=$1
+        source "$2"
+        kill() { [ "$1" = -0 ] || echo "$*" >>"$T/kill.log"; builtin kill "$@"; }
+        : >"$T/kill.log"
+        pids=()
+        # a spawned child exits on its own; the shell reaps it, the record stays in pids
+        spawn sh -c 'exit 0'
+        dead=$!
+        pids+=($dead)
+        for _ in $(seq 100); do builtin kill -0 "$dead" 2>/dev/null || break; sleep 0.05; done
+        ! builtin kill -0 "$dead" 2>/dev/null
+        """)
+
+    def drive(self, body: str, *args: str):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "driver.sh").write_text(self.PRELUDE + textwrap.dedent(body))
+        r = subprocess.run(["bash", str(tmp / "driver.sh"), str(tmp), str(LIVE / "procs.sh"), *args],
+                           capture_output=True, text=True, timeout=60)
+        return r, (tmp / "kill.log").read_text().splitlines()
+
+    def test_no_signal_to_an_exited_and_reaped_child(self):
+        r, attempts = self.drive("""\
+            stop_pids "${pids[@]}"
+            stop_pids ${pids[@]+"${pids[@]}"}
+            echo "remaining=${pids[*]-}"
+            """)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(attempts, [], "signals attempted for a child that had already exited and been reaped")
+        self.assertIn("remaining=\n", r.stdout, "the record of the exited child was not retired")
+
+    def test_reused_identity_is_not_signalled(self):
+        sentinel = subprocess.Popen(["sleep", "300"], start_new_session=True)  # leads its own group, like spawn
+        self.addCleanup(lambda: sentinel.poll() is None and (sentinel.kill(), sentinel.wait()))
+        # the dead child's record now names the sentinel's number: what a reuse of that pid/pgid looks like
+        r, attempts = self.drive("""\
+            rec=owned_start_$dead
+            stale=${!rec-}
+            unset "$rec"
+            pids=($3)
+            printf -v "owned_start_$3" '%s' "$stale"
+            stop_pids "${pids[@]}"
+            stop_pids ${pids[@]+"${pids[@]}"}
+            """, str(sentinel.pid))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(attempts, [], f"signals attempted for a reused identity (pid {sentinel.pid})")
+        self.assertIsNone(sentinel.poll(), "the unrelated process that reused the identity was signalled")
+
+
 if __name__ == "__main__":
     unittest.main()

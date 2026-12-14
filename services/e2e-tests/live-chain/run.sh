@@ -103,7 +103,7 @@ spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PA
 miner=$!
 pids+=($miner)
 sleep "$MINE_SECONDS"
-kill "$miner"; wait "$miner" 2>/dev/null || true
+kill "$miner"; reap "$miner"
 echo "   miner stopped: $(grep -ci 'block found\|found block\|submitted' "$work/miner.log" || true) block log lines"
 
 echo "== schema: wipe the disposable database, then api migrate"
@@ -138,7 +138,7 @@ run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s)
         tail -c +"$log_start" "$work/indexer.log" | grep -q 'Shutdown complete' \
             || { echo "no graceful shutdown" >&2; exit 1; }
     fi
-    wait "$p" 2>/dev/null || true
+    reap "$p"
 }
 
 echo "== indexer: clean backfill, then graceful stop"
@@ -189,7 +189,7 @@ fi
     LIVE_WRONG_CHAIN_API_URL="http://127.0.0.1:$((API_PORT + 1))" \
     LIVE_WRONG_NODE_API_URL="http://127.0.0.1:$((API_PORT + 3))" "$PYTHON" -m pytest -q -rs "${api_tests[@]}") \
     || { tail -20 "$work/api.log"; tail -20 "$work/api-wrong-node.log"; exit 1; }
-kill "$wrong_api" "$wrong_node"; wait "$wrong_api" "$wrong_node" 2>/dev/null || true
+kill "$wrong_api" "$wrong_node"; reap "$wrong_api" "$wrong_node"
 
 h5_check() {
     (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
@@ -277,7 +277,7 @@ wait_for 30 "/ready 503 while every endpoint is refused" not_ready || { cat "$wo
 kill -TERM "$other"
 wait_for 15 "refused indexer exits on SIGTERM" bash -c "! kill -0 $other" || { tail -20 "$work/indexer-other.log"; exit 1; }
 [ "$(db_fingerprint)" = "$before" ] || { echo "the refused node changed the index: $before" >&2; exit 1; }
-kill -KILL "$other" 2>/dev/null || true; wait "$other" 2>/dev/null || true
+kill -KILL "$other" 2>/dev/null || true; reap "$other"
 set_network "$network" >/dev/null
 echo "   refused; network_name restored to $network"
 
@@ -456,7 +456,7 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
     pay 1 2 1000000000 >>"$money_json"
     sed 's/^/   /' "$money_json"
     sleep 15 # more blocks, so both payments are accepted on the selected chain, not only by the virtual
-    kill "$miner"; wait "$miner" 2>/dev/null || true
+    kill "$miner"; reap "$miner"
     stop_pids "$live_indexer"
     money_check() {
         (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
@@ -486,7 +486,7 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
         local m=$!
         pids+=($m)
         sleep "$2"
-        kill "$m"; wait "$m" 2>/dev/null || true
+        kill "$m"; reap "$m"
     }
     dag() { (cd "$services/indexer" && INDEXER_LIVE_RPC="127.0.0.1:$1" "$PYTHON" -c "from tests.live_check import rpc
 d = rpc('getBlockDagInfoRequest')['getBlockDagInfoResponse']; print(d['blockCount'], d['virtualDaaScore'], sorted(d['tipHashes']))"); }
@@ -506,7 +506,7 @@ d = rpc('getBlockDagInfoRequest')['getBlockDagInfoResponse']; print(d['blockCoun
     pay 2 3 400000000 >>"$money_json"
     tail -1 "$money_json" | sed 's/^/   /'
     sleep 8
-    kill "$miner"; wait "$miner" 2>/dev/null || true
+    kill "$miner"; reap "$miner"
     run_indexer_until_caught_up TERM
     reorg_check accepted
     # B restarts on another p2p port (A cannot dial it) and mines a heavier branch without pay3
@@ -551,7 +551,7 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
         pids+=($landing_miner)
         (cd "$repo/ladning" && LIVE_DAG_API="http://127.0.0.1:$API_PORT" LIVE_DAG_SOCKET="http://127.0.0.1:$SOCKET_PORT" \
             LIVE_DAG_START_MINING="$work/start-landing-miner" node scripts/dag-browser-e2e.mjs)
-        kill -TERM "$landing_miner"; wait "$landing_miner" 2>/dev/null || true
+        kill -TERM "$landing_miner"; reap "$landing_miner"
         echo "== Landing live BlockDAG browser PASS"
     fi
     if [[ -z "$h4_receipt" ]]; then
