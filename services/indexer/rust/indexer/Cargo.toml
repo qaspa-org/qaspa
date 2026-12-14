@@ -43,7 +43,9 @@ humantime.workspace = true
 humantime-serde.workspace = true
 indexmap.workspace = true
 
+# Qaspa: index metadata reads/writes (vars.rs) on the database crate's pool
+sqlx.workspace = true
+
 [dev-dependencies]
 # Qaspa DB-backed startup tests (tests/common: disposable PostgreSQL)
-sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

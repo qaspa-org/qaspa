@@ -4,13 +4,17 @@
 mod common;
 
 use common::{TestDb, url_with_db};
-use std::process::Command;
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 const GENESIS: &str = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8";
 
-/// Runs the indexer with only the given environment; returns its exit code and combined log.
+/// Runs the indexer with only the given environment; returns its exit code and combined log. If it reaches the wait
+/// for a verified node (none is reachable here), it is stopped with SIGTERM there.
 fn indexer(db_url: &str, env: &[(&str, &str)], args: &[&str]) -> (i32, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_simply-kaspa-indexer"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_simply-kaspa-indexer"))
         .args(["--log-level", "trace", "--log-no-color"])
         .args(args)
         .env_clear()
@@ -22,9 +26,28 @@ fn indexer(db_url: &str, env: &[(&str, &str)], args: &[&str]) -> (i32, String) {
             ("ENABLE_STEALTH_INDEXING", "false"),
         ])
         .envs(env.iter().copied())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    let (tx, rx) = mpsc::channel();
+    let pipes: [Box<dyn Read + Send>; 2] = [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
+    for pipe in pipes {
+        let tx = tx.clone();
+        std::thread::spawn(move || BufReader::new(pipe).lines().map_while(Result::ok).for_each(|l| tx.send(l).unwrap_or(())));
+    }
+    drop(tx);
+    let mut log = String::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if line.contains("No verified kaspad yet") {
+            Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+        }
+        log.push_str(&line);
+        log.push('\n');
+    }
+    let status = child.wait().unwrap();
+    (status.code().unwrap_or(-1), log)
 }
 
 #[tokio::test]
@@ -107,7 +130,7 @@ async fn the_log_names_host_and_database_but_never_the_password_of_any_role() {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT ON goose_db_version TO {role}"))).execute(&db.pool).await.unwrap();
     for env in [&[][..], &[("SQL_URI", url.as_str())]] {
         let (code, log) = indexer(&url, env, &[]);
-        assert_eq!(code, 1, "{log}");
+        assert!(code == 0 && log.contains("nothing was indexed"), "{log}");
         assert!(log.contains(&format!("Connected to PostgreSQL {host}/{}", db.name)), "{log}");
         assert!(log.contains("Database schema version 4."), "{log}");
         assert!(!log.contains(&secret), "the password of role {role} is in the log:\n{log}");
@@ -121,4 +144,21 @@ fn a_refused_configuration_names_no_credential() {
     let (code, log) = indexer("postgresql://writer:Pa55-Secret@127.0.0.1:1/qaspa", &[("ADDRESS_PROFILE", "mainnet")], &[]);
     assert!(code == 1 && log.contains("unsupported ADDRESS_PROFILE"), "{log}");
     assert!(!log.contains("Pa55-Secret"), "{log}");
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn without_a_verified_node_nothing_is_written_and_sigterm_stops_the_wait() {
+    let db = TestDb::new(Some(4)).await;
+    let before = db.snapshot().await;
+    let (code, log) = indexer(&db.url, &[("KASPAD_HOST_2", "127.0.0.1:2")], &[]);
+    assert!(code == 0 && log.contains("Shutdown requested while no endpoint was usable; nothing was indexed."), "{log}");
+    // every endpoint is named with its own original error under the most specific state
+    assert!(
+        log.contains("No verified kaspad yet (unavailable: no verified kaspad on the indexed chain (127.0.0.1:1 unavailable: "),
+        "{log}"
+    );
+    assert!(log.contains("; 127.0.0.1:2 unavailable: "), "{log}");
+    assert_eq!(db.snapshot().await, before);
+    db.drop().await;
 }

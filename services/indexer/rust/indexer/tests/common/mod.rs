@@ -84,3 +84,24 @@ impl TestDb {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE {} WITH (FORCE)", self.name))).execute(&mut c).await.unwrap();
     }
 }
+
+/// A raw block row with only its required columns (an observed block, nothing accepted).
+pub async fn insert_block(pool: &PgPool, hash: &str, daa: i64) {
+    let zero = "0".repeat(64);
+    sqlx::query(
+        "INSERT INTO blocks (hash, version, daa_score, blue_score, blue_work, timestamp, hash_merkle_root, \
+         accepted_id_merkle_root, utxo_commitment, bits, nonce) VALUES ($1, 1, $2, $2, '0', 0, $3, $3, $3, 0, 0)",
+    )
+    .bind(hash)
+    .bind(daa)
+    .bind(&zero)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+pub async fn set_vars(pool: &PgPool, vars: &[(&str, &str)]) {
+    for (k, v) in vars {
+        sqlx::query("INSERT INTO vars (key, value) VALUES ($1, $2)").bind(k).bind(v).execute(pool).await.unwrap();
+    }
+}
