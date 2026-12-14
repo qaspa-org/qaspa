@@ -253,8 +253,11 @@ for want, name in rows:
     seen.append(f"{name}:{'missing' if size is None else size}")
     if not ok:
         lost.append(name)
-if not lost:
-    sys.exit(f"the unsynced canary payload survived the cut ({' '.join(seen)}): this cut could not have shown a missing fsync")
+if len(lost) != len(rows):
+    # Every payload file must be lost (review 4911462501): one that survived intact says nothing about a missing fsync.
+    kept = [name for _, name in rows if name not in lost]
+    sys.exit(f"unsynced canary payload survived the cut ({' '.join(kept)} intact; bytes after the cut: {' '.join(seen)}): "
+             "this cut could not have shown a missing fsync for it")
 print(f"{len(lost)}/{len(rows)} unsynced payload files lost, SHA256SUMS intact (bytes after the cut: {' '.join(seen)})")
 PY
     ) || fail "canary $1: $res"
