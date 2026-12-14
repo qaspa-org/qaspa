@@ -92,7 +92,13 @@ def fingerprint(kind, value):
         return frag + " sha256:" + (sudo("sha256sum", "--", frag).stdout.split()[0] if frag else "-")
     if kind == "mount":
         r = sh("findmnt", "-n", "-o", "SOURCE,FSTYPE", "--mountpoint", value, check=False)
-        return r.stdout.strip() or None
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+        # findmnt exits 1 with no output when nothing is mounted there; any other result (no findmnt, an error) is not
+        # a confirmed absence, and the entry is kept for a retry (review 4911462528).
+        if r.returncode == 1 and not r.stdout.strip() and not r.stderr.strip():
+            return None
+        raise Refused(f"cannot inspect the mount table: findmnt exit {r.returncode}: {r.stderr.strip()}")
     if kind == "user":
         try:
             u = pwd.getpwnam(value)
