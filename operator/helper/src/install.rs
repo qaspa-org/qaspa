@@ -230,6 +230,18 @@ pub fn owned_data(config: &Config, record: &Value) -> Result<(), String> {
     }
 }
 
+/// Review 4911462556: a completed installation (record `final`) always has its data marker; an empty mountpoint left by
+/// a missing data mount is not resumed or reinstalled over, since that would write the old ID into it and a later
+/// start would run the node on empty data. The empty-directory and staged-marker admissions of `inspect_host` stay for
+/// an interrupted first install.
+fn completed_data(config: &Config, existing: Option<&Value>) -> Result<(), String> {
+    match existing {
+        Some(r) if r["stage"] == "final" => owned_data(config, r)
+            .map_err(|e| format!("{e}; the installation is complete, so its data directory must carry the marker")),
+        _ => Ok(()),
+    }
+}
+
 /// Node lifecycle and settings mutations act only on this package's installation (reviews 4904932718, 4907222094):
 /// the same inspection install and update use (installation record, no unit or data of another installation, unit not
 /// loaded from elsewhere), the record's canonical target equal to this configuration, and then positive evidence that
@@ -745,7 +757,7 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
             return (response("refused", message, json!({ "foreign": foreign })), 3);
         }
     };
-    if let Err(e) = admit(existing.as_ref(), &art, &config.profile) {
+    if let Err(e) = admit(existing.as_ref(), &art, &config.profile).and_then(|_| completed_data(&config, existing.as_ref())) {
         return (response("refused", format!("{e}; nothing changed"), json!({})), 3);
     }
     let running = observe::service_view(&config.unit)["state"] == "running";
@@ -766,7 +778,7 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
         Err(foreign) => return run.finish("final", Some("refused"), format!("foreign installation appeared: {foreign:?}")),
     };
     // Authoritative re-check under the lock: the record may have been created or completed since the read above.
-    if let Err(e) = admit(existing.as_ref(), &art, &config.profile) {
+    if let Err(e) = admit(existing.as_ref(), &art, &config.profile).and_then(|_| completed_data(&config, existing.as_ref())) {
         return run.finish("final", Some("refused"), format!("{e}; nothing changed"));
     }
     if let Err(e) = run.persist() {
@@ -1023,6 +1035,33 @@ mod tests {
         sync(&dir.join("kaspad")).unwrap();
         sync(&dir).unwrap();
         assert!(sync(&dir.join("missing")).unwrap_err().contains("sync "));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4911462556: an empty data directory is admitted for an interrupted first install, never for a completed one.
+    #[test]
+    fn a_completed_install_needs_its_data_marker() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-completed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).unwrap();
+        fs::create_dir_all(dir.join("node")).unwrap();
+        let mut config = test_config(&dir.join("state"));
+        config.appdir = dir.join("node");
+        config.unit = "qaspa-operator-test-absent.service".into();
+        let mut record = new_record(&config, &art('a', '1', 6));
+        save_record(&config, &mut record, "placed").unwrap();
+        // The empty mountpoint passes inspect_host (recovery admission) at every stage ...
+        assert!(matches!(inspect_host(&config), Ok(Some(_))));
+        // ... and an interrupted first install may still resume onto it.
+        assert!(completed_data(&config, Some(&record)).is_ok());
+        assert!(completed_data(&config, None).is_ok());
+        save_record(&config, &mut record, "final").unwrap();
+        assert!(matches!(inspect_host(&config), Ok(Some(_))));
+        let refused = completed_data(&config, Some(&record)).unwrap_err();
+        assert!(refused.contains("no marker") && refused.contains("complete"), "{refused}");
+        assert!(dir_has_entries(&dir.join("state")) && !dir_has_entries(&config.appdir), "nothing written");
+        fs::write(config.appdir.join(MARKER), format!("{}\n", record["id"].as_str().unwrap())).unwrap();
+        assert!(completed_data(&config, Some(&record)).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 
