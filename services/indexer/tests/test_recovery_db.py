@@ -1656,6 +1656,66 @@ def test_a_cluster_flush_between_two_owed_bodies_never_drops_the_other(node, mon
     check(src)
 
 
+def test_a_gap_is_durable_before_the_commits_of_its_page_with_clusters_of_one(node, monkeypatch):
+    """
+    Review (4917796626, matching #98 raw_loop.rs a_gap_is_durable_before_the_commits_of_its_page_with_clusters_of_one):
+    the page lists X (B2dup) header-only after its prefix. With one-block clusters each prefix block commits as it is
+    yielded; the third raw commit fails (a PostgreSQL trigger on the raw progress write). The obligation was written
+    only after the prefix, so the failure lost it: the restart, served a page that omits X, certified a history without
+    (pay, B2dup). X is now recorded before any prefix block of its page can commit.
+    """
+    import BlocksProcessor as bp_module
+    from sqlalchemy.exc import DBAPIError
+    X = h("B2dup")
+    src = ShapedNode()
+    src.observed, src.pruned = ["B1", "B2", "B3", "B4", "B2dup"], {"B2dup"}
+    src.select(CHAIN_SPEND)
+    monkeypatch.setattr(bp_module, "CLUSTER_SIZE_INITIAL", 1)
+    monkeypatch.setattr(bp_module, "CLUSTER_SIZE_SYNCED", 1)
+    with session_maker() as s:
+        s.execute(text("CREATE SEQUENCE raw_progress_writes"))
+        s.execute(text("""
+            CREATE FUNCTION fail_third_raw_progress() RETURNS trigger AS $$
+            BEGIN
+                IF NEW.key = 'raw_last_block_hash' AND nextval('raw_progress_writes') = 3 THEN
+                    RAISE EXCEPTION 'injected failure at the third raw progress write';
+                END IF;
+                RETURN NEW;
+            END $$ LANGUAGE plpgsql"""))
+        s.execute(text("CREATE TRIGGER fail_third_raw_progress BEFORE INSERT OR UPDATE ON vars "
+                       "FOR EACH ROW EXECUTE FUNCTION fail_third_raw_progress()"))
+        s.commit()
+    try:
+        with pytest.raises(DBAPIError, match="injected failure at the third raw progress write"):
+            run_indexer(src, lambda: False)
+    finally:
+        with session_maker() as s:
+            s.execute(text("DROP TRIGGER fail_third_raw_progress ON vars"))
+            s.execute(text("DROP FUNCTION fail_third_raw_progress()"))
+            s.execute(text("DROP SEQUENCE raw_progress_writes"))
+            s.commit()
+    st = snapshot()
+    assert st["blocks"] == {GENESIS, h("B1")}  # two prefix commits are durable, the third failed
+    assert owed() == {X}
+
+    # restart: the source now serves a page that omits X (and cannot serve X by hash): X stays owed
+    src.pruned, src.omitted = set(), {"B2dup"}
+    calls = count_get_blocks(src)
+    run_indexer(src, lambda: len(calls) >= 3)
+    st = snapshot()
+    assert owed() == {X} and st["incomplete"] == "raw_body_unavailable"
+    assert (h("pay"), X) not in st["appearances"]
+    assert capabilities()["accepted_transactions"] == "incomplete"
+
+    src.omitted = set()  # X's body is served: its actual appearance is recovered
+    run_indexer(src, lambda: (h("pay"), X) in snapshot()["appearances"] and KeyValueStore.get(INCOMPLETE_KEY) == "")
+    st = snapshot()
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == ""
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("pay"), X), (h("spend"), h("B4"))}
+    monkeypatch.undo()
+    check(src)
+
+
 class SwappedBodiesEndpoint(Endpoint):
     """A verified endpoint whose successful getBlocks pages attach the first two bodies to each other's hash."""
 

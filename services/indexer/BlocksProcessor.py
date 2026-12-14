@@ -212,6 +212,14 @@ class BlocksProcessor(object):
             if not self.synced:
                 daginfo = await self.client.request("getBlockDagInfoRequest", {})
 
+            # A body this page lists without serving it is owed durably before anything of this page can commit (with
+            # small clusters every yielded block may commit at once): a failed commit or termination after a prefix
+            # commit then cannot lose the obligation.
+            page_gap = self._page_gap(resp["getBlocksResponse"], low_hash, start_point)
+            if page_gap is not None:
+                self._missing.add(page_gap)
+                self._report_raw_gap(page_gap)
+
             # an owed body this page does not serve (getBlocks pages are bounded: it may lie on a later page, or before
             # the cursor the walk restarted at) is looked up by its hash on the verified endpoints; with its parents
             # stored or queued it is staged first (located, owed until that commit)
@@ -224,6 +232,8 @@ class BlocksProcessor(object):
             # page that omits an owed body no verified endpoint serves stages nothing and the walk stays at this low
             # hash
             gap = self._required_gap(resp["getBlocksResponse"], low_hash, start_point, located)
+            if gap is not None and gap != page_gap:
+                self._report_raw_gap(gap)  # an owed body this page omits: recorded already, kept with the others
             listed = gap is None or gap in resp["getBlocksResponse"]["blockHashes"]
             for i, _ in _topological(resp["getBlocksResponse"]) if listed else ():
 
@@ -249,8 +259,7 @@ class BlocksProcessor(object):
                 yield _, block
 
             if gap is not None:
-                self._report_raw_gap(gap)
-                yield None, None  # store the complete prefix; the acceptance pass reports the gap
+                yield None, None  # store the complete prefix (the gap is recorded); the acceptance pass reports it
                 await asyncio.sleep(IDLE_POLL_SECONDS)
             # new low hash is the last hash of previous response
             elif len(resp["getBlocksResponse"].get("blockHashes", [])) > 1:
