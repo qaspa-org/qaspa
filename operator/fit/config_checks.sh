@@ -232,10 +232,10 @@ run sudo -n "$H" config set outpeers=11 --base-revision "$rev_d0" --restart --op
 [ "$code" = 0 ] && [ "$(field result <<<"$out")" = existing ] && [ "$(field operation.id <<<"$out")" = "$op_d" ] \
     && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(field operation.message <<<"$out")" = "$receipt" ] \
     && [ "$(field operation.updated_at <<<"$out")" = "$updated" ] || fail "detached same-ID retry: $code $out"
+log "  same-ID retry receipt: $out"
 show
 [ "$(field revision <<<"$view")" = "$rev_d1" ] && [ "$(fsha "$ENV_FILE")" = "$file_d1" ] && [ "$(inv)" = "$inv_d1" ] \
     || fail "the detached same-ID retry changed settings or restarted: $(fsha "$ENV_FILE") $(inv) $view"
-log "  same-ID retry receipt: $out"
 pass "detached retry with the same ID, parameters and original revision returns the original receipt (existing, succeeded); node.env bytes, revision and invocation unchanged"
 
 op_s=$(new_id)
@@ -244,15 +244,16 @@ run sudo -n "$H" config set outpeers=11 --base-revision "$rev_d0" --restart --op
 follow "$op_s"
 [ "$code" = 4 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = conflict ] \
     && [[ "$(field operation.message <<<"$out")" == *"stale config"* ]] || fail "detached stale revision: $code $out"
+log "  distinct-ID stale receipt: $out"
 show
 [ "$(field revision <<<"$view")" = "$rev_d1" ] && [ "$(fsha "$ENV_FILE")" = "$file_d1" ] && [ "$(inv)" = "$inv_d1" ] \
     || fail "the detached stale request changed settings or restarted: $(fsha "$ENV_FILE") $(inv) $view"
-log "  distinct-ID stale receipt: $out"
 pass "a distinct ID with the stale revision is a recorded final/conflict (exit 4); node.env bytes, revision and invocation unchanged"
 
 run sudo -n "$H" config set outpeers=8 --base-revision "$rev_d1" --restart
 [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(cmdline --outpeers)" = 8 ] \
     || fail "back to outpeers 8: $code $out"
+show # the final-state check below reads this view
 pass "outpeers back to 8 with a restart"
 
 # --- final state: defaults, effective = saved ------------------------------------------------------
