@@ -751,6 +751,22 @@ async fn pause_before_lock() {
     }
 }
 
+/// Review 4911462582: a retained install operation ID answers with its original result (or a conflict for other
+/// parameters) before the current host is admitted, as `update` and the detached actions do: after A's install and an
+/// update to B, A's install ID returns A's receipt, not a refusal because the record now names B. The answer comes from
+/// `begin` under the lock. An ID that expires between this read and the lock is admitted like a new install: nothing
+/// was recorded, and dropping the run releases the lock.
+async fn replay_retained(config: &Config, params: &Value, op: &OpArgs) -> Option<(Value, u8)> {
+    let id = op.op_id.as_deref()?;
+    if !crate::op_retained(config, id) {
+        return None;
+    }
+    match begin(config, Action::Install, params.clone(), op).await {
+        Begin::Done(value, code) => Some((value, code)),
+        Begin::Run(_) => None,
+    }
+}
+
 pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id: Option<String>) -> (Value, u8) {
     let config = match load_config(&from.join("operator/config/operator.json")) {
         Ok(config) => config,
@@ -761,6 +777,11 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
         Ok(art) => art,
         Err(e) => return (response("refused", format!("artifact rejected: {e}; nothing installed"), json!({})), 3),
     };
+    let op = OpArgs { op_id, detach: false, worker: false };
+    let params = json!({ "commit": art.commit, "seal": art.seal, "profile": config.profile, "node_db_version": art.db_version });
+    if let Some(replayed) = replay_retained(&config, &params, &op).await {
+        return replayed;
+    }
     let existing = match inspect_host(&config) {
         Ok(existing) => existing,
         Err(foreign) => {
@@ -777,8 +798,6 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
         return (response("refused", "host preflight failed; nothing changed", json!({ "problems": problems })), 3);
     }
     pause_before_lock().await;
-    let op = OpArgs { op_id, detach: false, worker: false };
-    let params = json!({ "commit": art.commit, "seal": art.seal, "profile": config.profile, "node_db_version": art.db_version });
     let mut run: Box<Running> = match begin(&config, Action::Install, params, &op).await {
         Begin::Done(value, code) => return (value, code),
         Begin::Run(run) => run,
@@ -1066,6 +1085,56 @@ mod tests {
         sync(&dir.join("kaspad")).unwrap();
         sync(&dir).unwrap();
         assert!(sync(&dir.join("missing")).unwrap_err().contains("sync "));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4911462582: a retained install ID is answered from the store whatever the host now holds; another
+    /// request under it conflicts; an unknown ID is left to admission and leaves the lock free.
+    #[tokio::test]
+    async fn a_retained_install_id_replays_before_admission() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-install-replay-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let config = test_config(&dir);
+        let params = json!({ "commit": "a".repeat(40), "seal": "1".repeat(64), "profile": "pq-devnet", "node_db_version": 6 });
+        let done = crate::Operation {
+            id: "op-install-0001".into(),
+            action: Action::Install,
+            params: params.clone(),
+            target: json!({}),
+            instance: config.instance.clone(),
+            unit: config.unit.clone(),
+            state: "final".into(),
+            outcome: Some("succeeded".into()),
+            message: "installed artifact A".into(),
+            requested_at: String::new(),
+            updated_at: String::new(),
+            boot_id: String::new(),
+            submitted: false,
+            worker_unit: None,
+            before: Value::Null,
+            after: Value::Null,
+            rpc_ready_after_ms: None,
+        };
+        let paths = crate::Paths::new(&config);
+        crate::save_store(&paths, &mut crate::Store { schema: String::new(), recent: vec![done] }).unwrap();
+        // The record now names B: admission would refuse A, but the retained ID answers first.
+        let mut record = new_record(&config, &art('b', '2', 6));
+        save_record(&config, &mut record, "final").unwrap();
+        let before = fs::read(&paths.store).unwrap();
+        let op = OpArgs { op_id: Some("op-install-0001".into()), detach: false, worker: false };
+        let (value, code) = replay_retained(&config, &params, &op).await.expect("retained");
+        assert_eq!((code, value["result"].as_str()), (0, Some("existing")), "{value}");
+        assert_eq!(value["operation"]["message"], "installed artifact A");
+        let mut other = params.clone();
+        other["commit"] = "b".repeat(40).into();
+        let (value, code) = replay_retained(&config, &other, &op).await.expect("retained");
+        assert_eq!((code, value["result"].as_str()), (4, Some("conflict")), "{value}");
+        assert_eq!(fs::read(&paths.store).unwrap(), before, "nothing recorded");
+        let new = OpArgs { op_id: Some("op-install-0002".into()), detach: false, worker: false };
+        assert!(replay_retained(&config, &params, &new).await.is_none());
+        assert!(replay_retained(&config, &params, &OpArgs { op_id: None, detach: false, worker: false }).await.is_none());
+        assert!(crate::try_lock(&paths).unwrap().is_some(), "the lock is free again");
         let _ = fs::remove_dir_all(&dir);
     }
 

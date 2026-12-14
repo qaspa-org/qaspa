@@ -488,6 +488,11 @@ fn reconcile(store: &mut Store, worker_active: Option<bool>, boot: &str, unit_al
     changed
 }
 
+/// Whether the store already holds this operation ID (read without the lock; `begin` decides under it).
+fn op_retained(config: &Config, id: &str) -> bool {
+    load_store(&Paths::new(config)).is_ok_and(|s| s.recent.iter().any(|o| o.id == id))
+}
+
 fn valid_op_id(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
