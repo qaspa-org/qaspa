@@ -77,7 +77,9 @@ async function capture(page, name) {
   const failedImages = await page.evaluate(() => [...document.images].filter(i => !i.complete || !i.naturalWidth).map(i => i.src));
   assert.deepEqual(failedImages, []);
   await page.screenshot({ path: fileURLToPath(new URL(name + "-hero.png", out)), animations: "disabled" });
-  await page.screenshot({ path: fileURLToPath(new URL(name + "-full.png", out)), fullPage: true, animations: "disabled" });
+  // Full-page compositing includes the software-rendered WebGL hero. Its
+  // capture deadline is separate from the interaction/assertion deadline.
+  await page.screenshot({ path: fileURLToPath(new URL(name + "-full.png", out)), fullPage: true, animations: "disabled", timeout: 90_000 });
   evidence.push({ name, ...dimensions });
   console.log("Captured " + name, dimensions);
 }
@@ -110,6 +112,16 @@ try {
     try {
       const page = await keyboard.newPage();
       const errors = await inspect(page, device + "-keyboard");
+      const report = page.getByRole("link", { name: "Read the report" });
+      await report.focus();
+      assert(await report.evaluate(link => {
+        if (document.activeElement !== link) return false;
+        for (let element=link; element; element=element.parentElement) {
+          const style=getComputedStyle(element);
+          if (style.visibility==="hidden"||style.display==="none"||Number(style.opacity)===0) return false;
+        }
+        return true;
+      }), "focused evidence report is visible without waiting for scroll animation");
       // Reach the FAQ before the scroll-reveal has had a chance to finish.
       const earlyFaq = page.getByRole("button", { name: "What makes Qaspa different?" });
       await earlyFaq.focus();

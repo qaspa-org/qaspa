@@ -1,5 +1,6 @@
 import { ArrowUpRight, Check, KeyRound, Layers, Pickaxe, ShieldCheck, X } from "lucide-react";
 import AnimatedContent from "../../../../../vendor/react-bits/animated-content";
+import { HomeBenchmark } from "./home-benchmark";
 import { LogoMark } from "../../../site-identity/interface/components/logo-mark";
 import { docsUrl } from "../../../site-identity/public";
 
@@ -223,7 +224,18 @@ export function HomeFeatures(): React.ReactElement {
         </AnimatedContent>
       </section>
 
-
+      <section
+        className="rr-home-section rr-home-evidence"
+        id="evidence"
+        aria-labelledby="rr-evidence-title"
+      >
+        <AnimatedContent distance={50} blur={6} duration={0.9}>
+          <h2 id="rr-evidence-title">
+            It already runs <em>in tests</em>
+          </h2>
+        </AnimatedContent>
+        <HomeBenchmark />
+      </section>
     </>
   );
 }
