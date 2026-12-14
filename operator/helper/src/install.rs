@@ -563,11 +563,12 @@ pub fn link_helper(node_bin: &Path) -> Result<(), String> {
 
 pub fn publish_cockpit(art: &Artifact) -> Result<(), String> {
     let src = art.dir.join("operator/cockpit/qaspa");
+    let old = Path::new(COCKPIT_DIR).with_file_name(".qaspa.old");
+    restore_interrupted_swap(Path::new(COCKPIT_DIR), &old)?;
     if same_tree(&src, Path::new(COCKPIT_DIR)) {
         return Ok(());
     }
     let stage = Path::new(COCKPIT_DIR).with_file_name(".qaspa.partial");
-    let old = Path::new(COCKPIT_DIR).with_file_name(".qaspa.old");
     for d in [&stage, &old] {
         if d.exists() {
             fs::remove_dir_all(d).map_err(io(d.display()))?;
@@ -584,6 +585,16 @@ pub fn publish_cockpit(art: &Artifact) -> Result<(), String> {
     sync(&stage)?;
     swap_dir(&stage, Path::new(COCKPIT_DIR), &old)?;
     sync(Path::new(COCKPIT_DIR).parent().unwrap_or(Path::new("/")))
+}
+
+/// Review 4911462569: an interruption between `swap_dir`'s two renames leaves `old` as the only copy of the published
+/// directory. Put it back before a new publication removes leftovers, so a failed copy or sync afterwards still leaves
+/// the previous page in place.
+fn restore_interrupted_swap(dst: &Path, old: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(dst).is_err() && fs::symlink_metadata(old).is_ok_and(|m| m.is_dir()) {
+        fs::rename(old, dst).map_err(io(format!("restore {} from {}", dst.display(), old.display())))?;
+    }
+    Ok(())
 }
 
 /// Replace `dst` by `stage`, keeping the previous `dst` as `old` until the new one is in place. If the second rename
@@ -917,6 +928,26 @@ mod tests {
         swap_dir(&stage, &dst, &old).unwrap();
         assert_eq!(fs::read(dst.join("index.html")).unwrap(), b"B");
         assert!(!old.exists() && !stage.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review 4911462569: only the backup is left (interrupted between the renames); it is restored, not deleted.
+    #[test]
+    fn an_interrupted_swap_keeps_the_previous_directory() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-swap-cut-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (dst, old) = (dir.join("dst"), dir.join("old"));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("index.html"), b"A").unwrap();
+        restore_interrupted_swap(&dst, &old).unwrap();
+        assert_eq!(fs::read(dst.join("index.html")).unwrap(), b"A");
+        assert!(!old.exists());
+        // With the published directory present a leftover backup is not moved over it.
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("index.html"), b"stale").unwrap();
+        restore_interrupted_swap(&dst, &old).unwrap();
+        assert_eq!(fs::read(dst.join("index.html")).unwrap(), b"A");
+        assert!(old.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
