@@ -17,7 +17,7 @@ from models.TransactionBlock import TransactionBlock
 from models.Stealth import StealthOutput, SCRIPT_VERSION_STEALTH
 from stealth_enricher import StealthEnricher, is_stealth_output, get_script_type
 from config import config
-from kaspad.KaspadMultiClient import NoAvailableKaspadError
+from kaspad.KaspadMultiClient import NoAvailableKaspadError, ErrorResponse
 from utils.Event import Event
 
 _logger = logging.getLogger(__name__)
@@ -63,6 +63,26 @@ def _body_unavailable(block):
     if "isHeaderOnly" not in verbose:
         return False
     return bool(verbose["isHeaderOnly"]) or not block.get("transactions")
+
+
+def _malformed(page, low_hash):
+    """
+    Why a successful getBlocks page cannot be what the node's get_blocks_call builds (rpc/service/src/service.rs), or
+    None: that page is inclusive of the requested low hash (prepended first, never repeated), lists each hash once and
+    carries one block per hash, in order, whose verboseData.hash is that hash. Nothing of a malformed page is staged:
+    it could skip a required observation or attach a body to the wrong block.
+    """
+    hashes, blocks = page.get("blockHashes") or [], page.get("blocks") or []
+    if not hashes or hashes[0] != low_hash:
+        return f"getBlocks page does not start at the requested low hash {low_hash}"
+    if len(set(hashes)) != len(hashes):
+        return "getBlocks page repeats a block hash"
+    if len(blocks) != len(hashes):
+        return f"getBlocks page carries {len(blocks)} blocks for {len(hashes)} hashes"
+    for i, (block_hash, block) in enumerate(zip(hashes, blocks)):
+        if not isinstance(block, dict) or (block.get("verboseData") or {}).get("hash") != block_hash:
+            return f"getBlocks block {i} is not {block_hash}"
+    return None
 
 
 def _topological(response):
@@ -170,14 +190,17 @@ class BlocksProcessor(object):
                                                  "includeBlocks": True
                                              },
                                              timeout=60,
-                                             complete=lambda r, low=low_hash: self._page_gap(
-                                                 r["getBlocksResponse"], low, start_point) is None)
+                                             complete=lambda r, low=low_hash: self._served_complete(
+                                                 r["getBlocksResponse"], low, start_point))
             error = resp["getBlocksResponse"].get("error")
             if error:
                 # Not an idle poll: e.g. a replacement node that does not know this page's lowHash (raw ingestion runs
                 # ahead of the durable cursor). SourceFollower reconnects and resumes from the durable cursor.
                 raise NoAvailableKaspadError(f"getBlocks from lowHash {low_hash} failed: "
                                              f"{error.get('message', error) if isinstance(error, dict) else error}")
+            malformed = _malformed(resp["getBlocksResponse"], low_hash)
+            if malformed:  # a source error, like an error response: never an idle poll or a partial write
+                raise NoAvailableKaspadError(malformed)
 
             # if it's not synced, get the tiphash, which has to be found for getting synced
             if not self.synced:
@@ -223,6 +246,16 @@ class BlocksProcessor(object):
             if self.synced:
                 _logger.debug(f'Waiting for the next blocks request. ({len(self.blocks_to_add)}/{CLUSTER_SIZE_SYNCED})')
                 await asyncio.sleep(CLUSTER_WAIT_SECONDS)
+
+    def _served_complete(self, page, low_hash, start_point):
+        """
+        For the verified client: a malformed page is rejected like an error response (another verified endpoint is
+        tried, then the operation fails); a page missing a required body is incomplete (another one is asked first).
+        """
+        malformed = _malformed(page, low_hash)
+        if malformed:
+            raise ErrorResponse(malformed)
+        return self._page_gap(page, low_hash, start_point) is None
 
     def _page_gap(self, page, low_hash, start_point):
         """

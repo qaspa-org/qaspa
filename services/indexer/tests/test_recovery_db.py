@@ -64,6 +64,8 @@ NONSTANDARD = {"amount": "5", "scriptPublicKey": {"version": 0, "scriptPublicKey
 PLAN["B6"] = block("B6", 6, [tx("nonstd", [NONSTANDARD, out(7, ADDR_ALICE)])], "B5")
 PLAN["B7"] = block("B7", 4, [tx("junk", [out(1, ADDR_CAROL)], inputs=[("nowhere", 0)])], "B3")
 PLAN.update({f"F{i}": block(f"F{i}", 10 + i, [], "B4") for i in range(12)})  # later traffic, accepts nothing
+# the history start as getBlocks serves it when the walk starts there (the node prepends the requested low hash)
+PLAN["genesis"] = {**block("genesis", 0, []), "header": {**block("genesis", 0, [])["header"], "parents": []}}
 CHAIN_PAY = [("B1", []), ("B2", ["cb1"]), ("B3", ["pay"])]
 CHAIN_SPEND = CHAIN_PAY + [("B4", ["spend"])]
 
@@ -92,9 +94,14 @@ class PlanNode:
 
     async def request(self, command, params=None, timeout=60, complete=None):  # one source: no failover
         if command == "getBlocksRequest":
+            # like get_blocks_call: inclusive of the requested low hash, which must be known
+            if params["lowHash"] == GENESIS and "genesis" not in self.observed:
+                self.observed.insert(0, "genesis")  # the walk from Genesis observes Genesis first
             hashes = [h(n) for n in self.observed]
-            names = self.observed[hashes.index(params["lowHash"]):] \
-                if params["lowHash"] in hashes else self.observed
+            if params["lowHash"] not in hashes:
+                return {"getBlocksResponse": {"error": {"message": f"Hash {params['lowHash']} does not exist"},
+                                              "blockHashes": [], "blocks": []}}
+            names = self.observed[hashes.index(params["lowHash"]):]
             return {"getBlocksResponse": {"blockHashes": [h(n) for n in names], "blocks": [PLAN[n] for n in names]}}
         if command == "getBlockDagInfoRequest":
             virtual_daa = max((int(PLAN[n]["header"]["daaScore"]) for n in self.observed), default=0) + 1
@@ -1032,9 +1039,9 @@ def test_acceptance_change_during_backfill(node):
     assert KeyValueStore.get(INCOMPLETE_KEY) == "backfill_in_progress"
     node.observed = ["B1", "B2", "B3", "B3b", "B4"]
     node.select(CHAIN_PAY)
-    oracle = expected(node)
     reorged = [("B1", []), ("B2", ["cb1"]), ("B3b", ["pay"])]
     run_indexer(node, cursor_at("B3"))
+    oracle = expected(node)  # what the walk from Genesis observed, Genesis included
     assert KeyValueStore.get(INCOMPLETE_KEY) == "backfill_in_progress"  # DAA 3 < target 4
 
     # the selected chain changes while the backfill is still short of its target
@@ -1162,7 +1169,7 @@ def test_header_only_body_is_not_archived_and_is_recovered_with_its_exact_appear
     run_indexer(node, lambda: len(calls) >= 5)  # a restart polling repeatedly still waits at the gap
     st = snapshot()
     assert set(calls) == {h("B2")}  # every request starts at the verified boundary, never past the gap
-    assert (st["blocks"], st["cursor"], st["incomplete"]) == ({h("B1"), h("B2")}, h("B2"), "raw_body_unavailable")
+    assert (st["blocks"], st["cursor"], st["incomplete"]) == ({GENESIS, h("B1"), h("B2")}, h("B2"), "raw_body_unavailable")
     assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2"))}
     assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == h("B2dup")
     assert capabilities()["accepted_transactions"] == "incomplete"
@@ -1244,7 +1251,7 @@ def test_a_body_missing_on_one_verified_endpoint_is_fetched_from_another(node):
     gap = lambda: KeyValueStore.get(INCOMPLETE_KEY) == KeyValueStore.RAW_GAP_REASON  # noqa: E731
     run_indexer(client, lambda: durable_cursor() == h("B2") and gap())
     st = snapshot()
-    assert (st["blocks"], st["cursor"]) == ({h("B1"), h("B2")}, h("B2"))
+    assert (st["blocks"], st["cursor"]) == ({GENESIS, h("B1"), h("B2")}, h("B2"))
     assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2"))}
     assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == h("B2dup")
     assert archive.pages == []
@@ -1275,10 +1282,43 @@ def test_a_body_missing_on_every_verified_endpoint_stays_a_recorded_gap(node):
     assert set(first.pages) == set(second.pages) == {h("B2")}  # both asked, never past the gap
     assert len(second.pages) >= len(first.pages) - 1  # each poll asks the second one too, then stops (bounded)
     st = snapshot()
-    assert (st["blocks"], st["cursor"], st["incomplete"]) == ({h("B1"), h("B2")}, h("B2"), "raw_body_unavailable")
+    assert (st["blocks"], st["cursor"], st["incomplete"]) == ({GENESIS, h("B1"), h("B2")}, h("B2"), "raw_body_unavailable")
     assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2"))}
     assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == h("B2dup")
     assert capabilities()["accepted_transactions"] == "incomplete"
+
+
+class SwappedBodiesEndpoint(Endpoint):
+    """A verified endpoint whose successful getBlocks pages attach the first two bodies to each other's hash."""
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        response = await super().request(command, params, timeout, retry)
+        if command == "getBlocksRequest":
+            self.served = getattr(self, "served", 0) + 1
+            page = response["getBlocksResponse"]
+            if len(page.get("blocks") or []) > 1:
+                page["blocks"] = [page["blocks"][1], page["blocks"][0]] + page["blocks"][2:]
+        return response
+
+
+def test_a_malformed_page_moves_to_another_verified_endpoint_and_stages_nothing(node):
+    """
+    Review P2: a successful page whose bodies do not correspond to its hashes is rejected like an error response by
+    the bounded verified failover: another verified endpoint serves the page; with none, the raw loop stops as a
+    source failure and nothing of the malformed page is stored.
+    """
+    node.observed = ["B1", "B2", "B3", "B4"]
+    node.select(CHAIN_SPEND)
+    swapped = SwappedBodiesEndpoint(node, "swapped")
+    with pytest.raises(NoAvailableKaspadError, match="getBlocks block 0 is not"):
+        run_indexer(sources(swapped), lambda: False)
+    st = snapshot()
+    assert (st["blocks"], st["appearances"], st["cursor"]) == (set(), set(), GENESIS)
+    assert swapped.served >= 1
+
+    run_indexer(sources(swapped, Endpoint(node, "serving")), cursor_at("B4"))
+    st = check(node)
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("spend"), h("B4"))}
 
 
 # the reported reason is the most specific over both endpoints: wrong chain > pruned history > lag > outage

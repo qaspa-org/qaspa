@@ -64,7 +64,7 @@ def block(name, daa, txs, selected_parent="genesis"):
                        "parents": [{"parentHashes": [h(selected_parent)]}], "acceptedIdMerkleRoot": h("amr"),
                        "bits": 1, "blueWork": "1", "hashMerkleRoot": h("hmr"), "nonce": "0",
                        "pruningPoint": h("genesis"), "utxoCommitment": h("uc"), "version": 1},
-            "verboseData": {"difficulty": 1.0, "selectedParentHash": h(selected_parent)},
+            "verboseData": {"hash": h(name), "difficulty": 1.0, "selectedParentHash": h(selected_parent)},
             "transactions": txs}
 
 
