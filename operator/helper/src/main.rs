@@ -913,6 +913,34 @@ async fn config_set(config: &Config, svc: Service, values: &[String], base_revis
     run.finish("final", Some("succeeded"), format!("saved revision {revision} and {message}"))
 }
 
+/// Detached settings change (review 4907258751): the operation ID is resolved under the lock first, exactly as the
+/// direct `config set`, so a retry of a recorded ID with the same parameters returns its original receipt even after
+/// that change moved the revision. A new operation's base revision is checked by its worker under the lock, where a
+/// stale one is a recorded conflict that changes nothing.
+async fn config_detach(
+    cli: &Cli,
+    config: &Config,
+    svc: Service,
+    values: &[String],
+    base_revision: &str,
+    restart: bool,
+    op: &OpArgs,
+) -> (Value, u8) {
+    let changes = match svc.parse_changes(values) {
+        Ok(changes) => changes,
+        Err((code, kind, message)) => return (response(kind, message, json!({})), code),
+    };
+    let params = config_params(svc, &changes, base_revision, restart);
+    let mut args = vec!["config".into(), "set".into()];
+    args.extend(values.iter().cloned());
+    args.extend(["--base-revision".into(), base_revision.to_owned()]);
+    if restart {
+        args.push("--restart".into());
+    }
+    args.extend(svc.worker_args());
+    detach(cli, config, Action::Config, params, op, args).await
+}
+
 /// Reserve the operation under the lock, then run the same request in a transient systemd unit.
 /// The reservation makes the ID durable before dispatch: a lookup never reports it unknown.
 async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &OpArgs, worker_args: Vec<String>) -> (Value, u8) {
@@ -1117,25 +1145,7 @@ async fn run(cli: &Cli) -> (Value, u8) {
         }
         Cmd::Act { action, service, op } => act(&config, *action, *service, op).await,
         Cmd::Config { command: ConfigCmd::Set { values, base_revision, restart, service, op } } if op.detach => {
-            let changes = match service.parse_changes(values) {
-                Ok(changes) => changes,
-                Err((code, kind, message)) => return (response(kind, message, json!({})), code),
-            };
-            let current = settings::sha256_file(&service.settings_path()).unwrap_or_default();
-            if &current != base_revision {
-                let message =
-                    format!("stale config: the current revision is {current}, not the base revision {base_revision}; nothing changed");
-                return (response("conflict", message, json!({ "revision": current })), 4);
-            }
-            let params = config_params(*service, &changes, base_revision, *restart);
-            let mut args = vec!["config".into(), "set".into()];
-            args.extend(values.iter().cloned());
-            args.extend(["--base-revision".into(), base_revision.clone()]);
-            if *restart {
-                args.push("--restart".into());
-            }
-            args.extend(service.worker_args());
-            detach(cli, &config, Action::Config, params, op, args).await
+            config_detach(cli, &config, *service, values, base_revision, *restart, op).await
         }
         Cmd::Config { command: ConfigCmd::Set { values, base_revision, restart, service, op } } => {
             config_set(&config, *service, values, base_revision, *restart, op).await
@@ -1377,6 +1387,42 @@ mod tests {
             "restarted by systemd meanwhile"
         );
         assert_eq!(started_outcome(&after, &json!({ "status": "unavailable" }), Some(900), "node RPC identity").0, "uncertain");
+    }
+
+    /// Review 4907258751: a detached settings retry with the same ID, parameters and original base revision, sent after
+    /// that change succeeded (so the file revision moved on), returns the original receipt from the under-lock
+    /// admission; it is not answered with an unrecorded stale conflict and dispatches nothing. Other parameters under
+    /// the same ID still conflict. (Here no settings file exists at all, so any revision pre-check would answer stale.)
+    #[tokio::test]
+    async fn detached_settings_retry_returns_the_recorded_receipt() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-detach-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut config = config();
+        config.state_dir = dir.clone();
+        let cli = Cli::try_parse_from(["qaspa-operator", "--config", "/nonexistent/operator.json", "status"]).unwrap();
+        let rev0 = "0".repeat(64);
+        let changes = Service::Node.parse_changes(&["outpeers=9".to_owned()]).unwrap();
+        let mut done = op("op-detach-0001", "boot-a");
+        done.action = Action::Config;
+        done.params = config_params(Service::Node, &changes, &rev0, true);
+        done.state = "final".into();
+        done.outcome = Some("succeeded".into());
+        done.message = "saved revision 1111 and restarted".into();
+        fs::create_dir_all(&dir).unwrap();
+        save_store(&Paths::new(&config), &mut Store { schema: String::new(), recent: vec![done.clone()] }).unwrap();
+        let before = fs::read(Paths::new(&config).store).unwrap();
+        let retry = OpArgs { op_id: Some(done.id.clone()), detach: true, worker: false };
+        let (value, code) = config_detach(&cli, &config, Service::Node, &["outpeers=9".to_owned()], &rev0, true, &retry).await;
+        assert_eq!(code, 0, "{value}");
+        assert_eq!(value["result"], "existing", "{value}");
+        assert_eq!(value["operation"]["id"], done.id.as_str());
+        assert_eq!(value["operation"]["outcome"], "succeeded");
+        assert_eq!(value["operation"]["message"], done.message.as_str());
+        assert_eq!(fs::read(Paths::new(&config).store).unwrap(), before, "nothing reserved or recorded again");
+        let (value, code) = config_detach(&cli, &config, Service::Node, &["outpeers=7".to_owned()], &rev0, true, &retry).await;
+        assert_eq!((code, value["result"].as_str()), (4, Some("conflict")), "{value}");
+        assert_eq!(fs::read(Paths::new(&config).store).unwrap(), before);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
