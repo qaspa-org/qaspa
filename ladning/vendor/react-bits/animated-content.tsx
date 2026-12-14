@@ -168,7 +168,7 @@ const AnimatedContent = ({
         const out: gsap.TweenVars = {
           [axis]: -distance * sign,
           scale: 0.8,
-          opacity: animateOpacity ? initialOpacity : 0,
+          ...(animateOpacity ? { opacity: initialOpacity } : {}),
           delay: disappearAfter,
           duration: disappearDuration,
           ease: disappearEase,

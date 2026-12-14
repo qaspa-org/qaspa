@@ -47,26 +47,58 @@ async function readGraph(page){
       : null;
   },canvasSelector);
 }
+// Independent test oracle: use only REST facts and recorded node headers,
+// never the renderer's own set as the source of the expected block window.
+function rankBlocks(a,b){
+  const x=BigInt(a.daaScore),y=BigInt(b.daaScore);
+  return x===y?(a.hash<b.hash?1:a.hash>b.hash?-1:0):x>y?-1:1;
+}
+function extendWindow(blocks,header){
+  if(blocks.some(block=>block.hash===header.hash))return blocks;
+  return [...blocks,header].sort(rankBlocks).slice(0,64);
+}
+function matchesGraph(graph,snapshot,blocks=snapshot.blocks){
+  if(!graph)return false;
+  const hashes=new Set(blocks.map(b=>b.hash));
+  const edges=blocks.flatMap(b=>b.parents.filter(p=>hashes.has(p)).map(p=>p+":"+b.hash)).sort();
+  return JSON.stringify(graph.hashes)===JSON.stringify([...hashes].sort()) &&
+    JSON.stringify(graph.edges)===JSON.stringify(edges) &&
+    (graph.count===null||graph.count===snapshot.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","));
+}
+function matchesLiveWindow(graph){
+  const active=observedHeaders().filter(h=>h.receivedAt>performance.now()-30_000);
+  // A frame may precede the latest received event. Check exact windows
+  // at delivered prefixes, but never drop an arbitrary indexed/live block.
+  const checked=new Set();
+  for(const snapshot of [...observed].reverse()){
+    if(graph.count!==null&&graph.count!==snapshot.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","))continue;
+    const key=JSON.stringify([snapshot.genesis,snapshot.indexedBlocks,snapshot.blocks]);
+    if(checked.has(key))continue;
+    checked.add(key);
+    const sessions=new Map();
+    for(const header of active){
+      if(header.genesis!==snapshot.genesis)continue;
+      if(!sessions.has(header.session))sessions.set(header.session,[]);
+      sessions.get(header.session).push(header);
+    }
+    for(const headers of sessions.values()){
+      let window=[...snapshot.blocks].sort(rankBlocks);
+      for(const header of headers){
+        window=extendWindow(window,header);
+        if(matchesGraph(graph,snapshot,window))return true;
+      }
+    }
+  }
+  return false;
+}
 async function verifyGraph(page){
   await page.locator(canvasSelector).waitFor({timeout:45_000});
   for(let attempt=0;attempt<40;attempt++){
     const graph=await readGraph(page);
     if(graph){
-      const matching=observed.findLast(expected=>{
-        const hashes=new Set(expected.blocks.map(b=>b.hash));
-        const edges=expected.blocks.flatMap(b=>b.parents.filter(p=>hashes.has(p)).map(p=>p+":"+b.hash)).sort();
-        return JSON.stringify(graph.hashes)===JSON.stringify([...hashes].sort()) &&
-          JSON.stringify(graph.edges)===JSON.stringify(edges) &&
-          (graph.count===null||graph.count===expected.indexedBlocks.replace(/\B(?=(\d{3})+(?!\d))/g,","));
-      });
-      if(matching){assert.equal(graph.engine,"kaspa-graph-inspector");return graph;}
-      if(live){
-        const all=new Map([...observedHeaders(),...observed.flatMap(s=>s.blocks)].map(b=>[b.hash,b]));
-        const hashes=new Set(graph.hashes);
-        if(graph.hashes.length>0&&graph.hashes.length<=64&&graph.hashes.every(h=>all.has(h))){
-          const edges=graph.hashes.flatMap(h=>all.get(h).parents.filter(parent=>hashes.has(parent)).map(parent=>parent+":"+h)).sort();
-          if(JSON.stringify(graph.edges)===JSON.stringify(edges)){assert.equal(graph.engine,"kaspa-graph-inspector");return graph;}
-        }
+      if(observed.some(snapshot=>matchesGraph(graph,snapshot))||(live&&matchesLiveWindow(graph))){
+        assert.equal(graph.engine,"kaspa-graph-inspector");
+        return graph;
       }
     }
     await page.waitForTimeout(100);
@@ -95,6 +127,27 @@ try {
     await section.scrollIntoViewIfNeeded();
     await status(preview,"live").waitFor({timeout:30_000});
     const initialPreview=await verifyGraph(preview);
+    if(name==="mobile"){
+      const canvas=preview.locator(canvasSelector);
+      await canvas.scrollIntoViewIfNeeded();
+      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).touchAction),"pan-y");
+      const bounds=await canvas.boundingBox();
+      assert(bounds&&bounds.height>100);
+      const x=bounds.x+bounds.width/2;
+      const y=Math.min(viewport.height-30,bounds.y+bounds.height*.7);
+      const beforeScroll=await preview.evaluate(()=>window.scrollY);
+      const cdp=await context.newCDPSession(preview);
+      try{
+        await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
+        for(let i=1;i<=5;i++){
+          await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x,y:y-i*16}]});
+          await preview.waitForTimeout(20);
+        }
+        await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        await preview.waitForFunction(old=>window.scrollY>old+10,beforeScroll,{timeout:5000});
+      }finally{await cdp.detach();}
+      await section.scrollIntoViewIfNeeded();
+    }
     for (const id of ["dag-count","dag-hashrate","dag-supply","dag-bps"]) await preview.getByTestId(id).waitFor({state:"visible"});
     if (!live) {
       assert.equal(await preview.getByTestId("dag-hashrate").getAttribute("data-value"),"1.25 TH/s");
@@ -115,7 +168,14 @@ try {
       await preview.waitForTimeout(150);
       assert(!(await readGraph(preview)).hashes.includes(newBlock.hash),"wrong genesis ignored");
       wake(newBlock.hash,{...newBlock,genesis:nextFixture.genesis,session:"a".repeat(32)});
-      await preview.waitForFunction(({s,h})=>JSON.parse(document.querySelector(s).dataset.renderedGraph).hashes.includes(h),{s:canvasSelector,h:newBlock.hash},{timeout:20_000});
+      await preview.waitForFunction(({s,h})=>{
+        const visible=document.querySelector(s)?.dataset.visibleBlocks;
+        return visible&&JSON.parse(visible).some(block=>block.hash===h);
+      },{s:canvasSelector,h:newBlock.hash},{timeout:20_000});
+      const heldSnapshot=dagFixture(0);
+      assert(matchesGraph(await readGraph(preview),heldSnapshot,extendWindow(heldSnapshot.blocks,newBlock)),
+        "all expected indexed blocks and the new node header are present before REST changes");
+
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),initialPreview.count,"node header did not change indexed count");
       assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345");
       step=1; const started=Date.now(); wake(newBlock.hash);
@@ -213,8 +273,14 @@ try {
     const next=await verifyGraph(page);
     if(live){
       assert(socketEvents()>eventsBeforeMining,"real node Socket.IO block events reached browser after mining started");
+      const shown=await page.waitForFunction(({s,old})=>{
+        const raw=document.querySelector(s)?.dataset.visibleBlocks;
+        return raw&&JSON.parse(raw).find(block=>!old.includes(block.hash))?.hash;
+      },{s:canvasSelector,old:initial.hashes},{timeout:20_000});
+      const visibleHash=await shown.jsonValue();
+      await shown.dispose();
       const emitted=new Set(observedHeaders().map(b=>b.hash));
-      assert(next.hashes.some(h=>!initial.hashes.includes(h)&&emitted.has(h)),"actual node header rendered before REST recovery");
+      assert(emitted.has(visibleHash),"actual new node header is visible in the KGI viewport before REST recovery");
       outage=false;
       await status(page,"live").waitFor({timeout:60_000});
     }
@@ -241,8 +307,32 @@ try {
       await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
       await status(page,"live").waitFor();
       assert(requests>pausedRequests);
+      await settled(page);
+      // The visibility cycle must restart the original TweenJS driver, not
+      // merely register the next frame's sprites without moving the timeline.
+      const resumedX=await graph.getAttribute("data-timeline-x");
+      const resumedMotion=Number(await graph.getAttribute("data-motion-count"));
+      step=2;wake(dagFixture(step).blocks.at(-1).hash);
+      await page.waitForFunction(({s,old})=>Number(document.querySelector(s)?.dataset.motionCount)>old,
+        {s:canvasSelector,old:resumedMotion},{timeout:20_000});
+      await settled(page);
+      assert.notEqual(await graph.getAttribute("data-timeline-x"),resumedX,"KGI tween driver resumes after hidden-page pause");
+      await verifyGraph(page);
       await page.emulateMedia({reducedMotion:"reduce"});
       await settled(page);
+      if(name==="desktop"){
+        const bounds=await graph.boundingBox();
+        const centers=JSON.parse(await graph.getAttribute("data-visible-blocks"));
+        const center=centers.find(b=>b.x>60&&b.x<viewport.width-120&&b.y>100&&b.y<viewport.height-80);
+        assert(bounds&&center,"visible KGI hover target");
+        await page.mouse.move(2,2);
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+        const beforeHover=await graph.screenshot({animations:"disabled"});
+        await page.mouse.move(bounds.x+center.x,bounds.y+center.y);
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+        const afterHover=await graph.screenshot({animations:"disabled"});
+        assert(!beforeHover.equals(afterHover),"reduced-motion canvas paints pointer feedback");
+      }
     }
     const dim=await page.evaluate(()=>({width:innerWidth,doc:document.documentElement.scrollWidth}));
     assert(dim.doc<=dim.width+1,JSON.stringify(dim));

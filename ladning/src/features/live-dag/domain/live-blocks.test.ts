@@ -32,6 +32,19 @@ describe("node-observed graph",()=>{
   expect(live.graph(4)?.blocks.map(b=>b.hash)).not.toContain(hash(3));
   live.resetStream();expect(live.graph(5)?.blocks).toHaveLength(2);
  });
+ it("keeps the newest DAG ranks when a delayed lower-ranked header arrives",()=>{
+  const live=new LiveBlocks();live.reconcile(base,0);
+  for(let n=100;n<164;n++)live.observe(event(block(n,n-1)),1);
+  const before=live.graph(2)?.blocks.map(b=>b.hash);
+  expect(before).toHaveLength(64);
+  expect(live.observe(event(block(99,2)),3)).toBe(false);
+  expect(live.graph(4)?.blocks.map(b=>b.hash)).toEqual(before);
+  expect(live.observe(event(block(164,163)),5)).toBe(true);
+  const after=live.graph(6)?.blocks.map(b=>b.hash);
+  expect(after).toContain(hash(164));
+  expect(after).not.toContain(hash(100));
+  expect(after).toHaveLength(64);
+ });
  it("expires a missing index commit and bounds the display window",()=>{
   const live=new LiveBlocks();live.reconcile(base,0);
   for(let n=3;n<90;n++)live.observe(event(block(n,n-1)),n);

@@ -409,19 +409,11 @@ export default class TimelineContainer extends PIXI.Container {
                     previousToY = edgeSprite.getToY();
                     previousFromY = edgeSprite.y;
                 } else {
-                    // Attempt to get the previous toY from the toBlock
-                    const toBlockKey = this.buildBlockKey(edge.toBlockId);
-                    const toBlockSprite = this.blockKeysToBlockSprites[toBlockKey];
-
-                    // toY either not available or not interesting, so don't bother
-                    // animating a transition
-                    if (!toBlockSprite || !toBlockSprite.wasBlockSizeSet() || toBlockSprite.y === toY) {
-                        this.updateEdgeSprite(edgeSprite, blockSize, marginX, fromX, toX, fromY, toY);
-                        return;
-                    }
-
-                    previousToY = toBlockSprite.y;
-                    previousFromY = fromY;
+                    // Both endpoints may already have a running position tween.
+                    const toBlock = this.blockKeysToBlockSprites[this.buildBlockKey(edge.toBlockId)];
+                    const fromBlock = this.blockKeysToBlockSprites[this.buildBlockKey(edge.fromBlockId)];
+                    previousToY = toBlock?.wasBlockSizeSet() ? toBlock.y : toY;
+                    previousFromY = fromBlock?.wasBlockSizeSet() ? fromBlock.y : fromY;
                 }
 
                 // Exit early if the y coordinates are exactly the same

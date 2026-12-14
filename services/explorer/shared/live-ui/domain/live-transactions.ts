@@ -33,6 +33,13 @@ export class LiveTransactions {
   reconcile(indexed: readonly ActivityTransaction[] | undefined, _now: number): ActivityTransaction[] {
     // Keep the last observed rows across short index windows and reconnects.
     // Indexed entries replace provisional details without changing row identity.
+    // Acceptance may change after a reorganisation. Once a row leaves the
+    // current index sample, retain its details but do not assert its status.
+    if (indexed !== undefined) {
+      const current = new Set(indexed.map(row => row.id));
+      for (const [id, row] of this.pending) if (row.accepted !== null && !current.has(id)) this.pending.set(id, {...row, accepted:null});
+      for (const [id, row] of this.indexedRows) if (row.accepted !== null && !current.has(id)) this.indexedRows.set(id, {...row, accepted:null});
+    }
     for (const row of indexed ?? []) {
       this.pending.set(row.id, row);
       this.indexedRows.set(row.id, row);

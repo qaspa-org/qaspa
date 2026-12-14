@@ -26,17 +26,28 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
     let disposed=false, lastStart=-Infinity, queued=false;
     let timer:ReturnType<typeof setTimeout>|undefined;
     let expiry:ReturnType<typeof setTimeout>|undefined;
+    let overlayExpiry:ReturnType<typeof setTimeout>|undefined;
     let controller:AbortController|null=null;
     let unsubscribe:(()=>void)|undefined;
     const pending=new Map<string,number>();
     const liveBlocks=new LiveBlocks();
     const liveTransactions=new LiveTransactions();
-    const showGraph=()=>{const graph=liveBlocks.graph(performance.now());if(graph)setState(s=>({...s,graph}));};
+    const scheduleOverlayExpiry=()=>{
+      clearTimeout(overlayExpiry);
+      const next=liveBlocks.nextExpiry;
+      if(!disposed&&!document.hidden&&next!==undefined)overlayExpiry=setTimeout(showGraph,Math.max(1,next-performance.now()));
+    };
+    const showGraph=()=>{
+      const graph=liveBlocks.graph(performance.now());
+      if(graph)setState(s=>({...s,graph}));
+      scheduleOverlayExpiry();
+    };
+
     let known=new Set<string>();
     let previousGenesis:string|undefined;
     const delayed=()=>setState(s=>({...s,status:s.snapshot?"delayed":"unavailable"}));
     const stop=()=>{
-      clearTimeout(timer);clearTimeout(expiry);
+      clearTimeout(timer);clearTimeout(expiry);clearTimeout(overlayExpiry);
       controller?.abort();controller=null;
       unsubscribe?.();unsubscribe=undefined;
       pending.clear();queued=false;liveBlocks.resetStream();
@@ -79,8 +90,10 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
           for(const hash of known)pending.delete(hash);
           clearTimeout(expiry);
           const graph=liveBlocks.reconcile(snapshot,performance.now());
+          scheduleOverlayExpiry();
           const transactions = liveTransactions.reconcile(snapshot.transactions,performance.now());
           setState(previous=>({...acceptSnapshot(previous,snapshot),graph, transactions, indexedTransactions:liveTransactions.indexed()}));
+
           expiry=setTimeout(delayed,lifetime);
         }else if(!disposed&&controller===request&&!document.hidden)delayed();
       }catch{

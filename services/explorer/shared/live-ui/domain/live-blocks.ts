@@ -14,6 +14,7 @@ export class LiveBlocks {
   private metadata=new Map<string,{blueScore?:string;txCount?:number;until:number}>();
   resetStream(){this.pending.clear();this.metadata.clear();this.session=null;}
   get indexed(){return this.base;}
+  get nextExpiry(){return this.pending.size?Math.min(...Array.from(this.pending.values(),entry=>entry.until)):undefined;}
 
   reconcile(snapshot:DagSnapshot,now:number):DagGraph {
     if(this.base&&(snapshot.genesis!==this.base.genesis||
@@ -46,9 +47,15 @@ export class LiveBlocks {
     this.pending.set(block.hash,{block,until:now+MAX_AGE_MS});
     this.metadata.set(block.hash,{blueScore,txCount,until:now+MAX_AGE_MS});
     if(this.metadata.size>DAG_WINDOW)this.metadata.delete(this.metadata.keys().next().value!);
-    if(this.pending.size>DAG_WINDOW)this.pending.delete(this.pending.keys().next().value!);
-    try{this.graph(now);}catch{this.pending.delete(block.hash);return changedSession;}
-    return true;
+
+    try{this.graph(now);}catch{this.pending.delete(block.hash);this.metadata.delete(block.hash);return changedSession;}
+    // Arrival order is not DAG rank. A delayed low-ranked notification must
+    // not evict a higher-ranked block already visible in the live window.
+    if(this.pending.size>DAG_WINDOW){
+      const oldestPending=[...this.pending.values()].sort((a,b)=>compare(a.block,b.block)).at(-1)!;
+      this.pending.delete(oldestPending.block.hash);
+    }
+    return changedSession||this.pending.has(block.hash);
   }
 
   graph(now:number):DagGraph|null {

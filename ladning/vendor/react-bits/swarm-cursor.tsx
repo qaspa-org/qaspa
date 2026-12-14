@@ -274,6 +274,26 @@ const SwarmCursor = ({
   const contextRevision = useWebGLRevision(canvasRef);
   useEffect(() => { settingsRef.current = settings; });
 
+  // Track pointer presence even while the WebGL renderer is suspended or lost.
+  // Restoration replays only the most recent pointer still in the document.
+  useEffect(() => {
+    const remember = (event: PointerEvent) => { lastPointer.current = {clientX:event.clientX,clientY:event.clientY}; };
+    const release = (event: PointerEvent) => { if (event.pointerType !== 'mouse') lastPointer.current = null; };
+    const leave = () => { lastPointer.current = null; };
+    window.addEventListener('pointermove', remember, { passive:true });
+    window.addEventListener('pointerup', release, { passive:true });
+    window.addEventListener('pointercancel', release, { passive:true });
+    document.documentElement.addEventListener('pointerleave', leave);
+    window.addEventListener('blur', leave);
+    return () => {
+      window.removeEventListener('pointermove', remember);
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      document.documentElement.removeEventListener('pointerleave', leave);
+      window.removeEventListener('blur', leave);
+    };
+  }, []);
+
   useEffect(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
@@ -918,7 +938,6 @@ const SwarmCursor = ({
     };
 
     const onPointerMove = (event: PointerEvent) => {
-      lastPointer.current = {clientX:event.clientX,clientY:event.clientY};
       const { x, y, inside } = locate(event);
       pointer.x = x;
       pointer.y = y;
@@ -968,11 +987,10 @@ const SwarmCursor = ({
     };
 
     const onPointerUp = (event: PointerEvent) => {
-      if (event.pointerType !== 'mouse') { lastPointer.current = null; pointer.inside = false; wake(); }
+      if (event.pointerType !== 'mouse') { pointer.inside = false; wake(); }
     };
 
     const onPointerLeave = () => {
-      lastPointer.current = null;
       pointer.inside = false;
       wake();
     };
@@ -997,6 +1015,7 @@ const SwarmCursor = ({
     window.addEventListener('pointerup', onPointerUp, { passive: true });
     window.addEventListener('pointercancel', onPointerUp, { passive: true });
     document.documentElement.addEventListener('pointerleave', onPointerLeave);
+    window.addEventListener('blur', onPointerLeave);
     document.addEventListener('visibilitychange', onVisibility);
     const previousPointer = lastPointer.current;
     if (previousPointer) Object.assign(pointer, locate(previousPointer as PointerEvent));
@@ -1014,6 +1033,7 @@ const SwarmCursor = ({
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
       document.documentElement.removeEventListener('pointerleave', onPointerLeave);
+      window.removeEventListener('blur', onPointerLeave);
       document.removeEventListener('visibilitychange', onVisibility);
       gl.deleteBuffer(cornerBuffer);
       gl.deleteBuffer(agentBuffer);

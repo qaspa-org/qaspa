@@ -9,8 +9,9 @@ GENESIS = "a"*64
 BLOCK = "b"*64
 
 class FakeNode(messages_pb2_grpc.RPCServicer):
-    def __init__(self, genesis=GENESIS, network="kaspa-devnet"):
+    def __init__(self, genesis=GENESIS, network="kaspa-devnet", notification_first=False):
         self.genesis, self.network = genesis, network
+        self.notification_first = notification_first
         self.streams = []
 
     async def MessageStream(self, requests, context):
@@ -28,7 +29,8 @@ class FakeNode(messages_pb2_grpc.RPCServicer):
                 response.getBlockDagInfoResponse.networkName = self.network
             elif kind == "notifyBlockAddedRequest":
                 response.notifyBlockAddedResponse.SetInParent()
-                yield response
+                if not self.notification_first:
+                    yield response
                 event = KaspadMessage()
                 block = event.blockAddedNotification.block
                 block.verboseData.hash = BLOCK
@@ -36,6 +38,8 @@ class FakeNode(messages_pb2_grpc.RPCServicer):
                 block.header.timestamp = 123
                 block.header.parents.add().parentHashes.append(GENESIS)
                 yield event
+                if self.notification_first:
+                    yield response
                 return
             yield response
 
@@ -75,3 +79,25 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
     def test_invalid_parent_rejected(self):
         block={"header":{"daaScore":"1","timestamp":"1","parents":[{"parentHashes":[BLOCK]}]},"verboseData":{"hash":BLOCK}}
         self.assertIsNone(dag_observation(block,GENESIS,"f"*32))
+
+    async def test_notification_before_acknowledgement(self):
+        events = await self.run_node(FakeNode(notification_first=True))
+        self.assertIn("notifyBlockAddedResponse", events[0])
+        self.assertEqual(events[1]["blockAddedNotification"]["block"]["verboseData"]["hash"], BLOCK)
+
+    async def test_failover_past_unverified_endpoint(self):
+        from kaspad.KaspadMultiClient import KaspadMultiClient
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        client = KaspadMultiClient([])
+        async def correct(genesis, callback):
+            await callback({"notifyBlockAddedResponse": {}})
+        bad = SimpleNamespace(is_utxo_indexed=True, is_synced=True,
+                              notify_verified_devnet=AsyncMock(side_effect=KaspadCommunicationError("wrong chain")))
+        good = SimpleNamespace(is_utxo_indexed=True, is_synced=True, notify_verified_devnet=AsyncMock(side_effect=correct))
+        client.kaspads = [bad, good]
+        callback = AsyncMock()
+        await client.notify_verified_devnet(GENESIS, callback)
+        bad.notify_verified_devnet.assert_awaited_once()
+        good.notify_verified_devnet.assert_awaited_once()
+        callback.assert_awaited_once_with({"notifyBlockAddedResponse": {}})
