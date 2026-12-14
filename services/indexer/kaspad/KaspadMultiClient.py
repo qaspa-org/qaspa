@@ -19,6 +19,10 @@ class SessionChanged(Exception):
     """The peer on an operation's stream is not the verified session, or the session was invalidated meanwhile."""
 
 
+class SourceBehind(SessionChanged):
+    """At request time the verified peer's processed selected sink is below the durable cursor: not eligible now."""
+
+
 class ErrorResponse(Exception):
     """A verified endpoint answered a request that another verified endpoint may serve with an error response."""
 
@@ -33,6 +37,11 @@ FAILOVER_ON_ERROR = frozenset({"getBlocksRequest", "getVirtualSelectedParentChai
 INVALID_REQUEST_ERRORS = ("Not implemented", "Hex parsing error", "Integer parsing error", "Missing required field",
                           "Wrong rpc api version format", "Feature not supported",
                           "Primitive to enum conversion error")
+
+# Requests answered from the node's own processed selected sink, relative to the durable cursor: a source whose sink
+# is behind the cursor could return removals and a shorter competing prefix (a monetary rewind) although it serves the
+# cursor header. Their source must be at or past the cursor on the operation's own stream, at request time.
+POSITIONED = frozenset({"getVirtualSelectedParentChainFromBlockRequest"})
 
 # bounded attempts of one verified operation, each on a new stream, with a growing pause between them
 ATTEMPTS = 3
@@ -144,6 +153,11 @@ class KaspadMultiClient(object):
         if genesis is not None and genesis["header"].get("parents"):
             return "wrong_chain"
         if await self._block_or_none(request, anchor) is not None:  # a block hash commits to its whole past
+            # Identity is proven; availability is separate: a node can serve the cursor header (header-first IBD,
+            # isSynced already true) while its processed selected sink is still behind the cursor. It is not used
+            # until its sink reaches the cursor (reclassified on every pass).
+            if await self._sink_behind(request, anchor_daa, dag):
+                return "lagging"
             return "ok" if ready else "lagging"
         if anchor_daa is None:
             return "unknown_identity"
@@ -162,6 +176,34 @@ class KaspadMultiClient(object):
             return "lagging" if same_chain else "unknown_identity"
         # pruned past the anchor
         return "history_unavailable" if same_chain else "unknown_identity"
+
+    @classmethod
+    async def _sink_behind(cls, request, anchor_daa, dag=None):
+        """
+        Whether the node's processed selected sink (the block get_virtual_chain_from_block walks to) has a lower DAA
+        score than the durable cursor. Unknown (no cursor DAA score yet, before the history start block is stored) is
+        not behind; a sink the node does not serve is.
+        """
+        if anchor_daa is None:
+            return False
+        if dag is None:
+            dag = (await request("getBlockDagInfoRequest", {}))["getBlockDagInfoResponse"]
+        try:
+            sink = await cls._sink(request, dag)
+        except RuntimeError:
+            return True
+        return int(sink["header"].get("daaScore") or 0) < anchor_daa
+
+    @classmethod
+    async def _sink(cls, request, dag):
+        """
+        The node's sink block: the DAG tip (tips are blocks processed with their bodies) with the most blue work, hash
+        breaking ties. getBlockDagInfo's own sink field is not in this client's protobuf bindings.
+        """
+        tips = [await cls._require_block(request, t) for t in dag.get("tipHashes") or []]
+        if not tips:
+            raise RuntimeError("Node reports no DAG tips")
+        return max(tips, key=lambda b: (int(b["header"].get("blueWork") or "0", 16), b["verboseData"]["hash"]))
 
     @classmethod
     async def _block_or_none(cls, request, block_hash):
@@ -213,10 +255,7 @@ class KaspadMultiClient(object):
         # The backfill target is observed together with the identity, on the same endpoint. It is the sink's DAA
         # score: the acceptance cursor stops at the sink, whose score is below the virtual's, so a virtual-score target
         # is never reached while no new block arrives. The sink is the tip with the most blue work (hash breaks ties).
-        tips = [await cls._require_block(request, t) for t in dag.get("tipHashes") or []]
-        if not tips:
-            raise RuntimeError("Node reports no DAG tips")
-        sink = max(tips, key=lambda b: (int(b["header"].get("blueWork") or "0", 16), b["verboseData"]["hash"]))
+        sink = await cls._sink(request, dag)
         return network, start, from_genesis, int(sink["header"].get("daaScore") or 0)
 
     async def _check_peer(self, request, session):
@@ -302,6 +341,10 @@ class KaspadMultiClient(object):
             await self.initialize_all()
 
         async def body(request):
+            if command in POSITIONED:  # eligibility now, on this stream, not only at the last classification
+                identity = self.identity()
+                if identity is not None and await self._sink_behind(request, identity[2]):
+                    raise SourceBehind(f"processed sink behind the durable cursor {identity[1]}")
             response = await request(command, params)
             if command in FAILOVER_ON_ERROR:
                 error = (response.get(command.replace("Request", "Response")) or {}).get("error")

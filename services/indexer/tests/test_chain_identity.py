@@ -569,3 +569,34 @@ def test_when_no_verified_endpoint_serves_it_complete_the_first_verified_respons
     alone = client(BodylessNode("only"))
     assert asyncio.run(alone.request("getBlocksRequest", {}, complete=complete))["getBlocksResponse"]["node"] == "only"
     assert alone.kaspads[0].served == 1
+
+
+def test_a_served_cursor_header_does_not_admit_a_source_whose_sink_is_behind():
+    """
+    Review P1 4915605673: a node in header-first IBD serves the cursor header (and may report isSynced) while its
+    processed selected sink is still behind the cursor. It was classified ok on the header alone; its selected-chain
+    delta could then remove applied blocks for a shorter competing prefix. Identity is still proven (not wrong_chain
+    or unknown); it is lagging until its sink reaches the cursor.
+    """
+    behind, current = FakeNode("behind", daa=10), FakeNode("current")  # both serve ANCHOR; anchor DAA 50
+    c = client(behind, current)
+    assert (behind.state, current.state) == ("lagging", "ok")
+    assert asyncio.run(c.request(VSPC, {"startHash": ANCHOR}))["node"] == "current"
+    alone = client(FakeNode("behind", daa=10))
+    unusable(alone, "lagging")
+
+
+def test_acceptance_rechecks_the_sink_on_its_own_stream_at_request_time():
+    """A source admitted earlier whose sink has fallen behind the cursor (restart into IBD) is not asked."""
+    first, second = FakeNode("first"), FakeNode("second")
+    c = client(first, second)
+    assert (first.state, second.state) == ("ok", "ok")
+    first.daa = 10  # e.g. restarted into header-first IBD at the same address and session
+    asked = []
+    first.during_request = lambda n: asked.append(n.kaspad_host)
+    assert asyncio.run(c.request(VSPC, {"startHash": ANCHOR}))["node"] == "second"
+    assert asked == [] and first.state == "lagging"
+    assert used(c) == "second"  # other operations also skip it until it catches up
+    first.daa = 100
+    asyncio.run(c.initialize_all())
+    assert used(c) == "first"

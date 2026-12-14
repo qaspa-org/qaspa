@@ -862,6 +862,7 @@ class Endpoint:
         self.node, self.kaspad_host, self.kaspad_port = node, name, "1"
         self.network, self.hidden, self.daa, self.pruning_daa = network, {h(n) for n in hidden}, daa, pruning_daa
         self.up, self.node_id, self.during_request = True, name, None
+        self.sink, self.sink_daa = h(f"sink-{name}"), daa  # its only DAG tip (its sink), at the virtual's DAA score
 
     def stream(self, timeout=60):
         return fake_stream(self, timeout)
@@ -874,7 +875,10 @@ class Endpoint:
     async def request(self, command, params=None, timeout=60, retry=0):
         if command == "getBlockDagInfoRequest":
             return {"getBlockDagInfoResponse": {"networkName": self.network, "pruningPointHash": h("B2"),
-                                                "virtualDaaScore": str(self.daa)}}
+                                                "virtualDaaScore": str(self.daa), "tipHashes": [self.sink]}}
+        if command == "getBlockRequest" and params["hash"] == self.sink:
+            return {"getBlockResponse": {"block": {"header": {"daaScore": str(self.sink_daa), "blueWork": "1"},
+                                                   "verboseData": {"hash": self.sink}}}}
         if command == "getBlockRequest":
             known = {GENESIS} | {h(n) for n in self.node.observed} - self.hidden
             if params["hash"] not in known:
@@ -970,6 +974,64 @@ def test_acceptance_error_on_one_verified_endpoint_is_served_by_another(node, mo
     assert ibd.rejected == 1 and commits == [h("B4")]  # one acceptance/cursor commit, from B
     st = check(node)
     assert (st["cursor"], st["incomplete"]) == (h("B4"), "")
+
+
+class BehindEndpoint(Endpoint):
+    """
+    Same chain, serves every stored block header (the cursor included), but its processed selected sink is behind:
+    its selected-chain delta is computed to its own sink on its own, shorter competing chain.
+    """
+
+    def __init__(self, node, name, chain, sink_daa, **kwargs):
+        super().__init__(node, name, **kwargs)
+        self.chain, self.sink_daa, self.deltas = chain, sink_daa, 0
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == "getVirtualSelectedParentChainFromBlockRequest":
+            self.deltas += 1
+            view = PlanNode(self.node.identity)
+            view.observed = self.node.observed
+            view.select(self.chain)
+            return await view.request(command, params, timeout)
+        return await super().request(command, params, timeout, retry)
+
+
+def test_a_source_with_the_cursor_header_but_a_behind_sink_cannot_rewind_money(node):
+    """
+    Review P1 4915605673: A serves the cursor header B4 but its processed sink is B3b (DAA 3 < cursor DAA 4), on a
+    shorter competing chain; its delta from B4 removes B4 and B3 and adds B3b, which is stored: applying it would undo
+    spend (and re-accept pay at B3b). A was admitted on the header alone. Now A is lagging, never asked for the delta,
+    and cannot clear coverage; current B serves the delta with the exact stored effects. A source admitted earlier
+    whose sink falls behind is refused at request time, on its own stream.
+    """
+    ingest(node, "B1", "B2", "B3", "B3b", "B4")
+    node.select(CHAIN_SPEND)
+    asyncio.run(via([Endpoint(node, "current")]).yield_to_database())
+    applied = check(node)
+    assert applied["cursor"] == h("B4")
+    shorter = [("B1", []), ("B2", ["cb1"]), ("B3b", ["pay"])]
+
+    behind = BehindEndpoint(node, "behind", shorter, sink_daa=3)
+    with pytest.raises(NoAvailableKaspadError):
+        asyncio.run(via([behind]).yield_to_database())
+    assert behind.state == "lagging" and behind.deltas == 0
+    assert snapshot() == dict(applied, incomplete="source_lagging")  # no rewind; coverage not cleared
+
+    behind = BehindEndpoint(node, "behind", shorter, sink_daa=3)
+    asyncio.run(via([behind, Endpoint(node, "current")]).yield_to_database())
+    assert behind.deltas == 0
+    assert snapshot() == applied
+    check(node)
+
+    # admitted while current, then behind at request time (e.g. restarted into header-first IBD)
+    behind = BehindEndpoint(node, "behind", shorter, sink_daa=1_000)
+    updater = via([behind, Endpoint(node, "current")])
+    assert behind.state == "ok"
+    behind.sink_daa = 3
+    asyncio.run(updater.yield_to_database())
+    assert behind.deltas == 0 and behind.state == "lagging"
+    assert snapshot() == applied
+    check(node)
 
 
 def run_indexer(node, until, events=(), start=None):
