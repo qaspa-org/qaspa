@@ -5,6 +5,7 @@
 //! the durable cursor are written in the caller's transaction, under the acceptance lock, only while the answer's
 //! start is still the durable cursor; `apply_delta` fences and commits it as one unit.
 use crate::blocks::fetch_blocks::RawError;
+use crate::recovery::{Backoff, Retry};
 use crate::vars::{RAW_GAP_KEY, RAW_GAP_REASON, chain_identity, get, lock_coverage, record_coverage, set, set_coverage};
 use crate::virtual_chain::accept_transactions::{accept, add_address_history, create_utxos, spend_inputs_of, sql_error};
 use crate::virtual_chain::add_chain_blocks::set_chain_blocks;
@@ -12,6 +13,7 @@ use crate::virtual_chain::fetch_virtual_chain::{AcceptingBlock, ChainAnswer, Cha
 use crate::virtual_chain::remove_chain_blocks::unaccept_blocks;
 use log::{debug, error, info, warn};
 use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::failure::Failure;
 use simply_kaspa_database::query::insert::select_transaction_payloads;
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
@@ -41,7 +43,7 @@ pub enum Applied {
 
 /// Apply `answer`, requested from `start`, in the caller's transaction (no commit). An error is a refusal: the caller
 /// rolls back and nothing of the answer is durable.
-pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswer, max_blocks: usize) -> Result<Applied, String> {
+pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswer, max_blocks: usize) -> Result<Applied, Failure> {
     // The cursor read after the lock must see a commit made while this transaction waited: true under READ
     // COMMITTED (each statement takes a new snapshot), not under REPEATABLE READ, so anything else is refused.
     let isolation: String = sqlx::query_scalar("SELECT current_setting('transaction_isolation') FROM pg_advisory_xact_lock($1)")
@@ -50,7 +52,7 @@ pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswe
         .await
         .map_err(sql_error)?;
     if isolation != "read committed" {
-        return Err(format!("acceptance requires READ COMMITTED, not {isolation}"));
+        return Err(format!("acceptance requires READ COMMITTED, not {isolation}").into());
     }
     let durable = chain_identity(&mut *c).await?.ok_or("the index is not bound")?.cursor.to_string();
     if start != durable {
@@ -134,7 +136,7 @@ pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswe
         if let (Some(served), Some(Some(observed))) = (served, payloads.get(id))
             && served != observed
         {
-            return Err(format!("the selected-chain payload of accepted transaction {id} contradicts its observed payload"));
+            return Err(format!("the selected-chain payload of accepted transaction {id} contradicts its observed payload").into());
         }
     }
 
@@ -161,7 +163,9 @@ pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswe
     // 3. the cursor and the backfill view, in the same transaction; the target is the captured sink DAA
     set(c, CURSOR_KEY, &last.hash).await?;
     let target = get(c, BACKFILL_TARGET_KEY).await?;
-    let target = target.map(|t| t.parse::<i64>().map_err(|_| format!("invalid {BACKFILL_TARGET_KEY} {t:?}"))).transpose()?;
+    let target = target
+        .map(|t| t.parse::<i64>().map_err(|_| Failure::invariant(format!("invalid {BACKFILL_TARGET_KEY} {t:?}"))))
+        .transpose()?;
     if target.is_some_and(|t| daa[&last.hash] >= t) && get(c, "coverage_backfill").await?.is_some_and(|g| !g.is_empty()) {
         set_coverage(c, "backfill", "").await?;
     }
@@ -171,28 +175,28 @@ pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswe
 /// One fenced acceptance unit: `apply_answer` in its own READ COMMITTED transaction, fenced against a successor and
 /// committed (Python: caller's `commit`). `Ok` only after the commit; a stale answer writes nothing. On an error the
 /// outcome is read from the database by the next request, which always starts at the durable cursor (F34, I3.3).
-pub async fn apply_delta(database: &KaspaDbClient, start: &str, answer: &ChainAnswer) -> Result<Applied, String> {
+pub async fn apply_delta(database: &KaspaDbClient, start: &str, answer: &ChainAnswer) -> Result<Applied, Failure> {
     let mut tx = database.pool().begin().await.map_err(sql_error)?;
     let applied = apply_answer(&mut tx, start, answer, MAX_ACCEPTED_BLOCKS_PER_BATCH).await?;
     if let Applied::Stale { .. } = applied {
         return Ok(applied); // rolled back: nothing was written
     }
     database.fence_write(&mut tx).await?;
-    tx.commit().await.map_err(|e| format!("acceptance commit failed: {e}"))?;
+    tx.commit().await.map_err(|e| Failure::sql("acceptance commit failed", e))?;
     Ok(applied)
 }
 
 /// One acceptance pass (Python `yield_to_database`): the durable cursor is read, the delta requested from it on a
 /// verified connection and applied in one fenced unit. Nothing is kept in memory between passes: after a lost commit
 /// acknowledgement or another updater, the next pass still starts at the durable cursor, and progress is reported
-/// only after the commit (I3.3; F31, F34, B13). A failed unit is fatal: the process exits and resumes from the
-/// durable state (Python logged it and retried at the next wake-up).
+/// only after the commit (I3.3; F31, F34, B13). A failed unit is `RawError::Database` when transient (nothing of it
+/// committed; the caller retries from the durable cursor) and `Fatal` on an invariant violation.
 pub async fn accept_once<S: ChainSource>(source: &mut S, database: &KaspaDbClient) -> Result<Applied, RawError> {
-    let mut c = database.pool().acquire().await.map_err(|e| RawError::Fatal(format!("index metadata cannot be read: {e}")))?;
-    let start = chain_identity(&mut c).await.map_err(RawError::Fatal)?.ok_or(RawError::Fatal("the index is not bound".into()))?.cursor;
+    let mut c = database.pool().acquire().await.map_err(|e| Failure::sql("index metadata cannot be read", e))?;
+    let start = chain_identity(&mut c).await?.ok_or(RawError::Fatal("the index is not bound".into()))?.cursor;
     drop(c);
     let answer = fetch_delta(source, &DbChain(database), start).await?;
-    let applied = apply_delta(database, &start.to_string(), &answer).await.map_err(RawError::Fatal)?;
+    let applied = apply_delta(database, &start.to_string(), &answer).await?;
     if let Applied::Prefix { cursor, blocks, removed, accepted, .. } = &applied {
         info!("Applied {blocks} chain blocks ({removed} transactions unaccepted, {accepted} accepted); cursor {cursor}");
     }
@@ -202,18 +206,42 @@ pub async fn accept_once<S: ChainSource>(source: &mut S, database: &KaspaDbClien
 /// The acceptance task: one pass per wake-up (after a raw commit or an idle poll). A wake-up during a pass is kept,
 /// not dropped, so the last stored blocks never wait for unrelated later commits (Python `on_blocks_committed`); an
 /// applied prefix wakes the next pass itself. A lost source names its state in the acceptance coverage and waits for
-/// the next wake-up; a failed unit ends the task with its error.
-pub async fn run_acceptance<S: ChainSource>(source: &mut S, database: &KaspaDbClient, wake: &Notify) -> Result<(), String> {
+/// the next wake-up. A transient database failure is logged and retried from the durable cursor after a bounded
+/// backoff (`retry`), so a database outage never ends the process (Python `_drain` logged it and retried); only an
+/// invariant violation ends the task with its error.
+pub async fn run_acceptance<S: ChainSource>(
+    source: &mut S,
+    database: &KaspaDbClient,
+    wake: &Notify,
+    retry: Retry,
+) -> Result<(), String> {
+    let mut backoff = Backoff::new(retry);
     loop {
         wake.notified().await;
-        match accept_once(source, database).await {
-            Ok(Applied::Prefix { .. }) => wake.notify_one(),
-            Ok(_) => {}
+        let failed = match accept_once(source, database).await {
+            Ok(Applied::Prefix { .. }) => {
+                wake.notify_one();
+                continue;
+            }
+            Ok(_) => continue,
             Err(RawError::Source(lost)) => {
                 warn!("No verified source for acceptance ({lost}); nothing applied");
-                record_coverage(database, "acceptance", &format!("source_{}", lost.state.as_str())).await?;
+                match record_coverage(database, "acceptance", &format!("source_{}", lost.state.as_str())).await {
+                    Ok(()) => continue,
+                    Err(f) => RawError::from(f),
+                }
             }
-            Err(RawError::Fatal(e)) => return Err(e),
+            Err(e) => e,
+        };
+        match failed {
+            RawError::Database(e) => {
+                warn!(
+                    "An acceptance pass failed on a transient database error ({e}); nothing of it is applied, retrying from the durable cursor"
+                );
+                backoff.recover(database, None).await?;
+                wake.notify_one();
+            }
+            e => return Err(e.to_string()),
         }
     }
 }
@@ -239,7 +267,7 @@ pub async fn final_acceptance<S: ChainSource>(
     match tokio::time::timeout(deadline, accept_once(source, database)).await {
         Ok(Ok(_)) => {}
         Ok(Err(RawError::Source(lost))) => info!("No verified source for a final acceptance pass ({lost})."),
-        Ok(Err(RawError::Fatal(e))) => error!("Final acceptance pass failed: {e}; it resumes from the durable cursor"),
+        Ok(Err(e)) => error!("Final acceptance pass failed: {e}; it resumes from the durable cursor"),
         Err(_) => warn!("Final acceptance pass did not finish within {deadline:?}; it resumes from the durable cursor"),
     }
 }

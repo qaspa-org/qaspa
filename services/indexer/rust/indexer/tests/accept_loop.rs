@@ -10,6 +10,7 @@ use common::plan::*;
 use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
 use simply_kaspa_database::client::KaspaDbClient;
 use simply_kaspa_indexer::blocks::fetch_blocks::{RawError, RawSource, RawTiming, RawWalk, SourceLost, run_raw};
+use simply_kaspa_indexer::recovery::Retry;
 use simply_kaspa_indexer::virtual_chain::fetch_virtual_chain::{ChainAnswer, ChainSource};
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::{
     Applied, SHUTDOWN_ACCEPTANCE, accept_once, apply_delta, final_acceptance, run_acceptance,
@@ -141,7 +142,7 @@ fn start(w: &KaspaDbClient, raw: PlanRaw, chain: Chain) -> Indexer {
     };
     let acceptance = {
         let (w, mut chain) = (w.clone(), chain);
-        tokio::spawn(async move { run_acceptance(&mut chain, &w, &wake).await })
+        tokio::spawn(async move { run_acceptance(&mut chain, &w, &wake, Retry::default()).await })
     };
     Indexer { signal, raw, acceptance }
 }
@@ -254,7 +255,7 @@ async fn a_wake_up_during_a_pass_is_kept_not_dropped() {
     let wake = Arc::new(Notify::new());
     let task = {
         let (w, wake, mut chain) = (w.clone(), wake.clone(), chain.clone());
-        tokio::spawn(async move { run_acceptance(&mut chain, &w, &wake).await })
+        tokio::spawn(async move { run_acceptance(&mut chain, &w, &wake, Retry::default()).await })
     };
     wake.notify_one();
     while chain.calls.load(Ordering::SeqCst) == 0 {
@@ -280,7 +281,7 @@ async fn a_lost_source_names_its_state_until_a_pass_applies() {
     let wake = Arc::new(Notify::new());
     let task = {
         let (w, wake, mut chain) = (w.clone(), wake.clone(), chain.clone());
-        tokio::spawn(async move { run_acceptance(&mut chain, &w, &wake).await })
+        tokio::spawn(async move { run_acceptance(&mut chain, &w, &wake, Retry::default()).await })
     };
     wake.notify_one();
     let t = Instant::now();
@@ -306,7 +307,7 @@ async fn stopping(stall: bool, deadline: Duration) -> (Duration, usize, TestDb) 
     let wake = Arc::new(Notify::new());
     let running = {
         let (w, wake, mut chain) = (w.clone(), wake.clone(), chain.clone());
-        tokio::spawn(async move { run_acceptance(&mut chain, &w, &wake).await })
+        tokio::spawn(async move { run_acceptance(&mut chain, &w, &wake, Retry::default()).await })
     };
     wake.notify_one(); // a pass is in flight when SIGTERM arrives
     while chain.calls.load(Ordering::SeqCst) == 0 {

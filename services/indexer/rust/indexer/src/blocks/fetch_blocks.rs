@@ -10,6 +10,7 @@ use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
 use log::{info, warn};
 use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::failure::Failure;
 use simply_kaspa_kaspad::manager::{KaspadManager, Rejection, SourceState};
 use simply_kaspa_mapping::mapper::KaspaDbMapper;
 use simply_kaspa_signal::signal_handler::SignalHandler;
@@ -39,10 +40,13 @@ impl fmt::Display for SourceLost {
     }
 }
 
-/// A raw walk step that did not produce a page: a lost source (retry from the durable cursor) or a fatal error.
+/// A raw walk step that did not produce a page: a lost source (retry from the durable cursor), a transient database
+/// failure (nothing of the unit committed; retried from the durable cursor after a bounded backoff) or an invariant
+/// violation (fatal: the process exits nonzero).
 #[derive(Debug)]
 pub enum RawError {
     Source(SourceLost),
+    Database(String),
     Fatal(String),
 }
 
@@ -52,10 +56,17 @@ impl From<SourceLost> for RawError {
     }
 }
 
+impl From<Failure> for RawError {
+    fn from(f: Failure) -> RawError {
+        if f.transient { RawError::Database(f.message) } else { RawError::Fatal(f.message) }
+    }
+}
+
 impl fmt::Display for RawError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RawError::Source(e) => write!(f, "source lost ({e})"),
+            RawError::Database(e) => write!(f, "database unavailable ({e})"),
             RawError::Fatal(e) => f.write_str(e),
         }
     }
@@ -70,7 +81,7 @@ pub trait RawSource: Send {
 
 /// Which of `hashes` already have an observed body: an appearance stored or staged (Python `_body_stored`).
 pub trait BodyIndex {
-    fn stored(&self, hashes: &[RpcHash]) -> impl Future<Output = Result<HashSet<RpcHash>, String>> + Send;
+    fn stored(&self, hashes: &[RpcHash]) -> impl Future<Output = Result<HashSet<RpcHash>, Failure>> + Send;
 }
 
 /// How a walked page ends.
@@ -173,8 +184,7 @@ impl RawWalk {
         let page = source.page(self.low).await?;
         let tip = if self.synced { None } else { source.first_tip().await? };
         let unavailable: Vec<RpcHash> = page.blocks.iter().filter(|b| body_unavailable(b)).map(|b| b.header.hash).collect();
-        let stored =
-            if unavailable.is_empty() { HashSet::new() } else { bodies.stored(&unavailable).await.map_err(RawError::Fatal)? };
+        let stored = if unavailable.is_empty() { HashSet::new() } else { bodies.stored(&unavailable).await? };
         let (walked, reached_tip) = walk_page(&page, self.low, self.start, self.anchor, tip, &stored)
             .map_err(|e| SourceLost::new(SourceState::Unavailable, format!("invalid getBlocks response: {e}")))?;
         if reached_tip && !self.synced {
@@ -303,7 +313,7 @@ async fn store(cluster: &mut RawCluster, database: &KaspaDbClient, gap: &mut Opt
     if cluster.is_empty() {
         return Ok(());
     }
-    let done = cluster.commit(database).await.map_err(RawError::Fatal)?;
+    let done = cluster.commit(database).await?;
     let last = cluster.blocks.last().map(|b| b.timestamp).unwrap_or_default();
     info!(
         "Stored {} blocks ({} re-fetched), {} new transactions, {} new appearances. Last block: {}",
@@ -322,9 +332,9 @@ async fn store(cluster: &mut RawCluster, database: &KaspaDbClient, gap: &mut Opt
 
 /// The raw loop (Python `BlocksProcessor.loop` with `blockiter`'s pauses) from `walk`'s start. Stages every walked
 /// block and stores a full cluster, a partial one at an idle or gap poll, or once its oldest block waited
-/// `max_queue`. A lost source drops the staged cluster (it is fetched again from the durable cursor) and returns it;
-/// a stop request stores the staged cluster and returns `Ok`, also while a page request is in flight. A refused
-/// observation or a failed write is fatal. `wake` is notified after every commit and at every idle or gap poll, so
+/// `max_queue`. A lost source or a transient database failure drops the staged cluster (it is fetched again from the
+/// durable cursor) and returns it; a stop request stores the staged cluster and returns `Ok`, also while a page
+/// request is in flight. A refused observation or an invariant violation of a write is fatal. `wake` is notified after every commit and at every idle or gap poll, so
 /// acceptance retries the stored prefix without waiting for a later block (Python `on_commited`; F31, B08).
 pub async fn run_raw<S: RawSource>(
     source: &mut S,
@@ -360,7 +370,7 @@ pub async fn run_raw<S: RawSource>(
             && gap != Some(block)
         {
             warn!("Block {block} is served without its body; raw ingestion waits at the verified boundary for it");
-            report_raw_gap(database, &block.to_string()).await.map_err(RawError::Fatal)?;
+            report_raw_gap(database, &block.to_string()).await?;
             gap = Some(block);
         }
         if let PageEnd::Idle | PageEnd::Gap(_) = page.end {

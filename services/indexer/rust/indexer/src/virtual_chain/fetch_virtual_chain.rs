@@ -7,6 +7,7 @@ use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_rpc_core::{GetVirtualChainFromBlockV2Response, RpcDataVerbosityLevel, RpcHash};
 use log::{info, warn};
 use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::failure::Failure;
 use std::future::Future;
 use std::str::FromStr;
 
@@ -94,20 +95,20 @@ impl ChainSource for PoolSource {
 
 /// The stored selected parent of a stored block (`blocks.selected_parent_hash`), the stored side of the A4 proof.
 pub trait StoredChain {
-    fn selected_parent(&self, hash: &str) -> impl Future<Output = Result<Option<String>, String>> + Send;
+    fn selected_parent(&self, hash: &str) -> impl Future<Output = Result<Option<String>, Failure>> + Send;
 }
 
 /// The applied selected chain of the index: a stored chain block's selected parent.
 pub struct DbChain<'a>(pub &'a KaspaDbClient);
 
 impl StoredChain for DbChain<'_> {
-    async fn selected_parent(&self, hash: &str) -> Result<Option<String>, String> {
+    async fn selected_parent(&self, hash: &str) -> Result<Option<String>, Failure> {
         sqlx::query_scalar("SELECT selected_parent_hash FROM blocks WHERE hash = $1 AND is_chain_block")
             .bind(hash)
             .fetch_optional(self.0.pool())
             .await
             .map(Option::flatten)
-            .map_err(|e| format!("index cannot be read: {e}"))
+            .map_err(|e| Failure::sql("index cannot be read", e))
     }
 }
 
@@ -132,7 +133,7 @@ pub async fn fetch_delta<S: ChainSource, C: StoredChain>(source: &mut S, stored:
             warn!("Removal-only selected-chain answer from {start} does not match the stored chain at {removed}");
             return Ok(first);
         }
-        match stored.selected_parent(removed).await.map_err(RawError::Fatal)? {
+        match stored.selected_parent(removed).await? {
             Some(parent) => cur = parent,
             None => return Ok(first),
         }

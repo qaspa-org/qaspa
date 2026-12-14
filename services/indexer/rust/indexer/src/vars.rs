@@ -3,6 +3,7 @@
 // review 4906506348; the separate VCP checkpoint save is replaced by the cursor in the acceptance transaction, I3.2).
 use kaspa_hashes::Hash as KaspaHash;
 use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::failure::Failure;
 use simply_kaspa_kaspad::manager::{Anchor, Bootstrap, BoxFuture, IndexAnchors};
 use sqlx::PgConnection;
 use std::collections::HashMap;
@@ -22,13 +23,13 @@ pub fn is_hash_hex(v: &str) -> bool {
     v.len() == 64 && v.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn read_error(e: sqlx::Error) -> String {
-    format!("index metadata cannot be read: {e}")
+fn read_error(e: sqlx::Error) -> Failure {
+    Failure::sql("index metadata cannot be read", e)
 }
 
 /// `None` only for a truly empty unbound index. A read error is an error, and unbound observed data or incomplete,
 /// partial or invalid metadata is refused, never taken as absent (F06/F07, review 4906506348; Python `_chain_identity`).
-pub async fn chain_identity(c: &mut PgConnection) -> Result<Option<ChainIdentity>, String> {
+pub async fn chain_identity(c: &mut PgConnection) -> Result<Option<ChainIdentity>, Failure> {
     let metadata = chain_metadata(c).await?;
     if metadata.is_empty() {
         let observed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM blocks) OR EXISTS (SELECT 1 FROM transactions)")
@@ -64,7 +65,7 @@ pub async fn chain_identity(c: &mut PgConnection) -> Result<Option<ChainIdentity
     Ok(Some(ChainIdentity { network: network.unwrap(), cursor }))
 }
 
-async fn chain_metadata(c: &mut PgConnection) -> Result<HashMap<String, Option<String>>, String> {
+async fn chain_metadata(c: &mut PgConnection) -> Result<HashMap<String, Option<String>>, Failure> {
     let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT key, value FROM vars WHERE key = ANY($1)")
         .bind(&CHAIN_KEYS[..])
         .fetch_all(&mut *c)
@@ -76,7 +77,7 @@ async fn chain_metadata(c: &mut PgConnection) -> Result<HashMap<String, Option<S
 /// Before any node request or write: the stored binding must be the configured expected genesis. A legacy
 /// full-history index may prove it from its immutable genesis start; a partial one cannot (Python
 /// `verify_expected_genesis`, F07).
-pub async fn verify_expected_genesis(c: &mut PgConnection, expected: &str) -> Result<(), String> {
+pub async fn verify_expected_genesis(c: &mut PgConnection, expected: &str) -> Result<(), Failure> {
     let metadata = chain_metadata(c).await?;
     if metadata.is_empty() {
         return Ok(());
@@ -92,7 +93,7 @@ pub async fn verify_expected_genesis(c: &mut PgConnection, expected: &str) -> Re
     match stored.filter(|s| !s.is_empty()) {
         None => Err("Partial/legacy index has no stored expected Genesis; explicit reindex into an empty database required".into()),
         Some(stored) if stored != expected => {
-            Err(format!("The index is bound to expected Genesis {stored}, EXPECTED_GENESIS_HASH is {expected}"))
+            Err(format!("The index is bound to expected Genesis {stored}, EXPECTED_GENESIS_HASH is {expected}").into())
         }
         Some(_) => Ok(()),
     }
@@ -103,27 +104,29 @@ pub async fn verify_expected_genesis(c: &mut PgConnection, expected: &str) -> Re
 pub const RAW_GAP_KEY: &str = "raw_body_unavailable_block";
 pub const RAW_GAP_REASON: &str = "raw_body_unavailable";
 
-pub async fn get(c: &mut PgConnection, key: &str) -> Result<Option<String>, String> {
+pub async fn get(c: &mut PgConnection, key: &str) -> Result<Option<String>, Failure> {
     let value: Option<Option<String>> =
         sqlx::query_scalar("SELECT value FROM vars WHERE key = $1").bind(key).fetch_optional(c).await.map_err(read_error)?;
     Ok(value.flatten())
 }
 
-pub async fn set(c: &mut PgConnection, key: &str, value: &str) -> Result<(), String> {
+pub async fn set(c: &mut PgConnection, key: &str, value: &str) -> Result<(), Failure> {
     sqlx::query("INSERT INTO vars (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
         .bind(key)
         .bind(value)
         .execute(c)
         .await
         .map(|_| ())
-        .map_err(|e| format!("index metadata cannot be written: {e}"))
+        .map_err(|e| Failure::sql("index metadata cannot be written", e))
 }
 
 /// Bind an empty index once, in one fenced transaction: network, history start and mode, expected genesis, the
 /// reachable backfill target (sink DAA) and the backfill coverage gap (Python `initialize_chain_identity`, F06/F12).
-pub async fn initialize_chain_identity(database: &KaspaDbClient, b: &Bootstrap, expected: &str) -> Result<(), String> {
+pub async fn initialize_chain_identity(database: &KaspaDbClient, b: &Bootstrap, expected: &str) -> Result<(), Failure> {
     if b.network.is_empty() || !is_hash_hex(expected) || (b.from_genesis && b.start.to_string() != expected) {
-        return Err("Genesis-backed history must start at the expected Genesis; partial history needs the expected Genesis".into());
+        return Err(Failure::invariant(
+            "Genesis-backed history must start at the expected Genesis; partial history needs the expected Genesis",
+        ));
     }
     let mut tx = database.pool().begin().await.map_err(read_error)?;
     if chain_identity(&mut tx).await?.is_some() {
@@ -136,24 +139,24 @@ pub async fn initialize_chain_identity(database: &KaspaDbClient, b: &Bootstrap, 
     set(&mut tx, "backfill_target_daa", &b.target_daa.to_string()).await?;
     set_coverage(&mut tx, "backfill", "backfill_in_progress").await?;
     database.fence_write(&mut tx).await?;
-    tx.commit().await.map_err(|e| format!("index binding commit failed: {e}"))
+    tx.commit().await.map_err(|e| Failure::sql("index binding commit failed", e))
 }
 
 /// Durably name a block whose body the source does not serve and mark acceptance coverage incomplete, in one fenced
 /// transaction (Python `_report_raw_gap`, #55 930ada68). The raw walk waits at it; acceptance reports the reason
 /// while the key is set.
-pub async fn report_raw_gap(database: &KaspaDbClient, block: &str) -> Result<(), String> {
+pub async fn report_raw_gap(database: &KaspaDbClient, block: &str) -> Result<(), Failure> {
     let mut tx = database.pool().begin().await.map_err(read_error)?;
     set(&mut tx, RAW_GAP_KEY, block).await?;
     set_coverage(&mut tx, "acceptance", RAW_GAP_REASON).await?;
     database.fence_write(&mut tx).await?;
-    tx.commit().await.map_err(|e| format!("raw gap commit failed: {e}"))
+    tx.commit().await.map_err(|e| Failure::sql("raw gap commit failed", e))
 }
 
 /// Where the raw walk (re)starts: the durable acceptance cursor (or the bound history start), never the raw progress
 /// key, and the partial-history anchor whose body lies before the range (Python `durable_cursor`,
 /// `_partial_history_anchor`; implementation-and-sync §4.5).
-pub async fn raw_start(c: &mut PgConnection) -> Result<(KaspaHash, Option<KaspaHash>), String> {
+pub async fn raw_start(c: &mut PgConnection) -> Result<(KaspaHash, Option<KaspaHash>), Failure> {
     let identity = chain_identity(&mut *c).await?.ok_or("the index is not bound")?;
     let partial = get(&mut *c, "history_from_genesis").await? != Some("true".into());
     let start = get(&mut *c, "history_start_hash").await?.filter(|_| partial);
@@ -166,8 +169,8 @@ pub const COVERAGE_VIEWS: [&str; 3] = ["acceptance", "backfill", "address_mappin
 
 /// Lock the aggregate coverage row until the caller's transaction ends; every coverage writer takes it first (Python
 /// `lock_coverage`).
-pub async fn lock_coverage(c: &mut PgConnection) -> Result<(), String> {
-    let e = |e: sqlx::Error| format!("index coverage cannot be locked: {e}");
+pub async fn lock_coverage(c: &mut PgConnection) -> Result<(), Failure> {
+    let e = |e: sqlx::Error| Failure::sql("index coverage cannot be locked", e);
     sqlx::query("INSERT INTO vars (key, value) VALUES ('index_incomplete_reason', '') ON CONFLICT DO NOTHING")
         .execute(&mut *c)
         .await
@@ -178,8 +181,8 @@ pub async fn lock_coverage(c: &mut PgConnection) -> Result<(), String> {
 
 /// One view's gap ("" when covered) plus the aggregate reason and capabilities, under the aggregate row lock so
 /// concurrent writers cannot lose each other's gap (Python `set_coverage`, F44). Joins the caller's transaction.
-pub async fn set_coverage(c: &mut PgConnection, view: &str, reason: &str) -> Result<(), String> {
-    let e = |e: sqlx::Error| format!("index coverage cannot be written: {e}");
+pub async fn set_coverage(c: &mut PgConnection, view: &str, reason: &str) -> Result<(), Failure> {
+    let e = |e: sqlx::Error| Failure::sql("index coverage cannot be written", e);
     lock_coverage(c).await?;
     set(c, &format!("coverage_{view}"), reason).await?;
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(
@@ -214,11 +217,11 @@ pub fn capabilities(history_start: Option<&str>, from_genesis: bool, gaps: &[Str
 }
 
 /// A coverage change in its own fenced transaction (Python `set_coverage` without a session).
-pub async fn record_coverage(database: &KaspaDbClient, view: &str, reason: &str) -> Result<(), String> {
+pub async fn record_coverage(database: &KaspaDbClient, view: &str, reason: &str) -> Result<(), Failure> {
     let mut tx = database.pool().begin().await.map_err(read_error)?;
     set_coverage(&mut tx, view, reason).await?;
     database.fence_write(&mut tx).await?;
-    tx.commit().await.map_err(|e| format!("index coverage commit failed: {e}"))
+    tx.commit().await.map_err(|e| Failure::sql("index coverage commit failed", e))
 }
 
 /// The index position every node connection is classified against (Python `KeyValueStore.anchor`/`block_stored`).
@@ -244,7 +247,7 @@ impl IndexAnchors for DbAnchors {
                 .bind(hash.to_string())
                 .fetch_one(self.0.pool())
                 .await
-                .map_err(read_error)
+                .map_err(|e| read_error(e).into())
         })
     }
 }

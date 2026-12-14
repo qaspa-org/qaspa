@@ -266,11 +266,13 @@ async fn test_crash_before_raw_commit() {
     let blocks = chain();
     cluster(&blocks[..1]).commit(&w).await.unwrap();
     let before = rows(&db).await;
-    // the process loses its writer session just before the commit: the fence refuses, nothing is visible
+    // the process loses its writer session just before the commit: the fence refuses, nothing is visible (a transient
+    // refusal while nobody holds the lock: the lock must be taken again before a retry, I3 follow-up)
     let staged = cluster(&blocks[1..]);
     sqlx::query("SELECT pg_terminate_backend($1)").bind(w.writer_session_pid().unwrap()).execute(&db.pool).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(staged.commit(&w).await.unwrap_err(), "indexer writer lock lost: refusing to commit");
+    let refused = staged.commit(&w).await.unwrap_err();
+    assert!(refused.transient && refused.starts_with("indexer writer session ended"), "{refused:?}");
     assert_eq!(rows(&db).await, before);
     // the replacement writer stores the same cluster again (replay from the durable state), exactly once
     let replacement = writer(&db).await;

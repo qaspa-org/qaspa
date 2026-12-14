@@ -1,13 +1,14 @@
 //! Qaspa: undo the accepted effects of chain blocks that left the selected chain (Python `_unaccept`, F36). Upstream
 //! deleted its acceptance rows per block in their own commits; here the caller's acceptance transaction owns it.
 use crate::virtual_chain::accept_transactions::{UTXO_INSERT, sql_error};
+use simply_kaspa_database::failure::Failure;
 use sqlx::PgConnection;
 
 /// Transactions accepted by `removed` blocks become unaccepted: their acceptance metadata is cleared, their outputs
 /// leave the UTXO set and their address history goes; the outputs they spent are unspent again (and back in the
 /// UTXO set when their creator is still accepted). The blocks lose their chain flag. Raw rows stay. Returns how many
 /// transactions were unaccepted.
-pub async fn unaccept_blocks(c: &mut PgConnection, removed: &[String]) -> Result<usize, String> {
+pub async fn unaccept_blocks(c: &mut PgConnection, removed: &[String]) -> Result<usize, Failure> {
     if removed.is_empty() {
         return Ok(0);
     }

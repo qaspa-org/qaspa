@@ -1,6 +1,6 @@
 use crate::models::query::database_details::DatabaseDetails;
 use crate::models::query::table_details::TableDetails;
-use sqlx::{Error, Pool, Postgres, Row};
+use sqlx::{Error, Pool, Postgres};
 
 pub async fn select_database_details(pool: &Pool<Postgres>) -> Result<DatabaseDetails, Error> {
     sqlx::query_as::<_, DatabaseDetails>(
@@ -37,8 +37,4 @@ pub async fn select_all_table_details(pool: &Pool<Postgres>) -> Result<Vec<Table
     )
     .fetch_all(pool)
     .await
-}
-
-pub async fn select_var(key: &str, pool: &Pool<Postgres>) -> Result<String, Error> {
-    sqlx::query("SELECT value FROM vars WHERE key = $1").bind(key).fetch_one(pool).await?.try_get(0)
 }

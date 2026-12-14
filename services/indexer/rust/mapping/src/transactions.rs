@@ -1,11 +1,8 @@
-use kaspa_rpc_core::{RpcOptionalTransaction, RpcTransaction};
+use kaspa_rpc_core::RpcTransaction;
 
-use simply_kaspa_database::models::address_transaction::AddressTransaction as SqlAddressTransaction;
-use simply_kaspa_database::models::script_transaction::ScriptTransaction as SqlScriptTransaction;
 use simply_kaspa_database::models::transaction::Transaction as SqlTransaction;
 use simply_kaspa_database::models::transaction_input::TransactionInput as SqlTransactionInput;
 use simply_kaspa_database::models::transaction_output::TransactionOutput as SqlTransactionOutput;
-use simply_kaspa_database::models::types::hash::Hash as SqlHash;
 
 use crate::{MappingError, checked};
 
@@ -81,88 +78,4 @@ pub fn map_transaction(transaction: &RpcTransaction) -> Result<SqlTransaction, M
         inputs,
         outputs,
     })
-}
-
-pub fn map_optional_transaction_inputs_address(transaction: &RpcOptionalTransaction) -> Vec<SqlAddressTransaction> {
-    let verbose_data = transaction.verbose_data.as_ref().expect("Optional transaction verbose_data is missing");
-    let tx_id: SqlHash = verbose_data.transaction_id.expect("transaction_id missing in verbose data").into();
-    let block_time = verbose_data.block_time.unwrap() as i64;
-    transaction
-        .inputs
-        .iter()
-        .map(|input| SqlAddressTransaction {
-            address: input
-                .verbose_data
-                .as_ref()
-                .unwrap()
-                .utxo_entry
-                .as_ref()
-                .unwrap()
-                .verbose_data
-                .as_ref()
-                .unwrap()
-                .script_public_key_address
-                .as_ref()
-                .unwrap()
-                .payload_to_string(),
-            transaction_id: tx_id.clone(),
-            block_time,
-        })
-        .collect()
-}
-
-pub fn map_optional_transaction_inputs_script(transaction: &RpcOptionalTransaction) -> Vec<SqlScriptTransaction> {
-    let verbose_data = transaction.verbose_data.as_ref().expect("Optional transaction verbose_data is missing");
-    let tx_id: SqlHash = verbose_data.transaction_id.expect("transaction_id missing in verbose data").into();
-    let block_time = verbose_data.block_time.unwrap() as i64;
-    transaction
-        .inputs
-        .iter()
-        .map(|input| SqlScriptTransaction {
-            script_public_key: input
-                .verbose_data
-                .as_ref()
-                .unwrap()
-                .utxo_entry
-                .as_ref()
-                .unwrap()
-                .script_public_key
-                .as_ref()
-                .unwrap()
-                .script()
-                .to_vec(),
-            transaction_id: tx_id.clone(),
-            block_time,
-        })
-        .collect()
-}
-
-pub fn map_optional_transaction_outputs_address(transaction: &RpcOptionalTransaction) -> Vec<SqlAddressTransaction> {
-    let verbose_data = transaction.verbose_data.as_ref().expect("Optional transaction verbose_data is missing");
-    let tx_id: SqlHash = verbose_data.transaction_id.expect("transaction_id missing in verbose data").into();
-    let block_time = verbose_data.block_time.unwrap() as i64;
-    transaction
-        .outputs
-        .iter()
-        .map(|output| SqlAddressTransaction {
-            address: output.verbose_data.as_ref().unwrap().script_public_key_address.as_ref().unwrap().payload_to_string(),
-            transaction_id: tx_id.clone(),
-            block_time,
-        })
-        .collect()
-}
-
-pub fn map_optional_transaction_outputs_script(transaction: &RpcOptionalTransaction) -> Vec<SqlScriptTransaction> {
-    let verbose_data = transaction.verbose_data.as_ref().expect("Optional transaction verbose_data is missing");
-    let tx_id: SqlHash = verbose_data.transaction_id.expect("transaction_id missing in verbose data").into();
-    let block_time = verbose_data.block_time.unwrap() as i64;
-    transaction
-        .outputs
-        .iter()
-        .map(|output| SqlScriptTransaction {
-            script_public_key: output.script_public_key.as_ref().unwrap().script().to_vec(),
-            transaction_id: tx_id.clone(),
-            block_time,
-        })
-        .collect()
 }

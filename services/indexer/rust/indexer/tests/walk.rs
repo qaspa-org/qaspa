@@ -4,6 +4,7 @@ mod common;
 
 use common::chain::{block, h, header_only, hex_of, tx};
 use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
+use simply_kaspa_database::failure::Failure;
 use simply_kaspa_indexer::blocks::fetch_blocks::{
     Attempt, BodyIndex, PageEnd, RawError, RawSource, RawWalk, SourceLost, WalkedPage, with_failover,
 };
@@ -48,7 +49,7 @@ impl RawSource for Script {
 struct Stored(HashSet<RpcHash>);
 
 impl BodyIndex for Stored {
-    async fn stored(&self, hashes: &[RpcHash]) -> Result<HashSet<RpcHash>, String> {
+    async fn stored(&self, hashes: &[RpcHash]) -> Result<HashSet<RpcHash>, Failure> {
         Ok(hashes.iter().filter(|h| self.0.contains(h)).copied().collect())
     }
 }

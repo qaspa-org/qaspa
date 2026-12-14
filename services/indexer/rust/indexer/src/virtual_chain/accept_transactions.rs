@@ -2,10 +2,11 @@
 //! `_spend_inputs_of`, `_add_address_history`; F35, F37-F40). Upstream wrote acceptance rows and a raw address index
 //! in parallel pool commits; Qaspa's projections are set-based SQL on the caller's acceptance transaction. Only
 //! accepted transactions spend or create outputs; observed rows are never rewritten here.
+use simply_kaspa_database::failure::Failure;
 use sqlx::PgConnection;
 
-pub fn sql_error(e: sqlx::Error) -> String {
-    format!("acceptance write failed: {e}")
+pub fn sql_error(e: sqlx::Error) -> Failure {
+    Failure::sql("acceptance write failed", e)
 }
 
 /// Unspent, addressable, non-stealth outputs of accepted transactions into the UTXO set, at the accepting block's DAA
@@ -23,7 +24,7 @@ pub const UTXO_INSERT: &str = "INSERT INTO utxos (transaction_id, output_index, 
 
 /// Accept each transaction at the first prefix block that accepts it, unless it is accepted already (a repeated
 /// answer applies nothing twice). Returns the newly accepted IDs, in prefix order.
-pub async fn accept(c: &mut PgConnection, ids: &[String], blocks: &[String]) -> Result<Vec<String>, String> {
+pub async fn accept(c: &mut PgConnection, ids: &[String], blocks: &[String]) -> Result<Vec<String>, Failure> {
     let mut newly: Vec<(i64, String)> = sqlx::query_as(
         "UPDATE transactions t SET is_accepted = true, accepting_block_hash = a.block, \
          accepting_block_blue_score = b.blue_score, accepting_block_time = b.timestamp \
@@ -46,7 +47,7 @@ pub async fn accept(c: &mut PgConnection, ids: &[String], blocks: &[String]) -> 
 }
 
 /// The UTXO rows of newly accepted transactions.
-pub async fn create_utxos(c: &mut PgConnection, ids: &[String]) -> Result<(), String> {
+pub async fn create_utxos(c: &mut PgConnection, ids: &[String]) -> Result<(), Failure> {
     let sql = format!("{UTXO_INSERT} AND o.transaction_id = ANY($1) ON CONFLICT DO NOTHING");
     sqlx::query(sqlx::AssertSqlSafe(sql)).bind(ids).execute(c).await.map_err(sql_error)?;
     Ok(())
@@ -55,7 +56,7 @@ pub async fn create_utxos(c: &mut PgConnection, ids: &[String]) -> Result<(), St
 /// Address history at the accepting block: per address, what its outputs received (`is_input` false) and what its
 /// previous outputs spent by the inputs (`is_input` true). A previous output before the indexed history has no row
 /// and contributes nothing; nothing is invented.
-pub async fn add_address_history(c: &mut PgConnection, ids: &[String]) -> Result<(), String> {
+pub async fn add_address_history(c: &mut PgConnection, ids: &[String]) -> Result<(), Failure> {
     sqlx::query(
         "INSERT INTO address_tx (address, transaction_id, is_input, amount, block_daa_score, block_time) \
          SELECT address, transaction_id, is_input, sum(amount), daa_score, timestamp FROM ( \
@@ -81,7 +82,7 @@ pub async fn add_address_history(c: &mut PgConnection, ids: &[String]) -> Result
 
 /// Mark the outputs the newly accepted transactions spend (after every output of the prefix exists, so a spend of an
 /// output created in the same prefix is applied), and remove them from the UTXO set.
-pub async fn spend_inputs_of(c: &mut PgConnection, ids: &[String]) -> Result<(), String> {
+pub async fn spend_inputs_of(c: &mut PgConnection, ids: &[String]) -> Result<(), Failure> {
     let spends = "WITH s AS (SELECT transaction_id, input_index, previous_outpoint_hash h, previous_outpoint_index i \
                   FROM tx_inputs WHERE transaction_id = ANY($1))";
     for sql in [

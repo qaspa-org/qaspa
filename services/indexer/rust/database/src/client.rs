@@ -1,21 +1,14 @@
 use log::{LevelFilter, debug, info, warn};
-use rand::RngExt;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, Connection, Error, PgConnection, Pool, Postgres};
-use std::future::Future;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::models::address_transaction::AddressTransaction;
+use crate::failure::Failure;
 use crate::models::query::database_details::DatabaseDetails;
 use crate::models::query::table_details::TableDetails;
-use crate::models::script_transaction::ScriptTransaction;
-use crate::models::transaction_acceptance::TransactionAcceptance;
-use crate::models::types::hash::Hash;
 use crate::query;
-
-const DEADLOCK_MAX_ATTEMPTS: u32 = 3;
 
 /// The Goose migrations (services/api/db/migrations) this writer is written against. Goose owns the schema: the
 /// writer only reads its version and refuses anything outside this range (F02; Python dbsession.require_schema).
@@ -38,13 +31,31 @@ pub const WRITE_FENCE_ID: i64 = 0x7161737061_02;
 const OWNER_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
     WHERE l.locktype = 'advisory' AND l.granted AND l.pid = $1 AND (extract(epoch FROM a.backend_start) * 1000000)::bigint = $2 \
     AND ((l.classid::bigint << 32) | l.objid::bigint) = $3)";
+/// Another session (not this process's ending one) holds the writer lock of this database (advisory locks of other
+/// databases on the server are listed too).
+const HELD_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted \
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+    AND ((classid::bigint << 32) | objid::bigint) = $1 AND pid <> $2)";
 
-/// This process's writer ownership: a dedicated server session (never a pool connection) holding WRITER_LOCK_ID for
-/// the life of the process. It ends with the session, also when the process dies (F04).
+/// This process's writer ownership: a dedicated server session (never a pool connection) holding WRITER_LOCK_ID. It
+/// ends with the session, also when the process dies (F04). A session that ended while no other session took the lock
+/// (a database restart) is replaced by `restore_writer_lock`; the owner moves to the new session.
 pub struct WriterLock {
-    _session: std::sync::Mutex<PgConnection>,
+    owner: std::sync::Mutex<Owner>,
+    restoring: tokio::sync::Mutex<()>,
+}
+
+struct Owner {
+    _session: PgConnection,
     pid: i32,
     backend_start_us: i64,
+}
+
+impl WriterLock {
+    fn owner(&self) -> (i32, i64) {
+        let o = self.owner.lock().unwrap();
+        (o.pid, o.backend_start_us)
+    }
 }
 
 #[derive(Clone)]
@@ -72,7 +83,14 @@ impl KaspaDbClient {
     /// take the write fence exclusively once: this waits for every write transaction a previous owner still has in
     /// flight, so none of them commits after this process starts writing (Python `hold_writer_lock`, F04/F05).
     pub async fn hold_writer_lock(&mut self) -> Result<(), String> {
-        let e = |e: Error| format!("writer lock: {e}");
+        let owner = self.take_writer_lock().await?;
+        info!("Holding the indexer writer lock (session {})", owner.pid);
+        self.writer = Some(Arc::new(WriterLock { owner: std::sync::Mutex::new(owner), restoring: Default::default() }));
+        Ok(())
+    }
+
+    async fn take_writer_lock(&self) -> Result<Owner, Failure> {
+        let e = |e: Error| Failure::sql("writer lock", e);
         let mut session = PgConnection::connect_with(&self.options).await.map_err(e)?;
         if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
             .bind(WRITER_LOCK_ID)
@@ -81,7 +99,7 @@ impl KaspaDbClient {
             .map_err(e)?
         {
             let _ = session.close().await;
-            return Err("another indexer process is writing this database".to_string());
+            return Err(Failure::invariant("another indexer process is writing this database"));
         }
         let (pid, backend_start_us): (i32, i64) = sqlx::query_as(
             "SELECT pid, (extract(epoch FROM backend_start) * 1000000)::bigint FROM pg_stat_activity WHERE pid = pg_backend_pid()",
@@ -91,31 +109,62 @@ impl KaspaDbClient {
         .map_err(e)?;
         sqlx::query("SELECT pg_advisory_lock($1)").bind(WRITE_FENCE_ID).execute(&mut session).await.map_err(e)?;
         sqlx::query("SELECT pg_advisory_unlock($1)").bind(WRITE_FENCE_ID).execute(&mut session).await.map_err(e)?;
-        info!("Holding the indexer writer lock (session {pid})");
-        self.writer = Some(Arc::new(WriterLock { _session: std::sync::Mutex::new(session), pid, backend_start_us }));
+        Ok(Owner { _session: session, pid, backend_start_us })
+    }
+
+    /// After a transient failure: make sure this process still owns the writer lock. If its lock session ended and no
+    /// other session holds the lock (a database restart or a lost connection), take it again on a new session, with
+    /// the same exclusive fence pass as at start. If another session holds it, ownership is lost: an invariant
+    /// violation, never retried. A database that is still unreachable is transient.
+    pub async fn restore_writer_lock(&self) -> Result<(), Failure> {
+        let Some(w) = &self.writer else { return Err(Failure::invariant("no indexer writer lock")) };
+        let _one = w.restoring.lock().await;
+        let (pid, start) = w.owner();
+        let owned: bool = sqlx::query_scalar(OWNER_SQL)
+            .bind(pid)
+            .bind(start)
+            .bind(WRITER_LOCK_ID)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| Failure::sql("the writer lock cannot be checked", e))?;
+        if owned {
+            return Ok(());
+        }
+        let owner = self.take_writer_lock().await.map_err(|f| match f.transient {
+            true => f,
+            false => Failure::invariant(format!("indexer writer lock lost: {f}")),
+        })?;
+        warn!("The writer lock session {pid} ended; holding the indexer writer lock again (session {})", owner.pid);
+        *w.owner.lock().unwrap() = owner;
         Ok(())
     }
 
     /// In a write transaction, just before its commit: hold the write fence shared until the transaction ends and
     /// check that this process's lock session still owns the writer lock. A transaction checking after ownership
     /// moved is refused, so a stale writer never commits after its replacement started. Without the lock: refused.
-    pub async fn fence_write(&self, tx: &mut PgConnection) -> Result<(), String> {
-        let Some(w) = &self.writer else { return Err("no indexer writer lock: refusing to commit".to_string()) };
-        let lost = |e: Error| format!("indexer writer lock lost: ownership cannot be checked: {e}");
+    /// Refused because another session holds the lock: an invariant violation. Refused because this process's lock
+    /// session ended and nobody holds the lock: transient (`restore_writer_lock` takes it again before a retry).
+    pub async fn fence_write(&self, tx: &mut PgConnection) -> Result<(), Failure> {
+        let Some(w) = &self.writer else { return Err(Failure::invariant("no indexer writer lock: refusing to commit")) };
+        let lost = |e: Error| Failure::sql("indexer writer lock lost: ownership cannot be checked", e);
         sqlx::query("SELECT pg_advisory_xact_lock_shared($1)").bind(WRITE_FENCE_ID).execute(&mut *tx).await.map_err(lost)?;
-        let owned: bool = sqlx::query_scalar(OWNER_SQL)
-            .bind(w.pid)
-            .bind(w.backend_start_us)
-            .bind(WRITER_LOCK_ID)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(lost)?;
-        if owned { Ok(()) } else { Err("indexer writer lock lost: refusing to commit".to_string()) }
+        let (pid, start) = w.owner();
+        let owned: bool =
+            sqlx::query_scalar(OWNER_SQL).bind(pid).bind(start).bind(WRITER_LOCK_ID).fetch_one(&mut *tx).await.map_err(lost)?;
+        if owned {
+            return Ok(());
+        }
+        let held: bool = sqlx::query_scalar(HELD_SQL).bind(WRITER_LOCK_ID).bind(pid).fetch_one(&mut *tx).await.map_err(lost)?;
+        if held {
+            Err(Failure::invariant("indexer writer lock lost: refusing to commit"))
+        } else {
+            Err(Failure::transient("indexer writer session ended: refusing to commit until the lock is held again"))
+        }
     }
 
     /// The server pid of the writer lock session, if held.
     pub fn writer_session_pid(&self) -> Option<i32> {
-        self.writer.as_ref().map(|w| w.pid)
+        self.writer.as_ref().map(|w| w.owner().0)
     }
 
     pub fn pool(&self) -> &Pool<Postgres> {
@@ -151,95 +200,4 @@ impl KaspaDbClient {
     pub async fn select_all_table_details(&self) -> Result<Vec<TableDetails>, Error> {
         query::select::select_all_table_details(&self.pool).await
     }
-
-    pub async fn select_var(&self, key: &str) -> Result<String, Error> {
-        query::select::select_var(key, &self.pool).await
-    }
-
-    pub async fn insert_address_transactions(&self, address_transactions: &[AddressTransaction]) -> Result<u64, Error> {
-        retry_on_deadlock("addresses_transactions", || query::insert::insert_address_transactions(address_transactions, &self.pool))
-            .await
-    }
-
-    pub async fn insert_script_transactions(&self, script_transactions: &[ScriptTransaction]) -> Result<u64, Error> {
-        retry_on_deadlock("scripts_transactions", || query::insert::insert_script_transactions(script_transactions, &self.pool)).await
-    }
-
-    pub async fn insert_transaction_acceptances(&self, transaction_acceptances: &[TransactionAcceptance]) -> Result<u64, Error> {
-        retry_on_deadlock("transactions_acceptances", || {
-            query::insert::insert_transaction_acceptances(transaction_acceptances, &self.pool)
-        })
-        .await
-    }
-
-    pub async fn upsert_var(&self, key: &str, value: &String) -> Result<u64, Error> {
-        query::upsert::upsert_var(key, value, &self.pool).await
-    }
-
-    pub async fn delete_transaction_acceptances(&self, block_hashes: &[Hash]) -> Result<u64, Error> {
-        retry_on_deadlock("transactions_acceptances", || query::delete::delete_transaction_acceptances(block_hashes, &self.pool)).await
-    }
-
-    pub async fn prune_block_parent(&self, blue_score_lt: i64, batch_size: i32) -> Result<u64, Error> {
-        retry_on_deadlock("block_parents (prune)", || query::delete::prune_block_parent(blue_score_lt, batch_size, &self.pool)).await
-    }
-
-    pub async fn prune_transactions_acceptances_using_blocks(&self, blue_score_lt: i64, batch_size: i32) -> Result<u64, Error> {
-        retry_on_deadlock("transactions_acceptances (prune by blocks)", || {
-            query::delete::prune_transactions_acceptances_using_blocks(blue_score_lt, batch_size, &self.pool)
-        })
-        .await
-    }
-
-    pub async fn prune_transactions_acceptances_using_transactions(&self, block_time_lt: i64, batch_size: i32) -> Result<u64, Error> {
-        retry_on_deadlock("transactions_acceptances (prune by transactions)", || {
-            query::delete::prune_transactions_acceptances_using_transactions(block_time_lt, batch_size, &self.pool)
-        })
-        .await
-    }
-
-    pub async fn prune_blocks(&self, blue_score_lt: i64, batch_size: i32) -> Result<u64, Error> {
-        retry_on_deadlock("blocks (prune)", || query::delete::prune_blocks(blue_score_lt, batch_size, &self.pool)).await
-    }
-
-    pub async fn prune_transactions(&self, block_time_lt: i64, batch_size: i32) -> Result<u64, Error> {
-        retry_on_deadlock("transactions (prune)", || query::delete::prune_transactions(block_time_lt, batch_size, &self.pool)).await
-    }
-
-    pub async fn prune_addresses_transactions(&self, block_time_lt: i64, batch_size: i32) -> Result<u64, Error> {
-        retry_on_deadlock("addresses_transactions (prune)", || {
-            query::delete::prune_addresses_transactions(block_time_lt, batch_size, &self.pool)
-        })
-        .await
-    }
-
-    pub async fn prune_scripts_transactions(&self, block_time_lt: i64, batch_size: i32) -> Result<u64, Error> {
-        retry_on_deadlock("scripts_transactions (prune)", || {
-            query::delete::prune_scripts_transactions(block_time_lt, batch_size, &self.pool)
-        })
-        .await
-    }
-}
-
-async fn retry_on_deadlock<F, Fut>(key: &str, mut f: F) -> Result<u64, Error>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<u64, Error>>,
-{
-    for attempt in 1..=DEADLOCK_MAX_ATTEMPTS {
-        match f().await {
-            Ok(n) => return Ok(n),
-            Err(e) if is_deadlock(&e) && attempt < DEADLOCK_MAX_ATTEMPTS => {
-                let backoff_ms = rand::rng().random_range(10..=50);
-                warn!("Deadlock on {key} (attempt {attempt}/{DEADLOCK_MAX_ATTEMPTS}), retrying after {backoff_ms}ms: {e}");
-                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    unreachable!()
-}
-
-fn is_deadlock(e: &Error) -> bool {
-    matches!(e, Error::Database(db) if db.code().as_deref() == Some("40P01"))
 }

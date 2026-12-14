@@ -88,7 +88,7 @@ impl ChainSource for Node {
 struct Stored(HashMap<String, String>);
 
 impl StoredChain for Stored {
-    async fn selected_parent(&self, hash: &str) -> Result<Option<String>, String> {
+    async fn selected_parent(&self, hash: &str) -> Result<Option<String>, simply_kaspa_database::failure::Failure> {
         Ok(self.0.get(hash).cloned())
     }
 }

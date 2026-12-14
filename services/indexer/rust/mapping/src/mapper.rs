@@ -1,9 +1,7 @@
 use kaspa_rpc_core::{RpcBlock, RpcOptionalTransaction, RpcTransaction};
 use simply_kaspa_cli::cli_args::CliArgs;
-use simply_kaspa_database::models::address_transaction::AddressTransaction as SqlAddressTransaction;
 use simply_kaspa_database::models::block::Block as SqlBlock;
 use simply_kaspa_database::models::block_parent::BlockParent as SqlBlockParent;
-use simply_kaspa_database::models::script_transaction::ScriptTransaction as SqlScriptTransaction;
 use simply_kaspa_database::models::transaction::Transaction as SqlTransaction;
 use std::collections::HashSet;
 
@@ -39,22 +37,6 @@ impl KaspaDbMapper {
 
     pub fn map_transaction(&self, transaction: &RpcTransaction) -> Result<SqlTransaction, MappingError> {
         transactions::map_transaction(transaction)
-    }
-
-    pub fn map_optional_transaction_inputs_address(&self, transaction: &RpcOptionalTransaction) -> Vec<SqlAddressTransaction> {
-        transactions::map_optional_transaction_inputs_address(transaction)
-    }
-
-    pub fn map_optional_transaction_outputs_address(&self, transaction: &RpcOptionalTransaction) -> Vec<SqlAddressTransaction> {
-        transactions::map_optional_transaction_outputs_address(transaction)
-    }
-
-    pub fn map_optional_transaction_inputs_script(&self, transaction: &RpcOptionalTransaction) -> Vec<SqlScriptTransaction> {
-        transactions::map_optional_transaction_inputs_script(transaction)
-    }
-
-    pub fn map_optional_transaction_outputs_script(&self, transaction: &RpcOptionalTransaction) -> Vec<SqlScriptTransaction> {
-        transactions::map_optional_transaction_outputs_script(transaction)
     }
 
     /// Returns `true` if all outputs of this transaction belong to a single ignore-self-sends group.

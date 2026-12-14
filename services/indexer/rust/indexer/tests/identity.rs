@@ -13,7 +13,7 @@ const GENESIS: &str = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d0
 const CURSOR: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 
 async fn identity(db: &TestDb) -> Result<Option<ChainIdentity>, String> {
-    chain_identity(&mut db.pool.acquire().await.unwrap()).await
+    chain_identity(&mut db.pool.acquire().await.unwrap()).await.map_err(String::from)
 }
 
 #[tokio::test]

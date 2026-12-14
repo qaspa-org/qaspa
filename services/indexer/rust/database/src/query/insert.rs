@@ -1,12 +1,9 @@
-use sqlx::{AssertSqlSafe, Error, PgConnection, Pool, Postgres};
+use sqlx::{AssertSqlSafe, Error, PgConnection};
 use std::collections::HashMap;
 
-use crate::models::address_transaction::AddressTransaction;
 use crate::models::block::Block;
 use crate::models::block_parent::BlockParent;
-use crate::models::script_transaction::ScriptTransaction;
 use crate::models::transaction::{Transaction, TransactionBlock};
-use crate::models::transaction_acceptance::TransactionAcceptance;
 use crate::query::common::generate_placeholders;
 
 // Qaspa: the raw rows of the Goose schema (storage A, I0.5), written on the caller's transaction so that one raw
@@ -181,50 +178,4 @@ pub async fn insert_transaction_blocks(appearances: &[TransactionBlock], c: &mut
         rows += query.execute(&mut *c).await?.rows_affected();
     }
     Ok(rows)
-}
-
-pub async fn insert_address_transactions(address_transactions: &[AddressTransaction], pool: &Pool<Postgres>) -> Result<u64, Error> {
-    const COLS: usize = 3;
-    let sql = format!(
-        "INSERT INTO addresses_transactions (address, transaction_id, block_time)
-        VALUES {} ON CONFLICT DO NOTHING",
-        generate_placeholders(address_transactions.len(), COLS)
-    );
-    let mut query = sqlx::query(AssertSqlSafe(sql));
-    for address_transaction in address_transactions {
-        query = query.bind(&address_transaction.address);
-        query = query.bind(&address_transaction.transaction_id);
-        query = query.bind(address_transaction.block_time);
-    }
-    Ok(query.execute(pool).await?.rows_affected())
-}
-
-pub async fn insert_script_transactions(script_transactions: &[ScriptTransaction], pool: &Pool<Postgres>) -> Result<u64, Error> {
-    const COLS: usize = 3;
-    let sql = format!(
-        "INSERT INTO scripts_transactions (script_public_key, transaction_id, block_time)
-        VALUES {} ON CONFLICT DO NOTHING",
-        generate_placeholders(script_transactions.len(), COLS)
-    );
-    let mut query = sqlx::query(AssertSqlSafe(sql));
-    for script_transaction in script_transactions {
-        query = query.bind(&script_transaction.script_public_key);
-        query = query.bind(&script_transaction.transaction_id);
-        query = query.bind(script_transaction.block_time);
-    }
-    Ok(query.execute(pool).await?.rows_affected())
-}
-
-pub async fn insert_transaction_acceptances(tx_acceptances: &[TransactionAcceptance], pool: &Pool<Postgres>) -> Result<u64, Error> {
-    const COLS: usize = 2;
-    let sql = format!(
-        "INSERT INTO transactions_acceptances (transaction_id, block_hash) VALUES {} ON CONFLICT DO NOTHING",
-        generate_placeholders(tx_acceptances.len(), COLS)
-    );
-    let mut query = sqlx::query(AssertSqlSafe(sql));
-    for ta in tx_acceptances {
-        query = query.bind(&ta.transaction_id);
-        query = query.bind(&ta.block_hash);
-    }
-    Ok(query.execute(pool).await?.rows_affected())
 }

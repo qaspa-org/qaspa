@@ -9,6 +9,7 @@ use indexmap::{IndexMap, IndexSet};
 use kaspa_rpc_core::{RpcBlock, RpcHash};
 use log::info;
 use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::failure::Failure;
 use simply_kaspa_database::models::block::Block;
 use simply_kaspa_database::models::block_parent::BlockParent;
 use simply_kaspa_database::models::transaction::{Transaction, TransactionBlock};
@@ -100,8 +101,8 @@ impl RawCluster {
     /// written: acceptance owns spend, UTXO, address and chain state (F18). A stored transaction keeps its rows;
     /// only a payload stored as unavailable is filled, and a contradicting payload refuses the whole cluster.
     /// `Ok` only after the commit: the caller clears the cluster then (ACK after commit, F17).
-    pub async fn commit(&self, database: &KaspaDbClient) -> Result<RawCommit, String> {
-        let e = |e: sqlx::Error| format!("raw cluster write failed: {e}");
+    pub async fn commit(&self, database: &KaspaDbClient) -> Result<RawCommit, Failure> {
+        let e = |e: sqlx::Error| Failure::sql("raw cluster write failed", e);
         let hashes: Vec<String> = self.blocks.iter().map(|b| b.hash.clone()).collect();
         let mut tx = database.pool().begin().await.map_err(e)?;
         let refetched: i64 = sqlx::query_scalar("SELECT count(*) FROM blocks WHERE hash = ANY($1)")
@@ -119,7 +120,7 @@ impl RawCluster {
                     insert::fill_transaction_payload(id, payload, &mut tx).await.map_err(e)?;
                 }
                 (Some(previous), Some(payload)) if previous != payload => {
-                    return Err(format!("conflicting payload for stored transaction {id}"));
+                    return Err(format!("conflicting payload for stored transaction {id}").into());
                 }
                 _ => {}
             }
@@ -136,7 +137,7 @@ impl RawCluster {
             }
         }
         database.fence_write(&mut tx).await?;
-        tx.commit().await.map_err(|e| format!("raw cluster commit failed: {e}"))?;
+        tx.commit().await.map_err(|e| Failure::sql("raw cluster commit failed", e))?;
         if refetched > 0 {
             info!("Re-fetched {refetched} already stored blocks (of {} in this cluster)", hashes.len());
         }
@@ -151,14 +152,14 @@ pub struct StoredBodies<'a> {
 }
 
 impl BodyIndex for StoredBodies<'_> {
-    async fn stored(&self, hashes: &[RpcHash]) -> Result<HashSet<RpcHash>, String> {
+    async fn stored(&self, hashes: &[RpcHash]) -> Result<HashSet<RpcHash>, Failure> {
         let names: Vec<String> = hashes.iter().map(|h| h.to_string()).collect();
         let stored: Vec<String> = sqlx::query_scalar("SELECT DISTINCT block_hash FROM transaction_blocks WHERE block_hash = ANY($1)")
             .bind(&names)
             .fetch_all(self.database.pool())
             .await
-            .map_err(|e| format!("index cannot be read: {e}"))?;
+            .map_err(|e| Failure::sql("index cannot be read", e))?;
         let found = names.into_iter().filter(|n| self.cluster.has_body(n) || stored.contains(n));
-        found.map(|n| RpcHash::from_str(&n).map_err(|e| e.to_string())).collect()
+        found.map(|n| RpcHash::from_str(&n).map_err(|e| Failure::invariant(e.to_string()))).collect()
     }
 }

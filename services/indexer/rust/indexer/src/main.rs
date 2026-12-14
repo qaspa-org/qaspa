@@ -1,9 +1,11 @@
 use clap::Parser;
 use deadpool::managed::{Object, Pool, PoolError};
-use log::{error, info, trace};
+use log::{error, info, trace, warn};
 use simply_kaspa_cli::cli_args::CliArgs;
 use simply_kaspa_database::client::{KaspaDbClient, SCHEMA_VERSIONS};
-use simply_kaspa_indexer::blocks::fetch_blocks::{PoolSource, RawError, RawTiming, RawWalk, run_raw};
+use simply_kaspa_database::failure::Failure;
+use simply_kaspa_indexer::blocks::fetch_blocks::{PoolSource, RawError, RawTiming, RawWalk, SourceLost, run_raw};
+use simply_kaspa_indexer::recovery::{Backoff, Retry};
 use simply_kaspa_indexer::settings::QaspaConfig;
 use simply_kaspa_indexer::vars::{
     DbAnchors, chain_identity, initialize_chain_identity, raw_start, record_coverage, verify_expected_genesis,
@@ -103,7 +105,7 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
     let wake = Arc::new(Notify::new());
     let mut acceptance = {
         let (mut source, database, wake) = (PoolSource(kaspad_pool.clone()), database.clone(), wake.clone());
-        tokio::spawn(async move { run_acceptance(&mut source, &database, &wake).await })
+        tokio::spawn(async move { run_acceptance(&mut source, &database, &wake, Retry::default()).await })
     };
     let raw = follow_raw(&cli_args, PoolSource(kaspad_pool.clone()), &database, &signal_handler, &expected, &wake);
     tokio::select! {
@@ -125,8 +127,10 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
 
 /// The raw walk from the durable cursor, resumed from the durable cursor after the verified source is lost (Python
 /// `SourceFollower.run`/`reconnect`): staged blocks of the lost source are dropped, the acceptance coverage names the
-/// source state, and every endpoint is admitted again against the binding and the expected genesis. SIGTERM/SIGINT
-/// store the staged cluster and stop. `wake` is acceptance's wake-up after each raw commit and idle poll.
+/// source state, and every endpoint is admitted again against the binding and the expected genesis. A transient
+/// database failure also drops the staged blocks and resumes from the durable cursor after a bounded backoff (the
+/// process survives a database outage or restart); only an invariant violation is returned. SIGTERM/SIGINT store the
+/// staged cluster and stop. `wake` is acceptance's wake-up after each raw commit and idle poll.
 async fn follow_raw(
     cli_args: &CliArgs,
     mut source: PoolSource,
@@ -136,34 +140,68 @@ async fn follow_raw(
     wake: &Notify,
 ) -> Result<(), String> {
     let mapper = KaspaDbMapper::new(cli_args.clone());
-    let read = |e: sqlx::Error| format!("index metadata cannot be read: {e}");
+    let mut backoff = Backoff::new(Retry::default());
     loop {
-        let (start, anchor) = raw_start(&mut *database.pool().acquire().await.map_err(read)?).await?;
-        let mut walk = RawWalk::new(start, anchor);
-        match run_raw(&mut source, &mut walk, database, &mapper, signal, RawTiming::default(), wake).await {
+        let pass = async {
+            let (start, anchor) = raw_start(&mut *database.pool().acquire().await.map_err(read)?).await?;
+            let mut walk = RawWalk::new(start, anchor);
+            run_raw(&mut source, &mut walk, database, &mapper, signal, RawTiming::default(), wake).await
+        };
+        let failed = match pass.await {
             Ok(()) => {
                 info!("The raw loop stopped: the staged blocks are stored.");
                 return Ok(());
             }
-            Err(RawError::Fatal(e)) => return Err(e),
-            Err(RawError::Source(lost)) => {
-                error!("Lost the verified kaspad source ({lost}); reconnecting from the durable cursor");
-                record_coverage(database, "acceptance", &format!("source_{}", lost.state.as_str())).await?;
-                if signal.pause(Duration::from_secs(1)).await {
+            Err(RawError::Source(lost)) => match reconnect(&source, database, signal, expected, &lost).await {
+                Ok(true) => return Ok(()),
+                Ok(false) => continue,
+                Err(e) => e,
+            },
+            Err(e) => e,
+        };
+        match failed {
+            RawError::Database(e) => {
+                warn!(
+                    "Raw ingestion stopped on a transient database error ({e}); staged blocks are fetched again from the durable cursor"
+                );
+                if backoff.recover(database, Some(signal)).await? {
                     return Ok(());
                 }
-                verify_expected_genesis(&mut *database.pool().acquire().await.map_err(read)?, expected).await?;
-                let Some(node) = verified_node(&source.0, signal, Some(database)).await? else { return Ok(()) };
-                drop(node);
-                info!("Verified kaspad source available again; resuming from the durable cursor");
             }
+            e => return Err(e.to_string()),
         }
     }
 }
 
+fn read(e: sqlx::Error) -> Failure {
+    Failure::sql("index metadata cannot be read", e)
+}
+
+/// After the verified source was lost: name it in the coverage, then wait for an endpoint verified again against the
+/// binding and the expected genesis. `Ok(true)` if a stop was requested.
+async fn reconnect(
+    source: &PoolSource,
+    database: &KaspaDbClient,
+    signal: &SignalHandler,
+    expected: &str,
+    lost: &SourceLost,
+) -> Result<bool, RawError> {
+    error!("Lost the verified kaspad source ({lost}); reconnecting from the durable cursor");
+    record_coverage(database, "acceptance", &format!("source_{}", lost.state.as_str())).await?;
+    if signal.pause(Duration::from_secs(1)).await {
+        return Ok(true);
+    }
+    verify_expected_genesis(&mut *database.pool().acquire().await.map_err(read)?, expected).await?;
+    let Some(node) = verified_node(&source.0, signal, Some(database)).await.map_err(RawError::Fatal)? else { return Ok(true) };
+    drop(node);
+    info!("Verified kaspad source available again; resuming from the durable cursor");
+    Ok(false)
+}
+
 /// Wait for an admitted connection (Python main: no verified endpoint yet, keep waiting, stop on SIGTERM/SIGINT). A
-/// database read error while classifying is not a source state: refuse.
-/// On a bound index, readiness must not outlive the source: the acceptance gap names the source state (F14).
+/// database read error while classifying is not a source state: while the database is unavailable (transient) it is
+/// waited out, otherwise refused. On a bound index, readiness must not outlive the source: the acceptance gap names
+/// the source state (F14).
 async fn verified_node(
     pool: &Pool<KaspadManager>,
     signal: &SignalHandler,
@@ -172,7 +210,13 @@ async fn verified_node(
     loop {
         let state = match pool.get().await {
             Ok(node) => return Ok(Some(node)),
-            Err(PoolError::Backend(r)) if r.state == SourceState::IndexUnreadable => return Err(r.to_string()),
+            Err(PoolError::Backend(r)) if r.state == SourceState::IndexUnreadable => match bound {
+                Some(database) if index_unavailable(database).await? => {
+                    info!("The index cannot be read ({r}); waiting for the database");
+                    r.state
+                }
+                _ => return Err(r.to_string()),
+            },
             Err(PoolError::Backend(r)) => {
                 info!("No verified kaspad yet ({r}). Waiting...");
                 r.state
@@ -182,8 +226,12 @@ async fn verified_node(
                 SourceState::Unavailable
             }
         };
-        if let Some(database) = bound {
-            record_coverage(database, "acceptance", &format!("source_{}", state.as_str())).await?;
+        if let Some(database) = bound.filter(|_| state != SourceState::IndexUnreadable) {
+            match record_coverage(database, "acceptance", &format!("source_{}", state.as_str())).await {
+                Err(f) if !f.transient => return Err(f.message),
+                Err(f) => warn!("The source gap cannot be recorded yet ({f})"),
+                Ok(()) => {}
+            }
         }
         for _ in 0..10 {
             if signal.is_shutdown() {
@@ -191,6 +239,16 @@ async fn verified_node(
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
+    }
+}
+
+/// Whether the index metadata is unreadable only for a transient reason (the database is down or restarting).
+async fn index_unavailable(database: &KaspaDbClient) -> Result<bool, String> {
+    let read = async { chain_identity(&mut *database.pool().acquire().await.map_err(read)?).await };
+    match read.await {
+        Ok(_) => Ok(false),
+        Err(f) if f.transient => Ok(true),
+        Err(f) => Err(f.message),
     }
 }
 
