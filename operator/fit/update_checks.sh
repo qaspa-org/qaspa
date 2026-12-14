@@ -10,7 +10,11 @@
 # that a SIMULATED B unit (labelled) is skipped by the unit's activation check; 5d/8 set up and start the Bridge on A,
 # then observe it across the update; 9 interrupts an update B -> A with the test-only QASPA_OPERATOR_FAULT=switched and
 # checks that ordinary requests (CLI, the Cockpit page's detached call, config set) are refused until the same update
-# resumes. Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
+# resumes; 10 uses the test-only QASPA_OPERATOR_FAULT=a-unit-not-restorable (a failed B whose A unit cannot be restored:
+# record failed with B's unit installed), then the same-A reinstall and an explicit start; 11 uses a SYNTHETIC stalled B
+# (kaspad is a shell script that only sleeps: active, never verified) with the test-only QASPA_OPERATOR_FAULT
+# restoring-unpublished / restoring-unsynced / restoring-unconfirmed (the restoring record not replaced, not durable,
+# replaced but reported failed). Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
 # line in $EVIDENCE/update-checks.log; the first failure stops the script. Only this run's scratch dirs are removed;
 # nothing under /opt/qaspa is deleted. While QASPA_FIT_RUN_DIR is set, every scratch dir is recorded in the run
 # manifest (Goal §5) right after creation and released when this script removes it, so a job that stops here is still
@@ -174,6 +178,13 @@ if __name__ == "__main__":
             m["node_db_version"] = int(args[1])
             return {"node_db_version": [before, int(args[1])]}
         print(json.dumps(manifest(args[0], edit)))
+    elif cmd == "stalled-kaspad":
+        root, commit = args
+        target = os.path.join(root, "built-cli", "kaspad")
+        with open(target, "w") as f:
+            f.write("#!/bin/sh\n# SYNTHETIC stalled node: runs, never serves RPC\nexec /bin/sleep 2147483647\n")
+        os.chmod(target, 0o755)
+        print(json.dumps({"synthetic": "built-cli/kaspad is a shell script that only sleeps", **set_commit(root, commit)}))
     elif cmd == "failing-kaspad":
         root, commit = args
         target = os.path.join(root, "built-cli", "kaspad")
@@ -732,3 +743,170 @@ inst=$(sudo -n cat "$INSTANCE")
     && [ "$(readlink -f /usr/local/bin/qaspa-operator)" = "$NODE_BINS/$A_COMMIT/qaspa-operator" ] \
     || fail "9) after the resumed update: record $inst, unit $(exec_path), helper link $(readlink -f /usr/local/bin/qaspa-operator)"
 pass "9) the update to the same artifact with a new ID completed the switch with its own checks ('$(field operation.message <<<"$out" | cut -c1-120)'): sealed A running with identity match, record A with previous B and no transition, helper link A"
+
+# --- 10. a failed B whose A unit cannot be restored: record failed, B's unit installed (review 4915559692) -----------
+# The SYNTHETIC failing B (case 4) with the test-only QASPA_OPERATOR_FAULT=a-unit-not-restorable: B fails with the same
+# node DB and A's kept unit counts as unusable, so the update closes as failed/a_unit_not_restorable while the installed
+# unit is still B's and the record names A. Nothing ordinary may activate that unit; a plain start is skipped by the
+# unit's ExecCondition. The same-A reinstall then re-renders A's unit, and an explicit start runs verified A.
+settle unit-not-restorable
+wait_identity unit-not-restorable-before A
+inst=$(sudo -n cat "$INSTANCE")
+[ "$(field artifact.commit <<<"$inst")" = "$A_COMMIT" ] && [ -z "$(field update <<<"$inst")" ] || fail "10) precondition: $inst"
+run sudo -n env QASPA_OPERATOR_FAULT=a-unit-not-restorable "$H" update --artifact "$syn_tar" --expect-seal "$syn_seal" \
+    --expect-commit "$synthetic" --op-id "$(new_id)"
+inst=$(sudo -n cat "$INSTANCE")
+msg=$(field operation.message <<<"$out")
+obs unit-not-restorable step fault exit "$code" result "$(tail -n 1 <<<"$out")" instance "$inst" exec "$(exec_path)"
+[ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] && [[ "$msg" == *"A cannot be restored"* ]] \
+    && [[ "$msg" == *"injected fault at a-unit-not-restorable"* ]] || fail "10) the failed B without a restorable A: $code $out"
+[ "$(field update.stage <<<"$inst")/$(field update.reason <<<"$inst")/$(field artifact.commit <<<"$inst")" \
+    = "failed/a_unit_not_restorable/$A_COMMIT" ] || fail "10) record: $inst"
+settle unit-not-restorable
+[[ "$(exec_path)" == "$NODE_BINS/$synthetic/"* ]] && [ "$(active)" != active ] \
+    && [ "$(systemctl show "$UNIT" -p Result --value)" = exec-condition ] \
+    || fail "10) expected B's unit installed and its automatic restart skipped: $(exec_path) $(active) $(systemctl show "$UNIT" -p Result --value)"
+pass "10) failed B without a restorable A (test-only fault): uncertain (exit 5); record failed/a_unit_not_restorable naming A while the installed unit starts node-bin/$synthetic; B's next automatic restart was skipped by the ExecCondition (Result=exec-condition)"
+before=$(fingerprint)
+gate_refused unit-not-restorable failed "$A_COMMIT"
+[ "$(fingerprint)" = "$before" ] || fail "10) a refused request changed the host: $(diff <(echo "$before") <(fingerprint) || true)"
+pass "10) CLI act start/restart, the Cockpit page's detached restart and config set (with and without --restart) are refused (exit 3: next start not the recorded artifact, update.stage=failed, same-A reinstall guidance); no new invocation, record, unit and node.env unchanged; status, journal and config show answer"
+# SIMULATED (labelled): a start without a helper request, as a boot does for the enabled unit.
+main_start=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
+since=$(date '+%Y-%m-%d %H:%M:%S')
+set +e; sudo -n systemctl start "$UNIT"; start_code=$?; set -e
+sleep 7 # longer than RestartSec=5
+settle unit-not-restorable
+result=$(systemctl show "$UNIT" -p Result --value)
+journal=$(sudo -n journalctl -u "$UNIT" --since "$since" -o cat --no-pager | tail -n 20)
+obs unit-not-restorable step simulated-start simulated true start_exit "$start_code" active "$(active)" result "$result" journal "$journal"
+[ "$(active)" = inactive ] && [ "$result" = exec-condition ] \
+    && [ "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" = "$main_start" ] \
+    && [[ "$journal" == *"update.stage=failed"* ]] && [ "$(fingerprint)" = "$before" ] \
+    || fail "10) a plain start of B's unit after the failed update was not skipped: $(active) result $result, journal: $journal"
+run sudo -n "$H" act stop --op-id "$(new_id)"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "10) act stop: $code $out"
+pass "10) SIMULATED start without a helper request is skipped by the ExecCondition (inactive, Result=exec-condition, no main process, refusal in the journal); act stop answers"
+# The documented safe repair: a same-A reinstall re-renders and reloads A's unit without starting it.
+a_parent=$(mktemp -d /var/tmp/qaspa-fit-reinstall.XXXXXXXX)
+REINSTALL_DIRS+=("$a_parent")
+rec dir "$a_parent"
+sudo -n bash "$NODE_BINS/$A_COMMIT/verify-node-role.sh" "$A_TAR" "$a_parent/a" "$A_SEAL" "$A_COMMIT" pq-devnet >/dev/null \
+    || fail "10) A's verifier rejected A for the reinstall"
+run sudo -n "$H" install --from "$a_parent/a" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" --op-id "$(new_id)"
+obs unit-not-restorable step reinstall exit "$code" result "$(tail -n 1 <<<"$out")" exec "$(exec_path)" active "$(active)"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] \
+    && grep -q "^ExecStart=$NODE_BINS/$A_COMMIT/kaspad " "$UNIT_FILE" && [ "$(active)" = inactive ] \
+    || fail "10) same-A reinstall: $code $out; unit $(exec_path) $(active)"
+sudo -n rm -rf -- "$a_parent" && unrec dir "$a_parent"
+pass "10) the same-A reinstall re-rendered A's unit (unit file and loaded ExecStart node-bin/A) without starting it"
+run sudo -n "$H" act start --op-id "$(new_id)"
+obs unit-not-restorable step start exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "10) explicit start after the repair: $code $out"
+wait_identity unit-not-restorable-start A
+id=$(new_id)
+inv10=$(inv)
+run sudo -n "$H" act restart --op-id "$id" --detach
+for _ in $(seq 1 180); do
+    run "$H" op --id "$id"
+    [ "$(field operation.state <<<"$out")" = final ] && break
+    sleep 1
+done
+obs unit-not-restorable step cockpit-restart exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(inv)" != "$inv10" ] || fail "10) the Cockpit page's restart after the repair: $code $out"
+wait_identity unit-not-restorable-restart A
+pass "10) after the repair the explicit start and the Cockpit page's detached restart succeed: sealed A running with identity match (the record keeps the closed failed update, consistent with the unit)"
+
+# --- 11. the restoring decision is durable before any rollback (review 4907402004) -----------------------------------
+# A SYNTHETIC stalled B (its kaspad only sleeps): the unit runs it, settled, but it never verifies, so the update fails
+# after the readiness wait with the same node DB and must record restoring before it touches the unit.
+stalled=$(printf 'qaspa-fit-stalled-b' | sha1sum | cut -c1-40)
+resealed synthetic-stalled-b stalled-kaspad "$stalled"
+st_tar=$fix_tar st_seal=$fix_seal
+# check_unrolled CASE STAGE: after a receipt without rollback, the record shows STAGE (to the stalled B, naming A), the
+# installed unit still starts the stalled B, unit.prev is still A's unit and the running process is still the stalled B.
+check_unrolled() {
+    local inst exe
+    inst=$(sudo -n cat "$INSTANCE")
+    exe=$(sudo -n readlink "/proc/$(systemctl show "$UNIT" -p MainPID --value)/exe" || true)
+    obs "$1" step unrolled instance "$inst" exec "$(exec_path)" running "$exe" unit_prev_sha "$(rsha "$STATE/unit.prev")"
+    [ "$(field update.stage <<<"$inst")/$(field update.to <<<"$inst")/$(field artifact.commit <<<"$inst")" = "$2/$stalled/$A_COMMIT" ] \
+        && [[ "$(exec_path)" == "$NODE_BINS/$stalled/"* ]] && [ "$(rsha "$STATE/unit.prev")" = "$a_unit_sha" ] \
+        && [ "$(active)" = active ] && [[ "$exe" == */sleep ]] \
+        || fail "$1: expected no rollback (record $2, unit and process the stalled B, unit.prev A's): $inst, unit $(exec_path), running $exe"
+}
+# check_check CASE CODE: the stalled B's own activation check, as the service user, against the durable record.
+check_check() {
+    local c
+    set +e; c=$(sudo -n -u qaspa "$NODE_BINS/$stalled/qaspa-operator" activation-check --node-bin "$NODE_BINS/$stalled"); local rc=$?; set -e
+    obs "$1" step activation-check exit "$rc" result "$c"
+    [ "$rc" = "$2" ] || fail "$1: activation check for the stalled B exited $rc, expected $2: $c"
+}
+# retry_recovers CASE: update to the stalled B with a new ID (no fault) ends final/failed with A restored and verified.
+retry_recovers() {
+    run sudo -n "$H" update --artifact "$st_tar" --expect-seal "$st_seal" --expect-commit "$stalled" --op-id "$(new_id)"
+    obs "$1" step retry exit "$code" result "$(tail -n 1 <<<"$out")" instance "$(sudo -n cat "$INSTANCE")"
+    [ "$code" = 1 ] && [ "$(field operation.outcome <<<"$out")" = failed ] && [[ "$(field operation.message <<<"$out")" == *"A restored (succeeded"* ]] \
+        && [ -z "$(sudo -n cat "$INSTANCE" | field update)" ] || fail "$1: retry: $code $out"
+    settle "$1"
+    wait_identity "$1-retry" A
+    [[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] || fail "$1: A's unit not restored: $(exec_path)"
+}
+
+# 11a. Failure before the restoring record is published: no rollback; the durable record (switching) still admits B.
+settle restoring-unpublished
+wait_identity restoring-unpublished-before A
+a_unit_sha=$(rsha "$UNIT_FILE")
+run sudo -n env QASPA_OPERATOR_FAULT=restoring-unpublished "$H" update --artifact "$st_tar" --expect-seal "$st_seal" \
+    --expect-commit "$stalled" --op-id "$(new_id)"
+msg=$(field operation.message <<<"$out")
+obs restoring-unpublished step fault exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] && [[ "$msg" == *"A's recovery was not started"* ]] \
+    && [[ "$msg" == *"still reads update.stage=switching"* ]] && [[ "$msg" == *"nothing was rolled back"* ]] \
+    || fail "11a) failure before the restoring record: $code $out"
+check_unrolled restoring-unpublished switching
+check_check restoring-unpublished 0
+pass "11a) the restoring record could not be published (test-only fault): uncertain (exit 5); record still switching to the stalled B, B's unit and process kept, unit.prev A's: nothing rolled back; the activation check admits B (in-flight target of the durable switching record)"
+# SIMULATED (labelled) interruption: the node process is killed; Restart= starts the unit again, as the durable record admits.
+inv11=$(inv)
+sudo -n systemctl kill --signal=SIGKILL --kill-whom=main "$UNIT"
+for _ in $(seq 1 60); do [ "$(active)" = active ] && [ "$(inv)" != "$inv11" ] && break; sleep 1; done
+settle restoring-unpublished
+check_unrolled restoring-unpublished switching
+pass "11a) SIMULATED kill of the node process: Restart= started the stalled B again (switching admits it); still no rollback"
+retry_recovers restoring-unpublished
+pass "11a) the retry (update to the same B, new ID) restarted B, saw it fail, recorded restoring durably, then restored and verified A; transition cleared"
+
+# 11b. The restoring record replaced but its durability not established: no rollback; the record says restoring, so the
+# activation check now skips B, and the same-B retry only recovers A.
+a_unit_sha=$(rsha "$UNIT_FILE")
+run sudo -n env QASPA_OPERATOR_FAULT=restoring-unsynced "$H" update --artifact "$st_tar" --expect-seal "$st_seal" \
+    --expect-commit "$stalled" --op-id "$(new_id)"
+msg=$(field operation.message <<<"$out")
+obs restoring-unsynced step fault exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] && [[ "$msg" == *"durability cannot be established"* ]] \
+    && [[ "$msg" == *"nothing was rolled back"* ]] && [[ "$msg" == *"retry restoring A"* ]] || fail "11b) unsynced restoring record: $code $out"
+check_unrolled restoring-unsynced restoring
+check_check restoring-unsynced 3
+# SIMULATED (labelled) interruption: the node process is killed; the restart is now skipped by the ExecCondition.
+since=$(date '+%Y-%m-%d %H:%M:%S')
+sudo -n systemctl kill --signal=SIGKILL --kill-whom=main "$UNIT"
+sleep 7 # longer than RestartSec=5
+settle restoring-unsynced
+journal=$(sudo -n journalctl -u "$UNIT" --since "$since" -o cat --no-pager | tail -n 20)
+obs restoring-unsynced step simulated-kill active "$(active)" result "$(systemctl show "$UNIT" -p Result --value)" journal "$journal"
+[ "$(active)" != active ] && [ "$(systemctl show "$UNIT" -p Result --value)" = exec-condition ] && [[ "$journal" == *"update.stage=restoring"* ]] \
+    || fail "11b) the stalled B restarted during the recorded recovery: $(active), journal: $journal"
+pass "11b) restoring record not durable (test-only fault): uncertain (exit 5), no rollback (B's unit and process, unit.prev A's); the record says restoring, so the activation check refuses B and a SIMULATED kill's automatic restart is skipped (Result=exec-condition)"
+retry_recovers restoring-unsynced
+pass "11b) the same-B retry only restored and verified A, then cleared the transition"
+
+# 11c. An error reported after the record was replaced: read back, synced again, and the recovery proceeds.
+run sudo -n env QASPA_OPERATOR_FAULT=restoring-unconfirmed "$H" update --artifact "$st_tar" --expect-seal "$st_seal" \
+    --expect-commit "$stalled" --op-id "$(new_id)"
+obs restoring-unconfirmed step fault exit "$code" result "$(tail -n 1 <<<"$out")" instance "$(sudo -n cat "$INSTANCE")"
+[ "$code" = 1 ] && [ "$(field operation.outcome <<<"$out")" = failed ] && [[ "$(field operation.message <<<"$out")" == *"A restored (succeeded"* ]] \
+    && [ -z "$(sudo -n cat "$INSTANCE" | field update)" ] || fail "11c) error reported after the replaced record: $code $out"
+settle restoring-unconfirmed
+wait_identity restoring-unconfirmed A
+pass "11c) an error reported after the restoring record was replaced (test-only fault): the record read back and synced, then A restored and verified in the same operation (final/failed, exit 1)"
