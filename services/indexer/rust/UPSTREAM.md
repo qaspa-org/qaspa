@@ -36,6 +36,7 @@ Details are in `docs/product/execution/RUST_INDEXER_I0_RECEIPT.md` §I0.3.
 - Workspace: this nested workspace, own `Cargo.lock`, `rust-toolchain.toml` 1.96.0 (unchanged). The Qaspa root workspace, its MSRV 1.88 and its lockfile are untouched.
 - Rusty Kaspa: upstream's git `v2.0.1` deps → Qaspa path crates `rpc/wrpc/client`, `rpc/core`, `crypto/hashes` (v1.1.0). 22 local `kaspa-*` crates, no git source, no duplicate.
 - Local source patch so far: `mapping/src/transactions.rs` maps Toccata-only `compute_budget`/`covenant*` to `None`; `kaspad` dev-only probe example (`examples/i0_rpc_probe.rs`).
+- Qaspa qualification scripts (I6, not built or shipped): `qualification/g3_parity.py` (two index DBs against each other and against the node through the #55 oracle) and `qualification/g3_rest.py` (the Go API's JSON from both DBs).
 - Build: `cargo build --locked --release -p simply-kaspa-indexer` (Linux aarch64 and x86_64, toolchain 1.96.0). Since I5 it needs no Git metadata: `cli/build.rs` (vergen-git2) is removed and `--version` names only the upstream base (`cli_args::VERSION`); the build identity is the sealed release manifest (source commit/tree, binary sha256), decision D4.
 - Supported writer schema range: the single declaration `database/src/client.rs::SCHEMA_VERSIONS` (the release manifest reads it from source).
 - Selected for I1+: transport gRPC (`kaspa-grpc-client`), acceptance API V2 `Full` without tip distance, storage A (existing Goose schema).
