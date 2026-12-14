@@ -77,6 +77,7 @@ class PlanNode:
         self.identity = identity  # (network, history start, from genesis) the index is bound to
         self.observed = []  # block names, in observation order
         self.chain = []  # [(block hash, [accepted tx ids])]
+        self.page_limit = None  # getBlocks pages are bounded (the node caps them at mergeset_size_limit + 1)
 
     def select(self, chain):
         self.chain = [(h(b), [h(t) for t in ts]) for b, ts in chain]
@@ -101,8 +102,13 @@ class PlanNode:
             if params["lowHash"] not in hashes:
                 return {"getBlocksResponse": {"error": {"message": f"Hash {params['lowHash']} does not exist"},
                                               "blockHashes": [], "blocks": []}}
-            names = self.observed[hashes.index(params["lowHash"]):]
+            names = self.observed[hashes.index(params["lowHash"]):][:self.page_limit]
             return {"getBlocksResponse": {"blockHashes": [h(n) for n in names], "blocks": [PLAN[n] for n in names]}}
+        if command == "getBlockRequest" and params.get("includeTransactions"):  # an observed block, by hash
+            name = next((n for n in self.observed if h(n) == params["hash"]), None)
+            if name is None:
+                return {"getBlockResponse": {"error": {"message": f"Block {params['hash']} not found"}}}
+            return {"getBlockResponse": {"block": PLAN[name]}}
         if command == "getBlockDagInfoRequest":
             virtual_daa = max((int(PLAN[n]["header"]["daaScore"]) for n in self.observed), default=0) + 1
             tip_hashes = [h(self.observed[-1])] if self.observed else [self.identity[1]]
@@ -883,6 +889,8 @@ class Endpoint:
             known = {GENESIS} | {h(n) for n in self.node.observed} - self.hidden
             if params["hash"] not in known:
                 return {"getBlockResponse": {"error": {"message": "block not found"}}}
+            if params.get("includeTransactions"):
+                return await self.node.request(command, params, timeout)
             return {"getBlockResponse": {"block": {"header": {"daaScore": str(self.pruning_daa)},
                                                    "verboseData": {"hash": params["hash"]}}}}
         if self.during_request:
@@ -1317,6 +1325,7 @@ class PrunedBodyEndpoint(Endpoint):
     def __init__(self, node, name, pruned=(), **kwargs):
         super().__init__(node, name, **kwargs)
         self.pruned, self.pages = {h(n): n for n in pruned}, []  # pages: lowHash of every getBlocks it served
+        self.lookups = []  # hash of every getBlock with transactions it was asked
 
     async def request(self, command, params=None, timeout=60, retry=0):
         response = await super().request(command, params, timeout, retry)
@@ -1325,6 +1334,10 @@ class PrunedBodyEndpoint(Endpoint):
             page = response["getBlocksResponse"]
             page["blocks"] = [header_only(self.pruned[b]) if b in self.pruned else block
                               for b, block in zip(page["blockHashes"], page["blocks"])]
+        if command == "getBlockRequest" and params.get("includeTransactions"):
+            self.lookups.append(params["hash"])
+            if params["hash"] in self.pruned and "block" in response["getBlockResponse"]:
+                response["getBlockResponse"]["block"] = header_only(self.pruned[params["hash"]])
         return response
 
 
@@ -1407,6 +1420,8 @@ class OmittingEndpoint(PrunedBodyEndpoint):
             kept = [(b, block) for b, block in zip(page["blockHashes"], page["blocks"])
                     if b not in self.omitted][:1 if self.singleton else None]
             page["blockHashes"], page["blocks"] = [b for b, _ in kept], [block for _, block in kept]
+        if command == "getBlockRequest" and params["hash"] in self.omitted:  # another DAG: it does not know the block
+            return {"getBlockResponse": {"error": {"message": "block not found"}}}
         return response
 
 
@@ -1505,6 +1520,71 @@ def test_a_different_gap_never_replaces_an_owed_body_across_restarts(node):
     check(node)
 
 
+def owe(*names):
+    """Durable state of a raw walk that ran ahead of acceptance and recorded these blocks' bodies as owed."""
+    KeyValueStore.set(KeyValueStore.RAW_GAP_KEY, ",".join(sorted(h(n) for n in names)))
+    KeyValueStore.set_coverage("acceptance", KeyValueStore.RAW_GAP_REASON)
+
+
+def test_an_owed_body_beyond_the_first_bounded_page_is_recovered_from_one_healthy_archive(node):
+    """
+    Review P1 (4917788666): raw ran ahead of acceptance and recorded X (B2dup) on a later page. The restart is at the
+    earlier durable cursor B2; getBlocks pages are bounded, so the first complete page B2..B4 omits X and only the
+    page from L=B4 lists it. Treating that omission as a gap repeated page one forever on a fully healthy archive. The
+    owed body is now looked up by hash on the verified endpoint; it stays owed until its block commits.
+    """
+    X = h("B2dup")
+    node.observed, node.page_limit = ["B1", "B2", "B3", "B4", "B2dup"], 3
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_PAY[:2])
+    accept(node)
+    assert durable_cursor() == h("B2")
+    owe("B2dup")
+    node.select(CHAIN_SPEND)
+    archive = PrunedBodyEndpoint(node, "archive")  # serves every body
+    polls = run_indexer(sources(archive), lambda: (h("pay"), X) in snapshot()["appearances"]
+                        and durable_cursor() == h("B4") and KeyValueStore.get(INCOMPLETE_KEY) == "")
+    assert polls <= 60  # bounded: a few polls, not a stall
+    assert archive.pages[0] == h("B2") and h("B4") in archive.pages  # the walk went on to the page from L
+    assert X in archive.lookups
+    st = snapshot()
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == ""
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("pay"), X), (h("spend"), h("B4"))}
+    assert capabilities()["accepted_transactions"] == "complete"
+    check(node)
+
+
+@pytest.mark.parametrize("parents_stored", [True, False], ids=["parents-stored", "parents-on-later-pages"])
+def test_two_owed_bodies_on_separate_bounded_pages_are_both_recovered(node, parents_stored):
+    """
+    Review P1 (4917788666): X (B2dup) and Y (B7) are owed and listed on different bounded pages (B4..B2dup and
+    B2dup..B7); no page lists both and the first page lists neither. Neither page clears the other's debt; both are
+    recovered with their exact appearances. Without their parents stored (the obligation outlived its prefix), the
+    walk goes on across the page boundaries and stages each once its parents are.
+    """
+    X, Y = h("B2dup"), h("B7")
+    node.observed, node.page_limit = ["B1", "B2", "B3", "B4", "B2dup", "B7"], 2
+    ingest(node, *(["B1", "B2", "B3", "B4"] if parents_stored else ["B1", "B2"]))
+    node.select(CHAIN_PAY[:2])
+    accept(node)
+    assert durable_cursor() == h("B2")
+    owe("B2dup", "B7")
+    node.select(CHAIN_SPEND)
+    archive = PrunedBodyEndpoint(node, "archive")
+    owed_seen = []
+    polls = run_indexer(sources(archive), lambda: owed_seen.append(owed()) or (
+        {(h("pay"), X), (h("junk"), Y)} <= snapshot()["appearances"]
+        and durable_cursor() == h("B4") and KeyValueStore.get(INCOMPLETE_KEY) == ""))
+    assert polls <= 60
+    # one hash is discharged only by its own commit: never both by one, never the other's
+    assert all(o in ({X, Y}, {X}, {Y}, set()) for o in owed_seen) and owed_seen[0] == {X, Y}
+    st = snapshot()
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == ""
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("pay"), X), (h("spend"), h("B4")),
+                                 (h("junk"), Y)}
+    check(node)
+
+
 class ShapedNode(PlanNode):
     """One source whose getBlocks pages serve `pruned` header-only and do not list `omitted` (both changeable)."""
 
@@ -1520,6 +1600,12 @@ class ShapedNode(PlanNode):
             kept = [(b, header_only(names[b]) if names[b] in self.pruned else block)
                     for b, block in zip(page["blockHashes"], page["blocks"]) if names[b] not in self.omitted]
             page["blockHashes"], page["blocks"] = [b for b, _ in kept], [block for _, block in kept]
+        if command == "getBlockRequest" and "block" in response["getBlockResponse"]:
+            name = {h(n): n for n in PLAN}[params["hash"]]
+            if name in self.omitted:
+                return {"getBlockResponse": {"error": {"message": "block not found"}}}
+            if name in self.pruned:
+                response["getBlockResponse"]["block"] = header_only(name)
         return response
 
 
@@ -1550,7 +1636,7 @@ def test_a_cluster_flush_between_two_owed_bodies_never_drops_the_other(node, mon
     def until():
         appearances = snapshot()["appearances"]
         if phase[0] == 0 and owed() == {X} and gap():
-            src.observed.insert(src.observed.index("B2dup"), "B7")  # a page that omits X and serves the new Y header-only
+            src.observed.insert(src.observed.index("B2dup"), "B7")  # a page omits X and serves the new Y header-only
             src.omitted, src.pruned, phase[0] = {"B2dup"}, {"B7"}, 1
         elif phase[0] == 1 and Y in owed():
             src.omitted, src.pruned, phase[0] = set(), {"B2dup"}, 2  # Y's body, X still header-only

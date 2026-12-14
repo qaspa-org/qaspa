@@ -212,9 +212,18 @@ class BlocksProcessor(object):
             if not self.synced:
                 daginfo = await self.client.request("getBlockDagInfoRequest", {})
 
+            # an owed body this page does not serve (getBlocks pages are bounded: it may lie on a later page, or before
+            # the cursor the walk restarted at) is looked up by its hash on the verified endpoints; with its parents
+            # stored or queued it is staged first (located, owed until that commit)
+            located = set()
+            async for owed_hash, owed_block in self._lookup_owed(resp["getBlocksResponse"], low_hash, start_point,
+                                                                 located):
+                yield owed_hash, owed_block
+
             # go through each block and yield, ancestors first (see _topological), up to the first missing body; a
-            # page that omits an owed body stages nothing and the walk stays at this low hash
-            gap = self._required_gap(resp["getBlocksResponse"], low_hash, start_point)
+            # page that omits an owed body no verified endpoint serves stages nothing and the walk stays at this low
+            # hash
+            gap = self._required_gap(resp["getBlocksResponse"], low_hash, start_point, located)
             listed = gap is None or gap in resp["getBlocksResponse"]["blockHashes"]
             for i, _ in _topological(resp["getBlocksResponse"]) if listed else ():
 
@@ -265,11 +274,57 @@ class BlocksProcessor(object):
             raise ErrorResponse(malformed)
         return self._required_gap(page, low_hash, start_point) is None
 
-    def _required_gap(self, page, low_hash, start_point):
+    def _omitted_owed(self, page, low_hash, start_point):
+        """The owed blocks, not staged yet, whose bodies this page does not serve because it does not list them."""
+        listed = set(page.get("blockHashes") or [])
+        return [b for b in sorted(self._missing) if not self._body_stored(b)
+                and (b not in listed or (b == low_hash and b != start_point))]
+
+    async def _lookup_owed(self, page, low_hash, start_point, located):
+        """
+        Yields the owed blocks this page omits whose bodies a verified endpoint serves by hash (getBlock with
+        transactions, failing over like getBlocks) and whose parents are stored or queued, ancestors first; adds every
+        omitted owed block whose body was served to ``located``. A located block whose parents are not stored yet is
+        not a gap of this page: the walk goes on to the page that lists it (or to its parents) and it stays owed.
+        An omitted owed body that no verified endpoint serves stays a gap (_required_gap).
+        """
+        bodies = {}
+        for block_hash in self._omitted_owed(page, low_hash, start_point):
+            block = await self._owed_body(block_hash)
+            if block is not None:
+                bodies[block_hash] = block
+                located.add(block_hash)
+        progress = True
+        while bodies and progress:  # an owed block can be the parent of another
+            progress = False
+            for block_hash, block in sorted(bodies.items()):
+                parents = [p for level in block["header"].get("parents", [])[:1] for p in level.get("parentHashes", [])]
+                if all(any(b.hash == p for b in self.blocks_to_add) or KeyValueStore.block_stored(p) for p in parents):
+                    del bodies[block_hash]
+                    progress = True
+                    _logger.info("Owed body of block %s served by hash; staging it", block_hash)
+                    yield block_hash, block
+                    break
+
+    async def _owed_body(self, block_hash):
+        """The block with its body as a verified endpoint serves it by hash, or None if none does."""
+        def served(r):
+            block = (r.get("getBlockResponse") or {}).get("block") or {}
+            verbose = block.get("verboseData") or {}
+            # a valid body holds its coinbase: a block without transactions or header-only is no body
+            return (not (r.get("getBlockResponse") or {}).get("error") and verbose.get("hash") == block_hash
+                    and isinstance(block.get("header"), dict) and not verbose.get("isHeaderOnly")
+                    and bool(block.get("transactions")))
+        resp = await self.client.request("getBlockRequest", params={"hash": block_hash, "includeTransactions": True},
+                                         timeout=60, complete=lambda r: served(r))
+        return resp["getBlockResponse"]["block"] if served(resp) else None
+
+    def _required_gap(self, page, low_hash, start_point, located=()):
         """
         The block whose required body this page does not serve, or None: the first one it lists without its body
-        (remembered as owed), else an owed body it omits. An owed body is discharged only once it is staged (its
-        appearances are queued or stored), never because another page does not list the block.
+        (remembered as owed), else an owed body it omits that no verified endpoint served by hash (``located``). An
+        owed body is discharged only once it is staged (its appearances are queued or stored), never because another
+        page does not list the block.
         """
         gap = self._page_gap(page, low_hash, start_point)
         if gap is not None:
@@ -279,6 +334,8 @@ class BlocksProcessor(object):
         for block_hash in sorted(self._missing):
             if self._body_stored(block_hash):
                 self._missing.discard(block_hash)
+            elif block_hash in located:
+                continue  # served by hash: it is staged, or the walk goes on towards it; it stays owed until committed
             elif block_hash not in listed or (block_hash == low_hash and block_hash != start_point):
                 return block_hash  # not served here (a listed low hash is not staged again)
         return None
