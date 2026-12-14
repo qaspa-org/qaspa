@@ -1,0 +1,65 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+const items = [
+  { value: "ownership", label: "Ownership" },
+  { value: "protocol", label: "Protocol" },
+  { value: "evidence", label: "Evidence" },
+  { value: "faq", label: "FAQ" },
+] as const;
+
+// Real fragment links work with no JS, assistive activation, copied links and
+// modifier-clicks. The visual selection is only presentation.
+function Nav({ size }: { size: "sm" | "md" }): React.ReactElement {
+  const [active, setActive] = useState<string | null>(null);
+  const lockUntil = useRef(0);
+  useEffect(() => {
+    let frame = 0;
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    const update = () => {
+      frame = 0;
+      clearTimeout(settle);
+      const remaining = lockUntil.current - performance.now();
+      if (remaining > 0) {
+        settle = setTimeout(update, remaining);
+        return;
+      }
+      const line = window.innerHeight * 0.6;
+      let current: string | null = null;
+      for (const item of items) {
+        const element = document.getElementById(item.value);
+        if (element && element.getBoundingClientRect().top <= line) current = item.value;
+      }
+      setActive(current);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    update();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    window.addEventListener("hashchange", schedule);
+    return () => {
+      clearTimeout(settle);
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("hashchange", schedule);
+    };
+  }, []);
+  return <div className="qaspa-nav__links" data-size={size}>
+    {items.map(({value,label}) => <a key={value} href={"#" + value}
+      aria-current={active === value ? "location" : undefined}
+      onClick={event => {
+        if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        setActive(value);
+        lockUntil.current = performance.now() + 900;
+      }}>{label}</a>)}
+  </div>;
+}
+
+export function PrimaryNav(): React.ReactElement {
+  return <nav aria-label="Primary navigation" className="qaspa-nav relative flex items-center"><Nav size="md" /></nav>;
+}
+export function CompactPrimaryNav(): React.ReactElement {
+  return <nav aria-label="Mobile navigation" className="qaspa-nav flex justify-center border-t border-cyan-200/10 px-2 py-2 lg:hidden"><Nav size="sm" /></nav>;
+}
