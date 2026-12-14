@@ -521,6 +521,128 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.home / "node-bin").iterdir()), [self.COMMIT])
 
 
+@unittest.skipUnless(LINUX and shutil.which("curl") and shutil.which("pgrep"), "Linux with curl and pgrep required")
+class WaitUntilBoundsEachProbe(unittest.TestCase):
+    """ops.sh wait_until: a probe that never returns (a listener that accepts and stays silent, a stuck function)
+    is ended at the deadline with its children; before, the first attempt could block past the advertised timeout."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.env = {**os.environ, "QASPA_HOME": str(self.home)}
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def ops(self, script):
+        start = time.monotonic()
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c", f'. "{HERE / "ops.sh"}"; {script}'], env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        return r, time.monotonic() - start
+
+    def test_silent_listener_times_out_on_time(self):
+        import socket
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)  # accepts connections (kernel backlog) but never sends a byte
+        r, took = self.ops(f'wait_until 2 "silent" curl -fsS http://127.0.0.1:{listener.getsockname()[1]}/')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("timeout after 2s waiting for silent", r.stderr)
+        self.assertLess(took, 6)
+
+    def test_stuck_function_probe_is_ended_with_its_children(self):
+        inner = self.home / "inner.pid"
+        r, took = self.ops(f'stuck() {{ (sh -c \'echo $$ >"$0"; exec sleep 300\' "{inner}"); }}; wait_until 2 stuck stuck')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertLess(took, 6)
+        pid = int(inner.read_text())
+        for _ in range(50):
+            if not Path(f"/proc/{pid}").exists():
+                break
+            time.sleep(0.1)
+        self.assertFalse(Path(f"/proc/{pid}").exists(), "the probe's child outlived wait_until")
+
+    def test_probe_that_succeeds_later_returns_at_once(self):
+        r, took = self.ops(f'n=0; probe() {{ echo x >>"$QASPA_HOME/tries"; [ "$(wc -l <"$QASPA_HOME/tries")" -ge 3 ]; }}; '
+                           'wait_until 30 "third try" probe')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len((self.home / "tries").read_text().splitlines()), 3)
+        self.assertLess(took, 10)
+
+
+class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
+    """RUNBOOK.md `configure` and `restore` write the database URL into an env file that bash sources and preflight
+    parses. Before, `sed s|...|$URL|` turned `&` into the matched text and broke on `|`, and an unquoted `&` or `;`
+    ran as shell syntax when the file was sourced. Executed literally, with stand-ins for the tools around them."""
+    URL = "postgresql://qaspa:p%40ss&w|rd;x@127.0.0.1:5432/qaspa?sslmode=disable&application_name=qaspa"
+    RESTORE = URL.replace("/qaspa?", "/qaspa_restored?")
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        installed = self.home / "bundle" / "services" / "release-bundle"
+        installed.mkdir(parents=True)
+        for name in ("ops.sh", "services.env.example", "preflight.py"):
+            shutil.copy(HERE / name, installed / name)
+        (self.home / "backups").mkdir()
+        (self.home / "backups" / "latest-identity.txt").write_text("")
+        (self.home / "backups" / "latest.dump").write_text("")
+        bin_dir, venv = self.home / "bin", self.home / "venv-indexer" / "bin"
+        bin_dir.mkdir()
+        venv.mkdir(parents=True)
+        stubs = {
+            venv / "python": f'#!/bin/sh\nprintf "%s\\n" "$@" >"{self.home}/preflight.args"\n',  # preflight stand-in
+            # the PostgreSQL tools of a server 15; restore's identity query returns nothing (empty receipt above)
+            bin_dir / "psql": '#!/bin/sh\ncase "$*" in *server_version_num*) echo 150000 ;; esac\n',
+            bin_dir / "pg_dump": '#!/bin/sh\necho "pg_dump (PostgreSQL) 15.1"\n',
+            bin_dir / "pg_restore": '#!/bin/sh\n[ "$1" = --version ] && echo "pg_restore (PostgreSQL) 15.1"; exit 0\n',
+        }
+        for path, text in stubs.items():
+            path.write_text(text)
+            path.chmod(0o755)
+        self.env = {**os.environ, "QASPA_HOME": str(self.home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "QASPA_DATABASE_URL": self.URL, "QASPA_RESTORE_DATABASE_URL": self.RESTORE}
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def run_step(self, name):
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", name)], env=self.env,
+                              capture_output=True, text=True, timeout=60)
+
+    def read_back(self, env_file):
+        """(DATABASE_URL, SQL_URI) as bash sources the file, and as preflight.py parses it."""
+        sourced = subprocess.run(["bash", "-c", f'set -a; . "{env_file}"; set +a; printf "%s\\n%s" '
+                                                '"$DATABASE_URL" "$SQL_URI"'],
+                                 capture_output=True, text=True, timeout=60, check=True).stdout.split("\n")
+        import preflight  # this directory is on the import path, as for test_preflight.py
+        parsed = preflight.read_env(env_file)[0]
+        return tuple(sourced), (parsed["DATABASE_URL"], parsed["SQL_URI"])
+
+    def test_configure_and_restore_keep_ampersand_and_pipe_in_the_url(self):
+        r = self.run_step("configure")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.read_back(self.home / "services.env"), ((self.URL, self.URL), (self.URL, self.URL)))
+        self.assertEqual(oct((self.home / "services.env").stat().st_mode & 0o777), "0o600")
+        r = self.run_step("restore")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        restored = self.home / "services.restore.env"
+        self.assertEqual(self.read_back(restored), ((self.RESTORE, self.RESTORE), (self.RESTORE, self.RESTORE)))
+        self.assertIn(str(restored), (self.home / "preflight.args").read_text())  # restore reached preflight
+        # everything else is the configured file, unchanged
+        strip = lambda f: [l for l in f.read_text().splitlines() if not l.startswith(("DATABASE_URL=", "SQL_URI="))]
+        self.assertEqual(strip(restored), strip(self.home / "services.env"))
+
+    def test_configure_refuses_a_url_that_double_quotes_would_change(self):
+        for bad in ('postgresql://q:pa"ss@h/q', "postgresql://q:pa$HOME@h/q", "postgresql://q:pa`id`@h/q",
+                    "postgresql://q:pa\\ss@h/q", ""):
+            with self.subTest(url=bad):
+                self.env["QASPA_DATABASE_URL"] = bad
+                r = self.run_step("configure")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("percent-encode them; nothing written", r.stderr)
+                self.assertFalse((self.home / "services.env").exists())
+
+
 def psql(url, *sql):
     args = ["psql", url, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"] + [a for q in sql for a in ("-c", q)]
     return subprocess.run(args, capture_output=True, text=True, check=True, timeout=60).stdout.strip()

@@ -29,7 +29,7 @@ Obtained out of band (for example from the build job summary of the qualifying C
 | `QASPA_EXPECT_COMMIT` | the qualified source commit |
 | `QASPA_EXPECT_SEAL` | SHA-256 of the bundle's `artifact-inputs.sha256` (the trust anchor of the closed file set) |
 | `QASPA_HOME` | an empty operator state directory, e.g. `/srv/qaspa` |
-| `QASPA_DATABASE_URL` | `postgresql://user:password@127.0.0.1:5432/qaspa`, an empty database owned by that role (secret) |
+| `QASPA_DATABASE_URL` | `postgresql://user:password@127.0.0.1:5432/qaspa`, an empty database owned by that role (secret); percent-encode `"`, `$`, `` ` `` and `\` (written literally into `services.env`) |
 | `QASPA_RESTORE_DATABASE_URL` | same server, a database name that does not exist yet; the role needs `CREATEDB` (secret) |
 | `MINER_PAYOUT_ADDRESS` | a `pq-devnet-1` address whose wallet you control (only for the demo mining step) |
 
@@ -172,8 +172,8 @@ reverse proxy you configure separately (not covered here).
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 umask 077
-sed -e "s|^DATABASE_URL=.*|DATABASE_URL=$QASPA_DATABASE_URL|" -e "s|^SQL_URI=.*|SQL_URI=$QASPA_DATABASE_URL|" \
-    "$B/services/release-bundle/services.env.example" >"$QASPA_HOME/services.env"
+env=$(with_database_url "$B/services/release-bundle/services.env.example" "$QASPA_DATABASE_URL") || exit 1
+printf '%s\n' "$env" >"$QASPA_HOME/services.env"
 chmod 600 "$QASPA_HOME/services.env"
 cp "$QASPA_HOME/services.env" "$BACKUPS/services.env.initial"
 "$PY_INDEXER" -B "$B/services/release-bundle/preflight.py" --bundle "$B" --env "$QASPA_HOME/services.env" \
@@ -370,8 +370,8 @@ psql "$QASPA_RESTORE_DATABASE_URL" -tAc "SELECT key || '=' || value FROM vars WH
     ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') AND value IS NOT NULL" \
     | LC_ALL=C sort | diff - "$BACKUPS/latest-identity.txt"
 umask 077
-sed -e "s|^DATABASE_URL=.*|DATABASE_URL=$QASPA_RESTORE_DATABASE_URL|" \
-    -e "s|^SQL_URI=.*|SQL_URI=$QASPA_RESTORE_DATABASE_URL|" "$QASPA_HOME/services.env" >"$QASPA_HOME/services.restore.env"
+env=$(with_database_url "$QASPA_HOME/services.env" "$QASPA_RESTORE_DATABASE_URL") || exit 1
+printf '%s\n' "$env" >"$QASPA_HOME/services.restore.env"
 "$PY_INDEXER" -B "$B/services/release-bundle/preflight.py" --bundle "$B" --env "$QASPA_HOME/services.restore.env" \
     --allow-dev-override unsynced-mining -- "${NODE_ARGS[@]}"
 ```
@@ -408,6 +408,11 @@ To make the restored database the live one: stop `api` and `indexer`, replace `s
    preflight refuses another Genesis, a network mismatch between configured nodes, and a node that does not know
    the stored cursor.
 4. Restart `indexer`, then `api`, `socket`; run `check`.
+
+`start-node`, `wait-indexed`, `check`, `start-socket` and `resume-restored` do not read `services.env`: they use
+`NODE_RPC` from `ops.sh` (`127.0.0.1:16610`). Keep the replacement on that same loopback RPC port (stop the old node
+first), or, if it must listen elsewhere, add `NODE_RPC=<host:port>` right after the `. ops.sh` line of each of those
+steps. Otherwise Socket.IO follows the old endpoint and `check` compares the cursor with a node that is gone.
 
 A node that was killed abruptly restarts on its own appdir with `start-node`; the indexer and API reconnect by
 themselves. Run `wait-indexed` and `check` afterwards.

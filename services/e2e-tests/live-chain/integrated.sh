@@ -32,9 +32,13 @@ DATABASE_URL=${DATABASE_URL%%\?*}
 RESTORED_URL="${DATABASE_URL%_test}_restored_test"
 PG_TOOLS_URL=${PG_TOOLS_URL:-$DATABASE_URL}
 read -r -a pg_tools <<<"${PG_TOOLS:-}"
+# a new or empty directory only: nothing in EVIDENCE_DIR is ever deleted (e.g. `.` or an earlier receipt)
+if [ -e "$EVIDENCE_DIR" ] && { [ ! -d "$EVIDENCE_DIR" ] || [ -n "$(ls -A "$EVIDENCE_DIR")" ]; }; then
+    echo "EVIDENCE_DIR $EVIDENCE_DIR exists and is not an empty directory; use a new one (nothing deleted)" >&2
+    exit 2
+fi
 mkdir -p "$EVIDENCE_DIR"
 evidence=$(cd "$EVIDENCE_DIR" && pwd)
-rm -rf "${evidence:?}"/*
 
 # --- deadlines, declared before the run (seconds) ---
 NODE_START_DEADLINE=60
@@ -127,8 +131,14 @@ json.dump(summary, open(f"{ev}/summary.json", "w"), indent=1)
 print(f"Integrated qualification: {summary['status']}; steps passed={steps}; tests executed={executed} "
       f"passed={passed} failed={failed} skipped={skipped}")
 PY
-    (cd "$evidence" && find . -type f ! -name MANIFEST.sha256 | LC_ALL=C sort | while read -r f; do
-        if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi; done >MANIFEST.sha256)
+    if ! (cd "$evidence" && find . -type f ! -name MANIFEST.sha256 | LC_ALL=C sort | while read -r f; do
+        if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi || exit 1; done \
+        >MANIFEST.sha256); then
+        # no usable receipt: never a success, and the scratch evidence stays for diagnosis
+        echo "== cannot write $evidence/MANIFEST.sha256; scratch evidence kept in $work" >&2
+        [ "$status" -ne 0 ] || status=1
+        exit "$status"
+    fi
     rm -rf "$work"
     exit "$status"
 }
@@ -685,9 +695,15 @@ same_chain_replacement() {
     wait_for "$SYNC_DEADLINE" "A, B and C share one DAG" same_dag A B C
     stop_pids "$indexer"
     start_indexer_on indexer-replace.log "127.0.0.1:$C_RPC" "127.0.0.1:$A_RPC"
-    local p=$indexer before after
+    local p=$indexer before after mark
+    local using_c="Using kaspad 127.0.0.1:$C_RPC (" using_a="Using kaspad 127.0.0.1:$A_RPC ("
     wait_for "$INDEX_DEADLINE" "indexer on C (first endpoint) at the sink" indexed
     wait_for 60 "indexer loop on C" grep -q 'Indexer loop ready' "$work/indexer-replace.log"
+    # C is the active source: the last endpoint that served a verified operation (KaspadMultiClient) is C, not A
+    wait_for 60 "a verified operation served by C" grep -Fq "$using_c" "$work/indexer-replace.log"
+    [ "$(grep -o 'Using kaspad [^ ]* (' "$work/indexer-replace.log" | tail -n 1)" = "$using_c" ] \
+        || fail "C was not the indexer's active source before it stopped: $(grep 'Using kaspad' "$work/indexer-replace.log")"
+    mark=$(wc -l <"$work/indexer-replace.log")
     before=$(cursor_daa)
     stop_node C
     mine_blocks A 5
@@ -698,6 +714,8 @@ same_chain_replacement() {
         fail "the replacement source was not used"
     fi
     [ "$(grep -c 'Indexer loop ready' "$work/indexer-replace.log")" = 1 ] || fail "the indexer restarted"
+    grep -Fq "$using_a" < <(tail -n "+$((mark + 1))" "$work/indexer-replace.log") \
+        || fail "the indexer did not switch its active source from C to A"
     after=$(cursor_daa)
     [ "$after" -gt "$before" ] || fail "the cursor did not advance on the replacement ($before -> $after)"
     echo "   C stopped under the running indexer (pid $p); continued on A, cursor DAA $before -> $after"
@@ -759,7 +777,8 @@ for name in ("p1", "p3"):  # the last recipient (bob's "final" address) received
     print(json.dumps({k: str(plan[name][k]) for k in ("txid", "to", "amount", "fee")}))
 PY
     browser_qualification "$A_RPC" || { tests_failed=$((tests_failed + 1)); return 1; }
-    tests_executed=$((tests_executed + 9)); tests_passed=$((tests_passed + 9))
+    # browser_qualification (browser.sh) passes only with exactly 4 live and 6 checkpoint tests, all expected
+    tests_executed=$((tests_executed + 10)); tests_passed=$((tests_passed + 10))
 }
 
 # ======================================================================================================================

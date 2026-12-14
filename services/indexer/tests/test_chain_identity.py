@@ -218,6 +218,19 @@ def test_primary_fails_and_secondary_is_valid():
     assert used(c) == "secondary"
 
 
+def test_the_endpoint_in_use_is_logged_once_per_change(caplog):
+    """The integrated recovery check proves which source served the index from these lines (not from startup)."""
+    caplog.set_level("INFO", logger="kaspad.KaspadMultiClient")
+    primary, secondary = FakeNode("primary"), FakeNode("secondary")
+    c = client(primary, secondary)
+    assert [used(c), used(c)] == ["primary", "primary"]
+    primary.up = False
+    assert used(c) == "secondary"
+    using = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Using kaspad ")]
+    assert [m.split(" (")[0] for m in using] == ["Using kaspad primary:1", "Using kaspad secondary:1"]
+    assert "session primary-1" in using[0] and "session secondary-1" in using[1]
+
+
 def test_both_endpoints_unavailable():
     primary, secondary = FakeNode("primary"), FakeNode("secondary")
     c = client(primary, secondary)
@@ -411,3 +424,20 @@ def test_overlapping_stream_classifications_publish_only_their_own_peer(replacem
             await asyncio.gather(older, *([newer] if newer is not None else []), return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_a_failed_attempt_moves_to_another_verified_endpoint():
+    """
+    Regression: classification streams of the first address reach peer A (verified), its operation streams reach
+    peer B. The peer check refuses B, but reclassification marks the address ok again, so every retry chose it and the
+    operation failed without trying the healthy second endpoint. A retry now prefers an untried verified endpoint.
+    """
+    a, b = FakeNode("peer-a"), FakeNode("peer-b")
+    split = FakeNode("split")
+    # _classify opens k.stream() (no timeout); _operation opens k.stream(timeout=...)
+    split.stream = lambda timeout=None: (a if timeout is None else b).stream(timeout or 60)
+    secondary = FakeNode("secondary")
+    c = client(split, secondary)
+    assert split.state == "ok"
+    assert used(c) == "secondary"
+    assert split.state == "ok"  # still verified: a later operation may try it first again

@@ -59,6 +59,7 @@ socket_container=""
 SOCKET_PORT=$((API_PORT + 2))
 cleanup() {
     local status=$?
+    set +e   # best effort: a failed docker rm must not skip the rest of the cleanup or lose the exit status
     [ -n "$socket_container" ] && docker rm -f "$socket_container" >/dev/null 2>&1
     [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"
     rm -rf "$work"

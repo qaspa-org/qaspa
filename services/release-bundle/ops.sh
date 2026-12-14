@@ -23,6 +23,20 @@ NODE_ARGS=(--pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nod
 # load_services_env: export services.env (mode 600; holds the database credentials) into this shell only
 load_services_env() { set -a; . "$QASPA_HOME/services.env"; set +a; }
 
+# with_database_url <env file> <url>: that env file with DATABASE_URL and SQL_URI set to the url, written literally
+# inside double quotes, so that `load_services_env` (bash) and preflight.py both read exactly the url (`&`, `|`, `;`,
+# `?` and spaces included). Refuses, writing nothing, an empty url and one with a character that double quotes do not
+# keep literally (" $ ` \ or a newline): percent-encode those in the url.
+with_database_url() {
+    case $2 in
+        '' | *[\"\$\`\\]* | *$'\n'*)
+            echo "database URL is empty or contains \" \$ \` \\ or a newline; percent-encode them; nothing written" >&2
+            return 1 ;;
+    esac
+    QASPA_URL=$2 awk '/^(DATABASE_URL|SQL_URI)=/ { sub(/=.*/, ""); print $0 "=\"" ENVIRON["QASPA_URL"] "\""; next }
+        { print }' "$1"
+}
+
 # pg_tools_match <database url>: pg_dump and pg_restore on PATH are of that server's major version. PostgreSQL does
 # not promise that a newer client's dump restores into an older server (a PostgreSQL 17 dump sets
 # transaction_timeout, which 15 and 16 reject) nor that an older client reads a newer server. Fails closed.
@@ -295,11 +309,33 @@ runbook_step() {
     return "$rc"
 }
 
-# wait_until <seconds> <description> <command...>
+# kill_tree <pid>: SIGTERM to that process and all its descendants (children first)
+kill_tree() {
+    local child
+    for child in $(pgrep -P "$1"); do kill_tree "$child"; done
+    kill "$1" 2>/dev/null || true
+}
+
+# wait_until <seconds> <description> <command...>: retries the probe (a command or a function) once a second until it
+# succeeds, for <seconds> in all. Each probe is bounded by the time left: a probe still running at the deadline (a
+# listener that accepts but never answers, a stuck RPC) is ended with its children, so the caller always gets its
+# timeout.
 wait_until() {
-    local t=$1 d=$2
+    local t=$1 d=$2 end pid
     shift 2
-    for _ in $(seq "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
+    end=$((SECONDS + t))
+    while [ "$SECONDS" -lt "$end" ]; do
+        "$@" >/dev/null 2>&1 &
+        pid=$!
+        while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.1; done
+        if kill -0 "$pid" 2>/dev/null; then
+            kill_tree "$pid"
+            wait "$pid" 2>/dev/null || true
+            break
+        fi
+        wait "$pid" && return 0
+        sleep 1
+    done
     echo "timeout after ${t}s waiting for $d" >&2
     return 1
 }

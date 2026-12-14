@@ -293,11 +293,18 @@ jobs:
       - name: Select the wallet CLI source
         id: wallet
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
         run: |
           set -euo pipefail
           if [ -f cli/src/modules/pq.rs ] && [ -f wallet/e2e/lib.sh ]; then
             echo "mode=combined" >> "$GITHUB_OUTPUT"
             echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" != pull_request ] && [ "$REF" = refs/heads/master ]; then
+            # master qualifies its own combined checkout; a Wallet CLI from another PR would not qualify it
+            echo "master lacks cli/src/modules/pq.rs or wallet/e2e/lib.sh: no sibling Wallet fallback on master" >&2
+            exit 1
           else
             echo "mode=sibling" >> "$GITHUB_OUTPUT"
             echo "sha=$(gh pr view 37 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)" >> "$GITHUB_OUTPUT"

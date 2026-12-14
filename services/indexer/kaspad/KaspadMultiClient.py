@@ -53,6 +53,7 @@ class KaspadMultiClient(object):
         self.stored_block = lambda block_hash: False  # is this block in the index (same chain up to it)?
         self.status = "unavailable"  # "" when an endpoint is usable, else the best reason none is
         self._classifications = 0  # sequence of initialize_all passes; a pass publishes only over older ones
+        self._active = None  # "host:port" of the endpoint that served the last successful operation
 
     def __get_kaspad(self):
         for k in self.kaspads:
@@ -60,9 +61,15 @@ class KaspadMultiClient(object):
                 return k
         raise NoAvailableKaspadError(f"No verified kaspad on the indexed chain available ({self.status})")
 
-    def _verified(self):
-        """The (endpoint, session, generation) an operation binds to: a published, verified session."""
-        k = self.__get_kaspad()
+    def _verified(self, tried=()):
+        """The (endpoint, session, generation) an operation binds to: a published, verified session.
+
+        A verified endpoint not in `tried` comes first, so a retry after a failed attempt reaches another verified
+        endpoint even if reclassification marks the failed one ok again; with none left, the first verified one.
+        """
+        k = next((c for c in self.kaspads if getattr(c, "state", None) == "ok" and c not in tried), None)
+        if k is None:
+            k = self.__get_kaspad()
         return k, k.session, k.generation
 
     async def initialize_all(self):
@@ -214,16 +221,21 @@ class KaspadMultiClient(object):
         classification published another state or session for the endpoint meanwhile. Otherwise everything read is
         discarded and the whole operation is retried on a new stream (bounded, with backoff); then it fails closed.
         """
+        tried = []  # endpoints whose attempt failed: the next attempt prefers another verified endpoint
         for attempt in range(ATTEMPTS):
             if attempt:
                 await asyncio.sleep(RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1))
-            k, session, generation = self._verified()
+            k, session, generation = self._verified(tried)
             try:
                 async with k.stream(timeout=timeout) as stream:
                     await self._check_peer(stream.request, session)
                     result = await body(stream.request)
                 if getattr(k, "generation", None) != generation or k.state != "ok":
                     raise SessionChanged(f"kaspad {k.kaspad_host}:{k.kaspad_port} was reclassified")
+                endpoint = f"{k.kaspad_host}:{k.kaspad_port}"
+                if endpoint != self._active:  # the source in use changed: say which one served a verified operation
+                    self._active = endpoint
+                    _logger.info("Using kaspad %s (session %s, first verified operation: %s)", endpoint, session, what)
                 return result
             except SessionChanged as exc:
                 _logger.warning("kaspad %s:%s changed during %s (%s); reverifying", k.kaspad_host, k.kaspad_port,
@@ -231,6 +243,7 @@ class KaspadMultiClient(object):
             except KaspadCommunicationError as exc:
                 _logger.warning("kaspad %s:%s stream failed during %s (%s); reverifying", k.kaspad_host,
                                 k.kaspad_port, what, exc)
+            tried.append(k)
             await self.initialize_all()
         raise NoAvailableKaspadError(f"No stable verified kaspad for {what} ({self.status or 'session_changed'})")
 
