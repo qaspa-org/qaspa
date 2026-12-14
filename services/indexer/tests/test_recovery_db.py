@@ -932,6 +932,46 @@ def test_source_replaced_while_a_batch_is_in_flight(node):
     check(node)
 
 
+class AcceptanceErrorEndpoint(Endpoint):
+    """A verified endpoint answering the selected-chain delta with a source-local error (transitional IBD state)."""
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == "getVirtualSelectedParentChainFromBlockRequest":
+            self.rejected = getattr(self, "rejected", 0) + 1
+            return {"getVirtualSelectedParentChainFromBlockResponse": {
+                "error": {"message": "consensus is currently in a transitional ibd state"}}}
+        return await super().request(command, params, timeout, retry)
+
+
+def test_acceptance_error_on_one_verified_endpoint_is_served_by_another(node, monkeypatch):
+    """
+    Review P2: verified A refuses the delta for a source-local reason while verified B can serve it at the same durable
+    cursor. Before, A's error reached the acceptance pass (coverage incomplete, nothing applied) and every later poll
+    chose A first again. Now the same bounded operation asks B: exactly one acceptance/cursor commit; with every
+    endpoint refusing, the monetary state is unchanged and the pass fails closed.
+    """
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_PAY)
+    asyncio.run(via([Endpoint(node, "primary")]).yield_to_database())
+    kept = snapshot()
+    node.select(CHAIN_SPEND)
+    commits, real_apply = [], vcp_module.apply_virtual_chain_response
+    monkeypatch.setattr(vcp_module, "apply_virtual_chain_response",
+                        lambda s, response, start: commits.append(real_apply(s, response, start)) or commits[-1])
+
+    refusing = [AcceptanceErrorEndpoint(node, "a"), AcceptanceErrorEndpoint(node, "b")]
+    with pytest.raises(NoAvailableKaspadError, match="transitional ibd state"):
+        asyncio.run(via(refusing).yield_to_database())
+    assert snapshot() == dict(kept, incomplete="acceptance_rpc_unavailable")  # nothing applied, not empty success
+    assert commits == [] and all(e.rejected for e in refusing)
+
+    ibd = AcceptanceErrorEndpoint(node, "a")
+    asyncio.run(via([ibd, Endpoint(node, "b")]).yield_to_database())
+    assert ibd.rejected == 1 and commits == [h("B4")]  # one acceptance/cursor commit, from B
+    st = check(node)
+    assert (st["cursor"], st["incomplete"]) == (h("B4"), "")
+
+
 def run_indexer(node, until, events=(), start=None):
     """
     Runs the real raw loop with the coalescing acceptance wake-up from the durable cursor (or ``start``) on a simulated

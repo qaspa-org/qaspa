@@ -24,8 +24,15 @@ class ErrorResponse(Exception):
 
 
 # Requests whose error response counts as a failed attempt, so the next attempt prefers another verified endpoint: a
-# getBlocks page one verified node rejects (e.g. it pruned the GHOSTDAG data of the low hash) may be served by another.
-FAILOVER_ON_ERROR = frozenset({"getBlocksRequest"})
+# getBlocks page one verified node rejects (e.g. it pruned the GHOSTDAG data of the low hash) may be served by another,
+# and so may a selected-chain delta one node refuses for a source-local reason (ConsensusInTransitionalIbdState while
+# its sink lacks a body, rpc/service/src/service.rs get_virtual_chain_from_block_call, or a start hash it lacks).
+FAILOVER_ON_ERROR = frozenset({"getBlocksRequest", "getVirtualSelectedParentChainFromBlockRequest"})
+# RpcError messages (rpc/core/src/error.rs) that describe the request itself: every node answers it the same way, so it
+# is returned to the caller (which records it as an error, never as an empty success) instead of failing over
+INVALID_REQUEST_ERRORS = ("Not implemented", "Hex parsing error", "Integer parsing error", "Missing required field",
+                          "Wrong rpc api version format", "Feature not supported",
+                          "Primitive to enum conversion error")
 
 # bounded attempts of one verified operation, each on a new stream, with a growing pause between them
 ATTEMPTS = 3
@@ -297,8 +304,9 @@ class KaspadMultiClient(object):
             response = await request(command, params)
             if command in FAILOVER_ON_ERROR:
                 error = (response.get(command.replace("Request", "Response")) or {}).get("error")
-                if error:
-                    raise ErrorResponse(error.get("message", error) if isinstance(error, dict) else error)
+                message = error.get("message", error) if isinstance(error, dict) else error
+                if error and not str(message).startswith(INVALID_REQUEST_ERRORS):
+                    raise ErrorResponse(message)
             return response
         return await self._operation(command, body, timeout=timeout, complete=complete)
 

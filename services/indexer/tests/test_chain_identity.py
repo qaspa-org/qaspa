@@ -473,15 +473,60 @@ def test_getblocks_rejected_by_every_endpoint_fails_closed_with_the_node_error()
 
 
 def test_other_error_responses_are_still_returned_to_the_caller():
-    """Only getBlocks fails over on an error response; acceptance handles its own RPC errors (coverage)."""
-    class VspcError(FakeNode):
+    """Only getBlocks and the selected-chain delta fail over on an error response."""
+    class MempoolError(FakeNode):
         async def request(self, command, params=None, timeout=60, retry=0):
-            if command == "getVirtualSelectedParentChainFromBlockRequest":
-                return {"getVirtualSelectedParentChainFromBlockResponse": {"error": {"message": "x"}}}
+            if command == "getMempoolEntriesRequest":
+                return {"getMempoolEntriesResponse": {"error": {"message": "x"}}}
             return await super().request(command, params, timeout, retry)
-    c = client(VspcError("one"), FakeNode("two"))
-    response = asyncio.run(c.request("getVirtualSelectedParentChainFromBlockRequest", {}))
-    assert response["getVirtualSelectedParentChainFromBlockResponse"]["error"] == {"message": "x"}
+    c = client(MempoolError("one"), FakeNode("two"))
+    response = asyncio.run(c.request("getMempoolEntriesRequest", {}))
+    assert response["getMempoolEntriesResponse"]["error"] == {"message": "x"}
+
+
+VSPC = "getVirtualSelectedParentChainFromBlockRequest"
+
+
+class VspcErrorNode(FakeNode):
+    """Verified like any other endpoint, but answers the selected-chain delta with an error response."""
+
+    def __init__(self, *args, message="consensus is currently in a transitional ibd state", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.message, self.rejected = message, 0
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == VSPC:
+            self.rejected += 1
+            return {"getVirtualSelectedParentChainFromBlockResponse": {"error": {"message": self.message}}}
+        return await super().request(command, params, timeout, retry)
+
+
+def test_a_source_local_acceptance_error_moves_to_another_verified_endpoint():
+    """
+    Review P2: a verified node in a transitional IBD state answers the selected-chain delta with
+    ConsensusInTransitionalIbdState (rpc/service/src/service.rs). Before, the error went back to the acceptance pass,
+    whose next poll chose the same node first again, while another verified endpoint could serve the delta.
+    """
+    first, second = VspcErrorNode("ibd"), FakeNode("serving")
+    c = client(first, second)
+    assert asyncio.run(c.request(VSPC, {"startHash": ANCHOR}))["node"] == "serving"
+    assert first.rejected == 1 and (first.state, second.state) == ("ok", "ok")
+
+
+def test_an_acceptance_error_on_every_endpoint_fails_closed_never_as_empty_success():
+    c = client(VspcErrorNode("a"), VspcErrorNode("b"))
+    with pytest.raises(NoAvailableKaspadError, match="transitional ibd state"):
+        asyncio.run(c.request(VSPC, {"startHash": ANCHOR}))
+    assert [k.rejected for k in c.kaspads] == [2, 1]  # bounded: ATTEMPTS, untried endpoint first
+
+
+def test_an_invalid_acceptance_request_is_returned_not_failed_over():
+    """Every node answers a malformed request the same way: the caller records the error, nothing fails over."""
+    first, second = VspcErrorNode("a", message="Hex parsing error: Odd number of digits"), FakeNode("b")
+    c = client(first, second)
+    response = asyncio.run(c.request(VSPC, {"startHash": "0"}))
+    assert response[VSPC.replace("Request", "Response")]["error"]["message"].startswith("Hex parsing error")
+    assert first.rejected == 1
 
 
 class BodylessNode(FakeNode):
