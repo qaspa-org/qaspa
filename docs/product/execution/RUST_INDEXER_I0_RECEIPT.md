@@ -416,6 +416,50 @@ Tests:
 | PG `tests/identity.rs`: `an_empty_index_is_unbound_and_a_bound_one_continues_from_its_cursor`, `test_unbound_observed_data_is_not_a_fresh_index`, `test_legacy_partial_index_without_expected_genesis_fails_closed` (4 shapes + incomplete), `a_metadata_read_error_is_an_error_never_an_unbound_index` (dropped `vars`), `the_anchor_carries_the_stored_daa_of_the_cursor` | upstream `load_*_checkpoint` mapped every error to "missing" and started from the pruning point |
 | PG binary `without_a_verified_node_nothing_is_written_and_sigterm_stops_the_wait` (two unreachable endpoints, each original error in the log, SIGTERM → exit 0, snapshot unchanged) | upstream polled `get_block_dag_info` forever via the Resolver |
 
-Results (host 1.98.1, disposable DB): `cargo test --workspace -- --include-ignored` **25 passed, 0 failed** (cli 1, settings 3, kaspad manager 9, identity 5, startup 7). `cargo clippy --workspace --all-targets`: the manager warning is gone; only the four upstream `vars.rs` checkpoint warnings remain (I1.3). **NOT RUN in I1.2:** admission against a live node (done in I1.3 below if recorded there), a reconnect after a real connection loss (`recycle` path), and the deadpool path with more than one concurrent connection.
+Results (host 1.98.1, disposable DB): `cargo test --workspace -- --include-ignored` **25 passed, 0 failed** (cli 1, settings 3, kaspad manager 9, identity 5, startup 7). `cargo clippy --workspace --all-targets`: the manager warning is gone; only the four upstream `vars.rs` checkpoint warnings remain (I1.3). **NOT RUN in I1.2 itself:** a live node. The live run is recorded under I1.3 below (it exercises the I1.2 admission). Still NOT RUN after I1.3: the `recycle` path after a connection lost *while pooled*, and more than one concurrent pooled connection.
 
 LOC: implementation **+435/−57** (manager 286/53, vars 88, main 61/4), tests **+449/−6**, manifests +5/−3. No lockfile change.
+
+### I1.3 Writer lock and fence, binding, startup cursor
+
+| Change | Where | F / review row |
+|---|---|---|
+| `hold_writer_lock`: a **dedicated** `PgConnection` (never a pool connection) takes `pg_try_advisory_lock(WRITER_LOCK_ID)` and fails fast if any holder exists (Python or Rust: the ids are Python's `0x7161737061_00` / fence `0x7161737061_02`, so the pilot reset guard also still applies), records its `(pid, backend_start)`, then takes the write fence exclusively once (waits for a previous owner's in-flight fenced writes). `fence_write(tx)`: shared fence xact lock, then the owner check (`pg_locks` × `pg_stat_activity`, as Python `_OWNER_SQL`; backend start compared as integer microseconds) on the writing transaction; lost ownership or **no lock at all** refuses the commit (Python made it a no-op without a lock; this writer has no unfenced write) | `database/src/client.rs` | F04, F05; §4.3 |
+| Startup order (Python `main`): config → schema range → writer lock → `chain_identity` (legacy/partial/unbound-observed refused) → `verify_expected_genesis` (stored binding vs `EXPECTED_GENESIS_HASH`; legacy full-history index may prove it from its genesis start) → only then node admission. A refused start writes nothing and contacts no node | `indexer/src/main.rs`, `indexer/src/vars.rs` | F06, F07 |
+| Unbound: bootstrap on one verified connection, then `initialize_chain_identity` in **one fenced transaction**: `network_name`, `history_start_hash`, `history_from_genesis`, `expected_genesis_hash`, `backfill_target_daa` (sink DAA), `coverage_backfill=backfill_in_progress` with the aggregate `index_incomplete_reason` and `history_capabilities` (`set_coverage` under the aggregate row lock; capabilities JSON byte-identical to Python `json.dumps(…, sort_keys=True)`). Refuses if already bound. Afterwards the pool is closed and rebuilt, so every connection is admitted against the binding (Python: `initialize_all` after binding) | `indexer/src/vars.rs`, `main.rs` | F06, F12, F44, F45 |
+| Bound index without a verified source: `coverage_acceptance = source_<state>` recorded through a fenced transaction while waiting (Python main/SourceFollower) | `main.rs` | F14, F44 |
+| Upstream `load_block_checkpoint`/`load_vcp_checkpoint` deleted (any error became "missing" → pruning point). `start_processing` (still unreached) now takes the validated durable cursor for both raw and acceptance start; the pruning-point/virtual fallback is gone. Upstream `save_*_checkpoint` stay only because the unreached upstream processors reference them (I2/I3 replace them) | `vars.rs`, `main.rs` | B05, B09, U08; review 4906506348 |
+
+Tests:
+
+| Test | Fails on upstream because |
+|---|---|
+| `vars::tests::capabilities_are_written_byte_for_byte_like_the_python_writer` (3 literals produced by python3 from the #55 function) | no capabilities |
+| PG `tests/writer.rs`: `test_a_second_indexer_process_is_refused` (also: a raw session holding the Python lock id excludes it; fence without lock refused), `test_a_stale_writer_never_commits_after_its_replacement_started` (old lock session terminated; old fenced write refused, nothing committed), `test_a_replacement_waits_for_a_write_already_past_its_ownership_check` (replacement still blocked after 500 ms, proceeds after the commit), `test_overlapping_writers_never_share_the_lock_connection` | upstream had no writer exclusion or fence |
+| PG `test_new_identity_is_bound_once_and_retains_cursor` (exact 8 vars rows; second bind refused; later cursor kept; genesis-backed start ≠ expected refused, nothing written), `a_binding_commit_without_writer_ownership_writes_nothing`, `test_partial_index_persists_expected_genesis_and_rejects_a_changed_configuration`, `test_legacy_genesis_index_can_prove_expected_genesis_from_its_immutable_start`, `coverage_keeps_every_view_gap_in_the_aggregate` | upstream wrote `block_checkpoint`/`vcp_checkpoint` only |
+| PG binary `test_a_refused_start_mutates_nothing_before_the_binding_is_checked` (3 metadata shapes; no node contact; snapshot unchanged), `a_second_writer_process_is_refused_while_the_lock_is_held`, `a_bound_index_without_a_verified_source_records_the_source_gap` | — |
+
+**Live run (I1.2 + I1.3), macOS arm64, 14 December.** `kaspad` from `target/release` (built in I0.4 at `4c9fdea8`) with the pilot args (`--pq-devnet --utxoindex --enable-unsynced-mining`, loopback scratch ports 36710/36711) plus a plain `--devnet` node (36720) as endpoint 1; `miner-agent` with real PoW for ~25 s (25 blocks); disposable DB migrated to Goose 4. Indexer debug binary of the I1.3 tree, `KASPAD_HOST_1=127.0.0.1:36720`, `KASPAD_HOST_2=127.0.0.1:36710`:
+- Run 1 (empty DB): `Refusing kaspad 127.0.0.1:36720: unknown_identity: the node reports no PQ chain identity` (connection closed), `Using kaspad 127.0.0.1:36710 (epoch 1): pq-devnet-1 identity verified on this connection`, `Bound the index to kaspa-devnet from 1975a834…6cf8 (from genesis: true, backfill target DAA 45)`, re-admission against the binding, then the I2 stop (exit 1). `vars` held exactly the 8 binding rows above, capabilities in Python's format.
+- Run 2 (bound): admission against the stored cursor (genesis served) and the same stop; nothing further written.
+- Run 3 (PQ node stopped, then restarted 7 s later): `coverage_acceptance=source_unknown_identity`, `index_incomplete_reason=source_unknown_identity,backfill_in_progress` written while waiting; after the restart a fresh connection was admitted. The acceptance gap stays until acceptance applies a prefix (I3), as in Python.
+All node, miner and DB artefacts were removed afterwards.
+
+Results (host 1.98.1, disposable DB): `cargo test --workspace -- --include-ignored` **38 passed, 0 failed** (cli 1, indexer lib 4, kaspad 9, identity 5, startup 10, writer 9). Plain `cargo test --workspace` (no DB) runs the 14 non-DB tests; the 24 DB tests show as ignored there and are not counted. Clippy: only the two upstream `save_*_checkpoint` `Result<_, ()>` warnings remain (unreached; I2/I3). rustfmt on changed files only. No lockfile change.
+
+LOC: implementation **+252/−64** (client 69/3, vars 112/14, main 71/47), tests **+283/−2**.
+
+### I1 totals and open items
+
+| Increment | Commit | Implementation (nonblank +/−) | Tests (+/−) |
+|---|---|---:|---:|
+| I1.1 | `0945124d` | +173 / −377 | +288 / 0 |
+| I1.2 | `42f8526e` | +435 / −57 | +449 / −6 |
+| I1.3 | this commit | +252 / −64 | +283 / −2 |
+| **I1** | | **+860 / −498** | **+1,020 / −8** |
+
+The implementation adds are 860 lines against the 500–850 re-estimate (I0.6), 1 % over its top; deletions (DDL, wRPC manager, loaders) are separate. Tests are counted apart, as I0.6 does for I6.
+
+**NOT RUN / not claimed:** Linux x86_64 or the pinned 1.96.0 toolchain (host 1.98.1 only); any raw, acceptance or mapper write (the binary stops before them until I2/I3); `recycle` after a loss while pooled and concurrent pooled connections; `ConsensusInTransitionalIbdState`; the Python and Rust writers running against one DB at the same time as processes (only the lock id is shared and tested with a raw session); old/new mixed-version reset via `pilot.sh`; the F/test baseline refresh against the merged #55 (owner: before I2).
+
+**Open for the owner:** (1) `ADDRESS_PROFILE` is now required by the Rust writer, but `run.sh`/`integrated.sh` do not pass it to the indexer and `release.py` CONFIG_INPUTS lists it for `api` only (I5 change, or accept a default). (2) `ENABLE_STEALTH_INDEXING` must be explicitly `false`; absent means true in Python, so an env without it is refused (D3 still open). (3) A non-PQ node is classified `unknown_identity` (no PQ identity fields) rather than `wrong_chain`; both are refused. (4) Fencing without a lock refuses, where Python was a no-op.

@@ -78,8 +78,8 @@ impl TestDb {
         sqlx::query_as("SELECT key, value FROM vars ORDER BY key").fetch_all(&self.pool).await.unwrap()
     }
 
+    /// FORCE ends every session on it, including connections a test still holds (pool.close() would wait for them).
     pub async fn drop(self) {
-        self.pool.close().await;
         let mut c = PgConnection::connect(&self.admin).await.unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE {} WITH (FORCE)", self.name))).execute(&mut c).await.unwrap();
     }

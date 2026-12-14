@@ -3,14 +3,6 @@ use simply_kaspa_database::client::KaspaDbClient;
 pub const VAR_KEY_BLOCK_CHECKPOINT: &str = "block_checkpoint";
 pub const VAR_KEY_VCP_CHECKPOINT: &str = "vcp_checkpoint";
 
-pub async fn load_block_checkpoint(database: &KaspaDbClient) -> Result<String, ()> {
-    database.select_var(VAR_KEY_BLOCK_CHECKPOINT).await.map_err(|_| ())
-}
-
-pub async fn load_vcp_checkpoint(database: &KaspaDbClient) -> Result<String, ()> {
-    database.select_var(VAR_KEY_VCP_CHECKPOINT).await.map_err(|_| ())
-}
-
 pub async fn save_block_checkpoint(block_hash: &String, database: &KaspaDbClient) -> Result<u64, ()> {
     database.upsert_var(VAR_KEY_BLOCK_CHECKPOINT, block_hash).await.map_err(|_| ())
 }
@@ -20,9 +12,10 @@ pub async fn save_vcp_checkpoint(block_hash: &String, database: &KaspaDbClient) 
 }
 
 // Qaspa: the durable keys of Python helper/KeyValueStore.py (implementation-and-sync §4.5). The upstream
-// block_checkpoint/vcp_checkpoint keys above are never the Qaspa cursor.
+// block_checkpoint/vcp_checkpoint keys are never read (their loaders took any read error for "missing", review
+// 4906506348); the two writers above are unreachable until I2/I3 replace them.
 use kaspa_hashes::Hash as KaspaHash;
-use simply_kaspa_kaspad::manager::{Anchor, BoxFuture, IndexAnchors};
+use simply_kaspa_kaspad::manager::{Anchor, Bootstrap, BoxFuture, IndexAnchors};
 use sqlx::PgConnection;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -48,12 +41,7 @@ fn read_error(e: sqlx::Error) -> String {
 /// `None` only for a truly empty unbound index. A read error is an error, and unbound observed data or incomplete,
 /// partial or invalid metadata is refused, never taken as absent (F06/F07, review 4906506348; Python `_chain_identity`).
 pub async fn chain_identity(c: &mut PgConnection) -> Result<Option<ChainIdentity>, String> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT key, value FROM vars WHERE key = ANY($1)")
-        .bind(&CHAIN_KEYS[..])
-        .fetch_all(&mut *c)
-        .await
-        .map_err(read_error)?;
-    let metadata: HashMap<String, Option<String>> = rows.into_iter().collect();
+    let metadata = chain_metadata(c).await?;
     if metadata.is_empty() {
         let observed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM blocks) OR EXISTS (SELECT 1 FROM transactions)")
             .fetch_one(&mut *c)
@@ -88,6 +76,122 @@ pub async fn chain_identity(c: &mut PgConnection) -> Result<Option<ChainIdentity
     Ok(Some(ChainIdentity { network: network.unwrap(), cursor }))
 }
 
+async fn chain_metadata(c: &mut PgConnection) -> Result<HashMap<String, Option<String>>, String> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT key, value FROM vars WHERE key = ANY($1)")
+        .bind(&CHAIN_KEYS[..])
+        .fetch_all(&mut *c)
+        .await
+        .map_err(read_error)?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Before any node request or write: the stored binding must be the configured expected genesis. A legacy
+/// full-history index may prove it from its immutable genesis start; a partial one cannot (Python
+/// `verify_expected_genesis`, F07).
+pub async fn verify_expected_genesis(c: &mut PgConnection, expected: &str) -> Result<(), String> {
+    let metadata = chain_metadata(c).await?;
+    if metadata.is_empty() {
+        return Ok(());
+    }
+    let get = |key: &str| metadata.get(key).cloned().flatten();
+    let stored = get("expected_genesis_hash");
+    if stored.is_none()
+        && get("history_from_genesis").as_deref() == Some("true")
+        && get("history_start_hash").as_deref() == Some(expected)
+    {
+        return Ok(());
+    }
+    match stored.filter(|s| !s.is_empty()) {
+        None => Err("Partial/legacy index has no stored expected Genesis; explicit reindex into an empty database required".into()),
+        Some(stored) if stored != expected => {
+            Err(format!("The index is bound to expected Genesis {stored}, EXPECTED_GENESIS_HASH is {expected}"))
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+async fn set(c: &mut PgConnection, key: &str, value: &str) -> Result<(), String> {
+    sqlx::query("INSERT INTO vars (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
+        .bind(key)
+        .bind(value)
+        .execute(c)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("index metadata cannot be written: {e}"))
+}
+
+/// Bind an empty index once, in one fenced transaction: network, history start and mode, expected genesis, the
+/// reachable backfill target (sink DAA) and the backfill coverage gap (Python `initialize_chain_identity`, F06/F12).
+pub async fn initialize_chain_identity(database: &KaspaDbClient, b: &Bootstrap, expected: &str) -> Result<(), String> {
+    if b.network.is_empty() || !is_hash_hex(expected) || (b.from_genesis && b.start.to_string() != expected) {
+        return Err("Genesis-backed history must start at the expected Genesis; partial history needs the expected Genesis".into());
+    }
+    let mut tx = database.pool().begin().await.map_err(read_error)?;
+    if chain_identity(&mut tx).await?.is_some() {
+        return Err("Index identity is already bound".into());
+    }
+    set(&mut tx, "network_name", &b.network).await?;
+    set(&mut tx, "history_start_hash", &b.start.to_string()).await?;
+    set(&mut tx, "history_from_genesis", if b.from_genesis { "true" } else { "false" }).await?;
+    set(&mut tx, "expected_genesis_hash", expected).await?;
+    set(&mut tx, "backfill_target_daa", &b.target_daa.to_string()).await?;
+    set_coverage(&mut tx, "backfill", "backfill_in_progress").await?;
+    database.fence_write(&mut tx).await?;
+    tx.commit().await.map_err(|e| format!("index binding commit failed: {e}"))
+}
+
+/// Views whose coverage gaps /ready reports through `index_incomplete_reason`, in this order.
+pub const COVERAGE_VIEWS: [&str; 3] = ["acceptance", "backfill", "address_mapping"];
+
+/// One view's gap ("" when covered) plus the aggregate reason and capabilities, under the aggregate row lock so
+/// concurrent writers cannot lose each other's gap (Python `set_coverage`, F44). Joins the caller's transaction.
+pub async fn set_coverage(c: &mut PgConnection, view: &str, reason: &str) -> Result<(), String> {
+    let e = |e: sqlx::Error| format!("index coverage cannot be written: {e}");
+    sqlx::query("INSERT INTO vars (key, value) VALUES ('index_incomplete_reason', '') ON CONFLICT DO NOTHING")
+        .execute(&mut *c)
+        .await
+        .map_err(e)?;
+    sqlx::query("SELECT value FROM vars WHERE key = 'index_incomplete_reason' FOR UPDATE").execute(&mut *c).await.map_err(e)?;
+    set(c, &format!("coverage_{view}"), reason).await?;
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT key, value FROM vars WHERE key LIKE 'coverage\\_%' OR key IN ('history_start_hash', 'history_from_genesis')",
+    )
+    .fetch_all(&mut *c)
+    .await
+    .map_err(e)?;
+    let vars: HashMap<String, String> = rows.into_iter().map(|(k, v)| (k, v.unwrap_or_default())).collect();
+    let gaps: Vec<String> = COVERAGE_VIEWS.iter().map(|v| vars.get(&format!("coverage_{v}")).cloned().unwrap_or_default()).collect();
+    set(c, "index_incomplete_reason", &gaps.iter().filter(|g| !g.is_empty()).cloned().collect::<Vec<_>>().join(",")).await?;
+    let from_genesis = vars.get("history_from_genesis").map(String::as_str) == Some("true");
+    set(c, "history_capabilities", &capabilities(vars.get("history_start_hash").map(String::as_str), from_genesis, &gaps)).await
+}
+
+/// What the index can claim at its applied cursor, as Python `json.dumps(capabilities(...), sort_keys=True)` writes
+/// it (G7.4, F45): a gap makes a view incomplete; a checkpoint start is complete only in its range and never
+/// derives current funds.
+pub fn capabilities(history_start: Option<&str>, from_genesis: bool, gaps: &[String]) -> String {
+    let (acceptance, backfill, mapping) = (&gaps[0], &gaps[1], &gaps[2]);
+    let accepted_gap = !acceptance.is_empty() || !backfill.is_empty();
+    let in_range = if from_genesis { "complete" } else { "complete_in_range" };
+    let sorted = [
+        ("accepted_transactions", serde_json::json!(if accepted_gap { "incomplete" } else { in_range })),
+        ("address_history", serde_json::json!(if accepted_gap || !mapping.is_empty() { "incomplete" } else { in_range })),
+        ("current_funds", serde_json::json!(if from_genesis && !accepted_gap { "indexed" } else { "unavailable" })),
+        ("full_history_to_checkpoint", serde_json::json!(from_genesis && gaps.iter().all(|g| g.is_empty()))),
+        ("history_from_genesis", serde_json::json!(from_genesis)),
+        ("history_start_hash", serde_json::json!(history_start)),
+    ];
+    format!("{{{}}}", sorted.iter().map(|(k, v)| format!("\"{k}\": {v}")).collect::<Vec<_>>().join(", "))
+}
+
+/// A coverage change in its own fenced transaction (Python `set_coverage` without a session).
+pub async fn record_coverage(database: &KaspaDbClient, view: &str, reason: &str) -> Result<(), String> {
+    let mut tx = database.pool().begin().await.map_err(read_error)?;
+    set_coverage(&mut tx, view, reason).await?;
+    database.fence_write(&mut tx).await?;
+    tx.commit().await.map_err(|e| format!("index coverage commit failed: {e}"))
+}
+
 /// The index position every node connection is classified against (Python `KeyValueStore.anchor`/`block_stored`).
 pub struct DbAnchors(pub KaspaDbClient);
 
@@ -113,5 +217,28 @@ impl IndexAnchors for DbAnchors {
                 .await
                 .map_err(read_error)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capabilities;
+
+    #[test]
+    fn capabilities_are_written_byte_for_byte_like_the_python_writer() {
+        let gaps = |a: &str, b: &str, m: &str| vec![a.to_string(), b.to_string(), m.to_string()];
+        // python3: json.dumps(KeyValueStore.capabilities(...), sort_keys=True)
+        assert_eq!(
+            capabilities(Some("ab"), true, &gaps("", "backfill_in_progress", "")),
+            r#"{"accepted_transactions": "incomplete", "address_history": "incomplete", "current_funds": "unavailable", "full_history_to_checkpoint": false, "history_from_genesis": true, "history_start_hash": "ab"}"#
+        );
+        assert_eq!(
+            capabilities(Some("cd"), false, &gaps("", "", "")),
+            r#"{"accepted_transactions": "complete_in_range", "address_history": "complete_in_range", "current_funds": "unavailable", "full_history_to_checkpoint": false, "history_from_genesis": false, "history_start_hash": "cd"}"#
+        );
+        assert_eq!(
+            capabilities(None, true, &gaps("", "", "")),
+            r#"{"accepted_transactions": "complete", "address_history": "complete", "current_funds": "indexed", "full_history_to_checkpoint": true, "history_from_genesis": true, "history_start_hash": null}"#
+        );
     }
 }

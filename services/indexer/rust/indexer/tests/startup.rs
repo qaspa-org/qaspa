@@ -127,7 +127,10 @@ async fn the_log_names_host_and_database_but_never_the_password_of_any_role() {
     let (code, log) = indexer(&url, &[], &[]);
     assert!(code == 1 && log.contains("cannot read the database schema version") && !log.contains("api migrate"), "{log}");
     assert!(!log.contains(&secret), "{log}");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT ON goose_db_version TO {role}"))).execute(&db.pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role}")))
+        .execute(&db.pool)
+        .await
+        .unwrap();
     for env in [&[][..], &[("SQL_URI", url.as_str())]] {
         let (code, log) = indexer(&url, env, &[]);
         assert!(code == 0 && log.contains("nothing was indexed"), "{log}");
@@ -160,5 +163,73 @@ async fn without_a_verified_node_nothing_is_written_and_sigterm_stops_the_wait()
     );
     assert!(log.contains("; 127.0.0.1:2 unavailable: "), "{log}");
     assert_eq!(db.snapshot().await, before);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_a_refused_start_mutates_nothing_before_the_binding_is_checked() {
+    let other = "ab".repeat(32);
+    for (vars, reason) in [
+        (vec![("network_name", "kaspa-devnet")], "Incomplete legacy index identity"),
+        (
+            vec![("network_name", "kaspa-devnet"), ("history_start_hash", other.as_str()), ("history_from_genesis", "false")],
+            "Partial legacy index has no verified expected Genesis",
+        ),
+        (
+            vec![
+                ("network_name", "kaspa-devnet"),
+                ("history_start_hash", other.as_str()),
+                ("history_from_genesis", "false"),
+                ("expected_genesis_hash", other.as_str()),
+            ],
+            "The index is bound to expected Genesis abab",
+        ),
+    ] {
+        let db = TestDb::new(Some(4)).await;
+        common::set_vars(&db.pool, &vars).await;
+        let before = db.snapshot().await;
+        let (code, log) = indexer(&db.url, &[], &[]);
+        assert!(code == 1 && log.contains(reason), "{log}");
+        assert!(!log.contains("No verified kaspad") && !log.contains("Kaspad 127.0.0.1"), "refused before any node request: {log}");
+        assert_eq!(db.snapshot().await, before);
+        assert_eq!(db.vars().await.len(), vars.len());
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_second_writer_process_is_refused_while_the_lock_is_held() {
+    let db = TestDb::new(Some(4)).await;
+    let mut holder = simply_kaspa_database::client::KaspaDbClient::new(&db.url, 2).await.unwrap();
+    holder.hold_writer_lock().await.unwrap();
+    let before = db.snapshot().await;
+    let (code, log) = indexer(&db.url, &[], &[]);
+    assert!(code == 1 && log.contains("another indexer process is writing this database"), "{log}");
+    assert_eq!(db.snapshot().await, before);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_bound_index_without_a_verified_source_records_the_source_gap() {
+    let db = TestDb::new(Some(4)).await;
+    common::set_vars(
+        &db.pool,
+        &[
+            ("network_name", "kaspa-devnet"),
+            ("history_start_hash", GENESIS),
+            ("history_from_genesis", "true"),
+            ("expected_genesis_hash", GENESIS),
+        ],
+    )
+    .await;
+    let (code, log) = indexer(&db.url, &[], &[]);
+    assert!(code == 0 && log.contains("nothing was indexed"), "{log}");
+    let vars: std::collections::HashMap<_, _> = db.vars().await.into_iter().collect();
+    assert_eq!(vars["coverage_acceptance"].as_deref(), Some("source_unavailable"));
+    assert_eq!(vars["index_incomplete_reason"].as_deref(), Some("source_unavailable"));
+    assert!(vars["history_capabilities"].as_deref().unwrap().contains(r#""accepted_transactions": "incomplete""#));
     db.drop().await;
 }

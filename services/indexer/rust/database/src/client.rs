@@ -1,9 +1,10 @@
 use log::{LevelFilter, debug, info, warn};
 use rand::RngExt;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{ConnectOptions, Error, Pool, Postgres};
+use sqlx::{ConnectOptions, Connection, Error, PgConnection, Pool, Postgres};
 use std::future::Future;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::models::address_transaction::AddressTransaction;
@@ -31,9 +32,29 @@ pub fn describe_url(url: &str) -> String {
     }
 }
 
+/// Python dbsession.py lock identities, kept so a Python and a Rust writer (and the pilot reset) exclude each other.
+#[allow(clippy::unusual_byte_groupings)] // spelled as in dbsession.py
+pub const WRITER_LOCK_ID: i64 = 0x7161737061_00;
+/// Every write transaction holds this shared until it ends; a new owner takes it exclusively once.
+#[allow(clippy::unusual_byte_groupings)]
+pub const WRITE_FENCE_ID: i64 = 0x7161737061_02;
+const OWNER_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+    WHERE l.locktype = 'advisory' AND l.granted AND l.pid = $1 AND (extract(epoch FROM a.backend_start) * 1000000)::bigint = $2 \
+    AND ((l.classid::bigint << 32) | l.objid::bigint) = $3)";
+
+/// This process's writer ownership: a dedicated server session (never a pool connection) holding WRITER_LOCK_ID for
+/// the life of the process. It ends with the session, also when the process dies (F04).
+pub struct WriterLock {
+    _session: std::sync::Mutex<PgConnection>,
+    pid: i32,
+    backend_start_us: i64,
+}
+
 #[derive(Clone)]
 pub struct KaspaDbClient {
     pool: Pool<Postgres>,
+    options: PgConnectOptions,
+    writer: Option<Arc<WriterLock>>,
 }
 
 impl KaspaDbClient {
@@ -44,10 +65,60 @@ impl KaspaDbClient {
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(30))
             .max_connections(pool_size)
-            .connect_with(connect_opts)
+            .connect_with(connect_opts.clone())
             .await?;
         info!("Connected to PostgreSQL {}", target);
-        Ok(KaspaDbClient { pool })
+        Ok(KaspaDbClient { pool, options: connect_opts, writer: None })
+    }
+
+    /// Take the writer lock on a dedicated session, failing fast if another process (Python or Rust) holds it. Then
+    /// take the write fence exclusively once: this waits for every write transaction a previous owner still has in
+    /// flight, so none of them commits after this process starts writing (Python `hold_writer_lock`, F04/F05).
+    pub async fn hold_writer_lock(&mut self) -> Result<(), String> {
+        let e = |e: Error| format!("writer lock: {e}");
+        let mut session = PgConnection::connect_with(&self.options).await.map_err(e)?;
+        if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
+            .bind(WRITER_LOCK_ID)
+            .fetch_one(&mut session)
+            .await
+            .map_err(e)?
+        {
+            let _ = session.close().await;
+            return Err("another indexer process is writing this database".to_string());
+        }
+        let (pid, backend_start_us): (i32, i64) = sqlx::query_as(
+            "SELECT pid, (extract(epoch FROM backend_start) * 1000000)::bigint FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+        )
+        .fetch_one(&mut session)
+        .await
+        .map_err(e)?;
+        sqlx::query("SELECT pg_advisory_lock($1)").bind(WRITE_FENCE_ID).execute(&mut session).await.map_err(e)?;
+        sqlx::query("SELECT pg_advisory_unlock($1)").bind(WRITE_FENCE_ID).execute(&mut session).await.map_err(e)?;
+        info!("Holding the indexer writer lock (session {pid})");
+        self.writer = Some(Arc::new(WriterLock { _session: std::sync::Mutex::new(session), pid, backend_start_us }));
+        Ok(())
+    }
+
+    /// In a write transaction, just before its commit: hold the write fence shared until the transaction ends and
+    /// check that this process's lock session still owns the writer lock. A transaction checking after ownership
+    /// moved is refused, so a stale writer never commits after its replacement started. Without the lock: refused.
+    pub async fn fence_write(&self, tx: &mut PgConnection) -> Result<(), String> {
+        let Some(w) = &self.writer else { return Err("no indexer writer lock: refusing to commit".to_string()) };
+        let lost = |e: Error| format!("indexer writer lock lost: ownership cannot be checked: {e}");
+        sqlx::query("SELECT pg_advisory_xact_lock_shared($1)").bind(WRITE_FENCE_ID).execute(&mut *tx).await.map_err(lost)?;
+        let owned: bool = sqlx::query_scalar(OWNER_SQL)
+            .bind(w.pid)
+            .bind(w.backend_start_us)
+            .bind(WRITER_LOCK_ID)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(lost)?;
+        if owned { Ok(()) } else { Err("indexer writer lock lost: refusing to commit".to_string()) }
+    }
+
+    /// The server pid of the writer lock session, if held.
+    pub fn writer_session_pid(&self) -> Option<i32> {
+        self.writer.as_ref().map(|w| w.pid)
     }
 
     pub fn pool(&self) -> &Pool<Postgres> {
