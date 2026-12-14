@@ -14,6 +14,12 @@ _logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 1024 * 1024 * 1024  # 1GB
 
+# HTTP/2 keepalive on the async (subscription) channel: a stream whose connection stops carrying anything, while TCP
+# stays open, ends after an unanswered ping instead of waiting forever, so the follower clears /ready and subscribes
+# again. The node answers pings at the HTTP/2 layer, so a quiet chain with no blocks keeps its subscription.
+KEEPALIVE_TIME_MS = 20_000
+KEEPALIVE_TIMEOUT_MS = 10_000
+
 
 
 def _to_dict(message):
@@ -40,6 +46,10 @@ class KaspadThread(object):
                                                      options=[
                                                          ('grpc.max_send_message_length', MAX_MESSAGE_LENGTH),
                                                          ('grpc.max_receive_message_length', MAX_MESSAGE_LENGTH),
+                                                         ('grpc.keepalive_time_ms', KEEPALIVE_TIME_MS),
+                                                         ('grpc.keepalive_timeout_ms', KEEPALIVE_TIMEOUT_MS),
+                                                         # the client sends nothing after subscribing: keep pinging
+                                                         ('grpc.http2.max_pings_without_data', 0),
                                                      ])
         else:
             self.channel = grpc.insecure_channel(f'{kaspad_host}:{kaspad_port}',
