@@ -35,7 +35,7 @@ export function DagMetrics({snapshot,status,lastSupply}:DagState) {
     <LiveMetric label="Indexed supply" value={supplyValue === undefined ? "—" : formatIndexedSupply(supplyValue).replace(/ QASPA$/, "")}
       detail={supplyDetail} testId="dag-supply"/>
     <LiveMetric label="Indexed BPS" value={snapshot?.indexedBps === undefined ? "—" : snapshot.indexedBps.toFixed(2)}
-      detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Sampled indexed blocks/s · " + countTime} testId="dag-bps"/>
+      detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Rolling indexed blocks/s · " + countTime} testId="dag-bps"/>
   </dl>;
 }
 
