@@ -933,3 +933,116 @@ async fn an_owed_block_no_endpoint_serves_by_hash_still_stops_the_page() {
     assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(hex_of(7)));
     db.drop().await;
 }
+
+/// Verified endpoints in rotation for the owed-block lookup, as `PoolSource::block` sees them: each attempt is the next
+/// endpoint's `getBlock` answer (cycling), classified by the production `body_answer` and rotated by the production
+/// `block_with_failover`. Pages come by low hash from `pages` (none lists the owed block).
+struct LookupRotation {
+    pages: Vec<GetBlocksResponse>,
+    answers: Vec<(&'static str, Result<RpcBlock, String>, bool)>,
+    next: usize,
+    asked: Arc<Mutex<Vec<&'static str>>>,
+    lows: Arc<Mutex<Vec<RpcHash>>>,
+}
+
+impl RawSource for LookupRotation {
+    async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
+        self.lows.lock().unwrap().push(low);
+        Ok(self.pages.iter().find(|p| p.block_hashes[0] == low).cloned().unwrap_or_else(|| page(vec![full(low.as_bytes()[0])])))
+    }
+    async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
+        Ok(None)
+    }
+    async fn block(&mut self, hash: RpcHash) -> Result<Option<RpcBlock>, SourceLost> {
+        use simply_kaspa_indexer::blocks::fetch_blocks::{block_with_failover, body_answer};
+        block_with_failover(|| {
+            let (name, answer, connected) = self.answers[self.next % self.answers.len()].clone();
+            self.next += 1;
+            self.asked.lock().unwrap().push(name);
+            async move { body_answer(hash, answer, connected) }
+        })
+        .await
+    }
+}
+
+/// Review 4918153567 (P1): the owed block 7 (parent 6 stored, both pages omit it) is asked by hash. A answers header-only
+/// (then, in the second case, with a connected endpoint's error); the lookup must go on to B, which serves the full
+/// body: block 7 and its exact appearance are committed and the record clears. Then neither serves it (A error, B
+/// header-only): the lookup ends unsatisfied, nothing past the stored prefix is stored, the record and the walk's low
+/// hash are preserved. Fails on 7251520e (A's header-only answer or error ended the lookup: B was never asked).
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn the_owed_block_lookup_rotates_past_an_endpoint_without_its_body() {
+    let pay = tx(30, false, b"\x07", &[(5, 0)]);
+    let b7 = block(7, &[6], vec![tx(7, true, b"", &[]), pay]);
+    let pages = vec![page(vec![full(1), full(2), full(3), full(4)]), page(vec![full(4), full(5), full(6)])];
+    for a_answer in [Ok(header_only(b7.clone())), Err("cannot find header 0707".to_string())] {
+        let db = TestDb::new(Some(4)).await;
+        bind_at_one(&db).await;
+        restart_with(&db, healthy(pages.clone(), vec![]), fast(), 4).await.0.unwrap();
+        assert_eq!(stored(&db).await.len(), 6);
+        sqlx::query(
+            "INSERT INTO vars (key, value) VALUES ('raw_body_unavailable_block', $1) ON CONFLICT (key) DO UPDATE SET value = $1",
+        )
+        .bind(hex_of(7))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let run = |answers: Vec<(&'static str, Result<RpcBlock, String>, bool)>| {
+            let (asked, lows) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])));
+            let source = LookupRotation { pages: pages.clone(), answers, next: 0, asked: asked.clone(), lows: lows.clone() };
+            (source, asked, lows)
+        };
+
+        // both unavailable: A's answer, then B's header-only one, in rotation
+        let (source, asked, lows) = run(vec![("A", a_answer.clone(), true), ("B", Ok(header_only(b7.clone())), true)]);
+        let (result, _) = restart_source(&db, source, 3, &lows).await;
+        result.unwrap();
+        assert!(asked.lock().unwrap().contains(&"B"), "{:?}", asked.lock().unwrap());
+        assert_eq!(stored(&db).await.len(), 6);
+        assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(hex_of(7)));
+        assert!(lows.lock().unwrap().iter().all(|l| *l == h(1)), "{:?}", lows.lock().unwrap());
+
+        // B serves the full body: it is asked after A and its body is committed
+        let (source, asked, lows) = run(vec![("A", a_answer.clone(), true), ("B", Ok(b7.clone()), true)]);
+        let (result, _) = restart_source(&db, source, 3, &lows).await;
+        result.unwrap();
+        assert_eq!(asked.lock().unwrap()[..2], ["A", "B"]);
+        assert_eq!(stored(&db).await.len(), 7);
+        assert_eq!(appearances(&db, 30).await, vec![hex_of(7)]);
+        assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
+        db.drop().await;
+    }
+}
+
+/// `raw_pass` over any source until `lows` saw `polls` pages or the pass ended.
+async fn restart_source<S: RawSource + Send + 'static>(
+    db: &TestDb,
+    mut source: S,
+    polls: usize,
+    lows: &Arc<Mutex<Vec<RpcHash>>>,
+) -> (Result<(), RawError>, ()) {
+    let signal = SignalHandler::new();
+    let w = writer(db).await;
+    let task = {
+        let signal = signal.clone();
+        tokio::spawn(async move {
+            simply_kaspa_indexer::blocks::fetch_blocks::raw_pass(
+                &mut source,
+                &w,
+                &mapper(),
+                &signal,
+                fast(),
+                &tokio::sync::Notify::new(),
+            )
+            .await
+        })
+    };
+    let t = Instant::now();
+    while lows.lock().unwrap().len() < polls && !task.is_finished() {
+        assert!(t.elapsed() < Duration::from_secs(10), "fewer than {polls} polls");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    signal.request_shutdown();
+    (task.await.unwrap(), ())
+}

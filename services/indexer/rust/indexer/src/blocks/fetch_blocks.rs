@@ -277,9 +277,9 @@ impl RawWalk {
         let stored = if unlisted.is_empty() { HashSet::new() } else { bodies.stored(&unlisted).await? };
         let mut served: Vec<RpcBlock> = vec![];
         for hash in unlisted.into_iter().filter(|h| !stored.contains(h)) {
-            match source.block(hash).await? {
-                Some(b) if b.header.hash == hash && b.verbose_data.is_some() && !body_unavailable(&b) => served.push(b),
-                _ => {}
+            // `block` rotates verified endpoints until one serves the full body; this re-check also guards test sources
+            if let Ok(b) = body_answer(hash, source.block(hash).await?.ok_or_else(String::new), true) {
+                served.push(b);
             }
         }
         let (mut ready, mut queued) = (Vec::<RpcBlock>::new(), HashSet::<RpcHash>::new());
@@ -436,6 +436,48 @@ where
     })
 }
 
+/// One verified endpoint's answer to `getBlock(hash, include_transactions)` for an owed block (review 4918153567; #55
+/// `complete=` predicate). Only the full body of exactly that block is an answer: a wrong hash, missing verbose data,
+/// a header-only block, an empty body or a connected endpoint's error (e.g. an unknown block on a pruned or different
+/// endpoint) is `Rejected`, so the next attempt asks another verified endpoint; a transport failure is `Transport`.
+/// getBlock has no request error another endpoint would repeat (the hash is typed), so no error is deterministic here.
+pub fn body_answer(hash: RpcHash, answer: Result<RpcBlock, String>, connected: bool) -> Result<RpcBlock, Attempt> {
+    match answer {
+        Ok(b) if b.header.hash == hash && b.verbose_data.is_some() && !body_unavailable(&b) => Ok(b),
+        Ok(b) => Err(Attempt::Rejected(format!("served block {} for {hash} without its full body", b.header.hash))),
+        Err(e) if connected => Err(Attempt::Rejected(e)),
+        Err(e) => Err(Attempt::Transport(e)),
+    }
+}
+
+/// The owed-block lookup with the bounded endpoint rotation of `with_failover`: the first full body any attempt
+/// returns, or `None` once the attempts were refused (no verified endpoint served the body: the obligation stays and
+/// the page stays stopped, fail closed). A transport-only failure or no admitted endpoint is a lost source.
+pub async fn block_with_failover<F, Fut>(mut attempt: F) -> Result<Option<RpcBlock>, SourceLost>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<RpcBlock, Attempt>>,
+{
+    let refused = std::sync::atomic::AtomicBool::new(false);
+    let result = with_failover("getBlock", || {
+        let pending = attempt();
+        let refused = &refused;
+        async move {
+            let result = pending.await;
+            if matches!(result, Err(Attempt::Rejected(_))) {
+                refused.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            result
+        }
+    })
+    .await;
+    match result {
+        Ok(block) => Ok(Some(block)),
+        Err(_) if refused.into_inner() => Ok(None),
+        Err(lost) => Err(lost),
+    }
+}
+
 /// The walk's source: the admitted connection pool (every connection verified on itself, I1.2), and the endpoints
 /// that served the current page (`page_elsewhere`).
 pub struct PoolSource(pub Pool<KaspadManager>, Vec<usize>);
@@ -498,13 +540,19 @@ impl RawSource for PoolSource {
     }
 
     async fn block(&mut self, hash: RpcHash) -> Result<Option<RpcBlock>, SourceLost> {
-        with_failover("getBlock", || async {
+        block_with_failover(|| async {
             let node = self.node().await?;
-            match node.get_block(hash, true).await {
-                Ok(block) => Ok(Some(block)),
-                // this endpoint does not serve it (an error answer, e.g. unknown block): no body, the page stays stopped
-                Err(_) if node.is_connected() => Ok(None),
-                Err(e) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
+            let answer = node.get_block(hash, true).await.map_err(|e| e.to_string());
+            match body_answer(hash, answer, node.is_connected()) {
+                Err(Attempt::Rejected(e)) => {
+                    // this verified endpoint does not serve the body: the next attempt goes to another one (as getBlocks)
+                    self.0.manager().retire(&node);
+                    let node = Object::take(node);
+                    node.client.disconnect().await.ok();
+                    Err(Attempt::Rejected(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch)))
+                }
+                Err(Attempt::Transport(e)) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
+                other => other,
             }
         })
         .await
