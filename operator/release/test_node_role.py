@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Hermetic tests for build-node-role.py and verify-node-role.sh; no cargo, standard library only.
 
-  python3 operator/release/test_node_role.py        (from anywhere; `python3 -m unittest` with this path would
+  python3 operator/release/test_node_role.py        (from the repository root; from elsewhere pass the script's
+                                                    absolute path. `python3 -m unittest` with this path would
                                                     import the directory `operator` and clash with the stdlib module)
 
 The artifact is built from a temporary git repository holding copies of the genesis/profile sources plus synthetic
