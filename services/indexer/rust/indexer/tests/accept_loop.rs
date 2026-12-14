@@ -265,6 +265,12 @@ async fn a_wake_up_during_a_pass_is_kept_not_dropped() {
         wake.notify_one(); // raw commits while the pass waits on its RPC: coalesced into one more pass
     }
     gate.notify_one();
+    // exactly one more pass: wait (bounded) for it, then make sure no third one follows (the bound only absorbs a
+    // loaded machine; a dropped wake-up never reaches 2)
+    let t = std::time::Instant::now();
+    while chain.calls.load(Ordering::SeqCst) < 2 && t.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(chain.calls.load(Ordering::SeqCst), 2);
     task.abort();
