@@ -9,6 +9,7 @@ import Card from "./layout/Card";
 import { balanceLabel } from "./utils/indexState";
 import { useRetainedSupply } from "./hooks/useRetainedSupply";
 import { knownProfile } from "./utils/qaspa";
+import { reconcileMiningPayout, type RetainedPayout } from "./utils/miningPayout";
 import numeral from "numeral";
 import { useEffect, useRef, useState } from "react";
 
@@ -38,13 +39,12 @@ const Dashboard = () => {
   const allowRetained = fundsClaim || (!!identity && (state === "stale" || state === "node_unavailable" || state === "unavailable"));
   const supply = useRetainedSupply(identity, fundsClaim, allowRetained, current);
   const dag = useExplorerDag(identity && profile ? coverage?.history_start_hash : undefined);
-  const latestPayout = dag.snapshot?.transactions?.find(tx => tx.kind === "mining_reward" && tx.accepted && tx.outputTotalSompi !== null);
-  const [lastPayout, setLastPayout] = useState<{ genesis: string; sompi: string } | null>(null);
+  const payoutRows = dag.snapshot?.transactions;
+  const [lastPayout, setLastPayout] = useState<RetainedPayout | null>(null);
   useEffect(() => {
-    if (!identity || !coverage?.history_start_hash) { setLastPayout(null); return; }
-    if (latestPayout?.outputTotalSompi != null) setLastPayout({ genesis: coverage.history_start_hash, sompi: latestPayout.outputTotalSompi });
-  }, [identity, coverage?.history_start_hash, latestPayout?.id, latestPayout?.outputTotalSompi]);
-  const payout = latestPayout?.outputTotalSompi ?? (lastPayout?.genesis === coverage?.history_start_hash ? lastPayout?.sompi : undefined);
+    setLastPayout(previous => reconcileMiningPayout(identity, previous, payoutRows));
+  }, [identity, payoutRows]);
+  const payout = reconcileMiningPayout(identity, lastPayout, payoutRows)?.sompi;
   const graphBlocks = dag.graph?.blocks ?? dag.snapshot?.blocks ?? [];
   const liveRows = graphBlocks.slice(0, 8);
   const indexedByHash = new Map((blocks ?? []).map(block => [block.hash, block]));
