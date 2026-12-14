@@ -309,28 +309,57 @@ runbook_step() {
     return "$rc"
 }
 
-# kill_tree <pid>: SIGTERM to that process and all its descendants (children first)
-kill_tree() {
+# stop_tree <pid>: freezes that process and its descendants with SIGSTOP, parents before their children, and prints
+# their pids. A stopped process can neither fork nor exit, so the list is complete and stays valid until resumed.
+stop_tree() {
     local child
-    for child in $(pgrep -P "$1"); do kill_tree "$child"; done
-    kill "$1" 2>/dev/null || true
+    kill -STOP "$1" 2>/dev/null || return 0
+    echo "$1"
+    for child in $(pgrep -P "$1"); do stop_tree "$child"; done
+}
+
+# tree_alive <pid...>: succeeds while one of those processes has not exited (a zombie counts as exited)
+tree_alive() {
+    local state
+    for state in $(ps -o stat= -p "$*" 2>/dev/null); do
+        case $state in Z*) ;; *) return 0 ;; esac
+    done
+    return 1
+}
+
+# kill_tree <pid> [grace seconds]: ends that process and all its descendants in bounded time, signalling only them:
+# the tree is frozen and listed (stop_tree), sent SIGTERM and resumed, given <grace> seconds (default 5) to exit;
+# whatever still runs then is frozen and listed again (with any child forked meanwhile) and sent SIGKILL. Fails when a
+# process of the tree is still alive 2 seconds after SIGKILL (uninterruptible sleep); it never waits longer.
+kill_tree() {
+    local grace=${2:-5} pid i
+    local -a pids
+    mapfile -t pids < <(stop_tree "$1")
+    [ "${#pids[@]}" != 0 ] || return 0
+    { kill -TERM "${pids[@]}"; kill -CONT "${pids[@]}"; } 2>/dev/null || true
+    for ((i = 0; i < grace * 10; i++)); do tree_alive "${pids[@]}" || return 0; sleep 0.1; done
+    mapfile -t pids < <(for pid in "${pids[@]}"; do stop_tree "$pid"; done)
+    [ "${#pids[@]}" = 0 ] || kill -KILL "${pids[@]}" 2>/dev/null || true
+    for ((i = 0; i < 20; i++)); do tree_alive "${pids[@]}" || return 0; sleep 0.1; done
+    echo "probe process(es) ${pids[*]} still alive after SIGKILL" >&2
+    return 1
 }
 
 # wait_until <seconds> <description> <command...>: retries the probe (a command or a function) once a second until it
 # succeeds, for <seconds> in all. Each probe is bounded by the time left: a probe still running at the deadline (a
-# listener that accepts but never answers, a stuck RPC) is ended with its children, so the caller always gets its
-# timeout.
+# listener that accepts but never answers, a stuck RPC, one that ignores SIGTERM) is ended with its descendants by
+# kill_tree, within its grace period, and the caller gets its timeout; never a success after the deadline.
 wait_until() {
     local t=$1 d=$2 end pid
     shift 2
     end=$((SECONDS + t))
     while [ "$SECONDS" -lt "$end" ]; do
-        "$@" >/dev/null 2>&1 &
+        "$@" >/dev/null 2>&1 </dev/null &
         pid=$!
         while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.1; done
         if kill -0 "$pid" 2>/dev/null; then
-            kill_tree "$pid"
-            wait "$pid" 2>/dev/null || true
+            # wait reaps the probe only once it has exited; a probe kill_tree could not end is left, never awaited
+            if kill_tree "$pid"; then wait "$pid" 2>/dev/null || true; fi
             break
         fi
         wait "$pid" && return 0

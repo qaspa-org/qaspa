@@ -533,10 +533,10 @@ class WaitUntilBoundsEachProbe(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.home, ignore_errors=True)
 
-    def ops(self, script):
+    def ops(self, script, timeout=60):
         start = time.monotonic()
         r = subprocess.run(["bash", "-euo", "pipefail", "-c", f'. "{HERE / "ops.sh"}"; {script}'], env=self.env,
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=timeout)
         return r, time.monotonic() - start
 
     def test_silent_listener_times_out_on_time(self):
@@ -561,6 +561,35 @@ class WaitUntilBoundsEachProbe(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertFalse(Path(f"/proc/{pid}").exists(), "the probe's child outlived wait_until")
+
+    def test_probe_that_ignores_sigterm_is_ended_within_a_bounded_grace(self):
+        """A non-cooperative probe (it and its child ignore SIGTERM; the child keeps forking) is ended with SIGKILL
+        after kill_tree's grace period. Before, wait_until sent SIGTERM and then waited for it without bound. A
+        sibling of the probe in the same process group (started by the same shell) is never signalled."""
+        inner, sibling = self.home / "inner.pid", self.home / "sibling.pid"
+        script = (f'sleep 300 >/dev/null 2>&1 & echo $! >"{sibling}"; '
+                  f'stubborn() {{ trap "" TERM; sh -c \'trap "" TERM; echo $$ >"$0"; while :; do sleep 1; done\' '
+                  f'"{inner}"; }}; wait_until 2 stubborn stubborn')
+        try:
+            r, took = self.ops(script, timeout=30)
+        except subprocess.TimeoutExpired:
+            r = None
+        sibling_pid = int(sibling.read_text())
+        self.addCleanup(subprocess.run, ["kill", str(sibling_pid)], capture_output=True)
+        inner_pid = int(inner.read_text())
+        self.addCleanup(subprocess.run, ["kill", "-KILL", str(inner_pid)], capture_output=True)
+        self.assertIsNotNone(r, "wait_until blocked past its deadline on a probe that ignores SIGTERM")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("timeout after 2s waiting for stubborn", r.stderr)
+        self.assertLess(took, 2 + 5 + 4, "deadline + kill_tree grace + margin")
+        for _ in range(50):
+            if not Path(f"/proc/{inner_pid}").exists():
+                break
+            time.sleep(0.1)
+        self.assertFalse(Path(f"/proc/{inner_pid}").exists(), "the probe's child outlived wait_until")
+        # the sibling is alive and was neither stopped nor killed
+        state = Path(f"/proc/{sibling_pid}/stat").read_text().rsplit(") ", 1)[1].split()[0]
+        self.assertEqual(state, "S", "an unrelated process was signalled")
 
     def test_probe_that_succeeds_later_returns_at_once(self):
         r, took = self.ops(f'n=0; probe() {{ echo x >>"$QASPA_HOME/tries"; [ "$(wc -l <"$QASPA_HOME/tries")" -ge 3 ]; }}; '
