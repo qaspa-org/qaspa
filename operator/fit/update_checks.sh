@@ -6,7 +6,11 @@
 # A and B are different real commits (A = B's parent). Negative cases use artifacts re-sealed from a B extraction
 # with operator/release/build-node-role.py reseal (NEGATIVE TESTS ONLY); case 4 is a SYNTHETIC failing B whose
 # kaspad is a copy of /usr/bin/false; case 5c adds the test-only QASPA_OPERATOR_FAULT=restore-a-start to it (A's start
-# fails during the recovery); 5d/8 set up and start the Bridge on A, then observe it across the update. Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
+# fails during the recovery) and, while that recovery is unresolved, checks that ordinary node requests are refused and
+# that a SIMULATED B unit (labelled) is skipped by the unit's activation check; 5d/8 set up and start the Bridge on A,
+# then observe it across the update; 9 interrupts an update B -> A with the test-only QASPA_OPERATOR_FAULT=switched and
+# checks that ordinary requests (CLI, the Cockpit page's detached call, config set) are refused until the same update
+# resumes. Each case records JSON lines in $EVIDENCE/update-checks.jsonl and a PASS/FAIL
 # line in $EVIDENCE/update-checks.log; the first failure stops the script. Only this run's scratch dirs are removed;
 # nothing under /opt/qaspa is deleted. While QASPA_FIT_RUN_DIR is set, every scratch dir is recorded in the run
 # manifest (Goal §5) right after creation and released when this script removes it, so a job that stops here is still
@@ -246,6 +250,52 @@ expect_refused_unchanged() { # CASE TARGET-COMMIT MESSAGE-SUBSTRING BEFORE-FINGE
     ! present "$NODE_BINS/$2" || fail "$1: $NODE_BINS/$2 was created"
     ! present "$STATE/staging/$2" || fail "$1: $STATE/staging/$2 was left behind"
 }
+# gate_refused CASE STAGE RESUME-COMMIT: during an unresolved transition (review 4915053575) the ordinary node requests
+# are refused under the lock and recorded (exit 3) with the same-artifact guidance: CLI act start and act restart, the
+# Cockpit page's call (act restart --op-id ID --detach, its receipt followed with op --id), config set without and with
+# --restart (the saved revision unchanged); status (showing the transition), journal and config show still answer.
+# The caller compares the fingerprint around it.
+gate_refused() {
+    local a id msg rev with
+    for a in start restart; do
+        run sudo -n "$H" act "$a" --op-id "$(new_id)"
+        msg=$(field operation.message <<<"$out")
+        obs "$1" step "act-$a" exit "$code" result "$(tail -n 1 <<<"$out")"
+        [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] && [[ "$msg" == *"update.stage=$2"* ]] \
+            && [[ "$msg" == *"$a is refused"* ]] && [[ "$msg" == *"--expect-commit $3"* ]] \
+            || fail "$1: CLI act $a during update.stage=$2 was not refused: $code $out"
+    done
+    id=$(new_id)
+    run sudo -n "$H" act restart --op-id "$id" --detach
+    obs "$1" step cockpit-restart-submit exit "$code" result "$(tail -n 1 <<<"$out")"
+    [ "$code" = 0 ] || [ "$code" = 3 ] || fail "$1: the Cockpit page's detached restart submission: $code $out"
+    for _ in $(seq 1 60); do
+        run "$H" op --id "$id"
+        [ "$(field operation.state <<<"$out")" = final ] && break
+        sleep 1
+    done
+    msg=$(field operation.message <<<"$out")
+    obs "$1" step cockpit-restart-receipt exit "$code" result "$(tail -n 1 <<<"$out")"
+    [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] && [[ "$msg" == *"update.stage=$2"* ]] \
+        && [[ "$msg" == *"--expect-commit $3"* ]] || fail "$1: the Cockpit page's detached restart was not refused: $code $out"
+    rev=$("$H" config show | field revision)
+    for with in no yes; do
+        local restart=()
+        [ "$with" = yes ] && restart=(--restart)
+        run sudo -n "$H" config set maxinpeers=18 --base-revision "$rev" "${restart[@]}" --op-id "$(new_id)"
+        msg=$(field operation.message <<<"$out")
+        obs "$1" step "config-set-restart-$with" exit "$code" result "$(tail -n 1 <<<"$out")"
+        [ "$code" = 3 ] && [ "$(field operation.outcome <<<"$out")" = refused ] && [[ "$msg" == *"update.stage=$2"* ]] \
+            && [[ "$msg" == *"a settings change"*"is refused"* ]] || fail "$1: config set (restart: $with) was not refused: $code $out"
+    done
+    [ "$("$H" config show | field revision)" = "$rev" ] || fail "$1: the settings revision moved"
+    run "$H" status
+    [ "$code" = 0 ] && [ "$(field install.update.stage <<<"$out")" = "$2" ] || fail "$1: status during update.stage=$2: $code"
+    run "$H" journal --lines 5
+    [ "$code" = 0 ] || fail "$1: journal during update.stage=$2: $code $out"
+    run "$H" config show
+    [ "$code" = 0 ] && [ -n "$(field revision <<<"$out")" ] || fail "$1: config show during update.stage=$2: $code $out"
+}
 
 # --- 0. baseline ----------------------------------------------------------------------------------
 wait_identity baseline A
@@ -371,8 +421,16 @@ pass "5) rerunning the same operation ID returns 'existing' and starts nothing; 
 # --- 5b. interrupted switch, then a retry that fails (review of ddad64ba, P1-3): actual A is restored ---------
 if [ "$(active)" != active ]; then
     run sudo -n "$H" act start --op-id "$(new_id)"
-    obs retry-fails step start-before-retry exit "$code" result "$(tail -n 1 <<<"$out")"
-    [ "$code" = 0 ] && [ "$(active)" = active ] || fail "5b) CLI start after the interruption: $code $out"
+    obs retry-fails step start-before-retry exit "$code" result "$(tail -n 1 <<<"$out")" instance "$(sudo -n cat "$INSTANCE")"
+    if [ -n "$(sudo -n cat "$INSTANCE" | field update)" ]; then
+        # Review 4915053575: the helper refuses an ordinary start across the unfinished switch (it would run B unverified).
+        [ "$code" = 3 ] && [[ "$(field operation.message <<<"$out")" == *"start is refused"* ]] \
+            || fail "5b) CLI start during the unfinished switch was not refused: $code $out"
+        # SIMULATED (labelled): a start outside the helper, as a boot would do, so that the failing retry has a running unit.
+        sudo -n systemctl start "$UNIT" || true
+        settle retry-fails
+    fi
+    [ "$(active)" = active ] || fail "5b) start after the interruption: $code $out; unit $(active)"
 fi
 unit_points=$(grep -o "$NODE_BINS/[0-9a-f]*/kaspad" "$UNIT_FILE" | head -n 1)
 prev_points=$(sudo -n grep -o "$NODE_BINS/[0-9a-f]*/kaspad" "$STATE/unit.prev" | head -n 1 || true)
@@ -441,6 +499,38 @@ msg="$(field message <<<"$out") $(field operation.message <<<"$out")"
 [ "$(sudo -n find "$STATE/staging" -mindepth 1 -printf '%p %T@\n' 2>/dev/null | sort)" = "$staging_before" ] \
     || fail "5c) the refused update changed $STATE/staging"
 pass "5c) while the recovery is unresolved, a same-A reinstall ('unfinished (stage restoring)') and an update to the real B ('recovery of A is unresolved') are refused (exit 3); record, unit and data unchanged"
+# Review 4915053575: while the recovery is unresolved, ordinary node requests are refused with the same-B guidance; a stop
+# of the stopped unit still answers (nothing to do).
+before=$(fingerprint)
+gate_refused unresolved-recovery restoring "$synthetic"
+run sudo -n "$H" act stop --op-id "$(new_id)"
+obs unresolved-recovery step act-stop exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "5c) act stop during the unresolved recovery: $code $out"
+[ "$(fingerprint)" = "$before" ] || fail "5c) a refused request changed A: $(diff <(echo "$before") <(fingerprint) || true)"
+pass "5c) while the recovery is unresolved, CLI act start/restart, the Cockpit page's detached restart and config set (with and without --restart) are refused (exit 3, update.stage=restoring, --expect-commit of the synthetic B); act stop, status, journal and config show answer; record, unit, settings and invocation unchanged"
+# Review 6329495519 (b), SIMULATED power-loss point (labelled): the record at restoring while the installed unit is still
+# the failed B's, as after a power loss before A's unit was written back. A start without any helper request (what the
+# boot does for the enabled unit) must be skipped by the unit's activation check: B does not run, and the skip is not a
+# failure that Restart= would repeat.
+sudo -n sed -i "s|$NODE_BINS/$A_COMMIT/|$NODE_BINS/$synthetic/|g" "$UNIT_FILE"
+sudo -n systemctl daemon-reload
+[[ "$(exec_path)" == "$NODE_BINS/$synthetic/"* ]] || fail "5c) the simulated B unit did not take effect: $(exec_path)"
+grep -qx "ExecCondition=$NODE_BINS/$synthetic/qaspa-operator activation-check --node-bin $NODE_BINS/$synthetic" "$UNIT_FILE" \
+    || fail "5c) the unit has no activation check: $(grep '^Exec' "$UNIT_FILE")"
+main_start=$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)
+since=$(date '+%Y-%m-%d %H:%M:%S')
+set +e; sudo -n systemctl start "$UNIT"; start_code=$?; set -e
+sleep 7 # longer than RestartSec=5: an automatic restart would be queued or running by now
+settle activation-check
+result=$(systemctl show "$UNIT" -p Result --value)
+journal=$(sudo -n journalctl -u "$UNIT" --since "$since" -o cat --no-pager | tail -n 20)
+obs activation-check simulated true start_exit "$start_code" active "$(active)" result "$result" \
+    restarts "$(systemctl show "$UNIT" -p NRestarts --value)" main_start "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" journal "$journal"
+[ "$(active)" = inactive ] && [ "$result" = exec-condition ] \
+    && [ "$(systemctl show "$UNIT" -p ExecMainStartTimestampMonotonic --value)" = "$main_start" ] \
+    && [[ "$journal" == *"update.stage=restoring"* ]] \
+    || fail "5c) a start of the B unit during the unresolved recovery was not skipped: $(active) result $result, journal: $journal"
+pass "5c) SIMULATED power-loss point (installed unit still the failed B's, record at restoring): a start without a helper request is skipped by the unit's ExecCondition (inactive and settled after longer than RestartSec, Result=exec-condition, no main process started, refusal in the journal)"
 # The retry without the fault: update to the same synthetic B with a new ID only restores A, verifies it, then clears.
 [ "$(sudo -n cat "$INSTANCE" | field update.stage)" = restoring ] || fail "5c) the transition was cleared before the retry"
 run sudo -n "$H" update --artifact "$syn_tar" --expect-seal "$syn_seal" --expect-commit "$synthetic" --op-id "$(new_id)"
@@ -605,3 +695,40 @@ obs bridge-after-update step after-restart binary "$sb" invocation "$(bridge_inv
     && [ "$(field state <<<"$sb")" = current ] && [ "$(field restart_required <<<"$sb")" = false ] \
     || fail "8) after the manual restart: $sb"
 pass "8) after the manual restart (act restart --service bridge, new invocation $(bridge_inv)) next start and running are both node-bin/B's sealed stratum-bridge (sha $B_BRIDGE), state current"
+
+# --- 9. interrupted switch: ordinary requests do not bypass it (review 4915053575) ---------------------------------
+# The test-only QASPA_OPERATOR_FAULT=switched ends an update right after `switched`: record at update.stage=switching, the
+# target's node-bin placed and its unit rendered and loaded, the running process unchanged (the lock is released by the
+# exit). Ordinary lifecycle and settings requests must not start the switched unit or return succeeded on RPC identity
+# alone; the update to the same artifact then completes with its own checks. B is installed after 6-8, so the update
+# goes B -> A (A's node-bin is already placed and is verified again).
+A_ABS=$(cd "$(dirname "$A_TAR")" && pwd)/$(basename "$A_TAR")
+settle switched
+wait_identity switched-before B
+run sudo -n env QASPA_OPERATOR_FAULT=switched "$H" update --artifact "$A_ABS" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" --op-id "$(new_id)"
+inst=$(sudo -n cat "$INSTANCE")
+running=$(sudo -n readlink "/proc/$(systemctl show "$UNIT" -p MainPID --value)/exe")
+obs switched step fault exit "$code" instance "$inst" exec "$(exec_path)" running "$running"
+[ "$code" = 70 ] && [ "$(field artifact.commit <<<"$inst")/$(field update.stage <<<"$inst")/$(field update.to <<<"$inst")" = "$B_COMMIT/switching/$A_COMMIT" ] \
+    && [[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] && [ "$running" = "$NODE_BINS/$B_COMMIT/kaspad" ] \
+    || fail "9) update B -> A interrupted at switched: exit $code, record $inst, unit $(exec_path), running $running"
+pass "9) update B -> A interrupted at switched (test-only fault, exit 70): record B at update.stage=switching to A, installed unit starts node-bin/A, B still running"
+before=$(fingerprint)
+gate_refused switched switching "$A_COMMIT"
+running=$(sudo -n readlink "/proc/$(systemctl show "$UNIT" -p MainPID --value)/exe")
+[ "$(fingerprint)" = "$before" ] && [ "$running" = "$NODE_BINS/$B_COMMIT/kaspad" ] \
+    && [ "$(sudo -n cat "$INSTANCE" | field update.stage)" = switching ] \
+    || fail "9) a refused request changed the host: $(diff <(echo "$before") <(fingerprint) || true), running $running"
+pass "9) during the interrupted switch CLI act start/restart, the Cockpit page's detached restart and config set (with and without --restart) are refused (exit 3, update.stage=switching, --expect-commit A); no new invocation, record still at switching, node.env and unit unchanged, B still running; status, journal and config show answer"
+run sudo -n "$H" update --artifact "$A_ABS" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" --op-id "$(new_id)"
+obs switched step resume exit "$code" result "$(tail -n 1 <<<"$out")"
+[ "$code" = 0 ] && [ "$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = final/succeeded ] \
+    || fail "9) the update to the same artifact after the interrupted switch: $code $out"
+settle switched-resume
+wait_identity switched-resume A
+inst=$(sudo -n cat "$INSTANCE")
+[ "$(field artifact.commit <<<"$inst")" = "$A_COMMIT" ] && [ "$(field previous_artifact.commit <<<"$inst")" = "$B_COMMIT" ] \
+    && [ -z "$(field update <<<"$inst")" ] && [[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] \
+    && [ "$(readlink -f /usr/local/bin/qaspa-operator)" = "$NODE_BINS/$A_COMMIT/qaspa-operator" ] \
+    || fail "9) after the resumed update: record $inst, unit $(exec_path), helper link $(readlink -f /usr/local/bin/qaspa-operator)"
+pass "9) the update to the same artifact with a new ID completed the switch with its own checks ('$(field operation.message <<<"$out" | cut -c1-120)'): sealed A running with identity match, record A with previous B and no transition, helper link A"
