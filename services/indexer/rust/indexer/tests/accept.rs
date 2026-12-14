@@ -8,9 +8,11 @@ use common::chain::{h, hex_of};
 use common::plan::*;
 use kaspa_rpc_core::RpcHash;
 use simply_kaspa_database::client::KaspaDbClient;
-use simply_kaspa_indexer::blocks::fetch_blocks::SourceLost;
+use simply_kaspa_indexer::blocks::fetch_blocks::{Attempt, SourceLost};
 use simply_kaspa_indexer::vars::set_coverage;
-use simply_kaspa_indexer::virtual_chain::fetch_virtual_chain::{ChainAnswer, ChainDelta, ChainSource, DbChain, fetch_delta};
+use simply_kaspa_indexer::virtual_chain::fetch_virtual_chain::{
+    ChainAnswer, ChainDelta, ChainSource, DbChain, chain_with_failover, fetch_delta,
+};
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::{Applied, MAX_ACCEPTED_BLOCKS_PER_BATCH, apply_answer, apply_delta};
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -285,6 +287,77 @@ async fn a_conflicting_reorg_to_an_unfetched_block_keeps_money_but_is_not_ready_
     let new_chain: &[(u8, &[u8])] = &[(B1, &[]), (B2, &[CB1]), (B3, &[PAY]), (B4B, &[CONFLICT])];
     assert_eq!(state(&db).await, clean(&[B1, B2, B3, B4, B4B], new_chain).await);
     db.drop().await;
+}
+
+/// Verified endpoints in rotation, as `PoolSource::chain_from` sees them: each attempt is the next endpoint's answer.
+struct Rotation {
+    answers: std::collections::VecDeque<Result<ChainAnswer, Attempt>>,
+    asked: usize,
+}
+
+impl ChainSource for Rotation {
+    async fn chain_from(&mut self, _start: RpcHash) -> Result<ChainAnswer, SourceLost> {
+        chain_with_failover(|| {
+            self.asked += 1;
+            let answer = self.answers.pop_front().expect("asked more often than the rotation allows");
+            async move { answer }
+        })
+        .await
+    }
+}
+
+fn rotation(answers: Vec<Result<ChainAnswer, Attempt>>) -> Rotation {
+    Rotation { answers: answers.into(), asked: 0 }
+}
+
+/// Review 4915100573: A answers on its live connection with the producer's transitional-IBD refusal, B serves the
+/// delta: acceptance is applied once, from B, equal to a clean replay. When every endpoint refuses, the refusal is the
+/// answer (bounded, 3 attempts): no money or cursor changes and the coverage names it, never an empty delta. A
+/// deterministic error (an unknown start) is returned at once, without rotation. Fails before the fix: A's refusal
+/// was the outer answer of the first attempt, so B was never asked and nothing was applied.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_temporary_acceptance_refusal_rotates_to_another_verified_endpoint() {
+    let ibd = || {
+        let e = kaspa_rpc_core::RpcError::from(kaspa_rpc_core::RpcError::ConsensusInTransitionalIbdState.to_string());
+        Err(Attempt::Rejected(format!("kaspad A (epoch 1): {e}")))
+    };
+    let (db, w) = bound().await;
+    ingest(&w, &[B1, B2, B3, B4]).await;
+    let mut node = rotation(vec![ibd(), Ok(Ok(accepted(PAY_CHAIN, &[])))]);
+    assert!(accept_with(&db, &w, &mut node).await.is_ok());
+    assert_eq!(node.asked, 2);
+    let applied = state(&db).await;
+    assert_eq!(applied, clean(&[B1, B2, B3, B4], PAY_CHAIN).await);
+    assert_eq!(incomplete(&db).await, "");
+
+    // every endpoint refuses: bounded, fail closed, nothing applied
+    let mut node = rotation(vec![ibd(), ibd(), ibd()]);
+    let answer = accept_with(&db, &w, &mut node).await;
+    assert!(matches!(&answer, Err(e) if e.contains("transitional ibd state")), "{answer:?}");
+    assert_eq!(node.asked, 3);
+    assert_eq!(state(&db).await, applied);
+    assert_eq!(incomplete(&db).await, "acceptance_rpc_unavailable");
+
+    // a deterministic node error is that node's answer: no rotation, no money
+    let mut node = rotation(vec![Ok(Err("kaspad A (epoch 1): block 0303 is not in the chain".into()))]);
+    assert!(accept_with(&db, &w, &mut node).await.is_err());
+    assert_eq!((node.asked, state(&db).await), (1, applied.clone()));
+
+    // the next pass from the durable cursor B3 applies B4 exactly once
+    let mut node = rotation(vec![ibd(), Ok(Ok(accepted(&[(B4, &[SPEND])], &[])))]);
+    assert!(accept_with(&db, &w, &mut node).await.is_ok());
+    assert_eq!(state(&db).await, clean(&[B1, B2, B3, B4], SPEND_CHAIN).await);
+    assert_eq!(incomplete(&db).await, "");
+    db.drop().await;
+}
+
+/// One acceptance pass through `source` from the durable cursor; returns the answer it applied.
+async fn accept_with<S: ChainSource>(db: &TestDb, w: &KaspaDbClient, source: &mut S) -> ChainAnswer {
+    let before = cursor(db).await;
+    let answer = fetch_delta(source, &DbChain(w), RpcHash::from_str(&before).unwrap()).await.unwrap();
+    apply_delta(w, w.epoch(), &before, &answer).await.unwrap();
+    answer
 }
 
 #[tokio::test]

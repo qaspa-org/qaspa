@@ -3,6 +3,7 @@
 //! response, dropped removal-only answers and widened a dynamic tip distance; none of that is kept. The answer is
 //! returned whole (an error answer included) for the one acceptance transaction to check against the durable cursor.
 use crate::blocks::fetch_blocks::{Attempt, PoolSource, RawError, SourceLost, with_failover};
+use deadpool::managed::Object;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_rpc_core::{GetVirtualChainFromBlockV2Response, RpcDataVerbosityLevel, RpcHash};
 use log::{info, warn};
@@ -77,14 +78,58 @@ pub trait ChainSource: Send {
     fn chain_from(&mut self, start: RpcHash) -> impl Future<Output = Result<ChainAnswer, SourceLost>> + Send;
 }
 
+/// An error answer that says only this node cannot serve acceptance data right now, not that the request is invalid:
+/// the V2 producer refuses while consensus is in transitional IBD (rpc/service `ensure_v2_acceptance_data_available`,
+/// `RpcError::ConsensusInTransitionalIbdState`), however live the connection is.
+pub fn source_temporarily_unavailable(error: &str) -> bool {
+    error.contains("transitional ibd state")
+}
+
+/// One selected-chain request with the bounded endpoint rotation of `with_failover` (review 4915100573). An attempt
+/// that a node answered with a source-local temporary refusal returns `Attempt::Rejected`, so the next attempt goes to
+/// another verified endpoint; any other node error is that node's answer, returned at once. If every attempt was
+/// refused, the last refusal is the answer: acceptance records it as `acceptance_rpc_unavailable` and changes no money
+/// (never an empty delta). A transport failure keeps its meaning (a lost source).
+pub async fn chain_with_failover<F, Fut>(mut attempt: F) -> Result<ChainAnswer, SourceLost>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<ChainAnswer, Attempt>>,
+{
+    let refused = std::sync::Mutex::new(None::<String>);
+    let result = with_failover("getVirtualChainFromBlockV2", || {
+        let pending = attempt();
+        let refused = &refused;
+        async move {
+            let result = pending.await;
+            *refused.lock().unwrap() = match &result {
+                Err(Attempt::Rejected(e)) => Some(e.clone()),
+                _ => None,
+            };
+            result
+        }
+    })
+    .await;
+    match (result, refused.into_inner().unwrap()) {
+        (Err(_), Some(last)) => Ok(Err(last)),
+        (result, _) => result,
+    }
+}
+
 impl ChainSource for PoolSource {
     async fn chain_from(&mut self, start: RpcHash) -> Result<ChainAnswer, SourceLost> {
-        with_failover("getVirtualChainFromBlockV2", || async {
+        chain_with_failover(|| async {
             let node = self.node().await?;
             // no min_confirmation_count: upstream's tip distance withheld the newest chain blocks (I0.4, F46)
             match node.get_virtual_chain_from_block_v2(start, Some(RpcDataVerbosityLevel::Full), None).await {
                 Ok(r) => Ok(Ok(ChainDelta::from_v2(&r))),
-                // an answer of this verified node (Python: the response error, no failover for this request)
+                Err(e) if node.is_connected() && source_temporarily_unavailable(&e.to_string()) => {
+                    // this node cannot serve acceptance data now: prefer another verified endpoint, as getBlocks does
+                    self.0.manager().retire(&node);
+                    let node = Object::take(node);
+                    node.client.disconnect().await.ok();
+                    Err(Attempt::Rejected(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch)))
+                }
+                // a deterministic answer of this verified node (e.g. an unknown start): no failover for this request
                 Err(e) if node.is_connected() => Ok(Err(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch))),
                 Err(e) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
             }
@@ -148,5 +193,20 @@ pub async fn fetch_delta<S: ChainSource, C: StoredChain>(source: &mut S, stored:
             warn!("Removal-only answer from {start}: {ancestor} is not proved on the selected chain; nothing is applied");
             Ok(first)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_temporarily_unavailable;
+    use kaspa_rpc_core::RpcError;
+
+    #[test]
+    fn the_producers_transitional_ibd_refusal_is_temporary_and_an_unknown_start_is_not() {
+        // the V2 producer's refusal as the gRPC client sees it: message on the wire, `RpcError::from(String)` back
+        let wire = |e: RpcError| RpcError::from(e.to_string()).to_string();
+        assert!(source_temporarily_unavailable(&wire(RpcError::ConsensusInTransitionalIbdState)));
+        assert!(!source_temporarily_unavailable(&wire(RpcError::General("block 00ff is not in the chain".into()))));
+        assert!(!source_temporarily_unavailable("Hash 0101 does not exist"));
     }
 }
