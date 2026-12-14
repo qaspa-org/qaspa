@@ -948,12 +948,17 @@ bridge-before)
     wait_bridge bridge-started 180
     # Baseline once the Bridge is ready: progress made during setup does not count (review 4907728785).
     daa0=$("$H" status | field chain.dag.virtual_daa_score)
-    deadline=$((SECONDS + 120))
-    while [ "$("$H" status | field chain.dag.virtual_daa_score)" -lt $((daa0 + 3)) ] && [ $SECONDS -lt $deadline ]; do sleep 1; done
+    # The sample that reached the target is kept from inside the window (review 4911462510): a later reading cannot
+    # count as progress within 120 s.
+    deadline=$((SECONDS + 120)); daa1=""; cur=""
+    while [ $SECONDS -lt $deadline ]; do
+        cur=$("$H" status | field chain.dag.virtual_daa_score || true)
+        if [ "${cur:-0}" -ge $((daa0 + 3)) ] 2>/dev/null; then daa1=$cur; break; fi
+        sleep 1
+    done
     sudo -n systemctl stop qaspa-fit-miner.service
     # The round needs chain progress made while the Bridge ran (review 6323590102), as miner_daa requires.
-    daa1=$("$H" status | field chain.dag.virtual_daa_score)
-    [ "${daa1:-0}" -ge $((daa0 + 3)) ] 2>/dev/null || fail "the DAA score $daa1 did not reach $((daa0 + 3)) within 120 s with the Bridge running"
+    [ -n "$daa1" ] || fail "the DAA score did not reach $((daa0 + 3)) within 120 s with the Bridge running (last ${cur:-unavailable})"
     # Settle: the DAA score stays put for 3 s with the miner stopped; an unsettled chain is no baseline.
     deadline=$((SECONDS + 30)); last=""; same=0
     while [ $SECONDS -lt $deadline ] && [ $same -lt 3 ]; do
