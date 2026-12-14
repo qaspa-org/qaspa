@@ -124,10 +124,27 @@ def residue(kind, recorded):
     return home if home_exists(home) else None
 
 
+# lstat, not `test -e` (review 4912853305): a remaining symlink, dangling or looping, is still residue; only ENOENT is
+# a confirmed absence, and any other lookup error (ELOOP in a component, EACCES, ENOTDIR) is not.
+HOME_PROBE = """
+import os, sys
+try:
+    os.lstat(sys.argv[1])
+except FileNotFoundError:
+    print("absent")
+except OSError as e:
+    sys.exit(f"lstat: errno {e.errno}: {e.strerror}")
+else:
+    print("present")
+"""
+
+
 def home_exists(home):
     """Whether HOME exists; raises Refused when that cannot be established (review 4907728789): a failed probe
-    (sudo refused, no shell) is not an absent home."""
-    r = sudo("sh", "-c", 'if test -e "$1"; then echo present; else echo absent; fi', "sh", home, check=False)
+    (sudo refused, a lookup error other than ENOENT) is not an absent home."""
+    if not home.startswith("/"):
+        raise Refused(f"recorded home {home!r} is not an absolute path")
+    r = sudo("python3", "-I", "-c", HOME_PROBE, home, check=False)
     if r.returncode != 0 or r.stdout.strip() not in ("present", "absent"):
         raise Refused(f"cannot inspect home {home}: exit {r.returncode}: {r.stderr.strip()}")
     return r.stdout.strip() == "present"
