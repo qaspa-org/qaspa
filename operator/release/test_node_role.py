@@ -284,7 +284,8 @@ class NodeRoleTest(unittest.TestCase):
             return [(info, b"x")] + members
         proc, dest = self.verify(self.tampered(climb))
         self.assert_rejected(proc, dest, "unsafe artifact path")
-        self.assertFalse((dest.parent / escape).exists())
+        # Extraction is rooted at DEST: "../escape-PID" would land next to it (review 6323590102).
+        self.assertFalse((dest.parent / Path(escape).name).exists())
 
     @linux_only
     def test_compressed_tar_is_rejected_before_extraction(self):
@@ -305,6 +306,20 @@ class NodeRoleTest(unittest.TestCase):
         proc = run("bash", VERIFY, *args[:1], self.fresh("dest"), *args[2:],
                    env={**os.environ, "QASPA_VERIFY_MAX_BYTES": str(1 << 40)})
         self.assertEqual(proc.returncode, 0, "a larger value must not raise the cap above the default: " + proc.stderr)
+
+    @linux_only
+    def test_directory_flood_is_rejected_before_extraction(self):
+        """Review 6323590102: implicit parent directories count against a budget checked before any mkdir."""
+        def flood(members):
+            extra = []
+            for i in range(40):
+                info = tarfile.TarInfo("/".join(f"flood{i}-{d}" for d in range(10)) + "/x")
+                info.size, info.mode = 0, 0o644
+                extra.append((info, b""))
+            return extra + members
+        proc, dest = self.verify(self.tampered(flood))
+        self.assert_rejected(proc, dest, "directories, more than 256")
+        self.assertFalse(dest.exists())
 
     @linux_only
     def test_wrong_commit_is_rejected(self):

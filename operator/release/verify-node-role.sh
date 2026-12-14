@@ -59,6 +59,9 @@ seen = set()
 # Bounds before any byte is written: the sealer writes a plain (uncompressed) tar, so no decompression is accepted,
 # and the declared sizes must fit a fixed cap and leave a reserve free on DEST's filesystem (a running node may share it).
 MAX_BYTES, MAX_MEMBERS, RESERVE = 512 << 20, 4096, 512 << 20
+# Directories, including implicit parents, are bounded too (each costs a block and an inode); the sealed artifact
+# has a few dozen.
+MAX_DIRS, DIR_COST = 256, 4096
 override = os.environ.get("QASPA_VERIFY_MAX_BYTES", "")  # tests may only lower the cap
 if override.isdigit():
     MAX_BYTES = min(MAX_BYTES, int(override))
@@ -70,9 +73,17 @@ try:
         declared = sum(m.size for m in members if m.isfile())
         if declared > MAX_BYTES:
             raise SystemExit(f"artifact declares {declared} bytes, more than the {MAX_BYTES}-byte limit")
+        dirs = set()
+        for member in members:
+            parts = tuple(part for part in PurePosixPath(member.name).parts if part not in ("", "."))
+            dirs.update(parts[:i] for i in range(1, len(parts) + (1 if member.isdir() else 0)))
+        if len(dirs) > MAX_DIRS:
+            raise SystemExit(f"artifact would create {len(dirs)} directories, more than {MAX_DIRS}")
         fs = os.statvfs(root)
-        if fs.f_bavail * fs.f_frsize < declared + RESERVE:
+        if fs.f_bavail * fs.f_frsize < declared + len(dirs) * DIR_COST + RESERVE:
             raise SystemExit(f"not enough space for {declared} bytes plus a {RESERVE}-byte reserve under {root}")
+        if fs.f_files and fs.f_favail < len(members) + len(dirs) + 1024:
+            raise SystemExit(f"not enough free inodes under {root} for {len(members)} entries and {len(dirs)} directories")
         for member in members:
             name = PurePosixPath(member.name)
             if name.is_absolute() or ".." in name.parts:
