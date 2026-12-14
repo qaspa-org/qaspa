@@ -5,5 +5,7 @@ declare module '@createjs/core' {
 
         static get RAF(): string
         static paused: boolean
+        static reset(): void
+        static addEventListener(type: string, listener: { handleEvent(event: Event): void }): void
     }
 }
