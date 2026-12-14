@@ -129,6 +129,9 @@ pub fn parse_notify(params: &[Value]) -> anyhow::Result<BridgeJob> {
         let word = word.as_u64().with_context(|| format!("pre-PoW hash word {i} ({word}) is not an exact u64"))?;
         bytes[i * 8..(i + 1) * 8].copy_from_slice(&word.to_le_bytes());
     }
+    // An all-zero pre-PoW hash seeds xoshiro256++ with its all-zero fixed point: the matrix generator would never reach
+    // full rank and the session would stall in it (review 4907402011). No real header hashes to zero.
+    ensure!(bytes != [0u8; 32], "pre-PoW hash is all zero; no full-rank PoW matrix exists for it");
     let timestamp = params[2].as_u64().with_context(|| format!("timestamp {} is not an exact u64", params[2]))?;
     Ok(BridgeJob { job_id, pre_pow_hash: Hash::from_bytes(bytes), timestamp })
 }
@@ -761,6 +764,7 @@ mod tests {
             json!(["1", [1, 2, 3], 5]),
             json!(["1", [1, 2, 3, -4], 5]),
             json!(["1", [1, 2, 3, 4], 5.5]),
+            json!(["1", [0, 0, 0, 0], 5]),
             json!(["1", [1, 2, 3, 4], "5"]),
             json!(["1", "00".repeat(40)]),
             json!(["1", "ab".repeat(32), "5", "00", true]),

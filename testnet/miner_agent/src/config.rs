@@ -75,6 +75,8 @@ impl Config {
             anyhow::ensure!(bps.is_finite() && bps > 0.0, "TARGET_BPS must be finite and greater than zero");
         }
         if self.mining_mode == MiningMode::Bridge {
+            // The Bridge session hashes on one task; a larger count would be accepted and silently ignored.
+            anyhow::ensure!(self.threads == 1, "THREADS must be 1 in bridge mode (it mines on one thread)");
             // The Bridge splits `<payout>.<worker>[.<extra>]` on dots: neither part may contain one.
             anyhow::ensure!(!self.payout_address.contains('.'), "PAYOUT_ADDRESS must not contain '.' in bridge mode");
             anyhow::ensure!(
@@ -148,6 +150,9 @@ mod tests {
         dotted.stratum_worker = "rig".into();
         dotted.payout_address = "pay.out".into();
         assert!(dotted.validate().is_err());
+        let mut threads = config.clone();
+        threads.threads = 2;
+        assert!(threads.validate().is_err(), "bridge mode mines on one thread; --threads 2 is not silently ignored");
         let mut pool = config;
         pool.mining_mode = MiningMode::Pool;
         assert!(pool.validate().is_err(), "the fixture oracle is not a pool-mode option");
