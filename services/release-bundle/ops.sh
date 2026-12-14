@@ -177,7 +177,7 @@ service_state() {
 # start_service <name> <workdir> <command...>: detached, logs appended to $LOGS/<name>.log, pid in $RUN/<name>.pid and
 # its identity in $RUN/<name>.id. A stale pid file is replaced; a running or unverified one is refused.
 start_service() {
-    local name=$1 dir=$2 pid id
+    local name=$1 dir=$2 pid id monitor=0
     shift 2
     case $(service_state "$name") in
         running) echo "$name is already running (pid $(cat "$RUN/$name.pid"))" >&2; return 1 ;;
@@ -188,8 +188,12 @@ start_service() {
     esac
     rm -f "$RUN/$name.pid" "$RUN/$name.id"
     # fd 9 is pilot.sh's lifecycle lock: a service must not inherit (and so hold) it
+    # With job control enabled, a background child is a process group leader and setsid forks.
+    # Preserve the caller's setting while ensuring $! is the detached service itself.
+    if [[ $- == *m* ]]; then monitor=1; set +m; fi
     (cd "$dir" && exec setsid nohup "$@" >>"$LOGS/$name.log" 2>&1 </dev/null 9>&-) &
     pid=$!
+    if [ "$monitor" = 1 ]; then set -m; fi
     if id=$(proc_identity "$pid"); then echo "$name $pid $id" >"$RUN/$name.id"; fi
     echo "$pid" >"$RUN/$name.pid"
     echo "started $name pid $pid"

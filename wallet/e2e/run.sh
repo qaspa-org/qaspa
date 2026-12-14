@@ -39,18 +39,26 @@ cleanup() {
         tail -n 120 "$work/node.log" || true
     fi
     if [ -n "${WALLET_E2E_OUTPUT_DIR:-}" ]; then
-        mkdir -p "$WALLET_E2E_OUTPUT_DIR"
-        # An explicit public-data list only: never copy encrypted wallet files, seeds, or working profiles.
-        for name in compiled-profile.json funding-dag.json funding-utxos.json public-funding.json \
-            a3-scan-receipt.json a3-resources.json a3.stderr \
-            public-peer.log public-peer-funded.json public-peer-reopened.json \
-            payment-selected.json payment-selected.err node.log miner.log restart-addresses.txt \
-            t32-before-restart.json t32-after-restart.json restart-dag-before.json restart-dag-after.json; do
-            [ ! -f "$work/$name" ] || cp "$work/$name" "$WALLET_E2E_OUTPUT_DIR/"
-        done
+        if ! mkdir -p "$WALLET_E2E_OUTPUT_DIR"; then
+            echo "wallet evidence export: could not create output directory" >&2
+            status=1
+        else
+            # An explicit public-data list only: never copy encrypted wallet files, seeds, or working profiles.
+            for name in compiled-profile.json funding-dag.json funding-utxos.json public-funding.json \
+                a3-scan-receipt.json a3-resources.json a3.stderr \
+                public-peer.log public-peer-funded.json public-peer-reopened.json \
+                payment-selected.json payment-selected.err node.log miner.log restart-addresses.txt \
+                t32-before-restart.json t32-after-restart.json restart-dag-before.json restart-dag-after.json; do
+                if [ -f "$work/$name" ] && ! cp "$work/$name" "$WALLET_E2E_OUTPUT_DIR/"; then
+                    echo "wallet evidence export failed: $name" >&2
+                    status=1
+                fi
+            done
+        fi
     fi
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
     docker rm -f "$ctr" >/dev/null 2>&1 || true
+    exit "$status"
 }
 trap cleanup EXIT
 NODE_GRPC="127.0.0.1:$RPC_PORT"

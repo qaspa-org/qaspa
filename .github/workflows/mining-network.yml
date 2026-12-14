@@ -44,6 +44,7 @@ on:
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
+      - 'cli/src/main.rs'
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'
@@ -182,7 +183,7 @@ jobs:
             grep -F "test result: ok. $count passed; 0 failed; 0 ignored;" "mining-network-logs/$log.log"
           }
           check kaspa-consensus-core utxo::state_commitment::tests 5 t32-root
-          check kaspa-consensus model::stores::utxo_tree::tests 3 t32-ownership
+          check kaspa-consensus model::stores::utxo_tree::tests 4 t32-ownership
           check kaspa-consensus model::stores::utxo_set::tests 2 t32-key-order
           check kaspa-consensus pipeline::virtual_processor::t32_tests 2 t32-native-state
           cargo test --release --locked -p kaspa-index-processor --lib processor::tests::queued_utxo_deltas_do_not_cross_reset_or_consensus_instances -- --exact --nocapture 2>&1 | tee mining-network-logs/index-reset-generation.log

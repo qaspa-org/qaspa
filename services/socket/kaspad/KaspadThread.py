@@ -13,6 +13,8 @@ from .messages_pb2 import KaspadMessage
 _logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 1024 * 1024 * 1024  # 1GB
+KEEPALIVE_TIME_MS = 20_000
+KEEPALIVE_TIMEOUT_MS = 10_000
 
 
 
@@ -40,6 +42,10 @@ class KaspadThread(object):
                                                      options=[
                                                          ('grpc.max_send_message_length', MAX_MESSAGE_LENGTH),
                                                          ('grpc.max_receive_message_length', MAX_MESSAGE_LENGTH),
+                                                         # Detect an unreachable peer even while the chain is idle.
+                                                         ('grpc.keepalive_time_ms', KEEPALIVE_TIME_MS),
+                                                         ('grpc.keepalive_timeout_ms', KEEPALIVE_TIMEOUT_MS),
+                                                         ('grpc.http2.max_pings_without_data', 0),
                                                      ])
         else:
             self.channel = grpc.insecure_channel(f'{kaspad_host}:{kaspad_port}',

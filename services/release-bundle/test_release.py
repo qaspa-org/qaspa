@@ -56,6 +56,7 @@ class Fixture(unittest.TestCase):
         for name, path, kind, _, _ in release.COMPONENTS:
             if kind == "elf":
                 self.put(path, elf(payload=name.encode()))
+                (self.bundle / path).chmod(0o755)
         self.put("services/explorer/build/client/index.html", b"<html></html>")
         self.put("services/explorer/build/server/index.js", b"export {};")
         self.put("toolchain.txt", TOOLCHAIN.encode())
@@ -163,6 +164,30 @@ class VerifyTest(Fixture):
         self.rejects("unlisted artifact(s): ['built-cli/extra-tool']")
         self.reseal()  # listed but owned by no component: the closed set is still violated
         self.rejects("not owned by any component")
+
+    def test_required_binary_without_execute_permission(self):
+        binary = self.bundle / "services/bin/api"
+        before = release.sha256(binary)
+        binary.chmod(0o644)
+        self.assertEqual(release.sha256(binary), before)
+        self.rejects("lacks owner execute permission")
+
+    def test_consistently_omitted_required_component(self):
+        component = "services/indexer"
+        shutil.rmtree(self.bundle / component)
+        self.edit_manifest(lambda m: m.update(components=[c for c in m["components"] if c["path"] != component]))
+        self.rejects("required component catalog differs")
+
+    def test_consistently_omitted_migration(self):
+        name = "003_indexer_compat.sql"
+        artifact = f"services/migrations/{name}"
+        (self.bundle / artifact).unlink()
+        sums = self.bundle / "source-inputs.sha256"
+        sums.write_text("".join(line for line in sums.read_text().splitlines(keepends=True)
+                                if not line.rstrip().endswith("/" + name)))
+        self.edit_manifest(lambda m: next(c for c in m["components"] if c["name"] == "migrations")["files"].remove(artifact))
+        self.rejects("bundled migration count disagrees with schema")
+        self.rejects("bundled migration count disagrees with schema", repo=self.repo)
 
     def test_incorrect_sha256_entry(self):
         seal = self.bundle / release.SEAL

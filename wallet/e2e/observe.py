@@ -90,6 +90,34 @@ def current_genesis(target):
     return genesis
 
 
+def selected_acceptance(target, genesis, txids):
+    """Read a bounded selected-chain prefix to the sink captured before paging."""
+    dag = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
+    sink = dag.get("sink")
+    if dag.get("error") or not sink or sink == genesis:
+        raise RuntimeError("missing retained selected-chain checkpoint")
+    cursor, seen, accepted = genesis, {genesis}, set()
+    wanted = set(txids)
+    for _ in range(128):
+        response = rpc(target, "getVirtualChainFromBlockRequest",
+                       {"startHash": cursor, "includeAcceptedTransactionIds": True})["getVirtualChainFromBlockResponse"]
+        if response.get("error") or response.get("removedChainBlockHashes"):
+            raise RuntimeError("selected chain unavailable or changed while paging")
+        added = response.get("addedChainBlockHashes", [])
+        acceptance = response.get("acceptedTransactionIds", [])
+        if not added or [item.get("acceptingBlockHash") for item in acceptance] != added:
+            raise RuntimeError("missing retained selected-chain acceptance")
+        for block, item in zip(added, acceptance):
+            if block in seen:
+                raise RuntimeError("selected-chain cursor repeated")
+            seen.add(block)
+            accepted.update(wanted.intersection(item.get("acceptedTransactionIds", [])))
+            if block == sink:
+                return {"sink": sink, "accepted": sorted(accepted)}
+        cursor = added[-1]
+    raise RuntimeError("selected-chain checkpoint exceeded bounded page count")
+
+
 def main():
     target, what, *args = sys.argv[1:]
     if what == "utxos":
@@ -136,16 +164,7 @@ def main():
             txids = args[1:]
         else:
             genesis, *txids = args
-        r = rpc(target, "getVirtualChainFromBlockRequest",
-                {"startHash": genesis, "includeAcceptedTransactionIds": True})["getVirtualChainFromBlockResponse"]
-        if r.get("error"):
-            raise SystemExit(r["error"])
-        added = r.get("addedChainBlockHashes", [])
-        acceptance = r.get("acceptedTransactionIds", [])
-        if not added or [item.get("acceptingBlockHash") for item in acceptance] != added:
-            raise SystemExit("missing retained selected-chain acceptance")
-        accepted = {txid for item in acceptance for txid in item.get("acceptedTransactionIds", [])}
-        print(json.dumps({"sink": added[-1], "accepted": sorted(set(txids) & accepted)}))
+        print(json.dumps(selected_acceptance(target, genesis, txids)))
     elif what == "dag":
         r = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
         # Keep the existing block-count/tip DAG observation contract.

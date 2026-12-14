@@ -167,9 +167,9 @@ def apply_virtual_chain_response(s, response, start_hash):
         prefix.append((block, tx_ids))
 
     # Without an added block the cursor cannot move past removed blocks. Preserve all monetary effects, expose the
-    # coverage gap (including when a pruned source can never supply it) and retry the same cursor. Added blocks that
-    # are only not fetched yet (a reorg at the tip) are lag, as above.
-    if not prefix and response.get("removedChainBlockHashes") and not incomplete and not accepted:
+    # coverage gap (including a replacement block not fetched yet) and retry the same cursor. Ordinary trailing
+    # lag without removals is safe; a cursor known to have left the selected chain is not ready.
+    if not prefix and response.get("removedChainBlockHashes") and not incomplete:
         incomplete = "acceptance_data_incomplete"
     KeyValueStore.set_coverage("acceptance", incomplete, session=s)
     if incomplete:

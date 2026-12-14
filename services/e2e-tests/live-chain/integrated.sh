@@ -34,7 +34,8 @@ PG_TOOLS_URL=${PG_TOOLS_URL:-$DATABASE_URL}
 read -r -a pg_tools <<<"${PG_TOOLS:-}"
 mkdir -p "$EVIDENCE_DIR"
 evidence=$(cd "$EVIDENCE_DIR" && pwd)
-rm -rf "${evidence:?}"/*
+[ -z "$(find "$evidence" -mindepth 1 -maxdepth 1 -print -quit)" ] \
+    || { echo "EVIDENCE_DIR must be empty; refusing to remove previous evidence" >&2; exit 2; }
 
 # --- deadlines, declared before the run (seconds) ---
 NODE_START_DEADLINE=60
@@ -107,8 +108,7 @@ finish() {
         for f in indexer nodeA nodeB nodeC; do [ -f "$work/$f.log" ] && { echo "-- $f.log"; tail -n 40 "$work/$f.log" | sanitize; }; done
     fi
     [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"
-    # react-router-serve runs in a child of the started process: stop whatever still listens on this run's ports
-    for port in "${ports[@]}"; do lsof -ti "tcp:$port" -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null; done
+    # The launcher execs its Explorer process. Reap only the processes this run started.
     [ -n "$socket_container" ] && docker logs "$socket_container" >"$work/socket-server.log" 2>&1
     [ -n "$socket_container" ] && docker rm -f "$socket_container" >/dev/null 2>&1
     docker rm -f "$ctr" >/dev/null 2>&1
@@ -143,21 +143,34 @@ step() { # name command...: a failing command ends the run (set -e); the EXIT tr
     printf '%s\tPASS\t%ss\n' "$current_step" "$(($(date +%s) - t0))" >>"$evidence/steps.tsv"
 }
 
-wait_for() { # deadline_seconds description command...: condition-based, records the measured time
-    local t=$1 d=$2 t0; shift 2
-    t0=$(date +%s)
-    while [ $(($(date +%s) - t0)) -lt "$t" ]; do
-        if "$@" >/dev/null 2>&1; then
-            printf '%s\t%ss\t(deadline %ss)\n' "$d" "$(($(date +%s) - t0))" "$t" >>"$evidence/durations.tsv"
-            return 0
+# Bound external probes, including the RPC/index waits inside shell functions,
+# by the same absolute deadline. Outside wait_for, preserve their ordinary behavior.
+within_wait_deadline() {
+    if [ -z "${wait_deadline:-}" ]; then "$@"; return; fi
+    local remaining=$((wait_deadline - SECONDS))
+    [ "$remaining" -gt 0 ] || return 1
+    timeout --kill-after=1s "${remaining}s" "$@"
+}
+
+wait_for() { # deadline_seconds description command...
+    local t=$1 d=$2 started=$SECONDS wait_deadline
+    shift 2
+    wait_deadline=$((started + t))
+    while [ "$SECONDS" -lt "$wait_deadline" ]; do
+        if { if declare -F "$1" >/dev/null; then "$@"; else within_wait_deadline "$@"; fi; } >/dev/null 2>&1; then
+            if [ "$SECONDS" -le "$wait_deadline" ]; then
+                printf '%s\t%ss\t(deadline %ss)\n' "$d" "$((SECONDS - started))" "$t" >>"$evidence/durations.tsv"
+                return 0
+            fi
+            break
         fi
-        sleep 1
+        [ "$SECONDS" -lt "$wait_deadline" ] && sleep 1
     done
     echo "timeout after ${t}s waiting for $d" >&2
     return 1
 }
 
-lc() { (cd "$services/indexer" && "$PYTHON" -m tests.live_check "$@"); }
+lc() { (cd "$services/indexer" && within_wait_deadline "$PYTHON" -m tests.live_check "$@"); }
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
 # --- nodes ---
@@ -222,7 +235,7 @@ start_indexer() {
     pids+=($indexer)
 }
 indexed() { # the durable acceptance cursor equals node A's sink
-    (cd "$services/indexer" && SQL_URI="$db_url" INDEXER_LIVE_RPC="$NODE_GRPC" "$PYTHON" -c \
+    (cd "$services/indexer" && SQL_URI="$db_url" INDEXER_LIVE_RPC="$NODE_GRPC" within_wait_deadline "$PYTHON" -c \
         "from tests import live_check; live_check.wait_caught_up(timeout=$INDEX_DEADLINE)")
 }
 api_env=(env HOST=127.0.0.1 KASPAD_ENABLED=true RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
@@ -235,7 +248,7 @@ start_api() { # port db genesis node_rpc [address_profile]; blank is only for th
     wait_for 30 "api $1 up" curl -fsS "http://127.0.0.1:$1/ping"
 }
 stop_api() { local p; eval "p=\$api_$1"; stop_pids "$p"; }
-ready() { curl -fsS "http://127.0.0.1:$API_PORT/ready"; }
+ready() { within_wait_deadline curl -fsS "http://127.0.0.1:$API_PORT/ready"; }
 start_recorder() {
     node "$live/socket-recorder.mjs" "http://127.0.0.1:$SOCKET_PORT" "$work/socket.jsonl" >>"$work/socket-recorder.log" 2>&1 &
     pids+=($!)
@@ -634,7 +647,7 @@ PY
 }
 lagging_ready() { # /ready is 503 and names the lagging source as the acceptance gap
     local code
-    code=$(curl -s -o "$work/lagging-ready.json" -w '%{http_code}' "http://127.0.0.1:$API_PORT/ready") || true
+    code=$(within_wait_deadline curl -s -o "$work/lagging-ready.json" -w '%{http_code}' "http://127.0.0.1:$API_PORT/ready") || true
     [ "$code" = 503 ] && "$PYTHON" - "$work/lagging-ready.json" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))

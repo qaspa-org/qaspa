@@ -154,6 +154,10 @@ Existing acceptance still requires:
 
 These are existing implementation obligations, not new approval gates. This review can accompany the final exact-source receipt; it does not alone close D19/R21, public launch or the six-priority goal.
 
+### Review follow-up — 2026-12-14
+
+On `4c146674`, the native ownership suite executed all four regressions successfully; Mining nevertheless rejected its obsolete expected count of three. The follow-up retains the fourth regression and corrects the gate, closes the CLI-entrypoint trigger gap, guards T32 genesis initialization when preallocation was not requested, and adds bounded selected-chain pagination to the independent wallet observer. No commitment encoding, depth, or validation threshold is changed. The explicit post-durable-write fail-closed GC behavior and the duration of its outer pruning guard remain under review; this follow-up does not introduce a second writer, new recovery state, or unverified asynchronous reclamation. Full-depth T32 and the final combined-head qualification are still outstanding. The updated fingerprints below describe source review, not a new native PASS.
+
 ## 7. Reviewed source fingerprints
 
 SHA-256 values below identify source bytes at review time, not binaries. Runtime receipts must separately bind the eventual commit and executable hashes.
@@ -161,6 +165,8 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 <!-- source-digests:start -->
 | Source | SHA-256 |
 |---|---|
+| `wallet/e2e/tests/test_observe_selected.py` | `c9ee19b6f343e565a616ef42606baefba305b53b017be0ce7d6750ce7e8f79dd` |
+| `consensus/src/consensus/factory.rs` | `7764d66171ca0d7a5545458e0162e1713cda6b88d6db119c692acd874301cd5b` |
 | `Cargo.toml` | `81a31c61db287748d29fd9e8f50552eecda84ca30e348cf0d642f7dd897d8f3f` |
 | `Cargo.lock` | `657af41b40b76afe92e2465593ba1fc9662981b971e0af6aa0022bb55e7761fb` |
 | `crypto/mldsa/src/payment.rs` | `f398732e9dcffeabb20bc88f037e602e0c35a3ab6ece66d92cdf3b934ab2f533` |
@@ -186,11 +192,11 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 | `testing/fixtures/pq_recovery_wallet.py` | `8801866d8fb40a84720abd1087dc0bcef208fb435da187012bd6e370f2fb0b91` |
 | `wallet/core/src/wallet/mod.rs` | `06c0c7ed599163f8c2226716d85bb6dabc44b6a48acc320527f2cb68a4540931` |
 | `wallet/e2e/cli_session.py` | `df1eb93d3e767f4a9f65181471a1a35a40a613b5cbc5dacd155073372ecf9ec1` |
-| `.github/workflows/mining-network.yml` | `90aeecab092400c16177a71dbb674be46f5bc1849762159a72cfe46a7bd528fd` |
+| `.github/workflows/mining-network.yml` | `36cd41c677743d8c03253a13359af04a870a8b1d99e89629c3db8e8c67b15c9a` |
 | `wallet/e2e/reader_resources.py` | `8a68e338d51c5b61db38b6ef299146654156e1ca9bfc4ba45fecbf835daa70f8` |
-| `wallet/e2e/capacity.sh` | `37848717e8eac115955b34b433960e08bed4816f22c3c2d8275ff3ecaed0bb52` |
-| `wallet/e2e/run.sh` | `5ef119917cbd79bd1a9caf366722f7e96b7790ad78567fb8c55f8f9ccdd79e89` |
-| `wallet/e2e/observe.py` | `66838af56cbc3f038e3f58ddde5ba676abe7d9754be1c974ffd2a7651bcee186` |
+| `wallet/e2e/capacity.sh` | `f8dcbf1ede62236e8ad568a4a38ca03ec69986d301ad024e90aa631804ab3984` |
+| `wallet/e2e/run.sh` | `407df553667736f05d95854818ff773b30e9413b9767452d32d632e9ba3fd3a2` |
+| `wallet/e2e/observe.py` | `b557466ec016e1126b1a9a8f9304579d0d9cf6305eb02f669166bc916ed0412f` |
 | `wallet/e2e/scan_resources.py` | `531a150cf1be53c2f16ec35bc6782135a28cc7cf43416dc4a88f352d3d5f5fa3` |
 | `wallet/e2e/tests/test_scan_resources.py` | `6c437264d923eed14c930ff14050250eeef85c2254bbe1c1a54056474d849b56` |
 | `wallet/core/src/storage/local/interface.rs` | `6b2297cc0bf6c72f8d3f0ef6bcebbc2480196f20f83e6f3995b161d15ca18a63` |

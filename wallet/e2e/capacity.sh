@@ -32,13 +32,21 @@ cleanup() {
     local status=$?
     if [ "$status" -ne 0 ] && [ -f "$work/node.log" ]; then tail -n 100 "$work/node.log" || true; fi
     if [ -n "${WALLET_E2E_OUTPUT_DIR:-}" ]; then
-        mkdir -p "$WALLET_E2E_OUTPUT_DIR"
-        for name in scan-keys-scan-receipt.json scan-keys-resources.json scan-keys.stderr key-preservation.json; do
-            [ ! -f "$work/$name" ] || cp "$work/$name" "$WALLET_E2E_OUTPUT_DIR/"
-        done
+        if ! mkdir -p "$WALLET_E2E_OUTPUT_DIR"; then
+            echo "wallet evidence export: could not create output directory" >&2
+            status=1
+        else
+            for name in scan-keys-scan-receipt.json scan-keys-resources.json scan-keys.stderr key-preservation.json; do
+                if [ -f "$work/$name" ] && ! cp "$work/$name" "$WALLET_E2E_OUTPUT_DIR/"; then
+                    echo "wallet evidence export failed: $name" >&2
+                    status=1
+                fi
+            done
+        fi
     fi
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
     docker rm -f "$ctr" >/dev/null 2>&1 || true
+    exit "$status"
 }
 trap cleanup EXIT
 NODE_GRPC="127.0.0.1:$RPC_PORT"

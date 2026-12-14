@@ -59,7 +59,9 @@ socket_container=""
 SOCKET_PORT=$((API_PORT + 2))
 cleanup() {
     local status=$?
-    [ -n "$socket_container" ] && docker rm -f "$socket_container" >/dev/null 2>&1
+    if [ -n "$socket_container" ] && ! docker rm -f "$socket_container" >/dev/null 2>&1; then
+        echo "socket container already removed or Docker cleanup failed: $socket_container" >&2
+    fi
     [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"
     rm -rf "$work"
     exit "$status"
@@ -386,6 +388,7 @@ print(cursor, daa, total, after)")
     mining=$(ready_watch 90 mining)
     b1=$(blocks_now)
     echo "   mined $((b1 - b0)) blocks in ~90s ($(awk -v n=$((b1 - b0)) 'BEGIN { printf "%.1f", n / 90 }') blocks/s)"
+    [ "$((b1 - b0))" -ge 20 ] || { echo "busy readiness window produced fewer than 20 blocks" >&2; exit 1; }
     busy_assert "$mining" 40 || { tail -30 "$work/indexer.log"; exit 1; }
 
     echo "== node stop while mining and indexing: /ready not_ready, indexer and API keep running"
@@ -436,7 +439,10 @@ PY
         echo "   socket server: subscribed again ($(curl -s "http://127.0.0.1:$SOCKET_PORT/ready")); the same client" \
             "got $(($(socket_events) - socket_down_events)) new-block events after the restart"
     fi
+    b0=$(blocks_now)
     after=$(ready_watch 45 after-restart)
+    b1=$(blocks_now)
+    [ "$((b1 - b0))" -ge 20 ] || { echo "post-restart readiness window produced fewer than 20 blocks" >&2; exit 1; }
     busy_assert "$after" 20 || { tail -30 "$work/indexer.log"; exit 1; }
     stop_pids "${busy_miners[@]}"
     (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
@@ -605,6 +611,30 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     # H5's money-checkpoint contract is unchanged; run this application check once.
     if [[ "${RUN_LANDING_DAG:-}" == 1 && -z "$h4_receipt" ]]; then
         echo "== landing: real node/index/API -> production static graph; start mining after browser baseline"
+        # The outage phase has just stopped two miners. /ready alone allows bounded lag.
+        # Wait for both the acceptance cursor and raw block table to match the paused node
+        # before opening either document; keep the exact two-document graph assertion.
+        landing_checkpoint() {
+            (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" "$PYTHON" - <<'PY_LANDING_CHECKPOINT'
+from sqlalchemy import func, select
+from dbsession import session_maker
+from helper import KeyValueStore
+from models import Block
+from tests.live_check import rpc, cursor_is_sink
+dag = rpc("getBlockDagInfoRequest")["getBlockDagInfoResponse"]
+assert not dag.get("error"), dag
+assert cursor_is_sink(KeyValueStore.get("vspc_last_start_hash"))
+with session_maker() as session:
+    count = session.execute(select(func.count()).select_from(Block)).scalar_one()
+    genesis = session.execute(select(Block.hash).where(Block.hash == dag["pruningPointHash"])).scalar_one()
+assert genesis == dag["pruningPointHash"]
+assert count == int(dag["blockCount"]) + 1, (count, dag["blockCount"])
+PY_LANDING_CHECKPOINT
+            )
+        }
+        wait_for 300 "landing frozen raw and accepted checkpoints" landing_checkpoint \
+            || { tail -40 "$work/indexer.log"; exit 1; }
+        wait_for 60 "landing verified API" curl -fsS "http://127.0.0.1:$API_PORT/ready"
         (
             wait_for 180 "landing browser baseline" test -s "$work/start-landing-miner"
             exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \

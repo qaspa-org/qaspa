@@ -561,18 +561,17 @@ def psql(url, *sql):
 class HotBackupReceipt(unittest.TestCase):
     """RUNBOOK.md `backup` with the indexer running: acceptance commits a newer cursor right after pg_dump's snapshot
     (simulated by a pg_dump wrapper). `restore` must accept that dump: its receipt is the dump's own checkpoint."""
-    NAME = "qaspa_hot_backup_test"
-
     def setUp(self):
+        self.NAME = "qaspa_hot_backup_" + os.urandom(8).hex() + "_test"
         base = DB_URL.rsplit("/", 1)[0]
         self.url, self.restored = f"{base}/{self.NAME}", f"{base}/{self.NAME}_restored"
-        for name in (self.NAME, self.NAME + "_restored"):
-            psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
         psql(DB_URL, f"CREATE DATABASE {self.NAME}")
+        self.addCleanup(psql, DB_URL, f"DROP DATABASE {self.NAME} WITH (FORCE)")
         psql(self.url, "CREATE TABLE vars (key varchar PRIMARY KEY, value text)",
              "INSERT INTO vars VALUES ('network_name', 'pq-devnet-1'), ('history_start_hash', 'genesis'), "
              "('history_from_genesis', 'true'), ('vspc_last_start_hash', 'cursor-at-dump'), ('other', 'x')")
         self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
         (self.home / "bundle").symlink_to(ROOT)  # ops.sh and preflight.py paths as installed
         (self.home / "services.env").write_text(f"DATABASE_URL={self.url}\nSQL_URI={self.url}\n")
         (self.home / "backups").mkdir()
@@ -594,14 +593,17 @@ class HotBackupReceipt(unittest.TestCase):
         self.env = {**os.environ, "QASPA_HOME": str(self.home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
                     "QASPA_RESTORE_DATABASE_URL": self.restored}
 
-    def tearDown(self):
-        for name in (self.NAME, self.NAME + "_restored"):
-            psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        shutil.rmtree(self.home, ignore_errors=True)
-
     def run_step(self, name):
-        return subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", name)], env=self.env,
-                              capture_output=True, text=True, timeout=120)
+        restored_name = self.NAME + "_restored"
+        if name == "restore":
+            self.assertEqual(psql(DB_URL, f"SELECT count(*) FROM pg_database WHERE datname = '{restored_name}'"), "0")
+        try:
+            return subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", name)], env=self.env,
+                                  capture_output=True, text=True, timeout=120)
+        finally:
+            # The restore may fail after creating its uniquely named database.
+            if name == "restore" and psql(DB_URL, f"SELECT count(*) FROM pg_database WHERE datname = '{restored_name}'") == "1":
+                self.addCleanup(psql, DB_URL, f"DROP DATABASE {restored_name} WITH (FORCE)")
 
     def test_backup_while_acceptance_advances_restores_at_the_dump_checkpoint(self):
         r = self.run_step("backup")

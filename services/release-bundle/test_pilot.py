@@ -8,6 +8,7 @@ Linux only (/proc, util-linux flock), like the bundle.
 """
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -209,6 +210,20 @@ class ProcessIdentity(unittest.TestCase):
         self.assertEqual(self.state(), "stopped")
         self.assertFalse((self.run_dir / "svc.pid").exists())
 
+    def test_interactive_job_control_records_the_detached_service(self):
+        r = self.ops('set -m; start_service svc "$QASPA_HOME" sleep 300; [[ $- == *m* ]]')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pid = int((self.run_dir / "svc.pid").read_text())
+        for _ in range(100):
+            if alive(pid) and os.getsid(pid) == pid:
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("recorded pid did not become the detached service")
+        self.assertEqual(self.state(), "running")
+        self.assertEqual(self.ops("stop_service svc 10").returncode, 0)
+        self.assertFalse(alive(pid))
+
     def test_reused_pid_is_stale_never_signalled_and_replaced_by_a_new_start(self):
         other = self.unrelated()
         boot = BOOT_ID.read_text().strip()
@@ -401,23 +416,22 @@ class ResetDatabaseOwnership(unittest.TestCase):
     one database, or a separately started indexer, must make it refuse, before the prompt and again inside the DDL
     transaction, without changing any row or the schema. A disposable database on PREFLIGHT_TEST_DATABASE_URL's server.
     """
-    NAME = "qaspa_reset_owner_test"
-
     def setUp(self):
+        self.NAME = "qaspa_reset_" + os.urandom(8).hex() + "_test"
+        self.holders = []
         self.url = DB_URL.rsplit("/", 1)[0] + "/" + self.NAME
-        psql(DB_URL, f"DROP DATABASE IF EXISTS {self.NAME} WITH (FORCE)", f"CREATE DATABASE {self.NAME}")
+        psql(DB_URL, f"CREATE DATABASE {self.NAME}")
+        self.addCleanup(psql, DB_URL, f"DROP DATABASE {self.NAME} WITH (FORCE)")
         psql(self.url, "CREATE TABLE vars (key varchar PRIMARY KEY, value text)",
              "INSERT INTO vars VALUES ('vspc_last_start_hash', 'cursor-1'), ('network_name', 'pq-devnet-1')",
              "CREATE TABLE blocks (hash text PRIMARY KEY)", "INSERT INTO blocks VALUES ('b1'), ('b2')")
         self.before = self.fingerprint()
         self.homes = {name: self.home(name) for name in ("a", "b")}
-        self.holders = []
 
     def tearDown(self):
         for p in self.holders:
             p.kill()
             p.wait()
-        psql(DB_URL, f"DROP DATABASE IF EXISTS {self.NAME} WITH (FORCE)")
 
     def home(self, instance):
         home = Path(tempfile.mkdtemp())
@@ -489,6 +503,33 @@ class ResetDatabaseOwnership(unittest.TestCase):
         self.assertIn("other sessions use this database", r.stderr)
         self.assert_unchanged()
 
+    def test_writer_lock_covers_dump_and_failed_dump_keeps_database(self):
+        bin_dir = self.homes["a"] / "bin"
+        bin_dir.mkdir()
+        wrapper = bin_dir / "pg_dump"
+        real_dump = shutil.which("pg_dump")
+        self.assertIsNotNone(real_dump)
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = --version ]; then exec "$REAL_DUMP" "$@"; fi\n'
+            'locked=$(psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 '
+            f'-c "SELECT pg_try_advisory_lock({WRITER_LOCK_ID})") || exit 91\n'
+            '[ "$locked" = f ] || exit 92\n'
+            'printf "writer lock held during dump\\n" >"$LOCK_RECEIPT"\n'
+            '[ "${FAIL_DUMP:-0}" = 0 ] || exit 93\n'
+            'exec "$REAL_DUMP" "$@"\n')
+        wrapper.chmod(0o755)
+        receipt = self.homes["a"] / "lock-receipt"
+        with patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}",
+                                     "REAL_DUMP": real_dump, "LOCK_RECEIPT": str(receipt),
+                                     "FAIL_DUMP": "1"}):
+            r = self.reset("a")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pre-reset dump failed or unreadable", r.stderr)
+        self.assertEqual(receipt.read_text().strip(), "writer lock held during dump")
+        self.assert_unchanged()
+        self.assertEqual(psql(self.url, f"SELECT pg_try_advisory_lock({WRITER_LOCK_ID})"), "t")
+
     def test_writer_started_during_the_confirmation_is_refused_inside_the_ddl_transaction(self):
         out = Path(self.homes["a"], "reset.out")
         with out.open("w") as stdout:
@@ -508,9 +549,9 @@ class ResetDatabaseOwnership(unittest.TestCase):
                 reset.kill()
         self.assertEqual(reset.returncode, 1, out.read_text() + err)
         self.assertIn("an indexer holds the writer lock of this database", err)
-        self.assertIn("is not exclusively this instance's; nothing changed (dump ", err)
+        self.assertIn("is not exclusively this instance's; nothing changed", err)
         self.assert_unchanged()
-        self.assertEqual(len(list((self.homes["a"] / "backups").glob("qaspa-a-pre-reset-*.dump"))), 1)  # kept
+        self.assertFalse(list((self.homes["a"] / "backups").glob("qaspa-a-pre-reset-*.dump")))
 
 
 if __name__ == "__main__":

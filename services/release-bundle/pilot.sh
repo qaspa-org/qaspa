@@ -360,18 +360,34 @@ EOF
     psql "$DATABASE_URL" -tAc "SELECT max(version_id) FROM goose_db_version WHERE is_applied" >"$keep/schema.txt" 2>&1 || true
     pg_tools_match "$DATABASE_URL" || die "the PostgreSQL client tools do not match the server; nothing changed"
     dump=$BACKUPS/qaspa-$PILOT_INSTANCE-pre-reset-$(stamp).dump
-    pg_dump --format=custom --file="$dump" "$DATABASE_URL"
-    pg_restore --list "$dump" >/dev/null || die "the pre-reset dump is unreadable; nothing changed"
-    echo "pre-reset dump $dump ($(stat -c %s "$dump") bytes); diagnostics in $keep"
-    require_stopped   # again, immediately before the destructive SQL
-    # one transaction: the target and ownership checks hold the writer lock through the DDL; a refusal or a failure
-    # after DROP rolls back to the intact schema
-    if ! err=$({ db_exclusive_sql; printf 'DROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n'; } |
+    require_stopped
+    # Keep the same database's writer lock from before the backup through the destructive DDL.
+    # psql's backquoted \set captures only the explicit success token; stderr stays diagnostic.
+    # Any failed dump/list or failed exclusivity check aborts the entire transaction.
+    if ! err=$({
+        db_exclusive_sql
+        cat <<'PSQL'
+\set dump_ok false
+\set dump_ok `if pg_dump --format=custom --file="$QASPA_RESET_DUMP" "$DATABASE_URL" && pg_restore --list "$QASPA_RESET_DUMP" >/dev/null; then printf true; else printf false; fi`
+SELECT set_config('qaspa.reset_dump_ok', :'dump_ok', true);
+DO $$
+BEGIN
+    IF current_setting('qaspa.reset_dump_ok') IS DISTINCT FROM 'true' THEN
+        RAISE EXCEPTION 'pre-reset dump failed or unreadable; nothing changed';
+    END IF;
+END
+$$;
+PSQL
+        db_exclusive_sql
+        printf 'DROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n'
+    } | QASPA_RESET_DUMP="$dump" DATABASE_URL="$DATABASE_URL" \
         psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -q -v target="$target" -f - 2>&1 >/dev/null); then
         echo "$err" >&2
-        grep -q 'reset refused' <<<"$err" && die "database $target is not exclusively this instance's; nothing changed (dump $dump kept)"
-        die "the reset DDL failed and was rolled back; the service database is unchanged (dump $dump)"
+        [ ! -e "$dump" ] || echo "pre-reset dump retained at $dump (may be incomplete)" >&2
+        grep -q 'reset refused' <<<"$err" && die "database $target is not exclusively this instance's; nothing changed"
+        die "reset failed; the service database is unchanged"
     fi
+    echo "pre-reset dump $dump ($(stat -c %s "$dump") bytes); diagnostics in $keep"
     printf 'reset of %s services (database %s) at %s; pre-reset dump %s\n' "$PILOT_INSTANCE" "$target" "$(stamp)" "$dump" \
         >"$keep/RESET.txt"
     echo "RESET=DONE $PILOT_INSTANCE: service database emptied; run \`pilot.sh start\` to re-index from Genesis"

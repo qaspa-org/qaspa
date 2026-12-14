@@ -306,18 +306,23 @@ def test_busy_chain_tip_lag_is_not_a_gap():
     assert state()["balances"] == {ADDR_MINER: 19_000, ADDR_BOB: 29_000}
 
 
-def test_tip_reorg_to_unfetched_blocks_is_lag_but_removal_without_added_blocks_is_a_gap():
+def test_tip_reorg_without_an_applicable_replacement_is_a_gap_until_recovered():
     store_blocks(*BLOCKS[:3])
     apply(accepted(("B2", ["cb1"]), ("B3", ["pay"])))
     before = state()
-    # the selected chain moved to B3x, which the raw loop has not fetched yet: nothing changes, no gap
+    # The cursor is now on a removed block. Keep monetary effects until a replacement can be applied, but mark the gap.
     assert apply(accepted(("B3x", ["pay"]), removed=("B3",))) is None
     assert state() == before
-    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "acceptance_data_incomplete"
     # a removal the node cannot follow with any added block is still a gap
     assert apply(accepted(removed=("B3",))) is None
     assert state() == before
     assert KeyValueStore.get(INCOMPLETE_KEY) == "acceptance_data_incomplete"
+    store_blocks(("B3x", block("B3x", 3, [], "B2")))
+    assert apply(accepted(("B3x", ["pay"]), removed=("B3",))) == h("B3x")
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
+    assert state()["accepted"][h("pay")] == h("B3x")
+    assert state()["balances"] == before["balances"]
 
 
 def test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_run():

@@ -292,6 +292,7 @@ def check_platform(manifest, files):
     for c in manifest["components"]:
         if c["kind"] == "elf":
             require(elf_machine(files[c["path"]]) == 0x3E, f"{c['name']} is not an x86_64 binary")
+            require(files[c["path"]].stat().st_mode & 0o100, f"{c['name']} lacks owner execute permission")
 
 
 def generate(repo, bundle):
@@ -416,18 +417,27 @@ def verify(bundle, repo=None, expect_commit=None):
             and all(sha256(files[f]) == inputs[p] for f, p in bundled.items()), "bundled migrations differ from source")
     versions = [int(re.match(r"(\d+)_", Path(f).name)[1]) for f in bundled]
     require(versions and max(versions) == schema["version"], "bundled migrations disagree with schema version")
+    require(len(versions) == len(set(versions)) == schema["migrations"], "bundled migration count disagrees with schema")
     for side in ("indexer_writer", "api_reader"):
         require(schema[f"{side}_min"] <= schema["version"] <= schema[f"{side}_max"],
                 f"incompatible PostgreSQL schema {schema['version']} for {side} "
                 f"[{schema[f'{side}_min']}, {schema[f'{side}_max']}]")
     for path in EXPLORER_RUNTIME:
         require(path in files and inputs.get(path) == sha256(files[path]), f"explorer runtime input differs: {path}")
+    expected_components = {(name, path, kind) for name, path, kind, _, _ in COMPONENTS}
+    expected_components.update((Path(path).name, path, "source") for path in SOURCE_COMPONENTS)
+    actual_components = [(c["name"], c["path"], c["kind"]) for c in manifest["components"]]
+    require(len(actual_components) == len(expected_components) and set(actual_components) == expected_components,
+            "required component catalog differs")
     listed = set()
     for c in manifest["components"]:
         require(c["files"] and all(f in files for f in c["files"]), f"component {c['name']} incomplete")
-        if c["kind"] == "source":
+        if c["kind"] == "elf":
+            require(c["files"] == [c["path"]], f"binary component {c['name']} file set differs")
+        if c["kind"] in ("source", "tree"):
             require(set(c["files"]) == {f for f in files if f.startswith(c["path"] + "/")},
-                    f"source component {c['name']} file set differs")
+                    f"{c['kind']} component {c['name']} file set differs")
+        if c["kind"] == "source":
             require(tree_hex(bundle / c["path"]) == c["git_tree"], f"{c['name']} source does not match its git tree")
         listed.update(c["files"])
     require(set(files) - listed - set(METADATA) == set(), "artifact not owned by any component")
@@ -442,6 +452,8 @@ def verify(bundle, repo=None, expect_commit=None):
         require(genesis_from_source(repo) == genesis, "Genesis/Chain ID differs from the canonical source")
         check_compiled_reports(reports, genesis, storage_from_source(repo))
         require(schema_from_source(repo, repo / MIGRATIONS) == schema, "PostgreSQL schema differs from source")
+        require(set(bundled.values()) == {p.relative_to(repo).as_posix() for p in (repo / MIGRATIONS).glob("*.sql")},
+                "bundled migration filenames differ from source")
         for c in manifest["components"]:
             if c["kind"] == "source":
                 require(git(repo, "rev-parse", f"HEAD:{c['path']}") == c["git_tree"], f"{c['name']} tree mismatch")
