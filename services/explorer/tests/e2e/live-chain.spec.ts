@@ -35,10 +35,12 @@ const shoot = async (page: Page, name: string, ready: string) => {
       await page.evaluate((t) => localStorage.setItem("theme", t), theme);
       await page.goto(url);
       await expect(page.getByTestId(ready).first()).toBeVisible({ timeout: 30_000 });
-      await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+      // Live REST/Socket.IO intentionally never becomes idle. Wait for semantic UI readiness and fonts instead.
+      await page.evaluate(() => document.fonts.ready.then(()=>undefined));
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
       await page.screenshot({
         path: `${shotsDir}/${process.env.LIVE_PHASE ?? "live"}-${name}-${device}-${theme}.png`,
-        fullPage: true,
+        fullPage: true, animations: "disabled", timeout: 15_000,
       });
     }
   }
@@ -238,7 +240,24 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
       }
     }
   });
-  await page.goto("/");
+  // A fresh document must retain indexed transaction access even if the
+  // node-gated DAG endpoint cannot serve its first snapshot.
+  const unavailableDag = (route: Route) => route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({status:"unavailable"})});
+  const fallbackResponse = page.waitForResponse(response =>
+    response.ok() && new URL(response.url()).pathname.endsWith("/transactions/search"), {timeout:60_000});
+  await page.route("**/api/landing-dag", unavailableDag);
+  try {
+    await page.goto("/");
+    const response = await fallbackResponse;
+    const indexedIds = new Set((await response.json() as Array<{transaction_id:string}>).map(tx=>tx.transaction_id));
+    expect(indexedIds.size).toBeGreaterThan(0);
+    const history = page.getByTestId("latest-transactions");
+    await expect(history.locator("tbody tr").first()).toBeVisible({timeout:60_000});
+    expect(indexedIds.has((await history.locator("tbody tr").first().getAttribute("data-transaction-id"))!)).toBe(true);
+    await expect(history.getByTestId("latest-transactions-state")).toHaveText("Indexed history · graph unavailable");
+  } finally {
+    await page.unroute("**/api/landing-dag", unavailableDag);
+  }
   const preview = page.locator("#explorer-live-dag");
   await preview.scrollIntoViewIfNeeded();
   const graph = preview.locator('canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]');
@@ -303,8 +322,8 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
     const heldBaseline = new Set<string>(JSON.parse((await graph.getAttribute("data-rendered-graph"))!).hashes);
     socketHeaders.clear();
     await expect(async()=>{
-      const next=JSON.parse((await graph.getAttribute("data-rendered-graph"))??"{}");
-      expect(next.hashes.some((hash:string)=>!heldBaseline.has(hash)&&socketHeaders.has(hash))).toBe(true);
+      const visible=JSON.parse((await graph.getAttribute("data-visible-blocks"))??"[]") as Array<{hash:string}>;
+      expect(visible.some(({hash})=>!heldBaseline.has(hash)&&socketHeaders.has(hash))).toBe(true);
     }).toPass({timeout:30_000}); // genuine node header renders while replacement REST is held
     await expect(feed.first().getByRole("link")).toHaveAttribute("href", first!);
     await expect(page.getByTestId("indexed-supply")).toHaveText(before);
@@ -343,6 +362,7 @@ test("index state while the only source is lagging: the page names it and does n
 }) => {
   const expected = process.env.LIVE_EXPECT_INDEX_STATE;
   test.skip(!expected, "no integrated lagging-source checkpoint");
+  test.setTimeout(180_000); // 8 real screenshots plus reloads; retain all state assertions
   await page.goto(`/addresses/${address}`);
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
   await expect(page.getByTestId("balance-state")).toContainText("Not verified");

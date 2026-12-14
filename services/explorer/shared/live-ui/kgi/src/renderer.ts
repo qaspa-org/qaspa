@@ -4,7 +4,6 @@ import { Ticker } from "@createjs/core";
 import { Tween } from "@createjs/tweenjs";
 import TimelineContainer from "./dag/TimelineContainer";
 import { releaseBlockTextures } from "./dag/BlockSprite";
-import { releaseHeightTextures } from "./dag/HeightSprite";
 import { updateTheme } from "./dag/EdgeSprite";
 import { disposeObject } from "./dag/dispose";
 import { setTheme, theme } from "./dag/Theme";
@@ -41,6 +40,7 @@ export class KgiRenderer {
     private disposed = false;
     private lastAnimating = false;
     private motionCount = 0;
+    private lastVisibilityReport = 0;
     private dark: boolean;
     private reducedMotion: boolean;
     private readonly canvas: HTMLCanvasElement;
@@ -60,6 +60,14 @@ export class KgiRenderer {
             backgroundColor: theme.components.dag.backgroundColor, backgroundAlpha: 0,
             antialias: true, sharedTicker: false,
         });
+        // The non-interactive preview must not swallow a native touch scroll.
+        if (!interactive) {
+            const interaction = this.app.renderer.plugins.interaction;
+            if (interaction) interaction.autoPreventDefault = false;
+            canvas.style.touchAction = "pan-y";
+        }
+        canvas.addEventListener("pointermove", this.onPointerFeedback);
+        canvas.addEventListener("pointerleave", this.onPointerFeedback);
         this.timeline = this.makeTimeline();
         canvas.dataset.engine = "kaspa-graph-inspector";
         canvas.dataset.animating = "false";
@@ -78,6 +86,15 @@ export class KgiRenderer {
         return timeline;
     }
 
+    private onPointerFeedback = () => {
+        if (!this.active || !this.reducedMotion || this.disposed) return;
+        // Pixi's pointer handlers run within the same native event. Settle
+        // their tweens after dispatch, without restarting the animation loop.
+        queueMicrotask(() => {
+            if (this.active && this.reducedMotion && !this.disposed) this.settle();
+        });
+    };
+
     private reportMotion = () => {
         const animating = this.timeline.isAnimating();
         if (animating !== this.lastAnimating) {
@@ -90,7 +107,11 @@ export class KgiRenderer {
         if (animating || this.canvas.dataset.timelineX !== String(this.timeline.x)) {
             this.canvas.dataset.timelineX = String(this.timeline.x);
         }
-        if (!animating) {
+        const now = performance.now();
+        // Continuous arrivals can keep KGI moving indefinitely. Sample the
+        // actual viewport during movement too, without a per-frame DOM write.
+        if (!animating || now - this.lastVisibilityReport >= 100 || !this.canvas.dataset.visibleBlocks) {
+            this.lastVisibilityReport = now;
             const visible = JSON.stringify(this.timeline.getVisibleBlockCenters());
             if (visible !== this.canvas.dataset.visibleBlocks) this.canvas.dataset.visibleBlocks = visible;
         }
@@ -103,7 +124,6 @@ export class KgiRenderer {
         this.app.stage.removeChild(this.timeline);
         disposeObject(this.timeline);
         releaseBlockTextures(this.app);
-        releaseHeightTextures(this.app);
     }
 
     resize(width: number, height: number) {
@@ -133,23 +153,40 @@ export class KgiRenderer {
         this.apply();
     }
 
+    // KGI is the only CreateJS consumer in this document. Pausing advances
+    // no tweens but still schedules RAF; reset actually stops that driver.
+    private stopAnimationDriver() {
+        this.app.stop();
+        Ticker.paused = true;
+        Ticker.reset();
+    }
+
+    private startAnimationDriver() {
+        Ticker.timingMode = Ticker.RAF;
+        // TweenJS beta.4 registers only once internally. Restore its public
+        // tick listener explicitly after reset, without touching private flags.
+        Ticker.addEventListener("tick", Tween);
+        Ticker.paused = false;
+        this.app.start();
+    }
+
     setActive(active: boolean) {
-        if (this.disposed) return;
-        const changed = active !== this.active;
+        if (this.disposed || active === this.active) return;
         this.active = active;
-        Ticker.paused = !active || this.reducedMotion;
-        if (!active) this.app.stop();
+        if (!active) this.stopAnimationDriver();
         else {
-            if (changed) this.apply();
-            if (!this.reducedMotion) this.app.start();
+            this.apply();
+            if (!this.reducedMotion) this.startAnimationDriver();
         }
     }
 
     setReducedMotion(reduced: boolean) {
+        if (this.disposed || reduced === this.reducedMotion) return;
         this.reducedMotion = reduced;
-        Ticker.paused = !this.active || reduced;
-        if (reduced) { this.app.stop(); this.settle(); }
-        else if (this.active) this.app.start();
+        if (reduced) {
+            this.stopAnimationDriver();
+            this.settle();
+        } else if (this.active) this.startAnimationDriver();
     }
 
     update(frame: RendererFrame) {
@@ -158,7 +195,12 @@ export class KgiRenderer {
     }
 
     private settle() {
-        if (this.reducedMotion) Tween.tick(1000, false);
+        if (this.reducedMotion) {
+            Tween.tick(1000, false);
+            // The first Tween.get can initialize the global ticker even when
+            // reduced motion was enabled before mounting.
+            Ticker.reset();
+        }
         this.reportMotion();
         if (this.active) this.app.render();
     }
@@ -168,8 +210,10 @@ export class KgiRenderer {
         // Keep the last frame while the preview is off screen. No per-block
         // allocation or drawing is necessary until it is visible again.
         if (!this.active) return;
-        const {graph, selected, offset, scale} = this.frame;
+        const {graph, selected, offset, scale:requestedScale} = this.frame;
         if (graph.blocks.length === 0) return;
+        const dense = Math.max(1,...graph.heightGroups.map(group=>group.size));
+        const scale = Math.min(requestedScale, theme.components.timeline.maxBlocksPerHeight / dense * .9);
         const scaleChanged = this.scale !== scale;
         this.scale = scale;
         const first = graph.heightGroups[0].height;
@@ -190,8 +234,9 @@ export class KgiRenderer {
     destroy() {
         if (this.disposed) return;
         this.disposed = true;
-        this.app.stop();
-        Ticker.paused = true;
+        this.stopAnimationDriver();
+        this.canvas.removeEventListener("pointermove", this.onPointerFeedback);
+        this.canvas.removeEventListener("pointerleave", this.onPointerFeedback);
         this.app.ticker.remove(this.reportMotion);
         this.destroyTimeline();
         this.app.destroy(false, { children: true });

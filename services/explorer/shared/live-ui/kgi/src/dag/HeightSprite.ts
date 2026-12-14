@@ -3,40 +3,7 @@ import { disposeChildren } from "./dispose";
 import { Ease, Tween } from "@createjs/tweenjs";
 import { theme } from "./Theme";
 
-const textureCaches = new WeakMap<PIXI.Application, Record<string, PIXI.RenderTexture>>();
-export function releaseHeightTextures(application: PIXI.Application) {
-    const cache = textureCaches.get(application);
-    if (cache) for (const texture of Object.values(cache)) texture.destroy(true);
-    textureCaches.delete(application);
-}
-
-const heightTexture = (application: PIXI.Application, width: number, height: number): PIXI.RenderTexture => {
-    let heightTextures = textureCaches.get(application);
-    if (!heightTextures) {
-        heightTextures = {};
-        textureCaches.set(application, heightTextures);
-    }
-    const resolution = application.renderer.resolution;
-    const key = `${width},${height}-${resolution}`
-    if (!heightTextures[key]) {
-        const graphics = new PIXI.Graphics();
-        graphics.beginFill(0xffffff);
-        graphics.drawRect(0, 0, width, height);
-        graphics.endFill();
-
-        let textureOptions: PIXI.IGenerateTextureOptions = {
-            scaleMode: PIXI.SCALE_MODES.LINEAR,
-            resolution: resolution,
-        }
-        heightTextures[key] = application.renderer.generateTexture(graphics, textureOptions);
-        graphics.destroy();
-    }
-
-    return heightTextures[key];
-};
-
 export default class HeightSprite extends PIXI.Container {
-    private readonly application: PIXI.Application;
     private readonly blockHeight: number;
     private readonly spriteContainer: PIXI.Container;
     private readonly textContainer: PIXI.Container;
@@ -50,10 +17,9 @@ export default class HeightSprite extends PIXI.Container {
     private spriteHeight: number = 0;
     private daaScoreClickedListener: (daaScore: bigint) => void;
 
-    constructor(application: PIXI.Application, blockHeight: number, daaScore: bigint, interactive: boolean) {
+    constructor(_application: PIXI.Application, blockHeight: number, daaScore: bigint, interactive: boolean) {
         super();
 
-        this.application = application;
         this.blockHeight = blockHeight;
         this.daaScore = daaScore;
         this.currentTextValue = -1n;
@@ -119,7 +85,7 @@ export default class HeightSprite extends PIXI.Container {
         text.y = (spriteHeight / 2) - bottomMargin;
         const textSpriteSpread = Math.ceil((text.width / this.spriteWidth) + spriteMarginXMult);
         if (textSpriteSpread > 1 && this.blockHeight % textSpriteSpread !== 0) {
-            return new PIXI.Text("", style);
+            text.text = "";
         }
         return text;
     }
@@ -128,7 +94,9 @@ export default class HeightSprite extends PIXI.Container {
         if (!this.currentSprite.texture || this.spriteWidth !== width || this.spriteHeight !== height || this.currentTextValue !== this.getTextValue()) {
             this.spriteWidth = width;
             this.spriteHeight = height;
-            this.currentSprite.texture = heightTexture(this.application, width, height);
+            this.currentSprite.texture = PIXI.Texture.WHITE;
+            this.currentSprite.width = width;
+            this.currentSprite.height = height;
             this.currentTextValue = this.getTextValue();
 
             const text = this.buildText(height, blockSize);

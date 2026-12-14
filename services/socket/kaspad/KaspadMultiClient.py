@@ -38,4 +38,21 @@ class KaspadMultiClient(object):
         return await self.__get_kaspad().notify(command, params, callback)
 
     async def notify_verified_devnet(self, genesis, callback):
-        return await self.__get_kaspad().notify_verified_devnet(genesis, callback)
+        # Try every eligible endpoint; sync and UTXO indexing are not proof of identity.
+        last_error = None
+        for node in self.kaspads:
+            if not node.is_utxo_indexed or not node.is_synced:
+                continue
+            established = False
+            async def observed(event):
+                nonlocal established
+                if "notifyBlockAddedResponse" in event:
+                    established = True
+                await callback(event)
+            try:
+                return await node.notify_verified_devnet(genesis, observed)
+            except Exception as error:
+                if established:
+                    raise  # normal follower reconnect/reset after an established stream
+                last_error = error
+        raise NoAvailableKaspadError("No eligible endpoint verified the expected DevNet") from last_error

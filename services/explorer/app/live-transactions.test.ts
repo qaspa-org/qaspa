@@ -24,8 +24,8 @@ describe("live transaction observations", () => {
     feed.observe(event([next]), 0);
     feed.reconcile([indexed(id)], 1);
     expect(feed.indexed()).toEqual([indexed(id)]);
-    feed.reconcile([], 2);
-    expect(feed.indexed()).toEqual([indexed(id)]);
+    expect(feed.reconcile([], 2).find(row => row.id === id)).toEqual({...indexed(id), accepted:null});
+    expect(feed.indexed()).toEqual([{...indexed(id), accepted:null}]);
     feed.reset();
     expect(feed.indexed()).toEqual([]);
   });
