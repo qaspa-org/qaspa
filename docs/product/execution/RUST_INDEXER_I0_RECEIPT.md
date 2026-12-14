@@ -1587,3 +1587,282 @@ Not in the diff, by decision:
 3. **Log-marker contract**: keep the Python wording permanently, or switch the consumers to Rust-native markers in I6.5 when the Python writer is retired?
 4. **`recycle` cost**: the position re-check costs one DB read and two RPCs per checkout. Acceptable, or re-check only on acceptance requests (as Python does)?
 5. **Python writer files** (`main.py` etc.) stay until I6.5. Is that confirmed?
+
+## I6 qualification receipt (I6.1, I6.2 and live cases; #55 still unmerged)
+
+**Owner decisions, 14 December 2026.**
+- I6 starts now, with #55 still unmerged (D1 override, as before).
+- I5 questions:
+  1. Compose keeps the Python writer for now. Its node runs `--testnet`, and the Rust writer accepts only `pq-devnet-1`. A second trusted profile or a topology change is a C/N (Iliya) decision; it stays open, and no profile was added.
+  2. The pending #55 integration diff lands on #98 as its own commit after #55 merges. It is not applied to this branch now.
+  3. The Python-style operator log lines stay until the Python writer is retired (I6.5), then become Rust-native.
+  4. The pool-checkout re-check cost (1 DB read + 2 RPCs) is accepted.
+  5. The Python writer files stay until I6.5.
+
+### Commits (all signed, pushed to `feat/rust-indexer`)
+
+| Commit | What | Implementation (nonblank +/−) | Tests / tools (+/−) |
+|---|---|---:|---:|
+| `a7a5d513` | I6.1 G3 parity scripts `qualification/g3_parity.py`, `g3_rest.py` (+ UPSTREAM.md note) | | +339 / 0 |
+| `6de03a50` | **Defect fix**, review 4917516174 (P1): every owed raw body stays durable until its own body commits | | |
+| `8522978c` | `g3_rest`: a block's tx ids and flat `/blocks` ties compared in hash order | | |
+| `74f7dceb` | Owed record = #55 53374b13 encoding exactly | | |
+| `ecccae7f` | **Defect fix**, review 4917789254 (P1, liveness): owed block beyond a bounded getBlocks page read by hash | | |
+| `7251520e` | Lookup aligned with #55 98318a0c: staged only after its parents, else the walk continues | | |
+| `8e226b7d` | **Defect fix**, review 4918153567 (P1): the lookup rotates past an endpoint without the body | | |
+| `9427f1ef` | **Defect fix**, reply 4918394555: a refused request asks each other verified endpoint once (lookup, getBlocks, acceptance) | | |
+| **Total** `0a22e56a..9427f1ef` | | **+443 / −114** (`indexer/src`, `kaspad/src` incl. one in-file unit test) | **+562 / −18** (`indexer/tests`), **+353** (`qualification/`, UPSTREAM.md) |
+
+Reply drafts (not posted): `reply98-owed.md` and `reply98-pagination.md` in the session scratchpad.
+
+### Defects found and fixed during I6 (each with a real-PostgreSQL regression shown failing before the fix)
+
+1. **Lost raw obligation (review 4917516174, `6de03a50` + `74f7dceb`).**
+   - Cause: `walk` took a page's own gap before checking older owed blocks. `raw_body_unavailable_block` held one hash, so a page that omitted the owed X and had Y header-only replaced X by Y. After a restart, a page with Y and without X cleared the record.
+   - Fix:
+     - The record keeps every owed hash, in #55's encoding: sorted, `,`-joined, one hash = the old value.
+     - It is published before the page's commits, and a hash leaves only in the raw commit of its own block.
+     - A page omitting an owed block stages nothing.
+   - Regressions:
+     - `an_older_owed_body_is_kept_when_a_later_page_omits_it_and_owes_another`;
+     - `a_gap_is_durable_before_the_commits_of_its_page_with_clusters_of_one`, with a trigger interrupting the third raw commit;
+     - `a_multi_hash_record_written_by_the_python_writer_is_owed_whole`;
+     - an encoding unit test.
+   - The first two fail on `a7a5d513`.
+   - #55 had the same single-hash limitation (`BlocksProcessor.py` at 7e3ff1a3: `_required_gap` L274–279, `_report_raw_gap` L320–326, `blockiter` L187–189, `commit_all` L172–173). #55 fixed it in 53374b13.
+2. **Deadlock on a bounded page (review 4917789254, `ecccae7f` → `7251520e`, approach = per-block lookup, same rule as #55 98318a0c/bb67a28b).**
+   - Cause: getBlocks pages are capped at `mergeset_size_limit + 1`, and a restart walks from the older acceptance cursor. A page that omitted an owed block lying on a later page stopped the walk forever.
+   - Fix: an unlisted owed block is asked for by hash (`getBlock`, with transactions) on a verified endpoint.
+     - If its level-0 parents are stored or queued, it is staged before the page's own blocks, repeated while that queues another owed block.
+     - Otherwise the omission is not a gap of this page, and the walk continues.
+     - If no endpoint serves it, the page still stages nothing.
+   - Regressions:
+     - `an_owed_block_beyond_the_first_bounded_page_is_recovered_from_a_healthy_archive` (requests reach L, exact appearances, clean replay);
+     - `two_owed_bodies_on_separate_pages_with_stored_parents_are_staged_by_hash`;
+     - `two_owed_bodies_on_separate_pages_with_parents_on_later_pages_are_recovered_by_the_walk`;
+     - negative `an_owed_block_no_endpoint_serves_by_hash_still_stops_the_page`.
+   - The three liveness tests fail on `74f7dceb` (requests stayed at low 1).
+3. **Lookup without failover (review 4918153567, `8e226b7d`).**
+   - Cause: a header-only answer or a connected endpoint's error ended the lookup at A.
+   - Fix: `body_answer` (#55's `complete=` predicate) rejects inside the rotated operation, and `block_with_failover` reuses the bounded `with_failover`. If the attempts are refused, the result is `None`: the obligation is kept (fail closed).
+   - Regression: `the_owed_block_lookup_rotates_past_an_endpoint_without_its_body`, through the production `block_with_failover`/`body_answer`. It fails when A's first answer ends the lookup (mutation).
+   - Limit: `PoolSource`/`KaspadManager` themselves have no fake-node seam, because `VerifiedNode.client` is the concrete `GrpcClient`. The `retire` + `Object::take` lines are the getBlocks path's.
+4. **Pooled connections to the refusing endpoint (reply 4918394555, `9427f1ef`).**
+   - Cause: `retire()` only moves the start of the next *new* connection. The shared pool (max 10, raw + acceptance) could answer every bounded attempt with another idle connection to A, so B was never asked. The audit found the same gap in the getBlocks page failover and the V2 acceptance failover; all three are fixed.
+   - Fix: `across_peers`. The pooled connection is asked first, with its transport failures retried. A refusal moves the request to each other endpoint at most once, through `admit_other(&asked)` (now `admit_excluding`, the `page_elsewhere` selection), excluding every endpoint already asked. Nothing is banned beyond the request, and no pool is added. If everyone refuses, the result fails closed.
+   - Regressions, modelling a pool that always hands out A:
+     - the lookup test above;
+     - `a_temporary_acceptance_refusal_rotates_to_another_verified_endpoint`;
+     - `a_refused_request_is_asked_of_each_other_endpoint_once_despite_pooled_connections_to_the_same_one`;
+     - manager unit test `the_exclusion_selection_skips_every_endpoint_already_asked`, over fake nodes.
+   - All three rotation tests fail with the different-peer retry removed (mutation).
+
+**Results at `9427f1ef`** (macOS arm64, host rustc 1.98.1, PostgreSQL 15 container): `cargo test --workspace --no-fail-fast -- --include-ignored` gave **160 passed, 0 failed, 0 ignored**. At `8e226b7d` the result was 158/0/0. `cargo clippy --workspace --all-targets -- -D warnings` is clean. rustfmt was applied to changed files only.
+
+### Live fixture (macOS arm64, 14 December)
+
+- **Nodes and miners.** `kaspad`/`miner-agent` from `target/release`, built at `4c9fdea8`; the root sources are unchanged since, the only diff outside `services/` being `ladning/`. sha256 `626b0f03…7a15` / `13d16dd8…8d44`.
+  - Node A: `--pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed`, gRPC 39010, Borsh 39012, p2p 39011.
+  - Node B: 39020/39021; nodes C/D: 39030/39040, fresh IBD peers of A. Real PoW throughout.
+- **PostgreSQL.** One `postgres:15-alpine` container (default configuration, fsync on), so both writers had the same version and configuration. Each database was migrated to Goose 4 by #55's real Go `api migrate` (7e3ff1a3).
+- **Payments.** Linux x86_64 `pq_pay` (sha256 `62d06e57…3a85`, `linux/amd64` against `host.docker.internal`), public corpus keys 0–5, each spend with a 3,739-byte signature script.
+- **Python writer.** #55 `7e3ff1a3` `services/indexer/main.py`, in a detached scratch worktree, with `ENABLE_STEALTH_INDEXING=false` and the same `EXPECTED_GENESIS_HASH`.
+- **Rust writer.** Release builds:
+
+| Build | Code | Used for |
+|---|---|---|
+| `2c9ccc3f…` | `0a22e56a` | G3 stages spends→sustained, G6 sustained |
+| `74d1d137…` | `6de03a50` | node replacement, dump/restore, catch-up benchmark |
+| `2bf162a0…` | `ecccae7f` | IBD source, failover |
+| `3816b3d4…` | `8e226b7d` | restart + parity, no new blocks (see failover) |
+| `6c8ab15f…` | `9427f1ef` | final live run: ~130 new blocks, parity |
+
+  A working-tree build between `7251520e` and `8e226b7d` (`f3af1021…`) is not counted.
+- **APIs.** Two #55 Go APIs (`8dbbf39c…`), one per database, with `KASPAD_ENABLED=true` on node A and `RATE_LIMIT_ENABLED=false`.
+
+### I0 probe rerun on the committed build (Iliya: "exact committed probe rerun is still NOT RUN")
+
+The probe binary was `i0_rpc_probe` built from `0a22e56a`, the same probe source as `098f656c` (unchanged since), sha256 `319a11c0…cd84a`.
+
+| Run | Exit | Result |
+|---|---:|---|
+| `full 127.0.0.1:39010 127.0.0.1:39012 <genesis> pay1 pay2 pay3`, miners paused, 216 blocks after a live reorg (pay3 removed and reaccepted) | **0** | `SUMMARY passed=37 failed=0 incomparable=0 not_qualified=0`. getBlocks 1 page / 216 blocks on both transports, identical JSON, both tips. V1 = V2 over 201 chain blocks. 3 ordinary spends, chained |
+| `quiet` (same) | **0** | `SUMMARY passed=7 failed=0` |
+| `ibd 127.0.0.1:39040 <genesis>`, fresh node D started just before, IBD from A (7.5k blocks) | **0** | `ibd.observed_unsynced_then_synced PASS unsynced first at poll 0, synced at poll 12`; `SUMMARY passed=1` |
+| `ibd` against node C, already synced at the first poll | 4 | `NOT_QUALIFIED` (correct; not a pass) |
+
+An earlier `ibd` attempt against C while A's miner was paused never left `synced=false`, because the source's sink was stale. It was stopped by hand and is not counted.
+
+Still NOT RUN: the probe on native Linux x86_64. It ran on macOS arm64 against the macOS node.
+
+### G3 parity (I6.1): Python vs Rust on separate databases, the same chain, with the node as authority
+
+The tool was `qualification/g3_parity.py`.
+- (1) Database vs database: every Goose table except `goose_db_version`, every column except the surrogate `id` and wall-clock `timestamp`/`timestamptz` columns, compared as row multisets. `vars` is compared key by key.
+- (2) Each database vs the node, through #55's own oracle (`tests/oracle.py`), fed by the node's getBlocks walk and its **V1** selected chain. The Rust writer uses V2. The oracle checks blocks, raw transactions, appearances, chain blocks, accepted transactions with their accepting block, unspent outputs, accepted spends, address history, the address mapping and the cursor.
+- (3) The node must not move during a comparison (INCOMPARABLE otherwise).
+
+REST was compared with `qualification/g3_rest.py`: every block (3 variants), every transaction (3 resolve modes plus `/search`), every address (balance, utxos, full-transactions, count, search), and the aggregates and `/ready`. Status and JSON had to be identical.
+
+Every comparison ran with the miners paused and both cursors equal to the sink, after a 25 s wait, because both mappers run every 10 s.
+
+| Stage | Node blocks | DB vs DB | Each DB vs node | REST |
+|---|---:|---|---|---|
+| `spends` (pay1, pay2) | 77 | EQUAL, all 14 tables | EQUAL (both) | 597 requests, EQUAL |
+| `accepted` (pay3 accepted on A) | 112 | EQUAL | EQUAL | 846, EQUAL |
+| `removed` (B's heavier branch; pay3 unaccepted on both, appearing only in A's non-chain block `742538bb`) | 201, 2 tips | EQUAL (`raw_last_block_hash`, see 3 below) | EQUAL | 1,417, EQUAL |
+| `reaccepted` (pay3 accepted again at `f270c932`) | 216 | EQUAL | EQUAL | 1,522, EQUAL |
+| `sustained` (after G6 load: 7,432 txs, 7,430 accepted, 3,963 inputs) | 7,156 | EQUAL | EQUAL | 51,246, EQUAL |
+| `replaced` (after the node replacement below) | 7,253 | EQUAL | EQUAL | — |
+| `restored` (Python live vs Rust DB from `pg_dump` → `pg_restore` → resumed) | 7,326 | EQUAL | EQUAL | — |
+| `bench1` (fresh Python rebuild vs fresh Rust rebuild, benchmark rep 1) | 7,326 | EQUAL | EQUAL | — |
+| `ibd` / `failover-c` / `failover-a` (both writers on [C, A]) | 7,774 → 8,196 | EQUAL except `backfill_target_daa` (5 below) | EQUAL | — |
+| `final-9427` (`9427f1ef` binary, mining on A; C on its own fork is refused) | 8,326 | EQUAL except `backfill_target_daa` | EQUAL | — |
+
+**Every difference, explained:**
+1. `network_info.updated_at` is the migration's wall-clock time, so it is excluded with the other wall-clock columns.
+2. The address mapping lagged the acceptance cursor by up to one 10 s mapper pass at the first comparison. That is timing, not state; both writers have the interval. The tool's caller waits 25 s.
+3. `vars.raw_last_block_hash` (reported, not counted): after the reorg, with the chain paused, the **Python** writer re-stored the same clusters 516 times in about 2 minutes. This is the inherited `blockiter` re-fetch loop, seen live here for the first time on Python. Its raw progress key therefore cycles among stored blocks, while Rust (fixed in `2998c3f8`) committed nothing at the idle tip. The key is written only, never read, by any consumer.
+4. **REST order (API, both writers).** The Go API reads a transaction's `block_hash` list and a block's `transactionIds` without `ORDER BY`. It orders `/blocks` and `/blocks-from-bluescore` by one score without a tie-breaker. These lists therefore follow physical row order, which differs between the two databases. As sets, and as score sequences, they were identical, and `g3_rest` counts every normalization: 40,573 in 20,279 requests at `sustained`. *Observation for the API owner (S): a block's transaction ids are not served in block order by either writer.*
+5. `vars.backfill_target_daa` is the sink DAA at bind time. On a moving chain the two writers bound at different moments (7,489 vs 7,495).
+6. **`transactions.block_time` depends on observation history, in both writers.** A fresh rebuild differed from both live databases in 13 rows. Two parallel blocks at the same blue score paying the same miner produce the **same coinbase txid**; this database has 3,711 transactions with more than one appearance. `block_time` is the time of the first observed containing block. The live databases saw A's branch first, the rebuilds saw the chain block first. Python and Rust agree whenever they observe in the same order (`bench1` EQUAL, every live stage EQUAL). This is inherited Python semantics, recorded for the owner, not a Rust deviation.
+
+No difference was a disagreement with the node.
+
+**G3: PASS** on this controlled chain (PQ spends, a real reorg with removal and reacceptance, 10 BPS load, a restore, an IBD source and failover), with the six explained differences above. Not covered: stealth rows (D3 refused), the merged-#55 baseline, and the money/H5 path (G5).
+
+### G6 performance (I6.2), apples-to-apples, same host, same PostgreSQL
+
+**Hardware.** Apple M2, 8 cores, 16 GiB. OrbStack Docker with 8 CPUs / 8 GiB for PostgreSQL. Node, miners, writers and APIs shared the host, and the cache was warm (same node and cluster throughout).
+
+**Sustained, live, both writers following one node at the same time.**
+- Duration: 637 s with 213 samples every ~3 s.
+- Load: 2 miners at `--target-bps 5` each, giving 9.30 blocks/s achieved (1,069 → 6,995 blocks). 6 back-to-back `pq_pay` loops gave 2,368 ordinary PQ spends in 600 s (3.95 tx/s submitted); 7,430 of 7,432 transactions were accepted at the checkpoint.
+- One repetition, not three: the plan's three-repetition and 30-minute intervals were not run.
+
+| | Python (#55) | Rust (`0a22e56a`) |
+|---|---:|---:|
+| Lag (virtual DAA − cursor DAA): p50 / p95 / p99 / max | 34 / 52 / 58 / 60 | 22 / 40 / 42 / 44 |
+| CPU over 597 s (user+sys, `ps time`) | 61.8 s (10.4 % of one core) | 5.3 s (0.9 %) |
+| RSS (min–max) | 70–83 MiB | 16–20 MiB |
+| Database size growth | 16.5 → 85.7 MB | 16.2 → 85.2 MB |
+
+- WAL could not be split between the two writers. The cluster total was 278.8 MB, for both writers plus the APIs.
+- Neither writer reported a coverage gap during the run: 0 `Incomplete index coverage` lines in Rust.
+- The lag figures include the sampler's own cost, and the miners ran on the same host.
+
+**Catch-up from an empty database on a frozen node.**
+- Input: 7,326 blocks, 7,602 transactions, 3,963 inputs, 12,079 outputs. Every run ended with identical row counts.
+- Method: one writer at a time, alternating, 3 repetitions each, `/usr/bin/time -l`, WAL from `pg_current_wal_lsn` with only that writer active.
+- `t_accept` is the time until the cursor equals the sink; `t_mapping` until the mapping row count equals the reference (9,977).
+
+| Run | t_accept s | t_mapping s | user+sys CPU s | max RSS MiB | WAL MB | DB MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Python 1 / 2 / 3 | 84.5 / 105.3 / 82.3 | 84.5 / 111.6 / 82.3 | 53.2 / 57.0 / 52.1 | 216 / 231 / 228 | 126.1 / 127.5 / 140.6 | 89.3 / 91.2 / 89.1 |
+| Rust 1 / 2 / 3 (`6de03a50`) | 9.9 / 10.5 / 11.0 | 10.6 / 11.2 / 11.7 | 1.62 / 1.60 / 1.46 | 238 / 210 / 221 | 129.5 / 129.0 / 129.2 | 90.6 / 93.9 / 94.3 |
+
+- **Speed:** the median catch-up (acceptance) is 84.5 s vs 10.5 s, about 8× faster.
+- **CPU:** about 34× less writer CPU.
+- **Memory:** peak RSS is similar during catch-up. Rust stages the initial 3,600-block cluster, which Python also does. Steady-state RSS under live load is 4–5× lower for Rust.
+- **WAL and disk:** equal within noise. The database size varies by run (±3 MB), because of autovacuum timing.
+- Shutdown (SIGTERM) took 0.03 s for both.
+- The benchmark Rust code (`6de03a50`) differs from the final head only in the owed-block path, which no benchmark run used (nothing was owed).
+
+**Bottleneck:** the chain was not saturated. At 9.3 blocks/s and 3.95 tx/s, both writers kept up with bounded lag. No saturated throughput or TPS is claimed. The observed per-block catch-up rates (Python ~87 blocks/s, Rust ~700 blocks/s) are an upper bound on this hardware, not a requirement. Whether these figures meet the adoption criterion (plan §7) is the owner's and S's call.
+
+### G4 recovery, live cases (both writers side by side where possible)
+
+- **Node replaced at the same address by a node without the indexed history.** Node A was stopped, and a fresh node (genesis only) was started on A's ports.
+  - Both writers classified it `lagging` (Rust: `sink DAA 0 is behind the cursor DAA 7153`) and set `index_incomplete_reason = source_lagging`.
+  - Both databases were unchanged (7,156 blocks, the same cursor).
+  - `/ready` was 503 on both APIs in 12/12 samples, and both processes stayed alive.
+  - With A restored, both resumed from the stored cursor and caught up in 7 s. The `replaced` stage compared EQUAL.
+- **PostgreSQL dump → isolated restore → resume (Rust).** `pg_dump -Fc rs_test`, then `pg_restore` into a new database. The Rust writer on the restored database logged `Start hash` = the stored cursor and re-observed 1 block. After 15 s of mining, the `restored` stage was EQUAL against the live Python database and the node.
+- **Failover across two endpoints, transport loss.** Both writers ran on [C, A], with Rust on C. `kill -9` of C: Rust logged `connection lost (epoch 1)` and was using A 7 ms later. The `failover-c` stage was EQUAL.
+- **Failover with a lagging second endpoint.** Both writers were on A (miner moved to C), and A was killed with `kill -9`. Both refused C identically, because its sink DAA 7,852 was behind cursor DAA 8,170 (the restarted C had not resynced). Both wrote nothing.
+  - A returned (`--connect` C), but A and C stayed partitioned on different forks, and C kept mining its own fork. Neither writer advanced past the cursor, because C does not serve it and A had no new block; `failover-a` was EQUAL at the unchanged checkpoint.
+  - Consequently, the restart of the `8e226b7d` binary compared EQUAL with no new block.
+  - The final `9427f1ef` run mined on A again: both indexed about 130 new blocks, with C still refused, and compared EQUAL.
+  - A connection-loss failover to a healthy B is covered by the `failover-c` case.
+- **Graceful stop:** SIGTERM completed in 0.14–0.15 s for both writers with `Shutdown complete`. Rust: `The raw loop stopped: the staged blocks are stored.`
+
+**Live cases still NOT produced, with the reason:**
+- **Pruned + archival pair (header-only body failover) and `ConsensusInTransitionalIbdState`.**
+  - `pq-devnet-1` uses compiled 10-BPS parameters: finality depth 432,000 blocks, and the pruning depth is at least that.
+  - `--override-params-file` is refused for `--pq-devnet` (`kaspad/src/args.rs:190–193`).
+  - At the 9.3 blocks/s achieved here, a first pruning point needs more than 13 hours of mining.
+  - Header-first IBD did not produce a header-only page either. Rust admitted the IBDing node C (bound index, cursor served) and walked getBlocks on it. C only served body-complete blocks, because getBlocks runs to the node's sink, the body-processed tip; 0 `without its body` lines in either writer. Covered by the PG tests only.
+- **getBlocks error *response* with failover.** An admitted endpoint must serve the acceptance cursor. An error answer needs a raw low hash (ahead of the cursor) that this admitted endpoint does not know. That window exists only while raw is ahead of acceptance, so it is not deterministically producible. The transport-loss failover above was produced instead. The error path is covered by the policy and PG tests.
+- **Removal-only (A4) answer.** This is unreachable on an admitted honest source. A removal-only answer from cursor X needs the source's sink to be an ancestor of X, yet with a DAA ≥ X's. DAA strictly increases along the chain, and admission refuses a sink DAA below the cursor's (`4eb77337`). Covered by the scripted and PG tests.
+- **Payload contradiction.** A txid commits to the payload, so an honest node cannot serve another payload for a stored transaction. Producing one needs a tampered node or database; not run.
+
+### Python tests listed as not ported
+
+None were ported in I6, for these reasons:
+- `test_anticone_order_and_tip_lag_never_report_a_gap` and `test_restart_during_cutover_and_duplicate_overlap` drive Python's `run_indexer` on a simulated clock. Rust has no such seam, and adding one would be a test-only subsystem. Their observable claims were exercised live instead:
+  - 10 BPS with frequent 2-tip anticones and lag gave 0 coverage gaps;
+  - restarts, a kill, a replacement and a restore each led to parity EQUAL with no duplicate rows.
+- The chain-switch part of `test_acceptance_change_during_backfill`, and `test_source_replaced_while_a_batch_is_in_flight` / `test_failover_never_mixes_chains_or_resets_the_cursor`, hold by construction, as recorded in I3/I4. Their live analogue (node replaced at the same address; failover to a lagging endpoint) refused without writing.
+- `test_stealth_row_observed_after_acceptance_takes_selected_chain_state` is D3: stealth indexing is refused.
+
+### Linux x86_64 / rustc 1.96.0 and CI at the final code head
+
+**Linux x86_64 / rustc 1.96.0.** Run in `rust:1.96.0-bookworm`, `--platform linux/amd64` under Rosetta, from a `git archive` export without `.git` (`NO_GIT_METADATA=1`), against PostgreSQL 15 in a container on the host.
+
+| Head | rustc | `cargo metadata --locked` | Locked release build | `clippy --all-targets -D warnings` | `cargo test --locked --workspace --no-fail-fast -- --include-ignored` |
+|---|---|---|---|---|---|
+| `8e226b7d` | 1.96.0 (ac68faa20 2026-05-25) | OK | PASS, 3m 14s; ELF x86-64 PIE stripped, sha256 `1747a106…3d1b12` | PASS | **158 passed, 0 failed, 0 ignored** |
+| `9427f1ef` (final code head) | 1.96.0 (ac68faa20 2026-05-25) | OK | PASS, 3m 16s; ELF x86-64 PIE stripped, sha256 `7d43a803…fdce7`; `--version` as in I5 | PASS | **160 passed, 0 failed, 0 ignored** |
+
+A run at `7251520e` was aborted by hand after its release build, when `8e226b7d` superseded it. It is not counted. The binary is not bit-reproducible: it was not compared with a second build.
+
+**CI (`services-python.yml`, job "Rust indexer (nested workspace, rustc 1.96.0, real PostgreSQL)"):**
+
+| Head | Run | Result |
+|---|---|---|
+| `0a22e56a` | 49341150927 | **success**. Log inspected: rustc 1.96.0, locked release build, 149 passed, 0 failed, 0 ignored |
+| `8e226b7d` | 49364059783 | **success**. Log inspected: rustc 1.96.0, 158 passed, 0 failed, 0 ignored. The other three jobs of that run also succeeded. Mining Network Baseline, Tests and live-chain were cancelled by the next push; that is not a pass |
+| `9427f1ef` | 49367233888 | Still **queued** after about 25 minutes when this receipt was committed, so it is not claimed. This receipt's own push cancels it as stale; the receipt commit (documentation only on top of `9427f1ef`) gets its own run, reported outside this file |
+
+### Gate status
+
+| Gate | Status | Evidence / reason |
+|---|---|---|
+| G0 intake | **BLOCKED on #55** | Needs the final merged #55/#84 baseline. Interim: the #55 fixes landed during I6 were matched (53374b13 record, 98318a0c/bb67a28b lookup). |
+| G1 compile/contract | **PASS** (Linux at `8e226b7d`; `9427f1ef` and CI: see the Linux/CI section) | Locked Linux x86_64 release build at rustc 1.96.0; gRPC + V2 only; no external resolver. Probe rerun on the committed build: full 37/0, quiet 7/0, ibd PASS. The Go API's own tests are unchanged on #55. |
+| G2 DB | **PASS** | Goose 4 unchanged, no migration. 160 tests incl. PG (raw interruption, writer lock/epoch, reorg, duplicate, stale delta, late prevout, overflow, exact integers, owed-body durability). |
+| G3 parity | **PASS** (controlled chain, 6 explained differences) | See the G3 parity section above. |
+| G4 recovery | **PARTIAL PASS** | Live: replacement, transport failover, lagging refusal, dump/restore/resume, SIGTERM (plus I3–I5: SIGKILL, DB outages, node outage). NOT RUN: pruned/transitional/header-only/error-response/A4/payload contradiction live (reasons above). BLOCKED: installed `pilot.sh` backup/restore with the Rust binary. |
+| G5 live money | **BLOCKED on #55** | Exact-source H3→H4→H5 needs the merged harness and the Wallet H4 artifact. Ordinary PQ spends, removal and reacceptance are covered by G3 only. |
+| G6 performance | **MEASURED** (not an adoption verdict) | See the G6 section above. Not saturated; one sustained repetition, not three; no 30-minute run. |
+| G7 installed cutover | **BLOCKED on #55** | Needs the integration diff, a sealed bundle and the pilot. |
+| G8 final | **NOT RUN** | Independent review, owner adoption and I6.4/I6.5 are pending. |
+
+### BLOCKED on #55: exact steps after it merges
+
+1. `git fetch`. Merge or rebase `feat/rust-indexer` onto the squash-merged master by the repo's merge topology rule, without a force-push of shared history (owner decides). Refresh I0.1/I0.5 and the F/test ledger against the merged tree (G0).
+2. Apply the pending integration diff (I5 receipt) **as its own commit** on #98. Re-derive it against the merged `release.py`, `run.sh`, `integrated.sh`, `pilot.sh`, `RUNBOOK.md`, `README.md`, `test_release.py`/`test_pilot.py` and the live/release workflows. Rerun the release-bundle unit tests on Linux; macOS skips 40 of them.
+3. Run `release.py build` (sealed bundle with `services/bin/qaspa-indexer`): verify the manifest schema range from `SCHEMA_VERSIONS`, the binary sha256, `toolchain.txt` (indexer rustc 1.96.0), and verify-before-execute.
+4. Run `services/e2e-tests/live-chain/run.sh` with `INDEXER_BIN` and `PQ_PAY_BIN` (money phase, reorg), then with `RUN_BROWSER=1`, then H5 with `LIVE_H4_ARTIFACT` (G5). Then run `integrated.sh` (three-node wallet-CLI recovery).
+5. Pilot: clean install; `pilot.sh start`/`status`/`backup`/`restore`/`reset` with the bundled Rust writer; a genuinely distinct Services A→B update with node/miner ownership unchanged, no duplicate writer, cursor preserved, and a post-update real payment/API/socket/browser check (G7). Then a separate non-author runbook pass.
+6. Rerun `qualification/g3_parity.py`/`g3_rest.py` on the merged tree: Python writer from the merged tree vs the Rust writer, the same recipe as above, as the final baseline parity.
+7. I6.4: one upstream three-way patch exercise; independent review; exact merge-candidate CI.
+8. I6.5, after owner adoption: retire the Python writer from the launch and artifact paths, keeping the read-only probes. Switch the operator markers to Rust-native wording (owner decision 3), atomically with their consumers.
+
+### Cleanup
+
+- Stopped: every node (A, B, C, D, the replacement), miner, writer and API process. No listener remains on 39010–39041 or 18080–18081.
+- Removed:
+  - the node appdirs;
+  - the scratch #55 worktree `wt55-i6`;
+  - the PostgreSQL container `qaspa-i6-pg`, with every test, benchmark and qualification database in it.
+- Docker volumes reused as caches, none created: `ri-pqpay-target`, `ri-cargo-home-amd64`, `ri-target3-amd64`.
+- Evidence kept in the session scratchpad `i6/`: logs, parity outputs per stage, `sustained.csv`, `bench/results.csv`, probe outputs, and the Linux logs `linux-amd64-8e226b7d.log` / `linux-amd64-i6.log`.
+
+### Open questions for the owner
+
+1. **`transactions.block_time` depends on observation history** (G3 difference 6, both writers). Should it be defined deterministically, e.g. the accepting or the earliest containing block? That would be a change to both writers or to the API, outside I6.
+2. **API ordering (S).** A block's `transactionIds` and a transaction's `block_hash` list have no `ORDER BY`. Should the API order them (block order needs a stored index), or is set semantics the contract?
+3. **G6 adoption threshold.** Rust is about 8× faster at catch-up and uses about 10× less CPU and 4–5× less RSS live, at equal WAL/disk. Is that sufficient for the plan §7 criterion, or are the three-repetition sustained runs and a 30-minute run required before adoption?
+4. **A fake-node `PoolSource` seam.** Make `VerifiedNode` generic over its client so the pool itself can be tested with fake nodes (reviews 4918153567/4918394555)? This is a broader refactor. Today the tests cover `across_peers` with a pool that always hands out A, the exclusion selection over fake nodes, and the classification functions.
+5. **Pruned/transitional live evidence** needs a profile with a short pruning depth, which `pq-devnet-1` refuses by design. Accept PG-test-only evidence for G4 here, or provide a separate qualification profile (C/N)?
