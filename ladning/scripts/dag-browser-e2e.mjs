@@ -306,6 +306,17 @@ try {
       await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
       await status(page,"live").waitFor();
       assert(requests>pausedRequests);
+      await settled(page);
+      // The visibility cycle must restart the original TweenJS driver, not
+      // merely register the next frame's sprites without moving the timeline.
+      const resumedX=await graph.getAttribute("data-timeline-x");
+      const resumedMotion=Number(await graph.getAttribute("data-motion-count"));
+      step=2;wake(dagFixture(step).blocks.at(-1).hash);
+      await page.waitForFunction(({s,old})=>Number(document.querySelector(s)?.dataset.motionCount)>old,
+        {s:canvasSelector,old:resumedMotion},{timeout:20_000});
+      await settled(page);
+      assert.notEqual(await graph.getAttribute("data-timeline-x"),resumedX,"KGI tween driver resumes after hidden-page pause");
+      await verifyGraph(page);
       await page.emulateMedia({reducedMotion:"reduce"});
       await settled(page);
       if(name==="desktop"){
