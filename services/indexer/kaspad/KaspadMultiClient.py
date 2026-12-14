@@ -61,9 +61,15 @@ class KaspadMultiClient(object):
                 return k
         raise NoAvailableKaspadError(f"No verified kaspad on the indexed chain available ({self.status})")
 
-    def _verified(self):
-        """The (endpoint, session, generation) an operation binds to: a published, verified session."""
-        k = self.__get_kaspad()
+    def _verified(self, tried=()):
+        """The (endpoint, session, generation) an operation binds to: a published, verified session.
+
+        A verified endpoint not in `tried` comes first, so a retry after a failed attempt reaches another verified
+        endpoint even if reclassification marks the failed one ok again; with none left, the first verified one.
+        """
+        k = next((c for c in self.kaspads if getattr(c, "state", None) == "ok" and c not in tried), None)
+        if k is None:
+            k = self.__get_kaspad()
         return k, k.session, k.generation
 
     async def initialize_all(self):
@@ -215,10 +221,11 @@ class KaspadMultiClient(object):
         classification published another state or session for the endpoint meanwhile. Otherwise everything read is
         discarded and the whole operation is retried on a new stream (bounded, with backoff); then it fails closed.
         """
+        tried = []  # endpoints whose attempt failed: the next attempt prefers another verified endpoint
         for attempt in range(ATTEMPTS):
             if attempt:
                 await asyncio.sleep(RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1))
-            k, session, generation = self._verified()
+            k, session, generation = self._verified(tried)
             try:
                 async with k.stream(timeout=timeout) as stream:
                     await self._check_peer(stream.request, session)
@@ -236,6 +243,7 @@ class KaspadMultiClient(object):
             except KaspadCommunicationError as exc:
                 _logger.warning("kaspad %s:%s stream failed during %s (%s); reverifying", k.kaspad_host,
                                 k.kaspad_port, what, exc)
+            tried.append(k)
             await self.initialize_all()
         raise NoAvailableKaspadError(f"No stable verified kaspad for {what} ({self.status or 'session_changed'})")
 
