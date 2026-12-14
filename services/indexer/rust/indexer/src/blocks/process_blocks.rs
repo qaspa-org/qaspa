@@ -1,13 +1,21 @@
 //! Qaspa: one raw work item per block, the block with its transactions, staged into one cluster that is stored as a
 //! unit (Python `BlocksProcessor` queues; F17, F21, F-payload). This replaces upstream's separate block and
 //! transaction workers with their own commits, its block-id cache and the transaction worker's wait for the virtual
-//! chain processor (B03, B08). Nothing staged here is durable until the cluster's commit (I2.3).
+//! chain processor (B03, B08). Nothing staged here is durable until the cluster's commit, which writes the whole
+//! cluster and the raw progress in one fenced transaction (I2.3).
+use crate::blocks::fetch_blocks::BodyIndex;
+use crate::vars::{RAW_GAP_KEY, get, set};
 use indexmap::{IndexMap, IndexSet};
-use kaspa_rpc_core::RpcBlock;
+use kaspa_rpc_core::{RpcBlock, RpcHash};
+use log::info;
+use simply_kaspa_database::client::KaspaDbClient;
 use simply_kaspa_database::models::block::Block;
 use simply_kaspa_database::models::block_parent::BlockParent;
 use simply_kaspa_database::models::transaction::{Transaction, TransactionBlock};
+use simply_kaspa_database::query::insert;
 use simply_kaspa_mapping::mapper::KaspaDbMapper;
+use std::collections::HashSet;
+use std::str::FromStr;
 use std::time::Instant;
 
 #[derive(Default)]
@@ -72,5 +80,85 @@ impl RawCluster {
     /// The block's body is staged (a valid body holds a coinbase, so it has an appearance).
     pub fn has_body(&self, block_hash: &str) -> bool {
         self.appearances.iter().any(|a| a.block_hash == block_hash)
+    }
+}
+
+/// What one committed cluster stored.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RawCommit {
+    pub blocks: usize,
+    /// Of `blocks`, how many were stored before (re-observed after a restart from the durable cursor).
+    pub refetched: i64,
+    pub new_transactions: u64,
+    pub new_appearances: u64,
+}
+
+impl RawCluster {
+    /// Store the cluster in one transaction (Python `commit_all`): blocks, parents, new transactions with all their
+    /// outputs and inputs, appearances and the raw progress (`raw_last_block_hash`; a raw gap whose body is now
+    /// stored is cleared) become durable together or not at all, behind the writer fence. Nothing monetary is
+    /// written: acceptance owns spend, UTXO, address and chain state (F18). A stored transaction keeps its rows;
+    /// only a payload stored as unavailable is filled, and a contradicting payload refuses the whole cluster.
+    /// `Ok` only after the commit: the caller clears the cluster then (ACK after commit, F17).
+    pub async fn commit(&self, database: &KaspaDbClient) -> Result<RawCommit, String> {
+        let e = |e: sqlx::Error| format!("raw cluster write failed: {e}");
+        let hashes: Vec<String> = self.blocks.iter().map(|b| b.hash.clone()).collect();
+        let mut tx = database.pool().begin().await.map_err(e)?;
+        let refetched: i64 = sqlx::query_scalar("SELECT count(*) FROM blocks WHERE hash = ANY($1)")
+            .bind(&hashes)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(e)?;
+        insert::insert_blocks(&self.blocks, &mut tx).await.map_err(e)?;
+        insert::insert_block_parents(&self.parents, &mut tx).await.map_err(e)?;
+        let ids: Vec<String> = self.transactions.keys().cloned().collect();
+        let stored = insert::select_transaction_payloads(&ids, &mut tx).await.map_err(e)?;
+        for (id, previous) in &stored {
+            match (previous, &self.transactions[id].payload) {
+                (None, Some(payload)) => {
+                    insert::fill_transaction_payload(id, payload, &mut tx).await.map_err(e)?;
+                }
+                (Some(previous), Some(payload)) if previous != payload => {
+                    return Err(format!("conflicting payload for stored transaction {id}"));
+                }
+                _ => {}
+            }
+        }
+        let new: Vec<_> = self.transactions.values().filter(|t| !stored.contains_key(&t.transaction_id)).collect();
+        let new_transactions = insert::insert_new_transactions(&new, &mut tx).await.map_err(e)?;
+        let appearances: Vec<_> = self.appearances.iter().cloned().collect();
+        let new_appearances = insert::insert_transaction_blocks(&appearances, &mut tx).await.map_err(e)?;
+        if let Some(last) = hashes.last() {
+            // raw progress, distinct from the acceptance cursor (a restart resumes from that one)
+            set(&mut tx, "raw_last_block_hash", last).await?;
+            if get(&mut tx, RAW_GAP_KEY).await?.is_some_and(|gap| hashes.contains(&gap)) {
+                set(&mut tx, RAW_GAP_KEY, "").await?; // its body is stored with this cluster
+            }
+        }
+        database.fence_write(&mut tx).await?;
+        tx.commit().await.map_err(|e| format!("raw cluster commit failed: {e}"))?;
+        if refetched > 0 {
+            info!("Re-fetched {refetched} already stored blocks (of {} in this cluster)", hashes.len());
+        }
+        Ok(RawCommit { blocks: hashes.len(), refetched, new_transactions, new_appearances })
+    }
+}
+
+/// Bodies already observed: staged in `cluster` or with a stored appearance (Python `_body_stored`).
+pub struct StoredBodies<'a> {
+    pub cluster: &'a RawCluster,
+    pub database: &'a KaspaDbClient,
+}
+
+impl BodyIndex for StoredBodies<'_> {
+    async fn stored(&self, hashes: &[RpcHash]) -> Result<HashSet<RpcHash>, String> {
+        let names: Vec<String> = hashes.iter().map(|h| h.to_string()).collect();
+        let stored: Vec<String> = sqlx::query_scalar("SELECT DISTINCT block_hash FROM transaction_blocks WHERE block_hash = ANY($1)")
+            .bind(&names)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(|e| format!("index cannot be read: {e}"))?;
+        let found = names.into_iter().filter(|n| self.cluster.has_body(n) || stored.contains(n));
+        found.map(|n| RpcHash::from_str(&n).map_err(|e| e.to_string())).collect()
     }
 }

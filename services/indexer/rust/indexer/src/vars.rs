@@ -106,7 +106,18 @@ pub async fn verify_expected_genesis(c: &mut PgConnection, expected: &str) -> Re
     }
 }
 
-async fn set(c: &mut PgConnection, key: &str, value: &str) -> Result<(), String> {
+/// The block whose body the raw walk could not observe ("" or absent when none); acceptance reports
+/// `RAW_GAP_REASON` while it is set (Python `KeyValueStore.RAW_GAP_KEY`, #55 930ada68).
+pub const RAW_GAP_KEY: &str = "raw_body_unavailable_block";
+pub const RAW_GAP_REASON: &str = "raw_body_unavailable";
+
+pub async fn get(c: &mut PgConnection, key: &str) -> Result<Option<String>, String> {
+    let value: Option<Option<String>> =
+        sqlx::query_scalar("SELECT value FROM vars WHERE key = $1").bind(key).fetch_optional(c).await.map_err(read_error)?;
+    Ok(value.flatten())
+}
+
+pub async fn set(c: &mut PgConnection, key: &str, value: &str) -> Result<(), String> {
     sqlx::query("INSERT INTO vars (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
         .bind(key)
         .bind(value)

@@ -97,7 +97,7 @@ pub async fn fill_transaction_payload(transaction_id: &str, payload: &[u8], c: &
 
 /// New transactions with all their outputs and inputs. The caller passes only transactions that are not stored: a
 /// stored one keeps its rows and its accepted/spent state (Python `_add_txs`).
-pub async fn insert_new_transactions(transactions: &[Transaction], c: &mut PgConnection) -> Result<u64, Error> {
+pub async fn insert_new_transactions(transactions: &[&Transaction], c: &mut PgConnection) -> Result<u64, Error> {
     const COLS: usize = 9;
     let mut rows = 0;
     for chunk in transactions.chunks(chunk_rows(COLS)) {

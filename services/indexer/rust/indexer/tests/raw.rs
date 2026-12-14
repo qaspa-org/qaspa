@@ -3,9 +3,13 @@
 mod common;
 
 use common::TestDb;
-use common::chain::{CORPUS_ADDRESS, CORPUS_SCRIPT, block, hex_of, tx};
+use common::chain::{CORPUS_ADDRESS, CORPUS_SCRIPT, block, h, hex_of, tx};
+use kaspa_rpc_core::RpcBlock;
+use simply_kaspa_database::client::KaspaDbClient;
 use simply_kaspa_database::models::transaction::{Transaction, TransactionBlock};
 use simply_kaspa_database::query::insert;
+use simply_kaspa_indexer::blocks::fetch_blocks::BodyIndex;
+use simply_kaspa_indexer::blocks::process_blocks::{RawCluster, RawCommit, StoredBodies};
 use simply_kaspa_mapping::mapper::KaspaDbMapper;
 
 fn mapper() -> KaspaDbMapper {
@@ -37,7 +41,7 @@ async fn numeric_and_optional_fields_roundtrip_exactly() {
     }
     insert::insert_blocks(std::slice::from_ref(&b), &mut c).await.unwrap();
     insert::insert_block_parents(&m.map_block_parents(&rpc).unwrap(), &mut c).await.unwrap();
-    assert_eq!(insert::insert_new_transactions(&txs, &mut c).await.unwrap(), 3);
+    assert_eq!(insert::insert_new_transactions(&txs.iter().collect::<Vec<_>>(), &mut c).await.unwrap(), 3);
     assert_eq!(insert::insert_transaction_blocks(&appearances, &mut c).await.unwrap(), 3);
     c.commit().await.unwrap();
 
@@ -113,5 +117,226 @@ async fn numeric_and_optional_fields_roundtrip_exactly() {
             .await
             .unwrap();
     assert_eq!(kept, (true, Some("m".into()), 3));
+    db.drop().await;
+}
+
+async fn writer(db: &TestDb) -> KaspaDbClient {
+    let mut c = KaspaDbClient::new(&db.url, 4).await.unwrap();
+    c.hold_writer_lock().await.unwrap();
+    c
+}
+
+fn cluster(blocks: &[RpcBlock]) -> RawCluster {
+    let mut c = RawCluster::default();
+    for b in blocks {
+        c.add_block(&mapper(), b).unwrap();
+    }
+    c
+}
+
+/// Every row of every table, as text in a stable order: what an independent SQL observer sees.
+async fn rows(db: &TestDb) -> Vec<String> {
+    let mut out = vec![];
+    for (table, _) in db.snapshot().await {
+        let mut r: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT '{table} ' || (to_jsonb(t) - 'created_at')::text FROM {table} t ORDER BY 1"
+        )))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        out.append(&mut r);
+    }
+    out
+}
+
+async fn count(db: &TestDb, sql: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string())).fetch_one(&db.pool).await.unwrap()
+}
+
+async fn var(db: &TestDb, key: &str) -> Option<String> {
+    db.vars().await.into_iter().find(|(k, _)| k == key).and_then(|(_, v)| v)
+}
+
+/// B1 mines cb1; B2 holds pay (spends cb1:0); B3 holds pay again (a second appearance); B4 holds spend (pay:0).
+fn chain() -> Vec<RpcBlock> {
+    vec![
+        block(1, &[0], vec![tx(1, true, b"\x00\xff\x80\x41", &[])]),
+        block(2, &[1], vec![tx(2, true, b"", &[]), tx(30, false, b"\x01", &[(1, 0)])]),
+        block(3, &[2], vec![tx(3, true, b"", &[]), tx(30, false, b"\x01", &[(1, 0)])]),
+        block(4, &[3], vec![tx(4, true, b"", &[]), tx(40, false, b"", &[(30, 0)])]),
+    ]
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_observed_transaction_has_no_monetary_effect() {
+    let db = TestDb::new(Some(4)).await;
+    let w = writer(&db).await;
+    let stored = cluster(&chain()).commit(&w).await.unwrap();
+    assert_eq!(stored, RawCommit { blocks: 4, refetched: 0, new_transactions: 6, new_appearances: 7 });
+    // observed rows only: nothing accepted, spent or projected, no chain flag, no acceptance cursor
+    for (sql, expected) in [
+        ("SELECT count(*) FROM transactions WHERE NOT is_accepted AND accepting_block_hash IS NULL", 6),
+        ("SELECT count(*) FROM tx_outputs WHERE NOT is_spent AND spending_tx_id IS NULL", 6),
+        ("SELECT count(*) FROM tx_inputs", 2),
+        ("SELECT count(*) FROM blocks WHERE NOT is_chain_block", 4),
+        (
+            "SELECT (SELECT count(*) FROM utxos) + (SELECT count(*) FROM address_tx) + (SELECT count(*) FROM stealth_outputs)
+            + (SELECT count(*) FROM tx_id_address_mapping)",
+            0,
+        ),
+    ] {
+        assert_eq!(count(&db, sql).await, expected, "{sql}");
+    }
+    assert_eq!(var(&db, "raw_last_block_hash").await, Some(hex_of(4)));
+    assert_eq!(var(&db, "vspc_last_start_hash").await, None);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_duplicate_delta_and_duplicate_appearance() {
+    let db = TestDb::new(Some(4)).await;
+    let w = writer(&db).await;
+    let blocks = chain();
+    cluster(&blocks[..2]).commit(&w).await.unwrap();
+    // the second appearance of pay arrives in a later cluster, after pay itself is stored
+    let later = cluster(&blocks[2..]).commit(&w).await.unwrap();
+    assert_eq!((later.new_transactions, later.new_appearances), (3, 4)); // cb3, cb4, spend; pay is stored
+    let pay = hex_of(30);
+    let appearances: Vec<String> =
+        sqlx::query_scalar("SELECT block_hash FROM transaction_blocks WHERE transaction_id = $1 ORDER BY 1")
+            .bind(&pay)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(appearances, vec![hex_of(2), hex_of(3)]); // every appearance, not one representative block
+    assert_eq!(count(&db, &format!("SELECT count(*) FROM tx_outputs WHERE transaction_id = '{pay}'")).await, 1);
+    assert_eq!(count(&db, &format!("SELECT count(*) FROM tx_inputs WHERE transaction_id = '{pay}'")).await, 1);
+    // the same response again (a replay from the durable cursor): nothing new, nothing changed
+    let before = rows(&db).await;
+    let again = cluster(&blocks).commit(&w).await.unwrap();
+    assert_eq!(again, RawCommit { blocks: 4, refetched: 4, new_transactions: 0, new_appearances: 0 });
+    assert_eq!(rows(&db).await, before);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_crash_while_reobserving_accepted_blocks_keeps_their_rows() {
+    let db = TestDb::new(Some(4)).await;
+    let w = writer(&db).await;
+    cluster(&chain()).commit(&w).await.unwrap();
+    // acceptance state as acceptance writes it (I3): chain flags, acceptance, spend, projections and the cursor
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE blocks SET is_chain_block = TRUE WHERE hash IN ('{b2}', '{b3}');
+         UPDATE transactions SET is_accepted = TRUE, accepting_block_hash = '{b3}', accepting_block_blue_score = 3,
+             accepting_block_time = 9 WHERE transaction_id IN ('{cb1}', '{pay}');
+         UPDATE tx_outputs SET is_spent = TRUE, spending_tx_id = '{pay}', spending_input_index = 0 WHERE transaction_id = '{cb1}';
+         INSERT INTO utxos (transaction_id, output_index, address, amount, script_public_key, script_type, block_daa_score)
+             VALUES ('{pay}', 0, 'a', 30000, '\\x01', 'pubkey_mldsa_hash', 3);
+         INSERT INTO address_tx (address, transaction_id, is_input, amount, block_daa_score, block_time)
+             VALUES ('a', '{pay}', FALSE, 30000, 3, 9);
+         INSERT INTO vars (key, value) VALUES ('vspc_last_start_hash', '{b3}');",
+        b2 = hex_of(2),
+        b3 = hex_of(3),
+        cb1 = hex_of(1),
+        pay = hex_of(30)
+    )))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    // raw progress is telemetry that a re-observation may move; everything else must stay exactly as it was
+    let without_progress = |r: Vec<String>| r.into_iter().filter(|r| !r.contains("raw_last_block_hash")).collect::<Vec<_>>();
+    let accepted = without_progress(rows(&db).await);
+    // a restart re-observes from the durable cursor, in other cluster boundaries: no clearing, no reset (B03, Tβ02)
+    for (part, last) in [(&chain()[1..3], 3), (&chain()[..], 4)] {
+        cluster(part).commit(&w).await.unwrap();
+        assert_eq!(without_progress(rows(&db).await), accepted);
+        assert_eq!(var(&db, "raw_last_block_hash").await, Some(hex_of(last)));
+    }
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_crash_before_raw_commit() {
+    let db = TestDb::new(Some(4)).await;
+    let w = writer(&db).await;
+    let blocks = chain();
+    cluster(&blocks[..1]).commit(&w).await.unwrap();
+    let before = rows(&db).await;
+    // the process loses its writer session just before the commit: the fence refuses, nothing is visible
+    let staged = cluster(&blocks[1..]);
+    sqlx::query("SELECT pg_terminate_backend($1)").bind(w.writer_session_pid().unwrap()).execute(&db.pool).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(staged.commit(&w).await.unwrap_err(), "indexer writer lock lost: refusing to commit");
+    assert_eq!(rows(&db).await, before);
+    // the replacement writer stores the same cluster again (replay from the durable state), exactly once
+    let replacement = writer(&db).await;
+    assert_eq!(staged.commit(&replacement).await.unwrap().new_appearances, 6);
+    assert_eq!(count(&db, "SELECT count(*) FROM transaction_blocks").await, 7);
+    // a failure in the middle of the unit (a contradicting stored payload) also leaves nothing of the cluster
+    let before = rows(&db).await;
+    let mut conflicting = blocks[1].clone();
+    conflicting.transactions[1].payload = vec![0x02];
+    let bad = cluster(&[block(5, &[4], vec![tx(5, true, b"", &[])]), conflicting]);
+    assert_eq!(bad.commit(&replacement).await.unwrap_err(), format!("conflicting payload for stored transaction {}", hex_of(30)));
+    assert_eq!(rows(&db).await, before);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobservation() {
+    let db = TestDb::new(Some(4)).await;
+    let w = writer(&db).await;
+    let payloads = || async {
+        let r: Vec<(String, Option<Vec<u8>>)> =
+            sqlx::query_as("SELECT transaction_id, payload FROM transactions ORDER BY 1").fetch_all(&db.pool).await.unwrap();
+        r.into_iter().collect::<std::collections::HashMap<_, _>>()
+    };
+    let blocks = chain();
+    cluster(&blocks[..1]).commit(&w).await.unwrap();
+    // pay was stored by an earlier writer without its payload (unavailable)
+    sqlx::query(
+        "INSERT INTO transactions (transaction_id, hash, version, lock_time, subnetwork_id, mass) VALUES ($1, 'x', 0, 0, '00', 0)",
+    )
+    .bind(hex_of(30))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    cluster(&blocks[1..]).commit(&w).await.unwrap();
+    let p = payloads().await;
+    assert_eq!(p[&hex_of(1)], Some(vec![0x00, 0xff, 0x80, 0x41])); // coinbase payload (miner data), exact bytes
+    assert_eq!(p[&hex_of(2)], Some(vec![])); // known empty, not NULL
+    assert_eq!(p[&hex_of(30)], Some(vec![0x01])); // the unavailable payload is filled by the observation
+    assert_eq!(p[&hex_of(40)], Some(vec![])); // an observed, never accepted transaction keeps its raw bytes too
+    assert_eq!(count(&db, "SELECT count(*) FROM transactions WHERE is_accepted").await, 0);
+    // contradictory bytes under the same transaction ID are refused against the stored row, nothing is substituted
+    let before = rows(&db).await;
+    let mut contradicting = blocks[3].clone();
+    contradicting.transactions[1].payload = vec![0x09];
+    assert!(cluster(&[contradicting]).commit(&w).await.unwrap_err().starts_with("conflicting payload for stored transaction"));
+    assert_eq!(rows(&db).await, before);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_stored_gap_body_clears_the_raw_gap_and_raw_progress_never_moves_the_cursor() {
+    let db = TestDb::new(Some(4)).await;
+    let w = writer(&db).await;
+    common::set_vars(&db.pool, &[("raw_body_unavailable_block", &hex_of(3)), ("vspc_last_start_hash", &hex_of(1))]).await;
+    let blocks = chain();
+    cluster(&blocks[..2]).commit(&w).await.unwrap();
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(hex_of(3))); // its body is still not stored
+    let staged = cluster(&blocks[2..]);
+    let bodies = StoredBodies { cluster: &staged, database: &w };
+    assert_eq!(bodies.stored(&[h(2), h(3), h(9)]).await.unwrap(), [h(2), h(3)].into()); // stored, staged; 9 neither
+    staged.commit(&w).await.unwrap();
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
+    assert_eq!(var(&db, "raw_last_block_hash").await, Some(hex_of(4)));
+    assert_eq!(var(&db, "vspc_last_start_hash").await, Some(hex_of(1)));
     db.drop().await;
 }
