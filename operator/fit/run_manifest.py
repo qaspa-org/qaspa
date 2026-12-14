@@ -115,7 +115,16 @@ def residue(kind, recorded):
     if kind != "user" or "home:" not in (recorded or ""):
         return None
     home = recorded.split("home:", 1)[1]
-    return home if sudo("test", "-e", home, check=False).returncode == 0 else None
+    return home if home_exists(home) else None
+
+
+def home_exists(home):
+    """Whether HOME exists; raises Refused when that cannot be established (review 4907728789): a failed probe
+    (sudo refused, no shell) is not an absent home."""
+    r = sudo("sh", "-c", 'if test -e "$1"; then echo present; else echo absent; fi', "sh", home, check=False)
+    if r.returncode != 0 or r.stdout.strip() not in ("present", "absent"):
+        raise Refused(f"cannot inspect home {home}: exit {r.returncode}: {r.stderr.strip()}")
+    return r.stdout.strip() == "present"
 
 
 def admissible(kind, value, fp):
@@ -167,7 +176,7 @@ def remove(kind, value, fp):
                 break
             time.sleep(1)
         home = fp.split("home:", 1)[1]
-        if sudo("test", "-e", home, check=False).returncode == 0:
+        if home_exists(home):
             raise Refused(f"home {home} remains")
     elif kind == "process":
         try:
