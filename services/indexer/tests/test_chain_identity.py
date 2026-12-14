@@ -441,3 +441,44 @@ def test_a_failed_attempt_moves_to_another_verified_endpoint():
     assert split.state == "ok"
     assert used(c) == "secondary"
     assert split.state == "ok"  # still verified: a later operation may try it first again
+
+
+class RejectingNode(FakeNode):
+    """Verified like any other endpoint, but answers getBlocks with an error response (e.g. pruned low-hash data)."""
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == "getBlocksRequest":
+            self.rejected = getattr(self, "rejected", 0) + 1
+            return {"getBlocksResponse": {"error": {"message": "cannot serve lowHash"}, "blockHashes": []}}
+        return await super().request(command, params, timeout, retry)
+
+
+def test_a_getblocks_error_response_moves_to_another_verified_endpoint():
+    """
+    Regression: a verified endpoint that rejects getBlocks at the durable cursor returned the error as a successful
+    RPC; the raw loop failed, the follower reconnected and the next operation chose the same endpoint again, forever,
+    while a second verified endpoint could serve the page. An error response is now a failed attempt.
+    """
+    first, second = RejectingNode("rejecting"), FakeNode("serving")
+    c = client(first, second)
+    assert (first.state, second.state) == ("ok", "ok")
+    assert asyncio.run(c.request("getBlocksRequest", {"lowHash": ANCHOR}))["node"] == "serving"
+    assert first.rejected == 1
+
+
+def test_getblocks_rejected_by_every_endpoint_fails_closed_with_the_node_error():
+    c = client(RejectingNode("only"))
+    with pytest.raises(NoAvailableKaspadError, match="cannot serve lowHash"):
+        asyncio.run(c.request("getBlocksRequest", {"lowHash": ANCHOR}))
+
+
+def test_other_error_responses_are_still_returned_to_the_caller():
+    """Only getBlocks fails over on an error response; acceptance handles its own RPC errors (coverage)."""
+    class VspcError(FakeNode):
+        async def request(self, command, params=None, timeout=60, retry=0):
+            if command == "getVirtualSelectedParentChainFromBlockRequest":
+                return {"getVirtualSelectedParentChainFromBlockResponse": {"error": {"message": "x"}}}
+            return await super().request(command, params, timeout, retry)
+    c = client(VspcError("one"), FakeNode("two"))
+    response = asyncio.run(c.request("getVirtualSelectedParentChainFromBlockRequest", {}))
+    assert response["getVirtualSelectedParentChainFromBlockResponse"]["error"] == {"message": "x"}
