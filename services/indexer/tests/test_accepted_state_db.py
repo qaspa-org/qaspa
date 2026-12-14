@@ -346,18 +346,36 @@ def test_busy_chain_tip_lag_is_not_a_gap():
     assert state()["balances"] == {ADDR_MINER: 19_000, ADDR_BOB: 29_000}
 
 
-def test_tip_reorg_to_unfetched_blocks_is_lag_but_removal_without_added_blocks_is_a_gap():
+def test_tip_reorg_of_the_cursor_to_unfetched_blocks_is_a_pending_reorg_not_lag():
+    """
+    Review P1: a removal of the applied cursor is positive evidence that it left the selected chain. Before, a
+    replacement the raw loop had not fetched yet was treated like append-only tip lag and coverage stayed complete, so
+    /ready (cursor DAA within tolerance) could certify the removed block's funds. Append-only lag stays complete.
+    """
     store_blocks(*BLOCKS[:3])
     apply(accepted(("B2", ["cb1"]), ("B3", ["pay"])))
     before = state()
-    # the selected chain moved to B3x, which the raw loop has not fetched yet: nothing changes, no gap
+    # append-only lag: the node's next chain block B4 is not fetched yet; the index is complete up to its cursor
+    assert apply(accepted(("B4", ["spend"]))) is None
+    assert (state(), KeyValueStore.get(INCOMPLETE_KEY)) == (before, "")
+    # the selected chain moved to B3x, which the raw loop has not fetched yet: effects and cursor are kept, not current
     assert apply(accepted(("B3x", ["pay"]), removed=("B3",))) is None
     assert state() == before
-    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
-    # a removal the node cannot follow with any added block is still a gap
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "acceptance_reorg_pending"
+    # a removal the node cannot follow with any added block is a gap as before
     assert apply(accepted(removed=("B3",))) is None
     assert state() == before
     assert KeyValueStore.get(INCOMPLETE_KEY) == "acceptance_data_incomplete"
+    # a proved flip-back: the node's delta from the same cursor removes nothing
+    assert apply(accepted(("B4", ["spend"]))) is None
+    assert (state(), KeyValueStore.get(INCOMPLETE_KEY)) == (before, "")
+    # authoritative reconciliation: the replacement is stored and applied
+    assert apply(accepted(("B3x", ["pay"]), removed=("B3",))) is None
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "acceptance_reorg_pending"
+    store_blocks(("B3x", block("B3x", 3, [], "B2")))
+    assert apply(accepted(("B3x", ["pay"]), removed=("B3",))) == h("B3x")
+    assert state() == dict(before, accepted={h("cb1"): h("B2"), h("pay"): h("B3x")}, cursor=h("B3x"))
+    assert KeyValueStore.get(INCOMPLETE_KEY) == ""
 
 
 def test_crash_before_commit_leaves_no_partial_effects_and_replay_matches_clean_run():

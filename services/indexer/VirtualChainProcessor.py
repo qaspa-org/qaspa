@@ -91,6 +91,9 @@ class VirtualChainProcessor(object):
 COINBASE_SUBNETWORK = "0100000000000000000000000000000000000000"
 CURSOR_KEY = "vspc_last_start_hash"
 INCOMPLETE_KEY = KeyValueStore.INCOMPLETE_KEY
+# acceptance coverage reason while the applied cursor was removed from the selected chain and its replacement is not
+# stored yet; like every non-empty index_incomplete_reason, /ready reports it as incomplete history
+REORG_PENDING = "acceptance_reorg_pending"
 MAX_ACCEPTED_BLOCKS_PER_BATCH = 5000
 # transaction-scoped PostgreSQL advisory lock: one acceptance updater per database
 ACCEPTANCE_LOCK_ID = 0x7161737061_01
@@ -166,11 +169,15 @@ def apply_virtual_chain_response(s, response, start_hash):
             break
         prefix.append((block, tx_ids))
 
-    # Without an added block the cursor cannot move past removed blocks. Preserve all monetary effects, expose the
-    # coverage gap (including when a pruned source can never supply it) and retry the same cursor. Added blocks that
-    # are only not fetched yet (a reorg at the tip) are lag, as above.
-    if not prefix and response.get("removedChainBlockHashes") and not incomplete and not accepted:
-        incomplete = "acceptance_data_incomplete"
+    # A removal is positive evidence that the applied cursor left the node's selected chain. With no replacement
+    # prefix to commit, all monetary effects and the cursor are kept (the effects of the removed blocks are undone only
+    # together with applying their replacement), but they are not current: report the coverage gap and retry the same
+    # cursor. It clears only when a later pass commits the replacement, or when the node's delta from the same cursor
+    # removes nothing (the chain flipped back). Without any added block the node cannot be followed at all (e.g. a
+    # pruned source); added blocks that are only not fetched yet make the reorg pending. Ordinary append-only lag (no
+    # removal) is not a gap: /ready bounds it by freshness, as above.
+    if not prefix and response.get("removedChainBlockHashes") and not incomplete:
+        incomplete = REORG_PENDING if accepted else "acceptance_data_incomplete"
     if not incomplete:
         # The raw walk waits at a block whose body the source did not serve (BlocksProcessor) and stores nothing
         # past it, so the history is not complete. Read under the coverage lock, after a concurrent report committed.

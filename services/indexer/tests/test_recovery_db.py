@@ -365,6 +365,47 @@ def test_accepted_spend_then_conflicting_reorg(node):
     assert check(node)["balances"] == {ADDR_BOB: 29_000, ADDR_MINER: 19_000}
 
 
+def test_reorg_of_the_applied_cursor_to_an_unfetched_conflict_is_not_ready_until_reconciled(node):
+    """
+    Review P1: the node removes the applied cursor B4 (which accepted spend: pay:0 to bob) and adds B4b, which accepts
+    the conflicting spend but is not stored yet. Before, the old effects and cursor were kept (correct) but acceptance
+    coverage was cleared: at the same DAA score /ready (freshness within its lag tolerance) returned 200 and the API
+    certified bob's funds, which the node no longer has. Now the reorg is pending until the replacement is applied
+    or the chain flips back; every stage matches a clean replay.
+    """
+    ingest(node, "B1", "B2", "B3", "B4")
+    node.select(CHAIN_SPEND)
+    accept(node)
+    applied = check(node)
+    assert (applied["cursor"], applied["incomplete"]) == (h("B4"), "")
+    conflicting = CHAIN_PAY + [("B4b", ["conflict"])]
+    assert PLAN["B4b"]["header"]["daaScore"] == PLAN["B4"]["header"]["daaScore"]  # same DAA: freshness cannot see it
+
+    node.select(conflicting)  # B4 removed, B4b added, not fetched by raw ingestion yet
+    accept(node)
+    assert snapshot() == dict(applied, incomplete="acceptance_reorg_pending")  # effects and cursor kept atomically
+    # ready.go evaluateReadiness: a non-empty index_incomplete_reason is incomplete_history, 503 whatever the lag
+    assert KeyValueStore.get(INCOMPLETE_KEY) == "acceptance_reorg_pending"
+    assert capabilities()["accepted_transactions"] == "incomplete"
+    assert capabilities()["current_funds"] == "unavailable"
+
+    node.select(CHAIN_SPEND)  # flip-back: the delta from B4 removes nothing
+    accept(node)
+    assert snapshot() == applied
+    check(node)
+
+    node.select(conflicting)
+    accept(node)
+    assert snapshot()["incomplete"] == "acceptance_reorg_pending"
+    ingest(node, "B4b")  # the replacement is stored: the reorg is reconciled in one acceptance commit
+    accept(node)
+    st = check(node)
+    assert (st["cursor"], st["incomplete"]) == (h("B4b"), "")
+    assert st["spent"][(h("pay"), 0)] == h("conflict")
+    assert st["balances"] == {ADDR_CAROL: 29_500, ADDR_MINER: 19_000}
+    assert capabilities()["current_funds"] == "indexed"
+
+
 def test_missing_previous_output(node):
     # Inside history: the creating transaction's block is not stored yet, so neither it nor the spend is applied.
     ingest(node, "B1", "B3", "B4")
