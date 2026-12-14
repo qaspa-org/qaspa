@@ -13,8 +13,7 @@ use simply_kaspa_indexer::blocks::process_blocks::{RawCluster, RawCommit, Stored
 use simply_kaspa_mapping::mapper::KaspaDbMapper;
 
 fn mapper() -> KaspaDbMapper {
-    use clap::Parser;
-    KaspaDbMapper::new(simply_kaspa_cli::cli_args::CliArgs::parse_from(["indexer"]))
+    KaspaDbMapper::new()
 }
 
 #[tokio::test]

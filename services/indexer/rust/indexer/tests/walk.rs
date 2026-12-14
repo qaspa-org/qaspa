@@ -190,8 +190,7 @@ async fn test_getblocks_rejected_by_every_endpoint_fails_closed_with_the_node_er
 }
 
 fn mapper() -> KaspaDbMapper {
-    use clap::Parser;
-    KaspaDbMapper::new(simply_kaspa_cli::cli_args::CliArgs::parse_from(["indexer"]))
+    KaspaDbMapper::new()
 }
 
 #[test]

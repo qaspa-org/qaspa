@@ -17,5 +17,4 @@ kaspa-hashes.workspace = true
 sqlx.workspace = true
 itertools.workspace = true
 log.workspace = true
-rand.workspace = true
 tokio.workspace = true

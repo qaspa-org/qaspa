@@ -86,8 +86,7 @@ async fn writer(db: &TestDb) -> KaspaDbClient {
 }
 
 fn mapper() -> KaspaDbMapper {
-    use clap::Parser;
-    KaspaDbMapper::new(simply_kaspa_cli::cli_args::CliArgs::parse_from(["indexer"]))
+    KaspaDbMapper::new()
 }
 
 async fn stored(db: &TestDb) -> Vec<String> {

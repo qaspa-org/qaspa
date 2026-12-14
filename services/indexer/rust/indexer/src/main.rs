@@ -47,7 +47,7 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
     if !(1..=10).contains(&cli_args.batch_concurrency) {
         return Err("Invalid batch-concurrency".to_string());
     }
-    info!("{} {}", env!("CARGO_PKG_NAME"), cli_args.version());
+    info!("{} {}", env!("CARGO_PKG_NAME"), simply_kaspa_cli::cli_args::VERSION);
     let config = QaspaConfig::from_env(|key| env::var(key).ok())?;
     info!("{config:?}");
 
@@ -122,7 +122,7 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
         let (mut source, database, wake) = (PoolSource(kaspad_pool.clone()), database.clone(), wake.clone());
         tokio::spawn(async move { run_acceptance(&mut source, &database, &wake, Retry::default()).await })
     };
-    let raw = follow_raw(&cli_args, PoolSource(kaspad_pool.clone()), &database, &signal_handler, &expected, &wake);
+    let raw = follow_raw(PoolSource(kaspad_pool.clone()), &database, &signal_handler, &expected, &wake);
     tokio::pin!(raw);
     let mut mapper = mapper.expect("the mapper runs on every bound index");
     // a task that fails ends the process nonzero; the others stop with it (F51 task failure propagation)
@@ -224,14 +224,13 @@ fn joined(task: &str, r: Result<Result<(), String>, tokio::task::JoinError>) -> 
 /// process survives a database outage or restart); only an invariant violation is returned. SIGTERM/SIGINT store the
 /// staged cluster and stop. `wake` is acceptance's wake-up after each raw commit and idle poll.
 async fn follow_raw(
-    cli_args: &CliArgs,
     mut source: PoolSource,
     database: &KaspaDbClient,
     signal: &SignalHandler,
     expected: &str,
     wake: &Notify,
 ) -> Result<(), String> {
-    let mapper = KaspaDbMapper::new(cli_args.clone());
+    let mapper = KaspaDbMapper::new();
     let mut backoff = Backoff::new(Retry::default());
     loop {
         let failed = match raw_pass(&mut source, database, &mapper, signal, RawTiming::default(), wake).await {

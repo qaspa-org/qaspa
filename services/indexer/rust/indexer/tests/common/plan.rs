@@ -134,8 +134,7 @@ pub fn plan() -> HashMap<u8, RpcBlock> {
 }
 
 pub fn mapper() -> KaspaDbMapper {
-    use clap::Parser;
-    KaspaDbMapper::new(simply_kaspa_cli::cli_args::CliArgs::parse_from(["indexer"]))
+    KaspaDbMapper::new()
 }
 
 /// The bound identity of a genesis-backed index starting at GENESIS (as `initialize_chain_identity` writes it).

@@ -6,7 +6,6 @@ use kaspa_rpc_core::{
     RpcSubnetworkId, RpcTransaction, RpcTransactionInput, RpcTransactionOutpoint, RpcTransactionOutput,
     RpcTransactionOutputVerboseData, RpcTransactionVerboseData,
 };
-use simply_kaspa_cli::cli_args::CliArgs;
 
 /// Core corpus key 0 (testing/fixtures/pq_payment_v1.json): compact ML-DSA-44 commitment, script version 1.
 const CORPUS_ADDRESS: &str = "qaspa-dev11qvqcut7vj7e6ff2c4rk0xd03l37lhggd7mzq75qyeffavwfd8m6tkj8u7j3";
@@ -17,8 +16,7 @@ fn h(n: u8) -> RpcHash {
 }
 
 fn mapper() -> KaspaDbMapper {
-    use clap::Parser;
-    KaspaDbMapper::new(CliArgs::parse_from(["indexer"]))
+    KaspaDbMapper::new()
 }
 
 fn pq_output(value: u64) -> RpcTransactionOutput {

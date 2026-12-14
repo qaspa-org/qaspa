@@ -8,9 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::failure::Failure;
-use crate::models::query::database_details::DatabaseDetails;
-use crate::models::query::table_details::TableDetails;
-use crate::query;
 
 /// The Goose migrations (services/api/db/migrations) this writer is written against. Goose owns the schema: the
 /// writer only reads its version and refuses anything outside this range (F02; Python dbsession.require_schema).
@@ -273,12 +270,28 @@ impl KaspaDbClient {
             v => Err(format!("database schema version {v:?} < {}: run `api migrate` first", supported.start())),
         }
     }
+}
 
-    pub async fn select_database_details(&self) -> Result<DatabaseDetails, Error> {
-        query::select::select_database_details(&self.pool).await
-    }
+#[cfg(test)]
+mod tests {
+    use super::SCHEMA_VERSIONS;
 
-    pub async fn select_all_table_details(&self) -> Result<Vec<TableDetails>, Error> {
-        query::select::select_all_table_details(&self.pool).await
+    /// I5.1 (F02, F55): the release manifest reads the writer's range from this one declaration (no second copy of the
+    /// numbers) and refuses a bundle whose newest Goose migration is outside it, so both are checked here, at build time.
+    #[test]
+    fn the_declared_schema_range_is_the_release_seam_and_covers_the_newest_goose_migration() {
+        let source = include_str!("client.rs");
+        let declared = source
+            .lines()
+            .filter_map(|l| l.strip_prefix("pub const SCHEMA_VERSIONS: std::ops::RangeInclusive<i64> = "))
+            .collect::<Vec<_>>();
+        assert_eq!(declared, [format!("{}..={};", SCHEMA_VERSIONS.start(), SCHEMA_VERSIONS.end())], "one literal declaration");
+        let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../api/db/migrations");
+        let newest = std::fs::read_dir(&migrations)
+            .unwrap_or_else(|e| panic!("{}: {e}", migrations.display()))
+            .filter_map(|f| f.ok()?.file_name().to_str()?.split_once('_')?.0.parse::<i64>().ok())
+            .max()
+            .expect("Goose migrations");
+        assert!(SCHEMA_VERSIONS.contains(&newest), "newest Goose migration {newest} is outside {SCHEMA_VERSIONS:?}");
     }
 }
