@@ -40,12 +40,12 @@ export function HomeHero(): React.ReactElement {
       </div>
       <div className="rr-home-hero__bottom">
         <a
-          href={`${repoUrl}#vision`}
+          href="https://coinmarketcap.com/currencies/kaspa/"
           className="rr-home-hero__powered"
           target="_blank"
           rel="noopener noreferrer"
         >
-          BUILT ON <b>Rusty Kaspa</b>
+          INDEPENDENT NETWORK · FORKED FROM <b>Kaspa code</b> · Kaspa live since 2021 <span>(Kaspa market cap ~$658M · Dec 14, 2026)</span>
           <ArrowUpRight size={13} aria-hidden="true" />
         </a>
       </div>

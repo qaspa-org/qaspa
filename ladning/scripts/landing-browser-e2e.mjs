@@ -112,16 +112,6 @@ try {
     try {
       const page = await keyboard.newPage();
       const errors = await inspect(page, device + "-keyboard");
-      const report = page.getByRole("link", { name: "Read the report" });
-      await report.focus();
-      assert(await report.evaluate(link => {
-        if (document.activeElement !== link) return false;
-        for (let element=link; element; element=element.parentElement) {
-          const style=getComputedStyle(element);
-          if (style.visibility==="hidden"||style.display==="none"||Number(style.opacity)===0) return false;
-        }
-        return true;
-      }), "focused evidence report is visible without waiting for scroll animation");
       // Reach the FAQ before the scroll-reveal has had a chance to finish.
       const earlyFaq = page.getByRole("button", { name: "What makes Qaspa different?" });
       await earlyFaq.focus();
@@ -144,8 +134,7 @@ try {
   const errors = await inspect(page, "reduced-motion");
   assert.equal(await page.locator(".rr-home-hero__squares canvas").count(), 0);
   assert.equal(await page.locator(".swarm-cursor").count(), 0);
-  assert.equal(await page.locator(".rr-home-evidence").count(), 1);
-  assert(await page.getByRole("link", { name: "Read the report" }).isVisible(), "evidence remains accessible with reduced motion");
+  assert.equal(await page.locator(".rr-home-evidence").count(), 0);
   // Force the existing flex layout to wrap, independent of font availability.
   // The selected pill must cover exactly its active link, never another row.
   const wrappedNav = page.getByRole("navigation", { name: "Primary navigation" }).locator(".qaspa-nav__links");

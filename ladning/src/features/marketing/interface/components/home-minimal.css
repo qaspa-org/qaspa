@@ -503,3 +503,22 @@
 [data-theme="light"] .rr-home-compare__col[data-tone="legacy"] { --tone:var(--rr-color-red); }
 [data-theme="light"] .rr-home-compare__marker-label { fill:var(--rr-color-red); }
 [data-theme="light"] .rr-home-shield__tag--attack { color:var(--rr-color-red); }
+
+/* One shared visual story: the threat is hypothetical, the two outcomes are conceptual. */
+.quantum-comparison__intro { max-width: 48rem; margin: 0 0 2rem; color: var(--rr-home-muted); font-size: clamp(1rem,1.5vw,1.2rem); }
+.quantum-comparison { position:relative; display:flex; flex-direction:column; align-items:center; margin:1rem 0 2rem; }
+.quantum-comparison__threat { display:flex; align-items:center; gap:.65rem; color:#f47c88; font:700 .75rem var(--font-mono),monospace; letter-spacing:.1em; text-transform:uppercase; }
+.quantum-comparison__atom { display:grid; place-items:center; width:3rem; height:3rem; border:1px solid currentColor; border-radius:50%; font-size:2rem; animation:quantum-orbit 12s linear infinite; }
+.quantum-comparison__paths { width:50%; height:3rem; border:1px dashed color-mix(in srgb,var(--rr-home-muted) 50%,transparent); border-bottom:0; border-radius:3rem 3rem 0 0; margin-top:1rem; }
+.quantum-comparison__choices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%; gap:clamp(1rem,5vw,5rem); text-align:center; }
+.quantum-comparison__choice { padding:1.5rem .75rem; min-width:0; border-top:1px solid var(--rr-home-outline); }
+.quantum-comparison__choice svg { width:clamp(5rem,10vw,8rem); height:auto; margin:0 auto 1rem; fill:transparent; stroke:#ef8791; stroke-width:3; }
+.quantum-comparison__choice[data-kind=qaspa] svg { stroke:var(--rr-home-lime); filter:drop-shadow(0 0 1rem color-mix(in srgb,var(--rr-home-lime) 25%,transparent)); }
+.quantum-comparison__choice svg text { fill:currentColor; color:#ef8791; stroke:none; font:bold 35px sans-serif; }
+.quantum-comparison__crack { stroke:#ef8791; stroke-width:4; stroke-linecap:round; }
+.quantum-comparison__check { stroke:var(--rr-home-lime); stroke-width:6; stroke-linecap:round; stroke-linejoin:round; animation:quantum-shield 3s ease-in-out infinite; }
+.quantum-comparison__choice h3 { font-size:clamp(1rem,1.7vw,1.4rem); font-weight:700; }
+.quantum-comparison__choice p { color:var(--rr-home-muted); font-size:.9rem; margin:.4rem auto 0; max-width:18rem; }
+@keyframes quantum-orbit { to { transform:rotate(360deg); } }
+@keyframes quantum-shield { 50% { opacity:.55; } }
+@media (prefers-reduced-motion:reduce) { .quantum-comparison__atom,.quantum-comparison__check { animation:none; } }

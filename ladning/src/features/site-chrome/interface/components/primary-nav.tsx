@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 
 const items = [
+  { value: "live-blockdag", label: "Live network" },
   { value: "ownership", label: "Ownership" },
   { value: "protocol", label: "Protocol" },
-  { value: "live-blockdag", label: "Evidence" },
   { value: "faq", label: "FAQ" },
 ] as const;
 

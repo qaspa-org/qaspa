@@ -12,7 +12,6 @@ const footerResourceLinks = [
 const footerLegalLinks = [
   { href: `${docsUrl}/STATUS.md`, label: "Engineering status" },
   { href: `${docsUrl}/LAUNCH_READINESS_CHECKLIST.md`, label: "Release readiness" },
-  { href: researchUrl, label: "Research library" },
   { href: `${repoUrl}/blob/master/LICENSE`, label: "License" },
 ] as const;
 

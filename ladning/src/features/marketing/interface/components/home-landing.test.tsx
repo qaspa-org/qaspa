@@ -24,8 +24,8 @@ describe("Qaspa landing presentation", () => {
 
   it("contrasts the legacy migration path with post-quantum keys from genesis", () => {
     const html = renderToStaticMarkup(<HomeFeatures />);
-    expect(html).toContain("A fix is promised, not delivered");
-    expect(html).toContain("Nothing to move");
-    expect(html).toContain("Quantum-ready");
+    expect(html).toContain("Classical signatures");
+    expect(html).toContain("Post-quantum from genesis");
+    expect(html).toContain("Future quantum attack");
   });
 });
