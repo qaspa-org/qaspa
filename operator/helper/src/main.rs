@@ -1058,11 +1058,18 @@ async fn detach(cli: &Cli, config: &Config, action: Action, params: Value, op: &
         if let Some(op) = load_store(&paths).ok().and_then(|s| s.recent.into_iter().find(|o| o.id == id))
             && !op.submitted
         {
-            return (response("submitted", "operation recorded", json!({ "operation": op })), 0);
+            return polled_receipt(op);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     (response("submitted", "reserved and dispatched; inspect with `op --id`", json!({ "operation": reserved })), 0)
+}
+
+/// The receipt `--detach` found after its worker took the reservation, with the exit code that receipt has everywhere
+/// else (review 4911462691): 0 while pending or succeeded, 4 for a conflict, and so on, as `op --id` returns it.
+fn polled_receipt(op: Operation) -> (Value, u8) {
+    let code = exit_for(&op);
+    (response("submitted", "operation recorded", json!({ "operation": op })), code)
 }
 
 /// Test-only: the fault hook's variable reaches the dispatched worker (systemd-run starts it with the manager's
@@ -1557,6 +1564,20 @@ mod tests {
         o.state = "final".into();
         o.outcome = Some("conflict".into());
         assert_eq!(exit_for(&o), 4);
+    }
+
+    /// Review 4911462691: a worker that already finished with a conflict is returned with exit 4, not 0.
+    #[test]
+    fn a_polled_receipt_has_its_own_exit_code() {
+        let mut o = op("op-00000007", "b");
+        assert_eq!(polled_receipt(o.clone()).1, 0, "pending");
+        o.state = "final".into();
+        o.outcome = Some("conflict".into());
+        let (value, code) = polled_receipt(o.clone());
+        assert_eq!((code, value["result"].as_str()), (4, Some("submitted")));
+        assert_eq!(value["operation"]["id"], "op-00000007");
+        o.outcome = Some("succeeded".into());
+        assert_eq!(polled_receipt(o).1, 0);
     }
 
     /// Review 4911462627: systemd must not expand `$` in the worker's arguments.
