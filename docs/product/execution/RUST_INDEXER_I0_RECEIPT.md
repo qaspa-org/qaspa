@@ -1037,3 +1037,553 @@ The implementation adds are inside the plan envelope (550–1,000) including the
 2. The retry has no attempt limit (backoff capped at 30 s), so a database that never returns leaves the process alive but not writing, with readiness served from the last committed state. Should there be a ceiling after which it exits, or is an alert on the log enough?
 3. The walk's memory of stored blocks is bounded at 50,000 hashes (about 3 MB). Is that bound acceptable, or should it be tied to the mergeset/anticone size of the profile?
 4. The transient SQLSTATE list (classes 08 and 53, 40001, 40P01, 55P03, 57014, 57P01–57P03, plus I/O and pool timeout) is a judgment. Is anything to be moved between the classes (for example, should 53xxx disk-full be fatal)?
+
+## I5 implementation receipt (I5.1, I5.2, review fixes; I5 integration pending on #55)
+
+**Owner decisions, 14 December 2026.**
+- I5 starts now, without waiting for #55 to merge (same D1 override as I1–I4).
+- I4 questions resolved: (1) re-taking the writer lock after its session ended with nobody else holding it is accepted (epoch fence, cache reset and binding re-check in `c40a7ad5`); (2) retries stay unbounded (30 s cap), because `pilot.sh` does not restart the indexer. Every retry is logged with its reason (raw: "Raw ingestion stopped on a transient database error (…)"; acceptance: "An acceptance pass failed on a transient database error (…)"; mapper: "An address mapping pass failed …"; lock recovery: "The database is still unavailable (…); next attempt in …"). The live run below shows readiness reflecting a source outage (`/ready` 503, reason `source_unavailable`, 30 of 30 samples). A database outage makes `/ready` itself fail, because it reads the same database. (3) The 50,000-block walk memory bound is accepted. (4) The transient SQLSTATE list is accepted, disk-full (53xxx) included.
+- Earlier decisions still apply: `ADDRESS_PROFILE` is required by the Rust writer and is passed through `run.sh`/`integrated.sh`/`release.py` in the pending integration diff below; `ENABLE_STEALTH_INDEXING` must be explicitly false (D3 still open).
+
+**Where I5 lands (plan §1.1).** The plan keeps one implementation PR on the reconciled master and allows "no competing edit on Artem's branch or product integration based on unfinished changes". Every launch, release and test consumer of the Python writer is on #55 only (`services/release-bundle/**`, `integrated.sh`), or is changed there substantially (`run.sh` +368 lines, Compose, `services-live-chain.yml`, `services-python.yml`). So I5 on `feat/rust-indexer` is limited to the nested workspace, plus one CI job in the existing Services Python workflow (prescribed by §5.2 and the test-ledger entrypoint row F55). The integration diff against #55 was written and run (tests and the live run below) in a scratch worktree, and is recorded as a pending step (§ Pending integration diff).
+
+**Baseline refresh (#55).** Consumers inventoried at #55 `befb5a13`, then re-checked at `b73dbfea` and `7e3ff1a3` (head when this receipt was written):
+- writer launches: `main.py` in `RUNBOOK.md` (start-indexer, resume-restored), `pilot.sh` (`cmd_start`), `run.sh` (7×), `integrated.sh` (3×), both Python Dockerfiles, `Procfile`, Compose `db-filler`;
+- schema range: `release.py::schema_from_source` (Python `require_schema`);
+- read-only probes kept in Python: `preflight.py` (`KaspadClient`), `tests.live_check`, `dbsession` SQL helpers in the scripts, `pilot_wallet.py`/`wallet_demo.py`;
+- log markers read by scripts: `Indexer loop ready.`, `Node has the expected genesis`, `Refusing kaspad …: not on the indexed chain`, `No usable kaspad: {…}`, `No verified synced indexed node yet`, `Verified kaspad source available again; resuming from cursor`, `Shutdown complete`, `Start hash:`.
+#55 also landed matching Python fixes during I5 (`8e1fadca` acceptance failover, `b73dbfea` owed raw body, `7e3ff1a3` behind source and `acceptance_reorg_pending`). The Rust fixes below were aligned with them.
+
+### Commits (all signed, pushed to `feat/rust-indexer`)
+
+| Commit | Slice / review | Implementation (nonblank +/−) | Tests (+/−) | Other |
+|---|---|---:|---:|---|
+| `3c663181` | I5.1 build identity (F53/D4), schema seam, removals | +21 / −1,291 | +41 / −10 | lock +27/−889; manifests +1/−44; UPSTREAM.md +14/−1 |
+| `b7d50c15` | P1 4915054214 raw-body failover | +83 / −10 | +90 / 0 | |
+| `1d07634b` | P1 4915145227 pending reorg not ready | +6 / −3 | +36 / −7 | |
+| `276d73e6` | P2 4915100562 inclusive getBlocks page | +10 / 0 | +91 / −27 | |
+| `f1d2bcde` | P1 4915559065 only the missing body discharges a gap | +22 / −12 | +41 / 0 | |
+| `4eb77337` | P1 4915605077 behind source with the cursor header | +43 / −7 | +38 / 0 | |
+| `30b3ffbd` | P2 4915100573 acceptance rotation on IBD refusal | +45 / −2 | +80 / −2 | |
+| `b92c33b1` | I5.2 operator log markers | +18 / −4 | +23 / −4 | |
+| `9f9dc2ae` | CI: nested workspace job | | | workflow +47 |
+| `fa72beb0` | 4915145227 follow-up: `acceptance_reorg_pending` (#55 string) | +5 / −1 | +6 / −6 | |
+| `3fd34241` | 4915559065 follow-up: owed body across restart (#55 parity) | +57 / −17 | +59 / 0 | |
+| `95e5bf97` | test robustness (wake-up test) | | +6 / 0 | |
+| `f3cf6bdf` | I5.2 resume cursor marker | +3 / −1 | | |
+| **Total** `820bced5..f3cf6bdf` | | **+288 / −1,323** | **+504 / −49** | |
+
+LOC is measured by `git diff -U0`, nonblank lines; `#[cfg(test)]` modules in `src/` are counted as tests. I5 proper (I5.1 + I5.2 + CI) is +42 implementation lines on this branch. The review fixes are +246. The pending integration diff adds 78/−35 lines in 10 #55 files. Together that is about 370 added lines, inside the plan envelope (450–850) with margin for I5.3 corrections.
+
+### I5.1 Build/release seam (Rust side)
+
+- **F53 / D4 build identity: decided as "replace with the Qaspa source/build receipt".** `cli/build.rs` (vergen-git2) is removed, and so are `VERGEN_GIT_*`. `--version` prints `simply-kaspa-indexer v2.3.1-beta1 (upstream 5e7ffb7e), Qaspa adaptation; build identity: release manifest`. The identity of an installed binary is the release manifest (source commit and tree) plus the binary's sha256 in `artifact-inputs.sha256`. The build needs no `.git`: the Linux build below ran from a `git archive` export (`NO_GIT_METADATA=1`).
+- **Schema range seam:** `database/src/client.rs::SCHEMA_VERSIONS` stays the single literal declaration. The pending `release.py::schema_from_source` reads it instead of Python `require_schema`. The test `the_declared_schema_range_is_the_release_seam_and_covers_the_newest_goose_migration` pins its form and checks that it covers the newest Goose migration (mutations: range `3..=3`, or an added `005_*.sql`, fail it).
+- **Removed** (receipt "Left for I5" list; dispositions in `UPSTREAM.md` § Removed upstream paths): `indexer/src/web/**` (U12, unspawned since I1.1), `select_*_details` and `models/query/**`, `checkpoint.rs`, `models/var.rs`, the orphan `models/subnetwork.rs`, the self-send filter (`is_self_send_*`), the cli prune/enable/disable/exclude types, and the upstream tuning flags nothing read (`--cache-ttl/-t`, `--block-interval`, `--vcp-interval`, `--vcp-window`; they are now refused, test extended).
+- **Nested lockfile:** 84 packages removed and none added (rand, tokio-cron-scheduler, moka, crossbeam-queue, vergen-git2, the axum/tower-http/utoipa/swagger stack, sysinfo, …). The kaspa-\* path crates are unchanged. Root `Cargo.toml`/`Cargo.lock` are untouched.
+- **D5 toolchain:** the nested `rust-toolchain.toml` stays at 1.96.0. The CI job and the pending release/live workflows install 1.96.0 next to the root's 1.93.0 pin. `release.py build` checks that the indexer's rustc equals its pin and records it in `toolchain.txt` (`indexer: rustc …`). The lock is not aligned with the root (D5 alignment stays optional).
+
+### I5.2 Launch/diagnostic consumers (Rust side)
+
+The Python writer's operator markers are kept, so the #55 assertions stay unchanged (plan §5.2: "preserve … log/readiness markers or update their consumers atomically"): `Indexer loop ready.`, `Node has the expected genesis <hash>.`, `Refusing kaspad <host>: not on the indexed chain (…)`, `No usable kaspad: {'host:port': 'state', …}`, `No verified synced indexed node yet (…). Waiting...`, and `… resuming from cursor <hash>`. Tests: `no_usable` format (unit, mutation-checked), and the binary startup test asserts the wait/summary lines and that no loop marker appears without a verified node. The loop-ready, genesis and resume markers are verified by the live run.
+
+### Review fixes during I5 (Iliya, #98)
+
+| Review | Commit(s) | Fix | Regression (real PostgreSQL unless noted) | Mutation / pre-fix |
+|---|---|---|---|---|
+| P1 4915054214 | `b7d50c15` | Before a gap stands, the page is asked of every other verified endpoint once (`RawSource::page_elsewhere`, `KaspadManager::admit_other` = the pool's admission, outside the pool) | A header-only + B full → blocks and exact appearances stored, no gap; all header-only → gap, low unchanged | without the call: A-incomplete/B-complete test fails |
+| P1 4915559065 | `f1d2bcde`, `3fd34241` | Only the missing block's own full body discharges it. The body is substituted into A's page, or the page of an endpoint that lists it is used when A omits an owed block. Owed hashes persist in the walk and are reloaded from `raw_body_unavailable_block` after a restart (#55 b73dbfea/7e3ff1a3 parity) | B complete page omitting X → gap kept, X's appearances not lost; restart + A's own page omitting X → nothing stored, low stays; X's body → exact appearances, key cleared | fails on `1d07634b` (blocks 1 and 5 stored); without the restart reload it fails |
+| P1 4915145227 | `1d07634b`, `fa72beb0` | A removed cursor with no applicable prefix is not ready: `acceptance_reorg_pending` (added blocks not stored) / `acceptance_data_incomplete` (nothing added), the #55 strings; cleared by the replacement prefix or a flip-back | conflicting-spend reorg to unfetched B4b: state unchanged, `index_incomplete_reason` set, reconciliation = clean replay; busy-tip lag unchanged | restoring `accepted.is_empty()` fails 3 tests |
+| P1 4915605077 | `4eb77337` | Identity (served cursor header) and position are separate: processed sink DAA < cursor DAA → lagging even with the header served; `still_eligible` re-checks on every pool reuse (`recycle`) | (unit, kaspad) A with the cursor served (also header-only, reporting synced) and sink behind → lagging; B → admitted; a reorged sink at the cursor's DAA → admitted; a pooled connection that falls behind → refused | returning Ok on the served path fails |
+| P2 4915100562 | `276d73e6` | getBlocks page must start with low and name each block once; otherwise a lost source (no idle, no continuation) | walk: 4 malformed shapes; PG: 3 shapes → no row, counts and vars unchanged | without the checks both fail |
+| P2 4915100573 | `30b3ffbd` | V2 transitional-IBD refusal → retire and rotate (bounded `with_failover`); deterministic errors returned at once; all refused → node answer `acceptance_rpc_unavailable`, never an empty delta | unit (real `RpcError` wire conversion); PG: A refuses, B serves → applied once = clean replay; all refuse → 3 attempts, no change; deterministic error → 1 attempt | classification or final-refusal conversion removed → fails |
+
+Reply drafts (not posted): `reply98-bodyfailover.md` and `reply98-p2.md` in the session scratchpad.
+
+### Results
+
+Exact-head runs, macOS arm64, rustc 1.98.1 (host), disposable `postgres:15-alpine` (loopback 55432, then a second one on 55433 with `fsync=off`, both removed afterwards), `cargo test --workspace --no-fail-fast -- --include-ignored`:
+
+| Head | Passed | Failed | Note |
+|---|---:|---:|---|
+| `3c663181` | 137 | 0 | |
+| `b7d50c15` | 139 | 0 | a first run failed once in the timing-based `accept_loop` wake-up test under load (passed 3/3 alone) |
+| `1d07634b` | 140 | 0 | tree before a formatting-only rustfmt of accept.rs |
+| `276d73e6` | 141 | 1 | the same wake-up timing test; `accept_loop` alone 5/5 |
+| `f1d2bcde` | 143 | 0 | |
+| `4eb77337` | 145 | 0 | |
+| `30b3ffbd` | 147 | 0 | then a test-only clippy fix; `accept` alone 26 passed |
+| `b92c33b1` | 148 | 0 | |
+| `fa72beb0` | 147 | 1 | the wake-up timing test, fixed in `95e5bf97` |
+| `3fd34241`+`95e5bf97` | 149 | 0 | |
+| `f3cf6bdf` | 149 | 0 | final head |
+
+Plain `cargo test --workspace` without a DB runs only the non-DB tests; ignored tests are never counted above. `cargo clippy --workspace --all-targets`: 0 warnings at every head. rustfmt was applied only to changed files.
+
+**Linux x86_64 / rustc 1.96.0** (`rust:1.96.0-bookworm`, `--platform linux/amd64` under Rosetta, source = `git archive` export without `.git`):
+- `9f9dc2ae`: `cargo metadata --locked` OK; locked release build PASS in 13m 12s, ELF x86-64 PIE stripped, 10,227,912 B, sha256 `f7621412610c4d0e208f4e2023018375b8c6605f12762afbda58b3a027e1df88`, `--version` as above. Tests (fail-fast) stopped in `accept_loop` on the timing flake (42 passed, 1 failed), which was fixed later. Clippy NOT RUN there (component missing in the image).
+- `f3cf6bdf` (final head): rustc 1.96.0 (ac68faa20 2026-05-25), x86_64; `cargo metadata --locked` OK; locked release build **PASS** in 10m 08s, ELF x86-64 PIE stripped, 10,254,240 B, sha256 `e5505a0af4c43991f1592c3fd885a7113ac582390d0c079fabfa2af676d106da`, `--version` as above; `cargo clippy --locked --workspace --all-targets -- -D warnings` **PASS**; `cargo test --locked --workspace --no-fail-fast -- --include-ignored` against PostgreSQL 15 (host container) **149 passed, 0 failed, 0 ignored**. Not bit-reproducible: not compared with a second build.
+
+**CI:** the new `indexer-rust` job is pushed. Its first result is whatever GitHub reports for the pushed heads; it is not claimed here.
+
+### Live run (I5), macOS arm64, 14 December — the packaged invocation through #55's own harness
+
+Setup: #55 `b73dbfea` in a scratch worktree, with `services/indexer/rust` from `9f9dc2ae` overlaid (a simulated merge) and the pending integration diff applied. The script was `services/e2e-tests/live-chain/run.sh`, unchanged except for the diff below. It used `kaspad --pq-devnet` and `miner-agent` with real PoW, a disposable PostgreSQL, `api migrate`, the Go API and #55's independent oracle (`tests/test_live_node.py` node vs SQL, `tests/test_live_api.py`). The writer was `INDEXER_BIN` = release build of the `f3cf6bdf` tree (macOS arm64, rustc 1.98.1, built from the working tree just before that commit, same content; sha256 `2c9ccc3fb433cbb1c7e55d549f41285d5308ba2595892a77a8ab6601f143c6ad`). The money phase (`PQ_PAY_BIN`) and the browser were not set.
+
+Result of the fourth attempt: **`== PASS`, exit 0.**
+- clean backfill + graceful stop: node/SQL oracle 1 passed; API (`/ready`, balance, UTXOs, transaction, wrong configured genesis, wrong live node) 12 passed; restart, SIGKILL, restart: node/SQL comparison equal (1 passed);
+- wrong `EXPECTED_GENESIS_HASH` refused (exit 1), DB and cursor unchanged, no node contact;
+- stored network renamed: `Refusing kaspad …: not on the indexed chain` once, `/ready` 503, SIGTERM exits, DB unchanged;
+- busy chain, 2 miners at target-bps 10: 1,686 blocks in ~90 s (18.7 blocks/s); `/ready` ready in 176/176 samples;
+- node stopped while mining: `/ready` not ready 30/30 (`source_unavailable`), indexer and API kept running; node restart: ready again 6 s later, 88/88 ready; resumed from the stored cursor `4d182ff0…`, re-fetched 2 stored blocks (2 at or after the cursor), cursor DAA 1658 → 2646, blocks 1661 → 2649; graceful shutdown; final node/SQL comparison 1 passed.
+- Attempts 1–3 failed on harness expectations, not on the index. (1, 2) The Rust writer refuses a non-profile `EXPECTED_GENESIS_HASH` from its configuration before it reads the DB (Python failed later, on the stored binding), and the regex did not match the parentheses in that message; `run.sh` now asserts the Rust refusal literally. (3) The resume marker had no cursor; fixed in `f3cf6bdf`.
+- Cleanup: node, miners, API and indexer processes stopped by `run.sh`'s trap; no listener on 36610–36632/38080–38084 afterwards; the scratch DB containers were removed at the end of the session.
+
+### Pending integration diff (apply on #55's merged tree; not on this branch)
+
+Files: `release.py` (component `qaspa-indexer` = `services/bin/qaspa-indexer` from the nested workspace's target dir, Cargo.lock in LOCKFILES, `ADDRESS_PROFILE` and `ENABLE_STEALTH_INDEXING` for the indexer, schema range from Rust `SCHEMA_VERSIONS`, indexer rustc pin check and `toolchain.txt` line, limitation text), `test_release.py`/`test_pilot.py` (fixture and lock-id check of the Rust writer), `README.md`, `RUNBOOK.md` and `pilot.sh` (writer = `services/bin/qaspa-indexer`), `run.sh`/`integrated.sh` (`INDEXER_BIN`, `ADDRESS_PROFILE`, `--log-no-color`, the Rust genesis refusal), `services-live-chain.yml`/`services-release-bundle.yml` (1.96.0 toolchain, build and `INDEXER_BIN`).
+
+Checked on the patched #55 tree: release-bundle unit tests, 102 ran, **62 passed, 40 skipped** (Linux-only / `flock` / PG-tool cases; the skips are not passes); `bash -n` on both scripts; workflow YAML parse; the live run above. NOT RUN: `release.py build` (full sealed build), `integrated.sh`, the release workflow, `pilot.sh` start/restore with the bundled binary.
+
+<details><summary>Exact diff against #55 b73dbfea + the Rust tree (78 insertions, 35 deletions)</summary>
+
+```diff
+diff --git a/.github/workflows/services-live-chain.yml b/.github/workflows/services-live-chain.yml
+index e65c2f8b..3e034f4f 100644
+--- a/.github/workflows/services-live-chain.yml
++++ b/.github/workflows/services-live-chain.yml
+@@ -148,11 +148,15 @@ jobs:
+           set -euo pipefail
+           cargo build --release --locked -p kaspad -p miner-agent --bin kaspad --bin miner-agent
+           cargo build --release --locked -p kaspa-testing-integration --example pq_pay
++          rustup toolchain install 1.96.0 --profile minimal   # services/indexer/rust/rust-toolchain.toml
++          (cd services/indexer/rust && cargo build --release --locked -p simply-kaspa-indexer)
++          indexer_bin="$(cd services/indexer/rust && cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/simply-kaspa-indexer"
+           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+           {
+             echo "KASPAD_BIN=$target_dir/release/kaspad"
+             echo "MINER_BIN=$target_dir/release/miner-agent"
+             echo "PQ_PAY_BIN=$target_dir/release/examples/pq_pay"
++            echo "INDEXER_BIN=$indexer_bin"
+             echo "PYTHON=$(command -v python)"
+             echo "RUN_BROWSER=1"
+           } >> "$GITHUB_ENV"
+@@ -373,11 +377,15 @@ jobs:
+           # one target directory: the sibling tree reuses the dependency builds
+           (cd "$wallet_src" && CARGO_TARGET_DIR="$target_dir" cargo build --release --locked -p kaspa-cli --bin kaspa-cli)
+           mkdir -p "$RUNNER_TEMP/bin"
+-          cp "$target_dir/release/kaspad" "$target_dir/release/miner-agent" "$target_dir/release/kaspa-cli" "$RUNNER_TEMP/bin/"
++          rustup toolchain install 1.96.0 --profile minimal   # services/indexer/rust/rust-toolchain.toml
++          (cd services/indexer/rust && cargo build --release --locked -p simply-kaspa-indexer)
++          indexer_bin="$(cd services/indexer/rust && cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/simply-kaspa-indexer"
++          cp "$target_dir/release/kaspad" "$target_dir/release/miner-agent" "$target_dir/release/kaspa-cli" "$indexer_bin" "$RUNNER_TEMP/bin/"
+           {
+             echo "KASPAD_BIN=$RUNNER_TEMP/bin/kaspad"
+             echo "MINER_BIN=$RUNNER_TEMP/bin/miner-agent"
+             echo "CLI_LINUX_BIN=$RUNNER_TEMP/bin/kaspa-cli"
++            echo "INDEXER_BIN=$RUNNER_TEMP/bin/simply-kaspa-indexer"
+             echo "WALLET_E2E=$GITHUB_WORKSPACE/$wallet_src/wallet/e2e"
+             echo "PYTHON=$(command -v python)"
+           } >> "$GITHUB_ENV"
+diff --git a/.github/workflows/services-release-bundle.yml b/.github/workflows/services-release-bundle.yml
+index eede1f21..a45a1470 100644
+--- a/.github/workflows/services-release-bundle.yml
++++ b/.github/workflows/services-release-bundle.yml
+@@ -48,6 +48,8 @@ jobs:
+           version: '27.1'
+           repo-token: ${{ secrets.GITHUB_TOKEN }}
+       - uses: dtolnay/rust-toolchain@1.93.0
++      # the indexer's nested workspace pins its own toolchain (services/indexer/rust/rust-toolchain.toml)
++      - run: rustup toolchain install 1.96.0 --profile minimal
+       - uses: actions/setup-go@v5
+         with:
+           go-version-file: services/api/go.mod
+@@ -169,6 +171,8 @@ jobs:
+           version: '27.1'
+           repo-token: ${{ secrets.GITHUB_TOKEN }}
+       - uses: dtolnay/rust-toolchain@1.93.0
++      # the indexer's nested workspace pins its own toolchain (services/indexer/rust/rust-toolchain.toml)
++      - run: rustup toolchain install 1.96.0 --profile minimal
+       - uses: actions/setup-go@v5
+         with:
+           go-version-file: services/api/go.mod
+diff --git a/services/e2e-tests/live-chain/integrated.sh b/services/e2e-tests/live-chain/integrated.sh
+index 516c2f8a..4d40015f 100755
+--- a/services/e2e-tests/live-chain/integrated.sh
++++ b/services/e2e-tests/live-chain/integrated.sh
+@@ -26,6 +26,7 @@ live=$(cd "$(dirname "$0")" && pwd)
+ services=$(cd "$live/../.." && pwd)
+ repo=$(cd "$services/.." && pwd)
+ : "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${CLI_LINUX_BIN:?}" "${WALLET_E2E:?}" "${DATABASE_URL:?}" "${PYTHON:?}" "${EVIDENCE_DIR:?}"
++: "${INDEXER_BIN:?built Rust indexer (services/indexer/rust: cargo build --release --locked -p simply-kaspa-indexer)}"
+ DATABASE_URL=${DATABASE_URL%%\?*}
+ [[ "$DATABASE_URL" =~ ^postgres(ql)?://[^/]+/[A-Za-z0-9_]+_test$ ]] \
+     || { echo "DATABASE_URL must be postgresql://host/<name>_test without a query string" >&2; exit 2; }
+@@ -223,11 +224,11 @@ advanced() { [ "$(lc dag "$NODE_GRPC" | cut -d' ' -f1)" -ge "$1" ]; }
+ use_db() { # url: the database the indexer, checks and browser phase use from now on
+     db_url=$1
+     indexer_env=(env KASPAD_HOST_1="127.0.0.1:$A_RPC" KASPAD_HOST_2="127.0.0.1:$B_RPC" KASPAD_HOST_3="127.0.0.1:$C_RPC"
+-        ENABLE_STEALTH_INDEXING=false EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url")
++        ENABLE_STEALTH_INDEXING=false ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url")
+ }
+ use_db "$DATABASE_URL"
+ start_indexer() {
+-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
++    (cd "$services/indexer" && exec "${indexer_env[@]}" "$INDEXER_BIN" --log-no-color) >>"$work/indexer.log" 2>&1 &
+     indexer=$!
+     pids+=($indexer)
+ }
+@@ -582,7 +583,7 @@ wrong_chain_refused() {
+     local before after
+     before=$(db_fingerprint "$RESTORED_URL")
+     (cd "$services/indexer" && exec env KASPAD_HOST_1="127.0.0.1:$WRONG_RPC" ENABLE_STEALTH_INDEXING=false \
+-        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" "$PYTHON" main.py) >"$work/indexer-wrong.log" 2>&1 &
++        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" ADDRESS_PROFILE=pq-devnet-1 "$INDEXER_BIN" --log-no-color) >"$work/indexer-wrong.log" 2>&1 &
+     local p=$!
+     pids+=($p)
+     wait_for "$REFUSAL_DEADLINE" "indexer refuses the wrong-chain endpoint" \
+@@ -619,7 +620,7 @@ start_indexer_on() { # log endpoint...: an indexer on the current database with
+     local log=$1 i=1 e hosts=(); shift
+     for e in "$@"; do hosts+=("KASPAD_HOST_$i=$e"); i=$((i + 1)); done
+     (cd "$services/indexer" && exec env "${hosts[@]}" ENABLE_STEALTH_INDEXING=false \
+-        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "$PYTHON" main.py) >>"$work/$log" 2>&1 &
++        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" ADDRESS_PROFILE=pq-devnet-1 "$INDEXER_BIN" --log-no-color) >>"$work/$log" 2>&1 &
+     indexer=$!
+     pids+=($indexer)
+ }
+diff --git a/services/e2e-tests/live-chain/run.sh b/services/e2e-tests/live-chain/run.sh
+index 660aebbe..0cc2a9f0 100755
+--- a/services/e2e-tests/live-chain/run.sh
++++ b/services/e2e-tests/live-chain/run.sh
+@@ -5,7 +5,9 @@
+ # Required:
+ #   KASPAD_BIN, MINER_BIN     built `kaspad` and `miner-agent` binaries
+ #   DATABASE_URL              disposable PostgreSQL database; its name must end in _test (it is wiped)
+-#   PYTHON                    python with services/indexer/requirements.txt and pytest installed
++#   PYTHON                    python with services/indexer/requirements.txt and pytest installed (probes and oracle)
++#   INDEXER_BIN               built Rust indexer (cargo build --release --locked -p simply-kaspa-indexer in
++#                             services/indexer/rust): the writer under test
+ # Optional: MINE_SECONDS (default 40), RPC_PORT (default 26610), API_PORT (default 28080),
+ #           PAYOUT_ADDRESS (default: corpus r1 key 0 address)
+ #           PQ_PAY_BIN: built `pq_pay` example (cargo build --release -p kaspa-testing-integration --example pq_pay):
+@@ -23,7 +25,7 @@ services=$(cd "$here/../.." && pwd)
+ repo=$(cd "$services/.." && pwd)
+ # LIVE_SCENARIO=integrated: the three-node wallet-CLI scenario with recovery (G7.5/G8); see integrated.sh for its inputs
+ if [[ "${LIVE_SCENARIO:-}" == integrated ]]; then exec "$here/integrated.sh"; fi
+-: "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${DATABASE_URL:?}" "${PYTHON:?}"
++: "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${DATABASE_URL:?}" "${PYTHON:?}" "${INDEXER_BIN:?}"
+ MINE_SECONDS=${MINE_SECONDS:-40}
+ RPC_PORT=${RPC_PORT:-26610}
+ P2P_PORT=$((RPC_PORT + 1))
+@@ -123,11 +125,11 @@ with engine.begin() as c: c.execute(text('DROP SCHEMA public CASCADE; CREATE SCH
+     || { cat "$work/migrate.log"; exit 1; }
+ 
+ indexer_env=(env KASPAD_HOST_1="127.0.0.1:$RPC_PORT" SQL_URI="$DATABASE_URL" ENABLE_STEALTH_INDEXING=false
+-    EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH)
++    ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH)
+ run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s) or KILL (crash)
+     local stop=$1 log_start
+     log_start=$(($(wc -c <"$work/indexer.log" 2>/dev/null || echo 0) + 1)) # this run's part of the appended log
+-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
++    (cd "$services/indexer" && exec "${indexer_env[@]}" "$INDEXER_BIN" --log-no-color) >>"$work/indexer.log" 2>&1 &
+     local p=$!
+     pids+=($p)
+     (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
+@@ -246,14 +248,17 @@ echo "== indexer: refuses a configured genesis that differs from the index's sto
+ wrong_genesis=$(printf '0%.0s' {1..64})
+ before=$(db_state)
+ status=0
+-(cd "$services/indexer" && exec "${indexer_env[@]}" EXPECTED_GENESIS_HASH=$wrong_genesis "$PYTHON" main.py) \
++(cd "$services/indexer" && exec "${indexer_env[@]}" EXPECTED_GENESIS_HASH=$wrong_genesis "$INDEXER_BIN" --log-no-color) \
+     >"$work/indexer-genesis.log" 2>&1 || status=$?
+ [ "$status" != 0 ] || { echo "indexer accepted a configured genesis other than the stored one" >&2; exit 1; }
+-genesis_refusal="RuntimeError: The index is bound to expected Genesis $EXPECTED_GENESIS_HASH, EXPECTED_GENESIS_HASH is $wrong_genesis"
+-grep -qxF "$genesis_refusal" "$work/indexer-genesis.log" \
++# The Rust writer refuses this configuration before it reads the index: EXPECTED_GENESIS_HASH must be the genesis of the
++# trusted ADDRESS_PROFILE (settings.rs). Its stored-binding refusal (vars.rs verify_expected_genesis) is covered by the
++# writer's PostgreSQL tests (startup.rs test_a_refused_start_mutates_nothing_before_the_binding_is_checked).
++genesis_refusal="Refusing to start: EXPECTED_GENESIS_HASH $wrong_genesis is not the genesis of profile pq-devnet-1 ($EXPECTED_GENESIS_HASH)"
++# the whole message ends an ERROR line (literal match: it contains parentheses)
++awk -v m="ERROR] $genesis_refusal" 'substr($0, length($0) - length(m) + 1) == m { found = 1 } END { exit !found }' \
++    "$work/indexer-genesis.log" \
+     || { echo "expected exactly: $genesis_refusal" >&2; tail -20 "$work/indexer-genesis.log"; exit 1; }
+-grep -q 'in verify_expected_genesis' "$work/indexer-genesis.log" \
+-    || { echo "refusal did not come from KeyValueStore.verify_expected_genesis" >&2; exit 1; }
+ if grep -E 'Node has the expected genesis|Refusing kaspad|Indexer loop ready|Start hash:' "$work/indexer-genesis.log"; then
+     echo "the refused configuration reached a node or the indexing loop" >&2; exit 1
+ fi
+@@ -274,7 +279,7 @@ set_network() {
+ }
+ network=$(set_network kaspa-othernet)
+ before=$(db_fingerprint)
+-(cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >"$work/indexer-other.log" 2>&1 &
++(cd "$services/indexer" && exec "${indexer_env[@]}" "$INDEXER_BIN" --log-no-color) >"$work/indexer-other.log" 2>&1 &
+ other=$!
+ pids+=($other)
+ wait_for 60 "refusal" grep -q "Refusing kaspad 127.0.0.1:$RPC_PORT: not on the indexed chain" "$work/indexer-other.log" \
+@@ -300,7 +305,7 @@ if [[ -z "$h4_receipt" ]]; then
+     BUSY_BPS=${BUSY_BPS:-10}
+     echo "== busy chain: two miners at target-bps $BUSY_BPS; /ready while mining; node restart under indexer and API"
+     busy_start=$(($(wc -c <"$work/indexer.log") + 1))
+-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
++    (cd "$services/indexer" && exec "${indexer_env[@]}" "$INDEXER_BIN" --log-no-color) >>"$work/indexer.log" 2>&1 &
+     busy_indexer=$!
+     pids+=($busy_indexer)
+     wait_for 120 "/ready before busy mining" curl -fsS "http://127.0.0.1:$API_PORT/ready" \
+@@ -446,7 +451,7 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
+     echo "== money: PQ payment key0 -> key1 with change, key1 spends it -> key2; miner and indexer running"
+     corpus() { python3 -c "import json,sys;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][$1]['$2'])"; }
+     [[ "$PAYOUT_ADDRESS" == "$(corpus 0 address)" ]] || { echo "money phase needs the corpus key-0 payout" >&2; exit 1; }
+-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
++    (cd "$services/indexer" && exec "${indexer_env[@]}" "$INDEXER_BIN" --log-no-color) >>"$work/indexer.log" 2>&1 &
+     live_indexer=$!
+     pids+=($live_indexer)
+     "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
+@@ -534,7 +539,7 @@ fi
+ 
+ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
+     echo "== browser: socket server, two explorers, Chromium; mining resumes while the page is open"
+-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
++    (cd "$services/indexer" && exec "${indexer_env[@]}" "$INDEXER_BIN" --log-no-color) >>"$work/indexer.log" 2>&1 &
+     pids+=($!)
+     [ -n "$socket_container" ] || start_socket_server "$RPC_PORT"
+     start_explorer 5174 "$API_PORT"
+diff --git a/services/release-bundle/README.md b/services/release-bundle/README.md
+index b0624733..288e9ace 100644
+--- a/services/release-bundle/README.md
++++ b/services/release-bundle/README.md
+@@ -27,8 +27,8 @@ not a version registry:
+   the profile data directory comes from `Args::data_network_name` (`kaspad/src/args.rs`). The profile digest is SHA-256 over
+   `genesis.json` and the digests of the genesis reference, `genesis.rs`, `params.rs`, `daemon.rs` and `args.rs`.
+ - PostgreSQL schema: newest goose migration in `services/api/db/migrations` (bundled as
+-  `services/migrations/`), with the supported ranges of the indexer writer (`dbsession.require_schema`
+-  min/max) and the API reader (`ready.go` `requiredSchemaVersion`..`knownSchemaVersion`); `verify` rejects a bundle
++  `services/migrations/`), with the supported ranges of the indexer writer (Rust `SCHEMA_VERSIONS` in
++  `services/indexer/rust/database/src/client.rs`) and the API reader (`ready.go` `requiredSchemaVersion`..`knownSchemaVersion`); `verify` rejects a bundle
+   whose schema lies outside either range. This is local storage compatibility, separate from
+   consensus/relay compatibility.
+ - Lockfiles, PQ spec/corpus: digests in `source-inputs.sha256`.
+diff --git a/services/release-bundle/RUNBOOK.md b/services/release-bundle/RUNBOOK.md
+index 43060a64..22be1d24 100644
+--- a/services/release-bundle/RUNBOOK.md
++++ b/services/release-bundle/RUNBOOK.md
+@@ -233,7 +233,7 @@ psql "$DATABASE_URL" -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is
+ ```bash
+ . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+ load_services_env
+-start_service indexer "$B/services/indexer" "$PY_INDEXER" main.py
++start_service indexer "$B/services/indexer" "$B/services/bin/qaspa-indexer"
+ wait_until 60 "indexer genesis check" grep -q 'Node has the expected genesis' "$LOGS/indexer.log"
+ ```
+ 
+@@ -392,7 +392,7 @@ Supported paths only:
+ ```bash
+ . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+ set -a; . "$QASPA_HOME/services.restore.env"; set +a
+-start_service indexer-restored "$B/services/indexer" "$PY_INDEXER" main.py
++start_service indexer-restored "$B/services/indexer" "$B/services/bin/qaspa-indexer"
+ (cd "$B/services/indexer" && INDEXER_LIVE_RPC=$NODE_RPC "$PY_INDEXER" -c \
+     'from tests import live_check; live_check.wait_caught_up(timeout=600)')
+ stop_service indexer-restored
+diff --git a/services/release-bundle/pilot.sh b/services/release-bundle/pilot.sh
+index 639cd36f..f9f8127e 100755
+--- a/services/release-bundle/pilot.sh
++++ b/services/release-bundle/pilot.sh
+@@ -200,7 +200,7 @@ cmd_start() {
+         echo "indexer already running (pid $(cat "$RUN/indexer.pid"))"
+     else
+         offset=$(stat -c %s "$LOGS/indexer.log" 2>/dev/null || echo 0)
+-        start_service indexer "$B/services/indexer" "$PY_INDEXER" main.py
++        start_service indexer "$B/services/indexer" "$B/services/bin/qaspa-indexer"
+         # The indexer uses only a synced node: its newest block (sink) must be recent (< ~10 min). On a pilot whose
+         # miner has been stopped longer than that it waits ("lagging") until mining resumes.
+         # "Indexer loop ready." follows the identity check: Genesis on a fresh index, the stored chain on resume.
+diff --git a/services/release-bundle/release.py b/services/release-bundle/release.py
+index 59458140..28c6706a 100644
+--- a/services/release-bundle/release.py
++++ b/services/release-bundle/release.py
+@@ -34,7 +34,7 @@ RELEASE_CLASS = "development"
+ MIGRATIONS = "services/api/db/migrations"
+ LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-lock.json",
+              "services/explorer/shared/live-ui/kgi/package-lock.json",
+-             "services/indexer/Pipfile.lock", "services/indexer/requirements.txt",
++             "services/indexer/Pipfile.lock", "services/indexer/requirements.txt", "services/indexer/rust/Cargo.lock",
+              "services/socket/Pipfile.lock", "services/socket/requirements.txt")
+ PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixtures/pq_payment_v1.json",
+             "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
+@@ -45,12 +45,16 @@ METADATA = ("source.txt", "source-tree.txt", "toolchain.txt", "source-inputs.sha
+ # name, bundle path, kind, existing locked build command (from the Mining/Wallet/Services workflows), output
+ CARGO = "cargo build --release --locked -p kaspad -p kaspa-cli -p miner-agent -p kaspa-stratum-bridge " \
+         "--bin kaspad --bin kaspa-cli --bin miner-agent --bin stratum-bridge"
++# the indexer writer: its own nested workspace, lockfile and pinned toolchain (services/indexer/rust/rust-toolchain.toml)
++INDEXER = "services/indexer/rust"
++INDEXER_CARGO = "cargo build --release --locked -p simply-kaspa-indexer (in services/indexer/rust)"
+ COMPONENTS = (
+     ("kaspad", "built-cli/kaspad", "elf", CARGO, "release/kaspad"),
+     ("kaspa-cli", "built-cli/kaspa-cli", "elf", CARGO, "release/kaspa-cli"),
+     ("miner-agent", "built-cli/miner-agent", "elf", CARGO, "release/miner-agent"),
+     ("stratum-bridge", "built-cli/stratum-bridge", "elf", CARGO, "release/stratum-bridge"),
+     ("api", "services/bin/api", "elf", "make -C services/api build", "services/api/bin/api"),
++    ("qaspa-indexer", "services/bin/qaspa-indexer", "elf", INDEXER_CARGO, INDEXER + "/target/release/simply-kaspa-indexer"),
+     ("explorer", "services/explorer", "tree", "npm ci && npm run build (in services/explorer)",
+      "services/explorer/build"),
+     ("migrations", "services/migrations", "tree", "copied from " + MIGRATIONS, MIGRATIONS),
+@@ -65,7 +69,8 @@ EXPLORER_BUILD = ("services/explorer/build/server/index.js", "services/explorer/
+ # Endpoints baked into the release Explorer build: the documented single-host controlled topology (RUNBOOK.md).
+ EXPLORER_ENV = {"VITE_API_BASE": "http://127.0.0.1:8080", "VITE_SOCKET_URL": "http://127.0.0.1:8081"}
+ CONFIG_INPUTS = (  # names only; values, and secrets in particular, are never recorded
+-    ("ADDRESS_PROFILE", "api", False), ("EXPECTED_GENESIS_HASH", "api,indexer", False),
++    ("ADDRESS_PROFILE", "api,indexer", False), ("EXPECTED_GENESIS_HASH", "api,indexer", False),
++    ("ENABLE_STEALTH_INDEXING", "indexer", False),
+     ("DATABASE_URL", "api,indexer", True), ("SQL_URI", "indexer,socket", True),
+     ("KASPAD_HOST_1", "indexer,socket", False), ("KASPAD_RPC_ADDRESS", "api", False),
+     ("KASPAD_ENABLED", "api", False), ("HOST", "api", False), ("PORT", "api", False),
+@@ -78,8 +83,11 @@ LIMITATIONS = (
+     "Chain identity is the provisional pq-devnet-1 Genesis; independent P0-03/G1 launch identity is not qualified",
+     "Native Linux x86_64 (glibc) with default Cargo features only",
+     "Byte-for-byte rebuild reproducibility is not demonstrated; Go VCS stamps and npm build metadata may vary",
+-    "Indexer and Socket.IO run from the bundled source trees (git tree ids recorded); their Python packages are"
+-    " installed from PyPI: Socket.IO with --require-hashes, the indexer from version ranges (not hash-locked)",
++    "The indexer writer is the bundled Rust executable services/bin/qaspa-indexer (nested workspace"
++    " services/indexer/rust, its own Cargo.lock and pinned toolchain); the bundled services/indexer source tree only"
++    " serves read-only probes (preflight, live checks)",
++    "Socket.IO and the indexer probes run from the bundled source trees (git tree ids recorded); their Python packages"
++    " are installed from PyPI: Socket.IO with --require-hashes, the probes from version ranges (not hash-locked)",
+     "Explorer bakes VITE_API_BASE=http://127.0.0.1:8080 and VITE_SOCKET_URL=http://127.0.0.1:8081 at build time;"
+     " other endpoints need a rebuild from the recorded source",
+     "Explorer server dependencies are installed with npm ci --omit=dev from the bundled package-lock.json",
+@@ -165,15 +173,15 @@ def schema_from_source(root, migrations):
+     """Expected goose version (newest migration) and the writer/reader minimums compiled into the services."""
+     versions = [int(m[1]) for p in Path(migrations).glob("*.sql") if (m := re.match(r"(\d+)_", p.name))]
+     require(versions, "no migrations")
+-    dbsession = (root / "services/indexer/dbsession.py").read_text()
++    # the Rust writer's single declaration (services/indexer/rust/database/src/client.rs SCHEMA_VERSIONS)
++    writer = re.findall(r"^pub const SCHEMA_VERSIONS: std::ops::RangeInclusive<i64> = (\d+)\.\.=(\d+);$",
++                        (root / INDEXER / "database/src/client.rs").read_text(), re.M)
+     ready = (root / "services/api/cmd/api/ready.go").read_text()
+-    constants = {k: int(v) for k, v in re.findall(r"^([A-Z_]+) = (\d+)", dbsession, re.M)}
+-    signature = re.search(r"def require_schema\(min_version=(\w+), max_version=(\w+)\)", dbsession)
+     reader = [re.search(rf"\b{name} = (\d+)", ready) for name in ("requiredSchemaVersion", "knownSchemaVersion")]
+-    require(signature and all(n in constants for n in signature.groups()) and all(reader),
+-            "schema range (indexer require_schema, API required/knownSchemaVersion) not found in source")
++    require(len(writer) == 1 and all(reader),
++            "schema range (indexer SCHEMA_VERSIONS, API required/knownSchemaVersion) not found in source")
+     return {"version": max(versions), "migrations": len(versions),
+-            "indexer_writer_min": constants[signature[1]], "indexer_writer_max": constants[signature[2]],
++            "indexer_writer_min": int(writer[0][0]), "indexer_writer_max": int(writer[0][1]),
+             "api_reader_min": int(reader[0][1]), "api_reader_max": int(reader[1][1]), "table": "goose_db_version"}
+ 
+ 
+@@ -186,7 +194,8 @@ def parse_toolchain(text):
+     tools = {}
+     for key, pattern in (("rustc", r"^rustc (\S+)"), ("rust_host", r"^host: (\S+)"), ("cargo", r"^cargo (\S+)"),
+                          ("go", r"^go version go(\S+)"), ("node", r"^v(\d+\.\d+\.\d+)$"),
+-                         ("npm", r"^(\d+\.\d+\.\d+)$"), ("python", r"^Python (\S+)")):
++                         ("npm", r"^(\d+\.\d+\.\d+)$"), ("python", r"^Python (\S+)"),
++                         ("indexer_rustc", r"^indexer: rustc (\S+)")):
+         match = re.search(pattern, text, re.M)
+         require(match, f"toolchain.txt lacks {key}")
+         tools[key] = match[1]
+@@ -420,6 +429,12 @@ def build(repo, bundle):
+     pin = re.search(r"dtolnay/rust-toolchain@(\S+)", (repo / ".github/workflows/services-live-chain.yml").read_text())
+     rustc = subprocess.run(["rustc", "--version", "--verbose"], check=True, capture_output=True, text=True).stdout
+     require(pin and f"release: {pin[1]}" in rustc, f"rustc is not the workflow pin {pin and pin[1]}")
++    # the indexer workspace builds with its own pinned toolchain (rustup applies its rust-toolchain.toml there)
++    channel = re.search(r'^channel = "(\S+)"', (repo / INDEXER / "rust-toolchain.toml").read_text(), re.M)
++    indexer_rustc = subprocess.run(["rustc", "--version"], cwd=repo / INDEXER, check=True, capture_output=True,
++                                   text=True).stdout
++    require(channel and indexer_rustc.startswith(f"rustc {channel[1]} "),
++            f"indexer rustc is not its pin {channel and channel[1]}: {indexer_rustc.strip()}")
+     require(not bundle.exists() or not any(bundle.iterdir()), "bundle directory must be empty")
+     bundle.mkdir(parents=True, exist_ok=True)
+     versions = [rustc] + [subprocess.run(c, check=True, capture_output=True, text=True).stdout
+@@ -431,18 +446,23 @@ def build(repo, bundle):
+     run = lambda cmd, cwd=repo, extra=None: subprocess.run(  # noqa: E731
+         cmd, cwd=cwd, check=True, shell=isinstance(cmd, str), env={**env, **(extra or {})})
+     run(CARGO)
++    run(["cargo", "build", "--release", "--locked", "-p", "simply-kaspa-indexer"], repo / INDEXER)
+     run(["make", "-C", "services/api", "build"])
+     run("npm ci && npm run build", repo / "services/explorer", EXPLORER_ENV)
+     target = Path(json.loads(subprocess.run(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+                                             cwd=repo, check=True, capture_output=True).stdout)["target_directory"])
++    indexer_target = Path(json.loads(subprocess.run(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
++                                                    cwd=repo / INDEXER, check=True, capture_output=True).stdout)["target_directory"])
+     for name, path, kind, _, output in COMPONENTS:
+         source = target / output if output.startswith("release/") else repo / output
++        if output.startswith(INDEXER + "/target/"):  # the nested workspace's own target directory
++            source = indexer_target / Path(output).relative_to(INDEXER + "/target")
+         if kind == "elf":
+             (bundle / path).parent.mkdir(parents=True, exist_ok=True)
+             shutil.copy2(source, bundle / path)
+         elif name == "explorer":
+             shutil.copytree(source, bundle / path / "build")
+-    (bundle / "toolchain.txt").write_text("".join(versions))
++    (bundle / "toolchain.txt").write_text("".join(versions) + f"indexer: {indexer_rustc}")
+     return generate(repo, bundle)
+ 
+ 
+diff --git a/services/release-bundle/test_pilot.py b/services/release-bundle/test_pilot.py
+index 0b7ff31b..bedd8e0b 100644
+--- a/services/release-bundle/test_pilot.py
++++ b/services/release-bundle/test_pilot.py
+@@ -378,6 +378,9 @@ class ResetDatabaseOwnership(unittest.TestCase):
+     def test_writer_lock_id_is_the_indexers(self):
+         source = (HERE.parent / "indexer" / "dbsession.py").read_text()
+         self.assertRegex(source, r"\nWRITER_LOCK_ID = 0x7161737061_00\n")
++        # the installed writer (services/bin/qaspa-indexer) is the Rust one: the same lock, so reset still excludes it
++        rust = (HERE.parent / "indexer" / "rust" / "database" / "src" / "client.rs").read_text()
++        self.assertRegex(rust, r"\npub const WRITER_LOCK_ID: i64 = 0x7161737061_00;\n")
+         self.assertIn(f"WRITER_LOCK_ID={WRITER_LOCK_ID}\n", (HERE / "pilot.sh").read_text())
+ 
+     def test_unused_database_is_named_in_the_confirmation_and_emptied(self):
+diff --git a/services/release-bundle/test_release.py b/services/release-bundle/test_release.py
+index e8cecdbf..70fe81a9 100644
+--- a/services/release-bundle/test_release.py
++++ b/services/release-bundle/test_release.py
+@@ -14,6 +14,7 @@ import release
+ ROOT = Path(__file__).resolve().parents[2]
+ SOURCES = sorted(set(release.LOCKFILES) | set(release.PROTOCOL.values()) | set(release.PROFILE_SOURCES)
+                  | {"crypto/muhash/src/lib.rs", "services/indexer/dbsession.py", "services/api/cmd/api/ready.go",
++                    "services/indexer/rust/database/src/client.rs",
+                     "services/indexer/main.py", "services/socket/main.py", "services/explorer/package.json"}
+                  | {p.relative_to(ROOT).as_posix() for p in (ROOT / "services/release-bundle").iterdir()
+                     if p.is_file() and p.suffix in (".py", ".md", ".example")}
+@@ -27,6 +28,7 @@ go version go1.24.4 linux/amd64
+ v22.12.0
+ 10.9.0
+ Python 3.11.9
++indexer: rustc 1.96.0 (ac68faa20 2026-05-25)
+ """
+ 
+ 
+```
+
+</details>
+
+Not in the diff, by decision:
+- **Compose** (`services/docker-compose.yml` `db-filler`, both Python Dockerfiles, `Procfile`, `e2e-tests/explorer/docker-compose.e2e.yml`) stays on the Python writer. Its `qaspad` runs `--testnet`, and the Rust writer accepts only the trusted profile `pq-devnet-1` (I1 owner decision), so it would refuse at startup. Switching Compose needs an owner decision (open question 1).
+- `services/indexer` Python stays bundled as a source component for the read-only probes (preflight, `live_check`); no Python writer is started by any changed path.
+
+### Deviations
+
+1. The Rust writer refuses a configured `EXPECTED_GENESIS_HASH` that is not the profile genesis before reading the DB. Python refused only against the stored binding. Stricter; `run.sh`'s assertion was adapted, and the stored-binding refusal stays covered by the PG tests.
+2. A getBlocks page that is empty, does not start with low, or repeats a hash is a lost source. Python I2/#55 `blockiter` took an empty page as idle.
+3. A pooled kaspad connection is re-checked for position on every reuse (`recycle` → `still_eligible`): one DB read and two RPCs per pool checkout. Python re-checks at acceptance-request time on the same stream (7e3ff1a3).
+4. The sink in the position check is the node's real `GetBlockDagInfoResponse.sink`. Python derives it as the max-blue-work DAG tip, because its `rpc_pb2` lacks the field.
+5. Log markers are emitted in the Python writer's wording, including a Python-dict-shaped `No usable kaspad: {…}` line.
+
+### NOT RUN / not claimed
+
+- `release.py build` and the sealed bundle with the Rust binary; clean install, `pilot.sh` start/restore/reset with it; `integrated.sh`; distinct A→B update (G7, I5.3/I6.3).
+- The money phase of `run.sh` (`PQ_PAY_BIN`), H5 (`LIVE_H4_ARTIFACT`), the browser (`RUN_BROWSER`).
+- Live: a pruned-A/archival-B pair, a header-first-IBD node, a transitional-IBD acceptance refusal (all covered by fakes or construction only); `recycle` against a real connection.
+- The new CI job's result; a Linux run of the release-bundle tests (40 skipped on macOS).
+- Python and Rust writers on separate DBs over the same chain (G3/I6), performance (G6).
+
+### Open questions for the owner
+
+1. **Compose**: switch `db-filler` to the Rust writer? It would need the Compose node on `--pq-devnet` (a topology change) or a second trusted profile; until then Compose keeps the Python writer.
+2. **Where the integration diff lands**: apply it on #98 after #55 merges (the plan's single PR), or as a stacked change on #55 now?
+3. **Log-marker contract**: keep the Python wording permanently, or switch the consumers to Rust-native markers in I6.5 when the Python writer is retired?
+4. **`recycle` cost**: the position re-check costs one DB read and two RPCs per checkout. Acceptable, or re-check only on acceptance requests (as Python does)?
+5. **Python writer files** (`main.py` etc.) stay until I6.5. Is that confirmed?
