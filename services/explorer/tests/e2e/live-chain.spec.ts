@@ -293,6 +293,24 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
   }).toPass({ timeout: 60_000 });
   const feed = page.getByTestId("latest-transactions").locator("tbody tr");
   await expect(feed.first()).toBeVisible({ timeout: 30_000 });
+  // Layout-only boundary fixture: never replace or reinterpret real chain amounts.
+  expect(await page.getByTestId("latest-transactions").evaluate(section => {
+    const fixture = section.cloneNode(true) as HTMLElement;
+    Object.assign(fixture.style, {position:"absolute", width:"38rem", maxWidth:"none", visibility:"hidden"});
+    section.parentElement!.appendChild(fixture);
+    try {
+      const amount = fixture.querySelector<HTMLTableCellElement>("td.qaspa-live-txs__amount")!;
+      amount.textContent = "184,467,440,737.09551615 QASPA";
+      const range = document.createRange();
+      range.selectNodeContents(amount);
+      const bounds = amount.getBoundingClientRect();
+      const rects = Array.from(range.getClientRects());
+      return rects.length > 0 && rects.every(rect =>
+        rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1);
+    } finally {
+      fixture.remove();
+    }
+  })).toBe(true);
   await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current");
   // Live socket transactions may legitimately replace the first row while
   // REST is delayed. Watch the whole feed for an empty flash instead.
