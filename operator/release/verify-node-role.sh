@@ -133,12 +133,15 @@ PY
         || fail "no artifact-inputs.sha256"
     actual=$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)
     [ "$actual" = "$seal" ] || fail "trust-anchor mismatch: artifact-inputs.sha256 is $actual, expected seal $seal"
-    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) >&2 \
+    # find takes no `--`: an option-like relative DEST is given to it as ./DEST (review 4912122122)
+    dest_path=$destination
+    case $dest_path in -*) dest_path=./$dest_path ;; esac
+    (cd -- "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) >&2 \
         || fail "file(s) differ from artifact-inputs.sha256"
     # closed set: only directories and regular files, each listed in the seal
-    other=$(find "$destination" ! -type d ! -type f -print)
+    other=$(find "$dest_path" ! -type d ! -type f -print)
     [ -z "$other" ] || fail "not a regular file or directory: $other"
-    unlisted=$(cd "$destination" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
+    unlisted=$(cd -- "$destination" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
         sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
     } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n')
     [ -z "$unlisted" ] || fail "unlisted artifact file(s): $unlisted"
@@ -259,7 +262,7 @@ except Exception as exc:  # malformed manifest (missing key, wrong type, bad JSO
 PY
 ) || fail "$out"
     read -r name operator_profile db <<<"$out"
-    chmod -R a-w "$destination"
+    chmod -R a-w -- "$destination"   # `--`: an option-like DEST is still a path (review 4912122122)
     echo "NODE_ROLE=VERIFIED $commit profile $name operator_profile $operator_profile seal $seal db $db"
 )
 

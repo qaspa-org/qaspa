@@ -289,6 +289,17 @@ class NodeRoleTest(unittest.TestCase):
         self.assertFalse((dest.parent / Path(escape).name).exists())
 
     @linux_only
+    def test_option_like_destination_is_verified(self):
+        """Review 4912122122: a valid artifact at a relative DEST starting with "-" verifies and is made read-only."""
+        work = self.fresh("dash-ok")
+        work.mkdir()
+        proc = run("bash", VERIFY, self.tar, "-dest", self.seal, self.commit, "pq-devnet", cwd=work)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(proc.stdout.strip().splitlines()[-1].startswith("NODE_ROLE=VERIFIED "), proc.stdout)
+        for path in [work / "-dest", *(work / "-dest").rglob("*")]:
+            self.assertEqual(path.stat().st_mode & 0o222, 0, path)
+
+    @linux_only
     def test_option_like_destination_is_removed_on_rejection(self):
         """Review 4911462753: a relative DEST starting with "-" is still removed, and the footer says so."""
         work = self.fresh("dash-cwd")
