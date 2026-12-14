@@ -5,7 +5,7 @@
 mod common;
 
 use common::TestDb;
-use common::chain::{block, h, hex_of, tx};
+use common::chain::{block, h, hex_of, origin, tx};
 use common::plan::*;
 use kaspa_rpc_core::{GetBlocksResponse, RpcHash};
 use simply_kaspa_database::client::KaspaDbClient;
@@ -179,11 +179,14 @@ fn without_cursor(mut s: State) -> State {
 struct OnePage(bool);
 
 impl RawSource for OnePage {
-    async fn page(&mut self, _low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
-        let blocks = if std::mem::take(&mut self.0) {
-            (1..=3u8).map(|n| block(n, &[n - 1], vec![tx(n, true, b"", &[])])).collect()
+    async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
+        // inclusive of low, as the node: the history start's own block first, then low alone (idle)
+        let blocks: Vec<kaspa_rpc_core::RpcBlock> = if std::mem::take(&mut self.0) {
+            std::iter::once(origin(low.as_bytes()[0]))
+                .chain((1..=3u8).map(|n| block(n, &[n - 1], vec![tx(n, true, b"", &[])])))
+                .collect()
         } else {
-            vec![]
+            vec![block(low.as_bytes()[0], &[low.as_bytes()[0] - 1], vec![tx(low.as_bytes()[0], true, b"", &[])])]
         };
         Ok(GetBlocksResponse { block_hashes: blocks.iter().map(|b: &kaspa_rpc_core::RpcBlock| b.header.hash).collect(), blocks })
     }
@@ -221,16 +224,16 @@ async fn blocks(db: &TestDb) -> i64 {
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_transient_raw_commit_failure_drops_the_staged_cluster_and_an_invariant_one_is_fatal() {
     let (db, w) = bound().await;
-    inject(&db, "blocks", "true", &[(1, SERIALIZATION), (5, UNIQUE)]).await;
+    inject(&db, "blocks", "true", &[(1, SERIALIZATION), (6, UNIQUE)]).await;
     match raw_once(&w).await {
         Err(RawError::Database(e)) => assert!(e.contains("could not serialize") || e.contains("injected"), "{e}"),
         other => panic!("expected a transient failure, got {other:?}"),
     }
     assert_eq!(blocks(&db).await, 0, "nothing of the failed cluster is stored");
-    // the follower resumes from the durable cursor: the same blocks are stored (firings 2-4)
+    // the follower resumes from the durable cursor: the same blocks (history start and 1..=3) are stored (firings 2-5)
     raw_once(&w).await.unwrap();
-    assert_eq!(blocks(&db).await, 3);
-    // an invariant violation of the raw unit stays fatal (firing 5)
+    assert_eq!(blocks(&db).await, 4);
+    // an invariant violation of the raw unit stays fatal (firing 6)
     for table in ["transaction_blocks", "block_parents", "tx_outputs", "transactions", "blocks"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}"))).execute(&db.pool).await.unwrap();
     }

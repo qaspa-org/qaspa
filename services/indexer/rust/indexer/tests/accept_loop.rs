@@ -5,7 +5,7 @@
 mod common;
 
 use common::TestDb;
-use common::chain::{h, hex_of};
+use common::chain::{h, hex_of, origin};
 use common::plan::*;
 use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
 use simply_kaspa_database::client::KaspaDbClient;
@@ -49,12 +49,12 @@ impl RawSource for PlanRaw {
     async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
         tokio::time::sleep(Duration::from_millis(5)).await;
         let (observed, blocks) = (self.observed.lock().unwrap().clone(), self.blocks.lock().unwrap().clone());
-        let from = observed.iter().position(|n| h(*n) == low).unwrap_or(0);
-        let names = &observed[from..];
-        Ok(GetBlocksResponse {
-            block_hashes: names.iter().map(|n| h(*n)).collect(),
-            blocks: names.iter().map(|n| blocks[n].clone()).collect(),
-        })
+        // inclusive of low, as the node: from the history start (not an observed block) its own block comes first
+        let page: Vec<RpcBlock> = match observed.iter().position(|n| h(*n) == low) {
+            Some(from) => observed[from..].iter().map(|n| blocks[n].clone()).collect(),
+            None => std::iter::once(origin(low.as_bytes()[0])).chain(observed.iter().map(|n| blocks[n].clone())).collect(),
+        };
+        Ok(GetBlocksResponse { block_hashes: page.iter().map(|b| b.header.hash).collect(), blocks: page })
     }
     async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
         Ok(self.observed.lock().unwrap().last().map(|n| h(*n)))

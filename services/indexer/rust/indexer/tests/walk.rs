@@ -78,13 +78,38 @@ async fn test_error_response_raises_a_source_error_instead_of_idling() {
 }
 
 #[tokio::test]
-async fn test_successful_empty_response_is_still_an_idle_poll() {
-    let mut s = script(vec![Ok(page(vec![])), Ok(page(vec![full(START)]))]);
+async fn test_a_page_of_only_the_low_block_is_an_idle_poll() {
+    let mut s = script(vec![Ok(page(vec![full(START)])), Ok(page(vec![full(START)]))]);
     let mut walk = RawWalk::new(h(START), None);
+    let first = walk.next(&mut s, &none()).await.unwrap();
+    assert_eq!((hashes(&first), first.end), (vec![h(START)], PageEnd::Idle)); // the start block itself is staged
     assert_eq!(walk.next(&mut s, &none()).await.unwrap().end, PageEnd::Idle);
-    let second = walk.next(&mut s, &none()).await.unwrap();
-    assert_eq!((hashes(&second), second.end), (vec![h(START)], PageEnd::Idle)); // the start block itself is staged
     assert_eq!(s.lows, vec![h(START), h(START)]);
+}
+
+/// Review 4915100562: the producer's page always starts with the requested low hash and names a block once. An
+/// empty page (Python and I2 took it for an idle poll), a page without or not starting with low, and a repeated hash
+/// are an invalid answer: a lost source, nothing handed out, the continuation unchanged. The PG side (no stored row,
+/// the coverage names the source) is `raw_loop::a_malformed_page_stores_nothing_and_claims_no_coverage`.
+#[tokio::test]
+async fn a_page_that_is_empty_misses_low_or_repeats_a_hash_is_invalid() {
+    let empty = page(vec![]);
+    let without_low = page(vec![full(MID), full(AFTER)]);
+    let low_not_first = page(vec![full(MID), full(START), full(AFTER)]);
+    let mut repeated = page(vec![full(START), full(MID), full(AFTER)]);
+    repeated.block_hashes[2] = h(MID);
+    repeated.blocks[2] = full(MID);
+    for bad in [empty, without_low, low_not_first, repeated] {
+        let mut s = script(vec![Ok(bad.clone()), Ok(page(vec![full(START), full(MID)]))]);
+        let mut walk = RawWalk::new(h(START), None);
+        match walk.next(&mut s, &none()).await {
+            Err(RawError::Source(e)) => assert!(e.reason.starts_with("invalid getBlocks response"), "{e}"),
+            other => panic!("expected a lost source for {:?}, got {other:?}", bad.block_hashes),
+        }
+        assert_eq!(walk.low, h(START)); // no continuation from an invalid page
+        let next = walk.next(&mut s, &none()).await.unwrap();
+        assert_eq!((hashes(&next), next.end), (vec![h(START), h(MID)], PageEnd::Next(h(MID))));
+    }
 }
 
 #[tokio::test]

@@ -144,6 +144,16 @@ pub fn walk_page(
             return Err(format!("getBlocks served block {} for {hash} or without its verbose data", block.header.hash));
         }
     }
+    // the node's page is inclusive: it starts with the requested low hash and names each block once (rpc/service
+    // get_blocks_call; the I0 probe's invariant, review 4915100562). An empty or truncated page is not an idle poll
+    // and must not move the continuation.
+    if page.block_hashes.first() != Some(&low) {
+        return Err(format!("getBlocks from {low} did not start with it ({:?})", page.block_hashes.first()));
+    }
+    let mut seen = HashSet::with_capacity(page.block_hashes.len());
+    if let Some(repeated) = page.block_hashes.iter().find(|h| !seen.insert(**h)) {
+        return Err(format!("getBlocks named block {repeated} twice"));
+    }
     let (mut blocks, mut reached_tip, mut gap) = (vec![], false, None);
     for i in topological(page) {
         let hash = page.block_hashes[i];

@@ -6,7 +6,7 @@
 mod common;
 
 use common::TestDb;
-use common::chain::hex_of;
+use common::chain::{hex_of, origin};
 use common::plan::*;
 use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
 use simply_kaspa_database::client::KaspaDbClient;
@@ -215,8 +215,13 @@ async fn an_acceptance_unit_begun_before_the_lock_was_taken_again_commits_nothin
 struct Shared(Arc<Mutex<Vec<RpcBlock>>>);
 
 impl RawSource for Shared {
-    async fn page(&mut self, _low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
-        let blocks = self.0.lock().unwrap().clone();
+    async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
+        // inclusive of low, as the node: from the history start (not a released block) its own block comes first
+        let released = self.0.lock().unwrap().clone();
+        let blocks: Vec<RpcBlock> = match released.iter().position(|b| b.header.hash == low) {
+            Some(from) => released[from..].to_vec(),
+            None => std::iter::once(origin(low.as_bytes()[0])).chain(released).collect(),
+        };
         Ok(GetBlocksResponse { block_hashes: blocks.iter().map(|b| b.header.hash).collect(), blocks })
     }
     async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
@@ -295,13 +300,13 @@ async fn after_a_reset_in_between_the_raw_walk_stores_the_blocks_it_remembered_a
             }
         })
     };
-    until_stored(&db, &[B1, B2, B3]).await;
+    until_stored(&db, &[GENESIS, B1, B2, B3]).await; // the history start's own block comes first
     tokio::time::sleep(Duration::from_millis(100)).await; // idle polls: the walk hands nothing out again
 
     another_writer_in_between(&db, &a, &reset_and_rebind("test")).await;
     assert_eq!(stored(&db).await, Vec::<String>::new(), "B reset the index");
     source.0.lock().unwrap().push(plan[&B4].clone());
-    until_stored(&db, &[B1, B2, B3, B4]).await;
+    until_stored(&db, &[GENESIS, B1, B2, B3, B4]).await;
 
     signal.request_shutdown();
     let passes = tokio::time::timeout(Duration::from_secs(10), follower).await.unwrap().unwrap();

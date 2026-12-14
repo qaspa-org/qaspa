@@ -101,3 +101,13 @@ pub fn header_only(mut b: RpcBlock) -> RpcBlock {
     b.verbose_data.as_mut().unwrap().is_header_only = true;
     b
 }
+
+/// The block a node serves first when getBlocks starts at a history start `n` (the producer's page always begins with
+/// the requested low hash, review 4915100562): parentless, DAA score and blue work 0, its own coinbase.
+pub fn origin(n: u8) -> RpcBlock {
+    let mut b = block(n, &[], vec![tx(n, true, b"", &[])]);
+    b.header.daa_score = 0;
+    b.header.blue_score = 0;
+    b.header.blue_work = RpcBlueWorkType::from_u64(0);
+    b
+}

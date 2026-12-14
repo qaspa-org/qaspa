@@ -47,7 +47,7 @@ impl RawSource for Feed {
         match self.pages.pop_front() {
             Some(p) => p,
             None if self.hang => std::future::pending().await,
-            None => Ok(page(vec![])),
+            None => Ok(page(vec![full(low.as_bytes()[0])])), // an idle poll: the node answers with low alone
         }
     }
     async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
@@ -269,6 +269,30 @@ async fn test_header_only_body_is_not_archived_and_is_recovered_with_its_exact_a
     db.drop().await;
 }
 
+/// Review 4915100562 against the database: an empty page, a page without the low hash and a page repeating a hash
+/// end the walk as a lost source before anything is staged; no block row and no metadata (cursor, raw progress,
+/// coverage) is written, so nothing claims a healthy index from them.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_malformed_page_stores_nothing_and_claims_no_coverage() {
+    let mut repeated = page(vec![full(1), full(2), full(3)]);
+    repeated.block_hashes[2] = h(2);
+    repeated.blocks[2] = full(2);
+    for bad in [page(vec![]), page(vec![full(2), full(3)]), repeated] {
+        let db = TestDb::new(Some(4)).await;
+        let before = (db.snapshot().await, db.vars().await);
+        let task = spawn(feed(vec![Ok(bad)]), writer(&db).await, SignalHandler::new(), fast(), 1);
+        // bounded: an invalid page taken for an idle poll would keep the walk polling forever
+        match tokio::time::timeout(Duration::from_secs(5), task).await.expect("the walk ended on the invalid page").unwrap() {
+            Err(RawError::Source(e)) => assert!(e.reason.starts_with("invalid getBlocks response"), "{e}"),
+            other => panic!("expected a lost source, got {other:?}"),
+        }
+        assert_eq!(stored(&db).await, Vec::<String>::new());
+        assert_eq!((db.snapshot().await, db.vars().await), before);
+        db.drop().await;
+    }
+}
+
 /// Endpoint A answers every page from `a` (then idle pages); each other verified endpoint in `others` answers the
 /// same page once, after a page of A left a required body missing (`page_elsewhere`, review 4915054214).
 struct Endpoints {
@@ -289,7 +313,7 @@ impl RawSource for Endpoints {
     async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
         self.lows.lock().unwrap().push(low);
         self.asked = 0;
-        Ok(self.a.pop_front().unwrap_or_else(|| page(vec![])))
+        Ok(self.a.pop_front().unwrap_or_else(|| page(vec![full(low.as_bytes()[0])])))
     }
     async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
         Ok(None)
