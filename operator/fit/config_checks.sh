@@ -196,6 +196,65 @@ show
     && [ "$(field restart_required <<<"$view")" = false ] || fail "after start: $(cmdline --outpeers) $view"
 pass "the next start uses the saved settings: /proc cmdline --outpeers=8, effective 8"
 
+# --- detached settings (as the page sends them): same-ID retry and a new stale request ------------------------
+# Review 4907258751: a retry of a successful detached change with the same ID, parameters and original base revision
+# returns the original receipt (no second write, no restart); a new ID with that now stale revision is a recorded
+# conflict that changes nothing.
+follow() { # follow ID: the operation's receipt once it is no longer pending
+    local _
+    for _ in $(seq 1 300); do
+        run sudo -n "$H" op --id "$1"
+        [ "$(field operation.state <<<"$out")" = pending ] || return 0
+        sleep 1
+    done
+    fail "operation $1 still pending: $out"
+}
+show
+rev_d0=$(field revision <<<"$view")
+inv_d0=$(inv)
+op_d=$(new_id)
+run sudo -n "$H" config set outpeers=11 --base-revision "$rev_d0" --restart --op-id "$op_d" --detach
+[ "$code" = 0 ] && [ "$(field result <<<"$out")" = submitted ] || fail "detached config submission: $code $out"
+follow "$op_d"
+[ "$code" = 0 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] \
+    || fail "detached config outcome: $code $out"
+receipt=$(field operation.message <<<"$out")
+updated=$(field operation.updated_at <<<"$out")
+show
+rev_d1=$(field revision <<<"$view")
+file_d1=$(fsha "$ENV_FILE")
+inv_d1=$(inv)
+[ "$rev_d1" != "$rev_d0" ] && [ "$inv_d1" != "$inv_d0" ] && [ "$(cmdline --outpeers)" = 11 ] \
+    || fail "after the detached change: $(cmdline --outpeers) $(inv) $view"
+pass "detached config set --restart: final/succeeded, new revision, new invocation, /proc cmdline --outpeers=11"
+
+run sudo -n "$H" config set outpeers=11 --base-revision "$rev_d0" --restart --op-id "$op_d" --detach
+[ "$code" = 0 ] && [ "$(field result <<<"$out")" = existing ] && [ "$(field operation.id <<<"$out")" = "$op_d" ] \
+    && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(field operation.message <<<"$out")" = "$receipt" ] \
+    && [ "$(field operation.updated_at <<<"$out")" = "$updated" ] || fail "detached same-ID retry: $code $out"
+show
+[ "$(field revision <<<"$view")" = "$rev_d1" ] && [ "$(fsha "$ENV_FILE")" = "$file_d1" ] && [ "$(inv)" = "$inv_d1" ] \
+    || fail "the detached same-ID retry changed settings or restarted: $(fsha "$ENV_FILE") $(inv) $view"
+log "  same-ID retry receipt: $out"
+pass "detached retry with the same ID, parameters and original revision returns the original receipt (existing, succeeded); node.env bytes, revision and invocation unchanged"
+
+op_s=$(new_id)
+run sudo -n "$H" config set outpeers=11 --base-revision "$rev_d0" --restart --op-id "$op_s" --detach
+[ "$code" = 0 ] || [ "$code" = 4 ] || fail "detached stale submission: $code $out"
+follow "$op_s"
+[ "$code" = 4 ] && [ "$(field operation.state <<<"$out")" = final ] && [ "$(field operation.outcome <<<"$out")" = conflict ] \
+    && [[ "$(field operation.message <<<"$out")" == *"stale config"* ]] || fail "detached stale revision: $code $out"
+show
+[ "$(field revision <<<"$view")" = "$rev_d1" ] && [ "$(fsha "$ENV_FILE")" = "$file_d1" ] && [ "$(inv)" = "$inv_d1" ] \
+    || fail "the detached stale request changed settings or restarted: $(fsha "$ENV_FILE") $(inv) $view"
+log "  distinct-ID stale receipt: $out"
+pass "a distinct ID with the stale revision is a recorded final/conflict (exit 4); node.env bytes, revision and invocation unchanged"
+
+run sudo -n "$H" config set outpeers=8 --base-revision "$rev_d1" --restart
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(cmdline --outpeers)" = 8 ] \
+    || fail "back to outpeers 8: $code $out"
+pass "outpeers back to 8 with a restart"
+
 # --- final state: defaults, effective = saved ------------------------------------------------------
 problems=$(python3 -c '
 import json, sys
