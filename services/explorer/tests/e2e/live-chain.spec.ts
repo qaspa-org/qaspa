@@ -294,6 +294,17 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
   const feed = page.getByTestId("latest-transactions").locator("tbody tr");
   await expect(feed.first()).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current");
+  // Live socket transactions may legitimately replace the first row while
+  // REST is delayed. Watch the whole feed for an empty flash instead.
+  await page.evaluate(() => {
+    const feed = document.querySelector('[data-testid="latest-transactions"]')!;
+    const state = window as unknown as { __emptyFeedChanges: number; __feedObserver: MutationObserver };
+    state.__emptyFeedChanges = 0;
+    state.__feedObserver = new MutationObserver(() => {
+      if (!feed.querySelector("tbody tr")) state.__emptyFeedChanges++;
+    });
+    state.__feedObserver.observe(feed, { childList: true, subtree: true });
+  });
   let first: string | null = null;
   // Hold replacement requests, not the first successful result. The old rows and amount must remain visible.
   let release!: () => void;
@@ -325,7 +336,8 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
       const visible=JSON.parse((await graph.getAttribute("data-visible-blocks"))??"[]") as Array<{hash:string}>;
       expect(visible.some(({hash})=>!heldBaseline.has(hash)&&socketHeaders.has(hash))).toBe(true);
     }).toPass({timeout:30_000}); // genuine node header renders while replacement REST is held
-    await expect(feed.first().getByRole("link")).toHaveAttribute("href", first!);
+    await expect(feed.first()).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { __emptyFeedChanges: number }).__emptyFeedChanges)).toBe(0);
     await expect(page.getByTestId("indexed-supply")).toHaveText(before);
     await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "retained", { timeout: 60_000 });
     await expect(page.getByTestId("indexed-supply")).toHaveText(before);
