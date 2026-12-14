@@ -4,7 +4,7 @@
 //! chain processor (B03, B08). Nothing staged here is durable until the cluster's commit, which writes the whole
 //! cluster and the raw progress in one fenced transaction (I2.3).
 use crate::blocks::fetch_blocks::BodyIndex;
-use crate::vars::{RAW_GAP_KEY, get, set};
+use crate::vars::{RAW_GAP_KEY, get, owed_blocks, set, update_owed};
 use indexmap::{IndexMap, IndexSet};
 use kaspa_rpc_core::{RpcBlock, RpcHash};
 use log::info;
@@ -138,8 +138,11 @@ impl RawCluster {
         if let Some(last) = hashes.last() {
             // raw progress, distinct from the acceptance cursor (a restart resumes from that one)
             set(&mut tx, "raw_last_block_hash", last).await?;
-            if get(&mut tx, RAW_GAP_KEY).await?.is_some_and(|gap| hashes.contains(&gap)) {
-                set(&mut tx, RAW_GAP_KEY, "").await?; // its body is stored with this cluster
+            // owed blocks whose body is stored with this cluster leave the durable owed set; the others stay
+            let owed = owed_blocks(get(&mut tx, RAW_GAP_KEY).await?.as_deref());
+            let discharged: Vec<String> = hashes.iter().filter(|h| owed.contains(*h) && self.has_body(h)).cloned().collect();
+            if !discharged.is_empty() {
+                update_owed(&mut tx, &[], &discharged).await?;
             }
         }
         database.fence_write(&mut tx, epoch).await?;

@@ -6,7 +6,7 @@ use simply_kaspa_database::client::{BindingCheck, Epoch, KaspaDbClient};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_kaspad::manager::{Anchor, Bootstrap, BoxFuture, IndexAnchors};
 use sqlx::PgConnection;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 
 pub const CHAIN_KEYS: [&str; 5] =
@@ -99,8 +99,10 @@ pub async fn verify_expected_genesis(c: &mut PgConnection, expected: &str) -> Re
     }
 }
 
-/// The block whose body the raw walk could not observe ("" or absent when none); acceptance reports
-/// `RAW_GAP_REASON` while it is set (Python `KeyValueStore.RAW_GAP_KEY`, #55 930ada68).
+/// The blocks whose body the raw walk could not observe ("" or absent when none); acceptance reports
+/// `RAW_GAP_REASON` while it is set (Python `KeyValueStore.RAW_GAP_KEY`, #55 930ada68). One owed block is stored as
+/// its hash, exactly as before; several are stored sorted and comma-separated (review 4917516174: every unresolved
+/// obligation stays durable until its own body commits). See `owed_blocks`.
 pub const RAW_GAP_KEY: &str = "raw_body_unavailable_block";
 pub const RAW_GAP_REASON: &str = "raw_body_unavailable";
 
@@ -143,13 +145,36 @@ pub async fn initialize_chain_identity(database: &KaspaDbClient, b: &Bootstrap, 
     tx.commit().await.map_err(|e| Failure::sql("index binding commit failed", e))
 }
 
-/// Durably name a block whose body the source does not serve and mark acceptance coverage incomplete, in one fenced
-/// transaction (Python `_report_raw_gap`, #55 930ada68). The raw walk waits at it; acceptance reports the reason
-/// while the key is set. `epoch`: the writer epoch of the walk that found the gap.
-pub async fn report_raw_gap(database: &KaspaDbClient, block: &str, epoch: Epoch) -> Result<(), Failure> {
+/// The owed blocks a `RAW_GAP_KEY` value names (one hash, or several comma-separated; "" for none).
+pub fn owed_blocks(value: Option<&str>) -> BTreeSet<String> {
+    value.unwrap_or_default().split(',').map(str::trim).filter(|h| !h.is_empty()).map(String::from).collect()
+}
+
+/// Rewrite `RAW_GAP_KEY` inside the caller's transaction: `add` joins, `remove` leaves the durable owed set. Returns
+/// whether anything is still owed.
+pub async fn update_owed(c: &mut PgConnection, add: &[String], remove: &[String]) -> Result<bool, Failure> {
+    let before = get(&mut *c, RAW_GAP_KEY).await?;
+    let mut owed = owed_blocks(before.as_deref());
+    owed.extend(add.iter().cloned());
+    for hash in remove {
+        owed.remove(hash);
+    }
+    let value = owed.iter().cloned().collect::<Vec<_>>().join(",");
+    if before.as_deref().unwrap_or_default() != value {
+        set(&mut *c, RAW_GAP_KEY, &value).await?;
+    }
+    Ok(!owed.is_empty())
+}
+
+/// Durably name the blocks whose body the source does not serve and mark acceptance coverage incomplete, and drop the
+/// owed blocks whose body is observed already (stored before), in one fenced transaction (Python `_report_raw_gap`,
+/// #55 930ada68). An owed block already recorded is never replaced by a newer one (review 4917516174). The raw walk
+/// waits at them; acceptance reports the reason while the key is set. `epoch`: the writer epoch of the walk.
+pub async fn report_raw_gaps(database: &KaspaDbClient, add: &[String], remove: &[String], epoch: Epoch) -> Result<(), Failure> {
     let mut tx = database.pool().begin().await.map_err(read_error)?;
-    set(&mut tx, RAW_GAP_KEY, block).await?;
-    set_coverage(&mut tx, "acceptance", RAW_GAP_REASON).await?;
+    if update_owed(&mut tx, add, remove).await? && !add.is_empty() {
+        set_coverage(&mut tx, "acceptance", RAW_GAP_REASON).await?;
+    }
     database.fence_write(&mut tx, epoch).await?;
     tx.commit().await.map_err(|e| Failure::sql("raw gap commit failed", e))
 }

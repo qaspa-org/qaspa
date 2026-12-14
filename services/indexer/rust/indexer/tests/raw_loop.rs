@@ -584,3 +584,146 @@ async fn test_an_unchanged_page_writes_nothing() {
     task.await.unwrap().unwrap();
     db.drop().await;
 }
+
+/// A genesis-backed index bound at block 1 (what `raw_pass`, the restart path, reads).
+async fn bind_at_one(db: &TestDb) {
+    let one = hex_of(1);
+    let binding = [("network_name", "kaspa-devnet"), ("history_start_hash", one.as_str()), ("history_from_genesis", "true")];
+    common::set_vars(&db.pool, &[binding.as_slice(), &[("expected_genesis_hash", one.as_str())]].concat()).await;
+}
+
+/// One process: `raw_pass` (it loads what is owed from the database, as `main` does) over A's `pages` and the other
+/// endpoints' `others`, until `polls` pages were asked or the pass ended; returns the pass result and the low hashes.
+async fn restart(
+    db: &TestDb,
+    pages: Vec<GetBlocksResponse>,
+    others: Vec<GetBlocksResponse>,
+    timing: RawTiming,
+    polls: usize,
+) -> (Result<(), RawError>, Vec<RpcHash>) {
+    let signal = SignalHandler::new();
+    let mut source = Endpoints::new(pages, others);
+    let lows = source.lows.clone();
+    let w = writer(db).await;
+    let task = {
+        let signal = signal.clone();
+        tokio::spawn(async move {
+            simply_kaspa_indexer::blocks::fetch_blocks::raw_pass(
+                &mut source,
+                &w,
+                &mapper(),
+                &signal,
+                timing,
+                &tokio::sync::Notify::new(),
+            )
+            .await
+        })
+    };
+    let t = Instant::now();
+    while lows.lock().unwrap().len() < polls && !task.is_finished() {
+        assert!(t.elapsed() < Duration::from_secs(10), "fewer than {polls} polls");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    signal.request_shutdown();
+    let result = task.await.unwrap();
+    let lows = lows.lock().unwrap().clone();
+    (result, lows)
+}
+
+/// The owed blocks as `raw_body_unavailable_block` names them.
+async fn owed(db: &TestDb) -> Vec<String> {
+    var(db, "raw_body_unavailable_block").await.unwrap_or_default().split(',').filter(|h| !h.is_empty()).map(String::from).collect()
+}
+
+/// Review 4917516174 (P1): block 2 (X) is durably owed. A's next page omits X and serves block 6 (Y) header-only: that
+/// page must not stage anything (it has not discharged X) and Y must not replace X in the durable record. After a
+/// restart a page that serves Y's body but still omits X certifies nothing: nothing is stored, low_hash stays and
+/// both stay owed. Once both bodies arrive, every block and the exact appearances of both payments are stored and
+/// the key clears. Fails on a7a5d513 (block 5 was stored from the page omitting X, the key named Y alone, and after
+/// the restart the page with Y but without X stored blocks 5–7 and cleared the key with X's appearances missing).
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn an_older_owed_body_is_kept_when_a_later_page_omits_it_and_owes_another() {
+    let db = TestDb::new(Some(4)).await;
+    bind_at_one(&db).await;
+    let (pay, pay2) = (tx(30, false, b"\x07", &[(1, 0)]), tx(31, false, b"\x08", &[(5, 0)]));
+    let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
+    let b3 = block(3, &[2], vec![tx(3, true, b"", &[]), pay]);
+    let b5 = block(5, &[1], vec![tx(5, true, b"", &[])]);
+    let b6 = block(6, &[5], vec![tx(6, true, b"", &[]), pay2.clone()]);
+    let b7 = block(7, &[6], vec![tx(7, true, b"", &[]), pay2]);
+
+    // X = block 2 is reported
+    restart(&db, vec![page(vec![full(1), header_only(b2.clone()), b3.clone()])], vec![], fast(), 3).await.0.unwrap();
+    assert_eq!((stored(&db).await, owed(&db).await), (vec![hex_of(1)], vec![hex_of(2)]));
+
+    // a page that omits X and has Y = block 6 header-only: nothing staged, X is still owed (and Y with it)
+    let omits_x = || page(vec![full(1), b5.clone(), header_only(b6.clone()), b7.clone()]);
+    let (result, lows) = restart(&db, vec![omits_x(), omits_x()], vec![], fast(), 3).await;
+    result.unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1)], "block 5 was staged through a page that omits the owed block 2");
+    assert!(lows.iter().all(|l| *l == h(1)), "{lows:?}");
+    assert!(owed(&db).await.contains(&hex_of(2)), "the durable owed block 2 was replaced: {:?}", owed(&db).await);
+    assert_eq!(var(&db, "coverage_acceptance").await.as_deref(), Some("raw_body_unavailable"));
+
+    // restart: a page with Y's body that still omits X certifies nothing
+    let y_not_x = || page(vec![full(1), b5.clone(), b6.clone(), b7.clone()]);
+    let (result, lows) = restart(&db, vec![y_not_x(), y_not_x()], vec![], fast(), 3).await;
+    result.unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1)], "Y alone certified coverage past the owed block 2");
+    assert!(lows.iter().all(|l| *l == h(1)), "{lows:?}");
+    assert!(owed(&db).await.contains(&hex_of(2)), "{:?}", owed(&db).await);
+    assert_eq!((appearances(&db, 30).await, appearances(&db, 31).await), (vec![], vec![]));
+
+    // both bodies: every block and the exact appearances of both payments, nothing owed
+    let all = page(vec![full(1), b2, b3, b5, b6, b7]);
+    restart(&db, vec![all], vec![], fast(), 3).await.0.unwrap();
+    assert_eq!(stored(&db).await.len(), 6);
+    assert_eq!(appearances(&db, 30).await, vec![hex_of(2), hex_of(3)]);
+    assert_eq!(appearances(&db, 31).await, vec![hex_of(6), hex_of(7)]);
+    assert_eq!(owed(&db).await, Vec::<String>::new());
+    db.drop().await;
+}
+
+/// Review 4917516174, clusters of one: a page stores blocks 1–3 one commit at a time and serves block 4 header-only.
+/// The process is interrupted at the commit of block 3, after earlier commits of the same page: the missing body of
+/// block 4 is already durable (it is published before the page's blocks are committed), so after the restart a page
+/// that omits block 4 stores nothing past it; its body clears it. Fails on a7a5d513 (the gap was published only after
+/// the page's commits, so the interrupted process left nothing owed and the restart stored block 5 past block 4).
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_gap_is_durable_before_the_commits_of_its_page_with_clusters_of_one() {
+    let db = TestDb::new(Some(4)).await;
+    bind_at_one(&db).await;
+    let ones = RawTiming { cluster_initial: 1, cluster_synced: 1, ..fast() };
+    let pay = tx(30, false, b"\x07", &[(1, 0)]);
+    let b4 = block(4, &[3], vec![tx(4, true, b"", &[]), pay.clone()]);
+    let b5 = block(5, &[3], vec![tx(5, true, b"", &[]), pay]);
+    // the commit of block 3 fails: the process stops between the page's raw commits and anything after them
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION interrupt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$; \
+         CREATE TRIGGER interrupt BEFORE INSERT OR UPDATE ON vars FOR EACH ROW \
+         WHEN (NEW.key = 'raw_last_block_hash' AND NEW.value = '{}') EXECUTE FUNCTION interrupt();",
+        hex_of(3)
+    )))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let (result, _) = restart(&db, vec![page(vec![full(1), full(2), full(3), header_only(b4.clone())])], vec![], ones, 2).await;
+    assert!(result.is_err(), "the interrupted commit must end the pass");
+    sqlx::raw_sql("DROP TRIGGER interrupt ON vars; DROP FUNCTION interrupt();").execute(&db.pool).await.unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1), hex_of(2)]);
+    assert_eq!(owed(&db).await, vec![hex_of(4)], "the missing body of block 4 was not durable before the page's commits");
+
+    // restart: the page omits block 4 and lists its sibling 5: nothing is stored past block 4
+    let omits = || page(vec![full(1), full(2), full(3), b5.clone()]);
+    restart(&db, vec![omits(), omits()], vec![], ones, 3).await.0.unwrap();
+    assert!(!stored(&db).await.contains(&hex_of(5)), "{:?}", stored(&db).await);
+    assert_eq!(owed(&db).await, vec![hex_of(4)]);
+
+    restart(&db, vec![page(vec![full(1), full(2), full(3), b4, b5])], vec![], ones, 3).await.0.unwrap();
+    assert_eq!(stored(&db).await.len(), 5);
+    assert_eq!(appearances(&db, 30).await, vec![hex_of(4), hex_of(5)]);
+    assert_eq!(owed(&db).await, Vec::<String>::new());
+    db.drop().await;
+}
