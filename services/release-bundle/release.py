@@ -295,6 +295,14 @@ def check_platform(manifest, files):
             require(files[c["path"]].stat().st_mode & 0o100, f"{c['name']} lacks owner execute permission")
 
 
+def check_explorer_build(files):
+    server = "services/explorer/build/server/index.js"
+    client = "services/explorer/build/client/"
+    require(server in files and files[server].stat().st_size > 0, "missing Explorer server build entry point")
+    require(any(name.startswith(client) and name.endswith(".js") and path.stat().st_size > 0
+                for name, path in files.items()), "missing Explorer client JavaScript build output")
+
+
 def generate(repo, bundle):
     repo, bundle = Path(repo).resolve(), Path(bundle).resolve()
     commit, tree = source_identity(repo)
@@ -330,6 +338,7 @@ def generate(repo, bundle):
         "kaspa-cli of this commit has no `pq` wallet module (Services-only commit); PQ payments need a Wallet build"]
     (bundle / "artifact-scope.txt").write_text("\n".join(limitations) + "\n")
     files = bundle_files(bundle)
+    check_explorer_build(files)
     components = []
     for name, path, kind, command, _ in COMPONENTS:
         members = sorted(f for f in files if f == path or f.startswith(path + "/")) if kind == "tree" else [path]
@@ -424,6 +433,7 @@ def verify(bundle, repo=None, expect_commit=None):
                 f"[{schema[f'{side}_min']}, {schema[f'{side}_max']}]")
     for path in EXPLORER_RUNTIME:
         require(path in files and inputs.get(path) == sha256(files[path]), f"explorer runtime input differs: {path}")
+    check_explorer_build(files)
     expected_components = {(name, path, kind) for name, path, kind, _, _ in COMPONENTS}
     expected_components.update((Path(path).name, path, "source") for path in SOURCE_COMPONENTS)
     actual_components = [(c["name"], c["path"], c["kind"]) for c in manifest["components"]]

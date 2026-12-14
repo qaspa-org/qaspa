@@ -401,6 +401,7 @@ class LifecycleLock(unittest.TestCase):
 
 
 WRITER_LOCK_ID = 0x7161737061_00
+MIGRATION_LOCK_ID = 4097083626
 DB_URL = os.getenv("PREFLIGHT_TEST_DATABASE_URL")
 
 
@@ -453,14 +454,16 @@ class ResetDatabaseOwnership(unittest.TestCase):
                               env={**os.environ, "QASPA_HOME": str(self.homes[instance])},
                               capture_output=True, text=True, timeout=120)
 
-    def hold(self, lock):
-        """Another installation's session on the database: its indexer (writer lock) or e.g. its API."""
-        sql = [f"SELECT pg_advisory_lock({WRITER_LOCK_ID})"] if lock else []
+    def hold(self, lock, lock_id=WRITER_LOCK_ID):
+        """Another installation's session: its indexer, migration command, or API."""
+        sql = [f"SELECT pg_advisory_lock({lock_id})"] if lock else []
         p = subprocess.Popen(["psql", self.url, "-X", "-q", "-v", "ON_ERROR_STOP=1",
                               *[a for q in sql + ["SELECT pg_sleep(600)"] for a in ("-c", q)]],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.holders.append(p)
-        query = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted" if lock else
+        query = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted "
+                 "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+                 f"AND ((classid::bigint << 32) | objid::bigint) = {lock_id}" if lock else
                  "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
                  " AND wait_event = 'PgSleep'")
         for _ in range(100):
@@ -492,6 +495,15 @@ class ResetDatabaseOwnership(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("an indexer holds the writer lock of this database", r.stderr)
         self.assertIn("is not exclusively this instance's; nothing changed", r.stderr)
+        self.assertNotIn("Type the instance name", r.stdout)
+        self.assert_unchanged()
+        self.assertFalse(list((self.homes["a"] / "backups").glob("*.dump")))
+
+    def test_shared_database_with_a_migration_is_refused_before_the_prompt(self):
+        self.hold(lock=True, lock_id=MIGRATION_LOCK_ID)
+        r = self.reset("a")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("a migration holds the migration lock of this database", r.stderr)
         self.assertNotIn("Type the instance name", r.stdout)
         self.assert_unchanged()
         self.assertFalse(list((self.homes["a"] / "backups").glob("*.dump")))

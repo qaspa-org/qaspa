@@ -57,9 +57,11 @@ DB_TARGET_SQL="current_database() || ' (oid ' || (SELECT oid FROM pg_database WH
     || ') on ' || coalesce(host(inet_server_addr()), 'local socket') || ':' || coalesce(inet_server_port()::text, '-')"
 # services/indexer/dbsession.py WRITER_LOCK_ID (0x7161737061_00): every running indexer holds it on its database
 WRITER_LOCK_ID=124663362511104
-# db_exclusive_sql: SQL that fails ("reset refused: ...") unless the database is still the confirmed :'target', no
-# indexer of any installation holds its writer lock, and no other session uses it. Run inside the reset transaction it
-# takes the writer lock until commit, so no indexer can start writing before the DDL is committed or rolled back.
+# Goose lock.DefaultLockID, acquired by each api migrate session (services/api/cmd/api/migrate.go).
+MIGRATION_LOCK_ID=4097083626
+# db_exclusive_sql: SQL that fails ("reset refused: ...") unless the database is still the confirmed :'target',
+# neither an indexer nor a migration holds its lock, and no other session uses it. The reset transaction holds
+# both locks from before the dump until DDL commit/rollback, excluding cooperating writers for the whole window.
 db_exclusive_sql() {
     cat <<SQL
 SELECT set_config('qaspa.reset_target', :'target', true);
@@ -72,6 +74,9 @@ BEGIN
     END IF;
     IF NOT pg_try_advisory_xact_lock($WRITER_LOCK_ID) THEN
         RAISE EXCEPTION 'reset refused: an indexer holds the writer lock of this database (another installation or a separately started indexer)';
+    END IF;
+    IF NOT pg_try_advisory_xact_lock($MIGRATION_LOCK_ID) THEN
+        RAISE EXCEPTION 'reset refused: a migration holds the migration lock of this database';
     END IF;
     FOR attempt IN 1..50 LOOP  -- up to 5 s: a session that just closed (this reset's own dump) may still be listed
         PERFORM pg_stat_clear_snapshot();
@@ -337,8 +342,8 @@ Reset of the SERVICES side of instance $PILOT_INSTANCE:
   - service database: $target
   - first a pg_dump of that database into $BACKUPS, logs and diagnostics into $QASPA_HOME/reset-*;
   - then that database is emptied (schema, index rows and cursor); \`pilot.sh start\` re-indexes from Genesis.
-    Refused, with the dump kept, if it is then another database, an indexer of any installation holds its writer
-    lock, or any other session uses it.
+    Refused if it is then another database, an indexer or migration holds its lock, or another session uses it.
+    Stop all other installations, including older migration binaries and manual SQL writers, for the whole reset.
 Untouched: node data directories, wallets and wallet backups, $BACKUPS.
 This is not a chain reset. A chain reset is the owner's coordinated step (C/N launcher, every pilot node); after it,
 every wallet must reconcile its operations and history against the new chain before any further payment.
@@ -361,7 +366,7 @@ EOF
     pg_tools_match "$DATABASE_URL" || die "the PostgreSQL client tools do not match the server; nothing changed"
     dump=$BACKUPS/qaspa-$PILOT_INSTANCE-pre-reset-$(stamp).dump
     require_stopped
-    # Keep the same database's writer lock from before the backup through the destructive DDL.
+    # Keep the same database's writer and migration locks from before the backup through the destructive DDL.
     # psql's backquoted \set captures only the explicit success token; stderr stays diagnostic.
     # Any failed dump/list or failed exclusivity check aborts the entire transaction.
     if ! err=$({

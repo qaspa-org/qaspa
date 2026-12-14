@@ -58,6 +58,7 @@ class Fixture(unittest.TestCase):
                 self.put(path, elf(payload=name.encode()))
                 (self.bundle / path).chmod(0o755)
         self.put("services/explorer/build/client/index.html", b"<html></html>")
+        self.put("services/explorer/build/client/assets/entry.js", b"export {};")
         self.put("services/explorer/build/server/index.js", b"export {};")
         self.put("toolchain.txt", TOOLCHAIN.encode())
         # File/manifest contract tests use explicit synthetic reports with fake ELF headers. Native report
@@ -142,6 +143,14 @@ class GenerateTest(Fixture):
             release.generate(self.repo, self.bundle)
 
 
+    def test_missing_explorer_build_with_runtime_inputs_is_refused(self):
+        shutil.rmtree(self.bundle / "services/explorer/build")
+        for path in release.EXPLORER_RUNTIME:
+            self.assertTrue((self.bundle / path).is_file())
+        with self.assertRaisesRegex(release.Rejected, "missing Explorer server build entry point"):
+            release.generate(self.repo, self.bundle)
+
+
 class VerifyTest(Fixture):
     def test_exact_bundle_is_accepted(self):
         self.assertEqual(release.verify(self.bundle)["source"]["commit"], self.manifest["source"]["commit"])
@@ -177,6 +186,28 @@ class VerifyTest(Fixture):
         shutil.rmtree(self.bundle / component)
         self.edit_manifest(lambda m: m.update(components=[c for c in m["components"] if c["path"] != component]))
         self.rejects("required component catalog differs")
+
+    def test_consistently_omitted_explorer_build(self):
+        prefix = "services/explorer/build/"
+        shutil.rmtree(self.bundle / prefix)
+
+        def omit_build(manifest):
+            component = next(c for c in manifest["components"] if c["name"] == "explorer")
+            component["files"] = [name for name in component["files"] if not name.startswith(prefix)]
+
+        self.edit_manifest(omit_build)
+        for path in release.EXPLORER_RUNTIME:
+            self.assertTrue((self.bundle / path).is_file())
+        self.rejects("missing Explorer server build entry point")
+        self.rejects("missing Explorer server build entry point", repo=self.repo)
+
+    def test_consistently_omitted_explorer_client_js(self):
+        entry = "services/explorer/build/client/assets/entry.js"
+        (self.bundle / entry).unlink()
+        self.edit_manifest(lambda m: next(c for c in m["components"] if c["name"] == "explorer")["files"].remove(entry))
+        self.rejects("missing Explorer client JavaScript build output")
+        with self.assertRaisesRegex(release.Rejected, "missing Explorer client JavaScript build output"):
+            release.generate(self.repo, self.bundle)
 
     def test_consistently_omitted_migration(self):
         name = "003_indexer_compat.sql"

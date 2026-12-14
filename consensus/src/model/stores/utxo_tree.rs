@@ -629,9 +629,12 @@ mod tests {
                 assert_eq!(store.prune_block(WriteBatch::default(), 7.into()).unwrap(), total > first);
             }
             if total > first {
-                let inner =
-                    rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&rocksdb::Options::default(), &path, false)
-                        .unwrap();
+                let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(
+                    &rocksdb::Options::default(),
+                    &path,
+                    false,
+                )
+                .unwrap();
                 let db = Arc::new(DB::new(inner, kaspa_utils::fd_budget::acquire_guard(10).unwrap()));
                 let store = DbUtxoTreeStore::new(db);
                 assert!(matches!(store.collect_garbage_batch(), Err(StoreError::DbError(_))));

@@ -490,14 +490,38 @@ CREATE FUNCTION rehearsal_hooks.refuse_create_schema() RETURNS event_trigger LAN
 CREATE EVENT TRIGGER rehearsal_refuse_create_schema ON ddl_command_start WHEN TAG IN ('CREATE SCHEMA')
     EXECUTE FUNCTION rehearsal_hooks.refuse_create_schema();
 SQL
-refused 'the reset DDL failed and was rolled back' pilot-ci-copy <<<pilot-ci-copy
+# The real installed B migration command must refuse during the actual reset
+# dump, before any SQL migration. Only the test's pg_dump is wrapped.
+mkdir -p "$WS/reset-tools"
+cat >"$WS/reset-tools/pg_dump" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = --version ]; then exec "$REAL_PG_DUMP" "$@"; fi
+if "$RESET_MIGRATION_API" migrate >"$RESET_MIGRATION_LOG" 2>&1; then
+    echo "migration unexpectedly ran during reset backup" >&2
+    exit 1
+fi
+grep -qF 'migration lock is held for this database' "$RESET_MIGRATION_LOG"
+exec "$REAL_PG_DUMP" "$@"
+SH
+chmod +x "$WS/reset-tools/pg_dump"
+real_pg_dump=$(command -v pg_dump)
+PATH="$WS/reset-tools:$PATH" REAL_PG_DUMP="$real_pg_dump" \
+    RESET_MIGRATION_API="$QASPA_HOME/bundle/services/bin/api" \
+    MIGRATIONS_DIR="$QASPA_HOME/bundle/services/migrations" \
+    RESET_MIGRATION_LOG="$ev/reset-migration-refused.txt" \
+    refused 'rehearsal: CREATE SCHEMA refused' pilot-ci-copy <<<pilot-ci-copy
+grep -qF 'migration lock is held for this database' "$ev/reset-migration-refused.txt"
 test "$(psql "$copy_url" -tAc "SELECT to_regclass('public.vars') IS NOT NULL")" = t
 fingerprint "$copy_url" | diff "$ev/fingerprint-final.txt" -
 psql "$copy_url" -v ON_ERROR_STOP=1 -q -c 'DROP EVENT TRIGGER rehearsal_refuse_create_schema' \
     -c 'DROP SCHEMA rehearsal_hooks CASCADE'
 # the failed attempt's dump and diagnostics (with services.env: not evidence), kept apart from the real reset's
+failed_dump=$(ls "$COPY"/backups/qaspa-pilot-ci-copy-pre-reset-*.dump)
+pg_restore --list "$failed_dump" >"$ev/reset-rollback-dump.list"
+grep -q 'TABLE DATA public vars' "$ev/reset-rollback-dump.list"
 mkdir -p "$COPY/failed-reset"
-mv "$COPY"/backups/qaspa-pilot-ci-copy-pre-reset-*.dump "$COPY"/reset-pilot-ci-copy-* "$COPY/failed-reset/"
+mv "$failed_dump" "$COPY"/reset-pilot-ci-copy-* "$COPY/failed-reset/"
 echo "   ROLLED BACK: the schema, cursor and rows of the copy are intact after the failed DROP+CREATE"
 QASPA_HOME=$COPY bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" reset pilot-ci-copy <<<pilot-ci-copy \
     2>&1 | tee "$ev/reset.txt" | sed 's/^/   /'

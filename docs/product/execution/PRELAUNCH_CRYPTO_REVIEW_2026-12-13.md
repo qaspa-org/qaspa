@@ -141,7 +141,7 @@ Before reconnecting that receiver or mining the live extension, the existing [lo
 | T32 reclamation write amplification | The full-depth `954dcc51` run passed seed/pruning/archive but stopped at 23% retained bodies after 120 minutes. GC previously wrote a separate durable batch for each newly retired descendant level. Reuse the existing bounded queue and one atomic overlay to reclaim up to 1,024 work items per batch, persisting remaining zero-reference descendants atomically. Empty enqueue no longer rewrites the sequence. No format, root, reference-count or pruning assertion changes; add small/large-tree partial-commit/reopen regression. Native correctness and actual IBD speed remain unqualified on the new source. |
 | Evidence | Historical d56 and 0.1.2 results remain source-specific; Python arithmetic/reference passes are not native execution |
 
-Earlier corrections present in reviewed source include full-record DAA binding, GC producer backpressure, fatal postcommit GC errors, original-byte checkpoints, unready proof placeholders, accepted pruning-point identity and queued-notification generations. They were checked in the final composition rather than accepted solely from earlier reports.
+Earlier corrections present in reviewed source include full-record DAA binding, GC producer backpressure, committed-success reporting with separately logged postcommit GC errors, original-byte checkpoints, unready proof placeholders, accepted pruning-point identity and queued-notification generations. They were checked in the final composition rather than accepted solely from earlier reports.
 
 Existing acceptance still requires:
 
@@ -156,7 +156,7 @@ These are existing implementation obligations, not new approval gates. This revi
 
 ### Review follow-up — 2026-12-14
 
-On `4c146674`, the native ownership suite executed all four regressions successfully; Mining nevertheless rejected its obsolete expected count of three. The follow-up retains the fourth regression and corrects the gate, closes the CLI-entrypoint trigger gap, guards T32 genesis initialization when preallocation was not requested, and adds bounded selected-chain pagination to the independent wallet observer. No commitment encoding, depth, or validation threshold is changed. The explicit post-durable-write fail-closed GC behavior and the duration of its outer pruning guard remain under review; this follow-up does not introduce a second writer, new recovery state, or unverified asynchronous reclamation. Full-depth T32 and the final combined-head qualification are still outstanding. The updated fingerprints below describe source review, not a new native PASS.
+On `4c146674`, the native ownership suite executed all four regressions successfully; Mining nevertheless rejected its obsolete expected count of three. The follow-up retains the fourth regression and corrects the gate, closes the CLI-entrypoint trigger gap, guards T32 genesis initialization when preallocation was not requested, and adds bounded selected-chain pagination to the independent wallet observer. No commitment encoding, depth, or validation threshold is changed. The subsequent correction logs reclamation failures after commit, preserves committed success, and requires durable debt to be drained before another ordinary mutation or startup. Block pruning releases its outer guards before processing bounded GC batches and checks shutdown between batches. No second writer, new recovery state, or asynchronous reclamation worker is introduced. On exact source a6d27d86, all five native ownership regressions passed. Full-depth T32 and final combined-head qualification remain outstanding. The updated fingerprints below describe source review, not a new native PASS for the amended head.
 
 ## 7. Reviewed source fingerprints
 
@@ -173,7 +173,7 @@ SHA-256 values below identify source bytes at review time, not binaries. Runtime
 | `consensus/core/src/hashing/pq_payment.rs` | `da93509a243e9e55cb8d05938f9ff18cc4e3a7078a74f7296268a12f662c2ed9` |
 | `crypto/hashes/src/hashers.rs` | `5d450d1bc57fa0d56a66163e059573d3939cda39ac4368ab15d900aab10fc933` |
 | `consensus/core/src/utxo/state_commitment.rs` | `49269638bde7203b7f4b22b2e6dcf652ae8e39e24bbe015d65b846692de58221` |
-| `consensus/src/model/stores/utxo_tree.rs` | `5bbd84bbeb3969b5440548d2d4e75b58b2744e00328362dd7b20e925432d1853` |
+| `consensus/src/model/stores/utxo_tree.rs` | `c5e40315f3410a0481833345167ba6b55bb77d46fab0652e2c64e81b1a7e291b` |
 | `consensus/src/model/stores/virtual_state.rs` | `718fe3c4136653ee4b64e86830e3b73d9f4465433dd6e685e8b894bfd35306af` |
 | `consensus/src/model/stores/pruning_meta.rs` | `ca4d353691cb6eb7e798feec99ee94f15ee59ab9eedf06fd9c568aeffd65edc0` |
 | `consensus/src/model/stores/utxo_set.rs` | `c31e7342722956bc4f082fa30450fc82a6711b7601d1367fb09966b279ba95b3` |
