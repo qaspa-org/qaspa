@@ -21,13 +21,16 @@ run() { set +e; out=$("$@" 2>>"$EVIDENCE/contract-checks.stderr"); code=$?; set 
 # An explicitly owned disposable fixture (review 4904932718): node lifecycle and settings act only on an installation
 # the helper owns, so each fixture gets its own installation record naming exactly its config's target, its own data
 # marker and a unit in /etc/systemd/system carrying that marker. It never borrows the product's record or data.
-# Usage: fixture_owned FIXTURE_DIR ID (FIXTURE_DIR/config.json written, its appdir existing).
+# The record names the node-bin whose kaspad the fixture unit starts (review 4915559692: an ordinary start requires the
+# unit's next start to be the recorded artifact's node-bin).
+# Usage: fixture_owned FIXTURE_DIR ID NODE_BIN (FIXTURE_DIR/config.json written, its appdir existing).
 fixture_owned() {
     mkdir -p "$1/state"
     python3 -c 'import json,sys; c=json.load(open(sys.argv[1]+"/config.json"))
 r={"schema":"qaspa.operator.instance.v1","id":sys.argv[2],"instance":c["instance"],"role":"node","profile":c["profile"],
-   "unit":c["unit"],"appdir":c["appdir"],"stage":"final","artifact":None,"fixture":"contract_checks.sh disposable fixture"}
-json.dump(r, open(sys.argv[1]+"/state/instance.json","w"))' "$1" "$2"
+   "unit":c["unit"],"appdir":c["appdir"],"stage":"final","artifact":{"commit":"fixture","node_bin":sys.argv[3]},
+   "fixture":"contract_checks.sh disposable fixture"}
+json.dump(r, open(sys.argv[1]+"/state/instance.json","w"))' "$1" "$2" "$3"
     printf '%s\n' "$2" | sudo -n tee "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["appdir"])' "$1/config.json")/.qaspa-instance" >/dev/null
 }
 
@@ -113,14 +116,18 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
         sudo -n rm -rf "$fixture" && unrec dir "$fixture"
     }
     trap cleanup EXIT
-    printf '# qaspa-operator: owned instance %s\n[Service]\nType=simple\nExecStartPre=/bin/sleep 240\nExecStart=/bin/sleep infinity\nTimeoutStartSec=300s\n' \
-        "$slow_owner" | sudo -n tee "$unit_file" >/dev/null
+    # The fixture's own stand-in node-bin: its kaspad only sleeps. The slow part is ExecStartPre.
+    mkdir "$fixture/bin"
+    printf '#!/bin/sh\nexec /bin/sleep infinity\n' > "$fixture/bin/kaspad"
+    chmod 0755 "$fixture" "$fixture/bin" "$fixture/bin/kaspad"
+    printf '# qaspa-operator: owned instance %s\n[Service]\nType=simple\nExecStartPre=/bin/sleep 240\nExecStart=%s/bin/kaspad\nTimeoutStartSec=300s\n' \
+        "$slow_owner" "$fixture" | sudo -n tee "$unit_file" >/dev/null
     sudo -n systemctl daemon-reload
     rec unit "$slow"
     mkdir "$fixture/node"
     python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c.update(unit=sys.argv[1], state_dir=sys.argv[2], appdir=sys.argv[4]); json.dump(c, open(sys.argv[3],"w"))' \
         "$slow" "$fixture/state" "$fixture/config.json" "$fixture/node"
-    fixture_owned "$fixture" "$slow_owner"
+    fixture_owned "$fixture" "$slow_owner" "$fixture/bin"
     slow_id=$(cat /proc/sys/kernel/random/uuid)
     run sudo -n "$H" --config "$fixture/config.json" act start --op-id "$slow_id"
     [ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] \
@@ -171,7 +178,7 @@ pass "the reserved detached restart reaches final/succeeded exactly once with a 
     printf '# qaspa-operator: owned instance %s\n[Service]\nType=simple\nUser=qaspa\nGroup=qaspa\nExecStart=%s --simnet --nodnsseed --disable-upnp --appdir=%s/node --rpclisten=127.0.0.1:19610 --listen=127.0.0.1:19611 --connect=127.0.0.1:19612 --ram-scale=0.1 --async-threads=2\nTimeoutStopSec=120s\n' "$wrong_owner" "$node_bin" "$fixture" \
         | sudo -n tee "$unit_file" >/dev/null
     python3 -c 'import json,sys; c=json.load(open("/etc/qaspa/operator.json")); c.update(unit=sys.argv[1], appdir=sys.argv[2]+"/node", state_dir=sys.argv[2]+"/state", rpc_url="grpc://127.0.0.1:19610"); json.dump(c, open(sys.argv[2]+"/config.json","w"))' "$wrong" "$fixture"
-    fixture_owned "$fixture" "$wrong_owner"
+    fixture_owned "$fixture" "$wrong_owner" "$installed_bin"
     sudo -n systemctl daemon-reload
     rec unit "$wrong"
     sudo -n systemctl start "$wrong"

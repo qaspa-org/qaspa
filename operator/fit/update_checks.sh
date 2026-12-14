@@ -523,7 +523,7 @@ pass "5c) while the recovery is unresolved, CLI act start/restart, the Cockpit p
 # the failed B's, as after a power loss before A's unit was written back. A start without any helper request (what the
 # boot does for the enabled unit) must be skipped by the unit's activation check: B does not run, and the skip is not a
 # failure that Restart= would repeat.
-sudo -n sed -i "s|$NODE_BINS/$A_COMMIT/|$NODE_BINS/$synthetic/|g" "$UNIT_FILE"
+sudo -n sed -i "s|$NODE_BINS/$A_COMMIT|$NODE_BINS/$synthetic|g" "$UNIT_FILE"
 sudo -n systemctl daemon-reload
 [[ "$(exec_path)" == "$NODE_BINS/$synthetic/"* ]] || fail "5c) the simulated B unit did not take effect: $(exec_path)"
 grep -qx "ExecCondition=$NODE_BINS/$synthetic/qaspa-operator activation-check --node-bin $NODE_BINS/$synthetic" "$UNIT_FILE" \
@@ -611,7 +611,7 @@ sudo -n rm -rf -- "$a_parent" && unrec dir "$a_parent"
 pass "6) a same-A reinstall while the update is at stage finalizing is refused ('unfinished'); unit, record and invocation unchanged"
 # SIMULATED drift (labelled): the installed unit points back at A, as an older helper's same-A reinstall left it. The
 # finalize-only retry must restore B's unit from the sealed B, so record, unit and executable agree after a restart.
-sudo -n sed -i "s|$NODE_BINS/$B_COMMIT/|$NODE_BINS/$A_COMMIT/|g" "$UNIT_FILE"
+sudo -n sed -i "s|$NODE_BINS/$B_COMMIT|$NODE_BINS/$A_COMMIT|g" "$UNIT_FILE"
 sudo -n systemctl daemon-reload
 [[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] || fail "6) simulated drift did not take effect"
 obs simulated-unit-drift unit_exec "$(exec_path)"
