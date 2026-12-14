@@ -116,7 +116,9 @@ pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswe
     // new chain blocks are only not fetched yet and their DAA is within the readiness tolerance: not ready until a
     // unit applies the new prefix or the chain flips back (review 4915145227). Append-only tip lag stays healthy.
     if prefix.is_empty() && !delta.removed.is_empty() && gap.is_empty() {
-        gap = "acceptance_data_incomplete".into();
+        // the reason strings of #55 VirtualChainProcessor (7e3ff1a3): a removal with added blocks not stored yet is a
+        // pending reorg; a removal with nothing added is incomplete acceptance data
+        gap = if accepted.is_empty() { "acceptance_data_incomplete" } else { REORG_PENDING }.into();
     }
     if gap.is_empty() {
         // the raw walk waits at a block whose body was not served: the history is not complete (#55 930ada68). Read
@@ -174,6 +176,9 @@ pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswe
     }
     Ok(Applied::Prefix { cursor: last.hash.clone(), blocks: prefix.len(), removed, accepted: newly.len(), gap })
 }
+
+/// The applied cursor was removed and no new prefix is applicable yet (review 4915145227; #55 `REORG_PENDING`).
+pub const REORG_PENDING: &str = "acceptance_reorg_pending";
 
 /// One fenced acceptance unit: `apply_answer` in its own READ COMMITTED transaction, fenced against a successor and
 /// committed (Python: caller's `commit`). `Ok` only after the commit; a stale answer writes nothing. On an error the
