@@ -97,7 +97,12 @@ the process state and the indexer log of that start.
   `not_ready` (`incomplete_reason` `source_unavailable`, `node_chain` `unverified`); the indexer and the API retry
   with backoff (1 s doubling to at most 30 s), verify the node's network and Genesis again, and the indexer resumes
   from its stored cursor. `/ready` is `ready` again once it has caught up. A node of another chain is refused.
-- **Node replacement:** follow RUNBOOK.md §9. `$P start` reruns the identity preflight.
+- **Node replacement:** the pilot's node endpoints come from `pilot.env`, not from `services.env` (`$P start` refuses
+  a `services.env` that differs from it). Keep the old node's appdir and logs; the C/N launcher starts the replacement
+  of the same profile. Then `$P stop` (running services keep the endpoints they started with); set `PILOT_NODEn_RPC`
+  (for node 1 also `PILOT_NODE1_BORSH` and `PILOT_NODE1_APPDIR`) in `pilot.env`; `$P configure` (writes them into
+  `services.env`, previous copy in `backups/`, static preflight); `$P start` (reruns the identity preflight: same
+  Genesis and network, the node knows the stored cursor); `$P status`.
 - **Backup of the service database:** RUNBOOK.md §6 `backup` (the indexer may keep running).
 
 **Node binaries.** Place the node binaries of a verified bundle once per release, then set the C/N launcher's

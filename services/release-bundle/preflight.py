@@ -43,11 +43,12 @@ class Failed(Exception):
 
 
 def redact(value):
-    """Database URLs with their password replaced, for messages; never print a secret."""
+    """Database URLs with their password replaced, for messages; never print a secret. libpq also takes the password
+    as a query parameter (`?password=` / `&password=`)."""
     parts = urlsplit(value)
     if parts.password:
         value = value.replace(f":{parts.password}@", ":***@")
-    return value
+    return re.sub(r"(?i)([?&]password=)[^&#]*", r"\1***", value)
 
 
 def read_env(path):
@@ -162,8 +163,10 @@ def static_checks(manifest, env, node, bundle, bridge_config, allowed):
     sources = [env[k] for k in sorted(env) if re.fullmatch(r"KASPAD_HOST_\d+", k)]
     if not sources or env.get("KASPAD_ENABLED", "").lower() != "true" or env.get("KASPAD_RPC_ADDRESS") not in sources:
         errors.append("2: KASPAD_RPC_ADDRESS (with KASPAD_ENABLED=true) must be one of the indexer KASPAD_HOST_n")
-    if not (env.get("DATABASE_URL") or env.get("SQL_URI")) or (
-            env.get("DATABASE_URL") and env.get("SQL_URI") and env["DATABASE_URL"] != env["SQL_URI"]):
+    # the API reads only DATABASE_URL (services/api/cmd/api/main.go); the indexer prefers SQL_URI when it is set
+    if not env.get("DATABASE_URL"):
+        errors.append("2: DATABASE_URL is required: the API reads only DATABASE_URL")
+    elif env.get("SQL_URI") and env["DATABASE_URL"] != env["SQL_URI"]:
         errors.append("2: API and indexer must use one PostgreSQL database (DATABASE_URL / SQL_URI)")
     # 6. a dedicated node directory that holds no other network
     appdir = (node.get("--appdir") or [""])[-1]
@@ -247,32 +250,45 @@ def check_index(manifest, network, metadata, has_rows, cursor_known, pruning_poi
         raise Failed(f"5: source does not know the index cursor {cursor or start}; it cannot resume this index")
 
 
+# a lock held on vars/blocks/goose_db_version, or a slow server, must not keep preflight waiting after it connected
+DB_READ_TIMEOUT_MS = 10000
+
+
 def database_state(url):
-    """4. read-only session: schema version, stored index identity and whether index rows exist."""
+    """4. read-only, time-bounded session: schema version, stored index identity and whether index rows exist."""
     import psycopg2
     try:
-        conn = psycopg2.connect(url, connect_timeout=5, options="-c default_transaction_read_only=on")
+        conn = psycopg2.connect(url, connect_timeout=5,
+                                options=f"-c default_transaction_read_only=on -c statement_timeout={DB_READ_TIMEOUT_MS}"
+                                        f" -c lock_timeout={DB_READ_TIMEOUT_MS}")
     except psycopg2.Error:
         raise Failed(f"4: PostgreSQL {redact(url)} is unreachable") from None
     try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT to_regclass('goose_db_version'), to_regclass('vars'), to_regclass('blocks')")
-            goose, vars_table, blocks = cur.fetchone()
-            version = metadata = has_rows = None
-            if goose:
-                cur.execute("SELECT max(version_id) FROM goose_db_version WHERE is_applied")
-                version = cur.fetchone()[0]
-            if vars_table:
-                cur.execute("SELECT key, value FROM vars WHERE key IN ('network_name', 'history_start_hash', "
-                            "'history_from_genesis', 'vspc_last_start_hash', 'expected_genesis_hash')")
-                metadata = dict(cur.fetchall())
-            if blocks:
-                cur.execute("SELECT EXISTS (SELECT 1 FROM blocks)")
-                has_rows = cur.fetchone()[0]
-        return version, metadata, has_rows
+        return read_database_state(conn)
+    except psycopg2.Error as exc:  # e.g. lock_timeout/statement_timeout expiry; the message names no credentials
+        detail = ((exc.pgerror or str(exc)).strip().splitlines() or [""])[0]
+        raise Failed(f"4: PostgreSQL {redact(url)} read failed: {type(exc).__name__}: {detail}") from None
     finally:
-        conn.rollback()
-        conn.close()
+        conn.close()  # discards the read-only transaction
+
+
+def read_database_state(conn):
+    """The reads of database_state on its read-only, time-bounded session."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('goose_db_version'), to_regclass('vars'), to_regclass('blocks')")
+        goose, vars_table, blocks = cur.fetchone()
+        version = metadata = has_rows = None
+        if goose:
+            cur.execute("SELECT max(version_id) FROM goose_db_version WHERE is_applied")
+            version = cur.fetchone()[0]
+        if vars_table:
+            cur.execute("SELECT key, value FROM vars WHERE key IN ('network_name', 'history_start_hash', "
+                        "'history_from_genesis', 'vspc_last_start_hash', 'expected_genesis_hash')")
+            metadata = dict(cur.fetchall())
+        if blocks:
+            cur.execute("SELECT EXISTS (SELECT 1 FROM blocks)")
+            has_rows = cur.fetchone()[0]
+    return version, metadata, has_rows
 
 
 def live_checks(manifest, env):
@@ -303,7 +319,7 @@ def live_checks(manifest, env):
                 for a in sources}
     if len(networks) != 1:
         raise Failed(f"3: configured nodes disagree on the network {sorted(networks)}")
-    version, metadata, has_rows = database_state(env.get("SQL_URI") or env.get("DATABASE_URL"))
+    version, metadata, has_rows = database_state(env["DATABASE_URL"])  # static check 2: SQL_URI, if set, is equal
     check_schema(manifest, version)
     dag = rpc(sources[0], "getBlockDagInfoRequest", {})
     cursor = metadata and (metadata.get("vspc_last_start_hash") or metadata.get("history_start_hash"))

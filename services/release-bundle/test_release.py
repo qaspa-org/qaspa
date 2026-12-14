@@ -62,6 +62,8 @@ class Fixture(unittest.TestCase):
     def put(self, name, data):
         (self.bundle / name).parent.mkdir(parents=True, exist_ok=True)
         (self.bundle / name).write_bytes(data)
+        if data.startswith(b"\x7fELF"):  # staged build outputs are executable, as `cargo build` leaves them
+            (self.bundle / name).chmod(0o755)
 
     def reseal(self):
         """Recompute the closed SHA-256 set, as a careless or hostile packager would; semantic checks must still fail."""
@@ -102,6 +104,14 @@ class GenerateTest(Fixture):
         (self.repo / "Cargo.lock").write_text("changed\n")
         with self.assertRaisesRegex(release.Rejected, "not clean"):
             release.generate(self.repo, self.bundle)
+
+    def test_explorer_package_files_without_the_build_are_refused(self):
+        for missing in ("services/explorer/build/server/index.js", "services/explorer/build/client/index.html"):
+            with self.subTest(missing=missing):
+                (self.bundle / missing).unlink()
+                with self.assertRaisesRegex(release.Rejected, "missing Explorer build"):
+                    release.generate(self.repo, self.bundle)
+                self.put(missing, b"restored")
 
     def test_missing_build_output_is_refused(self):
         (self.bundle / "built-cli/kaspa-cli").unlink()
@@ -205,6 +215,22 @@ class VerifyTest(Fixture):
         self.reseal()
         self.rejects("kaspad is not an x86_64 binary")
 
+    def test_binary_without_execute_permission(self):
+        # same bytes, same SHA-256: only the mode differs, and the runbook executes kaspad directly
+        (self.bundle / "built-cli/kaspad").chmod(0o644)
+        self.rejects("kaspad is not executable: built-cli/kaspad")
+        with self.assertRaisesRegex(release.Rejected, "kaspad is not executable"):
+            release.generate(self.repo, self.bundle)
+
+    def test_component_omitted_with_its_manifest_entry(self):
+        # a packager that drops services/bin/api and its manifest entry still matches its own reseal
+        (self.bundle / "services/bin/api").unlink()
+        self.edit_manifest(lambda m: m["components"].remove(next(c for c in m["components"] if c["name"] == "api")))
+        self.rejects("component inventory differs from the release definition: missing [('api', 'services/bin/api'")
+        self.edit_manifest(lambda m: m["components"].append(
+            {**next(c for c in m["components"] if c["name"] == "kaspad"), "name": "kaspad-copy"}))
+        self.rejects("unexpected [('kaspad-copy'")
+
     def test_unsupported_feature(self):
         self.edit_manifest(lambda m: m["build"]["features"].append("devnet-prealloc"))
         self.rejects("unsupported feature(s) ['devnet-prealloc']")
@@ -228,6 +254,13 @@ class VerifyTest(Fixture):
         self.put("services/socket/extra.py", b"")
         self.reseal()
         self.rejects("source component socket file set differs")
+
+    def test_explorer_package_files_without_the_build(self):
+        """A bundle whose Explorer component is only package.json and package-lock.json (consistently sealed)."""
+        shutil.rmtree(self.bundle / "services/explorer/build")
+        self.edit_manifest(lambda m: [c.update(files=[f for f in c["files"] if "/build/" not in f])
+                                      for c in m["components"] if c["name"] == "explorer"])
+        self.rejects("missing Explorer build")
 
     def test_explorer_runtime_lockfile(self):
         self.put("services/explorer/package-lock.json", b"{}")

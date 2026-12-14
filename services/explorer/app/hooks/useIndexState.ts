@@ -5,6 +5,7 @@ import {
   CHECKPOINT_KEY,
   createIndexRefresher,
   indexState,
+  onIndexedAnswer,
   READY_QUERY,
   type IndexCheckpoint,
   type IndexState,
@@ -12,7 +13,7 @@ import {
 } from "../utils/indexState";
 import { useSocketRoom } from "./useSocketRoom";
 import { skipToken, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 
 /**
  * The index state from /ready, and `current(queryKey)`: whether that indexed view answered after /ready reported its
@@ -30,6 +31,9 @@ export const useIndexState = () => {
   });
   // written by the refresher (useIndexRefresh), never fetched
   const { data: checkpoint } = useQuery<IndexCheckpoint | null>({ queryKey: CHECKPOINT_KEY, queryFn: skipToken });
+  // `current` reads answer counts: render again on every indexed answer, also one equal to the previous answer
+  const [, answered] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => onIndexedAnswer(queryClient, answered), [queryClient]);
   const current = (queryKey: QueryKey) =>
     atCheckpoint(checkpoint, query.data, queryClient.getQueryCache().find({ queryKey, exact: true }));
   return { state: indexState(query.data, query.isError), ready: query.data, current };
