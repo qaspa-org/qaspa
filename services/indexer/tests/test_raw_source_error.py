@@ -64,6 +64,7 @@ async def drain(processor, count):
 def no_sleep(monkeypatch):
     real_sleep = asyncio.sleep
     monkeypatch.setattr(bp_module.asyncio, "sleep", lambda _: real_sleep(0))
+    monkeypatch.setattr(BlocksProcessor, "_recorded_gap", staticmethod(lambda: None))  # no database here
 
 
 def test_error_response_raises_a_source_error_instead_of_idling():

@@ -238,11 +238,12 @@ class KaspadMultiClient(object):
 
         complete(result) False: the verified endpoint answered without data the caller requires (e.g. a block body it
         does not store). Within the same bounded attempts another verified endpoint is tried, untried ones first; once
-        none is left untried, the last such verified result is returned and the caller handles what is missing.
+        none is left untried, the first such verified result is returned (the one that named what is missing, rather
+        than another endpoint's answer that may merely omit it) and the caller handles what is missing.
         """
         tried = []  # endpoints whose attempt failed: the next attempt prefers another verified endpoint
         rejected = None  # the last error response an attempt received, if any
-        incomplete = None  # the last verified result that lacked required data, if any
+        incomplete = None  # the first verified result that lacked required data, if any
         for attempt in range(ATTEMPTS):
             if attempt:
                 await asyncio.sleep(RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1))
@@ -255,7 +256,7 @@ class KaspadMultiClient(object):
                     raise SessionChanged(f"kaspad {k.kaspad_host}:{k.kaspad_port} was reclassified")
                 if complete is None or complete(result):
                     return self._served(k, session, what, result)
-                incomplete = (k, session, generation, result)
+                incomplete = incomplete or (k, session, generation, result)
                 _logger.warning("kaspad %s:%s served %s without data it requires; trying another verified endpoint",
                                 k.kaspad_host, k.kaspad_port, what)
             except SessionChanged as exc:

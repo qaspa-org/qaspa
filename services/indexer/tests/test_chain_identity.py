@@ -556,12 +556,15 @@ def test_a_verified_response_missing_required_data_moves_to_another_verified_end
     assert first.served == 1 and (first.state, second.state) == ("ok", "ok")  # still verified, not refused
 
 
-def test_when_no_verified_endpoint_serves_it_complete_the_last_verified_response_is_returned():
-    """Every verified endpoint is asked once (no repeat of an endpoint already asked); the caller records the gap."""
+def test_when_no_verified_endpoint_serves_it_complete_the_first_verified_response_is_returned():
+    """
+    Every verified endpoint is asked once (no repeat of an endpoint already asked); the first incomplete answer, which
+    named what is missing, goes back to the caller, which records the gap.
+    """
     first, second = BodylessNode("a"), BodylessNode("b")
     c = client(first, second)
     response = asyncio.run(c.request("getBlocksRequest", {"lowHash": ANCHOR}, complete=complete))
-    assert response["getBlocksResponse"] == {"node": "b", "complete": False}
+    assert response["getBlocksResponse"] == {"node": "a", "complete": False}
     assert (first.served, second.served) == (1, 1)
     alone = client(BodylessNode("only"))
     assert asyncio.run(alone.request("getBlocksRequest", {}, complete=complete))["getBlocksResponse"]["node"] == "only"

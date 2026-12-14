@@ -132,6 +132,9 @@ class BlocksProcessor(object):
 
         # the block whose body this process last reported unavailable (RAW_GAP_KEY), to write the gap once
         self._raw_gap = None
+        # blocks a verified endpoint served without their required body, until the body is staged: another endpoint's
+        # page that simply omits one (another sink or anticone, a shorter page) does not discharge it
+        self._missing = set()
 
     async def loop(self, start_point):
         # go through each block added to DAG
@@ -181,6 +184,9 @@ class BlocksProcessor(object):
         generator for iterating the blocks added to the blockDAG
         """
         low_hash = start_point
+        recorded = self._recorded_gap()  # a gap reported before a restart is still owed its body
+        if recorded:
+            self._missing.add(recorded)
         while True:
             # a page missing a required body is not served complete: another verified endpoint is asked for it
             resp = await self.client.request("getBlocksRequest",
@@ -206,9 +212,11 @@ class BlocksProcessor(object):
             if not self.synced:
                 daginfo = await self.client.request("getBlockDagInfoRequest", {})
 
-            # go through each block and yield, ancestors first (see _topological), up to the first missing body
-            gap = self._page_gap(resp["getBlocksResponse"], low_hash, start_point)
-            for i, _ in _topological(resp["getBlocksResponse"]):
+            # go through each block and yield, ancestors first (see _topological), up to the first missing body; a
+            # page that omits an owed body stages nothing and the walk stays at this low hash
+            gap = self._required_gap(resp["getBlocksResponse"], low_hash, start_point)
+            listed = gap is None or gap in resp["getBlocksResponse"]["blockHashes"]
+            for i, _ in _topological(resp["getBlocksResponse"]) if listed else ():
 
                 if not self.synced:
                     tip_hashes = daginfo.get("getBlockDagInfoResponse", {}).get("tipHashes", [])
@@ -255,7 +263,25 @@ class BlocksProcessor(object):
         malformed = _malformed(page, low_hash)
         if malformed:
             raise ErrorResponse(malformed)
-        return self._page_gap(page, low_hash, start_point) is None
+        return self._required_gap(page, low_hash, start_point) is None
+
+    def _required_gap(self, page, low_hash, start_point):
+        """
+        The block whose required body this page does not serve, or None: the first one it lists without its body
+        (remembered as owed), else an owed body it omits. An owed body is discharged only once it is staged (its
+        appearances are queued or stored), never because another page does not list the block.
+        """
+        gap = self._page_gap(page, low_hash, start_point)
+        if gap is not None:
+            self._missing.add(gap)
+            return gap
+        listed = set(page.get("blockHashes") or [])
+        for block_hash in sorted(self._missing):
+            if self._body_stored(block_hash):
+                self._missing.discard(block_hash)
+            elif block_hash not in listed or (block_hash == low_hash and block_hash != start_point):
+                return block_hash  # not served here (a listed low hash is not staged again)
+        return None
 
     def _page_gap(self, page, low_hash, start_point):
         """
@@ -278,6 +304,10 @@ class BlocksProcessor(object):
         with session_maker() as s:
             return s.execute(select(TransactionBlock.block_hash)
                              .where(TransactionBlock.block_hash == block_hash).limit(1)).first() is not None
+
+    @staticmethod
+    def _recorded_gap():
+        return KeyValueStore.get(RAW_GAP_KEY)
 
     @staticmethod
     def _partial_history_anchor(block_hash):

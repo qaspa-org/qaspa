@@ -1328,6 +1328,63 @@ def test_a_body_missing_on_every_verified_endpoint_stays_a_recorded_gap(node):
     assert capabilities()["accepted_transactions"] == "incomplete"
 
 
+class OmittingEndpoint(PrunedBodyEndpoint):
+    """
+    A same-chain verified endpoint whose valid getBlocks pages do not list `omitted` (another sink or anticone) or,
+    with singleton, list only the requested low hash (the inclusive quiet page).
+    """
+
+    def __init__(self, node, name, omitted=(), singleton=False, **kwargs):
+        super().__init__(node, name, **kwargs)
+        self.omitted, self.singleton = {h(n) for n in omitted}, singleton
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        response = await super().request(command, params, timeout, retry)
+        page = response.get("getBlocksResponse")
+        if command == "getBlocksRequest" and not page.get("error"):
+            kept = [(b, block) for b, block in zip(page["blockHashes"], page["blocks"])
+                    if b not in self.omitted][:1 if self.singleton else None]
+            page["blockHashes"], page["blocks"] = [b for b, _ in kept], [block for _, block in kept]
+        return response
+
+
+@pytest.mark.parametrize("singleton", [False, True], ids=["omits-the-block", "singleton-low"])
+def test_a_page_that_omits_an_owed_body_never_discharges_the_gap(node, singleton):
+    """
+    Review (matching #98 P1 4915559065): A serves B2dup (a duplicate appearance of pay) header-only; B is a verified
+    same-chain endpoint whose valid page simply does not list B2dup, or lists only the low hash. Accepting B's page as
+    recovery let the walk move past B2dup and lose (pay, B2dup) for good. The owed hash is carried across endpoints and
+    restarts: the gap stays recorded and low_hash never passes it until a peer serves B2dup's body.
+    """
+    node.observed = ["B1", "B2", "B2dup", "B3", "B4"]
+    node.select(CHAIN_SPEND)
+    pruned = PrunedBodyEndpoint(node, "pruned", pruned=("B2dup",))
+    other = OmittingEndpoint(node, "other", omitted=("B2dup",), singleton=singleton)
+    client = sources(pruned, other)
+    gap = lambda: KeyValueStore.get(INCOMPLETE_KEY) == KeyValueStore.RAW_GAP_REASON  # noqa: E731
+    run_indexer(client, lambda: durable_cursor() == h("B2") and gap())
+    assert set(pruned.pages) | set(other.pages) == {GENESIS}  # the walk never moved past the gap
+    assert other.pages  # the other endpoint was asked, and its page did not discharge the gap
+
+    for _ in range(2):  # across restarts (a new BlocksProcessor resumes from the cursor and the recorded gap)
+        pruned.pages, other.pages = [], []
+        run_indexer(client, lambda: len(pruned.pages) >= 3)
+        assert set(pruned.pages) == set(other.pages) == {h("B2")}
+        st = snapshot()
+        assert (st["blocks"], st["cursor"], st["incomplete"]) == (
+            {GENESIS, h("B1"), h("B2")}, h("B2"), "raw_body_unavailable")
+        assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2"))}
+        assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == h("B2dup")
+
+    other.omitted, other.singleton = set(), False  # the other endpoint now has B2dup with its body
+    run_indexer(client, lambda: durable_cursor() == h("B4") and KeyValueStore.get(INCOMPLETE_KEY) == "")
+    st = snapshot()
+    assert st["appearances"] == {(h("cb1"), h("B1")), (h("pay"), h("B2")), (h("pay"), h("B2dup")),
+                                 (h("spend"), h("B4"))}
+    assert KeyValueStore.get(KeyValueStore.RAW_GAP_KEY) == ""
+    check(node)
+
+
 class SwappedBodiesEndpoint(Endpoint):
     """A verified endpoint whose successful getBlocks pages attach the first two bodies to each other's hash."""
 
