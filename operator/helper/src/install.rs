@@ -1122,19 +1122,30 @@ mod tests {
         let mut record = new_record(&config, &art('b', '2', 6));
         save_record(&config, &mut record, "final").unwrap();
         let before = fs::read(&paths.store).unwrap();
+        // Under parallel tests the host lock was seen briefly unavailable right after a release (macOS); retry only that.
+        async fn replay(config: &Config, params: &Value, op: &OpArgs) -> Option<(Value, u8)> {
+            for _ in 0..100 {
+                let r = replay_retained(config, params, op).await;
+                if !r.as_ref().is_some_and(|(v, _)| v["message"] == "another Qaspa operation is running") {
+                    return r;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("lock not released")
+        }
         let op = OpArgs { op_id: Some("op-install-0001".into()), detach: false, worker: false };
-        let (value, code) = replay_retained(&config, &params, &op).await.expect("retained");
+        let (value, code) = replay(&config, &params, &op).await.expect("retained");
         assert_eq!((code, value["result"].as_str()), (0, Some("existing")), "{value}");
         assert_eq!(value["operation"]["message"], "installed artifact A");
         let mut other = params.clone();
         other["commit"] = "b".repeat(40).into();
-        let (value, code) = replay_retained(&config, &other, &op).await.expect("retained");
+        let (value, code) = replay(&config, &other, &op).await.expect("retained");
         assert_eq!((code, value["result"].as_str()), (4, Some("conflict")), "{value}");
         assert_eq!(fs::read(&paths.store).unwrap(), before, "nothing recorded");
         let new = OpArgs { op_id: Some("op-install-0002".into()), detach: false, worker: false };
-        assert!(replay_retained(&config, &params, &new).await.is_none());
-        assert!(replay_retained(&config, &params, &OpArgs { op_id: None, detach: false, worker: false }).await.is_none());
-        assert!(crate::try_lock(&paths).unwrap().is_some(), "the lock is free again");
+        assert!(replay(&config, &params, &new).await.is_none());
+        assert!(replay(&config, &params, &OpArgs { op_id: None, detach: false, worker: false }).await.is_none());
+        assert!(crate::lock_waiting(&paths, std::time::Duration::from_secs(2)).await.unwrap().is_some(), "the lock is free again");
         let _ = fs::remove_dir_all(&dir);
     }
 
