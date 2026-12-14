@@ -62,7 +62,9 @@ async function capture(page, name) {
   const failedImages = await page.evaluate(() => [...document.images].filter(i => !i.complete || !i.naturalWidth).map(i => i.src));
   assert.deepEqual(failedImages, []);
   await page.screenshot({ path: fileURLToPath(new URL(name + "-hero.png", out)), animations: "disabled" });
-  await page.screenshot({ path: fileURLToPath(new URL(name + "-full.png", out)), fullPage: true, animations: "disabled" });
+  // Full-page compositing includes the software-rendered WebGL hero. Its
+  // capture deadline is separate from the interaction/assertion deadline.
+  await page.screenshot({ path: fileURLToPath(new URL(name + "-full.png", out)), fullPage: true, animations: "disabled", timeout: 90_000 });
   evidence.push({ name, ...dimensions });
   console.log("Captured " + name, dimensions);
 }
