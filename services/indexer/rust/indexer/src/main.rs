@@ -119,10 +119,10 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
     // acceptance runs beside the raw walk, woken after every raw commit and idle poll (Python main/SourceFollower)
     let wake = Arc::new(Notify::new());
     let mut acceptance = {
-        let (mut source, database, wake) = (PoolSource(kaspad_pool.clone()), database.clone(), wake.clone());
+        let (mut source, database, wake) = (PoolSource::new(kaspad_pool.clone()), database.clone(), wake.clone());
         tokio::spawn(async move { run_acceptance(&mut source, &database, &wake, Retry::default()).await })
     };
-    let raw = follow_raw(PoolSource(kaspad_pool.clone()), &database, &signal_handler, &expected, &wake);
+    let raw = follow_raw(PoolSource::new(kaspad_pool.clone()), &database, &signal_handler, &expected, &wake);
     tokio::pin!(raw);
     let mut mapper = mapper.expect("the mapper runs on every bound index");
     // a task that fails ends the process nonzero; the others stop with it (F51 task failure propagation)
@@ -155,7 +155,7 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
         }
     }
     // SIGTERM/SIGINT: the staged cluster is stored; at most one bounded acceptance attempt follows (#55 00fba229)
-    final_acceptance(acceptance, &mut PoolSource(kaspad_pool), &database, SHUTDOWN_ACCEPTANCE).await;
+    final_acceptance(acceptance, &mut PoolSource::new(kaspad_pool), &database, SHUTDOWN_ACCEPTANCE).await;
     if !mapper_stopped {
         stop_mapper(Some(mapper)).await?;
     }

@@ -78,6 +78,12 @@ pub trait RawSource: Send {
     fn page(&mut self, low: RpcHash) -> impl Future<Output = Result<GetBlocksResponse, SourceLost>> + Send;
     /// The first tip hash (`getBlockDagInfo.tipHashes[0]`), only used to notice that the walk reached the tip.
     fn first_tip(&mut self) -> impl Future<Output = Result<Option<RpcHash>, SourceLost>> + Send;
+    /// The same page from a verified endpoint that has not served it since the last `page` call, after that page
+    /// left a required body missing (review 4915054214: a pruned or header-only endpoint answers successfully, so
+    /// only the walk can tell that another one may serve the body). `None` once no other verified endpoint is left.
+    fn page_elsewhere(&mut self, _low: RpcHash) -> impl Future<Output = Result<Option<GetBlocksResponse>, SourceLost>> + Send {
+        async { Ok(None) }
+    }
 }
 
 /// Which of `hashes` already have an observed body: an appearance stored or staged (Python `_body_stored`).
@@ -226,10 +232,20 @@ impl RawWalk {
     pub async fn next<S: RawSource, B: BodyIndex>(&mut self, source: &mut S, bodies: &B) -> Result<WalkedPage, RawError> {
         let page = source.page(self.low).await?;
         let tip = if self.synced { None } else { source.first_tip().await? };
-        let unavailable: Vec<RpcHash> = page.blocks.iter().filter(|b| body_unavailable(b)).map(|b| b.header.hash).collect();
-        let stored = if unavailable.is_empty() { HashSet::new() } else { bodies.stored(&unavailable).await? };
-        let (mut walked, reached_tip) = walk_page(&page, self.low, self.start, self.anchor, tip, &stored)
-            .map_err(|e| SourceLost::new(SourceState::Unavailable, format!("invalid getBlocks response: {e}")))?;
+        let (mut walked, mut reached_tip) = self.walk(&page, tip, bodies).await?;
+        // a required body is missing: the same page from every other verified endpoint, each once, before the gap
+        // stands (review 4915054214). The first page without a gap is used; otherwise the one handing out the
+        // longest complete prefix. Each page is one answer of one verified connection; low_hash never passes a gap.
+        while let PageEnd::Gap(missing) = walked.end {
+            let Some(other) = source.page_elsewhere(self.low).await? else { break };
+            let candidate = self.walk(&other, tip, bodies).await?;
+            if !matches!(candidate.0.end, PageEnd::Gap(_)) {
+                info!("Block {missing} came without its body; another verified endpoint served the page in full");
+                (walked, reached_tip) = candidate;
+            } else if candidate.0.blocks.len() > walked.blocks.len() {
+                (walked, reached_tip) = candidate;
+            }
+        }
         walked.blocks.retain(|b| !self.stored.set.contains(&b.header.hash));
         if reached_tip && !self.synced {
             info!("Found tip hash. The raw walk is synced now.");
@@ -239,6 +255,18 @@ impl RawWalk {
             self.low = low;
         }
         Ok(walked)
+    }
+
+    async fn walk<B: BodyIndex>(
+        &self,
+        page: &GetBlocksResponse,
+        tip: Option<RpcHash>,
+        bodies: &B,
+    ) -> Result<(WalkedPage, bool), RawError> {
+        let unavailable: Vec<RpcHash> = page.blocks.iter().filter(|b| body_unavailable(b)).map(|b| b.header.hash).collect();
+        let stored = if unavailable.is_empty() { HashSet::new() } else { bodies.stored(&unavailable).await? };
+        Ok(walk_page(page, self.low, self.start, self.anchor, tip, &stored)
+            .map_err(|e| SourceLost::new(SourceState::Unavailable, format!("invalid getBlocks response: {e}")))?)
     }
 }
 
@@ -285,10 +313,15 @@ where
     })
 }
 
-/// The walk's source: the admitted connection pool (every connection verified on itself, I1.2).
-pub struct PoolSource(pub Pool<KaspadManager>);
+/// The walk's source: the admitted connection pool (every connection verified on itself, I1.2), and the endpoints
+/// that served the current page (`page_elsewhere`).
+pub struct PoolSource(pub Pool<KaspadManager>, Vec<usize>);
 
 impl PoolSource {
+    pub fn new(pool: Pool<KaspadManager>) -> PoolSource {
+        PoolSource(pool, vec![])
+    }
+
     pub(crate) async fn node(&self) -> Result<Object<KaspadManager>, Attempt> {
         self.0.get().await.map_err(|e| match e {
             PoolError::Backend(r) => Attempt::NoSource(r),
@@ -302,7 +335,7 @@ impl RawSource for PoolSource {
         with_failover("getBlocks", || async {
             let node = self.node().await?;
             match node.get_blocks(Some(low), true, true).await {
-                Ok(page) => Ok(page),
+                Ok(page) => Ok((self.0.manager().endpoint(&node), page)),
                 Err(e) if node.is_connected() => {
                     // e.g. this node does not know the in-memory low hash: prefer another verified endpoint
                     self.0.manager().retire(&node);
@@ -314,6 +347,31 @@ impl RawSource for PoolSource {
             }
         })
         .await
+        .map(|(endpoint, page)| {
+            self.1 = vec![endpoint];
+            page
+        })
+    }
+
+    async fn page_elsewhere(&mut self, low: RpcHash) -> Result<Option<GetBlocksResponse>, SourceLost> {
+        // every other endpoint at most once per page: admitted on its own connection, asked once, then dropped; an
+        // endpoint that is not admitted or fails the request is skipped (the pool's own failover still applies)
+        loop {
+            let node = match self.0.manager().admit_other(&self.1).await {
+                Ok(node) => node,
+                Err(r) => {
+                    info!("No other verified kaspad serves the missing body ({r})");
+                    return Ok(None);
+                }
+            };
+            self.1.push(self.0.manager().endpoint(&node));
+            let page = node.get_blocks(Some(low), true, true).await;
+            node.client.disconnect().await.ok();
+            match page {
+                Ok(page) => return Ok(Some(page)),
+                Err(e) => warn!("kaspad {} (epoch {}) did not serve getBlocks: {e}", node.host, node.epoch),
+            }
+        }
     }
 
     async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {

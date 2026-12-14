@@ -269,6 +269,102 @@ async fn test_header_only_body_is_not_archived_and_is_recovered_with_its_exact_a
     db.drop().await;
 }
 
+/// Endpoint A answers every page from `a` (then idle pages); each other verified endpoint in `others` answers the
+/// same page once, after a page of A left a required body missing (`page_elsewhere`, review 4915054214).
+struct Endpoints {
+    a: VecDeque<GetBlocksResponse>,
+    others: Vec<GetBlocksResponse>,
+    asked: usize,
+    lows: Arc<Mutex<Vec<RpcHash>>>,
+    elsewhere: Arc<Mutex<usize>>,
+}
+
+impl Endpoints {
+    fn new(a: Vec<GetBlocksResponse>, others: Vec<GetBlocksResponse>) -> Endpoints {
+        Endpoints { a: a.into(), others, asked: 0, lows: Default::default(), elsewhere: Default::default() }
+    }
+}
+
+impl RawSource for Endpoints {
+    async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
+        self.lows.lock().unwrap().push(low);
+        self.asked = 0;
+        Ok(self.a.pop_front().unwrap_or_else(|| page(vec![])))
+    }
+    async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
+        Ok(None)
+    }
+    async fn page_elsewhere(&mut self, _low: RpcHash) -> Result<Option<GetBlocksResponse>, SourceLost> {
+        *self.elsewhere.lock().unwrap() += 1;
+        self.asked += 1;
+        Ok(self.others.get(self.asked - 1).cloned())
+    }
+}
+
+async fn appearances(db: &TestDb, tx: u8) -> Vec<String> {
+    sqlx::query_scalar("SELECT block_hash FROM transaction_blocks WHERE transaction_id = $1 ORDER BY 1")
+        .bind(hex_of(tx))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+}
+
+/// Review 4915054214 (a): pruned A serves block 2 header-only, archival B serves it in full. The body is stored from B
+/// with both appearances of `pay`, and no raw gap is recorded. Fails without `page_elsewhere` in the walk (A's gap is
+/// recorded and nothing at or after block 2 is stored).
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_body_missing_on_one_verified_source_is_read_from_another() {
+    let db = TestDb::new(Some(4)).await;
+    let signal = SignalHandler::new();
+    let pay = tx(30, false, b"\x07", &[(1, 0)]);
+    let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
+    let b3 = block(3, &[2], vec![tx(3, true, b"", &[]), pay]);
+    let pruned = page(vec![full(1), header_only(b2.clone()), b3.clone()]);
+    let source = Endpoints::new(vec![pruned], vec![page(vec![full(1), b2, b3])]);
+    let elsewhere = source.elsewhere.clone();
+    let task = spawn(source, writer(&db).await, signal.clone(), fast(), 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 3).await;
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1), hex_of(2), hex_of(3)]);
+    assert_eq!(appearances(&db, 30).await, vec![hex_of(2), hex_of(3)]);
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, None);
+    assert_ne!(var(&db, "coverage_acceptance").await.as_deref(), Some("raw_body_unavailable"));
+    assert_eq!(*elsewhere.lock().unwrap(), 1);
+    db.drop().await;
+}
+
+/// Review 4915054214 (b): every verified source serves block 2 header-only. The gap is recorded, low_hash does not move
+/// past it and nothing at or after it is stored (no appearance of `pay`).
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_body_missing_on_every_verified_source_stays_a_gap() {
+    let db = TestDb::new(Some(4)).await;
+    let signal = SignalHandler::new();
+    let pay = tx(30, false, b"\x07", &[(1, 0)]);
+    let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
+    let b3 = block(3, &[2], vec![tx(3, true, b"", &[]), pay]);
+    let pruned = || page(vec![full(1), header_only(b2.clone()), b3.clone()]);
+    let source = Endpoints::new(vec![pruned(), pruned()], vec![pruned(), pruned()]);
+    let (lows, elsewhere) = (source.lows.clone(), source.elsewhere.clone());
+    let task = spawn(source, writer(&db).await, signal.clone(), fast(), 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 1).await;
+    while lows.lock().unwrap().len() < 3 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    assert_eq!(stored(&db).await, vec![hex_of(1)]);
+    assert_eq!(lows.lock().unwrap()[..3], [h(1), h(1), h(1)]);
+    assert_eq!(appearances(&db, 30).await, Vec::<String>::new());
+    assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(hex_of(2)));
+    assert_eq!(var(&db, "coverage_acceptance").await.as_deref(), Some("raw_body_unavailable"));
+    // both other endpoints were asked for each gap page, and then no more (bounded)
+    assert!(*elsewhere.lock().unwrap() >= 6, "{}", elsewhere.lock().unwrap());
+    db.drop().await;
+}
+
 /// The live DAG shape of the I3 run: cursor C on the selected chain, sink S, one tip X in the sink's anticone.
 /// getBlocks(low) = low + past(sink) minus past(low) + anticone(sink) (rpc/service `get_blocks_call`), so at an
 /// unchanged DAG the RPC continuation alternates X, S, X, ... (Python #55 `blockiter` does the same: 9 commits of

@@ -252,6 +252,26 @@ impl KaspadManager {
         self.next.store((node.index + 1) % self.hosts.len(), Ordering::SeqCst);
     }
 
+    /// The configured position of this connection's endpoint.
+    pub fn endpoint(&self, node: &VerifiedNode) -> usize {
+        node.index
+    }
+
+    /// One connection to an endpoint not in `exclude`, admitted on itself exactly like a pooled one (`admit_first`,
+    /// in configuration order), but outside the pool: the caller uses it for one request and drops it. A raw page
+    /// that came without a required body is asked of the other verified endpoints this way (review 4915054214).
+    pub async fn admit_other(&self, exclude: &[usize]) -> Result<VerifiedNode, Rejection> {
+        let others: Vec<usize> = (0..self.hosts.len()).filter(|i| !exclude.contains(i)).collect();
+        if others.is_empty() {
+            return Err(Rejection::new(SourceState::Unavailable, "no other configured endpoint"));
+        }
+        let hosts: Vec<String> = others.iter().map(|&i| self.hosts[i].clone()).collect();
+        let (k, client) = admit_first(&hosts, 0, connect_grpc, &self.trust, &*self.anchors, |h, r| self.note(h, r)).await?;
+        let epoch = self.epochs.fetch_add(1, Ordering::SeqCst) + 1;
+        info!("Using kaspad {} (epoch {epoch}) for one page: {} identity verified on this connection", hosts[k], self.trust.name);
+        Ok(VerifiedNode { client, host: hosts[k].clone(), epoch, index: others[k] })
+    }
+
     /// A refused endpoint is named once while it stays in the same state (Python: wrong chain logged once).
     fn note(&self, host: &str, rejection: Option<&Rejection>) {
         let mut states = self.states.lock().unwrap();
