@@ -1738,7 +1738,7 @@ No difference was a disagreement with the node.
 **Sustained, live, both writers following one node at the same time.**
 - Duration: 637 s with 213 samples every ~3 s.
 - Load: 2 miners at `--target-bps 5` each, giving 9.30 blocks/s achieved (1,069 → 6,995 blocks). 6 back-to-back `pq_pay` loops gave 2,368 ordinary PQ spends in 600 s (3.95 tx/s submitted); 7,430 of 7,432 transactions were accepted at the checkpoint.
-- One repetition, not three: the plan's three-repetition and 30-minute intervals were not run.
+- One repetition, not three: the plan's three-repetition and 30-minute intervals were not run in this first pass. They were run afterwards; see "G6 repetitions" below.
 
 | | Python (#55) | Rust (`0a22e56a`) |
 |---|---:|---:|
@@ -1769,6 +1769,93 @@ No difference was a disagreement with the node.
 - The benchmark Rust code (`6de03a50`) differs from the final head only in the owed-block path, which no benchmark run used (nothing was owed).
 
 **Bottleneck:** the chain was not saturated. At 9.3 blocks/s and 3.95 tx/s, both writers kept up with bounded lag. No saturated throughput or TPS is claimed. The observed per-block catch-up rates (Python ~87 blocks/s, Rust ~700 blocks/s) are an upper bound on this hardware, not a requirement. Whether these figures meet the adoption criterion (plan §7) is the owner's and S's call.
+
+### G6 repetitions (owner decision 3, 14 December): three sustained 10-minute runs and one 30-minute run
+
+**Owner decisions, 14 December 2026** (answers to the I6 open questions below):
+1. `transactions.block_time` determinism is a separate task after cutover, covering both writers together.
+2. An explicit `ORDER BY` in the Go API is a separate small PR after #55 merges.
+3. G6 needs three sustained repetitions and one 30-minute run before adoption. That is this section.
+4. No fake-node `PoolSource` refactor.
+5. Pruned/transitional-IBD evidence comes from the PostgreSQL tests. A short-finality qualification profile stays an open C/N question for Iliya.
+6. The Python writer's re-fetch loop (G3 difference 3) is not fixed in #55. Python is retired in I6.5.
+
+**Code under test.**
+- Python writer: #55 head `cc5a11df` (`origin/mvp/services-recovery`), in a detached scratch worktree, with the same venv and environment as the first run. Its `services/indexer` differs from the first run's `7e3ff1a3` only in `BlocksProcessor.py`/`KeyValueStore.py` (the owed-record and lookup fixes).
+- Rust writer: release build of #98 code head `9427f1ef`, sha256 `6c8ab15f…c750`. A rebuild at `4adf8236` (docs-only on top) produced the same binary.
+- Node/miner (`626b0f03…`/`13d16dd8…`), Go API (`8dbbf39c…`, migrations unchanged on `cc5a11df`) and `pq_pay` are the same as in the first run.
+
+**Setup.** The host and PostgreSQL were as in the first run: Apple M2, one `postgres:15-alpine` container (`qaspa-g6-pg`, default configuration), databases migrated to Goose 4 by the Go `api migrate`.
+- Fresh chain: node A only, `--pq-devnet`, with no node B relay this time.
+- Keys 1–5 were funded with 80 KAS each from key 0's coinbase.
+- Both APIs ran throughout, as before.
+- Other host load: an idle browser and the agent CLI only. No other builds or containers ran.
+
+**Each repetition:**
+- Fresh writer processes ran on the kept databases, so later runs started on a larger database.
+- Load: miners A1 and A2 at `--target-bps 5` each, plus the six-key `pq_pay` ring (key i → i+1), for 60 s of warm-up plus the interval.
+- The I6 sampler ran unchanged (one sample every ~3 s), with host load and node CPU appended. `pg_stat_database` and WAL were snapshotted at the start and end of the interval.
+- Then the miners stopped and both writers caught up to the frozen sink. Every submitted payment was checked as accepted in both databases.
+- Then `g3_parity.py` ran (DB vs DB, and each DB vs the node), followed by SIGTERM timing.
+
+Parity ignores `raw_last_block_hash` and `backfill_target_daa`; both are reported, not counted (G3 differences 3 and 5).
+
+| Run | Interval s / samples | blocks/s | Payments submitted (tx/s over load incl. 60 s warm-up) | Lag DAA p50/p95/p99/max, Py \| Rs | Writer CPU % of one core, Py \| Rs | RSS MiB min–max, Py \| Rs | DB growth MB, Py \| Rs | Commits/s, Py \| Rs | Cluster WAL MB | Parity; payments accepted Py/Rs | SIGTERM s, Py \| Rs |
+|---|---|---:|---|---|---|---|---|---|---:|---|---|
+| rep1 | 602 / 196 | 9.33 | 2,521 (3.81) | 35/54/59/62 \| 22/40/42/44 | 10.7 \| 0.94 | 70–85 \| 18–20 | +67.1 \| +66.3 | 9.3 \| 8.9 | 296 | EQUAL; 2,521/2,521 | 0.13 \| 0.06 |
+| rep2 | 602 / 196 | 9.28 | 2,485 (3.75) | 36/54/57/60 \| 23/38/42/44 | 10.6 \| 0.94 | 80–84 \| 19–21 | +64.7 \| +65.7 | 9.0 \| 8.9 | 364 | EQUAL; 2,485/2,485 | 0.13 \| 0.05 |
+| rep3 | 604 / 195 | 9.22 | 2,362 (3.56) | 35/53/58/69 \| 22/38/40/42 | 10.6 \| 0.95 | 69–86 \| 18–20 | +64.9 \| +64.7 | 8.9 \| 8.9 | 409 | EQUAL; 2,362/2,362 | 0.12 \| 0.05 |
+| **Median [min–max], rep1–3** | | 9.28 [9.22–9.33] | | p50 35 [35–36] \| 22 [22–23]; p95 54 [53–54] \| 38 [38–40]; p99 58 [57–59] \| 42 [40–42]; max 62 [60–69] \| 44 [42–44] | 10.6 [10.6–10.7] \| 0.94 [0.94–0.95] | max 85 [84–86] \| 20 [20–21] | +64.9 [64.7–67.1] \| +65.7 [64.7–66.3] | 9.0 [8.9–9.3] \| 8.9 [8.9–8.9] | 364 [296–409] | 3/3 EQUAL | 0.13 \| 0.05 |
+| long30 | 1,802 / 572 | 9.14 | 5,213 (2.80) | 36/54/58/62 \| 22/39/42/44 | 10.2 \| 0.93 | 58–82 \| 13–21 | +178.6 \| +177.6 | 8.8 \| 9.0 | 1,492 | EQUAL; 5,213/5,213 | 0.22 \| 0.05 |
+| first I6 run (reference: Py `7e3ff1a3`, Rs `0a22e56a`) | 637 / 213 | 9.30 | 2,368 (3.95, interval only) | 34/52/58/60 \| 22/40/42/44 | 10.4 \| 0.9 | 70–83 \| 16–20 | +69.2 \| +69.0 | not measured | 279 | EQUAL | not measured |
+
+**Reading the table:**
+- **Variance:** small. Across rep1–3 the lag percentiles move by at most 2 DAA at p50–p99, with one Python max outlier (69). CPU varies by ≤0.1 point, and DB growth by ≤2.4 MB. The 30-minute run matches the 10-minute medians, and the first I6 run is within the same ranges.
+- **Lag:** no runaway. The least-squares lag slope over each interval was between −0.15 and +0.43 DAA/min for Python and between −0.14 and +0.18 for Rust. In the 30-minute run the first and last five minutes had p50 35 → 36 (Python) and 22 → 24 (Rust). In seconds, at ~9.3 blocks/s, the median is about 3.8 s for Python and 2.4 s for Rust, which includes the ~3 s sampling interval.
+- **Memory:** bounded. The RSS slope was ≤ 0 for every run and writer. In the 30-minute run Rust averaged 19.6 → 19.6 MiB (first vs last sixth) and Python 79.9 → 72.6 MiB.
+- **Correctness under load:** 0 coverage-gap lines, 0 Python errors/tracebacks and 0 Rust ERROR/WARN lines apart from the SIGTERM notice. Every submitted payment was accepted in both databases. Parity was EQUAL at all four checkpoints (8,048 / 14,216 / 20,360 / 37,415 node blocks).
+- **Rust vs Python, medians of the three repetitions:**
+  - p50 lag 37 % lower, p95 30 % lower, p99 28 % lower;
+  - writer CPU 11× lower (0.94 % vs 10.6 % of one core);
+  - peak RSS 4.2× lower (20 vs 85 MiB);
+  - the same DB growth and commit rate.
+
+  Rust wrote 2–3 % more tuples (`pg_stat_database` inserted + updated + deleted) for the same row deltas. The difference is small and was not investigated.
+
+**Catch-up:** the plan requires at least three repetitions. The I6 benchmark above already has 3 + 3 alternating runs from an empty database, so it is reused, not rerun. Its code is the first run's: Python `7e3ff1a3` and Rust `6de03a50`. That Rust build differs from `9427f1ef` only in the owed-block path, which no benchmark run used. The Python change at `cc5a11df` is in the same path.
+
+**Saturation and limits:**
+- **Load generator:** neither writer was the bottleneck. The ring degraded over time: the funds sat unevenly across the keys, and the outputs fragmented. Client-side refusals by `pq_pay` (never submitted) were:
+  - "not enough spendable funds": 0 in rep1, 13 in rep2, 121 in rep3, 1,355 in long30;
+  - `GeneratorTransactionIsTooHeavy`: 0 / 0 / 5 / 60.
+
+  So the submitted rate fell from 3.81 to 2.80 tx/s. The 30-minute run therefore carried about 26 % less payment load than rep1. Its blocks/s (9.14) was comparable.
+- **Host:** the host was CPU-contended. The mean 1-minute load was 8.6 → 9.0 → 9.5 → 10.4 on 8 cores, from 4 PoW miner threads plus one Rosetta `linux/amd64` `pq_pay` container per payment. Node CPU rose from 13 % to 23 % of a core as the chain grew.
+- **WAL:** cluster WAL per run rose faster than the database growth: 0.49 / 0.60 / 0.68 / 0.83 MB/s. This is consistent with full-page writes and autovacuum on growing tables and indexes in one cluster holding both databases. It cannot be attributed to one writer, because both databases grew identically.
+- No saturated throughput is claimed; the chain itself was not saturated.
+
+**Not measured, with the reason:**
+- Indexer queue depth: there is no external counter.
+- Bytes/s on the wire, and host IO utilization: macOS has no per-container IO-utilization figure, and the container's cumulative block IO is recorded in the snapshots only.
+- An idle/low-traffic interval and a reorg under load: not part of this task. The reorg was covered by G3.
+- Native Linux: not run.
+
+**Evidence** (session scratchpad, `g6/`):
+- `setup.sh`, `run.sh`, `sample.sh`, `snapshot.sh`, `payloop.sh`, `analyze_g6.py`;
+- per run, `run-<rep1|rep2|rep3|long30>/`: `sustained.csv`, `snap-{start,end,frozen}.json`, `run.log`, the writer logs for the run, `load-*.jsonl/.err`, `txids`;
+- `stage-<run>/parity.txt`;
+- `results.json`.
+
+A 30 s smoke run (`run-smoke`) validated the scripts and is not counted.
+
+**G6 verdict against the plan.**
+- The plan's §7 proposed criterion is evaluated as follows:
+  - parity first: EQUAL at every checkpoint;
+  - no unbounded lag at the supported load: flat at 9.1–9.3 blocks/s with 2.8–3.8 tx/s, over 10 and 30 minutes;
+  - a meaningful measured reduction in indexer resource cost or lag: about 11× less CPU, about 4× less RSS and about 30–37 % lower lag, at equal DB/WAL growth.
+- The recovery and readiness paths are G4, not G6.
+- The measurement requirement is now met: three repetitions and a 30-minute run, on top of the reused catch-up benchmark.
+- The plan defers any numerical threshold to S/integration, so adoption remains the owner's decision.
 
 ### G4 recovery, live cases (both writers side by side where possible)
 
@@ -1834,7 +1921,7 @@ A run at `7251520e` was aborted by hand after its release build, when `8e226b7d`
 | G3 parity | **PASS** (controlled chain, 6 explained differences) | See the G3 parity section above. |
 | G4 recovery | **PARTIAL PASS** | Live: replacement, transport failover, lagging refusal, dump/restore/resume, SIGTERM (plus I3–I5: SIGKILL, DB outages, node outage). NOT RUN: pruned/transitional/header-only/error-response/A4/payload contradiction live (reasons above). BLOCKED: installed `pilot.sh` backup/restore with the Rust binary. |
 | G5 live money | **BLOCKED on #55** | Exact-source H3→H4→H5 needs the merged harness and the Wallet H4 artifact. Ordinary PQ spends, removal and reacceptance are covered by G3 only. |
-| G6 performance | **MEASURED** (not an adoption verdict) | See the G6 section above. Not saturated; one sustained repetition, not three; no 30-minute run. |
+| G6 performance | **MEASURED, requirement met** (adoption is the owner's decision) | See the G6 section and "G6 repetitions" above. 3 × 10-min sustained repetitions plus a 30-min run: parity EQUAL 4/4, flat lag and RSS, Rust ~11× less CPU, ~4× less RSS, 30–37 % lower lag. Catch-up 3+3 reused. Not saturated (load-generator- and host-limited). |
 | G7 installed cutover | **BLOCKED on #55** | Needs the integration diff, a sealed bundle and the pilot. |
 | G8 final | **NOT RUN** | Independent review, owner adoption and I6.4/I6.5 are pending. |
 
@@ -1860,6 +1947,8 @@ A run at `7251520e` was aborted by hand after its release build, when `8e226b7d`
 - Evidence kept in the session scratchpad `i6/`: logs, parity outputs per stage, `sustained.csv`, `bench/results.csv`, probe outputs, and the Linux logs `linux-amd64-8e226b7d.log` / `linux-amd64-i6.log`.
 
 ### Open questions for the owner
+
+Answered by the owner on 14 December 2026; see "Owner decisions" in the G6 repetitions section. Questions 1–4 are decided. Question 5's profile part stays open for C/N (Iliya).
 
 1. **`transactions.block_time` depends on observation history** (G3 difference 6, both writers). Should it be defined deterministically, e.g. the accepting or the earliest containing block? That would be a change to both writers or to the API, outside I6.
 2. **API ordering (S).** A block's `transactionIds` and a transaction's `block_hash` list have no `ORDER BY`. Should the API order them (block order needs a stored index), or is set semantics the contract?
