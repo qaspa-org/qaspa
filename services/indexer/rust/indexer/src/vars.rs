@@ -1,11 +1,6 @@
 use simply_kaspa_database::client::KaspaDbClient;
 
-pub const VAR_KEY_BLOCK_CHECKPOINT: &str = "block_checkpoint";
 pub const VAR_KEY_VCP_CHECKPOINT: &str = "vcp_checkpoint";
-
-pub async fn save_block_checkpoint(block_hash: &String, database: &KaspaDbClient) -> Result<u64, ()> {
-    database.upsert_var(VAR_KEY_BLOCK_CHECKPOINT, block_hash).await.map_err(|_| ())
-}
 
 pub async fn save_vcp_checkpoint(block_hash: &String, database: &KaspaDbClient) -> Result<u64, ()> {
     database.upsert_var(VAR_KEY_VCP_CHECKPOINT, block_hash).await.map_err(|_| ())
@@ -13,7 +8,8 @@ pub async fn save_vcp_checkpoint(block_hash: &String, database: &KaspaDbClient) 
 
 // Qaspa: the durable keys of Python helper/KeyValueStore.py (implementation-and-sync §4.5). The upstream
 // block_checkpoint/vcp_checkpoint keys are never read (their loaders took any read error for "missing", review
-// 4906506348); the two writers above are unreachable until I2/I3 replace them.
+// 4906506348). The `vcp_checkpoint` writer above is unreachable until I3 replaces it; the upstream
+// `block_checkpoint` writer is removed (I2.2).
 use kaspa_hashes::Hash as KaspaHash;
 use simply_kaspa_kaspad::manager::{Anchor, Bootstrap, BoxFuture, IndexAnchors};
 use sqlx::PgConnection;

@@ -1,219 +1,270 @@
-use std::collections::HashSet;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-use crate::settings::Settings;
-use crate::web::model::metrics::{Metrics, MetricsBlock};
-use chrono::{DateTime, Utc};
-use crossbeam_queue::ArrayQueue;
-use deadpool::managed::{Object, Pool};
-use kaspa_hashes::Hash as KaspaHash;
+//! Qaspa: the raw getBlocks walk, a port of Python `BlocksProcessor.blockiter` (#55 140ec102) onto upstream's fetcher
+//! seam. One page is one call on one verified connection; blocks are handed out ancestors first, the RPC continuation
+//! (`low_hash`) follows the node's page order, and a block served without its body never moves `low_hash` past it
+//! (F15, F16, B02; header-only handling #55 930ada68). Upstream's block cache, sync-lag probe and the two queues
+//! (blocks, transactions) are gone: one walk feeds one raw unit (I2.2).
+use deadpool::managed::{Object, Pool, PoolError};
 use kaspa_rpc_core::api::rpc::RpcApi;
-use kaspa_rpc_core::{RpcBlock, RpcTransaction};
-use log::{debug, trace, warn};
-use log::{error, info};
-use moka::sync::Cache;
-use simply_kaspa_cli::cli_args::CliDisable;
-use simply_kaspa_kaspad::manager::KaspadManager;
-use simply_kaspa_signal::signal_handler::SignalHandler;
-use tokio::sync::RwLock;
-use tokio::time::sleep;
+use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
+use log::{info, warn};
+use simply_kaspa_kaspad::manager::{KaspadManager, Rejection, SourceState};
+use std::collections::HashSet;
+use std::fmt;
+use std::future::Future;
+use std::time::Duration;
+
+/// The verified source stopped serving the walk. Nothing staged from it is committed; the walk resumes from the
+/// durable cursor on a newly verified source (Python `NoAvailableKaspadError` in BlocksProcessor/SourceFollower).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceLost {
+    pub state: SourceState,
+    pub reason: String,
+}
+
+impl SourceLost {
+    pub fn new(state: SourceState, reason: impl fmt::Display) -> SourceLost {
+        SourceLost { state, reason: reason.to_string() }
+    }
+}
+
+impl fmt::Display for SourceLost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.state.as_str(), self.reason)
+    }
+}
+
+/// A raw walk step that did not produce a page: a lost source (retry from the durable cursor) or a fatal error.
+#[derive(Debug)]
+pub enum RawError {
+    Source(SourceLost),
+    Fatal(String),
+}
+
+impl From<SourceLost> for RawError {
+    fn from(e: SourceLost) -> RawError {
+        RawError::Source(e)
+    }
+}
+
+impl fmt::Display for RawError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RawError::Source(e) => write!(f, "source lost ({e})"),
+            RawError::Fatal(e) => f.write_str(e),
+        }
+    }
+}
+
+/// The node calls of the walk, each answered by one verified connection.
+pub trait RawSource: Send {
+    fn page(&mut self, low: RpcHash) -> impl Future<Output = Result<GetBlocksResponse, SourceLost>> + Send;
+    /// The first tip hash (`getBlockDagInfo.tipHashes[0]`), only used to notice that the walk reached the tip.
+    fn first_tip(&mut self) -> impl Future<Output = Result<Option<RpcHash>, SourceLost>> + Send;
+}
+
+/// Which of `hashes` already have an observed body: an appearance stored or staged (Python `_body_stored`).
+pub trait BodyIndex {
+    fn stored(&self, hashes: &[RpcHash]) -> impl Future<Output = Result<HashSet<RpcHash>, String>> + Send;
+}
+
+/// How a walked page ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageEnd {
+    /// More may follow: the next page starts at this hash (the last of the node's page order).
+    Next(RpcHash),
+    /// Nothing new: the caller may store a partial cluster (Python yields `(None, None)`).
+    Idle,
+    /// This block's body is not served: nothing at or after it is handed out and the same page is requested again.
+    Gap(RpcHash),
+}
 
 #[derive(Debug)]
-pub struct BlockData {
-    pub block: RpcBlock,
+pub struct WalkedPage {
+    pub blocks: Vec<RpcBlock>,
+    pub end: PageEnd,
 }
 
+/// Python `_body_unavailable`: getBlocks serves a block even if only its header is stored, with no transactions and
+/// `isHeaderOnly`; a body deleted under another status also comes without transactions. A valid body always holds
+/// its coinbase, so a block without transactions is not a full observation.
+pub fn body_unavailable(block: &RpcBlock) -> bool {
+    block.verbose_data.as_ref().is_some_and(|v| v.is_header_only) || block.transactions.is_empty()
+}
+
+/// Indexes of a page, ancestors before descendants (Python `_topological`). The node appends the sink's anticone
+/// children first, and clusters commit in this order: a block has more blue work than each of its parents, so a
+/// stable sort by blue work keeps every committed prefix closed under ancestry.
+pub fn topological(page: &GetBlocksResponse) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..page.blocks.len()).collect();
+    order.sort_by_key(|&i| page.blocks[i].header.blue_work);
+    order
+}
+
+/// One page of the walk from `low` (Python `blockiter`'s body). `start` is the walk's first low hash, `anchor` the
+/// bound start of a partial history (its body lies before the range), `tip` the first DAG tip if not synced yet,
+/// `stored` the blocks without a served body whose body is already observed. Returns whether the tip was passed.
+pub fn walk_page(
+    page: &GetBlocksResponse,
+    low: RpcHash,
+    start: RpcHash,
+    anchor: Option<RpcHash>,
+    tip: Option<RpcHash>,
+    stored: &HashSet<RpcHash>,
+) -> Result<(WalkedPage, bool), String> {
+    // the response must be the blocks it names, each with its verbose part (I0.4 probe; plan §4.1 step 1)
+    if page.block_hashes.len() != page.blocks.len() {
+        return Err(format!("getBlocks named {} hashes but served {} blocks", page.block_hashes.len(), page.blocks.len()));
+    }
+    for (hash, block) in page.block_hashes.iter().zip(&page.blocks) {
+        if block.header.hash != *hash || block.verbose_data.is_none() {
+            return Err(format!("getBlocks served block {} for {hash} or without its verbose data", block.header.hash));
+        }
+    }
+    let (mut blocks, mut reached_tip, mut gap) = (vec![], false, None);
+    for i in topological(page) {
+        let hash = page.block_hashes[i];
+        reached_tip |= tip == Some(hash);
+        if hash == low && hash != start {
+            continue; // the previous page's last block, already handed out
+        }
+        let block = &page.blocks[i];
+        if body_unavailable(block) {
+            if stored.contains(&hash) {
+                continue; // observed earlier: nothing new to stage
+            }
+            if !(hash == start && anchor == Some(hash)) {
+                // a required body is missing: stop before it (later blocks in this order may be its descendants)
+                gap = Some(hash);
+                break;
+            }
+            // the start of a partial history: its header anchors the range, its body lies before the range
+        }
+        blocks.push(block.clone());
+    }
+    let end = match (gap, page.block_hashes.last()) {
+        (Some(hash), _) => PageEnd::Gap(hash),
+        (None, Some(last)) if page.block_hashes.len() > 1 => PageEnd::Next(*last),
+        _ => PageEnd::Idle,
+    };
+    Ok((WalkedPage { blocks, end }, reached_tip))
+}
+
+/// The walk's in-memory continuation; never persisted (implementation-and-sync §4.5: only the durable cursor is).
+pub struct RawWalk {
+    pub low: RpcHash,
+    start: RpcHash,
+    anchor: Option<RpcHash>,
+    pub synced: bool,
+}
+
+impl RawWalk {
+    /// From the durable cursor; `anchor` is the history start of a partial (not genesis-backed) index.
+    pub fn new(start: RpcHash, anchor: Option<RpcHash>) -> RawWalk {
+        RawWalk { low: start, start, anchor, synced: false }
+    }
+
+    pub async fn next<S: RawSource, B: BodyIndex>(&mut self, source: &mut S, bodies: &B) -> Result<WalkedPage, RawError> {
+        let page = source.page(self.low).await?;
+        let tip = if self.synced { None } else { source.first_tip().await? };
+        let unavailable: Vec<RpcHash> = page.blocks.iter().filter(|b| body_unavailable(b)).map(|b| b.header.hash).collect();
+        let stored =
+            if unavailable.is_empty() { HashSet::new() } else { bodies.stored(&unavailable).await.map_err(RawError::Fatal)? };
+        let (walked, reached_tip) = walk_page(&page, self.low, self.start, self.anchor, tip, &stored)
+            .map_err(|e| SourceLost::new(SourceState::Unavailable, format!("invalid getBlocks response: {e}")))?;
+        if reached_tip && !self.synced {
+            info!("Found tip hash. The raw walk is synced now.");
+            self.synced = true;
+        }
+        if let PageEnd::Next(low) = walked.end {
+            self.low = low;
+        }
+        Ok(walked)
+    }
+}
+
+/// One failed attempt of a verified operation.
 #[derive(Debug)]
-pub struct TransactionData {
-    pub transactions: Vec<RpcTransaction>,
-    pub block_hash: KaspaHash,
-    pub block_timestamp: u64,
-    pub block_daa_score: u64,
-    pub block_blue_score: u64,
+pub enum Attempt {
+    /// The stream failed: retry on a newly admitted connection.
+    Transport(String),
+    /// A verified endpoint answered with an error another verified endpoint may not give (getBlocks only).
+    Rejected(String),
+    /// No endpoint is admitted at all.
+    NoSource(Rejection),
 }
 
-pub struct KaspaBlocksFetcher {
-    disable_transaction_processing: bool,
-    poll_interval: Duration,
-    signal_handler: SignalHandler,
-    metrics: Arc<RwLock<Metrics>>,
-    kaspad_pool: Pool<KaspadManager, Object<KaspadManager>>,
-    blocks_queue: Arc<ArrayQueue<BlockData>>,
-    txs_queue: Arc<ArrayQueue<TransactionData>>,
-    low_hash: KaspaHash,
-    last_sync_check: Instant,
-    synced: bool,
-    lag_count: i32,
-    tip_hashes: HashSet<KaspaHash>,
-    block_cache: Cache<KaspaHash, ()>,
+/// Bounded attempts of one verified operation (Python `KaspadMultiClient._operation`: 3 attempts, 0.3 s doubling).
+/// An error response moves the next attempt to another endpoint; if every attempt was rejected, the caller sees the
+/// last node error (#55 7960cb98). It is a lost source, never an idle poll.
+pub async fn with_failover<T, F, Fut>(what: &str, mut attempt: F) -> Result<T, SourceLost>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, Attempt>>,
+{
+    let (mut rejected, mut failed) = (None, String::new());
+    for n in 0..3u32 {
+        if n > 0 {
+            tokio::time::sleep(Duration::from_millis(300 << (n - 1))).await;
+        }
+        match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(Attempt::NoSource(r)) => return Err(SourceLost::new(r.state, format!("no verified kaspad for {what}: {}", r.reason))),
+            Err(Attempt::Rejected(e)) => {
+                warn!("{e} rejected {what}; trying another verified endpoint");
+                rejected = Some(e);
+            }
+            Err(Attempt::Transport(e)) => {
+                warn!("{e} stream failed during {what}; reverifying");
+                failed = e;
+            }
+        }
+    }
+    Err(match rejected {
+        Some(e) => SourceLost::new(SourceState::Unavailable, format!("no verified kaspad served {what}: {e}")),
+        None => SourceLost::new(SourceState::Unavailable, format!("no stable verified kaspad for {what} ({failed})")),
+    })
 }
 
-impl KaspaBlocksFetcher {
-    const SYNC_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// The walk's source: the admitted connection pool (every connection verified on itself, I1.2).
+pub struct PoolSource(pub Pool<KaspadManager>);
 
-    pub fn new(
-        settings: Settings,
-        signal_handler: SignalHandler,
-        metrics: Arc<RwLock<Metrics>>,
-        kaspad_pool: Pool<KaspadManager, Object<KaspadManager>>,
-        blocks_queue: Arc<ArrayQueue<BlockData>>,
-        txs_queue: Arc<ArrayQueue<TransactionData>>,
-    ) -> KaspaBlocksFetcher {
-        let ttl = settings.cli_args.cache_ttl;
-        let cache_size = settings.net_bps as u64 * ttl * 2;
-        let block_cache: Cache<KaspaHash, ()> =
-            Cache::builder().time_to_live(Duration::from_secs(ttl)).max_capacity(cache_size).build();
-        KaspaBlocksFetcher {
-            disable_transaction_processing: settings.cli_args.is_disabled(CliDisable::TransactionProcessing),
-            poll_interval: Duration::from_millis(settings.cli_args.block_interval),
-            signal_handler,
-            metrics,
-            kaspad_pool,
-            blocks_queue,
-            txs_queue,
-            low_hash: settings.block_checkpoint,
-            last_sync_check: Instant::now() - Self::SYNC_CHECK_INTERVAL,
-            synced: false,
-            lag_count: 0,
-            tip_hashes: HashSet::new(),
-            block_cache,
-        }
+impl PoolSource {
+    async fn node(&self) -> Result<Object<KaspadManager>, Attempt> {
+        self.0.get().await.map_err(|e| match e {
+            PoolError::Backend(r) => Attempt::NoSource(r),
+            e => Attempt::NoSource(Rejection::new(SourceState::Unavailable, e)),
+        })
+    }
+}
+
+impl RawSource for PoolSource {
+    async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
+        with_failover("getBlocks", || async {
+            let node = self.node().await?;
+            match node.get_blocks(Some(low), true, true).await {
+                Ok(page) => Ok(page),
+                Err(e) if node.is_connected() => {
+                    // e.g. this node does not know the in-memory low hash: prefer another verified endpoint
+                    self.0.manager().retire(&node);
+                    let node = Object::take(node);
+                    node.client.disconnect().await.ok();
+                    Err(Attempt::Rejected(format!("kaspad {} (epoch {}): {e}", node.host, node.epoch)))
+                }
+                Err(e) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
+            }
+        })
+        .await
     }
 
-    pub async fn start(&mut self) {
-        let start_time = Instant::now();
-
-        while !self.signal_handler.is_shutdown() {
-            let last_fetch_time = Instant::now();
-            debug!("Getting blocks with low_hash {}", self.low_hash);
-            match self.kaspad_pool.get().await {
-                Ok(kaspad) => match kaspad.get_blocks(Some(self.low_hash), true, !self.disable_transaction_processing).await {
-                    Ok(response) => {
-                        debug!("Received {} blocks", response.blocks.len());
-                        trace!("Block hashes: \n{:#?}", response.block_hashes);
-                        let blocks = response.blocks;
-                        let blocks_len = blocks.len();
-                        if !self.synced
-                            && blocks_len < 100
-                            && Instant::now().duration_since(self.last_sync_check) >= Self::SYNC_CHECK_INTERVAL
-                        {
-                            info!("Getting tip hashes from BlockDagInfo for sync check");
-                            if let Ok(block_dag_info) = kaspad.get_block_dag_info().await {
-                                self.tip_hashes = HashSet::from_iter(block_dag_info.tip_hashes);
-                                self.last_sync_check = Instant::now();
-                            }
-                        }
-                        let mut txs_len = 0;
-                        if blocks_len > 1 {
-                            let last_block = blocks.last().unwrap().clone();
-                            txs_len = self.handle_blocks(start_time, blocks).await;
-
-                            let mut metrics = self.metrics.write().await;
-                            metrics.queues.blocks = self.blocks_queue.len() as u64;
-                            metrics.queues.transactions = self.txs_queue.len() as u64;
-                            metrics.components.block_fetcher.update_last_block(MetricsBlock {
-                                hash: last_block.verbose_data.unwrap().hash.to_string(),
-                                timestamp: last_block.header.timestamp,
-                                date_time: DateTime::from_timestamp_millis(last_block.header.timestamp as i64).unwrap(),
-                                daa_score: last_block.header.daa_score,
-                                blue_score: last_block.header.blue_score,
-                            });
-                        }
-                        let fetch_time = Instant::now().duration_since(last_fetch_time).as_millis() as f64 / 1000f64;
-                        debug!(
-                            "Fetch blocks bps: {:.1}, tps: {:.1} ({:.1} txs/block)",
-                            blocks_len as f64 / fetch_time,
-                            txs_len as f64 / fetch_time,
-                            txs_len as f64 / blocks_len as f64
-                        );
-                        if blocks_len < 50 {
-                            sleep(self.poll_interval).await;
-                        }
-                    }
-                    Err(e) => {
-                        error!("Failed getting blocks with low_hash {}: {}", self.low_hash, e);
-                        sleep(Duration::from_secs(5)).await;
-                    }
-                },
-                Err(e) => {
-                    error!("Failed getting kaspad connection from pool: {}", e);
-                    sleep(Duration::from_secs(5)).await
-                }
+    async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
+        with_failover("getBlockDagInfo", || async {
+            let node = self.node().await?;
+            match node.get_block_dag_info().await {
+                Ok(info) => Ok(info.tip_hashes.first().copied()),
+                Err(_) if node.is_connected() => Ok(None), // an error answer names no tip (Python reads tipHashes [])
+                Err(e) => Err(Attempt::Transport(format!("kaspad {}: {e}", node.host))),
             }
-        }
-    }
-
-    async fn handle_blocks(&mut self, start_time: Instant, blocks: Vec<RpcBlock>) -> usize {
-        let mut txs_len = 0;
-        let mut newest_block_timestamp = 0;
-        let mut block_hash = self.low_hash;
-        for b in blocks {
-            if self.synced && b.header.timestamp > newest_block_timestamp {
-                newest_block_timestamp = b.header.timestamp;
-            }
-            txs_len += b.transactions.len();
-            block_hash = b.header.hash;
-            if !self.synced && self.tip_hashes.contains(&block_hash) {
-                let time_to_sync = Instant::now().duration_since(start_time);
-                info!(
-                    "\x1b[32mFound tip. Block fetcher synced! (in {}:{:0>2}:{:0>2}s)\x1b[0m",
-                    time_to_sync.as_secs() / 3600,
-                    time_to_sync.as_secs() % 3600 / 60,
-                    time_to_sync.as_secs() % 60
-                );
-                self.synced = true;
-            }
-            if self.block_cache.contains_key(&block_hash) {
-                trace!("Ignoring known block hash {}", block_hash);
-                continue;
-            }
-            let mut transaction_data = TransactionData {
-                transactions: b.transactions,
-                block_hash: b.header.hash,
-                block_timestamp: b.header.timestamp,
-                block_daa_score: b.header.daa_score,
-                block_blue_score: b.header.blue_score,
-            };
-            let mut block_data =
-                BlockData { block: RpcBlock { header: b.header, transactions: vec![], verbose_data: b.verbose_data } };
-            while !self.signal_handler.is_shutdown() {
-                match self.blocks_queue.push(block_data) {
-                    Ok(_) => break,
-                    Err(v) => {
-                        block_data = v;
-                        sleep(Duration::from_millis(100)).await;
-                    }
-                }
-            }
-            while !self.signal_handler.is_shutdown() {
-                match self.txs_queue.push(transaction_data) {
-                    Ok(_) => break,
-                    Err(v) => {
-                        transaction_data = v;
-                        sleep(Duration::from_millis(100)).await;
-                    }
-                }
-            }
-            self.block_cache.insert(block_hash, ());
-        }
-        self.low_hash = block_hash;
-        self.lag_count = self.check_lag(self.synced, self.lag_count, newest_block_timestamp);
-        txs_len
-    }
-
-    fn check_lag(&self, synced: bool, lag_count: i32, newest_block_timestamp: u64) -> i32 {
-        if synced {
-            let skew_seconds = Utc::now().timestamp() - newest_block_timestamp as i64 / 1000;
-            if skew_seconds >= 30 {
-                return if lag_count >= 15 {
-                    warn!("\x1b[33mBlock fetcher is lagging behind. Newest block is {} seconds old\x1b[0m", skew_seconds);
-                    0
-                } else {
-                    lag_count + 1
-                };
-            }
-        }
-        0
+        })
+        .await
     }
 }

@@ -1,0 +1,224 @@
+//! The raw getBlocks walk and its staged work item, without a database (F15-F17, F21, B02, B08; ports of Python
+//! tests/test_raw_source_error.py and the queue rules of BlocksProcessor.py at #55 140ec102).
+mod common;
+
+use common::chain::{block, h, header_only, hex_of, tx};
+use kaspa_rpc_core::{GetBlocksResponse, RpcBlock, RpcHash};
+use simply_kaspa_indexer::blocks::fetch_blocks::{
+    Attempt, BodyIndex, PageEnd, RawError, RawSource, RawWalk, SourceLost, WalkedPage, with_failover,
+};
+use simply_kaspa_indexer::blocks::process_blocks::RawCluster;
+use simply_kaspa_kaspad::manager::{Rejection, SourceState};
+use simply_kaspa_mapping::mapper::KaspaDbMapper;
+use std::collections::{HashSet, VecDeque};
+
+const START: u8 = 10;
+const MID: u8 = 11;
+const AFTER: u8 = 12;
+
+fn page(blocks: Vec<RpcBlock>) -> GetBlocksResponse {
+    GetBlocksResponse { block_hashes: blocks.iter().map(|b| b.header.hash).collect(), blocks }
+}
+
+fn full(n: u8) -> RpcBlock {
+    block(n, &[n - 1], vec![tx(n, true, b"cb", &[])])
+}
+
+/// Answers getBlocks with the queued pages, in order; the DAG info names `tip`.
+struct Script {
+    pages: VecDeque<Result<GetBlocksResponse, SourceLost>>,
+    lows: Vec<RpcHash>,
+    tip: Option<RpcHash>,
+}
+
+fn script(pages: Vec<Result<GetBlocksResponse, SourceLost>>) -> Script {
+    Script { pages: pages.into(), lows: vec![], tip: None }
+}
+
+impl RawSource for Script {
+    async fn page(&mut self, low: RpcHash) -> Result<GetBlocksResponse, SourceLost> {
+        self.lows.push(low);
+        self.pages.pop_front().expect("no more pages")
+    }
+    async fn first_tip(&mut self) -> Result<Option<RpcHash>, SourceLost> {
+        Ok(self.tip)
+    }
+}
+
+struct Stored(HashSet<RpcHash>);
+
+impl BodyIndex for Stored {
+    async fn stored(&self, hashes: &[RpcHash]) -> Result<HashSet<RpcHash>, String> {
+        Ok(hashes.iter().filter(|h| self.0.contains(h)).copied().collect())
+    }
+}
+
+fn none() -> Stored {
+    Stored(HashSet::new())
+}
+
+fn hashes(p: &WalkedPage) -> Vec<RpcHash> {
+    p.blocks.iter().map(|b| b.header.hash).collect()
+}
+
+#[tokio::test]
+async fn test_error_response_raises_a_source_error_instead_of_idling() {
+    let lost =
+        SourceLost::new(SourceState::Unavailable, format!("no verified kaspad served getBlocks: Hash {} does not exist", h(AFTER)));
+    let mut s = script(vec![Ok(page(vec![full(START), full(AFTER)])), Err(lost.clone())]);
+    let mut walk = RawWalk::new(h(START), None);
+    let first = walk.next(&mut s, &none()).await.unwrap();
+    assert_eq!((hashes(&first), first.end), (vec![h(START), h(AFTER)], PageEnd::Next(h(AFTER))));
+    match walk.next(&mut s, &none()).await {
+        Err(RawError::Source(e)) => assert_eq!(e, lost), // a lost source, no idle event
+        other => panic!("expected a lost source, got {other:?}"),
+    }
+    assert_eq!(s.lows, vec![h(START), h(AFTER)]);
+}
+
+#[tokio::test]
+async fn test_successful_empty_response_is_still_an_idle_poll() {
+    let mut s = script(vec![Ok(page(vec![])), Ok(page(vec![full(START)]))]);
+    let mut walk = RawWalk::new(h(START), None);
+    assert_eq!(walk.next(&mut s, &none()).await.unwrap().end, PageEnd::Idle);
+    let second = walk.next(&mut s, &none()).await.unwrap();
+    assert_eq!((hashes(&second), second.end), (vec![h(START)], PageEnd::Idle)); // the start block itself is staged
+    assert_eq!(s.lows, vec![h(START), h(START)]);
+}
+
+#[tokio::test]
+async fn test_header_only_block_stops_the_walk_until_its_body_is_served() {
+    let gap = || page(vec![full(START), header_only(full(MID)), full(AFTER)]);
+    let mut s = script(vec![Ok(gap()), Ok(gap()), Ok(page(vec![full(START), full(MID), full(AFTER)]))]);
+    let mut walk = RawWalk::new(h(START), None);
+    for _ in 0..2 {
+        // START, then the gap: nothing at or after MID, and the same low hash again
+        let p = walk.next(&mut s, &none()).await.unwrap();
+        assert_eq!((hashes(&p), p.end), (vec![h(START)], PageEnd::Gap(h(MID))));
+    }
+    let p = walk.next(&mut s, &none()).await.unwrap();
+    assert_eq!(hashes(&p), vec![h(START), h(MID), h(AFTER)]);
+    assert_eq!(p.blocks[1].transactions.len(), 1); // MID is handed out only with its body
+    assert_eq!(s.lows, vec![h(START); 3]);
+}
+
+#[tokio::test]
+async fn test_empty_body_without_the_header_only_flag_is_not_a_full_observation() {
+    let mut mid = full(MID);
+    mid.transactions.clear(); // a status that claims a body, but no coinbase
+    let mut s = script(vec![Ok(page(vec![full(START), mid]))]);
+    let p = RawWalk::new(h(START), None).next(&mut s, &none()).await.unwrap();
+    assert_eq!((hashes(&p), p.end), (vec![h(START)], PageEnd::Gap(h(MID))));
+}
+
+#[tokio::test]
+async fn test_partial_anchor_and_already_stored_bodies_do_not_stop_the_walk() {
+    let mut s = script(vec![Ok(page(vec![header_only(full(START)), header_only(full(MID)), full(AFTER)]))]);
+    let p = RawWalk::new(h(START), Some(h(START))).next(&mut s, &Stored([h(MID)].into())).await.unwrap();
+    // the anchor's header is staged; MID's stored body is not staged again; the walk goes on
+    assert_eq!((hashes(&p), p.end), (vec![h(START), h(AFTER)], PageEnd::Next(h(AFTER))));
+}
+
+#[tokio::test]
+async fn test_header_only_start_of_a_genesis_history_is_a_gap() {
+    let mut s = script(vec![Ok(page(vec![header_only(full(START)), full(MID)]))]);
+    let p = RawWalk::new(h(START), None).next(&mut s, &none()).await.unwrap(); // START is not a partial anchor
+    assert_eq!((hashes(&p), p.end), (vec![], PageEnd::Gap(h(START))));
+}
+
+#[tokio::test]
+async fn test_anticone_order_and_rpc_continuation_are_kept_apart() {
+    // the node appends the sink anticone children first: 14 (blue work 14) before its parent 13
+    let mut s = script(vec![Ok(page(vec![full(START), full(12), full(14), full(13)])), Ok(page(vec![full(13), full(15)]))]);
+    s.tip = Some(h(14));
+    let mut walk = RawWalk::new(h(START), None);
+    let p = walk.next(&mut s, &none()).await.unwrap();
+    assert_eq!(hashes(&p), vec![h(START), h(12), h(13), h(14)]); // every prefix closed under ancestry
+    assert_eq!(p.end, PageEnd::Next(h(13))); // the continuation is the node's last hash, not the sorted last
+    assert!(walk.synced);
+    let p = walk.next(&mut s, &none()).await.unwrap();
+    assert_eq!(hashes(&p), vec![h(15)]); // the previous page's last block is not handed out twice
+    assert_eq!(s.lows, vec![h(START), h(13)]);
+}
+
+#[tokio::test]
+async fn an_inconsistent_page_is_a_lost_source_never_stored() {
+    let mut swapped = page(vec![full(START), full(MID)]);
+    swapped.block_hashes.swap(0, 1);
+    let mut no_verbose = page(vec![full(START), full(MID)]);
+    no_verbose.blocks[1].verbose_data = None;
+    let mut short = page(vec![full(START), full(MID)]);
+    short.block_hashes.pop();
+    for bad in [swapped, no_verbose, short] {
+        let mut s = script(vec![Ok(bad)]);
+        match RawWalk::new(h(START), None).next(&mut s, &none()).await {
+            Err(RawError::Source(e)) => assert!(e.reason.starts_with("invalid getBlocks response"), "{e}"),
+            other => panic!("expected a lost source, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_a_getblocks_error_response_moves_to_another_verified_endpoint() {
+    let mut calls = 0;
+    let got = with_failover("getBlocks", || {
+        calls += 1;
+        let n = calls;
+        async move { if n == 1 { Err(Attempt::Rejected("kaspad a: unknown low hash".into())) } else { Ok(n) } }
+    })
+    .await;
+    assert_eq!(got, Ok(2));
+}
+
+#[tokio::test]
+async fn test_getblocks_rejected_by_every_endpoint_fails_closed_with_the_node_error() {
+    let mut calls = 0;
+    let got: Result<(), _> = with_failover("getBlocks", || {
+        calls += 1;
+        let n = calls;
+        async move { Err(Attempt::Rejected(format!("kaspad {n}: Hash does not exist"))) }
+    })
+    .await;
+    assert_eq!(got.unwrap_err().reason, "no verified kaspad served getBlocks: kaspad 3: Hash does not exist");
+    assert_eq!(calls, 3);
+    // no admitted endpoint at all: fail at once with its state
+    let none: Result<(), _> =
+        with_failover("getBlocks", || async { Err(Attempt::NoSource(Rejection::new(SourceState::Lagging, "behind the cursor"))) })
+            .await;
+    assert_eq!(none.unwrap_err(), SourceLost::new(SourceState::Lagging, "no verified kaspad for getBlocks: behind the cursor"));
+}
+
+fn mapper() -> KaspaDbMapper {
+    use clap::Parser;
+    KaspaDbMapper::new(simply_kaspa_cli::cli_args::CliArgs::parse_from(["indexer"]))
+}
+
+#[test]
+fn test_duplicate_appearance_is_staged_once_per_block_and_keeps_every_block() {
+    let m = mapper();
+    let mut c = RawCluster::default();
+    let pay = tx(30, false, b"\x01", &[(20, 0)]);
+    c.add_block(&m, &block(20, &[19], vec![tx(20, true, b"", &[]), pay.clone()])).unwrap();
+    c.add_block(&m, &block(21, &[20], vec![tx(21, true, b"", &[]), pay.clone()])).unwrap();
+    c.add_block(&m, &block(21, &[20], vec![tx(21, true, b"", &[]), pay])).unwrap(); // the same block again
+    assert_eq!(c.blocks.iter().map(|b| b.hash.clone()).collect::<Vec<_>>(), vec![hex_of(20), hex_of(21)]);
+    assert_eq!(c.parents.len(), 2);
+    assert_eq!(c.transactions.keys().cloned().collect::<Vec<_>>(), vec![hex_of(20), hex_of(30), hex_of(21)]);
+    let pay_blocks: Vec<_> = c.appearances.iter().filter(|a| a.transaction_id == hex_of(30)).map(|a| a.block_hash.clone()).collect();
+    assert_eq!(pay_blocks, vec![hex_of(20), hex_of(21)]); // every appearance, not one representative block
+    assert!(c.has_body(&hex_of(21)) && !c.has_body(&hex_of(22)));
+}
+
+#[test]
+fn test_conflicting_payload_in_the_queue_is_refused_and_stages_nothing() {
+    let m = mapper();
+    let mut c = RawCluster::default();
+    c.add_block(&m, &block(20, &[19], vec![tx(20, true, b"", &[]), tx(30, false, b"\x01", &[])])).unwrap();
+    let conflicting = block(21, &[20], vec![tx(21, true, b"", &[]), tx(30, false, b"\x02", &[])]);
+    assert_eq!(c.add_block(&m, &conflicting).unwrap_err(), format!("conflicting payload for observed transaction {}", hex_of(30)));
+    let mut unmappable = block(22, &[20], vec![tx(22, true, b"", &[])]);
+    unmappable.transactions[0].outputs[0].value = u64::MAX;
+    assert!(c.add_block(&m, &unmappable).unwrap_err().contains("amount"));
+    assert_eq!((c.len(), c.transactions.len(), c.appearances.len()), (1, 2, 2)); // both refusals left the cluster as it was
+    assert_eq!(c.transactions[&hex_of(30)].payload, Some(vec![1]));
+}

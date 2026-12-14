@@ -1,5 +1,4 @@
 use clap::Parser;
-use crossbeam_queue::ArrayQueue;
 use deadpool::managed::{Object, Pool, PoolError};
 use futures_util::future::try_join_all;
 use kaspa_hashes::Hash as KaspaHash;
@@ -7,7 +6,6 @@ use kaspa_rpc_core::api::rpc::RpcApi;
 use log::{error, info, trace};
 use simply_kaspa_cli::cli_args::{CliArgs, CliDisable};
 use simply_kaspa_database::client::{KaspaDbClient, SCHEMA_VERSIONS};
-use simply_kaspa_indexer::blocks::fetch_blocks::KaspaBlocksFetcher;
 use simply_kaspa_indexer::checkpoint::{CheckpointBlock, CheckpointOrigin};
 use simply_kaspa_indexer::settings::{QaspaConfig, Settings};
 use simply_kaspa_indexer::vars::{DbAnchors, chain_identity, initialize_chain_identity, record_coverage, verify_expected_genesis};
@@ -198,18 +196,12 @@ async fn start_processing(
     let block_checkpoint_block = fetch_checkpoint_block(block_checkpoint).await;
     let vcp_checkpoint_block = fetch_checkpoint_block(vcp_checkpoint).await;
 
-    let queue_capacity = (cli_args.batch_scale * 1000f64) as usize;
-    let blocks_queue = Arc::new(ArrayQueue::new(queue_capacity));
-    let txs_queue = Arc::new(ArrayQueue::new(queue_capacity));
-
     let mapper = KaspaDbMapper::new(cli_args.clone());
 
     let settings = Settings { cli_args: cli_args.clone(), net_bps, net_tps_max, block_checkpoint, vcp_checkpoint };
 
     let mut metrics = Metrics::new(env!("CARGO_PKG_NAME").to_string(), cli_args.version(), cli_args.commit_id());
     metrics.settings = Some(settings.clone());
-    metrics.queues.blocks_capacity = blocks_queue.capacity() as u64;
-    metrics.queues.transactions_capacity = txs_queue.capacity() as u64;
     metrics.block_checkpoint.origin = Some(format!("{:?}", block_checkpoint_block.origin));
     metrics.block_checkpoint.block = Some(block_checkpoint_block.into());
     metrics.vcp_checkpoint.origin = Some(format!("{:?}", vcp_checkpoint_block.origin));
@@ -220,17 +212,8 @@ async fn start_processing(
     let metrics = Arc::new(RwLock::new(metrics));
 
     // no web listener (U12) and no runtime pruning (U10): neither is part of the Qaspa writer
-    let mut block_fetcher = KaspaBlocksFetcher::new(
-        settings.clone(),
-        signal_handler.clone(),
-        metrics.clone(),
-        kaspad_pool.clone(),
-        blocks_queue.clone(),
-        txs_queue.clone(),
-    );
-
-    // the upstream block, transaction and checkpoint workers are removed (I2.1); the raw unit replaces them (I2.2)
-    let mut tasks = vec![task::spawn(async move { block_fetcher.start().await })];
+    // the raw walk and its one raw unit replace the upstream fetcher and workers (I2.2); wired in I2.4
+    let mut tasks = vec![];
     if !settings.cli_args.is_disabled(CliDisable::VirtualChainProcessing) {
         let (vcp_sender, vcp_receiver) = mpsc::channel(1);
         tasks.push(task::spawn(fetch_virtual_chain(

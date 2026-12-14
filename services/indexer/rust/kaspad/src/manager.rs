@@ -246,6 +246,12 @@ impl KaspadManager {
         KaspadManager { hosts, trust, anchors, next: AtomicUsize::new(0), epochs: AtomicU64::new(0), states: Default::default() }
     }
 
+    /// The next admission starts after this connection's endpoint: it answered a request with an error that another
+    /// verified endpoint may serve (Python `FAILOVER_ON_ERROR`, getBlocks; #55 7960cb98). The caller drops it.
+    pub fn retire(&self, node: &VerifiedNode) {
+        self.next.store((node.index + 1) % self.hosts.len(), Ordering::SeqCst);
+    }
+
     /// A refused endpoint is named once while it stays in the same state (Python: wrong chain logged once).
     fn note(&self, host: &str, rejection: Option<&Rejection>) {
         let mut states = self.states.lock().unwrap();
