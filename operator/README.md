@@ -46,12 +46,14 @@ sudo adduser <admin> && sudo usermod -aG sudo <admin>   # skip if an admin accou
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/qaspa-org/qaspa/$QASPA_EXPECT_COMMIT/operator/release/verify-node-role.sh
 sudo bash verify-node-role.sh qaspa-node-role-$QASPA_EXPECT_COMMIT.tar /var/tmp/qaspa-node-role-$QASPA_EXPECT_COMMIT \
-     "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT" pq-devnet
+     "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT" pq-devnet && \
 sudo /var/tmp/qaspa-node-role-$QASPA_EXPECT_COMMIT/built-cli/qaspa-operator install \
      --from /var/tmp/qaspa-node-role-$QASPA_EXPECT_COMMIT --expect-seal "$QASPA_EXPECT_SEAL" --expect-commit "$QASPA_EXPECT_COMMIT"
 ```
 
-Nothing from the artifact runs before `verify-node-role.sh` has accepted it (last line `NODE_ROLE=VERIFIED …`).
+Nothing from the artifact runs before `verify-node-role.sh` has accepted it (last line `NODE_ROLE=VERIFIED …`): the
+install runs only if the verifier succeeded (`&&`). The destination must not exist beforehand; the verifier refuses an
+existing one (another account could have created it under `/var/tmp`), and the install is then not run.
 The verifier reads only a plain (uncompressed) tar and, before writing any byte, refuses more than 4096 entries,
 more than 512 MiB of declared file sizes, or less free space at DEST than those sizes plus a 512 MiB reserve.
 `install` re-checks seal, every hash and the profile against the helper's trusted identity, refuses a foreign

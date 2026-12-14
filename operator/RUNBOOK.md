@@ -82,13 +82,14 @@ host does not; see the workflow.)
 
 ```sh
 curl -fsSLo verify-a.sh https://raw.githubusercontent.com/qaspa-org/qaspa/$A/operator/release/verify-node-role.sh
-sudo bash verify-a.sh ~/qaspa-node-role-$A.tar /var/tmp/qaspa-node-role-$A "$A_SEAL" "$A" pq-devnet
+sudo bash verify-a.sh ~/qaspa-node-role-$A.tar /var/tmp/qaspa-node-role-$A "$A_SEAL" "$A" pq-devnet && \
 sudo /var/tmp/qaspa-node-role-$A/built-cli/qaspa-operator install --from /var/tmp/qaspa-node-role-$A \
      --expect-seal "$A_SEAL" --expect-commit "$A"; echo "exit $?"
 ```
 
 Expected: the verifier ends with `NODE_ROLE=VERIFIED <A> profile … operator_profile pq-devnet seal <A_SEAL> db …`;
-nothing from the tar runs before that line. `install` prints JSON whose `operation` has action `install`, state `final` and
+nothing from the tar runs before that line. `/var/tmp/qaspa-node-role-$A` must not exist beforehand: the verifier
+refuses an existing destination, and `&&` then stops the install, so nothing another account placed there is run. `install` prints JSON whose `operation` has action `install`, state `final` and
 outcome `succeeded`, then `exit 0`. Any other result: stop and record it. A wrong seal, a changed byte or a
 foreign installation is refused and installs nothing.
 
@@ -290,7 +291,8 @@ qaspa-operator op --id "$id"; echo "exit $?"
 
 Expected: within about 60 seconds, `op` reports the operation state `uncertain`, with exit 5. Repeating the same `update … --op-id
 "$id"` returns `existing` and runs nothing. If `timeout` expired, or the kill came after the update finished
-(`op` shows `final`/`succeeded`), then the interruption was not exercised. Record that and continue with section 9.
+(`op` shows `final`/`succeeded`), then the interruption was not exercised. Record what `op --id "$id"` shows and
+continue with section 9.
 
 ## 9. Recover
 
@@ -302,9 +304,13 @@ sudo qaspa-operator update --artifact ~/qaspa-node-role-$B.tar --expect-seal "$B
 readlink -f /usr/local/bin/qaspa-operator
 ```
 
+Before running it, check `qaspa-operator op --id "$id"` from section 8. If it is still `pending`, wait until it is
+not: a new request would conflict with its worker (exit 4). If it is `final`/`refused`, the update never switched
+(A is unchanged): diagnose the refusal before retrying.
+
 Expected: `final`/`succeeded`, exit 0, and the link points to `/opt/qaspa/node-bin/<B>/qaspa-operator`. On the page, under Installation, Artifact commit is B and Previous artifact is
-A. Identity still matches, and `outpeers` keeps your value. If section 8 was not exercised, this command is refused with
-"already installed" (exit 3): B was already in place. The update job reaches this success through extra failure cases
+A. Identity still matches, and `outpeers` keeps your value. Only when the record already names B (section 8's update
+finished, `op` showed `final`/`succeeded`) is this command refused with "already installed" (exit 3). The update job reaches this success through extra failure cases
 first (5b, 6); this direct retry is the documented path (README §5).
 
 A refused update changes nothing. For example, `--expect-seal` with one character changed is refused with "artifact
