@@ -47,13 +47,13 @@ export function HomeFeatures(): React.ReactElement {
                 <li className="quantum-scene__others">… and others</li>
               </ul>
               <figure className="quantum-scene__chart">
-                <svg viewBox="0 0 340 220" role="img" aria-label="Illustrative hypothetical scenario: prices fluctuate, then fall at a potential quantum break. Not a forecast.">
+                <svg viewBox="0 0 340 220" role="img" aria-label="Quantum break illustration">
                   <defs><linearGradient id="quantum-chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#ff3652" stopOpacity=".35"/><stop offset="1" stopColor="#ff3652" stopOpacity="0"/></linearGradient></defs>
                   <path d="M0 93 L9 85 18 90 27 77 37 83 47 72 56 78 66 69 76 76 86 87 96 82 106 65 116 57 126 67 136 62 146 76 156 88 166 82 176 91 186 75 196 80 206 70 214 78 220 84 229 122 239 137 249 149 258 165 268 173 279 181 289 184 299 190 310 188 320 195 340 198 L340 220 H0Z" fill="url(#quantum-chart-fill)"/>
                   <path className="quantum-scene__line" pathLength="1" d="M0 93 L9 85 18 90 27 77 37 83 47 72 56 78 66 69 76 76 86 87 96 82 106 65 116 57 126 67 136 62 146 76 156 88 166 82 176 91 186 75 196 80 206 70 214 78 220 84 229 122 239 137 249 149 258 165 268 173 279 181 289 184 299 190 310 188 320 195 340 198"/>
                   <line x1="220" y1="38" x2="220" y2="216" className="quantum-scene__break"/>
                   <circle cx="220" cy="84" r="4" fill="#ff3652"/>
-                  <text x="220" y="16" textAnchor="middle" className="quantum-scene__break-label"><tspan x="220">POTENTIAL</tspan><tspan x="220" dy="12">QUANTUM BREAK</tspan></text>
+                  <text x="220" y="27" textAnchor="middle" className="quantum-scene__break-label">QUANTUM BREAK</text>
                 </svg>
               </figure>
             </div>
