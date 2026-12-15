@@ -1,4 +1,3 @@
-import { Accepted } from "../Accepted";
 import ErrorMessage from "../ErrorMessage";
 import IconMessageBox from "../IconMessageBox";
 import KasLink from "../KasLink";
@@ -9,8 +8,8 @@ import Spinner from "../Spinner";
 import Tooltip, { TooltipDisplayMode } from "../Tooltip";
 import AccountBalanceWallet from "../assets/account_balance_wallet.svg";
 import Info from "../assets/info.svg";
-import Kaspa from "../assets/kaspa.svg";
-import { MarketDataContext } from "../context/MarketDataProvider";
+import { Amount } from "../components/Amount";
+import { AcceptanceTag, MaturityTag, OutputTag, Tag, Tags } from "../components/Tag";
 import { parsePQAddress, isPQAddressCandidate } from "../crypto/pqAddress";
 import { useAddressBalance } from "../hooks/useAddressBalance";
 import { useAddressNames } from "../hooks/useAddressNames";
@@ -20,9 +19,10 @@ import { useIndexState } from "../hooks/useIndexState";
 import { useTransactions } from "../hooks/useTransactions";
 import FooterHelper from "../layout/FooterHelper";
 import { isStealthAddress } from "../utils/address";
-import { INDEX_STATE_TEXT } from "../utils/indexState";
+import { balanceLabel } from "../utils/indexState";
 import { isValidKaspaAddressSyntax } from "../utils/kaspa";
-import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
+import { knownProfile, maturity, STAGE_A_PRIVACY } from "../utils/qaspa";
+import { formatSompi, parseSompi } from "../utils/sompi";
 import type { Route } from "./+types/addressdetails";
 import type { AxiosError } from "axios";
 import dayjs from "dayjs";
@@ -30,7 +30,7 @@ import localeData from "dayjs/plugin/localeData";
 import localizedFormat from "dayjs/plugin/localizedFormat";
 import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
-import React, { useContext, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router";
 
 dayjs().locale("en");
@@ -42,7 +42,7 @@ export async function loader({ params }: Route.LoaderArgs) {
   const address = params.address;
 
   if (!isValidKaspaAddressSyntax(address))
-    throw new Response(`Kaspa address ${address} doesn't follow the kaspa address schema.`, { status: 400 });
+    throw new Response(`${address} is not a valid Qaspa address.`, { status: 400 });
 
   // pq-devnet-1 addresses are case-insensitive; compare and query the canonical (lowercase) form
   return { address: isPQAddressCandidate(address) ? (parsePQAddress(address)?.address ?? address) : address };
@@ -50,12 +50,8 @@ export async function loader({ params }: Route.LoaderArgs) {
 
 export function meta({ params }: Route.LoaderArgs) {
   return [
-    { title: `Kaspa Address ${params.address} | Kaspa Explorer` },
-    {
-      name: "description",
-      content: "Check Kaspa address details. View transaction history, balance, and associated blocks.",
-    },
-    { name: "keywords", content: "Kaspa address, transactions, wallet balance, blockchain address lookup" },
+    { title: `Address ${params.address} | Qaspa Explorer` },
+    { name: "description", content: "Qaspa address: balance, accepted transactions and unspent outputs." },
   ];
 }
 
@@ -63,7 +59,7 @@ export default function Addressdetails(props: Route.ComponentProps) {
   // Two components, not an early return before hooks: the route stays mounted when the address param changes, so a
   // return here would change the hook count between renders (React error #310)
   const address = props.loaderData.address;
-  return isStealthAddress(address) ? <StealthAddressInfo address={address} /> : <RegularAddressDetails {...props} />;
+  return STAGE_A_PRIVACY && isStealthAddress(address) ? <StealthAddressInfo address={address} /> : <RegularAddressDetails {...props} />;
 }
 
 function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
@@ -76,11 +72,10 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
     isError: balanceFailed,
     error: balanceError,
   } = useAddressBalance(address);
-  const { state: indexStatus } = useIndexState();
+  const { state: indexStatus, ready, current } = useIndexState();
   const { data: utxoData, isLoading: isLoadingUtxoData } = useAddressUtxos(address);
   const { data: txCount, isLoading: isLoadingTxCount } = useAddressTxCount(address);
   const { data: addressNames } = useAddressNames();
-  const marketData = useContext(MarketDataContext);
   const [beforeAfter, setBeforeAfter] = useState<number[]>([0, 0]);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
@@ -133,15 +128,22 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
   // verified only when the index is ready for the expected chain.
   const unsupportedAddress = balanceFailed && (balanceError as AxiosError | null)?.response?.status === 400;
   const balanceSompi = parseSompi(data?.balance ?? "0");
-  const balance = formatSompi(balanceSompi, { group: true, minDecimals: 2 });
+  const label = balanceLabel(indexStatus, ready, balanceSompi, current(["addresses", { address }]));
+  const profile = knownProfile(ready?.coverage);
+  const pqAddress = isPQAddressCandidate(address) && !!parsePQAddress(address);
   const LoadingSpinner = () => <Spinner className="h-5 w-5" />;
 
   return (
     <>
       <div className="relative flex w-full flex-col rounded-4xl bg-white dark:bg-slate-800 p-4 text-left text-black dark:text-gray-100 sm:p-8">
         <div className="flex flex-row items-center text-2xl sm:col-span-2">
-          <AccountBalanceWallet className="mr-2 h-8 w-8" />
-          <span>Address details</span>
+          <AccountBalanceWallet className="mr-2 h-8 w-8 dark:fill-gray-200" />
+          <span className="me-2">Address</span>
+          {pqAddress && (
+            <Tag tone="pq" testId="address-kind" tip="A compact PQ payment address: it commits to an ML-DSA-44 public key.">
+              PQ Address · ML-DSA-44
+            </Tag>
+          )}
         </div>
 
         <span className="mt-4 mb-0">Balance</span>
@@ -153,32 +155,31 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
               : "Balance unavailable: the indexer could not be reached."}
           </span>
         ) : !isLoadingAddressBalance ? (
-          <span className="flex flex-row items-center text-[32px]" data-testid="balance">
-            {balance.split(".")[0]}.
-            <span className="self-end pb-[0.4rem] text-2xl">{balance.split(".")[1] ?? "00"}</span>
-            <Kaspa className="fill-primary ml-1 h-8 w-8" />
+          <span className="text-[32px]">
+            <Amount sompi={balanceSompi} testId="balance" />
           </span>
         ) : (
           <LoadingSpinner />
         )}
-        {!balanceFailed && !isLoadingAddressBalance && indexStatus !== "ready" && (
-          <span className="ml-1 text-amber-600 dark:text-amber-400" data-testid="balance-state">
-            Not verified: {INDEX_STATE_TEXT[indexStatus]}
-          </span>
-        )}
-        {balanceFailed ? null : !isLoadingAddressBalance ? (
-          <span className="ml-1 text-gray-500 dark:text-gray-400">
-            {numeral(sompiToApproxKas(balanceSompi) * (marketData?.price || 0)).format("$0,0.00")}
-          </span>
-        ) : (
-          <LoadingSpinner />
-        )}
+        {!balanceFailed &&
+          !isLoadingAddressBalance &&
+          label &&
+          (label.kind === "verified_zero" ? (
+            <span data-testid="balance-verified">
+              <Tag tone="ok" tip={label.text}>Verified zero</Tag>
+            </span>
+          ) : (
+            <span className="flex flex-wrap items-center gap-2" data-testid="balance-state" data-state={label.kind}>
+              <Tag tone="warn">{label.kind === "stale" ? "Stale" : "Not verified"}</Tag>
+              <span className="text-amber-700 dark:text-amber-300">{label.text.replace(/^[^:]*: /, "")}</span>
+            </span>
+          ))}
         {/*horizontal rule*/}
         <div className={`my-4 h-[1px] bg-gray-100 dark:bg-slate-700 sm:col-span-2`} />
 
         <div className="grid grid-cols-1 gap-x-14 gap-y-2 sm:grid-cols-[auto_1fr]">
-          <FieldName name="Address" infoText="A unique Kaspa address used to send and receive funds." />
-          <FieldValue value={<KasLink linkType="address" copy qr to={loaderData.address} />} />
+          <FieldName name="Address" infoText="The address, as text. PQ addresses are long: they encode a 32-byte key commitment." />
+          <FieldValue value={<KasLink linkType="address" copy qr mono to={loaderData.address} />} />
           {addressNames && addressNames[loaderData.address] && (
             <>
               <FieldName name="Address Label" infoText="A label assigned to this address." />
@@ -245,18 +246,13 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
                     <span className="text-nowrap">
                       {formatSompi(parseSompi(transaction.spent), { group: true, minDecimals: 2 })}
                     </span>,
-                    <span data-testid="tx-amount">
-                      {formatSompi(parseSompi(transaction.received) - parseSompi(transaction.spent), {
-                        group: true,
-                        minDecimals: 2,
-                        signed: true,
-                      })}
-                      <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
-                    </span>,
+                    <Amount
+                      sompi={parseSompi(transaction.received) - parseSompi(transaction.spent)}
+                      signed
+                      testId="tx-amount"
+                    />,
                     // the address history holds only selected-chain-accepted transactions
-                    <span className="text-sm">
-                      <Accepted />
-                    </span>,
+                    <AcceptanceTag accepted />,
                   ])}
                 />
                 <div className="ms-auto me-5 flex flex-row justify-center items-center">
@@ -284,13 +280,35 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
             {(utxoData?.length ?? 0) > 0 ? (
               <>
                 <PageTable
+                  alignTop
                   rows={(utxoData?.slice(0, 50) || []).map((utxo) => [
                     utxo.utxoEntry.blockDaaScore,
-                    <KasLink linkType="transaction" to={utxo.outpoint.transactionId} link />,
-                    utxo.outpoint.index,
-                    formatSompi(parseSompi(utxo.utxoEntry.amount ?? "0"), { group: true, minDecimals: 2 }) + " KAS",
+                    <span className="whitespace-nowrap">
+                      <KasLink linkType="transaction" to={utxo.outpoint.transactionId} link shorten mono />
+                      {` #${utxo.outpoint.index}`}
+                    </span>,
+                    <Tags>
+                      <OutputTag
+                        output={{
+                          script_public_key_type: utxo.utxoEntry.scriptType,
+                          script_version: utxo.utxoEntry.scriptPublicKey?.version,
+                        }}
+                      />
+                      {utxo.utxoEntry.isCoinbase && <Tag tone="neutral">Mining Reward</Tag>}
+                      {utxo.utxoEntry.isCoinbase && (
+                        <MaturityTag
+                          state={maturity(
+                            utxo.utxoEntry.blockDaaScore,
+                            ready?.coverage?.node_virtual_daa_score,
+                            profile?.coinbaseMaturityDaa,
+                          )}
+                          maturityDaa={profile?.coinbaseMaturityDaa}
+                        />
+                      )}
+                    </Tags>,
+                    <Amount sompi={parseSompi(utxo.utxoEntry.amount ?? "0")} />,
                   ])}
-                  headers={["Block DAA Score", "Transaction ID", "Index", "Amount"]}
+                  headers={["Block DAA score", "Output", "Type and state", "Amount"]}
                 />
                 {utxoData?.slice(0, 50).length === 50 && (
                   <div className="me-auto ms-auto">

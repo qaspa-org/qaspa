@@ -14,6 +14,7 @@ class NoAvailableKaspadError(Exception):
 class KaspadMultiClient(object):
     def __init__(self, hosts: list[str]):
         self.kaspads = [KaspadClient(*h.split(":")) for h in hosts]
+        self.__verified_start = 0  # where the next verified subscription attempt starts
 
     def __get_kaspad(self):
         for k in self.kaspads:
@@ -40,7 +41,9 @@ class KaspadMultiClient(object):
     async def notify_verified_devnet(self, genesis, callback):
         # Try every eligible endpoint; sync and UTXO indexing are not proof of identity.
         last_error = None
-        for node in self.kaspads:
+        start = self.__verified_start % len(self.kaspads) if self.kaspads else 0
+        for index in [*range(start, len(self.kaspads)), *range(start)]:
+            node = self.kaspads[index]
             if not node.is_utxo_indexed or not node.is_synced:
                 continue
             established = False
@@ -55,4 +58,7 @@ class KaspadMultiClient(object):
                 if established:
                     raise  # normal follower reconnect/reset after an established stream
                 last_error = error
+            finally:
+                if established:  # the next attempt starts at the next endpoint, each verified on its own stream
+                    self.__verified_start = index + 1
         raise NoAvailableKaspadError("No eligible endpoint verified the expected DevNet") from last_error

@@ -1,3 +1,4 @@
+import { STAGE_A_PRIVACY } from "../utils/qaspa";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 
@@ -9,6 +10,7 @@ import FooterHelper from "../layout/FooterHelper";
 import type { Route } from "./+types/blockstealth";
 
 export async function loader({ params }: Route.LoaderArgs) {
+  if (!STAGE_A_PRIVACY) throw new Response("Not Found", { status: 404 }); // Stage A only
   const blockId = params.blockId;
   return { blockId };
 }
