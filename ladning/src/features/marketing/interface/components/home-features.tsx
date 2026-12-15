@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, KeyRound, Layers, Pickaxe, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, Check, KeyRound, Layers, Pickaxe, ShieldCheck, X } from "lucide-react";
 import AnimatedContent from "../../../../../vendor/react-bits/animated-content";
 // import { HomeBenchmark } from "./home-benchmark";
 import { LogoMark } from "../../../site-identity/interface/components/logo-mark";
@@ -57,6 +57,11 @@ export function HomeFeatures(): React.ReactElement {
                 </svg>
               </figure>
             </div>
+            <ul className="quantum-scene__benefits quantum-scene__risks">
+              <li><X aria-hidden="true"/>Migration requires active owners</li>
+              <li><X aria-hidden="true"/>Inactive wallets may remain exposed</li>
+              <li><X aria-hidden="true"/>Not designed for quantum-era threats</li>
+            </ul>
           </section>
           <section className="quantum-scene__qaspa" aria-labelledby="quantum-qaspa-title">
             <h3 id="quantum-qaspa-title">Qaspa: ready from the first block</h3>
