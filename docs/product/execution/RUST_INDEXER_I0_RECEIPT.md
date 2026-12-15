@@ -2047,3 +2047,108 @@ Compose therefore keeps the Python writer; nothing was changed. It needs the C/N
 | G5 | **PASS locally and in CI with the Rust writer as the single writer**: `run.sh` money + reorg + browser (local run 4, CI), H5 (local Linux without the browser; CI with the browser, `H5_JOIN=PASS`), `integrated.sh` (local run 2 at `fb574d2f`; CI at the new head pending) |
 | G4 | PARTIAL PASS (unchanged; live pruned/archival and transitional IBD not produced) |
 | G7, G8 | NOT RUN (later tasks) |
+
+## G7: installed cutover, rollback, restore and a distinct A→B update; final G3 (15 December 2026)
+
+Everything ran on installed, sealed bundles in one native **arm64 Ubuntu 24.04** OrbStack container (`--init`, PostgreSQL 16.16 as a system service, Python 3.11/3.10, Node 22.21.1), as the unprivileged operator `qaspaop`, the same host method as the #55 installed-bundle acceptance (11 December). Native arm64 gives real `pidfd`, which `pilot.sh stop` and master's `pilot.py` need; under linux/amd64 emulation `pidfd_open` is ENOSYS. The bundles' x86_64 ELFs (nodes, miner, API, Rust writer) run through Rosetta with the amd64 glibc loader. Every RUNBOOK/PILOT block was extracted from the installed bundle's own document and run in a fresh `bash --norc -euo pipefail` (`steps/<label>.{sh,log}`, `steps.tsv` with the exit codes). The node/miner lifecycle is master's C/N launcher `testnet/pilot/pilot.py` (`git archive` of `9e182631`, unmodified): 3 `pq-devnet-1` nodes, 2 miners (corpus keys 0 and 1 as payouts, `target_bps` 4), `binary_dir` = the PILOT.md `node-bin` directory, never the bundle. Evidence is in the session scratchpad `g7/evidence/`.
+
+### Identities
+
+| | Commit | Source | Tar SHA-256 | Seal (`artifact-inputs.sha256`) | Writer |
+|---|---|---|---|---|---|
+| P (Python writer) | `9e182631` (master) | CI Services release bundle run 49468640787 | `210c2de3…` | `8415a261…fc4d735` | `services/indexer/main.py` |
+| A (Rust writer) | `50837cbf` (#98) | CI run 49490812309 | `99f04c57…` | `6a07a138…2b77461` | `services/bin/qaspa-indexer` `f91c78f3…` |
+| B (Rust writer) | `43cc71b4`, signed, **not pushed**: `50837cbf` + one `info!` line before `Indexer loop ready.` in `indexer/src/main.rs` | built locally (below) | `0f498977…` | `b4316e95…f2955` | `e44b9004…` |
+
+- **Step 1, A verified: PASS.** The downloaded tar's SHA-256 and seal equal the CI log's `BUNDLE commit … seal … tar …` line; RUNBOOK `fetch` (`verify_bundle`) and `verify` of A: `RELEASE_BUNDLE=VERIFIED 50837cbf…`, rc 0 (`steps/a-verify-*`). The same for P (`steps/p-fetch`, `p-verify`). The CI-built A was used; it was not rebuilt as a whole.
+- **B.** The writer was built in a linux/amd64 `ubuntu:24.04` container with the CI paths (`/home/runner/work/qaspa/qaspa`, `/home/runner/.cargo`), rustc 1.96.0 (`rust-toolchain.toml`), protoc 27.1, `SOURCE_DATE_EPOCH` = commit time, `cargo build --release --locked -p simply-kaspa-indexer`. B's root tree, `services/api` and `services/explorer` equal A's (checked with `git rev-parse`), so B was staged from A's verified build outputs plus B's writer and sealed by B's own `release.py generate`; `release.py verify --repo` (source recomputed): `RELEASE_BUNDLE=VERIFIED 43cc71b4…`. B differs from A in exactly 5 sealed files: `services/bin/qaspa-indexer`, `services/indexer/rust/indexer/src/main.rs`, `source.txt`, `source-tree.txt`, `release-manifest.json`. Deviation: `release.py build` (root workspace, Go, npm) was not rerun for B.
+- **Rebuild check of A's writer.** The same container built `50837cbf`'s writer: `7ab64ea9…` vs CI's `f91c78f3…`. Same size (10,346,464 bytes); 21 bytes differ: the 20-byte GNU build id and one character of the `.comment` string `GCC: (Ubuntu 13.3.0-6ubuntu2~24.04.2)` vs the runner's `~24.04.1` (the container's newer gcc package). No code or data difference.
+
+Host deviations (as on 11 December): RUNBOOK `prerequisites` fails only at its `Linux x86_64` line (aarch64), and `install`'s `ldd` check is vacuous on arm64 (the x86_64 loader was used: `/lib64/ld-linux-x86-64.so.2 --list` resolves the writer). The Rust writer needs `libssl.so.3`, so `libssl3t64:amd64` was added to the container. It ships with Ubuntu 24.04 x86_64. This exposed defect D1 below. The first `configure` was refused by preflight 9 (`example-db-password`) because the database password was the example's; a different password was set, and that is not a defect.
+
+### Step 2: install P, history with payments, cutover P→A — PASS
+
+1. RUNBOOK `fetch`, `verify`, `install`, `configure` of P; PILOT.md `node-bin` (places P's `kaspad`/`miner-agent`/`kaspa-cli` at `/srv/qaspa/node-bin/9e182631…`, read-only, `SHA256SUMS` checked); `pilot start --nodes-only`, `pilot start` (3 nodes `identity=True synced=True peers=2`, 2 miners); PILOT.md §2 `pilot.env` (the three appdirs of `pilot.py`), `pilot.sh configure`, `pilot.sh start`: `PREFLIGHT=PASS`, schema 4, **STATUS=OK** with the Python writer (`p-pilot-start.log`).
+2. History: PQ payments with the public corpus keys through the Linux `pq_pay` (sha256 `62d06e57…`, the G5 binary), submitted to all three nodes, including chained spends (key0→key2, key1→key3, key2 spends the output it received →key3, key0→key1). 9 payments in all across the writers (`payments.jsonl`).
+3. Each checkpoint below pauses the miners (`pilot miner stop`), waits until the cursor is the node's sink (`live_check.wait_caught_up`) and runs `g7/scripts/consistency.py`. It compares the node's UTXOs (`getUtxosByAddresses`, minus the virtual tail), the PostgreSQL `utxos` rows and REST `/addresses/<a>/balance` for corpus keys 0–3, and for every payment `transactions.is_accepted`, REST `/transactions/<txid>` (`is_accepted`, exact outputs) and the removal of the spent outpoints. It also checks `/ready` and `pilot.sh status`.
+4. **Single writer.** While P's Python writer ran, A's binary was started on the same database: `Refusing to start: another indexer process is writing this database`, rc 1. After the cutover, P's `main.py` was started on it: `RuntimeError: another indexer process is writing this database`, rc 1. `pg_locks` shows the writer lock (`classid 29025`/`objid 1936744704` = `0x7161737061_00`) held by the Rust writer's session (`Holding the indexer writer lock (session 4069)`). After each swap `ps` shows only the new writer; the fence (`…_02`) is exclusive at start and shared per write unit (I1.3).
+5. PILOT.md `update` P→A (block verbatim, `NEW_SEAL`/`NEW_COMMIT` = A), rc 0 in 26 s: `verify_bundle` VERIFIED, same Genesis/Chain ID and schema 4, `pilot.sh stop`, `backup`, swap, venvs/Explorer reinstalled, `pilot.sh start` → `Holding the indexer writer lock` → `Start hash: 45e136d2…` (the Python writer's stored cursor) → `Indexer loop ready.` → **STATUS=OK**.
+
+| Checkpoint | Writer | Cursor | blocks / transactions / utxos | Payments node = DB = REST | `/ready` |
+|---|---|---|---|---|---|
+| 1 P history | Python | `c6b19d38…` | 343 / 347 / 342 | 4/4, addresses 4/4 | ready |
+| 2 before P→A | Python | `45e136d2…` | 399 / 403 / 400 | 4/4 | ready |
+| 3 after P→A | **Rust A** | `45e136d2…` (same) | 399 / 403 / 400 (all `vars` and row counts identical: no reindex) | 4/4 | ready |
+| 4 payments under A | Rust A | `46e39d67…` | 540 / 546 / 543 | 6/6 | ready |
+
+6. **Explorer, live** (headless Chromium 143 against the installed Explorer at 127.0.0.1:3000, `browser-a1/`). The script is the 11 December one; `locale: "en-US"` was added because the container has no `LANG` (Chromium's `en-US@posix` broke `toLocaleString`; an environment artefact, not a product defect). Result **PASS**: `Index current`; Socket.IO `new-block` frames on the page; the indexed supply moved without a reload and equals `/info/coinsupply`; the key-0 address balance equals the API and follows new rewards; then `pilot restart` (C/N) under the open page. The Rust writer logged `Lost the verified kaspad source` → `Using kaspad 127.0.0.1:16620 (epoch 2)` → `Verified kaspad source available again; resuming from cursor …`. `/ready` was ready again, the frames resumed, with 0 reloads and 0 new websocket connections; console errors: 0.
+
+### Step 3: restore, rollback A→P, P→A again — PASS
+
+- **RUNBOOK §7–§8 with A installed.** `restore` restores `backups/latest.dump`, the dump the P→A update wrote of the Python-written database, into an isolated database. The identity receipt matched and preflight passed. `resume-restored` then ran with A's Rust writer: `Start hash: 45e136d2…` (the dump's cursor), resumed to the node sink, stopped. Both rc 0.
+- **PILOT.md `rollback` A→P** (block verbatim), rc 0 in 27 s: `pilot.sh status`, `stop`, every service verifiably stopped, live schema 4 = P's, A moved to `bundle.failed-…`, P renamed back, venvs/Explorer, `pilot.sh start` → **STATUS=OK**. The Python writer logged `Start hash: c55b1a34…`, which is the cursor the Rust writer stored.
+- **Rust-written rows after the rollback.** They stay. The Python writer reads them as its own: no reindex, no rewrite, and the cursor and every row count are unchanged across the rollback. A new payment under P (`a5911498…`) is consistent together with the two payments made under A.
+- **P→A again** (PILOT.md `update`), rc 0 in 27 s: same cursor, identical rows and `vars`.
+
+| Checkpoint | Writer | Cursor | blocks / transactions / utxos | Payments |
+|---|---|---|---|---|
+| 5 before restore/rollback | Rust A | `c55b1a34…` | 2,022 / 2,028 / 2,023 | 6/6 |
+| 6 after rollback A→P | **Python** | `c55b1a34…` (same) | 2,022 / 2,028 / 2,023 | 6/6 |
+| 7 payment under P | Python | `cca89289…` | 2,163 / 2,170 / 2,167 | 7/7 |
+| 8 after P→A again | **Rust A** | `cca89289…` (same) | 2,163 / 2,170 / 2,167 | 7/7 |
+
+### Step 4: A→B between two Rust bundles — PASS
+
+PILOT.md `update` A→B (block verbatim, `NEW_SEAL b4316e95…`, `NEW_COMMIT 43cc71b4…`), rc 0 in 28 s: `RELEASE_BUNDLE=VERIFIED 43cc71b4…`; explorer SIGKILL after 15 s as documented; socket, api and indexer stopped; then `pilot.sh start` → **STATUS=OK**. The new writer logged `Holding the indexer writer lock` → `Start hash: 47df79d2…` (A's cursor) → **`Scratch bundle B (local G7 acceptance build, not for release)`** → `Indexer loop ready.`. Its executable is `/srv/qaspa/bundle/services/bin/qaspa-indexer`, sha256 `e44b9004…`; the installed manifest names commit `43cc71b4` and seal `b4316e95…`.
+
+| Checkpoint | Writer | Cursor | blocks / transactions / utxos | Payments |
+|---|---|---|---|---|
+| 9 before A→B | Rust A | `47df79d2…` | 5,268 / 5,276 / 5,273 | 8/8 |
+| 10 after A→B | **Rust B** | `47df79d2…` (same; `vars` and rows identical, no reindex) | 5,268 / 5,276 / 5,273 | 8/8 |
+| 11 payment under B | Rust B | `c4ca4995…` | 5,408 / 5,417 / 5,414 | 9/9 |
+
+After A→B, a post-update payment (`2e83b533…`) was consistent across node, DB and REST, and the browser run repeated on B (`browser-b/`) **PASS**, including a second `pilot restart` with 0 reloads. The nodes and miners ran from `node-bin` throughout and were never stopped by any Services step (`require_bundle_unused` passed four times). The 11 December F1 (`binary_dir` inside the bundle) therefore does not apply.
+
+### G3 on the final tree: fresh Python DB vs fresh Rust DB vs the mixed-writer pilot DB
+
+While the pilot ran, two fresh databases of the same chain were written from Genesis. `g3_py` was written by P's Python writer (master `9e182631`, = this branch's Python writer). `g3_rs` was written by A's Rust writer `f91c78f3…` (= the writer at this branch's head; later commits do not touch `services/indexer`). Both ran from copies outside the bundle. The pilot database `qaspa` was written by P → A → P → A → B. At a paused checkpoint (miners stopped, all three cursors = the node sink, then 25 s for the mappers), `qualification/g3_parity.py` (P's `tests.oracle` and `tests.live_check`, node 1) and `g3_rest.py` (the bundle's API binary on three ports, `RATE_LIMIT_ENABLED=false`, the same node; normalizations unchanged, #105 not merged) compared each pair.
+
+| Stage | Node blocks | DB vs DB (13 tables) | Each DB vs node oracle | REST |
+|---|---:|---|---|---|
+| stage1, python vs rust | 2,346, 2 tips | EQUAL; `vars` differ in `backfill_target_daa`, `raw_last_block_hash` | EQUAL (blocks 2,347, raw 2,354, accepted 1,571, unspent 2,350, history 2,364; cursor = checkpoint) | 16,495 requests, **EQUAL** (58 unordered lists sorted in 20 requests) |
+| stage1, python/rust vs pilot | same | EQUAL; `vars` differ in `backfill_target_daa`, `coverage_address_mapping` (+ `raw_last_block_hash` for rust) | EQUAL | 16,495, 1 difference: `/ready` (7 below) |
+| **stage2 (final)**, python vs rust | 5,493, 1 tip | **EQUAL** (`address_tx` 5,518, `block_parents` 24,009, `blocks` 5,494, `transactions` 5,503, `transaction_blocks` 5,504, `tx_outputs`/`tx_id_address_mapping` 7,149, `tx_inputs` 9, `utxos` 5,500; `mldsa_*`/`stealth_outputs` 0) | EQUAL (blocks 5,494, raw 5,503, accepted 4,666, unspent 5,500, history 5,518; both cursors = checkpoint `66c98141…`) | **38,532 requests, EQUAL** (45 unordered lists sorted in 23 requests) |
+| stage2, python vs pilot, rust vs pilot | same | **EQUAL** | EQUAL | 38,532, 1 difference each: `/ready` (7 below) |
+
+`g3_parity` exit 0 for all three stage2 pairs, with `--vars-ignore backfill_target_daa,raw_last_block_hash,coverage_address_mapping`; the ignored keys are still printed as `NOTE`. Every difference is explained:
+- `backfill_target_daa`: the sink DAA when the writer bound the database (difference 5 of I6). The values are 2,219 (Python), 2,221 (Rust) and 41 (the pilot, bound by P's first start).
+- `raw_last_block_hash` (stage1 only, 2 tips): the raw walk's last stored block, written and never read (difference 3 of I6). It is equal at stage2 (1 tip).
+- **7 (new; observation history, both writers): `coverage_address_mapping` is absent in the pilot database and `""` in both fresh ones.** Both mappers write the key only when its value changes, and an absent key reads as `""` (`KeyValueStore.get_in(...) or ""`, the Rust port the same). A fresh backfill is "behind" once, which writes the key and later clears it to `""`. The pilot's first start (P, 66 blocks) was never behind, and neither A nor B ever was on that database, so the key was never written. The API lists `coverage.views` from the keys present, so `/ready` shows `address_mapping: complete` on the fresh databases and no `address_mapping` entry on the pilot. This is the only REST difference; `status`, `checks` and every other field are equal. *Observation for the API/indexer owner (S): a view without a stored key could be reported as `complete`, or both writers could write the key at bind time.* It is not a writer disagreement and not a node disagreement.
+- `block_time` (difference 6 of I6) did not appear: every database observed the chain in the same order.
+
+**G3: PASS** on the final tree: Python and Rust written from Genesis are equal in every table, in the node oracle and in 38,532 REST requests. The mixed-writer pilot database written by Python, Rust A and Rust B in turn is equal to both in every table and against the node. The only differences are explained bind-time and observation-history `vars` and their `/ready` view.
+
+### Defects found and fixed
+
+- **D1 (`c38b987a`, `0a2e6789`): RUNBOOK `install` did not check the Rust writer's libraries, and its check could not fail except for the last executable.** The loop covered only `built-cli/{kaspad,kaspa-cli,miner-agent,stratum-bridge}`, so `services/bin/qaspa-indexer` (`libssl.so.3`) and `services/bin/api` were left out. Its `! ldd … | grep 'not found'` lines are exempt from errexit, so a missing library of any of the first three printed `not found` and the step still succeeded. Now every ELF component of `release.COMPONENTS` must exist, and any `not found` stops the step and names the executable. Regression: `test_runbook_steps.InstallResolvesEveryBundledExecutable` runs the step's loop with a fake `ldd`; on the previous text it fails 7 times (kaspad with a missing library passed, api and the writer were never checked). Live, on `ubuntu:24.04` x86_64 with A's binaries (`evidence/ldd-loop-amd64.log`): libssl present → old and new rc 0; `libssl.so.3` removed → old rc 0, new rc 1 with `services/bin/qaspa-indexer: a shared library is missing on this host`. Release-bundle tests on macOS: 120 ran, OK, 44 skipped (Linux/PostgreSQL cases; CI runs them on Linux).
+- No defect was found in the Rust writer.
+
+### NOT RUN / not claimed
+
+- `release.py build` of a whole bundle locally (B reuses A's verified non-writer outputs; see above); `release.py compare` of a local rebuild against CI's (only the writer was rebuilt: equal except the build id and the gcc package revision).
+- A host that is literally Linux x86_64: this run is arm64 + Rosetta, as on 11 December. The `prerequisites` arch line and the `install` `ldd` check are therefore not exercised for real here; the clean-install CI job runs them on x86_64.
+- The separate **non-author runbook pass** (G7 asks for one): every step here was run by the author.
+- Wallet-CLI (`kaspa-cli pq`) payments: payments used the corpus keys through `pq_pay`, as G5 did. The custody-covered pilot wallets and two human participants are not covered.
+- Node-binary update and C/N launcher changes; long-running operation.
+
+### Cleanup
+
+The containers `g7-pilot`, `g7-build` and `g7-lddcheck` (every node, miner and service in them), the image `g7-host:local` and the volume `g7-build` were removed, and so were the downloaded and built bundle tars. Kept in the session scratchpad `g7/`: the evidence, B's seal, manifest and file list, both writer binaries, and the scratch clone with B's commit (never pushed).
+
+### Gate status after G7
+
+| Gate | Status |
+|---|---|
+| G7 installed cutover | **PASS on the installed pilot** for the steps above (sealed A and B, verify before execution, P→A cutover with cursor continuity and a single writer, restore §7–§8, rollback A→P and P→A, a distinct Rust A→B update, post-update payment/API/Socket.IO/browser). **Open:** the separate non-author runbook pass. |
+| G3 parity | **PASS on the final tree** (stage2 above), plus the mixed-writer pilot database |
+| G8 | NOT RUN (independent review, upstream exercise, owner adoption) |
