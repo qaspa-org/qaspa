@@ -692,19 +692,23 @@ class InstallResolvesEveryBundledExecutable(unittest.TestCase):
         loop = text[text.index("for bin in"):]
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        for _, path, kind, *_ in release.COMPONENTS:
+            if kind == "elf":
+                (tmp / "bundle" / path).parent.mkdir(parents=True, exist_ok=True)
+                (tmp / "bundle" / path).write_bytes(b"")
         (tmp / "ldd").write_text(f'#!/bin/bash\necho "$1" >>"$(dirname "$0")/seen"\ncase "$1" in */{missing}) echo "libssl.so.3 => not found"; exit 1;; '
                                  '*) echo "libc.so.6 => /lib/libc.so.6";; esac\n')
         (tmp / "ldd").chmod(0o755)
         r = subprocess.run(["bash", "--norc", "-euo", "pipefail", "-c", loop],
-                           env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "B": "/bundle"},
+                           env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "B": str(tmp / "bundle")},
                            capture_output=True, text=True, timeout=30)
         seen = (tmp / "seen").read_text().split() if (tmp / "seen").exists() else []
         return r, seen
 
     def test_every_elf_component_is_checked(self):
         _, seen = self.run_check("none")
-        elves = [f"/bundle/{path}" for _, path, kind, *_ in release.COMPONENTS if kind == "elf"]
-        self.assertEqual(sorted(seen), sorted(elves))
+        elves = [path for _, path, kind, *_ in release.COMPONENTS if kind == "elf"]
+        self.assertEqual(sorted(s.split("/bundle/", 1)[1] for s in seen), sorted(elves))
 
     def test_a_missing_library_of_any_executable_fails_the_step(self):
         for _, path, kind, *_ in release.COMPONENTS:

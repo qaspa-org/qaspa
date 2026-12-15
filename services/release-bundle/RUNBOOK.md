@@ -160,7 +160,8 @@ chmod -R u+w "$QASPA_HOME/explorer"
 # every shared library of every bundled executable resolves on this host (the Rust indexer links libssl.so.3)
 for bin in built-cli/kaspad built-cli/kaspa-cli built-cli/miner-agent built-cli/stratum-bridge services/bin/api \
     services/bin/qaspa-indexer; do
-    libs=$(ldd "$B/$bin" 2>&1) || true   # a static executable is "not a dynamic executable"
+    [ -f "$B/$bin" ] || { echo "$bin: not in the bundle" >&2; exit 1; }
+    libs=$(ldd "$B/$bin" 2>&1) || true   # ldd fails on a static executable ("not a dynamic executable")
     if grep 'not found' <<<"$libs"; then echo "$bin: a shared library is missing on this host" >&2; exit 1; fi
 done
 ```
