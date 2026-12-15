@@ -179,5 +179,172 @@ class RepeatedCleanupAfterReapedChild(unittest.TestCase):
         self.assertIsNone(sentinel.poll(), "the unrelated process that reused the identity was signalled")
 
 
+
+class OwnershipVerdictBeforeEverySignal(unittest.TestCase):
+    """procs.sh stop_pids with its observations stubbed (start_of, pid_state, group_members, owner_of, pids_alive) and
+    `kill`, `wait` and `sleep` mocked: no real process is signalled. Record 4242 was spawned with start time 100 and
+    owner token tok. Each stub answers its n-th call from the n-th scripted answer (the last one repeats), so a leader
+    that disappears between two observations is a sequence of answers. Only process-group signals may be attempted,
+    and only on positive evidence that the group is still ours; never a bare pid, never a fallback to one."""
+
+    DRIVER = textwrap.dedent("""\
+        set -euo pipefail
+        T=$1
+        source "$2"
+        answer() {  # answer name: exit status and output of the name's next scripted answer
+            local n f
+            n=$(( $(cat "$T/$1.n" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$T/$1.n"
+            f=$T/$1.$n; [ -e "$f" ] || f=$T/$1.last
+            [ -e "$f" ] || { echo "unscripted call: $1" >&2; exit 97; }
+            tail -n +2 "$f"
+            return "$(head -n 1 "$f")"
+        }
+        start_of() { answer start_of; }
+        pid_state() { answer pid_state; }
+        group_members() { answer group_members; }
+        owner_of() { answer "owner_of_$1"; }
+        pids_alive() { answer pids_alive; }
+        kill() { echo "$*" >>"$T/kill.log"; ! grep -qxF -- "$1" "$T/kill_fails"; }
+        wait() { :; }
+        sleep() { :; }
+        : >"$T/kill.log"
+        [ -e "$T/kill_fails" ] || : >"$T/kill_fails"
+        pids=(4242)
+        owned_start_4242=100
+        owned_token_4242=tok
+        stop_pids "${pids[@]}"
+        echo "remaining=${pids[*]-}"
+        """)
+
+    def drive(self, kill_fails=(), **answers):
+        """kill_fails: signals (-TERM, -KILL) whose group kill fails; answers: stub name -> list of (status, output),
+        whose last entry repeats"""
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "driver.sh").write_text(self.DRIVER)
+        (tmp / "kill_fails").write_text("".join(f"{sig}\n" for sig in kill_fails))
+        for name, seq in answers.items():
+            for i, (status, out) in enumerate(seq, 1):
+                text = f"{status}\n" + "".join(f"{line}\n" for line in out.split()) if out else f"{status}\n"
+                (tmp / f"{name}.{i}").write_text(text)
+            (tmp / f"{name}.last").write_text(text)
+        r = subprocess.run(["bash", str(tmp / "driver.sh"), str(tmp), str(LIVE / "procs.sh")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r, (tmp / "kill.log").read_text().splitlines()
+
+    def assert_group_only(self, attempts):
+        for a in attempts:
+            self.assertRegex(a, r"^-(TERM|KILL) -- -4242$", f"a signal other than to the recorded group: {a}")
+
+    def test_unknown_identity_is_never_signalled(self):
+        # the leader's start time is unreadable and its existence cannot be established either
+        r, attempts = self.drive(start_of=[(1, "")], pid_state=[(0, "unknown")], pids_alive=[(0, "")])
+        self.assertEqual(attempts, [])
+        self.assertIn("cannot be verified", r.stderr)
+        self.assertIn("remaining=4242\n", r.stdout, "an unverifiable record must be kept for a human, not retired")
+
+    def test_unreadable_but_existing_leader_is_never_signalled(self):
+        # start time unreadable while the pid exists: may be ours, may be a reused standalone pid
+        r, attempts = self.drive(start_of=[(1, "")], pid_state=[(0, "exists")], pids_alive=[(0, "")])
+        self.assertEqual(attempts, [])
+        self.assertIn("cannot be verified", r.stderr)
+
+    def test_leader_gone_with_only_foreign_members_is_not_signalled(self):
+        # the leader vanished before the process list was read; the group id now holds processes that are not ours
+        r, attempts = self.drive(start_of=[(1, "")], pid_state=[(0, "gone")], group_members=[(0, "5000 5001")],
+                                 owner_of_5000=[(0, "")], owner_of_5001=[(0, "other-run.7")], pids_alive=[(0, "")])
+        self.assertEqual(attempts, [])
+        self.assertIn("remaining=\n", r.stdout, "a group shown not ours must be retired")
+
+    def test_leader_gone_with_unreadable_members_is_not_signalled(self):
+        r, attempts = self.drive(start_of=[(1, "")], pid_state=[(0, "gone")], group_members=[(0, "5000")],
+                                 owner_of_5000=[(1, "")], pids_alive=[(0, "")])
+        self.assertEqual(attempts, [])
+        self.assertIn("cannot be verified", r.stderr)
+
+    def test_leader_reappearing_between_checks_is_not_signalled(self):
+        # kill -0 said gone, then the process list shows the pid again as a group member: a reuse in the window
+        r, attempts = self.drive(start_of=[(1, "")], pid_state=[(0, "gone")], group_members=[(0, "4242")],
+                                 owner_of_4242=[(0, "tok")], pids_alive=[(0, "")])
+        self.assertEqual(attempts, [])
+
+    def test_leader_disappearing_between_term_and_kill(self):
+        # TERM while the leader is verified; before KILL the leader is gone and its group id holds only foreign
+        # processes: no KILL to that group, and no KILL to the bare pid
+        r, attempts = self.drive(start_of=[(0, "100"), (1, "")], pid_state=[(0, "gone")],
+                                 group_members=[(0, "6000")], owner_of_6000=[(0, "")], pids_alive=[(0, "")])
+        self.assertEqual(attempts, ["-TERM -- -4242"])
+        self.assertIn("remaining=\n", r.stdout)
+
+    def test_reused_pid_is_never_signalled(self):
+        r, attempts = self.drive(start_of=[(0, "999")], pids_alive=[(0, "")])
+        self.assertEqual(attempts, [])
+        self.assertIn("remaining=\n", r.stdout)
+
+    def test_failed_group_signal_is_not_retried_on_the_pid(self):
+        r, attempts = self.drive(kill_fails=("-TERM", "-KILL"), start_of=[(0, "100")], pids_alive=[(0, "")])
+        self.assert_group_only(attempts)
+        self.assertEqual(attempts, ["-TERM -- -4242"])
+        self.assertIn("not retried on the pid", r.stderr)
+
+    def test_failed_group_kill_after_term_is_not_retried_on_the_pid(self):
+        # TERM succeeds, the group survives the grace period, KILL to the group fails
+        r, attempts = self.drive(kill_fails=("-KILL",), start_of=[(0, "100")], pids_alive=[(0, "")])
+        self.assertEqual(attempts, ["-TERM -- -4242", "-KILL -- -4242"])
+        self.assertIn("SIGKILL to process group 4242 failed; not retried on the pid", r.stderr)
+
+    def test_owned_descendants_of_an_exited_leader_are_stopped(self):
+        # the leader exited; a descendant that carries the token keeps the group: TERM, then KILL, to the group
+        r, attempts = self.drive(start_of=[(1, "")], pid_state=[(0, "gone")], group_members=[(0, "7000 7001")],
+                                 owner_of_7000=[(0, "")], owner_of_7001=[(0, "tok")],
+                                 pids_alive=[(0, "")])
+        self.assertEqual(attempts, ["-TERM -- -4242", "-KILL -- -4242"])
+
+    def test_live_owned_leader_gets_term(self):
+        # the verified leader exits on TERM: no KILL
+        r, attempts = self.drive(start_of=[(0, "100")], pids_alive=[(1, "")])
+        self.assertEqual(attempts, ["-TERM -- -4242"])
+        self.assertIn("remaining=\n", r.stdout)
+
+
+class ExitedLeaderWithDescendants(unittest.TestCase):
+    """Real processes: a spawned launcher exits and leaves a descendant in its group. On Linux the descendant carries
+    the owner token, so stop_pids stops it through the group. Elsewhere the token cannot be read: the group is
+    reported and left alone (fail closed), and the test removes the descendant itself."""
+
+    def test_descendant_of_exited_leader(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "driver.sh").write_text(textwrap.dedent("""\
+            set -euo pipefail
+            T=$1
+            source "$2"
+            kill() { [ "$1" = -0 ] || echo "$*" >>"$T/kill.log"; builtin kill "$@"; }
+            : >"$T/kill.log"
+            pids=()
+            spawn sh -c 'sleep 300 >/dev/null 2>&1 & echo $! >"$0/child.pid"' "$T"
+            leader=$!
+            pids+=($leader)
+            echo $leader >"$T/leader.pid"
+            for _ in $(seq 100); do [ -s "$T/child.pid" ] && ! builtin kill -0 "$leader" 2>/dev/null && break; sleep 0.05; done
+            stop_pids "${pids[@]}"
+            echo "remaining=${pids[*]-}"
+            """))
+        r = subprocess.run(["bash", str(tmp / "driver.sh"), str(tmp), str(LIVE / "procs.sh")],
+                           capture_output=True, text=True, timeout=60)
+        child = int((tmp / "child.pid").read_text())
+        self.addCleanup(lambda: gone(child) or os.kill(child, signal.SIGKILL))
+        leader = int((tmp / "leader.pid").read_text())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        attempts = (tmp / "kill.log").read_text().splitlines()
+        if Path("/proc/self/environ").exists():
+            self.assertEqual(attempts, [f"-TERM -- -{leader}"])
+            self.assertTrue(wait(lambda: gone(child), 5), "the owned descendant of the exited leader still runs")
+            self.assertIn("remaining=\n", r.stdout)
+        else:
+            self.assertEqual(attempts, [], "a group whose ownership cannot be read was signalled")
+            self.assertFalse(gone(child))
+            self.assertIn("cannot be verified", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
