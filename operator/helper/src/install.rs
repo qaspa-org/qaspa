@@ -341,6 +341,9 @@ pub fn unresolved_transition(record: &Value, what: &str) -> Result<(), String> {
          --expect-seal S --expect-commit {to}"
     );
     Err(match stage {
+        "switching" if switch_interrupted_by_reboot(record, &observe::boot_id()) => {
+            format!("{what} is refused: {}; {KEPT}", interrupted_switch_recovery(record))
+        }
         "restoring" => format!(
             "{to} failed and the recovery of {commit} is unresolved (update.stage=restoring); {what} is refused: {to} is not \
              started again, and {commit} counts as recovered only after the update's checks (its unit, its sealed kaspad, \
@@ -536,29 +539,88 @@ fn unit_text_agrees(text: Option<&str>, node_bin: &Path) -> Result<(), String> {
     }
 }
 
+/// Review of 980e75e2 (C/N, option 2): whether RECORD's `update.stage=switching` was recorded in an earlier boot than
+/// BOOT (this boot's `/proc/sys/kernel/random/boot_id`). The update writes `update.boot_id` with the `switching` record;
+/// a record without it (an older helper), or a boot ID that cannot be read, counts as an earlier boot (fail closed).
+/// Such a switch was interrupted by a reboot: its target never verified, so it is not started at boot, and the next
+/// `update` to it recovers the recorded artifact instead of resuming the switch (see `update::interrupted_switch`).
+pub fn switch_interrupted_by_reboot(record: &Value, boot: &str) -> bool {
+    record["update"]["stage"] == "switching"
+        && (boot.is_empty() || record["update"]["boot_id"].as_str().is_none_or(|recorded| recorded != boot))
+}
+
+/// The node DB cannot have been migrated by the update's target: both versions are recorded and the data's bound
+/// (`max_node_db_version`, raised to the target's before the switch) is not above the recorded artifact's. Anything
+/// else, including a missing value, counts as possibly migrated.
+pub fn same_node_db(record: &Value) -> bool {
+    matches!(
+        (record["max_node_db_version"].as_u64(), record["artifact"]["node_db_version"].as_u64()),
+        (Some(max), Some(own)) if max <= own
+    )
+}
+
+/// What a switch interrupted by a reboot leaves to do (see `switch_interrupted_by_reboot`): on the same node DB the
+/// existing durable recovery of the recorded artifact through `update` to the target; on possibly migrated data no
+/// downgrade, the data kept, and an explicit recovery.
+pub fn interrupted_switch_recovery(record: &Value) -> String {
+    let commit = record["artifact"]["commit"].as_str().unwrap_or("C");
+    let to = record["update"]["to"].as_str().unwrap_or("B");
+    let head = format!(
+        "the switch to {to} was interrupted by a reboot (update.stage=switching from an earlier boot); {to} never \
+         verified, so it is not started after the reboot"
+    );
+    if same_node_db(record) {
+        return format!(
+            "{head}. Recover {commit} on the same node DB with a new operation ID: sudo qaspa-operator update --artifact \
+             qaspa-node-role-{to}.tar --expect-seal S --expect-commit {to}; it does not start {to}: it records \
+             update.stage=restoring durably before it changes the unit, restores {commit}'s kept unit, starts {commit} only \
+             if the node ran before the switch and the unit is enabled, verifies it and clears the transition"
+        );
+    }
+    format!(
+        "{head}, and {commit} is not started on the data either: the data's node DB bound ({}) is above {commit}'s ({}) \
+         or not recorded, so {to} may have migrated it; the data is kept and nothing is downgraded. Explicit recovery: \
+         an explicit verified update to an artifact that supports that node DB, e.g. {to} again with a new operation ID \
+         (sudo qaspa-operator update --artifact qaspa-node-role-{to}.tar --expect-seal S --expect-commit {to}; the unit \
+         stays stopped, then sudo qaspa-operator act start verifies the start), or restore {commit}'s data from a backup \
+         taken before the update (the existing restore path) before pointing the unit back",
+        version(&record["max_node_db_version"]),
+        version(&record["artifact"]["node_db_version"])
+    )
+}
+
+fn version(v: &Value) -> String {
+    v.as_u64().map_or("not recorded".into(), |v| format!("node DB v{v}"))
+}
+
 /// The node unit's activation check (`ExecCondition=`; reviews 6329495519, 4915559692), so that the record also decides
 /// when systemd starts the unit without a helper request (boot, a reload, `Restart=`). NODE_BIN is the unit's own
-/// rendered node-bin (the same `@NODE_BIN@` as its `ExecStart`). It may start only:
+/// rendered node-bin (the same `@NODE_BIN@` as its `ExecStart`); BOOT is this boot's ID. It may start only:
 /// - the recorded artifact's node-bin, except on data bound to a newer node DB than that artifact supports (an update
 ///   across DB versions, failed or unresolved at any stage: B may have opened the data);
-/// - during an unfinished switch (`update.stage` `switching` or `finalizing`), also the in-flight target
-///   `/opt/qaspa/node-bin/<update.to>`: the update's own restart starts it, a boot then runs it as before (the reboot
-///   job), and the same-B `update` verifies it.
+/// - the in-flight target `/opt/qaspa/node-bin/<update.to>` at `update.stage=finalizing` (B already ran verified) and
+///   at `switching` recorded in this boot (the update's own restart, or `Restart=` while it waits for B).
 ///
-/// Any other unit is skipped: the rejected successor after a `failed` update or during `restoring` (the same-B retry
-/// then restores, starts and verifies A), or anything else.
-pub fn activation_allowed(record: &Value, node_bin: &Path) -> Result<(), String> {
+/// Any other unit is skipped: the target of a `switching` recorded in an earlier boot (review of 980e75e2: a switch
+/// interrupted by a reboot never verified its target, so the boot does not start it; `update` to it then recovers the
+/// recorded artifact durably, see `interrupted_switch_recovery`), the rejected successor after a `failed` update or
+/// during `restoring` (the same-B retry then restores, starts and verifies A), or anything else.
+pub fn activation_allowed(record: &Value, node_bin: &Path, boot: &str) -> Result<(), String> {
     let commit = record["artifact"]["commit"].as_str().unwrap_or("C");
     let recorded = record["artifact"]["node_bin"].as_str().unwrap_or_default();
     let stage = record["update"]["stage"].as_str();
     let to = record["update"]["to"].as_str().filter(|to| hex(to, 40));
+    let interrupted = switch_interrupted_by_reboot(record, boot);
     let in_flight = record["stage"] == "final"
-        && matches!(stage, Some("switching" | "finalizing"))
+        && (stage == Some("finalizing") || (stage == Some("switching") && !interrupted))
         && to.is_some_and(|to| Path::new(NODE_BIN_ROOT).join(to) == node_bin);
     if in_flight {
         return Ok(());
     }
     let is_recorded = !recorded.is_empty() && Path::new(recorded) == node_bin;
+    if interrupted && !is_recorded {
+        return Err(format!("not started: this unit starts {}; {}", node_bin.display(), interrupted_switch_recovery(record)));
+    }
     if stage == Some("restoring") && !is_recorded {
         let to = to.unwrap_or("B");
         return Err(format!(
@@ -1197,6 +1259,8 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
 
 #[cfg(test)]
 mod tests {
+    /// The boot ID a unit test runs the activation check in.
+    const NOW: &str = "boot-now";
     use super::*;
 
     #[test]
@@ -1342,8 +1406,8 @@ mod tests {
         assert_eq!(fs::metadata(record_path(&dir)).unwrap().permissions().mode() & 0o777, 0o644);
         let read = read_record(&dir).unwrap();
         assert_eq!(read["stage"], "placed");
-        assert_eq!(activation_allowed(&read, &node_bin), Ok(()), "the first start");
-        assert!(activation_allowed(&read, &Path::new(NODE_BIN_ROOT).join("b".repeat(40))).is_err());
+        assert_eq!(activation_allowed(&read, &node_bin, NOW), Ok(()), "the first start");
+        assert!(activation_allowed(&read, &Path::new(NODE_BIN_ROOT).join("b".repeat(40)), NOW).is_err());
         service_readable_dir(&dir).unwrap();
         assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755, "already readable: unchanged");
         let _ = fs::remove_dir_all(&dir);
@@ -1696,7 +1760,9 @@ mod tests {
             ("something-new", "update.stage=something-new"),
         ] {
             let mut r = settled.clone();
-            r["update"] = json!({ "to": b, "stage": stage });
+            // A switch of this boot (review of 980e75e2: one from an earlier boot names the recovery instead).
+            observe::BOOT_ID.with(|boot| *boot.borrow_mut() = Some("boot-now".into()));
+            r["update"] = json!({ "to": b, "stage": stage, "boot_id": "boot-now" });
             let e = unresolved_transition(&r, "a settings change").unwrap_err();
             assert!(
                 e.contains(says) && e.contains(&format!("--expect-commit {b}")) && e.contains("a settings change is refused"),
@@ -1704,6 +1770,7 @@ mod tests {
             );
             assert!(e.contains("stop, status, journal and config show stay available"), "{e}");
         }
+        observe::BOOT_ID.with(|boot| *boot.borrow_mut() = None);
         let mut closed = settled.clone();
         closed["update"] = json!({ "to": b, "stage": "failed", "reason": "node_db_version_changed" });
         assert_eq!(unresolved_transition(&closed, "start"), Ok(()), "a closed failed update is not a pending transition");
@@ -1721,55 +1788,132 @@ mod tests {
         let other = bin(&"c".repeat(40));
         let mut r = json!({ "id": "i", "stage": "final", "max_node_db_version": 6,
                             "artifact": { "commit": a, "node_bin": bin(&a), "node_db_version": 6 } });
-        assert!(activation_allowed(&r, &bin(&a)).is_ok(), "settled, recorded");
-        assert!(activation_allowed(&r, &bin(&format!("{a}/"))).is_ok(), "same path");
-        let e = activation_allowed(&r, &bin(&b)).unwrap_err();
+        assert!(activation_allowed(&r, &bin(&a), NOW).is_ok(), "settled, recorded");
+        assert!(activation_allowed(&r, &bin(&format!("{a}/")), NOW).is_ok(), "same path");
+        let e = activation_allowed(&r, &bin(&b), NOW).unwrap_err();
         assert!(e.contains("not the recorded artifact") && e.contains("install --from DIR") && e.contains(&a), "{e}");
         for stage in ["switching", "finalizing"] {
-            r["update"] = json!({ "to": b, "stage": stage });
-            assert!(activation_allowed(&r, &bin(&a)).is_ok(), "{stage}: recorded");
-            assert!(activation_allowed(&r, &bin(&b)).is_ok(), "{stage}: in-flight target");
-            assert!(activation_allowed(&r, &other).is_err(), "{stage}: a third artifact");
+            r["update"] = json!({ "to": b, "stage": stage, "boot_id": NOW });
+            assert!(activation_allowed(&r, &bin(&a), NOW).is_ok(), "{stage}: recorded");
+            assert!(activation_allowed(&r, &bin(&b), NOW).is_ok(), "{stage}: in-flight target");
+            assert!(activation_allowed(&r, &other, NOW).is_err(), "{stage}: a third artifact");
         }
         r["update"] = json!({ "to": b, "stage": "restoring" });
-        assert!(activation_allowed(&r, &bin(&a)).is_ok());
-        let e = activation_allowed(&r, &bin(&b)).unwrap_err();
+        assert!(activation_allowed(&r, &bin(&a), NOW).is_ok());
+        let e = activation_allowed(&r, &bin(&b), NOW).unwrap_err();
         assert!(e.contains("update.stage=restoring") && e.contains(&format!("--expect-commit {b}")), "{e}");
         // A closed failed update: B's unit is skipped, A's (consistent) unit starts as before.
         for reason in ["a_unit_not_restorable", "node_db_version_changed"] {
             r["update"] = json!({ "to": b, "stage": "failed", "reason": reason });
-            assert!(activation_allowed(&r, &bin(&a)).is_ok(), "{reason}: consistent failed record");
-            let e = activation_allowed(&r, &bin(&b)).unwrap_err();
+            assert!(activation_allowed(&r, &bin(&a), NOW).is_ok(), "{reason}: consistent failed record");
+            let e = activation_allowed(&r, &bin(&b), NOW).unwrap_err();
             assert!(e.contains("update.stage=failed") && e.contains(reason), "{e}");
         }
         // Possibly migrated data (bound to a newer node DB): A is not started on it, failed or settled.
         r["max_node_db_version"] = 7.into();
-        let e = activation_allowed(&r, &bin(&a)).unwrap_err();
+        let e = activation_allowed(&r, &bin(&a), NOW).unwrap_err();
         assert!(e.contains("node DB v7") && e.contains("backup") && !e.contains("install --from"), "{e}");
         r.as_object_mut().unwrap().remove("update");
-        assert!(activation_allowed(&r, &bin(&a)).is_err(), "settled record over newer-bound data");
+        assert!(activation_allowed(&r, &bin(&a), NOW).is_err(), "settled record over newer-bound data");
         // Review 4917516718: while switching (or later) the bound is already raised to B's and B may have opened the
         // data; A's unit is not started on the assumption that B never ran (the unqualified cross-version branch stays
         // closed). The in-flight B itself, which supports that node DB, is still admitted.
         for stage in ["switching", "finalizing", "restoring"] {
             r["update"] = json!({ "to": b, "stage": stage });
-            let e = activation_allowed(&r, &bin(&a)).unwrap_err();
+            let e = activation_allowed(&r, &bin(&a), NOW).unwrap_err();
             assert!(e.contains(&format!("update.stage={stage}")) && e.contains("node DB v7") && e.contains("backup"), "{e}");
         }
         for stage in ["switching", "finalizing"] {
-            r["update"] = json!({ "to": b, "stage": stage });
-            assert!(activation_allowed(&r, &bin(&b)).is_ok(), "{stage}: the in-flight target");
+            r["update"] = json!({ "to": b, "stage": stage, "boot_id": NOW });
+            assert!(activation_allowed(&r, &bin(&b), NOW).is_ok(), "{stage}: the in-flight target");
         }
         // The same-DB update never raises the bound: A's unit starts while switching, as before.
         r["max_node_db_version"] = 6.into();
         r["update"] = json!({ "to": b, "stage": "switching" });
-        assert!(activation_allowed(&r, &bin(&a)).is_ok());
+        assert!(activation_allowed(&r, &bin(&a), NOW).is_ok());
         // Not a commit: no in-flight target. No recorded node-bin: only nothing.
         r["update"] = json!({ "to": "../b", "stage": "switching" });
-        assert!(activation_allowed(&r, Path::new("/opt/qaspa/b")).is_err());
+        assert!(activation_allowed(&r, Path::new("/opt/qaspa/b"), NOW).is_err());
         r["artifact"]["node_bin"] = Value::Null;
         r.as_object_mut().unwrap().remove("update");
-        assert!(activation_allowed(&r, &bin(&a)).is_err(), "no recorded node-bin");
+        assert!(activation_allowed(&r, &bin(&a), NOW).is_err(), "no recorded node-bin");
+    }
+
+    /// Review of 980e75e2 (C/N, option 2): after a reboot that interrupted `switching`, the unconfirmed target is not
+    /// started. A `switching` record from an earlier boot, without a boot ID (an older helper) or read while this boot's
+    /// ID is unknown counts as interrupted. On the same node DB A's own unit still starts and the refusal names the
+    /// durable recovery (`update` to B, restoring first); on possibly migrated data (bound above A's, or a version not
+    /// recorded) neither starts, the data is kept and the explicit recovery is named. A verified `finalizing` target is
+    /// admitted after a reboot as before; `restoring` is unchanged; a switch of this boot admits its target.
+    #[test]
+    fn a_reboot_during_switching_does_not_start_the_unconfirmed_target() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let bin = |c: &str| Path::new(NODE_BIN_ROOT).join(c);
+        let base = json!({ "id": "i", "stage": "final", "max_node_db_version": 6,
+                           "artifact": { "commit": a, "node_bin": bin(&a), "node_db_version": 6 } });
+        let with = |update: Value| {
+            let mut r = base.clone();
+            r["update"] = update;
+            r
+        };
+        let this_boot = with(json!({ "to": b, "stage": "switching", "boot_id": NOW, "was_running": true }));
+        assert!(!switch_interrupted_by_reboot(&this_boot, NOW));
+        assert_eq!(activation_allowed(&this_boot, &bin(&b), NOW), Ok(()), "the update's own restart in this boot");
+        assert_eq!(activation_allowed(&this_boot, &bin(&a), NOW), Ok(()));
+        let interrupted = [
+            (with(json!({ "to": b, "stage": "switching", "boot_id": "boot-earlier" })), NOW, "an earlier boot"),
+            (with(json!({ "to": b, "stage": "switching" })), NOW, "no recorded boot (an older helper)"),
+            (this_boot.clone(), "", "this boot's ID unreadable"),
+        ];
+        for (r, boot, case) in &interrupted {
+            assert!(switch_interrupted_by_reboot(r, boot), "{case}");
+            let e = activation_allowed(r, &bin(b.as_str()), boot).unwrap_err();
+            assert!(e.starts_with("not started") && e.contains("interrupted by a reboot"), "{case}: {e}");
+            assert!(e.contains("update.stage=switching") && e.contains("never verified"), "{case}: {e}");
+            assert!(e.contains(&format!("--expect-commit {b}")) && e.contains("update.stage=restoring durably"), "{case}: {e}");
+            assert!(e.contains("only if the node ran before the switch and the unit is enabled"), "{case}: {e}");
+            assert_eq!(activation_allowed(r, &bin(&a), boot), Ok(()), "{case}: A's own unit on the same node DB");
+            assert!(activation_allowed(r, &bin(&"c".repeat(40)), boot).is_err(), "{case}: a third artifact");
+            // The gate (ordinary start, restart, config set) reads the host's boot ID: the same recovery is named.
+            observe::BOOT_ID.with(|b| *b.borrow_mut() = Some(boot.to_string()));
+            let gate = unresolved_transition(r, "start").unwrap_err();
+            observe::BOOT_ID.with(|b| *b.borrow_mut() = None);
+            assert!(gate.contains("start is refused") && gate.contains("interrupted by a reboot"), "{case}: {gate}");
+            assert!(gate.contains(&format!("--expect-commit {b}")) && gate.ends_with("nothing changed"), "{case}: {gate}");
+        }
+        observe::BOOT_ID.with(|b| *b.borrow_mut() = Some(NOW.into()));
+        let gate = unresolved_transition(&this_boot, "start").unwrap_err();
+        observe::BOOT_ID.with(|b| *b.borrow_mut() = None);
+        assert!(
+            gate.contains("has not verified") && !gate.contains("interrupted by a reboot"),
+            "this boot: finish the switch: {gate}"
+        );
+        // Possibly migrated data: the bound above A's, or A's version not recorded. Neither B nor A starts.
+        let mut migrated = with(json!({ "to": b, "stage": "switching", "boot_id": "boot-earlier" }));
+        migrated["max_node_db_version"] = 7.into();
+        let mut unknown = with(json!({ "to": b, "stage": "switching", "boot_id": "boot-earlier" }));
+        unknown["artifact"].as_object_mut().unwrap().remove("node_db_version");
+        for (r, case) in [(&migrated, "bound v7 over A's v6"), (&unknown, "A's node DB not recorded")] {
+            assert!(!same_node_db(r), "{case}");
+            let e = activation_allowed(r, &bin(&b), NOW).unwrap_err();
+            assert!(e.contains("interrupted by a reboot") && e.contains("is not started on the data either"), "{case}: {e}");
+            assert!(e.contains("data is kept") && e.contains("nothing is downgraded") && e.contains("backup"), "{case}: {e}");
+            assert!(e.contains(&format!("--expect-commit {b}")) && e.contains("act start"), "{case}: {e}");
+            assert!(!e.contains("update.stage=restoring durably"), "{case}: no recovery onto A: {e}");
+        }
+        let e = activation_allowed(&migrated, &bin(&a), NOW).unwrap_err();
+        assert!(e.contains("node DB v7") && e.contains("update.stage=switching") && !e.contains("install --from"), "{e}");
+        assert!(same_node_db(&base));
+        // Verified `finalizing` is admitted after a reboot, also without a boot ID; `restoring` is unchanged.
+        for update in [json!({ "to": b, "stage": "finalizing", "boot_id": "boot-earlier" }), json!({ "to": b, "stage": "finalizing" })]
+        {
+            let r = with(update);
+            assert!(!switch_interrupted_by_reboot(&r, NOW));
+            assert_eq!(activation_allowed(&r, &bin(&b), NOW), Ok(()), "finalizing: B already ran verified");
+        }
+        let restoring = with(json!({ "to": b, "stage": "restoring", "boot_id": "boot-earlier" }));
+        assert!(activation_allowed(&restoring, &bin(&b), NOW).unwrap_err().contains("update.stage=restoring"));
+        assert_eq!(activation_allowed(&restoring, &bin(&a), NOW), Ok(()));
     }
 
     /// Review 4915559692: the next start must be the recorded artifact in the unit file and in systemd's loaded unit;

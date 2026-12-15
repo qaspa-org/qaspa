@@ -14,9 +14,10 @@ User=qaspa
 Group=qaspa
 EnvironmentFile=/etc/qaspa/node.env
 # Activation check, also at boot: only the recorded artifact's node-bin starts (not on data bound to a newer node DB),
-# or during an unfinished switch the update's target; any other unit is skipped (not failed, not restarted), e.g. the
-# rejected B after a failed update. Fails closed: a missing, unreadable or invalid instance record or operator.json
-# also skips the start. See `qaspa-operator update`. Read-only, as User=.
+# or the update's target once it ran verified (finalizing) or while its switch runs in this boot; any other unit is
+# skipped (not failed, not restarted), e.g. the rejected B after a failed update, or the unverified B of a switch
+# interrupted by a reboot (then `update` to B recovers A). Fails closed: a missing, unreadable or invalid instance
+# record or operator.json also skips the start. See `qaspa-operator update`. Read-only, as User=.
 ExecCondition=@NODE_BIN@/qaspa-operator activation-check --node-bin @NODE_BIN@
 ExecStart=@NODE_BIN@/kaspad --pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed \
     --appdir=/var/lib/qaspa/node --rpclisten=127.0.0.1:16610 --rpclisten-borsh=127.0.0.1:17610 \

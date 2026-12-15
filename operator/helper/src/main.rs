@@ -1230,7 +1230,7 @@ fn activation_check(config_path: &Path, node_bin: &Path) -> (Value, u8) {
         }
         Err(e) => return (response("refused", activation_metadata_unavailable("installation record", &e), json!({})), 3),
     };
-    match install::activation_allowed(&record, node_bin).and_then(|_| install::activation_unit_agrees(&config, node_bin)) {
+    match install::activation_allowed(&record, node_bin, &boot_id()).and_then(|_| install::activation_unit_agrees(&config, node_bin)) {
         Ok(()) => (response("allowed", "the recorded installation admits this node-bin", json!({})), 0),
         Err(e) => (response("refused", e, json!({})), 3),
     }
@@ -1878,6 +1878,7 @@ mod tests {
     fn activation_check_skips_a_unit_the_record_does_not_admit() {
         let dir = std::env::temp_dir().join(format!("qaspa-operator-activation-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        observe::BOOT_ID.with(|boot| *boot.borrow_mut() = Some("boot-now".into()));
         let mut config = config();
         config.state_dir = dir.join("state");
         fs::create_dir_all(&config.state_dir).unwrap();
@@ -1919,7 +1920,7 @@ mod tests {
             [(None, false), (Some("switching"), true), (Some("finalizing"), true), (Some("failed"), false), (Some("restoring"), false)]
         {
             if let Some(stage) = stage {
-                record["update"] = json!({ "to": cb, "stage": stage, "reason": "a_unit_not_restorable" });
+                record["update"] = json!({ "to": cb, "stage": stage, "reason": "a_unit_not_restorable", "boot_id": "boot-now" });
             }
             fs::write(install::record_path(&config.state_dir), record.to_string()).unwrap();
             assert_eq!(activation_check(&path, &a).1, 0, "{stage:?}: A's unit starts");
@@ -1936,12 +1937,28 @@ mod tests {
         // opened the data), the in-flight B is admitted.
         record["max_node_db_version"] = 7.into();
         record["artifact"]["node_db_version"] = 6.into();
-        record["update"] = json!({ "to": cb, "stage": "switching" });
+        record["update"] = json!({ "to": cb, "stage": "switching", "boot_id": "boot-now" });
         fs::write(install::record_path(&config.state_dir), record.to_string()).unwrap();
         let (value, code) = activation_check(&path, &a);
         assert_eq!(code, 3, "{value}");
         assert!(value["message"].as_str().unwrap().contains("update.stage=switching"), "{value}");
         assert_eq!(activation_check(&path, &b).1, 0, "the in-flight target");
+        // Review of 980e75e2: the same switch after a reboot (the record's boot is not this one): B is skipped, and on
+        // this bound A too (possibly migrated data, kept); on the same node DB A's own unit starts and B is skipped.
+        observe::BOOT_ID.with(|boot| *boot.borrow_mut() = Some("boot-after-the-reboot".into()));
+        for (bound, a_starts) in [(7, false), (6, true)] {
+            record["max_node_db_version"] = bound.into();
+            fs::write(install::record_path(&config.state_dir), record.to_string()).unwrap();
+            let (value, code) = activation_check(&path, &b);
+            assert_eq!((code, value["result"].as_str()), (3, Some("refused")), "{bound}: {value}");
+            assert!(value["message"].as_str().unwrap().contains("interrupted by a reboot"), "{value}");
+            assert_eq!(activation_check(&path, &a).1 == 0, a_starts, "v{bound}: A's unit");
+        }
+        // A verified `finalizing` target is still admitted after the reboot.
+        record["update"]["stage"] = "finalizing".into();
+        fs::write(install::record_path(&config.state_dir), record.to_string()).unwrap();
+        assert_eq!(activation_check(&path, &b).1, 0, "finalizing after a reboot");
+        observe::BOOT_ID.with(|boot| *boot.borrow_mut() = None);
         let cli = Cli::try_parse_from([
             "qaspa-operator",
             "--config",

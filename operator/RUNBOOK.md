@@ -192,16 +192,18 @@ fsync in the helper would have shown.
   Rerunning the same install finishes it: `final`/`succeeded`, unit enabled and running the sealed `kaspad` from the
   placed node-bin, no "differs from the sealed".
 - **Power cut during an update A → B,** paused at `switched`: B's node-bin placed, record at `switching`, B's unit
-  rendered and loaded, before the restart. After it: B's node-bin intact, the boot runs sealed B, record and `status`
-  report the unfinished update, the operation is `uncertain`, data marker, `node.env` and chain data are kept. The
-  update to B again with a new ID finishes it (record B with previous A, helper link B). An update B → A then restores
-  the starting point of the next round.
-- **Reboot during an update, stage `switching`:** a detached update A → B whose worker is parked at `switched`, then
-  `systemctl reboot`. After it: the node runs the sealed binary the installed unit starts; the operation is
-  `uncertain` (exit 5) and its ID returns `existing`; `status` shows `install.update` (`switching`, to B) with
-  `install.artifact` A; a same-A reinstall is refused as "unfinished" with unit, record and invocation unchanged; the
-  retry with a new ID resumes onto verified B (its publication failed on purpose with the test-only
-  `QASPA_OPERATOR_FAULT=publish-cockpit`, which leaves stage `finalizing`).
+  rendered and loaded, before the restart. After it: B's node-bin intact; the boot does not start the unverified B (the
+  unit's activation check skips it: `Result=exec-condition`, no new main process, the reason in the journal); record and
+  `status` report the unfinished update, the operation is `uncertain`, data marker, `node.env` and chain data are kept.
+  The update to B again with a new ID recovers A instead of switching (same node DB; the node ran before the switch):
+  `final`/`failed`, B not installed, record A with no `update`, A's unit installed, sealed A running with identity match.
+- **Reboot during an update, stage `switching`:** a detached update A → B whose worker is parked at `switched`, with
+  the node stopped by the operator before the update, then `systemctl reboot`. After it: the boot skips the unverified
+  B (as above); the operation is `uncertain` (exit 5) and its ID returns `existing`; `status` shows `install.update`
+  (`switching`, to B) with `install.artifact` A; a same-A reinstall is refused as "unfinished" with unit, record and
+  invocation unchanged; the retry with a new ID recovers A and keeps the operator's stopped intent (`final`/`failed`, A's
+  unit restored and loaded, nothing started); `act start` then runs sealed A. A new update to B (its publication failed
+  on purpose with the test-only `QASPA_OPERATOR_FAULT=publish-cockpit`) leaves stage `finalizing` for the next round.
 - **Reboot at stage `finalizing`:** after it B runs, `status` shows `install.update` (`finalizing`), the reinstall is
   refused again, and the retry finishes without a restart: record B with previous A and no `update`, helper link and
   Cockpit page B, `/proc/<pid>/exe` = sealed B `kaspad` = the recorded node-bin's `kaspad`, also after a new restart.
@@ -306,7 +308,9 @@ readlink -f /usr/local/bin/qaspa-operator
 
 Before running it, check `qaspa-operator op --id "$id"` from section 8. If it is still `pending`, wait until it is
 not: a new request would conflict with its worker (exit 4). If it is `final`/`refused`, the update never switched
-(A is unchanged): diagnose the refusal before retrying.
+(A is unchanged): diagnose the refusal before retrying. If the host rebooted after section 8, B is not started and this
+command does not finish the switch: it recovers A (`final`/`failed`, "B … was not installed", README §5); run the
+update to B again afterwards.
 
 Expected: `final`/`succeeded`, exit 0, and the link points to `/opt/qaspa/node-bin/<B>/qaspa-operator`. On the page, under Installation, Artifact commit is B and Previous artifact is
 A. Identity still matches, and `outpeers` keeps your value. Only when the record already names B (section 8's update

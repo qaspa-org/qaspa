@@ -79,10 +79,14 @@ pub fn unit_backup(current: &str, existing: Option<&str>, a_node_bin: &str) -> R
 }
 
 /// The record saved before the switch. The DB guard is raised here, before B can open (and migrate) the data,
-/// so a later downgrade is refused even if B then fails or the worker dies.
-pub fn switching_record(record: &Value, art_commit: &str, art_db: u64, unit_backup: &Path) -> Value {
+/// so a later downgrade is refused even if B then fails or the worker dies. `boot_id` binds the switch to this boot
+/// (review of 980e75e2): after a reboot its target is not started and the switch is not resumed
+/// (`install::switch_interrupted_by_reboot`); `was_running` is the operator's run intent before the switch, which a
+/// recovery after that reboot keeps (a stopped node is not started).
+pub fn switching_record(record: &Value, art_commit: &str, art_db: u64, unit_backup: &Path, boot: &str, was_running: bool) -> Value {
     let mut next = record.clone();
-    next["update"] = json!({ "to": art_commit, "stage": "switching", "unit_backup": unit_backup });
+    next["update"] = json!({ "to": art_commit, "stage": "switching", "unit_backup": unit_backup, "boot_id": boot,
+                             "was_running": was_running });
     let max = record["max_node_db_version"].as_u64().unwrap_or(0).max(art_db);
     next["max_node_db_version"] = max.into();
     next
@@ -146,6 +150,28 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
             }
             let failed = format!("B {expect_commit} was not installed (an earlier attempt failed and left A's recovery unresolved)");
             return recover_a(config, run, record.clone(), &unit_backup_path, &a_node_bin, &failed).await;
+        }
+        None => {}
+    }
+    // Review of 980e75e2 (C/N, option 2): a switch interrupted by a reboot is not resumed onto the unverified B. On
+    // the same node DB, `update` to that B recovers A through the same durable recovery as a failed B (restoring
+    // recorded before the unit changes), keeping the operator's stopped or disabled intent; any other artifact is
+    // refused until then. On possibly migrated data nothing is downgraded: the explicit update continues below.
+    match interrupted_switch(&record, expect_commit, &observe::boot_id()) {
+        Some(Err(e)) => return run.finish("final", Some("refused"), e),
+        Some(Ok(())) => {
+            run.op.before = observe::service_view(&config.unit);
+            if let Err(e) = run.persist() {
+                return run.finish("final", Some("failed"), e);
+            }
+            let mut next = record.clone();
+            let (start, intent) = recovery_starts_a(&record, unit_enabled(&config.unit));
+            next["update"]["start_a"] = start.into();
+            let failed = format!(
+                "B {expect_commit} was not installed: the switch was interrupted by a reboot and B never verified, so B is not \
+                 started; {intent}"
+            );
+            return recover_a(config, run, next, &unit_backup_path, &a_node_bin, &failed).await;
         }
         None => {}
     }
@@ -230,7 +256,7 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
         // Re-observe right before the switch: verification took time and the unit may have changed meanwhile.
         let before = observe::service_view(&config.unit);
         let was_running = switch_mode(&before)?;
-        let mut next = switching_record(&record, &art.commit, art.db_version, &unit_backup_path);
+        let mut next = switching_record(&record, &art.commit, art.db_version, &unit_backup_path, &observe::boot_id(), was_running);
         install::save_record(config, &mut next, "final")?;
         render_unit(config, &art, &node_bin, &id)?;
         run_cmd("systemctl", &["daemon-reload"])?;
@@ -240,12 +266,14 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
     let (node_bin, mut next, before, was_running) = match staged.await {
         Ok(v) => v,
         // The installed unit, not the failed step, says what changed (review 6323590102): once the unit no longer starts
-        // A's node-bin a later reload or boot can start B, so the switch is unresolved (`update.stage=switching`).
+        // A's node-bin a later reload in this boot can start B, so the switch is unresolved (`update.stage=switching`);
+        // after a reboot the activation check does not start B and `update` to B recovers A instead.
         Err(e) if !unit_runs(&fs::read_to_string(install::unit_path(config)).unwrap_or_default(), &a_node_bin) => {
             let message = format!(
                 "update stopped while switching: {e}; the installed unit no longer starts A (B's unit is not confirmed loaded), the running \
-                 process is unchanged and the record keeps update.stage=switching; a later reload or boot can start B unverified; run \
-                 `update` to {} again with a new operation ID to finish the switch",
+                 process is unchanged and the record keeps update.stage=switching; a later reload in this boot can start B unverified \
+                 (after a reboot B is not started); run `update` to {} again with a new operation ID: in this boot it finishes the \
+                 switch, after a reboot it recovers A",
                 art.commit
             );
             return run.finish("uncertain", None, message);
@@ -322,6 +350,41 @@ pub fn unresolved_recovery(record: &Value, expect_commit: &str) -> Option<Result
     )))
 }
 
+/// What an update to EXPECT_COMMIT does about a switch interrupted by a reboot (`install::switch_interrupted_by_reboot`
+/// with BOOT): `None` there is none, or the data may have been migrated (no downgrade: the explicit update proceeds as
+/// usual); `Some(Ok)` it is that switch's B on the same node DB, so the update only recovers A; `Some(Err)` any other
+/// artifact is refused until A is recovered.
+pub fn interrupted_switch(record: &Value, expect_commit: &str, boot: &str) -> Option<Result<(), String>> {
+    if !install::switch_interrupted_by_reboot(record, boot) || !install::same_node_db(record) {
+        return None;
+    }
+    if record["update"]["to"] == expect_commit {
+        return Some(Ok(()));
+    }
+    Some(Err(format!("{}; nothing changed", install::interrupted_switch_recovery(record))))
+}
+
+/// Whether the recovery after a switch interrupted by a reboot starts A, and why: only when the node ran before the switch
+/// (`update.was_running`) and the unit is ENABLED at boot. A node the operator had stopped, a disabled unit, or a record
+/// without the run state is restored but not started (`act start` then starts A through the ordinary checks).
+pub fn recovery_starts_a(record: &Value, enabled: bool) -> (bool, &'static str) {
+    match (record["update"]["was_running"] == true, enabled) {
+        (true, true) => (true, "the node ran before the switch and the unit is enabled, so A is started"),
+        (true, false) => (false, "the unit is not enabled at boot, so A is restored but not started"),
+        (false, _) => {
+            (false, "the node was stopped before the switch (or its run state was not recorded), so A is restored but not started")
+        }
+    }
+}
+
+/// Whether systemd starts the unit at boot (`systemctl is-enabled` says `enabled`); anything else, also an error, is not.
+fn unit_enabled(unit: &str) -> bool {
+    std::process::Command::new("systemctl")
+        .args(["is-enabled", unit])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "enabled")
+}
+
 /// A's kept unit, only if it starts A's node-bin.
 fn restorable_a(unit_backup_path: &Path, a_node_bin: &str) -> Result<String, String> {
     let unit = fs::read_to_string(unit_backup_path).map_err(|e| format!("{}: {e}", unit_backup_path.display()))?;
@@ -352,8 +415,17 @@ async fn a_verified(config: &Config, unit_a: &str, a_kaspad: &str) -> Result<(),
 }
 
 /// Restore A's unit, stop whatever runs, start A, then verify A (see `a_verified`) for up to the RPC readiness wait.
-/// Ok: how A came back; Err: why A's recovery cannot be confirmed.
-async fn restore_a(config: &Config, run: &mut Running, unit_backup_path: &Path, a_node_bin: &str) -> Result<String, String> {
+/// Without START (the operator's stopped or disabled intent, after a switch interrupted by a reboot) A is not started:
+/// A counts as restored when its kept unit is installed and systemd has loaded it, and nothing runs.
+/// Ok: how A came back and what was verified; Err: why A's recovery cannot be confirmed.
+async fn restore_a(
+    config: &Config,
+    run: &mut Running,
+    unit_backup_path: &Path,
+    a_node_bin: &str,
+    start: bool,
+) -> Result<(String, &'static str), String> {
+    const RUNNING: &str = "A's unit installed, A's sealed kaspad running, identity match";
     let unit_a = restorable_a(unit_backup_path, a_node_bin)?;
     let a_kaspad = install::listed_sum(Path::new(a_node_bin), "kaspad")?;
     if fs::read_to_string(install::unit_path(config)).ok().as_deref() != Some(unit_a.as_str()) {
@@ -363,10 +435,15 @@ async fn restore_a(config: &Config, run: &mut Running, unit_backup_path: &Path, 
     // written it and then failed to reload, leaving systemd with B's definition.
     run_cmd("systemctl", &["daemon-reload"]).map_err(|e| format!("reloading A's unit: {e}"))?;
     if a_verified(config, &unit_a, &a_kaspad).await.is_ok() {
-        return Ok("A already runs verified; nothing restarted".into());
+        return Ok(("A already runs verified; nothing restarted".into(), RUNNING));
     }
     // Stop B (or its restart loop) first, then start A: a plain restart could race systemd's auto-restart job.
     run_cmd("systemctl", &["stop", &config.unit]).map_err(|e| format!("A's unit restored but stopping the unit failed: {e}"))?;
+    if !start {
+        return a_restored_stopped(config, &unit_a, Path::new(a_node_bin)).map(|()| {
+            ("A's unit restored and loaded; the unit left stopped".into(), "A's unit installed and loaded, nothing running")
+        });
+    }
     // Test-only: A's start fails (QASPA_OPERATOR_FAULT=restore-a-start); A's unit is then installed and stopped.
     injected("restore-a-start").map_err(|e| format!("starting A did not succeed ({e}); the unit is stopped"))?;
     let (state, outcome, message) = transition(config, run, UnitAction::Start, Service::Node).await;
@@ -376,12 +453,34 @@ async fn restore_a(config: &Config, run: &mut Running, unit_backup_path: &Path, 
     let mut last = String::new();
     for _ in 0..60 {
         match a_verified(config, &unit_a, &a_kaspad).await {
-            Ok(()) => return Ok(message),
+            Ok(()) => return Ok((message, RUNNING)),
             Err(e) => last = e,
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
     Err(format!("A was started ({message}) but is not verified: {last}"))
+}
+
+/// A restored without a start: the installed unit is A's kept unit, the unit file's and systemd's loaded `ExecStart`
+/// both start A's node-bin, and the unit runs nothing.
+fn a_restored_stopped(config: &Config, unit_a: &str, a_node_bin: &Path) -> Result<(), String> {
+    let installed = fs::read_to_string(install::unit_path(config)).map_err(|e| format!("installed unit: {e}"))?;
+    if installed != unit_a {
+        return Err("the installed unit is not A's kept unit".into());
+    }
+    let next = install::observe_next_start(config);
+    for (source, observed) in [("the unit file", next.unit_file), ("systemd's loaded unit", next.loaded)] {
+        match observed {
+            Ok(dir) if dir == a_node_bin => {}
+            Ok(dir) => return Err(format!("{source} starts {}/kaspad, not A's", dir.display())),
+            Err(e) => return Err(format!("{source} cannot be read ({e})")),
+        }
+    }
+    let service = observe::service_view(&config.unit);
+    if service["state"] != "stopped" && service["state"] != "fault" {
+        return Err(format!("the unit is {} after the stop, not stopped", service["state"]));
+    }
+    Ok(())
 }
 
 /// Recover A after a failed B with the same node DB version. The record says `update.stage=restoring` before anything
@@ -418,8 +517,11 @@ async fn recover_a(
             ),
         );
     }
-    match restore_a(config, &mut run, unit_backup_path, a_node_bin).await {
-        Ok(how) => {
+    // `update.start_a` false: the operator's stopped or disabled intent (after a switch interrupted by a reboot); a
+    // record without it (a failed B, which only a running unit reaches) restarts A as before.
+    let start = next["update"]["start_a"].as_bool().unwrap_or(true);
+    match restore_a(config, &mut run, unit_backup_path, a_node_bin, start).await {
+        Ok((how, verified)) => {
             if let Some(m) = next.as_object_mut() {
                 m.remove("update");
             }
@@ -427,10 +529,7 @@ async fn recover_a(
                 Ok(()) => run.finish(
                     "final",
                     Some("failed"),
-                    format!(
-                        "{failed}; A restored (succeeded: {how}); verified: A's unit installed, A's sealed kaspad running, \
-                         identity match; update transition cleared"
-                    ),
+                    format!("{failed}; A restored (succeeded: {how}); verified: {verified}; update transition cleared"),
                 ),
                 Err(e) => run.finish(
                     "uncertain",
@@ -670,10 +769,136 @@ mod tests {
     #[test]
     fn switching_record_raises_the_db_guard_before_the_restart() {
         let record = json!({ "max_node_db_version": 6, "artifact": { "commit": "a" } });
-        let next = switching_record(&record, "b", 7, Path::new("/s/unit.prev"));
+        let next = switching_record(&record, "b", 7, Path::new("/s/unit.prev"), "boot-1", true);
         assert_eq!(next["max_node_db_version"], 7);
         assert_eq!(next["update"]["stage"], "switching");
-        assert_eq!(switching_record(&record, "b", 5, Path::new("/s/unit.prev"))["max_node_db_version"], 6);
+        assert_eq!(switching_record(&record, "b", 5, Path::new("/s/unit.prev"), "boot-1", true)["max_node_db_version"], 6);
+    }
+
+    /// Review of 980e75e2: the switching record binds the switch to its boot and keeps the operator's run intent, so a
+    /// later boot can tell an interrupted switch and its recovery can keep a stopped node stopped.
+    #[test]
+    fn switching_record_binds_the_boot_and_the_run_intent() {
+        let record = json!({ "max_node_db_version": 6, "artifact": { "commit": "a", "node_db_version": 6 } });
+        for running in [true, false] {
+            let next = switching_record(&record, "b", 6, Path::new("/s/unit.prev"), "boot-1", running);
+            assert_eq!((next["update"]["boot_id"].as_str(), next["update"]["was_running"].as_bool()), (Some("boot-1"), Some(running)));
+            assert!(!install::switch_interrupted_by_reboot(&next, "boot-1"), "the same boot");
+            assert!(install::switch_interrupted_by_reboot(&next, "boot-2"), "a later boot");
+        }
+    }
+
+    /// Review of 980e75e2: what `update` does about a switch interrupted by a reboot. Same node DB: only the update to
+    /// that B is admitted, and only to recover A; any other artifact is refused with the recovery. Possibly migrated
+    /// data, a switch of this boot, or another stage: nothing special (the explicit update proceeds as usual).
+    #[test]
+    fn an_interrupted_switch_admits_only_the_recovery_through_the_same_b() {
+        let (b, c) = ("b".repeat(40), "c".repeat(40));
+        let with = |boot: Option<&str>, stage: &str, max: u64| {
+            let mut r = json!({ "stage": "final", "max_node_db_version": max,
+                                "artifact": { "commit": "a".repeat(40), "node_db_version": 6 },
+                                "update": { "to": b, "stage": stage, "was_running": true } });
+            if let Some(boot) = boot {
+                r["update"]["boot_id"] = boot.into();
+            }
+            r
+        };
+        for boot in [Some("boot-earlier"), None] {
+            let r = with(boot, "switching", 6);
+            assert_eq!(interrupted_switch(&r, &b, "boot-now"), Some(Ok(())), "{boot:?}");
+            let e = interrupted_switch(&r, &c, "boot-now").unwrap().unwrap_err();
+            assert!(e.contains("interrupted by a reboot") && e.contains(&format!("--expect-commit {b}")), "{e}");
+            assert!(e.ends_with("nothing changed"), "{e}");
+        }
+        assert_eq!(interrupted_switch(&with(Some("boot-now"), "switching", 6), &b, "boot-now"), None, "this boot: resume");
+        assert_eq!(interrupted_switch(&with(Some("boot-earlier"), "switching", 7), &b, "boot-now"), None, "migrated: no downgrade");
+        assert_eq!(interrupted_switch(&with(Some("boot-earlier"), "switching", 7), &c, "boot-now"), None);
+        for stage in ["finalizing", "restoring", "failed"] {
+            assert_eq!(interrupted_switch(&with(Some("boot-earlier"), stage, 6), &b, "boot-now"), None, "{stage}");
+        }
+    }
+
+    /// Review of 980e75e2: the operator's stopped or disabled intent is kept by the recovery after a reboot.
+    #[test]
+    fn the_recovery_after_a_reboot_keeps_a_stopped_or_disabled_node_stopped() {
+        let r = |ran: Option<bool>| json!({ "update": { "stage": "switching", "was_running": ran } });
+        assert!(recovery_starts_a(&r(Some(true)), true).0, "ran, enabled: A started");
+        assert!(!recovery_starts_a(&r(Some(true)), false).0, "disabled");
+        assert!(!recovery_starts_a(&r(Some(false)), true).0, "stopped by the operator");
+        assert!(!recovery_starts_a(&r(Some(false)), false).0);
+        assert!(!recovery_starts_a(&r(None), true).0, "run state not recorded");
+        assert!(recovery_starts_a(&r(Some(false)), true).1.contains("restored but not started"));
+    }
+
+    /// Review of 980e75e2, at the update: after a reboot that interrupted `switching` on the same node DB, `update` to
+    /// that B does not switch again. It takes the existing durable recovery: the record says `update.stage=restoring`
+    /// (durable) before anything else, with `start_a` false here (the unit is not enabled: no systemd unit in a unit
+    /// test), and the recovery that cannot be confirmed stays `uncertain` with the record at restoring. Another artifact is
+    /// refused with the record unchanged; on possibly migrated data the explicit update proceeds as before (refused
+    /// later, for the absent unit) and the record is unchanged.
+    #[tokio::test]
+    async fn an_update_after_an_interrupted_switch_recovers_a_durably() {
+        let dir = scratch("update-interrupted");
+        let mut config = test_config(&dir.join("state"));
+        config.appdir = dir.join("node");
+        config.unit = "qaspa-operator-test-absent.service".into();
+        fs::create_dir_all(&config.appdir).unwrap();
+        fs::create_dir_all(&config.state_dir).unwrap();
+        fs::write(config.appdir.join(".qaspa-instance"), "inst-int\n").unwrap();
+        let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let a_bin = dir.join("node-bin-a");
+        fs::write(config.state_dir.join("unit.prev"), format!("[Service]\nExecStart={}/kaspad --pq-devnet\n", a_bin.display()))
+            .unwrap();
+        let record = |max: u64| {
+            json!({ "id": "inst-int", "stage": "final", "max_node_db_version": max,
+                    "artifact": { "commit": a, "node_bin": a_bin, "node_db_version": 6 },
+                    "update": { "to": b, "stage": "switching", "unit_backup": config.state_dir.join("unit.prev"),
+                                "boot_id": "boot-before-the-reboot", "was_running": true } })
+        };
+        let path = install::record_path(&config.state_dir);
+        let seal = "5".repeat(64);
+        let mut n = 0;
+        let mut next_op = || {
+            n += 1;
+            OpArgs { op_id: Some(format!("op-interrupted-{n:04}")), detach: false, worker: false }
+        };
+        // Another artifact: refused, nothing changed.
+        let text = serde_json::to_string(&record(6)).unwrap();
+        fs::write(&path, &text).unwrap();
+        let op = next_op();
+        let (value, code) = crate::unlocked(|| update(&config, Path::new("/nonexistent.tar"), &seal, &c, &op)).await;
+        assert_eq!((code, value["operation"]["outcome"].as_str()), (3, Some("refused")), "{value}");
+        assert!(value["operation"]["message"].as_str().unwrap().contains("interrupted by a reboot"), "{value}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text, "record unchanged");
+        // Possibly migrated data: no recovery onto A; the explicit update goes on (here refused for the absent unit).
+        let text = serde_json::to_string(&record(7)).unwrap();
+        fs::write(&path, &text).unwrap();
+        let op = next_op();
+        let (value, code) = crate::unlocked(|| update(&config, Path::new("/nonexistent.tar"), &seal, &b, &op)).await;
+        let msg = value["operation"]["message"].as_str().unwrap_or_default();
+        assert_eq!(code, 3, "{value}");
+        assert!(!msg.contains("interrupted by a reboot") && !msg.contains("restor"), "{msg}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text, "record unchanged: nothing downgraded");
+        // Same node DB, the same B: the recovery of A, restoring durable first; B is never verified or switched to.
+        fs::write(&path, serde_json::to_string(&record(6)).unwrap()).unwrap();
+        let op = next_op();
+        let (value, code) = crate::unlocked(|| update(&config, Path::new("/nonexistent.tar"), &seal, &b, &op)).await;
+        let msg = value["operation"]["message"].as_str().unwrap_or_default();
+        assert_eq!((code, value["operation"]["state"].as_str()), (5, Some("uncertain")), "{value}");
+        assert!(msg.contains(&format!("B {b} was not installed")) && msg.contains("interrupted by a reboot"), "{msg}");
+        assert!(msg.contains("restored but not started") && msg.contains("recovery is unresolved"), "{msg}");
+        assert!(!msg.contains("artifact rejected"), "B's artifact is not read: {msg}");
+        let saved = install::read_record(&config.state_dir).unwrap();
+        assert_eq!(saved["update"]["stage"], "restoring", "{saved}");
+        assert_eq!(saved["update"]["start_a"], false, "stopped or disabled intent kept: {saved}");
+        assert_eq!(saved["artifact"]["commit"], a.as_str());
+        assert!(saved["update"]["error"].is_string(), "{saved}");
+        // The retry continues that recovery (update.stage=restoring), with the same intent.
+        let op = next_op();
+        let (value, code) = crate::unlocked(|| update(&config, Path::new("/nonexistent.tar"), &seal, &b, &op)).await;
+        assert_eq!(code, 5, "{value}");
+        assert_eq!(install::read_record(&config.state_dir).unwrap()["update"]["start_a"], false);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Review P1-3: after an interrupted update the current unit is B's; it must never become A's backup.

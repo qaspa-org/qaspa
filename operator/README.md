@@ -190,12 +190,23 @@ refused (exit 3, recorded, nothing changed) with the recovery: a same-artifact `
 unit without starting it, then `act restart`; or, on possibly migrated data, an explicit verified `update` to an
 artifact that supports that node DB, or the backup restore of A's data. The node unit's `ExecCondition=`
 (`qaspa-operator activation-check`, read-only, as the service user) applies the same rule to every start, also at boot
-and on `Restart=`: only the recorded artifact's node-bin starts (not on newer-bound data), and during an unfinished
-switch (`switching`, `finalizing`) also the update's target; any other unit is skipped, e.g. a rejected B while
-`update.stage=restoring` or after a `failed` update. A boot during `switching` still starts the target unverified, as
-before; the same-B `update` then verifies it. On data bound to a newer node DB than the recorded artifact supports, the
-recorded artifact is not started at any update stage (also not during `switching`, when B may already have opened the
-data): that cross-version branch is outside the qualified scope below and stays closed. The check also fails closed
+and on `Restart=`: only the recorded artifact's node-bin starts (not on newer-bound data), and the update's target only
+at `finalizing` (it already ran verified) or during a `switching` recorded in this boot (`update.boot_id`: the update's
+own restart, or `Restart=` while it waits for B); any other unit is skipped, e.g. a rejected B while
+`update.stage=restoring` or after a `failed` update. A reboot during `switching` does not start B: B never verified, so
+the boot skips it (a `switching` record without `update.boot_id`, from an older helper, counts as interrupted too), and
+`act start`/`act restart`/`config set` name the recovery. On the same node DB, `update` to that B with a new operation ID
+does not switch again: it recovers A through the durable recovery below (`update.stage=restoring` recorded before the
+unit changes, A's kept unit restored and reloaded, the transition cleared only when A is verified; `final`/`failed`, B
+not installed). It keeps the operator's intent: A is started and verified only if the node ran before the switch
+(`update.was_running`) and the unit is enabled at boot; otherwise A's unit is restored and loaded and the node stays
+stopped (`act start` then starts A). Any other update is refused until then. A `finalizing` B is started at boot as
+before. On data bound to a newer node DB than the recorded artifact supports, the recorded artifact is not started at
+any update stage (also not during `switching`, when B may already have opened the data): after such a reboot neither B
+nor A starts, the data is kept and nothing is downgraded; the explicit recovery is a verified `update` to an artifact
+that supports that node DB (e.g. B again, which switches while the unit is stopped; `act start` then starts and
+verifies it) or the backup restore of A's data. That cross-version branch is outside the qualified scope below and stays
+closed. The check also fails closed
 when its own inputs are missing, unreadable by the service user or invalid (`/etc/qaspa/operator.json`,
 `instance.json`): the start is skipped (`Result=exec-condition`, no restart) with repair guidance in the journal, and
 nothing is recreated or adopted. Restore the exact file (root-owned, mode 0644), then follow `status`. The install

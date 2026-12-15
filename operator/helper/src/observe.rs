@@ -30,7 +30,17 @@ pub fn unavailable(reason: impl Into<String>) -> Value {
     json!({ "status": "unavailable", "reason": reason.into() })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the boot ID a unit test observes instead of the host's (which a non-Linux test host does not have).
+    pub static BOOT_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn boot_id() -> String {
+    #[cfg(test)]
+    if let Some(boot) = BOOT_ID.with(|b| b.borrow().clone()) {
+        return boot;
+    }
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map(|s| s.trim().to_owned()).unwrap_or_default()
 }
 
