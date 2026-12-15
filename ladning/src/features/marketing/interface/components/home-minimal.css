@@ -521,7 +521,10 @@
 .quantum-scene__break { stroke:#ff3652; stroke-width:1.3; stroke-dasharray:5 4; }
 .quantum-scene__break-label { fill:#ff5268; font:700 10px var(--font-mono),monospace; letter-spacing:.03em; }
 .quantum-scene__visual { position:relative; width:100%; aspect-ratio:1672/941; isolation:isolate; }
-.quantum-scene__art { display:block; width:100%; height:100%; object-fit:contain; transform-origin:65% 44%; animation:quantum-strike 5s ease-in-out infinite; }
+.quantum-scene__art { display:block; width:100%; height:100%; object-fit:contain; }
+.quantum-scene__reaper { position:absolute; inset:0; clip-path:inset(0 35% 0 0); transform-origin:60% 43%; animation:quantum-strike 5s ease-in-out infinite; }
+.quantum-scene__shield { position:absolute; inset:0; transform-origin:76% 57%; animation:quantum-shield-response 5s ease-in-out infinite; }
+.quantum-scene__shield-art { clip-path:inset(0 0 0 65%); }
 .quantum-scene .quantum-scene__logo { position:absolute; width:17%; height:auto; left:76%; top:57%; transform:translate(-50%,-50%); filter:drop-shadow(0 0 .6rem #a9ff72); }
 .quantum-scene__logo rect { display:none; }
 .quantum-scene__impact { position:absolute; left:65%; top:40%; width:5%; aspect-ratio:1; border-radius:50%; background:#f7ffb4; filter:blur(.2rem); transform:translate(-50%,-50%) scale(.1); animation:quantum-impact 5s ease-out infinite; }
@@ -532,7 +535,10 @@
 .quantum-scene__benefits svg { flex:none; color:var(--rr-home-lime); width:1.5rem; height:1.5rem; stroke-width:3; }
 @keyframes quantum-chart-draw { from { stroke-dashoffset:1; } to { stroke-dashoffset:0; } }
 @keyframes quantum-strike { 0%,68%,100% { transform:translateX(0) rotate(0); } 74% { transform:translateX(-.8%) rotate(-1deg); } 79%,83% { transform:translateX(.4%) rotate(.35deg); } }
+@keyframes quantum-shield-response { 0%,75%,88%,100% { transform:scale(1); } 79% { transform:scale(.97); } 82% { transform:scale(1.01); } }
 @keyframes quantum-impact { 0%,73%,88%,100% { opacity:0; transform:translate(-50%,-50%) scale(.1); } 79% { opacity:.9; transform:translate(-50%,-50%) scale(2.3); } }
 @keyframes quantum-flash { 0%,73%,88%,100% { opacity:0; } 78% { opacity:.85; } }
-@media(max-width:700px) { .quantum-scene { grid-template-columns:minmax(0,1fr); gap:1.5rem; } .quantum-scene__legacy { padding:0 0 1.5rem; } .quantum-scene__qaspa { padding:1.5rem 0 0; border-left:0; border-top:1px solid color-mix(in srgb,var(--rr-home-text) 24%,transparent); } .quantum-scene h3 { min-height:0; margin-bottom:1rem; } .quantum-scene__legacy-body { grid-template-columns:minmax(7rem,.9fr) minmax(0,2fr); } .quantum-scene__benefits { padding-left:0; } }
-@media(prefers-reduced-motion:reduce) { .quantum-scene__line,.quantum-scene__art,.quantum-scene__impact,.quantum-scene__flash path { animation:none!important; } .quantum-scene__impact,.quantum-scene__flash { display:none; } }
+@media(max-width:700px) { .quantum-scene { grid-template-columns:minmax(0,1fr); gap:1.5rem; } .quantum-scene__legacy { padding:0 0 1.5rem; } .quantum-scene__qaspa { padding:1.5rem 0 0; border-left:0; border-top:0; } .quantum-scene h3 { min-height:0; margin-bottom:1rem; } .quantum-scene__legacy-body { grid-template-columns:minmax(7rem,.9fr) minmax(0,2fr); } .quantum-scene__benefits { padding-left:0; } }
+@media(prefers-reduced-motion:reduce) { .quantum-scene__line,.quantum-scene__reaper,.quantum-scene__shield,.quantum-scene__impact,.quantum-scene__flash path { animation:none!important; } .quantum-scene__impact,.quantum-scene__flash { display:none; } }
+
+.rr-landing .rr-home-section#ownership, .rr-landing #ownership + .rr-home-section { border-top:0; }

@@ -49,8 +49,8 @@ export function HomeFeatures(): React.ReactElement {
               <figure className="quantum-scene__chart">
                 <svg viewBox="0 0 340 220" role="img" aria-label="Illustrative hypothetical scenario: prices fluctuate, then fall at a potential quantum break. Not a forecast.">
                   <defs><linearGradient id="quantum-chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#ff3652" stopOpacity=".35"/><stop offset="1" stopColor="#ff3652" stopOpacity="0"/></linearGradient></defs>
-                  <path d="M0 84 L10 80 20 85 29 82 38 88 48 84 58 86 67 81 78 84 90 78 100 82 110 75 120 81 130 80 140 87 150 83 160 85 170 79 180 84 190 81 200 84 210 83 220 84 229 122 239 137 249 149 258 165 268 173 279 181 289 184 299 190 310 188 320 195 340 198 L340 220 H0Z" fill="url(#quantum-chart-fill)"/>
-                  <path className="quantum-scene__line" pathLength="1" d="M0 84 L10 80 20 85 29 82 38 88 48 84 58 86 67 81 78 84 90 78 100 82 110 75 120 81 130 80 140 87 150 83 160 85 170 79 180 84 190 81 200 84 210 83 220 84 229 122 239 137 249 149 258 165 268 173 279 181 289 184 299 190 310 188 320 195 340 198"/>
+                  <path d="M0 93 L9 85 18 90 27 77 37 83 47 72 56 78 66 69 76 76 86 87 96 82 106 65 116 57 126 67 136 62 146 76 156 88 166 82 176 91 186 75 196 80 206 70 214 78 220 84 229 122 239 137 249 149 258 165 268 173 279 181 289 184 299 190 310 188 320 195 340 198 L340 220 H0Z" fill="url(#quantum-chart-fill)"/>
+                  <path className="quantum-scene__line" pathLength="1" d="M0 93 L9 85 18 90 27 77 37 83 47 72 56 78 66 69 76 76 86 87 96 82 106 65 116 57 126 67 136 62 146 76 156 88 166 82 176 91 186 75 196 80 206 70 214 78 220 84 229 122 239 137 249 149 258 165 268 173 279 181 289 184 299 190 310 188 320 195 340 198"/>
                   <line x1="220" y1="38" x2="220" y2="216" className="quantum-scene__break"/>
                   <circle cx="220" cy="84" r="4" fill="#ff3652"/>
                   <text x="220" y="16" textAnchor="middle" className="quantum-scene__break-label"><tspan x="220">POTENTIAL</tspan><tspan x="220" dy="12">QUANTUM BREAK</tspan></text>
@@ -61,8 +61,11 @@ export function HomeFeatures(): React.ReactElement {
           <section className="quantum-scene__qaspa" aria-labelledby="quantum-qaspa-title">
             <h3 id="quantum-qaspa-title">Qaspa: ready from the first block</h3>
             <div className="quantum-scene__visual" aria-label="Illustration of a hypothetical future quantum attack deflected by a post-quantum shield" role="img">
-              <img className="quantum-scene__art" src="/quantum-shield.png" width="1672" height="941" alt="" />
-              <LogoMark className="quantum-scene__logo" />
+              <img className="quantum-scene__art quantum-scene__reaper" src="/quantum-shield.png" width="1672" height="941" alt="" />
+              <div className="quantum-scene__shield">
+                <img className="quantum-scene__art quantum-scene__shield-art" src="/quantum-shield.png" width="1672" height="941" alt="" />
+                <LogoMark className="quantum-scene__logo" />
+              </div>
               <span className="quantum-scene__impact" aria-hidden="true" />
               <svg className="quantum-scene__flash" viewBox="0 0 1000 560" aria-hidden="true"><path d="M320 110 Q500 80 650 230" /></svg>
             </div>
