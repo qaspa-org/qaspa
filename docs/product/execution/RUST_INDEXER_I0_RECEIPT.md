@@ -1955,3 +1955,39 @@ Answered by the owner on 14 December 2026; see "Owner decisions" in the G6 repet
 3. **G6 adoption threshold.** Rust is about 8× faster at catch-up and uses about 10× less CPU and 4–5× less RSS live, at equal WAL/disk. Is that sufficient for the plan §7 criterion, or are the three-repetition sustained runs and a 30-minute run required before adoption?
 4. **A fake-node `PoolSource` seam.** Make `VerifiedNode` generic over its client so the pool itself can be tested with fake nodes (reviews 4918153567/4918394555)? This is a broader refactor. Today the tests cover `across_peers` with a pool that always hands out A, the exclusion selection over fake nodes, and the classification functions.
 5. **Pruned/transitional live evidence** needs a profile with a short pruning depth, which `pq-devnet-1` refuses by design. Accept PG-test-only evidence for G4 here, or provide a separate qualification profile (C/N)?
+
+## After #55: G0 merged-baseline reconciliation and G5 (15 December 2026)
+
+Review state: Iliya's latest #98 review (CHANGES_REQUESTED) accepts the implementation in principle and leaves G0 and G5 here; G7 (sealed bundle, pilot cutover, restore) and G8 (final parity, upstream exercise) follow separately. Constraints kept: G4 live pruned/archival and transitional IBD stay **PARTIAL**; no change to the `pq-devnet-1` parameters; no new schema; no added runtime subsystem; PostgreSQL tests kept.
+
+### G0 merged-baseline reconciliation
+
+**Merge.** #55 merged into master as `9e182631` (a merge commit; its tree equals #55's head `6f370cdb`). `origin/master` was merged into `feat/rust-indexer` with a signed `--no-ff` merge, `43c5ae50` (parents `46e41367`, `9e182631`); no history was rewritten.
+- One conflict, in `.github/workflows/services-python.yml`: master's full socket test step (discover all socket tests, require the verified-stream suite, no skips) is kept unchanged, and the nested-workspace `indexer-rust` job follows it unchanged.
+- After the merge, `git diff origin/master HEAD` touches only `services/indexer/rust/**`, this receipt and that workflow job. No #55 file and no Python writer file differs from master.
+
+**#55 after the I6 baseline.** The I6 G6 repetitions used #55 `cc5a11df`. The only later #55 commit is `6f370cdb` (`fix(e2e)`): `services/e2e-tests/live-chain/procs.sh` and `services/release-bundle/test_live_chain_cleanup.py`, e2e cleanup only. `services/indexer`, `services/api` and `services/socket` are byte-identical between `cc5a11df` and `9e182631`, and no `services/indexer` commit follows `bb67a28b`.
+
+**Invariants the Rust port mirrors, re-checked against master's final Python:**
+
+| Invariant | master Python | Rust | Result |
+|---|---|---|---|
+| Owed-body record | `KeyValueStore.RAW_GAP_KEY = "raw_body_unavailable_block"`; `format_raw_gaps` = sorted, `,`-joined, `""` when none; `raw_gaps` splits on `,` (53374b13) | `vars.rs` `RAW_GAP_KEY`, same encoding; test `a_multi_hash_record_written_by_the_python_writer_is_owed_whole` | match |
+| Coverage reasons and keys | `coverage_{acceptance,backfill,address_mapping}`, `index_incomplete_reason` = non-empty gaps `,`-joined in that order, aggregate row locked first | `vars.rs` `COVERAGE_VIEWS`, `set_coverage`, same lock order | match; the full set of quoted reason/key literals (`acceptance_*`, `address_mapping_*`, `backfill_*`, `raw_*`) is identical in both trees (15 literals each, compared by `grep`) |
+| Failover / other endpoint | `KaspadMultiClient._operation`: a failed attempt or rejected answer prefers an untried verified endpoint | `admit_excluding` / `across_peers` (`9427f1ef`), each other verified endpoint at most once | match (Rust also excludes pooled connections to the refusing endpoint, I6 defect 4) |
+| Writer lock and epoch fence | `dbsession.WRITER_LOCK_ID = 0x7161737061_00`, `WRITE_FENCE_ID = 0x7161737061_02`, acceptance `0x7161737061_01` | `database/src/client.rs` and `process_virtual_chain.rs`: the same three ids; the fence taken exclusively at start and shared per write unit | match: a Python and a Rust writer exclude each other on one database |
+| Behind-source refusal | `KaspadMultiClient` classifies an endpoint whose processed sink is behind the cursor as `lagging` (7e3ff1a3) | `manager.rs` `sink DAA … is behind the cursor DAA …`, re-checked per pool checkout (`still_eligible`) | match |
+
+**#84 (`fix/indexer-view-tags`, approved, not merged).** Head `164cfb41`, which already merges master `9e182631`. It changes only the Python stealth path (`stealth_enricher.py`, the Python `rpc.proto`/`messages.proto` and generated stubs, `test_kaspad_channel.py`). The Rust writer refuses stealth indexing (`ENABLE_STEALTH_INDEXING` must be false, D3), so #84 changes no Rust-mirrored behaviour. `git merge-tree` of `43c5ae50` with `164cfb41`: no conflict. **#84 stays PENDING**; G0 is re-checked when it merges.
+
+**Tests on the merged tree `43c5ae50`** (macOS arm64, disposable `postgres:15-alpine` on loopback 55440, removed afterwards):
+
+| Suite | Command | Result |
+|---|---|---|
+| Rust nested workspace (what the CI `indexer-rust` job runs, host rustc 1.98.1) | `QASPA_TEST_DATABASE_URL=… cargo test --locked --workspace --no-fail-fast -- --include-ignored` in `services/indexer/rust` | **160 passed, 0 failed, 0 ignored** |
+| Python indexer (the CI `indexer` job) | `INDEXER_TEST_DATABASE_URL=… INDEXER_TEST_PG_TOOLS="docker exec -i …" python -m pytest -rs tests` in `services/indexer`, Python 3.11 | **187 passed, 6 skipped** (the six `test_live_*` modules, which need a live node; allowed by the CI rule) |
+| Release bundle (includes #55's `test_live_chain_cleanup.py`) | `PREFLIGHT_TEST_DATABASE_URL=… python -B -m unittest discover -s services/release-bundle -p 'test_*.py'` | **118 ran, OK, 40 skipped** on macOS (Linux-only / `flock` / PG-tool cases; not passes; CI runs them on Linux) |
+
+Evidence: session scratchpad `g0-rust-tests.log`, `g0-py-indexer-tests.log`, `g0-release-tests.log`.
+
+**G0: PASS** for #55's merged baseline, with **#84 PENDING** (no Rust-relevant change, no conflict).
