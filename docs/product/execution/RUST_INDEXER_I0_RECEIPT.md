@@ -1991,3 +1991,59 @@ Review state: Iliya's latest #98 review (CHANGES_REQUESTED) accepts the implemen
 Evidence: session scratchpad `g0-rust-tests.log`, `g0-py-indexer-tests.log`, `g0-release-tests.log`.
 
 **G0: PASS** for #55's merged baseline, with **#84 PENDING** (no Rust-relevant change, no conflict).
+
+### G5: the pending integration patch on the committed tree
+
+**Commits.**
+- `506a969a` applies the pending I5 integration diff (I5 receipt § Pending integration diff) to the merged tree. `release.py`, `test_release.py`, `test_pilot.py`, `README.md`, `RUNBOOK.md`, `pilot.sh` and `services-release-bundle.yml` applied unchanged. `RUNBOOK.md`/`pilot.sh` add `--log-no-color` (the writer's default writes ANSI colour into the service log). `run.sh`/`integrated.sh` were re-derived, because #55 changed their launch lines to `spawn in_dir …` (`6f370cdb` process ownership):
+  - the writer is selected once: `INDEXER_BIN` set → the Rust writer (`"$INDEXER_BIN" --log-no-color`), unset → the Python `main.py`, unchanged. Every launch uses that selection, so exactly one writer runs at a time either way; the Python path stays until I6.5;
+  - `ADDRESS_PROFILE=pq-devnet-1` is passed to the writer (the Python writer ignores it);
+  - the genesis refusal is asserted per writer: Rust's literal `Refusing to start: EXPECTED_GENESIS_HASH … is not the genesis of profile pq-devnet-1 (…)` (I5 deviation 1), Python's unchanged;
+  - the reconnect marker after the node restart is awaited (up to 30 s) instead of checked once, see run 1 below;
+  - `integrated.sh` records the writer (path and sha256, or `python services/indexer/main.py`) in `provenance.json`.
+- CI (`services-live-chain.yml`): both jobs (`live`, `integrated`) build the Rust writer with its 1.96.0 toolchain and export `INDEXER_BIN`, so pull requests and pushes run the live-chain and integrated scenarios with the Rust writer as the single writer. A `workflow_dispatch` input `indexer_writer` (`rust` default, `python`) still selects the Python writer. The selected writer and its sha256 go to the step summary and `services-evidence/indexer-writer.txt`.
+- `fb574d2f` (defect found by `integrated.sh`, below): a node without PQ identity that reports another genesis is `wrong_chain`, not `unknown_identity`.
+
+**Local runs** (macOS arm64 unless noted; disposable `postgres:15-alpine`; evidence under the session scratchpad `g5/`):
+
+| Step | Writer binary | Result | Evidence |
+|---|---|---|---|
+| Release-bundle unit tests on the patched tree | — | **118 ran, OK, 40 skipped** (macOS; the skips are Linux-only cases, not passes). CI Linux: see below | `g5-release-tests.log` |
+| `run.sh` + money (`PQ_PAY_BIN` = `pq-pay-docker.sh`, Linux `pq_pay` `62d06e57…`) + browser (`RUN_BROWSER=1`), run 1 | `6c8ab15f…` (code `9427f1ef`, = nested tree at `506a969a`) | **FAIL** at "the indexer did not log its reconnect". `/ready` was ready again 5 s after the node restart; the raw loop re-verifies every 5 s, so its `Verified kaspad source available again` came after the single check. The log was lost with the work dir; the cause is inferred from run 2, whose log shows `Lost the verified kaspad source` → five 5-s waits → `Using kaspad … (epoch 2)` → the marker. Harness fixed (await, 30 s) | `run-money-browser/run.log` |
+| run 2 | same | Not counted: the script was edited while it ran (bash reads scripts incrementally) and the run was stopped | `run-money-browser-2/` |
+| run 3 | same | **FAIL (environment)** in the browser phase: Chromium headless shell not installed on the host. Every earlier step passed, money and reorg included | `run-money-browser-3/run.log` |
+| run 4: `g5/run-live.sh` (`KASPAD_BIN`/`MINER_BIN` = `target/release` `626b0f03…`/`13d16dd8…`, `INDEXER_BIN`, `PQ_PAY_BIN`, `RUN_BROWSER=1`, `LIVE_SHOTS_DIR`, `LIVE_OUTAGE_SHOTS_DIR`) | same | **`== PASS`, exit 0.** Clean backfill, node/SQL oracle, API 12 passed, restart/SIGKILL/restart equal; wrong genesis refused (exit 1, DB unchanged); stored network renamed → refused once, `/ready` 503; busy chain 1,680 blocks in ~90 s (18.7 blocks/s), ready 176/176; node down 30/30 not ready (`source_unavailable`); ready again 2 s after restart, 88/88, resumed from the cursor, 1 stored block re-fetched; **money**: two chained PQ payments (`fce5d534…`, `b285e0d4…`), node = PostgreSQL = REST, indexer SIGKILL + restart equal; **reorg**: node B's heavier branch removes and re-accepts a spend (`b60610b1…`); **browser**: `Browser qualification: 10 passed, 0 skipped, 0 failed, 0 flaky`; `Browser outage: 1 passed` (node, API and socket restarts under one open page) | `run-money-browser-4/run.log`, `keep/` (work-dir logs), `shots/`, `outage/` |
+| **H5** (`LIVE_H4_ARTIFACT`): the genuine `wallet-h4-9e18263106c6…` artifact of master's own Wallet Stage B run 49468640821 (receipt `label` H4, wallet and mining commit `9e182631`, mining run 49468640751; `h4-artifact.sha256` verified), run by `run.sh` in a `linux/amd64` `python:3.11-trixie` container (`--network host`, Rosetta; its `kaspad` needs glibc ≥ 2.38) with the artifact's `kaspad` `273a3cd7…`, Linux `miner-agent` `65adfc1c…` and Linux Rust writer `17738b1e…` (rustc 1.96.0, code = nested tree at `506a969a`), Go 1.24.4, PostgreSQL 15 on host networking. Script: `g5/h5-in-container.sh` | `17738b1e…` | **`== H5 money checkpoint and restart PASS`, `== PASS`, exit 0.** API (H5 subset) 4 passed; `test_live_h4` passed before and after restart/SIGKILL/restart (H3 reward `ab377766…:0`, H4 spend `23b9eeac…`, sink `b9ffba9e…`); wrong genesis and wrong network refused, DB unchanged. **Browser not run in H5** (`RUN_BROWSER` unset: no Chromium/Docker socket in that container) | `h5-run/run.log` |
+| `integrated.sh` run 1: `g5/run-integrated.sh` (three macOS nodes, Linux `kaspa-cli` `ba5e79ad…` built from this tree's root (`= master`), `WALLET_E2E` = this tree's `wallet/e2e`, `PG_TOOLS="docker exec -i …"`) | `6c8ab15f…` | **FAIL** at step "recovery: wrong-chain RPC endpoint refused, restored copy intact" after 38 passed steps, 58/58 tests. The writer refused the simnet endpoint and wrote nothing, but classified it `unknown_identity` (no PQ identity) where the step expects `wrong_chain`. CI run 49484679874 failed the same way. Fixed in `fb574d2f` | `integrated-1/run.log`, `integrated-1/evidence/` |
+| `integrated.sh` run 2 | `331933a5…` (`fb574d2f`) | **`== INTEGRATED PASS`, exit 0: 47 steps, 86 tests executed, 86 passed, 0 failed, 0 skipped.** Three pq-devnet-1 nodes, real PoW, wallet-CLI payments with change, maturity refusal, node B stop/restart on its data, lagging source never used and failover to A, active source C stopped under the running writer and the same process continued on A, partition with a heavier branch (payment removed, then accepted again and counted once), writer SIGKILL, API and socket restarts, `pg_dump` → `pg_restore` and resume on the restored copy, **wrong-chain endpoint refused as `source_wrong_chain`** with the restored copy unchanged and `/ready` 503, wallet backup → clean profile → recovered output pays. `provenance.json` names the writer (`rust`, sha256 `331933a5…`, source `fb574d2f`); `MANIFEST.sha256` verifies | `integrated-2/run.log`, `integrated-2/evidence/` |
+
+**Defect fixed during G5 (`fb574d2f`).** `classify` returned `unknown_identity` for any node without the three PQ identity fields. A simnet node reports its own genesis in `GetServerInfo` (`rpc/service/src/service.rs:1549`) but no PQ chain id. Such a node is now `wrong_chain` when its genesis is not the profile's; without a reported genesis it stays `unknown_identity`, and a PQ node's mismatch keeps the `verify_pq_identity` error. Regression: `test_wrong_genesis_or_network_fails_closed` case 5, which fails with the branch disabled. `cargo test --workspace -- --include-ignored` with PostgreSQL: **160 passed, 0 failed, 0 ignored**; clippy `-D warnings` clean; rustfmt on `manager.rs` only.
+
+**CI with the Rust writer at `506a969a`** (logs inspected; `fb574d2f` is the fix, results for the final head are reported outside this file):
+- Services live-chain qualification run 49484679874: job `live` **success**: `indexer writer: rust b06239e7…`; the rehearsal (`run.sh` with money, reorg and browser) `== PASS`, `Browser qualification: 10 passed`; **H5 with the browser**: `H5_JOIN=PASS (sibling mode; H4 run 48307677962, Mining run 48224576042; exact node/SQL/REST/browser money checkpoint and restart)`, `Browser qualification: 10 passed`. Job `integrated` **failure** at the wrong-chain step, the same `unknown_identity` classification as local run 1 (fixed in `fb574d2f`).
+- Services release bundle run 49484679748: **success** in all five jobs. `release.py build` with `services/bin/qaspa-indexer` (A and B), `REBUILD_COMPARE identical 320/320 files; 0 differ` (the Rust writer rebuilds bit-identically on two runners), clean install from the bundle (RUNBOOK.md), and the closed pilot rehearsal (`pilot.sh`, 3 nodes, restarts, reset; `Indexer loop ready.` from the bundled writer). This is G7 input only; G7 (a sealed bundle cutover, restore and a distinct A→B update) is not claimed.
+- Services Python run 49484679670: **success** (release-bundle tests on Linux, no skips allowed; indexer-rust job).
+- Tests run 49484679750: **failure** in the root `kaspad/tests/newer_db_version.rs` (`newer_db_requires_confirmation_and_preserves_refused_data`: exit status `None` instead of `Some(1)`). The root tree is identical to master `9e182631`, whose Tests run 49468640792 passed; nothing in this branch touches it. Not claimed as a pass; it runs again on the next head.
+
+**Not run / not claimed:**
+- Locally, H5 ran without the browser (no Chromium/Docker socket in the Linux container); H5 with the browser is the CI run above.
+- `pilot.sh` start/restore/reset by hand, a distinct A→B update, the sealed cutover (G7).
+- G4 live pruned/archival and transitional IBD: still **PARTIAL** (PostgreSQL-test evidence only).
+
+### Compose (step 3): not changed
+
+Aligning `services/docker-compose.yml` with `pq-devnet-1` and the single Rust writer is not a small, self-contained change:
+- the `qaspad` service runs `--testnet`; the Rust writer accepts only the trusted profile `pq-devnet-1`, so the node would have to move to `--pq-devnet` (a topology change, I5/I6 owner decision 1: C/N) or a second profile would be needed (C/N);
+- master's own `socket` CI job asserts `--testnet` in Compose ("Testnet Compose keeps the legacy notification path") and an empty socket `EXPECTED_GENESIS_HASH`;
+- `db-filler` sets `ENABLE_STEALTH_INDEXING: "true"` (the Rust writer refuses it, D3), and the explorer is built for `qaspa-testnet`/`kaspatest`.
+
+Compose therefore keeps the Python writer; nothing was changed. It needs the C/N decision first.
+
+### Gate status after G0/G5
+
+| Gate | Status |
+|---|---|
+| G0 | **PASS** on #55's merged baseline; #84 PENDING (no Rust-relevant change, no conflict) |
+| G5 | **PASS locally and in CI with the Rust writer as the single writer**: `run.sh` money + reorg + browser (local run 4, CI), H5 (local Linux without the browser; CI with the browser, `H5_JOIN=PASS`), `integrated.sh` (local run 2 at `fb574d2f`; CI at the new head pending) |
+| G4 | PARTIAL PASS (unchanged; live pruned/archival and transitional IBD not produced) |
+| G7, G8 | NOT RUN (later tasks) |
