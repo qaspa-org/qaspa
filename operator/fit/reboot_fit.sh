@@ -9,9 +9,11 @@
 #                                               publication, before the start and the final record), then its resume
 #   reboot_fit.sh reboot  STATE EVIDENCE        eight rounds on the same guest and disk, each checked after the guest is back:
 #       update-cut  power cut during an update A -> B, right after B's node-bin is placed and the unit switched to it
-#                   (record at switching, before the restart); then the retry finishes it and an update B -> A
-#                   restores the starting point of the next round
-#       switching   `systemctl reboot` with an update A -> B parked at update.stage=switching; then its retry
+#                   (record at switching, before the restart); the boot does not start the unverified B, and the
+#                   retry recovers A (started: the node ran before), the starting point of the next round
+#       switching   `systemctl reboot` with an update A -> B parked at update.stage=switching, the node stopped by the
+#                   operator; the boot does not start B, the retry recovers A and keeps it stopped, then `act start`
+#                   and a new update to B leave update.stage=finalizing
 #       finalizing  `systemctl reboot` with the record at update.stage=finalizing; then the retry finishes it on B
 #       submitted   `systemctl reboot` with a detached restart reserved, not yet taken by its worker (parked)
 #       running     `systemctl reboot` with a detached restart taken by its worker, before its systemctl call (parked)
@@ -280,9 +282,9 @@ reboot)
     ev=$GHOME/reboot-evidence/update-cut; t1=$SECONDS
     power_cut update-cut "$ev" 300 upd-cut switching "${upd_args[@]}"
     g bash "$GHOME/reboot_guest.sh" upd-cut-after "$ev" switching "${upd_args[@]}" || fail "update-cut: guest checks after the power cut failed"
-    cockpit_probe after-update-cut "$A_PAGE" "A: published again by the update B -> A"
+    cockpit_probe after-update-cut "$A_PAGE" "A: kept (B was not installed)"
     echo "[update-cut] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
-    summary "power cut during an update at switching (B's node-bin just placed)" "back in ${BACK} s; B intact and running from the boot, the retry finished the update"
+    summary "power cut during an update at switching (B's node-bin just placed)" "back in ${BACK} s; B intact, not started by the boot; the retry recovered A on the same node DB"
 
     # 1-2. An update A -> B unfinished at the reboot: switching (worker parked), then finalizing (record), each retried.
     for stage in switching finalizing; do
@@ -295,7 +297,8 @@ reboot)
         if [ "$stage" = switching ]; then cockpit_probe after-reboot-update-switching "$A_PAGE" "A: not yet published"
         else cockpit_probe after-reboot-update-finalizing "$PAGE_SHA" "B: published by the finishing retry"; fi
         echo "[update-$stage] round_s=$((SECONDS - t1))" >> "$EVIDENCE/reboot-controller.txt"
-        summary "update interrupted at $stage" "back in ${BACK} s; retry completed, node on sealed B"
+        if [ "$stage" = switching ]; then summary "update interrupted at switching (node stopped by the operator)" "back in ${BACK} s; B not started by the boot; the retry recovered A and kept it stopped; act start ran A; a new update left finalizing"
+        else summary "update interrupted at finalizing" "back in ${BACK} s; B started by the boot; the retry completed, node on sealed B"; fi
     done
 
     # 3-4. An operation parked in flight at a clean reboot.

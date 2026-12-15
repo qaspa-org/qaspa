@@ -13,12 +13,15 @@
 #   upd-cut|upd-cut-after EVIDENCE switching A_COMMIT A_SEAL A_KASPAD B_TAR B_SEAL B_COMMIT B_KASPAD
 #        power cut during an update A -> B paused (pause:switched) right after B's node-bin was placed, the record
 #        saved at `switching` and B's unit rendered and loaded, before the restart. After it: canary lost, B's node-bin
-#        intact, the boot runs sealed B, record and status at switching, the cut operation uncertain; the retry with a
-#        new ID finishes the update; then an update B -> A restores the starting point of the next rounds.
+#        intact, the boot does not start the unverified B (the unit's activation check skips it; review of 980e75e2),
+#        record and status at switching, the cut operation uncertain; the retry with a new ID recovers A on the same
+#        node DB (the node ran before: A started and verified), which is the starting point of the next rounds.
 #   upd-before|upd-after EVIDENCE STAGE A_COMMIT A_SEAL A_KASPAD B_TAR B_SEAL B_COMMIT B_KASPAD
-#        STAGE `switching`: an update A -> B submitted detached, its worker parked at `switched` (test-only pause); after
-#        the reboot the unfinished update is reported, a reinstall is refused, and the retry resumes it (its publication
-#        failed on purpose with the test-only QASPA_OPERATOR_FAULT=publish-cockpit, which leaves the record at finalizing).
+#        STAGE `switching`: the node stopped by the operator, then an update A -> B submitted detached, its worker
+#        parked at `switched` (test-only pause); after the reboot the boot skips the unverified B, the unfinished update
+#        is reported, a reinstall is refused, the retry recovers A and keeps it stopped (the operator's intent), an
+#        explicit start runs A, and a new update to B (its publication failed on purpose with the test-only
+#        QASPA_OPERATOR_FAULT=publish-cockpit) leaves the record at finalizing.
 #        STAGE `finalizing`: the reboot with the record at finalizing; after it the same checks, then the retry finishes
 #        the update and the record, the unit and the running executable all name B.
 #   before|after EVIDENCE COMMIT KASPAD_SHA STAGE   a finished operation, the recorded state, and one operation in flight
@@ -470,6 +473,26 @@ upd-before | upd-after | upd-cut | upd-cut-after)
             || fail "$1: same-A reinstall during the unfinished update: exit $code $out"
         pass "$1: same-A reinstall is refused (exit 3, '$(cut -c1-110 <<<"${msg# }")…'); unit, record and invocation unchanged"
     }
+    # Review of 980e75e2 (C/N, option 2): the boot after a reboot that interrupted `switching` does not start the
+    # unverified B. The enabled unit is B's; its activation check skips the start: inactive, Result=exec-condition, no
+    # main process, no restart, no "Started" line, and the reason in this boot's journal.
+    boot_skipped() { # NAME
+        local deadline=$((SECONDS + 300)) journal started
+        until [ "$(prop Result)" = exec-condition ] && [ "$(prop ActiveState)" = inactive ] && [ -z "$(prop Job)" ]; do
+            [ $SECONDS -lt $deadline ] || break
+            sleep 1
+        done
+        journal=$(sudo -n journalctl -b -u "$UNIT" -o cat --no-pager | tail -n 30)
+        echo "$journal" > "$EVIDENCE/journal-$1.txt"
+        [ "$(prop UnitFileState)" = enabled ] && [ "$(prop ActiveState)" = inactive ] && [ "$(prop Result)" = exec-condition ] \
+            && [ "$(prop MainPID)" = 0 ] && [ "$(prop NRestarts)" = 0 ] && [ "$(unit_kaspad)" = "$B_BIN/kaspad" ] \
+            || fail "$1: the boot did not skip the unverified B: $(prop UnitFileState) $(prop ActiveState), Result $(prop Result), MainPID $(prop MainPID), restarts $(prop NRestarts), unit starts $(unit_kaspad); journal: $journal"
+        started=no; grep -q '^Started ' <<<"$journal" && started=yes
+        [[ "$journal" == *"interrupted by a reboot"* ]] && [[ "$journal" == *"Skipped due to"* ]] && [ "$started" = no ] \
+            || fail "$1: this boot's journal lacks the activation check's reason or the skip, or shows a start: $journal"
+        ! pgrep -f "^$B_BIN/kaspad" >/dev/null || fail "$1: a kaspad from $B_BIN runs"
+        pass "$1: the boot skipped the unverified B (enabled unit starts $B_BIN/kaspad; inactive, Result=exec-condition, MainPID 0, 0 restarts, no Started line; journal: switch interrupted by a reboot)"
+    }
     # Power cut during an update at `switching` (STAGE switching): A's helper paused right after B's node-bin was
     # placed, the record saved at `switching` and B's unit rendered and loaded, before the restart onto B.
     if [ "$MODE" = upd-cut ]; then
@@ -503,19 +526,11 @@ upd-before | upd-after | upd-cut | upd-cut-after)
         fs_recovery
         canary_check update
         node_bin_intact "update cut" "$B_BIN" "$B_KASPAD"
-        wait_ready after-boot-cut 300
-        [ "$(prop UnitFileState)" = enabled ] && [ "$(prop ActiveState)/$(prop SubState)" = active/running ] \
-            && [ "$(prop InvocationID)" != "$(b invocation)" ] && [ "$(prop NRestarts)" = 0 ] \
-            || fail "$UNIT after the cut: $(prop UnitFileState) $(prop ActiveState)/$(prop SubState), invocation $(prop InvocationID) (before $(b invocation)), restarts $(prop NRestarts)"
-        runs=$(which_runs after-boot-cut)
-        [ "$runs" = B ] || fail "after the cut the boot started $runs; the unit switched before the cut starts B"
+        boot_skipped after-boot-cut
         unfinished after-boot-cut switching
         [ "$(sudo -n cat "$MARKER")" = "$(b marker)" ] && [ "$(rsha "$NODE_ENV")" = "$(b node_env_sha)" ] \
             || fail "data marker or node.env changed across the cut"
-        st=$(cat "$EVIDENCE/status-after-boot-cut.json")
-        [ "$(field chain.dag.sink <<<"$st")" = "$(b sink)" ] && [ "$(field chain.dag.virtual_daa_score <<<"$st")" = "$(b daa)" ] \
-            || fail "chain data: sink $(field chain.dag.sink <<<"$st") DAA $(field chain.dag.virtual_daa_score <<<"$st"), before the cut $(b sink) DAA $(b daa)"
-        pass "after the cut the boot started $UNIT (new invocation, 0 restarts) on sealed B from the placed node-bin ($(exe_path)); record and status: A at update stage switching to B; chain sink $(b sink) at DAA $(b daa) kept"
+        pass "after the cut: record and status A at update stage switching to B; data marker and node.env kept"
         sudo -n cp "$OPS" "$EVIDENCE/operations-after-boot.json"
         x=$(cutv op)
         store_check "$EVIDENCE/operations-before-cut.json" "$EVIDENCE/operations-after-boot.json" "$x" "$x"
@@ -524,31 +539,25 @@ upd-before | upd-after | upd-cut | upd-cut-after)
         [ "$OP_CODE" = 5 ] && [ "$(field operation.state <<<"$OP_OUT")" = uncertain ] && [ "$(field operation.message <<<"$OP_OUT")" = "$want" ] \
             && [ "$(field operation.boot_id <<<"$OP_OUT")" = "$(b boot_id)" ] || fail "update $x after the cut: exit $OP_CODE $OP_OUT"
         pass "the update cut at switched is uncertain (exit 5) bound to the previous boot: \"$want\""
-        # The documented path: the update to B again with a new ID resumes from the recorded stage (RUNBOOK §9, README §5).
+        # The documented path after a reboot (README §5): the update to B again with a new ID recovers A on the same node
+        # DB; the node ran before the switch and the unit is enabled, so A is started and verified.
         y=$(new_id)
         run sudo -n "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$y"
         echo "$out" > "$EVIDENCE/update-retry-after-cut.json"
-        [ "$code" = 0 ] && [ "$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = final/succeeded ] \
-            && [[ "$(field operation.message <<<"$out")" != *differs* ]] || fail "update retry $y after the cut: exit $code $out"
+        msg=$(field operation.message <<<"$out")
+        [ "$code" = 1 ] && [ "$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = final/failed ] \
+            && [[ "$msg" == *"B $B_COMMIT was not installed"*"interrupted by a reboot"*"so A is started"* ]] \
+            && [[ "$msg" == *"A restored"*"sealed kaspad running, identity match; update transition cleared"* ]] \
+            || fail "update retry $y after the cut: exit $code $out"
         wait_ready after-retry-cut 120
-        r=$(rec)
-        [ "$(field artifact.commit <<<"$r")" = "$B_COMMIT" ] && [ "$(field previous_artifact.commit <<<"$r")" = "$A_COMMIT" ] \
-            && [ -z "$(field update <<<"$r")" ] || fail "record after the retry: $r"
-        [ "$(readlink -f "$H")" = "$B_BIN/qaspa-operator" ] && [ "$(which_runs after-retry-cut)" = B ] \
+        r=$(rec); st=$(cat "$EVIDENCE/status-after-retry-cut.json")
+        [ "$(field artifact.commit <<<"$r")" = "$A_COMMIT" ] && [ -z "$(field update <<<"$r")" ] && [ -z "$(field install.update <<<"$st")" ] \
+            || fail "record after the retry: $r"
+        [ "$(readlink -f "$H")" = "$A_BIN/qaspa-operator" ] && [ "$(which_runs after-retry-cut)" = A ] \
             || fail "after the retry: helper link $(readlink -f "$H"), running $(exe_path)"
-        ! sudo -n test -e "/var/lib/qaspa-operator/staging/$B_COMMIT" || fail "staging for B left behind"
-        pass "retry $y finished the update after the cut: '$(field operation.message <<<"$out" | cut -c1-140)'; record B with previous A and no update, helper link B, sealed B running"
-        # Back to A for the rounds that start from A: the update B -> A (A's node-bin is already placed; it is verified).
-        z=$(new_id)
-        run sudo -n "$H" update --artifact "$HOME/qaspa-node-role-$A_COMMIT.tar" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" --op-id "$z"
-        echo "$out" > "$EVIDENCE/update-back-to-a.json"
-        [ "$code" = 0 ] && [ "$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = final/succeeded ] \
-            || fail "update B -> A ($z) to restore the starting point: exit $code $out"
-        wait_ready back-to-a 120
-        r=$(rec)
-        [ "$(field artifact.commit <<<"$r")" = "$A_COMMIT" ] && [ -z "$(field update <<<"$r")" ] && [ "$(readlink -f "$H")" = "$A_BIN/qaspa-operator" ] \
-            && [ "$(which_runs back-to-a)" = A ] || fail "after the update B -> A: record $r, helper link $(readlink -f "$H"), running $(exe_path)"
-        pass "update B -> A ($z) restored the starting point for the next rounds: record A with no update, helper link A, sealed A running"
+        [ "$(field chain.dag.sink <<<"$st")" = "$(b sink)" ] && [ "$(field chain.dag.virtual_daa_score <<<"$st")" = "$(b daa)" ] \
+            || fail "chain data: sink $(field chain.dag.sink <<<"$st") DAA $(field chain.dag.virtual_daa_score <<<"$st"), before the cut $(b sink) DAA $(b daa)"
+        pass "retry $y recovered A after the cut (final/failed, exit 1: '$(cut -c1-150 <<<"$msg")…'): record A with no update, helper link A, sealed A running from the restored unit; chain sink $(b sink) at DAA $(b daa) kept"
         exit 0
     fi
     if [ "$MODE" = upd-before ]; then
@@ -566,6 +575,10 @@ upd-before | upd-after | upd-cut | upd-cut-after)
         echo "unit_exec=$(unit_kaspad)" >> "$STATE"
         sudo -n cp "$INSTANCE" "$EVIDENCE/instance-before.json"
         if [ "$STAGE" = switching ]; then
+            # The operator stops the node before the update (review of 980e75e2: the recovery after the reboot keeps it).
+            run sudo -n "$H" act stop --op-id "$(new_id)"
+            [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(prop ActiveState)" = inactive ] \
+                || fail "act stop before the update: exit $code $out"
             x=$(new_id); worker=qaspa-operator-op-$x.service
             # The worker is parked by the test-only fault hook at `switched` (record at switching, B's node-bin placed,
             # B's unit rendered and loaded, before the restart): deterministic, no race against the worker.
@@ -579,14 +592,16 @@ upd-before | upd-after | upd-cut | upd-cut-after)
                 sleep 0.2
             done
             frozen=$(systemctl show "$worker" -p MainPID --value)
-            [ "$(rec | field update.stage)" = switching ] || fail "worker parked at switched but the record says $(rec | field update)"
+            [ "$(rec | field update.stage)/$(rec | field update.was_running)" = switching/False ] \
+                || fail "worker parked at switched but the record says $(rec | field update)"
             op_view "$x"; echo "$OP_OUT" > "$EVIDENCE/update-at-reboot.json"
             [ "$OP_CODE" = 0 ] && [ "$(field operation.state <<<"$OP_OUT")" = pending ] \
                 || fail "update $x was not in flight when frozen at switching (the interruption was not exercised): exit $OP_CODE $OP_OUT"
             { echo "x=$x"; echo "x_worker=$worker"; echo "x_op=$(field operation <<<"$OP_OUT")"; echo "unit_exec_at_reboot=$(unit_kaspad)"; } >> "$STATE"
             sudo -n cp "$INSTANCE" "$EVIDENCE/instance-at-reboot.json"
             sudo -n cp "$OPS" "$EVIDENCE/operations-at-reboot.json"
-            pass "update $x A ${A_COMMIT:0:7} -> B ${B_COMMIT:0:7} in flight: record at update.stage=switching, worker $worker parked at switched (pid $frozen, test-only pause), operation pending; installed unit then starts $(unit_kaspad), running $(exe_path)"
+            [ "$(prop ActiveState)" = inactive ] || fail "the stopped node was started by the update: $(prop ActiveState)"
+            pass "update $x A ${A_COMMIT:0:7} -> B ${B_COMMIT:0:7} in flight with the node stopped by the operator: record at update.stage=switching (was_running false), worker $worker parked at switched (pid $frozen, test-only pause), operation pending; installed unit then starts $(unit_kaspad), nothing running"
         else
             sudo -n cp "$OPS" "$EVIDENCE/operations-at-reboot.json"
             pass "record at update.stage=finalizing (A recorded, B running verified): $(grep -E '^(boot_id|invocation|exe_path|daa|sink)=' "$STATE" | tr '\n' ' ')"
@@ -596,18 +611,25 @@ upd-before | upd-after | upd-cut | upd-cut-after)
 
     # upd-after
     same_guest
-    wait_ready "after-boot-$STAGE" 300
-    [ "$(prop UnitFileState)" = enabled ] && [ "$(prop ActiveState)/$(prop SubState)" = active/running ] \
-        && [ "$(prop InvocationID)" != "$(b invocation)" ] && [ "$(prop NRestarts)" = 0 ] \
-        || fail "$UNIT after the reboot: $(prop UnitFileState) $(prop ActiveState)/$(prop SubState), invocation $(prop InvocationID) (before $(b invocation)), restarts $(prop NRestarts)"
-    runs=$(which_runs after-boot)
-    unfinished "after-boot-$STAGE" "$STAGE"
-    [ "$(sudo -n cat "$MARKER")" = "$(b marker)" ] && [ "$(rsha "$NODE_ENV")" = "$(b node_env_sha)" ] \
-        || fail "data marker or node.env changed across the reboot"
-    st=$(cat "$EVIDENCE/status-after-boot-$STAGE.json")
-    [ "$(field chain.dag.sink <<<"$st")" = "$(b sink)" ] && [ "$(field chain.dag.virtual_daa_score <<<"$st")" = "$(b daa)" ] \
-        || fail "chain data: sink $(field chain.dag.sink <<<"$st") DAA $(field chain.dag.virtual_daa_score <<<"$st"), before the reboot $(b sink) DAA $(b daa)"
-    pass "$UNIT enabled, active from the boot (new invocation, 0 restarts), running sealed $runs ($(exe_path)), which the installed unit starts; chain sink $(b sink) at DAA $(b daa) kept"
+    if [ "$STAGE" = switching ]; then
+        boot_skipped "after-boot-$STAGE"
+        unfinished "after-boot-$STAGE" "$STAGE"
+        [ "$(sudo -n cat "$MARKER")" = "$(b marker)" ] && [ "$(rsha "$NODE_ENV")" = "$(b node_env_sha)" ] \
+            || fail "data marker or node.env changed across the reboot"
+    else
+        wait_ready "after-boot-$STAGE" 300
+        [ "$(prop UnitFileState)" = enabled ] && [ "$(prop ActiveState)/$(prop SubState)" = active/running ] \
+            && [ "$(prop InvocationID)" != "$(b invocation)" ] && [ "$(prop NRestarts)" = 0 ] \
+            || fail "$UNIT after the reboot: $(prop UnitFileState) $(prop ActiveState)/$(prop SubState), invocation $(prop InvocationID) (before $(b invocation)), restarts $(prop NRestarts)"
+        runs=$(which_runs after-boot)
+        unfinished "after-boot-$STAGE" "$STAGE"
+        [ "$(sudo -n cat "$MARKER")" = "$(b marker)" ] && [ "$(rsha "$NODE_ENV")" = "$(b node_env_sha)" ] \
+            || fail "data marker or node.env changed across the reboot"
+        st=$(cat "$EVIDENCE/status-after-boot-$STAGE.json")
+        [ "$(field chain.dag.sink <<<"$st")" = "$(b sink)" ] && [ "$(field chain.dag.virtual_daa_score <<<"$st")" = "$(b daa)" ] \
+            || fail "chain data: sink $(field chain.dag.sink <<<"$st") DAA $(field chain.dag.virtual_daa_score <<<"$st"), before the reboot $(b sink) DAA $(b daa)"
+        pass "$UNIT enabled, active from the boot (new invocation, 0 restarts), running sealed $runs ($(exe_path)), which the installed unit starts; chain sink $(b sink) at DAA $(b daa) kept"
+    fi
     sudo -n cp "$OPS" "$EVIDENCE/operations-after-boot.json"
     st=$("$H" status)
     if [ "$STAGE" = switching ]; then
@@ -629,20 +651,43 @@ upd-before | upd-after | upd-cut | upd-cut-after)
         [ "$(systemctl show "$(b x_worker)" -p ActiveState --value)" != active ] || fail "worker $(b x_worker) is active after the reboot"
         pass "repeating update $x returns existing (exit 5) and runs nothing; its worker unit is gone"
         reinstall_refused after-boot-switching
-        # The retry with a new ID resumes from the recorded stage and the actual unit. Its publication fails on purpose
-        # (test-only fault), which leaves the record at finalizing for the next round.
+        # The retry with a new ID recovers A on the same node DB (README §5) and keeps the operator's stopped intent: A's
+        # unit restored and loaded, nothing started, the transition cleared.
         y=$(new_id)
-        run sudo -n env QASPA_OPERATOR_FAULT=publish-cockpit "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$y"
+        run sudo -n "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$y"
         echo "$out" > "$EVIDENCE/update-retry.json"
+        msg=$(field operation.message <<<"$out")
+        [ "$code" = 1 ] && [ "$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = final/failed ] \
+            && [[ "$msg" == *"B $B_COMMIT was not installed"*"interrupted by a reboot"*"restored but not started"* ]] \
+            && [[ "$msg" == *"A's unit installed and loaded, nothing running; update transition cleared"* ]] \
+            || fail "retry $y from switching after the reboot: exit $code $out"
+        r=$(rec)
+        [ "$(field artifact.commit <<<"$r")" = "$A_COMMIT" ] && [ -z "$(field update <<<"$r")" ] && [ "$(unit_kaspad)" = "$A_BIN/kaspad" ] \
+            && [[ "$(prop ExecStart)" == *"path=$A_BIN/kaspad "* ]] && [ "$(prop ActiveState)" = inactive ] && [ "$(prop MainPID)" = 0 ] \
+            && [ "$(readlink -f "$H")" = "$A_BIN/qaspa-operator" ] \
+            || fail "after the recovery: record $r, unit starts $(unit_kaspad), loaded $(prop ExecStart), $(prop ActiveState), MainPID $(prop MainPID)"
+        pass "retry $y recovered A and kept the operator's stopped intent (final/failed, exit 1: '$(cut -c1-150 <<<"$msg")…'): record A with no update, A's unit installed and loaded, nothing running, helper link A"
+        run sudo -n "$H" act start --op-id "$(new_id)"
+        [ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] || fail "act start of the recovered A: exit $code $out"
+        wait_ready after-start 120
+        st=$(cat "$EVIDENCE/status-after-start.json")
+        [ "$(which_runs after-start)" = A ] && [ "$(field chain.dag.sink <<<"$st")" = "$(b sink)" ] \
+            && [ "$(field chain.dag.virtual_daa_score <<<"$st")" = "$(b daa)" ] \
+            || fail "after act start: running $(exe_path), sink $(field chain.dag.sink <<<"$st") DAA $(field chain.dag.virtual_daa_score <<<"$st"), before the reboot $(b sink) DAA $(b daa)"
+        pass "the operator's act start runs sealed A from the recorded node-bin; chain sink $(b sink) at DAA $(b daa) kept"
+        # A new update to B, its publication failed on purpose (test-only fault): the record at finalizing for the next round.
+        w=$(new_id)
+        run sudo -n env QASPA_OPERATOR_FAULT=publish-cockpit "$H" update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$w"
+        echo "$out" > "$EVIDENCE/update-to-finalizing.json"
         [ "$code" = 1 ] && [ "$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = final/failed ] \
             && [[ "$(field operation.message <<<"$out")" == *"runs verified"*"injected fault at publish-cockpit"* ]] \
-            || fail "retry $y from switching (publication fault injected): exit $code $out"
-        wait_ready after-retry 120
-        [ "$(which_runs after-retry)" = B ] || fail "after the retry B's sealed kaspad does not run"
-        unfinished after-retry finalizing
+            || fail "update $w to B (publication fault injected): exit $code $out"
+        wait_ready after-update 120
+        [ "$(which_runs after-update)" = B ] || fail "after the update B's sealed kaspad does not run"
+        unfinished after-update finalizing
         [ "$(readlink -f "$H")" = "$A_BIN/qaspa-operator" ] || fail "the helper link moved despite the publication fault: $(readlink -f "$H")"
-        echo "y=$y" > "$UPD"
-        pass "retry $y resumed the update from switching: B verified and running ($(exe_path), sealed sha256), publication failed on purpose (QASPA_OPERATOR_FAULT=publish-cockpit, test-only): final/failed, record on A at stage finalizing, helper link still A"
+        echo "y=$w" > "$UPD"
+        pass "update $w: B verified and running ($(exe_path), sealed sha256), publication failed on purpose (QASPA_OPERATOR_FAULT=publish-cockpit, test-only): final/failed, record on A at stage finalizing, helper link still A"
         exit 0
     fi
 
