@@ -378,6 +378,9 @@ class ResetDatabaseOwnership(unittest.TestCase):
     def test_writer_lock_id_is_the_indexers(self):
         source = (HERE.parent / "indexer" / "dbsession.py").read_text()
         self.assertRegex(source, r"\nWRITER_LOCK_ID = 0x7161737061_00\n")
+        # the installed writer (services/bin/qaspa-indexer) is the Rust one: the same lock, so reset still excludes it
+        rust = (HERE.parent / "indexer" / "rust" / "database" / "src" / "client.rs").read_text()
+        self.assertRegex(rust, r"\npub const WRITER_LOCK_ID: i64 = 0x7161737061_00;\n")
         self.assertIn(f"WRITER_LOCK_ID={WRITER_LOCK_ID}\n", (HERE / "pilot.sh").read_text())
 
     def test_unused_database_is_named_in_the_confirmation_and_emptied(self):

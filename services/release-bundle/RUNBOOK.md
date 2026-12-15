@@ -233,7 +233,7 @@ psql "$DATABASE_URL" -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 load_services_env
-start_service indexer "$B/services/indexer" "$PY_INDEXER" main.py
+start_service indexer "$B/services/indexer" "$B/services/bin/qaspa-indexer" --log-no-color
 wait_until 60 "indexer genesis check" grep -q 'Node has the expected genesis' "$LOGS/indexer.log"
 ```
 
@@ -392,7 +392,7 @@ Supported paths only:
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 set -a; . "$QASPA_HOME/services.restore.env"; set +a
-start_service indexer-restored "$B/services/indexer" "$PY_INDEXER" main.py
+start_service indexer-restored "$B/services/indexer" "$B/services/bin/qaspa-indexer" --log-no-color
 (cd "$B/services/indexer" && INDEXER_LIVE_RPC=$NODE_RPC "$PY_INDEXER" -c \
     'from tests import live_check; live_check.wait_caught_up(timeout=600)')
 stop_service indexer-restored
