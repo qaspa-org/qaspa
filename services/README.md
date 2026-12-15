@@ -57,9 +57,11 @@ make test-unit
 make build
 ```
 
-From the repository root, validate the shared development configuration before starting it:
+From the repository root, validate the shared development configuration before starting it. The indexer refuses to start without the Genesis hash of the network the `qaspad` service runs, so Compose requires it as an input:
 
 ```sh
+# Replace the placeholder with the 64 lowercase hex Genesis hash of the network qaspad runs:
+export EXPECTED_GENESIS_HASH='REPLACE_WITH_GENESIS_HASH'
 docker compose -f services/docker-compose.yml config --quiet
 docker compose -f services/docker-compose.yml up --build
 ```

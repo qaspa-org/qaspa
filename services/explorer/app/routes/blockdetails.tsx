@@ -1,107 +1,66 @@
-import { useQuery } from "@tanstack/react-query";
-
-import { displayAcceptance } from "../Accepted";
-import Coinbase from "../Coinbase";
 import ErrorMessage from "../ErrorMessage";
 import KasLink from "../KasLink";
 import LoadingMessage from "../LoadingMessage";
 import PageTable from "../PageTable";
-import Tooltip, { TooltipDisplayMode } from "../Tooltip";
 import { getBlockViewTags } from "../api/qaspa-api-client";
-import ArrowRight from "../assets/arrow-right.svg";
 import Box from "../assets/box.svg";
-import Info from "../assets/info.svg";
+import { Amount } from "../components/Amount";
+import { Field, Fields, Section } from "../components/Fields";
+import { AcceptanceTag, Tag, Tags, TxKindTag } from "../components/Tag";
 import { useBlockById } from "../hooks/useBlockById";
 import { useTransactionsSearch } from "../hooks/useTransactionsSearch";
-import { useVirtualChainBlueScore } from "../hooks/useVirtualChainBlueScore";
-import FooterHelper from "../layout/FooterHelper";
+import { STAGE_A_PRIVACY, txKind } from "../utils/qaspa";
+import { parseSompi } from "../utils/sompi";
 import type { Route } from "./+types/blockdetails";
+import { useQuery } from "@tanstack/react-query";
 import dayjs from "dayjs";
-import localeData from "dayjs/plugin/localeData";
 import localizedFormat from "dayjs/plugin/localizedFormat";
 import relativeTime from "dayjs/plugin/relativeTime";
-import numeral from "numeral";
-import React, { useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router";
-import { formatSompi, parseSompi } from "../utils/sompi";
 
-dayjs().locale("en");
 dayjs.extend(relativeTime);
-dayjs.extend(localeData);
 dayjs.extend(localizedFormat);
 
 export async function loader({ params }: Route.LoaderArgs) {
-  const blockId = params.blockId;
-  return { blockId };
+  return { blockId: params.blockId };
 }
 
 export function meta({ params }: Route.LoaderArgs) {
   return [
-    { title: `Kaspa Block ${params.blockId} | Kaspa Explorer` },
-    {
-      name: "description",
-      content: "View Kaspa block details. Check transactions, miner, block hash, confirmations, and DAG links.",
-    },
-    { name: "keywords", content: "Kaspa block, blockchain explorer, block details, miner, DAG, transactions" },
+    { title: `Block ${params.blockId} | Qaspa Explorer` },
+    { name: "description", content: "Qaspa block: time, scores, BlockDAG links and transactions." },
   ];
 }
 
+const BlockList = ({ hashes, empty }: { hashes?: string[]; empty: string }) =>
+  hashes?.length ? (
+    hashes.map((h) => (
+      <div key={h}>
+        <KasLink linkType="block" link mono to={h} />
+      </div>
+    ))
+  ) : (
+    <span className="text-gray-500 dark:text-gray-400">{empty}</span>
+  );
+
 export default function Blocks({ loaderData }: Route.ComponentProps) {
   const { data: block, isLoading, isError } = useBlockById(loaderData.blockId);
-
-  // Fetch stealth outputs for this block
+  // Stage A only: stealth outputs of this block
   const { data: stealthData } = useQuery({
     queryKey: ["block-view-tags", loaderData.blockId],
     queryFn: () => getBlockViewTags(loaderData.blockId),
-    enabled: !!loaderData.blockId,
+    enabled: STAGE_A_PRIVACY && !!loaderData.blockId,
   });
-
-  const stealthOutputsCount = stealthData?.total_count ?? 0;
-
   const transactionIds = block?.verboseData.transactionIds || [];
-
-  const { data: blockTransactions = [], refetch: fetchTransactions } = useTransactionsSearch(
+  const { data: blockTransactions = [] } = useTransactionsSearch(
     transactionIds,
     "",
     "light",
     transactionIds.length > 0,
   );
 
-  const { virtualChainBlueScore } = useVirtualChainBlueScore();
-  const refetchCountRef = useRef(0);
-  const MAX_REFETCH_ATTEMPTS = 5;
-
-  const getTxById = useCallback((txId: string) => {
-    return blockTransactions.find((tx) => tx.transaction_id === txId);
-  }, [blockTransactions]);
-
-  // Reset refetch count when block changes
-  useEffect(() => {
-    refetchCountRef.current = 0;
-  }, [loaderData.blockId]);
-
-  useEffect(() => {
-    if (blockTransactions.length > 0 && refetchCountRef.current < MAX_REFETCH_ATTEMPTS) {
-      const cntNotAccepted = blockTransactions.filter((tx) => !tx.is_accepted).length;
-
-      if (cntNotAccepted > 0) {
-        const timeoutRefetch = setTimeout(() => {
-          refetchCountRef.current += 1;
-          fetchTransactions();
-        }, 2000);
-        return () => {
-          clearTimeout(timeoutRefetch);
-        };
-      }
-    }
-  }, [blockTransactions, fetchTransactions]);
-
-  const blockTime = dayjs(Number(block?.header?.timestamp || 0));
-  if (isLoading) {
-    return <LoadingMessage>Loading block</LoadingMessage>;
-  }
-
-  if (isError) {
+  if (isLoading) return <LoadingMessage>Loading block</LoadingMessage>;
+  if (isError || !block) {
     return (
       <ErrorMessage>
         Unable to load a block with hash
@@ -110,226 +69,136 @@ export default function Blocks({ loaderData }: Route.ComponentProps) {
     );
   }
 
-  const getAddressFromInput = (input: { previous_outpoint_address?: string; previous_outpoint_hash: string; previous_outpoint_index: string }) => {
-    if (input.previous_outpoint_address) {
-      return <KasLink linkType={"address"} to={input.previous_outpoint_address} shorten link mono />;
-    }
-    return (
-      <>
-        <KasLink linkType={"transaction"} to={input.previous_outpoint_hash} shorten link mono />
-        {` #${input.previous_outpoint_index}`}
-      </>
-    );
-  };
+  const blockTime = dayjs(Number(block.header.timestamp || 0));
+  const stealthCount = stealthData?.total_count ?? 0;
+
   return (
     <>
-      <div className="grid w-full grid-cols-1 gap-x-18 gap-y-2 rounded-4xl bg-white dark:bg-slate-800 p-4 text-left text-nowrap text-black dark:text-gray-100 sm:grid-cols-[auto_1fr] sm:p-8">
-        <div className="flex flex-row items-center text-2xl sm:col-span-2">
-          <Box className="mr-2 h-8 w-8" />
-          Blocks details
+      <div className="flex w-full flex-col gap-y-4 rounded-4xl bg-white p-4 text-left text-black sm:p-8 dark:bg-slate-800 dark:text-gray-100">
+        <div className="flex flex-wrap items-center gap-2 text-2xl">
+          <Box className="h-8 w-8 dark:fill-gray-200" />
+          <span>Block</span>
+          <Tags>
+            {block.verboseData.isChainBlock ? (
+              <Tag tone="ok" tip="This block is on the selected chain and accepts the transactions of its merge set.">
+                Chain block
+              </Tag>
+            ) : (
+              <Tag tone="neutral" tip="This block is not on the selected chain; a chain block merges it.">
+                Not a chain block
+              </Tag>
+            )}
+          </Tags>
         </div>
-        <div className="mt-4 text-black dark:text-gray-100 sm:col-span-2">Main information</div>
-        <FieldName
-          name="Block Hash"
-          infoText="A unique identifier for this block, generated by hashing its contents."
-        />
-        <FieldValue value={<KasLink linkType="block" copy to={loaderData.blockId} />} />
-        <FieldName name="Blue score" infoText="Amount of the blue blocks so far." />
-        <FieldValue value={block?.header.blueScore} />
-        <FieldName name="Bits" infoText="Number of bits in the block." />
-        <FieldValue value={block?.header.bits} />
-        <FieldName name="Timestamp" infoText="The time when the block was created, set by the miner." />
-        <FieldValue
-          value={
-            <div className="flex flex-col">
-              <span>{blockTime.fromNow()}</span>
-              <span className="text-gray-500 dark:text-gray-400">{blockTime.format("ll LTS")}</span>
-            </div>
-          }
-        />
-        <FieldName name="Version" infoText="Version of the block template." />
-        <FieldValue value={block?.header.version} />
-        <FieldName name="Is chain block" infoText="Indicates if this block is a part of the virtual chain." />
-        <FieldValue value={block?.verboseData.isChainBlock ? "Yes" : "No"} />
-        {/*horizontal rule*/}
-        <div className={`my-4 h-[1px] bg-gray-100 dark:bg-slate-700 sm:col-span-2`} />
-        <div className="text-black dark:text-gray-100 sm:col-span-2">Connections</div>
-        <FieldName name="Parents" infoText="Displays the parents of this block in the BlockDAG." />
-        <FieldValue
-          value={block?.header.parents?.[0]?.parentHashes?.map((parentHash) => (
-            <div key={parentHash}>
-              <KasLink linkType="block" link to={`${parentHash}`} mono />
-            </div>
-          )) ?? "No parents"}
-        />
-        <FieldName name="Children" infoText="Displays the children of this block in the BlockDAG." />
-        <FieldValue
-          value={block?.verboseData.childrenHashes.map((child) => (
-            <div key={child}>
-              <KasLink linkType="block" link to={`${child}`} mono />
-            </div>
-          ))}
-        />
-        <div className={`my-4 h-[1px] bg-gray-100 dark:bg-slate-700 sm:col-span-2`} />
-        <div className="text-black dark:text-gray-100 sm:col-span-2">Merkle and UTXO data</div>
-        <FieldName name="Merkle root" infoText="A cryptographic hash that represents all transactions in the block." />
-        <FieldValue value={block?.header.hashMerkleRoot} />
-        <FieldName name="Accepted merkle root" infoText="Acceptance merkle root, used to verify the block." />
-        <FieldValue value={block?.header.acceptedIdMerkleRoot} />
-        <FieldName name="UTXO commitment" infoText="The block commitment to the UTXO set, used to verify the block." />
-        <FieldValue value={block?.header.utxoCommitment} />
-        <div className={`my-4 h-[1px] bg-gray-100 dark:bg-slate-700 sm:col-span-2`} />
-        <div className="flex flex-row items-start text-black dark:text-gray-100 sm:col-span-2">Difficulty and computation</div>
-        <FieldName name="Nonce" infoText="A random number used to generate the block hash." />
-        <FieldValue value={block?.header.nonce} />
-        <FieldName name="DAA score" infoText="The count of all blocks ( red and blue ) in the network." />
-        <FieldValue value={block?.header.daaScore} />
-        <FieldName name="Blue work" infoText="The cumulative proof-of-work of all blue blocks." />
-        <FieldValue value={block?.header.blueWork} />
-        <div className={`my-4 h-[1px] bg-gray-100 dark:bg-slate-700 sm:col-span-2`} />
-        <div className="text-black dark:text-gray-100 sm:col-span-2">Additional data</div>
-        <FieldName
-          name="Pruning point"
-          infoText="A reference block in the past of the BlockDAG, used to prune previous data."
-        />
-        <FieldValue value={<KasLink linkType="block" link to={block?.header.pruningPoint || ""} />} />
-        {block?.extra?.minerInfo && (
-          <>
-            <FieldName
-              name="Miner info"
-              infoText="Miner address and free text field filled by the miner of this block."
-            />
-            <FieldValue
-              value={
-                <>
-                  <div className="text-link">
-                    <Link to={`/addresses/${block.extra.minerAddress}`}>{block.extra.minerAddress}</Link>
-                  </div>
-                  <div className="text-gray-500 dark:text-gray-400">{block.extra.minerInfo}</div>
-                </>
-              }
-            />
-          </>
-        )}
-        {stealthOutputsCount > 0 && (
-          <>
-            <div className={`my-4 h-[1px] bg-gray-100 dark:bg-slate-700 sm:col-span-2`} />
-            <div className="flex items-center gap-2 text-black dark:text-gray-100 sm:col-span-2">
-              <span>Privacy</span>
-              <span className="px-2 py-0.5 rounded text-xs font-bold text-white bg-gradient-to-r from-purple-600 to-purple-500">
-                STEALTH
-              </span>
-            </div>
-            <FieldName
-              name="Stealth outputs"
-              infoText="Privacy-preserving outputs with view tags. These outputs use one-time addresses for receiver privacy."
-            />
-            <FieldValue
-              value={
-                <div className="flex items-center gap-3">
-                  <span className="text-purple-600 font-medium">
-                    {stealthOutputsCount} stealth output{stealthOutputsCount !== 1 ? 's' : ''}
-                  </span>
-                  <Link
-                    to={`/blocks/${loaderData.blockId}/stealth`}
-                    className="text-primary hover:underline text-sm"
-                  >
-                    View stealth outputs →
-                  </Link>
-                </div>
-              }
-            />
-          </>
-        )}
+        <Fields>
+          <Field name="Block hash" info="A unique identifier for this block.">
+            <KasLink linkType="block" copy mono to={loaderData.blockId} />
+          </Field>
+          <Field name="Time" info="The time set by the miner.">
+            {blockTime.fromNow()}
+            <span className="text-gray-500 dark:text-gray-400"> · {blockTime.format("ll LTS")}</span>
+          </Field>
+          <Field name="Blue score" info="The number of blue blocks in the past of this block.">
+            {block.header.blueScore}
+          </Field>
+          <Field name="DAA score" info="The number of blocks (red and blue) in the past of this block.">
+            {block.header.daaScore}
+          </Field>
+          <Field name="Transactions" info="Transactions included in this block.">
+            {transactionIds.length}
+          </Field>
+          {block.extra?.minerAddress && (
+            <Field name="Mined by" info="The payout address of the coinbase transaction.">
+              <KasLink linkType="address" link mono to={block.extra.minerAddress} />
+            </Field>
+          )}
+          <Field name="Parents" info="The blocks this block points to in the BlockDAG.">
+            <BlockList hashes={block.header.parents?.[0]?.parentHashes} empty="No parents" />
+          </Field>
+          <Field name="Children" info="The known blocks that point to this block.">
+            <BlockList hashes={block.verboseData.childrenHashes} empty="None yet" />
+          </Field>
+          {STAGE_A_PRIVACY && stealthCount > 0 && (
+            <Field name="Stealth outputs" info="Stage A stealth outputs with view tags.">
+              <Link to={`/blocks/${loaderData.blockId}/stealth`} className="text-link">
+                {stealthCount} stealth output{stealthCount !== 1 ? "s" : ""}
+              </Link>
+            </Field>
+          )}
+        </Fields>
       </div>
-      <div className="flex flex-col w-full gap-x-18 gap-y-2 rounded-4xl bg-white dark:bg-slate-800 p-4 text-left text-nowrap text-black dark:text-gray-100 sm:p-8">
-        <div className="mt-4 mb-2 text-black dark:text-gray-100 sm:col-span-2">Transactions</div>
+
+      <Section title={`Transactions (${transactionIds.length})`} testId="block-transactions">
         <PageTable
+          className="w-full"
           alignTop
-          headers={["Transaction ID", "From", "", "To", "Amount", "Status"]}
-          rows={
-            blockTransactions.map((transaction) => [
-              <KasLink linkType="transaction" to={transaction.transaction_id} link shorten mono />,
-              <ul>
-                {(transaction.inputs?.length ?? 0) > 0 ? (
-                  transaction.inputs?.map((input, inputIndex) => (
-                    <li key={`${input.previous_outpoint_hash}-${input.previous_outpoint_index}-${inputIndex}`}>
-                      {getAddressFromInput(input)}
-                    </li>
-                  ))
-                ) : (
-                  <Coinbase />
-                )}
-              </ul>,
-              <ArrowRight className="inline h-4 w-4" />,
-              <ul>
-                {transaction.outputs?.map((output, outputIndex) => (
-                  <li key={`addr-${output.script_public_key_address}-${outputIndex}`}>
-                    {output.script_public_key_address ? (
-                      <KasLink
-                        linkType="address"
-                        to={output.script_public_key_address}
-                        link
-                        shorten
-                        resolveName
-                        mono
-                      />
-                    ) : (
-                      <span className="text-gray-400 dark:text-gray-500">OP_RETURN</span>
-                    )}
-                  </li>
-                ))}
-              </ul>,
-              <ul>
-                {transaction.outputs?.map((output, outputIndex) => (
-                  <li key={`amount-${outputIndex}`}>
-                    {formatSompi(parseSompi(output.amount), { group: true, minDecimals: 2 })}
-                    <span className="text-gray-500 dark:text-gray-400 text-nowrap"> KAS</span>
-                  </li>
-                ))}
-              </ul>,
-              <div className="flex flex-row gap-x-2 justfiy-start md:justify-end">
-                {displayAcceptance(
-                  transaction.is_accepted,
-                  virtualChainBlueScore
-                    ? virtualChainBlueScore - (transaction.accepting_block_blue_score || 0)
-                    : undefined,
-                )}
-              </div>,
-            ])
-          }
+          headers={["Transaction", "Type", "To", "Amount", "Status"]}
+          rows={blockTransactions.map((tx) => [
+            <KasLink linkType="transaction" to={tx.transaction_id} link shorten mono />,
+            <TxKindTag kind={txKind(tx)} />,
+            <ul>
+              {tx.outputs?.map((o, i) => (
+                <li key={i}>
+                  {o.script_public_key_address ? (
+                    <KasLink linkType="address" to={o.script_public_key_address} link shorten mono />
+                  ) : (
+                    <span className="text-gray-500">No address</span>
+                  )}
+                </li>
+              ))}
+            </ul>,
+            <ul>
+              {tx.outputs?.map((o, i) => (
+                <li key={i}>
+                  <Amount sompi={parseSompi(o.amount)} />
+                </li>
+              ))}
+            </ul>,
+            <AcceptanceTag accepted={tx.is_accepted} />,
+          ])}
         />
-      </div>
-      <FooterHelper icon={Box}>
-        <span>
-          A block is a secure, sequential record in the blockchain containing verified transactions, a unique hash, and
-          a reference to the previous block, ensuring data integrity.
-        </span>
-      </FooterHelper>
+      </Section>
+
+      <details className="w-full rounded-4xl bg-white p-4 text-black sm:p-8 dark:bg-slate-800 dark:text-gray-100">
+        <summary className="cursor-pointer text-xl">Details</summary>
+        <div className="mt-4">
+          <Fields>
+            <Field name="Version" info="Block header version.">
+              {block.header.version}
+            </Field>
+            <Field name="Bits" info="Compact difficulty target.">
+              {block.header.bits}
+            </Field>
+            <Field name="Nonce" info="The proof-of-work nonce.">
+              {block.header.nonce}
+            </Field>
+            <Field name="Blue work" info="Cumulative work of the blue past.">
+              {block.header.blueWork}
+            </Field>
+            <Field name="Merkle root" info="Commitment to the block's transactions.">
+              {block.header.hashMerkleRoot}
+            </Field>
+            <Field name="Accepted ID merkle root" info="Commitment to the accepted transaction IDs.">
+              {block.header.acceptedIdMerkleRoot}
+            </Field>
+            <Field name="UTXO commitment" info="Commitment to the UTXO set.">
+              {block.header.utxoCommitment}
+            </Field>
+            <Field name="Pruning point" info="The pruning point this block references.">
+              <KasLink linkType="block" link mono to={block.header.pruningPoint || ""} />
+            </Field>
+            {block.extra?.minerInfo && (
+              <Field name="Miner info" info="Free text from the miner.">
+                {block.extra.minerInfo}
+              </Field>
+            )}
+          </Fields>
+        </div>
+      </details>
     </>
   );
 }
 
-const FieldName = ({ name, infoText }: { name: string; infoText?: string }) => (
-  <div className="flex flex-row items-start fill-gray-500 dark:fill-gray-400 text-gray-500 dark:text-gray-400 sm:col-start-1">
-    <div className="flex flex-row items-center">
-      <Tooltip message={infoText || ""} display={TooltipDisplayMode.Hover} multiLine>
-        <Info className="h-4 w-4" />
-      </Tooltip>
-      <span className="ms-1">{name}</span>
-    </div>
-  </div>
-);
-
-const FieldValue = ({ value }: { value: string | React.ReactNode }) => (
-  <div className="break-all text-wrap">{value}</div>
-);
-
-// Error boundary for React Router
 export function ErrorBoundary() {
-  return (
-    <ErrorMessage>
-      An error occurred while loading this block. Please try again later.
-    </ErrorMessage>
-  );
+  return <ErrorMessage>An error occurred while loading this block. Please try again later.</ErrorMessage>;
 }

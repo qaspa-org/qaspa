@@ -86,3 +86,33 @@ func TestGetTransaction_AmountsAreExactDecimalStrings(t *testing.T) {
 	require.NotNil(t, dto.Inputs[0].PreviousOutpointAmount)
 	assert.Equal(t, maxSompi, uint64(*dto.Inputs[0].PreviousOutpointAmount))
 }
+
+// The explorer's Spent/Unspent tag reads these fields: an unspent output says so explicitly (false, no spender), and a
+// spent one names the transaction that spent it.
+func TestGetTransaction_OutputsCarrySpentState(t *testing.T) {
+	spender := strings.Repeat("c", 64)
+	repo := &getByIDRepo{tx: &domain.Transaction{
+		TransactionID: strings.Repeat("a", 64),
+		BlockTime:     time.Unix(1700000000, 0),
+		Outputs: []domain.TxOutput{
+			{Index: 0, Amount: 1, IsSpent: true, SpendingTxID: &spender},
+			{Index: 1, Amount: 2},
+		},
+	}}
+	router := newTestRouter(txHttp.NewHandler(app.NewGetTransactionUseCase(repo), nil, nil))
+	req := httptest.NewRequest(http.MethodGet, "/transactions/"+strings.Repeat("a", 64), nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var raw struct {
+		Outputs []map[string]json.RawMessage `json:"outputs"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	require.Len(t, raw.Outputs, 2)
+	assert.Equal(t, "true", string(raw.Outputs[0]["is_spent"]))
+	assert.Equal(t, `"`+spender+`"`, string(raw.Outputs[0]["spending_transaction_id"]))
+	assert.Equal(t, "false", string(raw.Outputs[1]["is_spent"]))
+	_, named := raw.Outputs[1]["spending_transaction_id"]
+	assert.False(t, named)
+}
