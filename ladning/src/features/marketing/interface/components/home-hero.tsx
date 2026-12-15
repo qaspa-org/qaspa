@@ -45,7 +45,7 @@ export function HomeHero(): React.ReactElement {
           target="_blank"
           rel="noopener noreferrer"
         >
-          INDEPENDENT NETWORK · FORKED FROM <b>Kaspa code</b> · Kaspa live since 2021 <span>(Kaspa market cap ~$658M · Dec 14, 2026)</span>
+          INDEPENDENT NETWORK · FORKED FROM <b>Kaspa code</b> <span>(Kaspa market cap $500M+)</span>
           <ArrowUpRight size={13} aria-hidden="true" />
         </a>
       </div>
